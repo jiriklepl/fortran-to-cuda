@@ -1,11 +1,13 @@
 """Compiled resident entries are called from the source spans they replace."""
 import json
+import subprocess
 from hashlib import sha256
 
 import pytest
 
 from compiler.resident.storage import addressable_arrays
 from compiler.scopes.resident_splice import ResidentDomain, splice_resident_entries
+from compiler.tests.resident_application_support import required_fortran
 
 DOMAIN = ResidentDomain("flow_state", "flow", "require")
 
@@ -152,3 +154,69 @@ def test_an_array_the_domain_already_holds_is_passed_by_its_handle(tmp_path):
     # With every array held, nothing is bound and no handle variable is declared.
     held = {("example::update", "work"): "flow%scratch", ("example::update", "u"): "flow%field"}
     assert "integer(c_int64_t)" not in entry_call_block(region, entry, domain, held)
+
+
+INTERFACES = """module solver
+  real(8), allocatable :: residual(:)
+  abstract interface
+    subroutine boundary(a)
+      real(8), intent(inout) :: a(:)
+    end subroutine
+  end interface
+  interface
+    subroutine library(a, n) bind(C)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+    end subroutine
+  end interface
+contains
+  subroutine relax(a, bound, finish)
+    real(8), intent(inout) :: a(:)
+    procedure(boundary) :: bound
+    interface
+      subroutine finish(a)
+        real(8), intent(inout) :: a(:)
+      end subroutine
+    end interface
+    call bound(a)
+    call finish(a)
+    call library(a, size(a))
+  end subroutine
+end module
+"""
+
+CONFORMING = """module walls
+  use solver, only: relax
+  real(8), allocatable :: heights(:)
+contains
+  subroutine no_slip(a)
+    real(8), intent(inout) :: a(:)
+    a(1) = 0
+  end subroutine
+  subroutine step(a)
+    real(8), intent(inout) :: a(:)
+    call relax(a, no_slip, mirrored)
+  contains
+    subroutine mirrored(a)
+      real(8), intent(inout) :: a(:)
+      a(size(a)) = a(1)
+    end subroutine
+  end subroutine
+end module
+"""
+
+
+def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(tmp_path):
+    # The source whose arrays are bound declares the interfaces; another holds the procedures that conform.
+    solver, walls = addressable_arrays(INTERFACES), addressable_arrays(CONFORMING, own=False)
+    assert solver.count("REAL(KIND = 8), INTENT(INOUT), TARGET :: a(:)") == 3
+    assert "REAL(KIND = 8), ALLOCATABLE, TARGET :: residual(:)" in solver
+    # A body that describes an external procedure is that procedure's, which is defined without the attribute.
+    assert "      real(8), intent(inout) :: a(n)\n" in solver
+    assert walls.count("REAL(KIND = 8), INTENT(INOUT), TARGET :: a(:)") == 3
+    assert "  real(8), allocatable :: heights(:)\n" in walls
+    fortran = required_fortran()
+    for name, text in (("solver.f90", solver), ("walls.f90", walls)):
+        (tmp_path / name).write_text(text)
+        result = subprocess.run([fortran, "-fsyntax-only", name], cwd=tmp_path, capture_output=True, text=True, check=False)
+        assert result.returncode == 0, result.stderr

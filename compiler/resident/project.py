@@ -159,8 +159,10 @@ class ResidentProject:
     replacement for a rejected nest instead of the default, which publishes
     the device values first. ``held`` maps ``(procedure, array name)`` to a
     handle expression for arrays the domain binds itself. ``addressable`` lists
-    the sources whose arrays get the TARGET attribute a binding needs, as
-    paths or, where a file name is unique, as names; None means every source.
+    the sources whose own arrays (module arrays, allocatable locals) get the
+    TARGET attribute a binding needs, as paths or, where a file name is
+    unique, as names; None means every source. Dummy arrays get it in every
+    source (see ``storage.addressable_arrays``).
     ``include`` lists the directories that preprocessing searches for included
     files after each source's own.
     """
@@ -672,9 +674,10 @@ def _write_sources(project: ResidentProject, output: Path, originals: Iterable[P
         text, expanded = expand_directives(texts[original], project.domain, origin=original.stem.lower())
         directives += len(expanded)
         changed = original in touched or bool(expanded)
-        if bindable_sources is None or original in bindable_sources or original.name in bindable_sources:
-            bindable = addressable_arrays(text)
-            changed, text = changed or bindable != text, bindable
+        # Every source's dummy arrays get the attribute; the arrays of its own only where they are bound.
+        bindable = addressable_arrays(text, own=bindable_sources is None or original in bindable_sources
+                                      or original.name in bindable_sources)
+        changed, text = changed or bindable != text, bindable
         resident = original
         if changed:
             name = original.name

@@ -11,7 +11,7 @@ from hashlib import sha256
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import item_span, parse_fortran
+from compiler.frontend.syntax import children_of, item_span, kind_of, parse_fortran
 from compiler.resident.procedures import procedures_of
 from compiler.scopes.resident_splice import ResidentDomain
 
@@ -106,14 +106,46 @@ def lend_storage(text: str, domain: ResidentDomain, temporaries: Mapping[str, It
     return "".join(lines)
 
 
-def addressable_arrays(text: str) -> str:
+_PROCEDURES = {"Subroutine_Subprogram", "Function_Subprogram"}
+# The description of a procedure in an interface block.
+_BODIES = {"Subroutine_Body", "Function_Body"}
+
+
+def _dummies(procedure: Base) -> set[str]:
+    """The names of the dummy arguments of a procedure, or of the body that describes one."""
+    heading = next(item for item in procedure.content if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"})
+    return {str(name).lower() for name in children_of(heading.items[2])}
+
+
+def _describes_external(body: Base) -> bool:
+    """Whether an interface body describes an external procedure, which is defined without its attributes in sight.
+
+    The body of an abstract interface describes dummy procedures, procedure
+    pointers and deferred bindings; so does one named like a dummy argument
+    of the procedure that the interface block stands in.
+    """
+    block = body.parent
+    if str(block.content[0]).lower().startswith("abstract"):
+        return False
+    heading = next(item for item in body.content if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"})
+    host = block.parent
+    while host is not None and kind_of(host) not in _PROCEDURES | _BODIES:
+        host = getattr(host, "parent", None)
+    return host is None or str(heading.items[1]).lower() not in _dummies(host)
+
+
+def addressable_arrays(text: str, *, own: bool = True) -> str:
     """Add TARGET to the arrays a residency domain can bind, so their C addresses are stable.
 
-    Covers REAL, INTEGER and LOGICAL arrays and arrays of derived type declared
-    at module or main-program level, and dummy or allocatable arrays inside
-    procedures. Components of derived types, parameters and pointers are left
-    alone, and so are the dummies of an external procedure, which its callers
-    know without an interface.
+    Covers REAL, INTEGER and LOGICAL arrays and arrays of derived type: dummy
+    arrays with INTENT or ALLOCATABLE and, where the source's ``own`` arrays
+    are bound, those declared at module or main-program level and the
+    allocatable arrays of procedures. A dummy's attribute follows from its
+    declaration alone, whichever source it stands in: an interface and the
+    procedures that conform to it must agree, and they share the INTENT.
+    Components of derived types, parameters and pointers are left alone, and
+    so are the dummies of an external procedure, which its callers know
+    without an interface or from a body that describes it.
     """
     tree = parse_fortran(text)
     lines = text.splitlines(keepends=True)
@@ -129,15 +161,22 @@ def addressable_arrays(text: str) -> str:
         is_array = "dimension" in attrs or any(entity.items[1] is not None for entity in entities.items)
         parent = node.parent
         while parent is not None and type(parent).__name__ not in {
-                "Module", "Subroutine_Subprogram", "Function_Subprogram", "Derived_Type_Def", "Main_Program"}:
+                "Module", "Derived_Type_Def", "Main_Program", *_PROCEDURES, *_BODIES}:
             parent = getattr(parent, "parent", None)
         if not is_array or parent is None or type(parent).__name__ == "Derived_Type_Def":
             continue
-        if type(parent).__name__ not in {"Module", "Main_Program"} and "intent" not in attrs and "allocatable" not in attrs:
-            continue
-        if (type(parent).__name__ in {"Subroutine_Subprogram", "Function_Subprogram"} and "allocatable" not in attrs
-                and type(getattr(parent, "parent", None)).__name__ == "Program"):
-            # A dummy of an external procedure: with TARGET, every call would need an explicit interface.
+        if type(parent).__name__ in {"Module", "Main_Program"}:
+            if not own:
+                continue
+        elif _dummies(parent) & {str(entity.items[0]).lower() for entity in entities.items}:
+            if "intent" not in attrs and "allocatable" not in attrs:
+                continue
+            if type(parent).__name__ in _BODIES and _describes_external(parent):
+                continue
+            if "allocatable" not in attrs and type(getattr(parent, "parent", None)).__name__ == "Program":
+                # A dummy of an external procedure: with TARGET, every call would need an explicit interface.
+                continue
+        elif "allocatable" not in attrs or not own:
             continue
         first, last = item_span(node)
         before, after = str(node).split("::", 1)

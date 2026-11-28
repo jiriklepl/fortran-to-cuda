@@ -27,7 +27,7 @@ of an input tree)::
 
     sources = ["elmm:src/a.f90", ...]      # what the compiler reads, in the build's order
     program = "elmm:src/main.f90"          # the one of them that is the main program: in no library
-    addressable = ["elmm:src/a.f90", ...]  # sources whose arrays get the TARGET a binding needs
+    addressable = ["elmm:src/a.f90", ...]  # sources whose own arrays get the TARGET a binding needs
 
     [domain]                               # the residency domain (see ResidentDomain)
     module = "..."; object = "..."; check = "..."; prefix = "rk"
