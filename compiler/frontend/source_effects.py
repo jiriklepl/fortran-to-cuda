@@ -142,6 +142,9 @@ class Scope:
     parent: Scope | None = None
     kinds: _KindScope = field(default_factory=_KindScope)
     bindings: dict[str, Binding] = field(default_factory=lambda: {})
+    # The aliases of an ASSOCIATE whose selectors are not followed: inside it they name nothing, neither what the
+    # enclosing scopes call so nor a procedure.
+    hidden: set[str] = field(default_factory=lambda: set())
     imports: dict[str, tuple[str, str]] = field(default_factory=lambda: {})
     wildcards: list[str] = field(default_factory=lambda: [])
     wildcard_exclusions: dict[str, set[str]] = field(default_factory=lambda: {})
@@ -818,7 +821,7 @@ class SourceEffects:
             return resolve_binding(self, scope, name)
         name = str(name).lower()
         key = (scope.module, id(scope), name)
-        if key in visited:
+        if key in visited or name in scope.hidden:
             return None
         if name in scope.bindings:
             return scope.bindings[name]
@@ -850,7 +853,7 @@ class SourceEffects:
         key = (scope.module, id(scope), name)
         if key in visited:
             return []
-        if name in scope.bindings:
+        if name in scope.bindings or name in scope.hidden:
             return []
         if name in scope.procedure_arguments:
             # Propagate a noncallable/unresolved declaration through USE and

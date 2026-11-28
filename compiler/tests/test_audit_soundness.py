@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 import pytest
-from fparser.two.Fortran2003 import Call_Stmt
+from fparser.two.Fortran2003 import Assignment_Stmt, Call_Stmt
 from fparser.two.utils import walk
 
 from compiler.analysis import ParallelizationError, build_execution_plan
@@ -290,6 +290,35 @@ end module
     assert inner is not None
     assert se._binding(inner, "x") is None
     assert se._binding(inner, "y") is se._binding(routine.scope, "y")
+
+
+def test_an_unsupported_associate_alias_hides_a_procedure_of_its_name(tmp_path: Path):
+    p = tmp_path / "assoc.f90"
+    p.write_text(
+        """module m
+contains
+  subroutine take()
+  end subroutine
+  subroutine s(y)
+    real(8), intent(inout) :: y
+    associate (take => y + 1.0d0)
+      y = take
+    end associate
+  end subroutine
+end module
+"""
+    )
+    se = SourceEffects([p])
+    routine = se.routines["m::s"]
+    assert routine.execution is not None
+    inner_assign = walk(routine.execution, Assignment_Stmt)[0]
+    inner = source_scope_for(se, inner_assign, None)
+    assert inner is not None
+    assert inner is not routine.scope
+    # Inside the construct the alias is neither a variable nor the module's procedure.
+    assert se._binding(inner, "take") is None
+    assert se._candidates(inner, "take") == []
+    assert se._candidates(routine.scope, "take") == ["m::take"]
 
 
 def test_an_associate_alias_of_a_component_is_refused_as_a_call_actual(tmp_path: Path):

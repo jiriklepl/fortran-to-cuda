@@ -364,9 +364,8 @@ def register_associates(analysis: SourceEffects, routine: Routine) -> None:
             if header is not None:
                 # What an alias stands for is not followed here. Inside the construct it resolves to nothing,
                 # so a statement that names it is not taken to name what the enclosing scope calls so.
-                # Their bindings are None, which only ``_binding`` reads; the bindings of other scopes are bindings.
-                child.bindings = {str(association.items[0]).lower(): None  # pyright: ignore[reportAttributeAccessIssue]
-                                  for association in children_of(header.items[1])}
+                child.bindings = {}
+                child.hidden = {str(association.items[0]).lower() for association in children_of(header.items[1])}
                 for index, item in enumerate(children_of(node)):
                     visit(item, scope if item is header else child, (*path, index))
             return
