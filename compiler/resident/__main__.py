@@ -30,6 +30,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--fortran", required=True, help=path_help)
     parser.add_argument("--prepare-only", action="store_true", help="Write the resident sources, compile nothing")
     parser.add_argument("--build-prepared", action="store_true", help="Compile what an earlier run prepared")
+    parser.add_argument("--record-expected", action="store_true",
+                        help="Write what the preparation yields into the record the description names")
     parser.add_argument("--cxx", help=path_help)
     parser.add_argument("--nvcc", help=path_help)
     parser.add_argument("--architecture", help="The CUDA architecture, such as 86")
@@ -42,6 +44,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             raise ValueError("Jobs must be positive")
         if args.prepare_only and args.build_prepared:
             raise ValueError("Choose preparation or building prepared sources")
+        if args.record_expected and args.build_prepared:
+            raise ValueError("Only a preparation records what it yields")
         if not args.prepare_only:
             if None in (args.cxx, args.nvcc, args.architecture):
                 raise ValueError("Building requires --cxx, --nvcc and --architecture")
@@ -59,7 +63,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             prepared = json.loads((args.output / "prepared.json").read_text())
         else:
             prepared = prepare(application, given, args.output, variant=args.variant or next(iter(application.variants)),
-                               fortran=args.fortran, jobs=args.jobs)
+                               fortran=args.fortran, jobs=args.jobs, record=args.record_expected)
         if not args.prepare_only:
             build(application, prepared, given, args.output, fortran=args.fortran, cxx=args.cxx, nvcc=args.nvcc,
                   architecture=args.architecture, jobs=args.jobs, strict_fp=not args.fast_fp)

@@ -259,6 +259,26 @@ def verify_resident_execution(packages: Iterable[Mapping[str, Any]], trace: str,
             "evidence": "runtime launch/graph-kernel ledger matched to compiler implementation identities"}
 
 
+def verify_residency(trace: str, steps: int) -> dict[str, int | str]:
+    """Require that a traced run of ``steps`` time steps stayed on the device and solved its pressure there.
+
+    A build can pass every comparison and still hand its fields back in each
+    stage of each step: host code that the time step reaches ends the stay
+    on the device, and the pressure solve then runs on the host. The runtime
+    counts the stays as storage generations, and each device solve commits
+    what the solver wrote from outside the entries.
+    """
+    generations = [int(value) for value in re.findall(r"^FORT_SCOPED .*? generation=(\d+)\b", trace, re.MULTILINE)]
+    epochs = max(generations, default=0)
+    solves = len(re.findall(r"^FORT_SCOPED external_commit\b", trace, re.MULTILINE))
+    if solves < steps:
+        raise ValueError(f"The device solved the pressure {solves} times in {steps} time steps")
+    if epochs > max(2, steps // 4):
+        raise ValueError(f"The fields left the device and came back {epochs} times in {steps} time steps")
+    return {"epochs": epochs, "device_pressure_solves": solves,
+            "evidence": "storage generations and external commits of the runtime ledger"}
+
+
 def application_environment(threads: int, gpu: str, cache: Path | None, *, traced: bool,
                             resident_threads: int | None = None, device_budget: str | None = None) -> dict[str, str]:
     """The environment of one application run.
@@ -681,6 +701,7 @@ def run(args: argparse.Namespace) -> None:
             if is_gpu:
                 row["gpu_activity"] = verify_resident_execution(
                     packages, log, ["subgrid::sgs_sigma_uniform", "dynamics::convection"])
+                row["residency"] = verify_residency(log, row["application_timing"]["completed_steps"])
             write(report_path, report)
             print("Completed diagnostic:", name, "steps", row["application_timing"]["completed_steps"], flush=True)
         assert reference_vtk is not None

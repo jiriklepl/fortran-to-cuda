@@ -462,6 +462,7 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(tmp_path, mon
 
     monkeypatch.setattr(runner, "compare_long_fields", check_long_fields)
     monkeypatch.setattr(runner, "verify_resident_execution", lambda *_args: {"verified": True})
+    monkeypatch.setattr(runner, "verify_residency", lambda *_args: {"epochs": 1})
     plots = []
     monkeypatch.setattr(runner, "plot_experiment", lambda report, output: plots.append((report, output)))
     if failed_diagnostic:
@@ -585,6 +586,7 @@ def test_fast_fp_is_opt_in_across_cli_cmake_and_resident_build(tmp_path, monkeyp
         monkeypatch.setattr(runner, "compare_vtks", lambda *_args: {"passed": True})
         monkeypatch.setattr(runner, "compare_outputs", lambda *_args: {"passed": True})
         monkeypatch.setattr(runner, "verify_resident_execution", lambda *_args: {"verified": True})
+        monkeypatch.setattr(runner, "verify_residency", lambda *_args: {"epochs": 1})
         monkeypatch.setattr(runner, "plot_experiment", lambda *_args: None)
 
         runner.run(args)
@@ -708,6 +710,7 @@ def test_nsys_options_and_isolated_profile_run(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "compare_vtks", lambda *_args: {"passed": True})
     monkeypatch.setattr(runner, "compare_outputs", lambda *_args: {"passed": True})
     monkeypatch.setattr(runner, "verify_resident_execution", lambda *_args: {"verified": True})
+    monkeypatch.setattr(runner, "verify_residency", lambda *_args: {"epochs": 1})
     monkeypatch.setattr(runner, "plot_experiment", lambda *_args: None)
 
     runner.run(args)
@@ -743,3 +746,20 @@ def test_an_application_run_inherits_no_application_or_runtime_switches(monkeypa
     assert not any(key.startswith(("ELMM_", "FORT_")) for key in environment)
     assert (environment["OMP_NUM_THREADS"], environment["OMP_DYNAMIC"], environment["OPENBLAS_NUM_THREADS"]) == (
         "3", "FALSE", "1")
+
+
+def test_a_traced_run_must_stay_on_the_device_and_solve_its_pressure_there():
+    def trace(epochs, solves):
+        return "".join(f"FORT_SCOPED device_commit buffer=1 generation={number} bytes=0\n"
+                       for number in range(1, epochs + 1)) + "FORT_SCOPED external_commit bytes=2\n" * solves \
+            + " Wall clock time for loop: 1.0\nFORT_SCOPED close bytes=0\n"
+
+    # One stay for the pressure of the initial state and one for the time steps; three solves a step and one.
+    assert runner.verify_residency(trace(2, 61), 20) == {
+        "epochs": 2, "device_pressure_solves": 61,
+        "evidence": "storage generations and external commits of the runtime ledger"}
+    assert runner.verify_residency(trace(2, 4), 1)["epochs"] == 2
+    with pytest.raises(ValueError, match="left the device and came back 121 times in 20 time steps"):
+        runner.verify_residency(trace(121, 61), 20)
+    with pytest.raises(ValueError, match="solved the pressure 0 times in 20 time steps"):
+        runner.verify_residency(trace(2, 0), 20)

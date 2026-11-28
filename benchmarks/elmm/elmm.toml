@@ -5,6 +5,11 @@
 # around a device Poisson solver (sources/), the diagnostics, the outputs, the forces and the wall model.
 name = "ELMMResident"
 
+# What a preparation makes of the selected procedures, by variant: the loop nests of each that entries cover and
+# those that stay on the host, and the host statements that end the stay on the device. A preparation that yields
+# less stops with what differs; --record-expected writes the record.
+expected = "expected.json"
+
 # The sources of ELMM's serial build, in the order of its SConstruct, and PoisFFT's.
 sources = [
     "elmm:src/dummy_par.f90",
@@ -163,8 +168,7 @@ procedure = "pressure::postpoisson"
 array = "phi"
 handle = "resident_flow%phi"
 
-# The procedures whose loop nests become entries. A selection compiles at least its minimum of source nests;
-# a loop that only accumulates scalars counts as the three nests it becomes.
+# The procedures whose loop nests become entries.
 # What a step computes: the subgrid model, the terms of the momentum equations and their array utilities.
 # The immersed-boundary procedures loop over point lists; selected, their loops take the fields to the
 # host where there are points, and cost nothing where there are none.
@@ -185,7 +189,6 @@ procedures = [
     "timesteps::ibmasssources",
     "timesteps::nullinterior",
 ]
-minimum_nests = 131
 
 # The boundaries of the velocity components, and of the mass sources of the pressure equation. The
 # boundary types of the supported configuration decide the faces' branches: the six faces of a
@@ -194,7 +197,6 @@ minimum_nests = 131
 [[selection]]
 label = "boundary"
 procedures = ["boundaries::bounduvw_do_bc", "boundaries::bound_q"]
-minimum_nests = 236
 native_rejections = false
 inline = ["boundaries::periodic_corners_edges"]
 assume = ["Btype(We) == BC_PERIODIC", "Btype(Ea) == BC_PERIODIC", "Btype(So) == BC_PERIODIC", "Btype(No) == BC_PERIODIC", "Btype(Bo) == BC_NOSLIP", "Btype(To) == BC_NOSLIP"]
@@ -202,33 +204,28 @@ assume = ["Btype(We) == BC_PERIODIC", "Btype(Ea) == BC_PERIODIC", "Btype(So) == 
 [[selection]]
 label = "advection"
 procedures = ["momentumadvection::*"]
-minimum_nests = 15
 
 [[selection]]
 label = "filter"
 procedures = ["filters::filter3ord"]
-minimum_nests = 4
 
 # The pressure step: the Poisson right-hand side, the halo of the solution, the correction, and the
 # reference of the pressure.
 [[selection]]
 label = "pressure"
 procedures = ["pressure::prepoisson", "pressure::postpoisson", "pressure::fixpressuretoreference"]
-minimum_nests = 48
 
 # The halos of the solution and the pressure, for the pressure boundary types that follow from
 # the supported configuration.
 [[selection]]
 label = "pressure_halo"
 procedures = ["boundaries::bound_phi", "boundaries::bound_pr"]
-minimum_nests = 48
 assume = ["PrBtype(We) == BC_PERIODIC", "PrBtype(Ea) == BC_PERIODIC", "PrBtype(So) == BC_PERIODIC", "PrBtype(No) == BC_PERIODIC", "PrBtype(Bo) == BC_NEUMANN", "PrBtype(To) == BC_NEUMANN"]
 
 # What a step reads of the flow without changing it: the CFL number and the mean friction velocities.
 [[selection]]
 label = "diagnostics"
 procedures = ["dynamics::timesteplength::get_u_dx_max", "wallmodels::groundustar", "wallmodels::groundustarflat"]
-minimum_nests = 21
 
 # What a step adds to the running averages, and the frame writers, which hand the fields to the code
 # that fills a frame where one is due.
@@ -241,7 +238,6 @@ procedures = [
     "staggeredframes::savestaggeredframes",
     "frames_common::tframebase_save",
 ]
-minimum_nests = 15
 
 # Forces that every step calls and that act only in configurations where the fields are not kept on
 # the device. Selected, their loops and calls take care of their arrays should they ever run there.
@@ -256,7 +252,6 @@ procedures = [
     "volumesources::resistanceforce::apply",
     "sponge::rayleigh_damping_uvw",
 ]
-minimum_nests = 4
 
 # The wall model: the eddy viscosity and friction velocity at the wall points, and the wall fluxes of
 # each list of velocity points. It stops the run where the viscosity is not positive, and its default
@@ -264,7 +259,6 @@ minimum_nests = 4
 [[selection]]
 label = "walls"
 procedures = ["wallmodels::computeviscswm", "wallmodels::computeuvwfluxeswm::fluxes"]
-minimum_nests = 2
 assume = ["molecular_viscosity > 0", "wallmodeltype == 1", ".not. enable_buoyancy", ".not. enable_moisture"]
 
 [rewrites]

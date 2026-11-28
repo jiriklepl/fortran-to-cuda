@@ -257,7 +257,9 @@ writes the changed sources. An entry is not called where none of its nests
 has an iteration: there is then nothing to bind and nothing to launch. A nest
 the compiler rejects stays host code and gets the access to its arrays that
 any host statement gets (see below). `minimum_nests` makes lost coverage an
-error.
+error; an application described in TOML can record what a preparation yields,
+procedure by procedure, and have every later one compared with the record
+(`expected`, see `compiler/resident/application.py`).
 `build` generates a CMake project that compiles the application twice, from
 the original sources (`box-native`) and from the prepared ones with the entries
 and the runtime (`box`), both with the compiler's numerical options.

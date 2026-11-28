@@ -91,8 +91,12 @@ What the description contains:
     pressure step;
   - the diagnostics, the outputs, the forces and the wall model.
 
-  Each selection has a minimum number of nests, so lost coverage fails the
-  build.
+  `expected.json` records what a preparation makes of them, for each
+  variant: how many loop nests of each procedure entries cover, how many stay
+  on the host, and which host statements end the stay on the device. A
+  preparation that yields less stops and says what differs, so a change of
+  ELMM that costs coverage or residency fails the build instead of slowing
+  it. `--record-expected` writes the record anew.
 - **The domain.** The pressure solver keeps state of its own on the device.
   Its Fortran and CUDA sources are in `sources/`, and they are the only
   sources the description adds. The description names their module as the
