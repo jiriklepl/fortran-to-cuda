@@ -186,3 +186,38 @@ def test_a_helper_whose_array_argument_has_a_lower_bound_is_copied_from_position
     # A helper that uses such an array as a whole is not copied: its bounds would differ.
     rejection, = export_resident_entries([source], ["stencil::scaled"], tmp_path / "whole")["rejected"]
     assert "require element references" in rejection["reason"]
+
+
+BOUNDED = """module m
+contains
+subroutine s(a, n)
+real(8), intent(inout) :: a(:,:,:)
+integer, intent(in) :: n(3)
+integer :: i, j, k
+do k = 1, n(3)
+  do j = 1, n(2)
+    do i = 1, n(1)
+      a(i,j,k) = a(i,j,k) + 1
+    end do
+  end do
+end do
+end subroutine
+end module
+"""
+
+
+def test_an_element_that_bounds_a_loop_is_passed_as_a_scalar(tmp_path):
+    source = tmp_path / "bounded.f90"
+    source.write_text(BOUNDED)
+    exported = export_resident_entries([source], ["m::s"], tmp_path / "exported")
+    assert not exported["rejected"]
+    entry, = exported["entries"]
+    # Each bound, which the DO statement's control holds, is a scalar input that stands for its element.
+    assert entry["spelled"] == {"m::s::fort_fixed_1": "n(3)", "m::s::fort_fixed_2": "n(2)", "m::s::fort_fixed_3": "n(1)"}
+    text = Path(entry["input_path"]).read_text().lower()
+    assert "do k = 1, fort_fixed_1" in text
+    assert "n(3)" not in text
+    assert compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "entry")["supported"]
+    # The procedure's tree is as it was: a second export finds the same elements.
+    again, = export_resident_entries([source], ["m::s"], tmp_path / "again")["entries"]
+    assert again["spelled"] == entry["spelled"]

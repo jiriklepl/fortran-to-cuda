@@ -221,6 +221,19 @@ def test_a_line_snapshot_becomes_a_whole_snapshot_that_a_directive_releases():
     assert rewritten.index("    deallocate(tmp)\n") < rewritten.lower().rindex("end subroutine smooth")
 
 
+
+def test_a_line_snapshot_is_allocated_ahead_of_a_construct_that_begins_the_procedure():
+    # The same procedure with its limits as arguments: its first executable statement is the IF construct.
+    leading = LINES.replace("smooth(U, dir)", "smooth(U, dir, maxi, maxj, maxk)").replace(
+        "    integer :: maxi, maxj, maxk\n", "    integer, intent(in) :: maxi, maxj, maxk\n")
+    for axis, name in enumerate("ijk", 1):
+        leading = leading.replace(f"    max{name} = ubound(U, {axis}) - 3\n", "")
+    assert "= ubound" not in leading
+    rewritten, edits = promote_line_snapshots(leading)
+    assert [edit["snapshot"] for edit in edits] == ["tmp"]
+    assert rewritten.index("allocate(tmp(") < rewritten.index("if (dir == 1) then")
+
+
 CONFIGURED = """module numerics
 contains
   subroutine selected(a)

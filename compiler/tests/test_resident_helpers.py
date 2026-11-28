@@ -146,6 +146,38 @@ def test_a_procedure_that_changes_a_module_variable_is_not_inlined(tmp_path):
     assert rejection["reason"] == "inline numerical helper changes or keeps more than its own arguments and locals"
 
 
+def test_what_follows_an_early_return_keeps_the_directive_that_closes_it():
+    text = """module m
+contains
+subroutine top(a)
+real(8), intent(inout) :: a(:)
+integer :: i
+do i = 1, size(a)
+call inner(a(i))
+end do
+end subroutine
+subroutine inner(x)
+real(8), intent(inout) :: x
+if (x > 1) then
+x = 0
+return
+end if
+!$omp parallel
+x = 2 * x
+!$omp end parallel
+! Done.
+end subroutine
+end module
+"""
+    rewritten, records = prepare_helpers(text, ["m::top"])
+    assert records == [{"procedure": "m::inner", "returns": 1}]
+    inner = rewritten[rewritten.index("subroutine inner("):]
+    assert "return" not in inner
+    # The region that opens in the ELSE closes in it: the END IF comes after the directive, ahead of the comment.
+    assert inner.index("else") < inner.index("!$omp parallel") < inner.index("!$omp end parallel") \
+        < inner.index("end if") < inner.index("! Done.")
+
+
 def test_a_return_or_an_exit_that_cannot_be_taken_out_stays():
     text = """module m
 contains

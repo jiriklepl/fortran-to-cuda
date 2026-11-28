@@ -791,6 +791,21 @@ def _fixed_elements(analysis: SourceEffects, routine: Routine, nodes: Sequence[B
                     if (seen := analysis._binding(routine.scope, name)) is not None and seen.root == root) == len(references)}
 
 
+def _with(held: Any, old: Base, new: Base) -> Any:
+    """What a node holds with ``new`` in place of ``old``; the same object where it does not hold ``old``.
+
+    A node holds its parts in a tuple, and some of them in tuples and lists
+    inside it: a DO statement's control holds its bounds in a list.
+    """
+    if held is old:
+        return new
+    if isinstance(held, (tuple, list)):
+        parts = [_with(part, old, new) for part in held]
+        if any(part is not before for part, before in zip(parts, held, strict=True)):
+            return type(held)(parts)
+    return held
+
+
 def _as_values(analysis: SourceEffects, routine: Routine, elements: Mapping[str, Sequence[Base]]
                ) -> tuple[Callable[[], None], dict[str, str]]:
     """Put a scalar in place of each of the ``elements`` in the parse tree; returns how to undo it, and the scalars.
@@ -812,10 +827,11 @@ def _as_values(analysis: SourceEffects, routine: Routine, elements: Mapping[str,
             values[routine.qualified + "::" + name] = text
             parent, new = reference.parent, Name(name)
             new.parent = parent
-            if isinstance(getattr(parent, "items", None), tuple) and any(item is reference for item in parent.items):
-                before = parent.items
-                parent.items = tuple(new if item is reference else item for item in before)
-                changes.append((parent, "items", before))
+            items = getattr(parent, "items", None)
+            replaced = _with(items, reference, new) if isinstance(items, tuple) else items
+            if replaced is not items:
+                parent.items = replaced
+                changes.append((parent, "items", items))
             else:
                 before = list(parent.content)
                 parent.content[:] = [new if item is reference else item for item in before]

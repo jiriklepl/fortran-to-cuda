@@ -15,6 +15,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import item_span, parse_fortran
 
 from .anchors import _line_char_offsets, _split_top_level_args, find_routine_span
+from .procedures import line_span
 
 
 class InlinedScratch(TypedDict):
@@ -371,7 +372,8 @@ def promote_line_snapshots(source_text: str) -> tuple[str, list[PromotedSnapshot
         if first_exec is None:
             raise ValueError(f"Empty execution body in {rname}")
         body_offsets = _line_char_offsets(body)
-        insert_line = item_span(first_exec)[0]
+        # The first executable statement may be a construct, which begins at its first statement.
+        insert_line = line_span(first_exec)[0]
         insert_pos = body_offsets[insert_line][0]
         alloc_block = (
             f"    allocate({tmp_name}({lo_expr}:ubound({arr_name},1),{lo_expr}:ubound({arr_name},2),{lo_expr}:ubound({arr_name},3)))\n"

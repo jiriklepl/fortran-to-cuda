@@ -251,12 +251,18 @@ def _return_edit(statements: Sequence[Base], lines: list[str]) -> _Edit | str | 
     Returns (first, last, replacement lines), or a string with the reason when a
     RETURN stands where it cannot be taken out.
     """
+    # A directive after the last statement goes with what precedes it: it may close a region that opened among
+    # the statements. Other comment lines there stay where they are.
+    closing = [item for item in statements[max((position for position, item in enumerate(statements)
+                                                if kind_of(item) != "Comment"), default=-1) + 1:]
+               if str(item).lstrip().startswith("!$")]
     statements = [item for item in statements if kind_of(item) != "Comment"]
     for position, statement in enumerate(statements):
         if not _returns(statement):
             continue
         last = position == len(statements) - 1
         first_line, last_line = line_span(statement)
+        final = max([line_span(statements[-1])[1], *(item_span(item)[1] for item in closing)])
         if kind_of(statement) == "Return_Stmt":
             # Nothing after it runs: it and what follows go.
             return first_line, line_span(statements[-1])[1], []
@@ -281,7 +287,7 @@ def _return_edit(statements: Sequence[Base], lines: list[str]) -> _Edit | str | 
             explicit_else = any(kind_of(header) == "Else_Stmt" for header, _ in branches)
             if len(staying) + (not explicit_else) != 1:
                 return "the statements after an early RETURN would be needed in two branches"
-            rest = lines[last_line:line_span(statements[-1])[1]]
+            rest = lines[last_line:final]
             replacement: list[str] = []
             cursor = first_line
             ending = line_span(end)[0]
@@ -300,11 +306,11 @@ def _return_edit(statements: Sequence[Base], lines: list[str]) -> _Edit | str | 
                 replacement += lines[cursor - 1:ending - 1] + [indent + "else\n"] + rest
                 cursor = ending
             replacement += lines[cursor - 1:last_line]
-            return first_line, line_span(statements[-1])[1], replacement
+            return first_line, final, replacement
         if kind_of(statement) == "If_Stmt" and kind_of(statement.items[1]) == "Return_Stmt":
             indent = lines[first_line - 1][:len(lines[first_line - 1]) - len(lines[first_line - 1].lstrip())]
-            rest = lines[last_line:line_span(statements[-1])[1]]
-            return first_line, line_span(statements[-1])[1], [
+            rest = lines[last_line:final]
+            return first_line, final, [
                 f"{indent}if (.not. ({statement.items[0]})) then\n", *rest, f"{indent}end if\n"]
         return "a RETURN inside a loop or another construct cannot be taken out"
     return None

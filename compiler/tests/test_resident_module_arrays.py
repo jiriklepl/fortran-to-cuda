@@ -64,6 +64,13 @@ end subroutine
 subroutine finish()
 call drop()
 end subroutine
+subroutine maybe(wanted)
+logical, intent(in) :: wanted
+if (wanted) call drop()
+end subroutine
+subroutine unless_empty()
+if (w(1) > 0) call drop()
+end subroutine
 end module
 """
 
@@ -73,7 +80,7 @@ def prepared(tmp_path_factory):
     directory = tmp_path_factory.mktemp("module-arrays")
     source = directory / "state.f90"
     source.write_text(SOURCE)
-    project = ResidentProject((source,), (Selection("all", ("work::step", "work::finish", "state::relax")),))
+    project = ResidentProject((source,), (Selection("all", ("work::step", "work::finish", "work::maybe", "work::unless_empty", "state::relax")),))
     record = prepare(project, directory / "prepared", fortran=required_fortran())
     text = Path(record["sources"][0]["resident"]).read_text()
     # The procedures of the second module, where the calls are.
@@ -119,8 +126,21 @@ def test_a_host_procedure_that_deallocates_a_module_array_ends_the_stay_on_the_d
     record, text = prepared
     found = {item["text"]: (item["arrays"], item["access"]) for item in record["audit"]}
     assert found["CALL drop"] == (["u"], "leave")
-    finish = text[text.index("subroutine finish"):]
+    finish = text[text.index("subroutine finish"):text.index("subroutine maybe")]
     assert finish.index("if (resident%active) call resident%end_epoch()") < finish.index("call drop()")
+
+
+def test_a_call_under_a_condition_ends_the_stay_only_where_the_condition_holds(prepared):
+    record, text = prepared
+    found = {item["text"]: item["access"] for item in record["audit"]}
+    assert found["IF (wanted) CALL drop"] == "leave"
+    maybe = text[text.index("subroutine maybe"):text.index("subroutine unless_empty")]
+    assert maybe.index("if (wanted) then") < maybe.index("if (resident%active) call resident%end_epoch()") \
+        < maybe.index("CALL drop") < maybe.index("end if")
+    # A condition that reads the array needs its values first: they come back before it is tested.
+    assert found["IF (w(1) > 0) CALL drop"] == "leave"
+    unless = text[text.index("subroutine unless_empty"):]
+    assert unless.index("if (resident%active) call resident%end_epoch()") < unless.index("if (w(1) > 0) call drop()")
 
 
 def test_an_entry_binds_a_renamed_module_array_under_the_name_its_nest_uses(prepared):

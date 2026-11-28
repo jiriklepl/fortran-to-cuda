@@ -263,12 +263,18 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str], domain: R
         return published_native_block(domain)
     if not arrays and not code.get("leave") and not code.get("publish"):
         return None
+    condition = code.get("condition")
+    # The access of a one-line IF belongs to its action where the condition reads none of the arrays: a
+    # condition that is rarely true must not bring arrays back, nor end the stay on the device.
+    inner = condition is not None and not {item["name"].lower() for item in arrays} & set(code["condition_names"])
     if code.get("leave"):
         # Entries run somewhere inside these statements, beside host code that uses the same arrays: no
         # hand-over of arrays covers that. The values come back and stay until the application enters again.
         runs = f" .and. ({code['runs']})" if code.get("runs") else ""
-        return (f"    block\n      use {domain.module}, only: {domain.object}\n"
-                f"      if ({domain.object}%active{runs}) call {domain.object}%end_epoch()\n    end block\n")
+        margin = "      " if inner else "    "
+        block = (f"{margin}block\n{margin}  use {domain.module}, only: {domain.object}\n"
+                 f"{margin}  if ({domain.object}%active{runs}) call {domain.object}%end_epoch()\n{margin}end block\n")
+        return f"    if ({condition}) then\n{block}@ACTION@\n    end if\n" if inner else block
     modes = {mode: [item for item in arrays if item["access"] == mode] for mode in ("read", "write", "release")}
     # The opening statements of a construct take their access before the construct, and cannot hand
     # anything back after it.
@@ -279,8 +285,6 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str], domain: R
         and not (modes["write"] and (code.get("leaves") or opening)) \
         and all(item["type"] == "real" for item in modes["release"]) \
         and all(len(item.get("exists", ())) <= 1 for item in arrays)
-    condition = code.get("condition")
-    inner = condition is not None and not {item["name"].lower() for item in arrays} & set(code["condition_names"])
     margin = "      " if inner else "    "
     if not precise:
         body = [f"{margin}block", f"{margin}  use {domain.module}, only: {domain.object}",
@@ -322,8 +326,7 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str], domain: R
         body += calls("host_done", modes["write"], when)
         body += [f"{margin}end block"]
     if inner:
-        # The access belongs to the action: a condition that is rarely true must not bring arrays back.
-        body = [f"    if ({condition}) then", *[line.replace("@ORIGINAL@", "@ACTION@") for line in body], "    end if"]
+        body =[f"    if ({condition}) then", *[line.replace("@ORIGINAL@", "@ACTION@") for line in body], "    end if"]
     return "\n".join(body) + "\n"
 
 
