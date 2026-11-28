@@ -5,13 +5,14 @@ import os
 import shutil
 import subprocess
 import tarfile
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
 
 from compiler.resident import build as resident_build
 from compiler.resident.__main__ import main
-from compiler.resident.application import Edit, apply_edit, load, prepare, snapshot_inputs
+from compiler.resident.application import Edit, _sources, apply_edit, load, prepare, snapshot_inputs
 from compiler.resident.build import compiler_path, configure_and_compile
 from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
@@ -224,8 +225,27 @@ def test_an_input_is_a_checkout_of_its_revision_or_of_a_descendant(tmp_path):
 @pytest.mark.parametrize("description", sorted((ROOT / "benchmarks").glob("*/*.toml")), ids=lambda path: path.parent.name)
 def test_every_example_description_reads(description):
     application = load(description)
-    assert application.program in application.sources
+    # The program is one of the sources, by its name or by a pattern of its directory.
+    assert application.program in application.sources or any(
+        fnmatchcase(application.program, pattern) for pattern in application.sources)
     assert application.variants
+
+
+def test_a_pattern_of_sources_stands_for_the_files_that_are_there(tmp_path):
+    (tmp_path / "src").mkdir()
+    for name in ("walls.f90", "flow.f90", "flow-inc.f90", "main.f90", "notes.txt", "flow_mpi.f90"):
+        (tmp_path / "src" / name).write_text("")
+    (tmp_path / "app.toml").write_text(
+        'name = "app"\nsources = ["src/main.f90", "src/*.f90", "src/walls.f90"]\nprogram = "src/main.f90"\n'
+        'exclude = ["src/*-inc.f90", "src/*mpi*"]\n[variants.default]\ndefines = []\n')
+    application = load(tmp_path / "app.toml")
+    # In the order of their names, without what is excluded; a file listed by name stays where its name is.
+    assert [path.name for path in _sources(application, {})] == ["main.f90", "flow.f90", "walls.f90"]
+    (tmp_path / "src/grid.f90").write_text("")
+    assert [path.name for path in _sources(application, {})] == ["main.f90", "flow.f90", "grid.f90", "walls.f90"]
+    (tmp_path / "app.toml").write_text((tmp_path / "app.toml").read_text().replace('"src/*.f90"', '"src/*.f"'))
+    with pytest.raises(ValueError, match="matches no file"):
+        _sources(load(tmp_path / "app.toml"), {})
 
 
 @pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")

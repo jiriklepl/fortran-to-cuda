@@ -10,77 +10,24 @@ name = "ELMMResident"
 # less stops with what differs; --record-expected writes the record.
 expected = "expected.json"
 
-# The sources of ELMM's serial build, in the order of its SConstruct, and PoisFFT's.
+# The sources of ELMM's serial build and PoisFFT's. ELMM's are the Fortran files of its source directory but for
+# those of its other builds: ELMM adds, splits and moves modules, and its SConstruct follows.
 sources = [
-    "elmm:src/dummy_par.f90",
-    "elmm:src/parameters.f90",
-    "elmm:src/numerical_operators.f90",
-    "elmm:src/rng_par_zig.f90",
-    "elmm:src/stop.f90",
-    "elmm:src/interpolation.f90",
-    "elmm:src/strings.f90",
-    "elmm:src/lists.f90",
-    "elmm:src/alternate_ieee_isnan.f90",
-    "elmm:src/endianness.f90",
-    "elmm:src/freeunit.f90",
-    "elmm:src/arrayutilities.f90",
-    "elmm:src/tiling.f90",
-    "elmm:src/simplevtk.f90",
-    "elmm:src/limiters.f90",
-    "elmm:src/multigrid.f90",
-    "elmm:src/multigrid2d.f90",
-    "elmm:src/large_scale_processes.f90",
-    "elmm:src/radiation.f90",
-    "elmm:src/diabatic_processes.f90",
-    "elmm:src/solarradiation.f90",
-    "elmm:src/wallmodels.f90",
-    "elmm:src/volumesources.f90",
-    "elmm:src/areasources.f90",
-    "elmm:src/linesources.f90",
-    "elmm:src/pointsources.f90",
-    "elmm:src/puffs.f90",
-    "elmm:src/dummy_cgal_polyhedra.f90",
-    "elmm:src/elevationmodels.f90",
-    "elmm:src/geometricshapes.f90",
-    "elmm:src/geometricshapes2d.f90",
-    "elmm:src/solidbodies.f90",
-    "elmm:src/immersedboundary.f90",
-    "elmm:src/turbinlet.f90",
-    "elmm:src/boundaries.f90",
-    "elmm:src/scalarboundaries.f90",
-    "elmm:src/scalar_advection.f90",
-    "elmm:src/scalar_diffusion.f90",
-    "elmm:src/scalars.f90",
-    "elmm:src/filters.f90",
-    "elmm:src/subgrid_mixedtimescale.f90",
-    "elmm:src/subgrid.f90",
-    "elmm:src/pthreads.f90",
-    "elmm:src/frames_common.f90",
-    "elmm:src/frames.f90",
-    "elmm:src/output_helpers.f90",
-    "elmm:src/vtkframes.f90",
-    "elmm:src/surfacemapframes.f90",
-    "elmm:src/vertical_profiles.f90",
-    "elmm:src/outputs.f90",
-    "elmm:src/poisson.f90",
-    "elmm:src/pressure.f90",
-    "elmm:src/initial.f90",
-    "elmm:src/advection.f90",
-    "elmm:src/linearforcing.f90",
-    "elmm:src/sponge.f90",
-    "elmm:src/water_thermodynamics.f90",
-    "elmm:src/buoyant_gases.f90",
-    "elmm:src/dynamics.f90",
-    "elmm:src/advection_variable_z.f90",
-    "elmm:src/momentum_diffusion.f90",
-    "elmm:src/tsteps.f90",
-    "elmm:src/main.f90",
+    "elmm:src/*.f90",
     "PoisFFT:src/customfftw3.f90",
     "PoisFFT:src/precisions.f90",
     "PoisFFT:src/parameters.f90",
     "PoisFFT:src/fft.f90",
     "PoisFFT:src/poisfft.f90",
     "PoisFFT:src/main.f90",
+]
+exclude = [
+    "elmm:src/*-inc*.f90",                 # included by other sources
+    "elmm:src/*mpi*.f90",                  # the MPI build
+    "elmm:src/frames_parallelIO.f90",
+    "elmm:src/cgal_polyhedra.f90",         # the build with CGAL, in place of dummy_cgal_polyhedra.f90
+    "elmm:src/custom_ieee_isnan.f90",      # in place of alternate_ieee_isnan.f90
+    "elmm:src/customvolscalsource.f90",    # a custom source, compiled on request
 ]
 program = "elmm:src/main.f90"
 

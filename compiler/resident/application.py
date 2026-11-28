@@ -25,7 +25,8 @@ of an input tree)::
     [variants.dp]                          # --variant dp; the first is the default
     defines = ["DPREC"]
 
-    sources = ["elmm:src/a.f90", ...]      # what the compiler reads, in the build's order
+    sources = ["elmm:src/*.f90", ...]      # what the compiler reads: files, or patterns of file names
+    exclude = ["elmm:src/*-inc.f90"]       # what of the patterns' files is no source
     program = "elmm:src/main.f90"          # the one of them that is the main program: in no library
     addressable = ["elmm:src/a.f90", ...]  # sources whose own arrays get the TARGET a binding needs
 
@@ -47,6 +48,12 @@ of an input tree)::
     [[patch]]    # edits of the snapshot itself: the native and the resident build see them
     [[rewrite]]  # edits of the preprocessed sources, before the compiler's passes
     [[edit]]     # edits after the entry calls are in place; may add residency directives
+
+A pattern among the ``sources`` (``*``, ``?``, ``[...]`` in the file name)
+stands for the files of its directory that match it and that ``exclude``
+does not name, in the order of their names; a file that is also listed by
+name keeps the place of its name. An application whose sources come and go
+needs no list of them that way.
 
 An edit names a ``file`` (a source's file name) and, optionally, the
 ``procedure`` it is confined to (``function = true`` for a function). It
@@ -96,6 +103,7 @@ import tarfile
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -185,6 +193,8 @@ class Application:
     program_edits: dict[str, tuple[Edit, ...]]
     # The record of what a preparation yields, relative to the description; None for an application without.
     expected: str | None = None
+    # Patterns of files that the patterns among the sources do not stand for.
+    exclude: tuple[str, ...] = ()
 
     def inputs_of(self, names: Iterable[str]) -> set[str]:
         """The inputs that the ``input:path`` names refer to."""
@@ -249,7 +259,8 @@ def load(path: Path) -> Application:
     root = path.parent
     value = tomllib.loads(path.read_text(encoding="utf-8"))
     _keys(value, {"name", "inputs", "variants", "sources", "program", "addressable", "domain", "held", "selection",
-                  "rewrites", "patch", "rewrite", "edit", "build", "executable", "program_edit", "expected"}, path.name)
+                  "rewrites", "patch", "rewrite", "edit", "build", "executable", "program_edit", "expected",
+                  "exclude"}, path.name)
     inputs: dict[str, Input] = {}
     for name, table in value.get("inputs", {}).items():
         _keys(table, {"url", "revision", "copy", "suffixes", "names", "clean", "sha256"}, f"inputs.{name}")
@@ -296,14 +307,42 @@ def load(path: Path) -> Application:
         tuple(_edit(table, root, "patch") for table in value.get("patch", ())),
         tuple(_edit(table, root, "rewrite") for table in value.get("rewrite", ())),
         tuple(_edit(table, root, "edit") for table in value.get("edit", ())), build, tuple(executables), program_edits,
-        value.get("expected"))
-    if application.program not in application.sources:
+        value.get("expected"), tuple(value.get("exclude", ())))
+    # Where patterns stand for sources, the files they stand for are known when the inputs are.
+    if application.program not in application.sources and not any(map(_is_pattern, application.sources)):
         raise ValueError("The program is one of the sources: " + application.program)
     unknown = application.inputs_of((*application.sources, *application.addressable,
                                      *build.include, *build.extra, *build.source_options)) - set(inputs)
     if unknown:
         raise ValueError("Paths name inputs that are not described: " + ", ".join(sorted(unknown)))
     return application
+
+
+def _is_pattern(name: str) -> bool:
+    return any(mark in name for mark in "*?[")
+
+
+def _sources(application: Application, paths: Mapping[str, Path]) -> list[Path]:
+    """The application's sources as files: each name, and the files each pattern stands for."""
+    named = {_resolve(name, paths, application.root) for name in application.sources if not _is_pattern(name)}
+    sources: list[Path] = []
+    for name in application.sources:
+        if not _is_pattern(name):
+            sources.append(_resolve(name, paths, application.root))
+            continue
+        prefix = name.split(":", 1)[0] + ":" if ":" in name else ""
+        pattern = _resolve(name, paths, application.root)
+        base = paths[prefix[:-1]] if prefix else application.root
+        if _is_pattern(str(pattern.parent)):
+            raise ValueError("A pattern of sources is one of file names in a directory: " + name)
+        found = [path for path in sorted(pattern.parent.glob(pattern.name)) if path.is_file()
+                 and path not in named and path not in sources
+                 and not any(fnmatchcase(prefix + path.relative_to(base).as_posix(), excluded)
+                             for excluded in application.exclude)]
+        if not found and not any(path.is_file() for path in pattern.parent.glob(pattern.name)):
+            raise ValueError("A pattern of sources matches no file: " + name)
+        sources += found
+    return sources
 
 
 def apply_edit(text: str, edit: Edit) -> str:
@@ -494,8 +533,10 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
     directory.mkdir(parents=True, exist_ok=False)
     needed = application.inputs_of((*application.sources, *application.addressable, *application.build.include))
     paths, records = snapshot_inputs(application, given, directory / "application", needed)
-    sources = [_resolve(name, paths, application.root) for name in application.sources]
+    sources = _sources(application, paths)
     program = _resolve(application.program, paths, application.root)
+    if program not in sources:
+        raise ValueError("The program is one of the sources: " + application.program)
 
     def locate(name: str) -> Path:
         """The source an edit names: ``input:path``, or a file name no other source has."""

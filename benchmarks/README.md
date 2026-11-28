@@ -84,9 +84,10 @@ and compares the executables' fields and times.
 
 What the description contains:
 
-- **Sources and selections.** The sources are ELMM's serial build in the
-  order of its SConstruct, followed by PoisFFT's. Ten selections name ELMM's
-  time step:
+- **Sources and selections.** The sources are the Fortran files of ELMM's
+  source directory, without those of its MPI and CGAL builds and the files
+  other sources include, followed by PoisFFT's. Ten selections name ELMM's
+  time step, each procedure without its module:
   - the Runge-Kutta stages, the boundaries, advection, the filter and the
     pressure step;
   - the diagnostics, the outputs, the forces and the wall model.
