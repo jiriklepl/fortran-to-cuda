@@ -8,11 +8,13 @@ both source-pass order preservation and its proposed parallel schedule.
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields, is_dataclass, replace
+from typing import overload
 
 from compiler.analysis import Affine, affine_expression, build_execution_plan
 from compiler.analysis.semantics import constant_integer
-from compiler.driver.options import CompilerOptions
+from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -26,6 +28,7 @@ from compiler.ir import (
     Loop,
     ParallelRegion,
     Reference,
+    Statement,
     Symbol,
     block_reads,
     block_writes,
@@ -36,7 +39,11 @@ from compiler.ir import (
 from compiler.ir.integers import INTEGER_MAX
 
 
-def _substitute(value, bindings: dict[Symbol, Symbol | Expr]):
+@overload
+def _substitute(value: Block, bindings: Mapping[Symbol, Symbol | Expr]) -> Block: ...
+@overload
+def _substitute(value: object, bindings: Mapping[Symbol, Symbol | Expr]) -> object: ...
+def _substitute(value: object, bindings: Mapping[Symbol, Symbol | Expr]) -> object:
     """Rename identities or translate reads without putting expressions in declarations."""
     if isinstance(value, Reference):
         mapped = bindings.get(value.symbol)
@@ -46,7 +53,7 @@ def _substitute(value, bindings: dict[Symbol, Symbol | Expr]):
         return mapped if isinstance(mapped, Symbol) else value
     if isinstance(value, tuple):
         return tuple(_substitute(item, bindings) for item in value)
-    if is_dataclass(value):
+    if is_dataclass(value) and not isinstance(value, type):
         return replace(
             value, **{field.name: _substitute(getattr(value, field.name), bindings) for field in fields(value)}
         )
@@ -60,7 +67,7 @@ def _constant_step(loop: Loop) -> int | None:
 def _domain_bindings(left: ParallelRegion, right: ParallelRegion) -> dict[Symbol, Expr] | None:
     if len(left.loops) != len(right.loops):
         return None
-    bindings = {}
+    bindings: dict[Symbol, Expr] = {}
     mapped = {loop.iterator for loop in (*left.loops, *right.loops)}
     for a, b in zip(left.loops, right.loops, strict=True):
         stride = _constant_step(a)
@@ -83,7 +90,7 @@ def _domain_bindings(left: ParallelRegion, right: ParallelRegion) -> dict[Symbol
         # between two distant origins or generalize this to runtime trip counts.
         if stride != 1:
             return None
-        symbols = set().union(*(referenced_symbols(bound) for bound in bounds))
+        symbols = set[Symbol]().union(*(referenced_symbols(bound) for bound in bounds))
         environment = {symbol: Affine(terms=((f"s{symbol.id}", 1),)) for symbol in symbols}
         try:
             widths = [affine_expression(loop.upper, environment, {}, loop.location).add(
@@ -103,7 +110,7 @@ def _domain_bindings(left: ParallelRegion, right: ParallelRegion) -> dict[Symbol
     return bindings
 
 
-def _can_hoist(assignments: tuple, crossed: Loop) -> bool:
+def _can_hoist(assignments: Sequence[Statement], crossed: Statement) -> bool:
     reads = statement_reads(crossed)
     writes = block_writes(Block((crossed,)))
     for assignment in assignments:
@@ -120,7 +127,7 @@ def _can_hoist(assignments: tuple, crossed: Loop) -> bool:
     return True
 
 
-def _merge(left: ParallelRegion, right: ParallelRegion, bindings: dict[Symbol, Expr]) -> Loop:
+def _merge(left: ParallelRegion, right: ParallelRegion, bindings: Mapping[Symbol, Expr]) -> Loop:
     body = Block((*left.body.statements, *_substitute(right.body, bindings).statements))
     for loop in reversed(left.loops):
         merged = replace(loop, body=body)
@@ -132,7 +139,7 @@ def _regions(plan: ExecutionPlan) -> dict[int, ParallelRegion]:
     return {id(region.loops[0]): region for region in plan.regions}
 
 
-def _host_blocks(block: Block):
+def _host_blocks(block: Block) -> Iterator[Block]:
     """Visit host branch bodies, never the bodies of loops."""
     yield block
     for statement in block.statements:
@@ -141,7 +148,7 @@ def _host_blocks(block: Block):
             yield from _host_blocks(statement.else_body)
 
 
-def _candidate_pairs(block: Block, regions: dict[int, ParallelRegion]):
+def _candidate_pairs(block: Block, regions: Mapping[int, ParallelRegion]) -> Iterator[tuple[Block, int, int]]:
     for current in _host_blocks(block):
         statements = current.statements
         for index, statement in enumerate(statements):
@@ -158,7 +165,7 @@ def _replace_host_block(block: Block, old: Block, new: Block) -> Block:
     """Replace one branch while retaining all unaffected source-loop identities."""
     if block is old:
         return new
-    statements = []
+    statements: list[Statement] = []
     changed = False
     for statement in block.statements:
         if isinstance(statement, If):
@@ -172,10 +179,9 @@ def _replace_host_block(block: Block, old: Block, new: Block) -> Block:
 
 
 def optimize_function(
-    function: FunctionIR, *, options: CompilerOptions | None = None
+    function: FunctionIR, *, options: CompilerOptions = DEFAULT_OPTIONS
 ) -> tuple[FunctionIR, ExecutionPlan]:
     """Return a transformed function and freshly checked execution plan."""
-    options = options or CompilerOptions()
     plan = build_execution_plan(function, options=options)
     if not options.opt_level:
         return function, replace(plan, reports=(*plan.reports, "optimization: disabled (source regions retained)"))
@@ -220,7 +226,7 @@ def optimize_function(
                 continue
             fused = _merge(left, right, bindings)
             candidate_block = Block((*statements[:index], *setup, fused, *statements[next_index + 1 :]))
-            candidate = replace(function, body=_replace_host_block(function.body, block, candidate_block))
+            candidate: FunctionIR = replace(function, body=_replace_host_block(function.body, block, candidate_block))
             try:
                 checked = build_execution_plan(candidate, options=options)
             except ParallelizationError as error:

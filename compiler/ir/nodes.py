@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -169,7 +170,7 @@ class FunctionIR:
     requires_numerical_environment: bool = False
 
 
-def walk_expr(expression: Expr):
+def walk_expr(expression: Expr) -> Iterator[Expr]:
     """Yield expression nodes in source order, including the root."""
     yield expression
     if isinstance(expression, Binary):
@@ -202,7 +203,7 @@ def statement_reads(statement: Statement) -> frozenset[Symbol]:
             | block_reads(statement.then_body)
             | block_reads(statement.else_body)
         )
-    step_reads = referenced_symbols(statement.step) if not isinstance(statement.step, int) else frozenset()
+    step_reads = referenced_symbols(statement.step) if not isinstance(statement.step, int) else frozenset[Symbol]()
     return (
         referenced_symbols(statement.lower)
         | referenced_symbols(statement.upper)
@@ -246,7 +247,7 @@ def format_ir(function: FunctionIR) -> str:
             return f"({expr.operator}{expression(expr.operand)})"
         return f"({expression(expr.left)} {expr.operator} {expression(expr.right)})"
 
-    def block(value: Block, depth: int):
+    def block(value: Block, depth: int) -> Iterator[str]:
         for statement in value.statements:
             prefix = "  " * depth
             if isinstance(statement, Assignment):

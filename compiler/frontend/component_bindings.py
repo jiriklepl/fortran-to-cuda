@@ -9,14 +9,22 @@ and expression selectors deliberately retain an explicit source boundary.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from copy import copy
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, TypedDict, overload
 
 from fparser.two.utils import Base
 
 from compiler.frontend.syntax import children_of, declared_type, kind_of
 from compiler.ir import CompilationError, SourceLocation
 from compiler.ir.integers import fits_integer
+
+if TYPE_CHECKING:
+    from compiler.frontend.source_effects import Binding, BindingRecord, Routine, Scope, SourceEffects
+
+# A component declaration of a derived type: its type specification, its attributes and its entity.
+_Member = tuple[Base, tuple[Base, ...], Base]
 
 
 class ComponentAccessUnsupported(CompilationError):
@@ -30,31 +38,42 @@ class ComponentStorageUnsupported(CompilationError):
 @dataclass(frozen=True)
 class ComponentSchema:
     name: str
-    scope: object = field(compare=False, repr=False)
-    node: object = field(compare=False, repr=False)
-    members: dict = field(compare=False, repr=False)
+    scope: Scope = field(compare=False, repr=False)
+    node: Base = field(compare=False, repr=False)
+    members: dict[str, _Member] = field(compare=False, repr=False)
     private: bool = False
     reason: str | None = None
 
 
+class ComponentAccessRecord(TypedDict):
+    """What ``ComponentAccess.public`` reports of an access."""
+
+    resource: str
+    object_resource: str
+    component_path: list[str]
+    source_selector: str
+    descriptor: BindingRecord
+    evaluation: str
+
+
 @dataclass(frozen=True)
 class ComponentAccess:
-    binding: object = field(compare=False, repr=False)
-    root_binding: object = field(compare=False, repr=False)
-    selector: object = field(compare=False, repr=False)
+    binding: Binding = field(compare=False, repr=False)
+    root_binding: Binding = field(compare=False, repr=False)
+    selector: Base = field(compare=False, repr=False)
     path: tuple[str, ...] = ()
-    indices: tuple[object, ...] = field(default=(), compare=False, repr=False)
+    indices: tuple[Base, ...] = field(default=(), compare=False, repr=False)
 
-    def public(self):
+    def public(self) -> ComponentAccessRecord:
         return {"resource": self.binding.root, "object_resource": self.root_binding.root,
                 "component_path": list(self.path), "source_selector": str(self.selector),
                 "descriptor": self.binding.public(),
                 "evaluation": "original reached source point; no selector evaluation during analysis"}
 
 
-def register_types(analysis, scope, spec):
+def register_types(analysis: SourceEffects, scope: Scope, spec: Base | None) -> None:
     """Retain schemas, including unsupported fields, without global rejection."""
-    schemas = {}
+    schemas: dict[str, ComponentSchema] = {}
     for node in children_of(spec):
         if kind_of(node) != "Derived_Type_Def":
             continue
@@ -68,6 +87,7 @@ def register_types(analysis, scope, spec):
             scope.access.setdefault(name, "public" in flags)
         reason = ("parameterized or extended derived types require a complete field-layout proof"
                   if parameters is not None or any(flag.startswith("extends") for flag in flags) else None)
+        members: dict[str, _Member]
         members, private = {}, False
         for part in children_of(node):
             if kind_of(part) in {"Private_Components_Stmt", "Private_Stmt"}:
@@ -88,15 +108,16 @@ def register_types(analysis, scope, spec):
     scope.component_types = schemas
 
 
-def _schema(analysis, scope, name, visited=frozenset()):
-    name = str(name).lower()
+def _schema(analysis: SourceEffects, scope: Scope, name: str,
+            visited: frozenset[tuple[int, str]] = frozenset()) -> ComponentSchema | None:
+    name = name.lower()
     key = id(scope), name
-    if scope is None or key in visited:
+    if key in visited:
         return None
     local = getattr(scope, "component_types", {}).get(name)
     if local is not None:
         return local
-    found = []
+    found: list[ComponentSchema] = []
     sources = analysis.use_sources(scope, name)
     if sources is None:
         return None
@@ -117,12 +138,13 @@ def _schema(analysis, scope, name, visited=frozenset()):
     return _schema(analysis, scope.parent, name, visited | {key}) if scope.parent else None
 
 
-def _typename(dtype):
+def _typename(dtype: Base | str) -> str | None:
     match = re.fullmatch(r"type\s*\(\s*([a-z][a-z0-9_]*)\s*\)", str(dtype).lower())
     return match.group(1) if match else None
 
 
-def _field_binding(analysis, scope, parent, member, node, *, consumer_scope=None):
+def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, member: str, node: Base, *,
+                   consumer_scope: Scope) -> tuple[Binding, Scope]:
     from compiler.frontend.source_effects import Binding
 
     typename = _typename(parent.dtype)
@@ -136,7 +158,7 @@ def _field_binding(analysis, scope, parent, member, node, *, consumer_scope=None
         raise CompilationError("source component declaration is unavailable: " + member)
     dtype, attributes, entity = declaration
     flags = frozenset(str(item).split("(")[0].lower() for item in attributes)
-    if (schema.private or "private" in flags) and (consumer_scope or scope).module != schema.scope.module:
+    if (schema.private or "private" in flags) and consumer_scope.module != schema.scope.module:
         raise CompilationError("source component is private in its defining module: " + member)
     if flags & {"pointer", "allocatable", "volatile", "asynchronous"}:
         raise ComponentStorageUnsupported("source component association or lifetime is uncertain: " + member)
@@ -157,7 +179,7 @@ def _field_binding(analysis, scope, parent, member, node, *, consumer_scope=None
     dimension = next((item.items[1] for item in attributes if kind_of(item) == "Dimension_Component_Attr_Spec"), None)
     shape = entity.items[1] if entity.items[1] is not None else dimension
     axes = tuple(children_of(shape))
-    lowers = []
+    lowers: list[str] = []
     for axis in axes:
         if kind_of(axis) != "Explicit_Shape_Spec":
             raise CompilationError("source component requires fixed explicit extents: " + member)
@@ -179,7 +201,7 @@ def _field_binding(analysis, scope, parent, member, node, *, consumer_scope=None
     return binding, schema.scope
 
 
-def _element_field(analysis, scope, node):
+def _element_field(analysis: SourceEffects, scope: Scope, node: Base) -> ComponentAccess:
     """``objects(i)%field``: one numeric field of the elements of a rank-one array of derived type.
 
     The field of all elements is one array resource, ``objects%field``, with the
@@ -212,9 +234,15 @@ def _element_field(analysis, scope, node):
     return ComponentAccess(binding, root, node, (str(member).lower(),), indices)
 
 
-def component_access(analysis, scope, node):
+def component_access(analysis: SourceEffects, scope: Scope, node: Base) -> ComponentAccess | None:
+    """What a component reference (a ``Data_Ref``) accesses; None for any other node."""
     if kind_of(node) != "Data_Ref":
         return None
+    return _component_access(analysis, scope, node)
+
+
+def _component_access(analysis: SourceEffects, scope: Scope, node: Base) -> ComponentAccess:
+    """What a ``Data_Ref`` accesses."""
     parts = tuple(node.items)
     if (getattr(analysis, '_native_metadata', False) and parts and kind_of(parts[0]) == 'Part_Ref'):
         from compiler.frontend.native_metadata import access
@@ -234,6 +262,8 @@ def component_access(analysis, scope, node):
     # declared type need not be visible (and can be shadowed) at the use site.
     # Resolve the type in the original declaration's scope, while retaining
     # the consumer scope for private-component access checks.
+    path: list[str]
+    indices: tuple[Base, ...]
     current, defining_scope, path, indices = root, root.declaring_scope or scope, [], ()
     for index, part in enumerate(parts[1:], 1):
         if current.rank:
@@ -255,21 +285,25 @@ def component_access(analysis, scope, node):
     return ComponentAccess(current, getattr(root, "component_object", root), node, tuple(path), indices)
 
 
-def resolve_binding(analysis, scope, node):
+def resolve_binding(analysis: SourceEffects, scope: Scope, node: Base) -> Binding | None:
     access = component_access(analysis, scope, node)
     return access.binding if access is not None else None
 
 
-def source_scope_for(analysis, node, default=None):
-    registered = getattr(analysis, "_source_scopes", {}).get(id(node))
+@overload
+def source_scope_for(analysis: SourceEffects, node: Base, default: Scope) -> Scope: ...
+@overload
+def source_scope_for(analysis: SourceEffects, node: Base, default: None = None) -> Scope | None: ...
+def source_scope_for(analysis: SourceEffects, node: Base, default: Scope | None = None) -> Scope | None:
+    registered = analysis._source_scopes.get(id(node))
     return registered if registered is not None else default
 
 
-def register_associates(analysis, routine):
+def register_associates(analysis: SourceEffects, routine: Routine) -> None:
     """Index lexical scopes; an ASSOCIATE with a selector that is not a plain scalar variable gets none."""
     from compiler.frontend.source_effects import Scope
 
-    def visit(node, scope, path):
+    def visit(node: Base, scope: Scope, path: tuple[int, ...]) -> None:
         analysis._source_scopes[id(node)] = scope
         if kind_of(node) == "Block_Construct":
             child = Scope(scope.module, scope.path, node, scope)
@@ -307,7 +341,7 @@ def register_associates(analysis, routine):
                             raise CompilationError("source ASSOCIATE selector is unresolved")
                         access = ComponentAccess(binding, getattr(binding, "component_object", binding), selector)
                     elif kind_of(selector) == "Data_Ref":
-                        access = component_access(analysis, scope, selector)
+                        access = _component_access(analysis, scope, selector)
                     else:
                         raise CompilationError("source ASSOCIATE requires an original scalar variable selector")
                     binding = access.binding
@@ -330,7 +364,8 @@ def register_associates(analysis, routine):
             if header is not None:
                 # What an alias stands for is not followed here. Inside the construct it resolves to nothing,
                 # so a statement that names it is not taken to name what the enclosing scope calls so.
-                child.bindings = {str(association.items[0]).lower(): None
+                # Their bindings are None, which only ``_binding`` reads; the bindings of other scopes are bindings.
+                child.bindings = {str(association.items[0]).lower(): None  # pyright: ignore[reportAttributeAccessIssue]
                                   for association in children_of(header.items[1])}
                 for index, item in enumerate(children_of(node)):
                     visit(item, scope if item is header else child, (*path, index))
@@ -343,12 +378,14 @@ def register_associates(analysis, routine):
         visit(routine.execution, routine.scope, ())
 
 
-def references(analysis, scope, node):
-    """Yield whole resolved references; field names are never variable names."""
+def references(analysis: SourceEffects, scope: Scope, node: Base | None) -> Iterator[tuple[Binding, Base]]:
+    """Yield whole resolved references; field names are never variable names. An absent node has none."""
+    if node is None:
+        return
     scope = source_scope_for(analysis, node, scope)
     kind = kind_of(node)
     if kind == "Data_Ref":
-        access = component_access(analysis, scope, node)
+        access = _component_access(analysis, scope, node)
         yield access.binding, node
         for index in access.indices:
             yield from references(analysis, scope, index)

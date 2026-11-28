@@ -13,7 +13,9 @@ stores give conservative boxes: uploading the write boxes preserves holes.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from typing import overload
 
 from compiler.analysis.dependence import Affine, affine_expression
 from compiler.ir import (
@@ -169,7 +171,11 @@ def _canonical(expression: Expr, parameters: frozenset[Symbol]) -> Expr:
     return result
 
 
-def _resolve(expression: Expr, definitions: dict[Symbol, Expr]) -> Expr:
+@overload
+def _resolve(expression: ArrayAccess, definitions: Mapping[Symbol, Expr]) -> ArrayAccess: ...
+@overload
+def _resolve(expression: Expr, definitions: Mapping[Symbol, Expr]) -> Expr: ...
+def _resolve(expression: Expr, definitions: Mapping[Symbol, Expr]) -> Expr:
     if isinstance(expression, Reference):
         return definitions.get(expression.symbol, expression)
     if isinstance(expression, Unary):
@@ -184,7 +190,9 @@ def _resolve(expression: Expr, definitions: dict[Symbol, Expr]) -> Expr:
     return expression
 
 
-def _index_terms(expression, iterators, parameters):
+def _index_terms(
+    expression: Expr, iterators: Mapping[Symbol, int], parameters: frozenset[Symbol]
+) -> tuple[dict[int, int], Expr] | None:
     """Extract physical iterator coefficients, retaining invariant offsets."""
     if _safe_query(expression, parameters):
         return {}, _canonical(expression, parameters)
@@ -220,10 +228,10 @@ def _index_terms(expression, iterators, parameters):
     return None
 
 
-def _access_box(access, unit, parameters):
+def _access_box(access: ArrayAccess, unit: Unit, parameters: frozenset[Symbol]) -> Box | None:
     loops = unit.region.loops
     iterators = {loop.iterator: axis for axis, loop in enumerate(loops)}
-    mappings, lower, upper, used_axes = [], [], [], set()
+    mappings, lower, upper, used_axes = list[AxisMapping](), list[Expr](), list[Expr](), set[int]()
     for expression in access.indices:
         value = _index_terms(expression, iterators, parameters)
         if value is None or len(value[0]) > 1:
@@ -256,21 +264,21 @@ def _access_box(access, unit, parameters):
     return Box(tuple(lower), tuple(upper), tuple(mappings), (unit.index,))
 
 
-def _merge_boxes(boxes):
-    result: dict[tuple, Box] = {}
+def _merge_boxes(boxes: Iterable[Box]) -> tuple[Box, ...]:
+    result: dict[tuple[tuple[Expr, ...], tuple[Expr, ...], tuple[AxisMapping, ...]], Box] = {}
     for box in boxes:
         key = (box.lower, box.upper, box.axes)
         previous = result.get(key)
-        active = set(box.active_units) | (set(previous.active_units) if previous is not None else set())
+        active = set(box.active_units) | (set(previous.active_units) if previous is not None else set[int]())
         result[key] = replace(box, active_units=tuple(sorted(active)))
     return tuple(result.values())
 
 
-def _merge_footprints(footprints):
+def _merge_footprints(footprints: Iterable[Footprint]) -> tuple[Footprint, ...]:
     by_symbol: dict[Symbol, list[Footprint]] = {}
     for footprint in footprints:
         by_symbol.setdefault(footprint.symbol, []).append(footprint)
-    result = []
+    result: list[Footprint] = []
     for symbol, values in sorted(by_symbol.items(), key=lambda value: value[0].id):
         reasons = dict.fromkeys(value.reason for value in values if value.reason)
         result.append(
@@ -289,15 +297,17 @@ def _merge_footprints(footprints):
     return tuple(result)
 
 
-def _unit_footprints(unit, parameters):
+def _unit_footprints(unit: Unit, parameters: frozenset[Symbol]) -> Unit:
     accesses: list[Footprint] = []
     # A same-point read after an unconditional assignment in this iteration
     # consumes the value just produced by the kernel, not an incoming replica.
     # Keep exact expressions, not bounding boxes: reversed/shifted accesses can
     # cover the same rectangle while reading different iteration values.
-    defined_points = []
+    defined_points: list[ArrayAccess] = []
 
-    def record(access, kind, definitions, conditional, unknown):
+    def record(
+        access: ArrayAccess, kind: str, definitions: Mapping[Symbol, Expr], conditional: bool, unknown: bool
+    ) -> None:
         access = _resolve(access, definitions)
         box = None if unknown else _access_box(access, unit, parameters)
         reason = "retained-loop footprint" if unknown else "nonrectangular or non-affine physical subscript"
@@ -320,12 +330,14 @@ def _unit_footprints(unit, parameters):
         if not is_read and not conditional and not unknown and box and access not in defined_points:
             defined_points.append(access)
 
-    def reads(expression, definitions, conditional, unknown):
+    def reads(expression: Expr, definitions: Mapping[Symbol, Expr], conditional: bool, unknown: bool) -> None:
         for node in walk_expr(expression):
             if isinstance(node, ArrayAccess):
                 record(node, "read", definitions, conditional, unknown)
 
-    def visit(block, definitions, conditional=False, unknown=False):
+    def visit(
+        block: Block, definitions: Mapping[Symbol, Expr], conditional: bool = False, unknown: bool = False
+    ) -> dict[Symbol, Expr]:
         definitions = dict(definitions)
         for statement in block.statements:
             if isinstance(statement, Assignment):
@@ -377,7 +389,7 @@ def _unit_footprints(unit, parameters):
     return replace(unit, footprints=_merge_footprints(accesses))
 
 
-def _protected_scalar_inputs(region, parameters):
+def _protected_scalar_inputs(region: ParallelRegion, parameters: frozenset[Symbol]) -> tuple[set[Symbol], set[Symbol]]:
     """Find inputs the numerical value ABI would read before native control.
 
     Positive queries imply an active mapped domain, so its headers and straight
@@ -386,22 +398,22 @@ def _protected_scalar_inputs(region, parameters):
     original native guards. This intentionally avoids reasoning about predicates
     or proving that a retained loop executes at least once.
     """
-    unconditional, protected = set(), set()
+    unconditional, protected = set[Symbol](), set[Symbol]()
 
-    def reads(expression, guarded):
+    def reads(expression: Expr, guarded: bool) -> None:
         target = protected if guarded else unconditional
         target.update(
             node.symbol for node in walk_expr(expression)
             if isinstance(node, Reference) and node.symbol in parameters and not node.symbol.rank
         )
 
-    def header(loop, guarded):
+    def header(loop: Loop, guarded: bool) -> None:
         reads(loop.lower, guarded)
         reads(loop.upper, guarded)
         if not isinstance(loop.step, int):
             reads(loop.step, guarded)
 
-    def visit(block, guarded=False):
+    def visit(block: Block, guarded: bool = False) -> None:
         for statement in block.statements:
             if isinstance(statement, Assignment):
                 reads(statement.value, guarded)

@@ -1,17 +1,22 @@
 """Whether two array sections with symbolic bounds must share an element."""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+
 import islpy as isl
 
-from compiler.ir import Binary, Literal, Reference, ScalarType, Size, Unary
+from compiler.ir import Binary, Expr, Literal, Reference, ScalarType, Size, Unary
+from compiler.offload.analysis import Box
+
+_Terms = dict[str | None, int]
 
 
 class _NotAffine(Exception):
     pass
 
 
-def _affine(expression):
+def _affine(expression: Expr) -> _Terms:
     """An integer expression as ``{name: coefficient}``; the constant has the name None."""
-    if isinstance(expression, int):
-        return {None: expression}
     if isinstance(expression, Literal) and expression.dtype is ScalarType.INTEGER:
         return {None: int(expression.value)}
     if isinstance(expression, Reference) and expression.symbol.dtype is ScalarType.INTEGER and not expression.symbol.rank:
@@ -34,16 +39,16 @@ def _affine(expression):
     raise _NotAffine
 
 
-def _difference(upper, lower):
+def _difference(upper: Expr, lower: Expr) -> _Terms:
     high, low = _affine(upper), _affine(lower)
     return {name: high.get(name, 0) - low.get(name, 0) for name in {*high, *low}}
 
 
-def _nonnegative(terms):
+def _nonnegative(terms: Mapping[str | None, int]) -> str:
     return " + ".join(f"{value}" if name is None else f"{value}*{name}" for name, value in terms.items()) + " >= 0"
 
 
-def must_overlap(first, second, nonempty=()):
+def must_overlap(first: Box, second: Box, nonempty: Iterable[tuple[Expr, Expr]] = ()) -> bool:
     """Whether the boxes ``first`` and ``second`` of one array share an element whatever their bounds are.
 
     ``nonempty`` lists ``(lower, upper)`` ranges known to hold a value, as the
@@ -53,7 +58,7 @@ def must_overlap(first, second, nonempty=()):
     """
     try:
         facts = [_difference(upper, lower) for lower, upper in nonempty]
-        wanted = []
+        wanted: list[_Terms] = []
         for dimension in range(len(first.lower)):
             wanted.append(_difference(second.upper[dimension], first.lower[dimension]))
             wanted.append(_difference(first.upper[dimension], second.lower[dimension]))

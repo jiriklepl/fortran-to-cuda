@@ -9,10 +9,15 @@ publishes its device values first unless the caller supplies its own text.
 This module infers no effects and grants no activation: both stay with the
 caller.
 """
+from __future__ import annotations
+
 import json
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from types import MappingProxyType
+from typing import Any
 
 _BIND = {("real", 8): "bind_real64", ("real", 4): "bind_real32", ("integer", 4): "bind_integer32"}
 
@@ -32,8 +37,8 @@ class ResidentDomain:
     prefix: str = "fort"
 
 
-def _identity(path):
-    path = Path(path).resolve(strict=True)
+def _identity(path: Path) -> dict[str, str]:
+    path = path.resolve(strict=True)
     return {"path": str(path), "sha256": sha256(path.read_bytes()).hexdigest()}
 
 
@@ -42,7 +47,8 @@ _FIELD = {("real", 8): "FORT_SCOPE_REAL64", ("real", 4): "FORT_SCOPE_REAL32", ("
           ("logical", 4): "FORT_SCOPE_INTEGER32"}
 
 
-def _distinct_check(requirements, number, domain, indent):
+def _distinct_check(requirements: Sequence[Mapping[str, Any]], number: int, domain: ResidentDomain,
+                    indent: str) -> list[str]:
     """Fortran that clears the ``distinct`` flag unless the subscript tuples of one array name each element once.
 
     ``requirements`` are all those of the array: its tuples are marked in one
@@ -69,7 +75,12 @@ def _distinct_check(requirements, number, domain, indent):
     return [indent + line for line in lines]
 
 
-def entry_call_block(region, entry, domain, held=None):
+# No array of which the domain already holds a handle.
+_NOTHING_HELD: Mapping[tuple[str, str], str] = MappingProxyType({})
+
+
+def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain: ResidentDomain,
+                     held: Mapping[tuple[str, str], str] = _NOTHING_HELD) -> str:
     """The block that replaces one compiled span; ``@ORIGINAL@`` marks the native statements.
 
     ``held`` maps ``(procedure, array name)`` to an expression for a handle the
@@ -90,10 +101,15 @@ def entry_call_block(region, entry, domain, held=None):
     written = set(region.get("written_resources", ()))
     structures, checks = region.get("structures", ()), region.get("injective", ())
     # One mask per array written through index values, shared by all its subscript tuples.
-    checked_arrays = {}
+    checked_arrays: dict[str, list[Mapping[str, Any]]] = {}
     for check in checks:
         checked_arrays.setdefault(check["resource"], []).append(check)
-    actual, registration, handles, plain, by_resource, kinds = {}, [], [], [], {}, set()
+    actual: dict[str, str] = {}
+    registration: list[str] = []
+    handles: list[str] = []
+    plain: list[str] = []
+    by_resource: dict[str, str] = {}
+    kinds: set[str] = set()
     spelled = region.get("spelled", {})
     for parameter in region["parameters"]:
         binding = bindings[parameter["resource"]]
@@ -104,7 +120,7 @@ def entry_call_block(region, entry, domain, held=None):
         name = owner + declared[len(declared.split("%", 1)[0]):]
         if parameter["lower_bound_dimension"] is not None:
             actual[parameter["name"]] = f"lbound({owner},{parameter['lower_bound_dimension']})"
-        elif parameter["rank"] and (region["procedure"], declared.lower()) in (held or {}):
+        elif parameter["rank"] and (region["procedure"], declared.lower()) in held:
             actual[parameter["name"]] = held[region["procedure"], declared.lower()]
         elif parameter["rank"]:
             handle = f"{domain.prefix}_handle_{parameter['name']}"
@@ -203,13 +219,13 @@ def entry_call_block(region, entry, domain, held=None):
 _OPENING = {"group", "If_Then_Stmt", "Else_If_Stmt", "Associate_Stmt"}
 
 
-def published_native_block(domain):
+def published_native_block(domain: ResidentDomain) -> str:
     """A rejected span: publish the domain's device values, then run the original statements."""
     return (f"    block\n      use {domain.module}, only: {domain.object}\n"
             f"      if ({domain.object}%active) call {domain.object}%publish()\n@ORIGINAL@\n    end block\n")
 
 
-def may_be_kept(resource, bound):
+def may_be_kept(resource: str, bound: Collection[str]) -> bool:
     """Whether an array that host code names may be one that entries keep on the device.
 
     ``bound`` holds the resources entries bind. A dummy argument is known by
@@ -220,12 +236,12 @@ def may_be_kept(resource, bound):
     return resource in bound or resource.startswith("argument::") or _holds_fields(resource, bound)
 
 
-def _holds_fields(resource, bound):
+def _holds_fields(resource: str, bound: Iterable[str]) -> bool:
     """Whether entries bind a field of the array of derived type ``resource``."""
     return any(item.startswith(resource + "%") for item in bound)
 
 
-def host_access_block(code, bound, domain):
+def host_access_block(code: Mapping[str, Any], bound: Collection[str], domain: ResidentDomain) -> str | None:
     """The block around host statements that touch arrays entries keep on the device.
 
     ``code`` describes the statements as the export does: their ``arrays``
@@ -272,11 +288,11 @@ def host_access_block(code, bound, domain):
         if opening:
             body = [*body[:3], body[4]]
     else:
-        def handles(items):
+        def handles(items: Iterable[Mapping[str, Any]]) -> str:
             # Asked of the domain, not registered: an array no entry has used yet has nothing on the device.
             return ", &\n".join(f"{margin}      {domain.object}%held({item['name']})" for item in items)
 
-        def calls(action, items, when):
+        def calls(action: str, items: Sequence[Mapping[str, Any]], when: Mapping[int | None, str]) -> list[str]:
             """One call for the arrays that always exist, and one each for those that may not."""
             groups = [[item for item in items if not item.get("exists")],
                       *([item] for item in items if item.get("exists"))]
@@ -311,16 +327,16 @@ def host_access_block(code, bound, domain):
     return "\n".join(body) + "\n"
 
 
-def _on_shared_lines(statements):
+def _on_shared_lines(statements: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """Host statements that stand on the same source lines as one: their block goes around those lines once."""
     order = ("read", "write", "release")
-    merged = []
+    merged: list[Mapping[str, Any]] = []
     for statement in sorted(statements, key=lambda item: (item["source"], item["first_line"], item["last_line"])):
         last = merged[-1] if merged else None
         if last is None or last["source"] != statement["source"] or statement["first_line"] > last["last_line"]:
             merged.append(statement)
             continue
-        both = {**last, "last_line": max(last["last_line"], statement["last_line"]),
+        both: dict[str, Any] = {**last, "last_line": max(last["last_line"], statement["last_line"]),
                 # A statement that opens a construct still cannot have anything handed back after it.
                 "kind": next((item["kind"] for item in (last, statement) if item.get("kind") in _OPENING), "statements"),
                 "leaves": bool(last.get("leaves") or statement.get("leaves")),
@@ -329,7 +345,7 @@ def _on_shared_lines(statements):
         for key in ("condition", "action", "condition_names", "runs", "arrays"):
             both.pop(key, None)
         if "arrays" in last and "arrays" in statement:
-            arrays = {}
+            arrays: dict[str, Mapping[str, Any]] = {}
             for item in (*last["arrays"], *statement["arrays"]):
                 known = arrays.get(item["resource"])
                 if known is None or order.index(item["access"]) > order.index(known["access"]):
@@ -339,7 +355,10 @@ def _on_shared_lines(statements):
     return merged
 
 
-def splice_resident_entries(packages, directory, *, domain, native=None, held=None, host=()):
+def splice_resident_entries(packages: Sequence[Mapping[str, Any]], directory: Path, *, domain: ResidentDomain,
+                            native: Callable[[dict[str, Any], str], str | None] | None = None,
+                            held: Mapping[tuple[str, str], str] = _NOTHING_HELD,
+                            host: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Write each source with its compiled spans replaced by entry calls.
 
     ``packages`` are records from ``compile_resident_entries``. A rejected span
@@ -354,9 +373,10 @@ def splice_resident_entries(packages, directory, *, domain, native=None, held=No
     are checked against the hashes the export recorded. Writes and returns
     ``source-edits.json``.
     """
-    directory = Path(directory).resolve()
+    directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
-    edits, expected = {}, {}
+    edits: dict[str, list[tuple[int, int, str, dict[str, Any] | None, str | None]]] = {}
+    expected: dict[str, str] = {}
     bound = {resource["resource"] for package in packages for item in package["entries"]
              for resource in item["region"]["resources"] if resource.get("rank", 1)}
     for statement in _on_shared_lines(host):
@@ -381,7 +401,7 @@ def splice_resident_entries(packages, directory, *, domain, native=None, held=No
             if block is not None or native is not None:
                 edits.setdefault(region["source"], []).append(
                     (region["first_line"], region["last_line"], block or "@ORIGINAL@\n", region, region.get("action")))
-    records = []
+    records: list[dict[str, Any]] = []
     for source, replacements in edits.items():
         path = Path(source)
         if _identity(path)["sha256"] != expected[source]:

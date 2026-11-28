@@ -83,6 +83,7 @@ def test_direct_extraction_cannot_skip_effect_or_branch_boundaries(tmp_path, bod
     export(tmp_path, body)
     analysis = SourceEffects([tmp_path / "input.f90"])
     routine = analysis.routines["grouped::step"]
+    assert routine.execution is not None
     loops = tuple(item for item in walk(routine.execution) if kind_of(item) == "Block_Nonlabel_Do_Construct")
     with pytest.raises(CompilationError, match="consecutive original sibling loops"):
         extract_region(analysis, routine, loops)

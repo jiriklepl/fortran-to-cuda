@@ -1,4 +1,5 @@
 """Resident comparison preserves diagnostic and timing evidence boundaries."""
+import argparse
 import importlib.util
 import json
 from array import array
@@ -375,7 +376,7 @@ def test_doctor_checks_explicit_fortran_not_ambient_fc(monkeypatch):
     monkeypatch.setattr(workflow.shutil, "which", lambda name: None if name == "missing-ambient-compiler" else name)
     monkeypatch.setattr(workflow.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(stdout="sm_86"))
     monkeypatch.setattr(gpu_toolchain, "discover_toolchain", lambda **_kwargs: {"nvcc": "nvcc"})
-    args = SimpleNamespace(nvcc="nvcc", cuda_host="g++-14", arch="auto", gpu=None)
+    args = argparse.Namespace(nvcc="nvcc", cuda_host="g++-14", arch="auto", gpu=None)
     result = workflow.doctor(args, require_gpu=True, fortran="explicit-fortran")
     assert result["tools"]["explicit-fortran"]["path"] == "explicit-fortran"
 

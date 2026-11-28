@@ -30,10 +30,19 @@ def fortran_compiler():
     return shutil.which("gfortran-15") or shutil.which("gfortran")
 
 
+def required_fortran():
+    """The Fortran compiler, for a test that its module or marker skips without one."""
+    fortran = fortran_compiler()
+    if fortran is None:
+        pytest.skip("GNU Fortran is required for preprocessing")
+    return fortran
+
+
 def cuda_toolchain():
     """The CUDA, C++ and Fortran compilers and the device's architecture; skips the test that lacks one."""
     nvcc, host, fortran = shutil.which("nvcc"), shutil.which("g++-14") or shutil.which("g++"), fortran_compiler()
-    if not all((nvcc, host, fortran, shutil.which("cmake"), shutil.which("ninja"), shutil.which("nvidia-smi"))):
+    if nvcc is None or host is None or fortran is None or not all(
+            (shutil.which("cmake"), shutil.which("ninja"), shutil.which("nvidia-smi"))):
         pytest.skip("CUDA, Fortran, CMake and Ninja are required")
     probe = subprocess.run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
                            capture_output=True, text=True, check=False)

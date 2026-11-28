@@ -15,7 +15,7 @@ The application's sources stay as they are. The format is documented in
 does.
 
 | Directory | Application | Source trees it needs |
-|---|---|---|
+| --- | --- | --- |
 | `cdu/` | The zonal momentum advection kernel of ELMM (four OpenMP loop nests), with a driver that times it | none: its sources are here |
 | `elmm/` | ELMM, a large-eddy simulation of the atmospheric boundary layer: 69 sources, about 270 entries | pinned ELMM, PoisFFT and VkFFT checkouts, and the `poisson-solver` submodule |
 | `polybench/` | PolyBench/Fortran 1.0: 30 programs, one kernel each, described by a generator | the suite's archive, pinned by its sha256 |

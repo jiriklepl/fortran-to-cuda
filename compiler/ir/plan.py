@@ -100,7 +100,7 @@ class ExecutionPlan:
 
     @property
     def regions(self) -> tuple[ParallelRegion, ...]:
-        result = []
+        result: list[ParallelRegion] = []
         for step in self.steps:
             if isinstance(step, ParallelRegion):
                 result.append(step)

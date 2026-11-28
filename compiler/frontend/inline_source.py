@@ -1,16 +1,18 @@
 """Lower compiler-owned source text with deterministic diagnostic identity."""
 
+from __future__ import annotations
+
 from fparser.common.readfortran import FortranStringReader
 from fparser.two.utils import FortranSyntaxError
 
 from compiler.frontend.lowering import _lower_tree
 from compiler.frontend.syntax import parser
-from compiler.ir import CompilationError, SourceLocation
+from compiler.ir import CompilationError, FunctionIR, SourceLocation
 
 
-def lower_source(source, entry, *, source_name):
+def lower_source(source: str, entry: str, *, source_name: str) -> FunctionIR:
     """Use the ordinary frontend without publishing a temporary source file."""
-    if not isinstance(source, str) or not isinstance(source_name, str) or not source_name:
+    if not source_name:
         raise CompilationError("compiler-owned source requires text and a stable source identity")
     try:
         tree = parser()(FortranStringReader(source, ignore_comments=False))

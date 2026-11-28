@@ -3,16 +3,20 @@
 ``lend_storage`` lets the domain lend the storage of temporary arrays;
 ``addressable_arrays`` gives the arrays a domain can bind the TARGET attribute.
 """
+from __future__ import annotations
+
 import re
+from collections.abc import Iterable, Mapping
 from hashlib import sha256
 
-from fparser.two.utils import walk
+from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import parse_fortran
+from compiler.frontend.syntax import item_span, parse_fortran
 from compiler.resident.procedures import procedures_of
+from compiler.scopes.resident_splice import ResidentDomain
 
 
-def lend_storage(text, domain, temporaries):
+def lend_storage(text: str, domain: ResidentDomain, temporaries: Mapping[str, Iterable[str]]) -> str:
     """Let the domain lend the storage of a procedure's temporary arrays.
 
     ``temporaries`` maps a procedure (``module::name``, as the export names
@@ -27,16 +31,17 @@ def lend_storage(text, domain, temporaries):
     """
     wanted = {procedure.lower(): {name.lower() for name in names} for procedure, names in temporaries.items()}
     lines = text.splitlines(keepends=True)
-    changes, done = [], {}
+    changes: list[tuple[int, int, str]] = []
+    done: dict[str, list[str]] = {}
 
-    def span(node):
-        return node.item.span
+    def span(node: Base) -> tuple[int, int]:
+        return item_span(node)
 
-    def margin(node):
+    def margin(node: Base) -> str:
         line = lines[span(node)[0] - 1]
         return line[:len(line) - len(line.lstrip())]
 
-    def block(node, calls):
+    def block(node: Base, calls: Iterable[str]) -> str:
         indent = margin(node)
         body = [f"{indent}block", f"{indent}  use, intrinsic :: iso_c_binding, only: c_int64_t",
                 f"{indent}  use {domain.module}, only: {domain.object}",
@@ -47,8 +52,8 @@ def lend_storage(text, domain, temporaries):
         names = wanted.get(scope.qualified)
         if not names:
             continue
-        found = {"declared": set(), "allocated": set(), "deallocated": set()}
-        local = []
+        found: dict[str, set[str]] = {"declared": set(), "allocated": set(), "deallocated": set()}
+        local: list[tuple[int, int, str]] = []
         for node in walk(scope.node):
             kind = type(node).__name__
             if kind == "Type_Declaration_Stmt":
@@ -70,7 +75,7 @@ def lend_storage(text, domain, temporaries):
                 objects = [item for item in walk(node) if type(item).__name__ == "Allocation"]
                 if not any(str(item.items[0]).lower() in names for item in objects):
                     continue
-                calls = []
+                calls: list[str] = []
                 for item in objects:
                     name = str(item.items[0])
                     bounds = [(str(axis.items[0]) if axis.items[0] is not None else "1", str(axis.items[1]))
@@ -101,7 +106,7 @@ def lend_storage(text, domain, temporaries):
     return "".join(lines)
 
 
-def addressable_arrays(text):
+def addressable_arrays(text: str) -> str:
     """Add TARGET to the arrays a residency domain can bind, so their C addresses are stable.
 
     Covers REAL, INTEGER and LOGICAL arrays and arrays of derived type declared
@@ -112,7 +117,7 @@ def addressable_arrays(text):
     """
     tree = parse_fortran(text)
     lines = text.splitlines(keepends=True)
-    changes = []
+    changes: list[tuple[int, int, str]] = []
     for node in walk(tree):
         if type(node).__name__ != "Type_Declaration_Stmt":
             continue
@@ -134,7 +139,7 @@ def addressable_arrays(text):
                 and type(getattr(parent, "parent", None)).__name__ == "Program"):
             # A dummy of an external procedure: with TARGET, every call would need an explicit interface.
             continue
-        first, last = node.item.span
+        first, last = item_span(node)
         before, after = str(node).split("::", 1)
         changes.append((first, last, before.rstrip() + ", TARGET ::" + after + "\n"))
     for first, last, replacement in sorted(changes, reverse=True):

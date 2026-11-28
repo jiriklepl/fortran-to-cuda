@@ -5,13 +5,22 @@ their original storage range with the scoped runtime before native execution,
 so an alias of an already managed numerical buffer closes ownership safely.
 """
 
+from __future__ import annotations
+
 from copy import copy
+from typing import TYPE_CHECKING
+
+from fparser.two.utils import Base
 
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
 
+if TYPE_CHECKING:
+    from compiler.frontend.component_bindings import ComponentAccess
+    from compiler.frontend.source_effects import Scope, SourceEffects
 
-def access(analysis, scope, node):
+
+def access(analysis: SourceEffects, scope: Scope, node: Base) -> ComponentAccess:
     from compiler.frontend.component_bindings import ComponentAccess, _field_binding
 
     parts = tuple(node.items)

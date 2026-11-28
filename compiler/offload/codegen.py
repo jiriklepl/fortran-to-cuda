@@ -1,11 +1,13 @@
 """Checked wide-arithmetic query expressions for generated entries."""
 
+from __future__ import annotations
+
 from compiler.emission.common.abi import dimension_name
-from compiler.ir import Binary, IntrinsicCall, Literal, Reference, Size, Unary
+from compiler.ir import Binary, Expr, IntrinsicCall, Literal, Reference, Size, Unary
 from compiler.ir.integers import integer_literal
 
 
-def query_expression(expression):
+def query_expression(expression: Expr) -> str:
     """Wide, total arithmetic for analyzer-approved physical/bound expressions."""
     if isinstance(expression, Literal):
         return f"({integer_literal(expression.value)}.0L)"

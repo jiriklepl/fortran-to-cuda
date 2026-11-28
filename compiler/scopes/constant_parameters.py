@@ -9,13 +9,15 @@ Values are never folded using Python floating-point arithmetic.
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from hashlib import sha256
+from typing import Any, overload
 
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base
 
-from compiler.frontend.source_effects import Binding
+from compiler.frontend.source_effects import Binding, Routine, Scope, SourceEffects
 from compiler.frontend.syntax import children_of, declared_type, kind_of, part_of
 from compiler.ir import CompilationError, SourceLocation
 from compiler.ir.integers import fits_integer, integer_text
@@ -36,7 +38,7 @@ class ConstantParameters:
     scalar_captures: tuple[Binding, ...] = ()
 
 
-def integer_constant(scope, value):
+def integer_constant(scope: Scope, value: Base) -> F.Level_2_Expr:
     """A default INTEGER constant expression of ``scope`` as the literal of its value."""
     result = scope.constant(value)
     if not fits_integer(result):
@@ -48,9 +50,10 @@ class _UnsupportedInitializer(CompilationError):
     """An original initializer is outside the outlined constant language."""
 
 
-def outline_constants(analysis, routine, bindings, occupied, fixed_shape):
+def outline_constants(analysis: SourceEffects, routine: Routine, bindings: Iterable[Binding], occupied: set[str],
+                      fixed_shape: Callable[[Routine, Binding], tuple[str, ...]]) -> ConstantParameters:
     """Resolve a bounded declaration closure through original lexical imports."""
-    selected = []
+    selected: list[Binding] = []
     for binding in bindings:
         if "parameter" not in binding.attributes:
             continue
@@ -68,11 +71,14 @@ def outline_constants(analysis, routine, bindings, occupied, fixed_shape):
         selected.append(binding)
     if not selected:
         return ConstantParameters({}, (), "")
-    names, ordered, active = {}, [], set()
-    captures, capture_authority = [], []
+    names: dict[str, str] = {}
+    ordered: list[tuple[str, str]] = []
+    active: set[str] = set()
+    captures: list[Binding] = []
+    capture_authority: list[str] = []
     visits = 0
 
-    def declaration(binding):
+    def declaration(binding: Binding) -> tuple[Scope, Base]:
         scope = binding.declaring_scope
         owner = getattr(scope, "qualified", getattr(scope, "module", None))
         procedure = analysis.numerical_helpers.get(owner)
@@ -105,7 +111,7 @@ def outline_constants(analysis, routine, bindings, occupied, fixed_shape):
                     return scope, entity.items[3].items[1]
         raise CompilationError("inline constant requires its original initializer")
 
-    def require(binding, depth):
+    def require(binding: Binding, depth: int) -> str:
         if binding.root in active or depth >= _DEPTH:
             raise CompilationError("inline constant closure is cyclic or exceeds the depth budget")
         if binding.root in names:
@@ -131,7 +137,13 @@ def outline_constants(analysis, routine, bindings, occupied, fixed_shape):
         ordered.append((binding.root, f"{dtype}, parameter :: {name}{dimensions} = {rendered}"))
         return name
 
-    def normalize(value, scope, depth):
+    @overload
+    def normalize(value: tuple[Any, ...], scope: Scope, depth: int) -> tuple[Any, ...]: ...
+
+    @overload
+    def normalize(value: object, scope: Scope, depth: int) -> object: ...
+
+    def normalize(value: object, scope: Scope, depth: int) -> object:
         nonlocal visits
         visits += 1
         if visits > _VISITS:
@@ -171,7 +183,7 @@ def outline_constants(analysis, routine, bindings, occupied, fixed_shape):
             result.items = normalize(value.items, scope, depth)
         return result
 
-    def capture(binding):
+    def capture(binding: Binding) -> None:
         if (binding.rank or "parameter" not in binding.attributes
                 or (binding.dtype, binding.kind) not in NUMERIC_TYPES):
             raise CompilationError("inline scalar PARAMETER requires its supported original numeric type")

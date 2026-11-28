@@ -1,21 +1,25 @@
 """Small compiler-owned identities for optional actual submission diagnostics."""
 
+from __future__ import annotations
+
 import json
+from collections.abc import Iterable, Mapping
 from hashlib import sha256
+from typing import Any
 
 
 class Provenance:
-    def __init__(self):
-        self.records = {}
+    def __init__(self) -> None:
+        self.records: dict[str, dict[str, Any]] = {}
 
-    def add(self, kind, **facts):
+    def add(self, kind: str, **facts: Any) -> str:
         record = {"kind": kind, **facts}
         identity = sha256(json.dumps({"schema_version": 1, **record}, sort_keys=True,
                                      separators=(",", ":")).encode()).hexdigest()
         self.records[identity] = {"id": identity, **record}
         return identity
 
-    def public(self, *, available=True, additional=()):
+    def public(self, *, available: bool = True, additional: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
         records = {**self.records}
         for mapping in additional:
             for record in mapping.get("records", ()):

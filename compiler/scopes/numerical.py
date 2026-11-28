@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from fparser.two import Fortran2003 as F
 
+from compiler.frontend.source_effects import Binding, Routine, Scope, SourceEffects
 from compiler.ir import CompilationError
 
 # The types an entry takes as arrays and scalar values: REAL of either kind and default INTEGER.
@@ -27,10 +28,8 @@ class Parameter:
     lower_bound_dimension: int | None = None
 
 
-def resource_binding(analysis, routine, resource):
+def resource_binding(analysis: SourceEffects, routine: Routine, resource: str) -> Binding:
     """Resolve a source resource through actual visible bindings, including aliases."""
-    if not isinstance(resource, str):
-        raise CompilationError("numerical source parameter needs a canonical resource")
     if "%" in resource:
         base, fields = resource.split("%", 1)
         owner = resource_binding(analysis, routine, base)
@@ -45,9 +44,9 @@ def resource_binding(analysis, routine, resource):
             raise CompilationError("numerical source resource is not an original argument: " + resource)
         return binding
     candidates = {resource.rsplit("::", 1)[-1]}
-    visited = set()
+    visited: set[str] = set()
 
-    def imported(module):
+    def imported(module: str) -> None:
         target = analysis.modules.get(module)
         if target is None or module in visited:
             return
@@ -57,7 +56,7 @@ def resource_binding(analysis, routine, resource):
         for name in target.wildcards:
             imported(name)
 
-    current = routine.scope
+    current: Scope | None = routine.scope
     while current:
         candidates.update(current.bindings)
         candidates.update(current.imports)

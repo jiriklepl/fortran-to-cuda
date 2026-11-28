@@ -1,14 +1,43 @@
 """Assemble packaged runtime units into the existing shared-header artifact."""
 
+from __future__ import annotations
+
 from hashlib import sha256
 from importlib.resources import files
+from typing import NotRequired, TypedDict
 
-from compiler.emission.numerical_contract import numerical_build_contract, numerical_source_prologue
+from compiler.emission.numerical_contract import NumericalContract, numerical_build_contract, numerical_source_prologue
+
+
+class RuntimeSource(TypedDict):
+    """A source file of the runtime that a consumer compiles."""
+
+    path: str
+    language: str
+    standard: NotRequired[str]
+    host_openmp: NotRequired[bool]
+    numerical_contract: NotRequired[NumericalContract]
+    module: NotRequired[str]
+
+
+class RuntimeManifest(TypedDict):
+    """The scoped runtime's files and the identity a consumer links once."""
+
+    schema_version: int
+    abi_version: int
+    runtime_id: str
+    link_once: bool
+    numerical_contract: NumericalContract
+    headers: list[str]
+    sources: list[RuntimeSource]
+    source_sha256: dict[str, str]
+    rectangle_limit: int
+    intersection_limit: int
 
 
 def read_common_header() -> str:
     """Keep a single distributable support header with separately maintained units."""
-    base = files(__package__).joinpath("templates").joinpath("common_functions.cuh").read_text(encoding="utf-8")
+    base = files(__spec__.parent).joinpath("templates").joinpath("common_functions.cuh").read_text(encoding="utf-8")
     runtime = files("compiler.runtime")
     units = runtime.joinpath("numeric.hpp").read_text(encoding="utf-8")
     units += "\n" + runtime.joinpath("floating_environment.hpp").read_text(encoding="utf-8")
@@ -17,7 +46,7 @@ def read_common_header() -> str:
     return numerical_source_prologue() + base.replace("// FORT_RUNTIME_UNITS", units)
 
 
-def read_scoped_runtime() -> tuple[dict[str, str], dict]:
+def read_scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
     """Publish the common compiled runtime independently of numerical entries."""
     runtime = files("compiler.runtime")
     outputs = {
@@ -33,7 +62,7 @@ def read_scoped_runtime() -> tuple[dict[str, str], dict]:
     }
     hashes = {name: sha256(content.encode()).hexdigest() for name, content in outputs.items()}
     identity = sha256("\n".join(f"{name}:{digest}" for name, digest in sorted(hashes.items())).encode()).hexdigest()
-    manifest = {
+    manifest: RuntimeManifest = {
         "schema_version": 1,
         "abi_version": 1,
         "runtime_id": identity,

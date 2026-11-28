@@ -3,33 +3,49 @@
 Each function takes a parsed tree (see ``compiler.frontend.syntax``) or the
 lines of the text it was parsed from; none changes a tree.
 """
+from __future__ import annotations
+
 import re
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from typing import Any
 
-from fparser.two.utils import walk
+from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import kind_of, part_of
+from compiler.frontend.syntax import kind_of, part_of, required_part
 from compiler.resident.anchors import _strip_inline_comment
 
+# What ``declarations_of`` knows of an entity: type text, attribute text, array bounds text or None, and
+# whether it is initialized.
+Declaration = tuple[str, str, str | None, bool]
 
-def normalized(node):
+
+def normalized(node: Base | str) -> str:
     """A node's text without spaces, in lower case: equal for equal Fortran."""
     return re.sub(r"\s+", "", str(node)).lower()
 
 
-def line_span(node):
-    """First and last source line of a statement or construct."""
+def optional_line_span(node: Base) -> tuple[int, int] | None:
+    """First and last source line of a statement, construct or part; None for a part of nothing but comments."""
     item = getattr(node, "item", None)
     if item is not None:
         return item.span
-    spans = [span for span in (line_span(child) for child in node.content if kind_of(child) != "Comment")
+    spans = [span for span in (optional_line_span(child) for child in node.content if kind_of(child) != "Comment")
              if span is not None]
     # A part that holds nothing but comments has no statement to place it by.
     return (min(first for first, _ in spans), max(last for _, last in spans)) if spans else None
 
 
-def names_in(node):
+def line_span(node: Base) -> tuple[int, int]:
+    """First and last source line of a statement or construct."""
+    span = optional_line_span(node)
+    if span is None:
+        raise ValueError(f"A {kind_of(node)} of nothing but comments has no source lines")
+    return span
+
+
+def names_in(node: Any) -> list[str]:
     """Lower-case names in ``node``, in source order, without the fields selected from them."""
     if node is None or isinstance(node, str):
         return []
@@ -50,28 +66,31 @@ class Procedure:
     """A procedure with the scopes its names can come from, innermost first."""
 
     qualified: str
-    node: object
-    hosts: tuple = ()
+    node: Base
+    hosts: tuple[Base, ...] = ()
 
 
-def heading_of(node):
+def heading_of(node: Base) -> Base:
     """The statement that opens a procedure or a main program."""
-    return part_of(node, "Subroutine_Stmt") or part_of(node, "Function_Stmt") or part_of(node, "Program_Stmt")
+    heading = part_of(node, "Subroutine_Stmt") or part_of(node, "Function_Stmt") or part_of(node, "Program_Stmt")
+    if heading is None:
+        raise ValueError(f"A {kind_of(node)} has no SUBROUTINE, FUNCTION or PROGRAM statement")
+    return heading
 
 
-def dummy_names(node):
+def dummy_names(node: Base) -> tuple[str, ...]:
     """Lower-case dummy argument names of a subroutine or function node."""
     heading = heading_of(node)
-    if heading is None or kind_of(heading) not in {"Subroutine_Stmt", "Function_Stmt"} or heading.items[2] is None:
+    if kind_of(heading) not in {"Subroutine_Stmt", "Function_Stmt"} or heading.items[2] is None:
         return ()
     return tuple(str(item).lower() for item in getattr(heading.items[2], "items", ()))
 
 
-def escaping_names(node):
+def escaping_names(node: Base) -> set[str]:
     """Lower-case names through which a procedure's values leave it: its dummies and, for a function, its result."""
     names = set(dummy_names(node))
     heading = heading_of(node)
-    if heading is not None and kind_of(heading) == "Function_Stmt":
+    if kind_of(heading) == "Function_Stmt":
         result = str(heading.items[1]).lower()
         for item in getattr(heading.items[3], "items", None) or ():
             if item is not None and kind_of(item) == "Name":
@@ -80,7 +99,7 @@ def escaping_names(node):
     return names
 
 
-def unit_names(text):
+def unit_names(text: str) -> set[str]:
     """The first parts of the names procedures of ``text`` can be selected by.
 
     A module's procedures are ``module::name``, an external procedure is
@@ -91,13 +110,13 @@ def unit_names(text):
             *(match.group(1).lower() for match in re.finditer(r"(?im)^\s*module\s+([a-z_]\w*)\b", text))}
 
 
-def holds_selected(text, patterns):
+def holds_selected(text: str, patterns: Collection[str]) -> bool:
     """Whether ``text`` may hold procedures that the ``module::name`` patterns select (see ``unit_names``)."""
     return any(fnmatchcase(unit, pattern.split("::", 1)[0]) for unit in unit_names(text) for pattern in patterns)
 
 
-def procedures_of(tree):
-    def subprograms(nodes, prefix, hosts):
+def procedures_of(tree: Base) -> Iterator[Procedure]:
+    def subprograms(nodes: Iterable[Base], prefix: str, hosts: tuple[Base, ...]) -> Iterator[Procedure]:
         for node in nodes:
             statement = heading_of(node) if kind_of(node) in {"Subroutine_Subprogram", "Function_Subprogram"} else None
             if statement is None:
@@ -106,20 +125,20 @@ def procedures_of(tree):
             yield scope
             yield from internal(scope)
 
-    def internal(scope):
+    def internal(scope: Procedure) -> Iterator[Procedure]:
         container = part_of(scope.node, "Internal_Subprogram_Part")
         yield from subprograms(container.content if container is not None else (), scope.qualified,
                                (scope.node, *scope.hosts))
 
     for module in (node for node in walk(tree) if kind_of(node) == "Module"):
-        name = str(part_of(module, "Module_Stmt").items[1]).lower()
+        name = str(required_part(module, "Module_Stmt").items[1]).lower()
         container = part_of(module, "Module_Subprogram_Part")
         yield from subprograms(container.content if container is not None else (), name, (module,))
     # Program units of their own: external procedures and the main program.
     yield from subprograms(tree.content, "$external", ())
     for program in (node for node in tree.content if kind_of(node) == "Main_Program"):
-        if part_of(program, "Program_Stmt") is not None:
-            scope = Procedure("$program::" + str(part_of(program, "Program_Stmt").items[1]).lower(), program, ())
+        if (statement := part_of(program, "Program_Stmt")) is not None:
+            scope = Procedure("$program::" + str(statement.items[1]).lower(), program, ())
             yield scope
             yield from internal(scope)
 
@@ -132,25 +151,26 @@ _TOKENS = re.compile(r"\.[a-z]+\.|(?:\d+(?:\.(?![a-z]+\.)\d*)?|\.\d+)(?:[edq][+-
                      re.IGNORECASE)
 
 
-def renamed_lines(lines, mapping):
+def renamed_lines(lines: Iterable[str], mapping: Mapping[str, str]) -> list[str]:
     """Replace whole names outside comments and character literals; a name after ``%`` is a field and stays."""
     if not mapping:
         return list(lines)
 
-    def rename(match, code):
+    def rename(match: re.Match[str], code: str) -> str:
         token = match.group(0)
         replacement = mapping.get(token.lower()) if token[0].isalpha() or token[0] == "_" else None
         if replacement is None or code[:match.start()].rstrip().endswith("%"):
             return token
         return replacement
 
-    def names(code):
+    def names(code: str) -> str:
         return _TOKENS.sub(lambda match: rename(match, code), code)
 
-    renamed = []
+    renamed: list[str] = []
     for line in lines:
         code, comment = _strip_inline_comment(line.rstrip("\n"))
-        parts, cursor = [], 0
+        parts: list[str] = []
+        cursor = 0
         for literal in _CHARACTER_LITERAL.finditer(code):
             parts += [names(code[cursor:literal.start()]), literal.group(0)]
             cursor = literal.end()
@@ -158,7 +178,7 @@ def renamed_lines(lines, mapping):
     return renamed
 
 
-def _extract_dimension(attrs):
+def _extract_dimension(attrs: str) -> tuple[str | None, str]:
     """Return ``(bounds_text_or_None, attrs_without_dimension)`` using balanced parentheses."""
     match = re.search(r"dimension\s*\(", attrs)
     if match is None:
@@ -179,7 +199,7 @@ def _extract_dimension(attrs):
     return bounds, stripped
 
 
-def integer_variables(texts):
+def integer_variables(texts: Iterable[str]) -> dict[str, str]:
     """Integer scalar variables of the modules in ``texts``: lower-case name -> type text without spaces.
 
     A name that modules declare with different types is left out: without
@@ -187,7 +207,8 @@ def integer_variables(texts):
     """
     from compiler.frontend.syntax import parse_fortran
 
-    types, conflicting = {}, set()
+    types: dict[str, str] = {}
+    conflicting: set[str] = set()
     for text in texts:
         if not re.search(r"(?im)^\s*module\s+(?!procedure\b)\w", text):
             continue
@@ -199,9 +220,9 @@ def integer_variables(texts):
     return {name: dtype for name, dtype in types.items() if dtype.startswith("integer") and name not in conflicting}
 
 
-def declarations_of(node):
+def declarations_of(node: Base) -> dict[str, Declaration]:
     """name -> (type text, attribute text, array bounds text or None) for the entities a procedure declares."""
-    found = {}
+    found: dict[str, Declaration] = {}
     specification = part_of(node, "Specification_Part")
     for statement in (specification.content if specification is not None else ()):
         if kind_of(statement) != "Type_Declaration_Stmt":
@@ -217,9 +238,9 @@ def declarations_of(node):
     return found
 
 
-def declarations_end(node):
+def declarations_end(node: Base) -> int:
     """The last line of a procedure's heading and specifications: what is declared anew goes after it."""
     specification = part_of(node, "Specification_Part")
-    ends = [line_span(item)[1] for item in (specification.content if specification is not None else ())
-            if kind_of(item) != "Comment" and line_span(item) is not None]
+    ends = [span[1] for item in (specification.content if specification is not None else ())
+            if kind_of(item) != "Comment" and (span := optional_line_span(item)) is not None]
     return max([line_span(heading_of(node))[1], *ends])

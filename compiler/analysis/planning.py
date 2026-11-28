@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 
+from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions
 from compiler.ir import (
     Assignment,
     Block,
@@ -16,6 +18,7 @@ from compiler.ir import (
     ParallelRegion,
     Reference,
     ScalarType,
+    Symbol,
     block_writes,
 )
 
@@ -24,14 +27,8 @@ from .effects import all_loops, array_effects
 from .proof import ParallelizationError
 from .semantics import validate_block, validate_function
 
-if TYPE_CHECKING:
-    from compiler.driver.options import CompilerOptions
 
-
-def build_execution_plan(function: FunctionIR, *, options: CompilerOptions | None = None) -> ExecutionPlan:
-    from compiler.driver.options import CompilerOptions
-
-    options = options or CompilerOptions()
+def build_execution_plan(function: FunctionIR, *, options: CompilerOptions = DEFAULT_OPTIONS) -> ExecutionPlan:
     validate_function(function)
     environment = {
         symbol: Affine(terms=((f"p{symbol.id}", 1),))
@@ -42,16 +39,18 @@ def build_execution_plan(function: FunctionIR, *, options: CompilerOptions | Non
     next_region = [0]
     next_snapshot = [0]
 
-    def snapshot(symbol):
+    def snapshot(symbol: Symbol) -> Affine:
         value = Affine(terms=((f"h{next_snapshot[0]}_{symbol.id}", 1),))
         next_snapshot[0] += 1
         return value
 
-    def build(block, environment, defined, continuation):
+    def build(
+        block: Block, environment: Mapping[Symbol, Affine], defined: AbstractSet[Symbol], continuation: Block
+    ) -> ExecutionPlan:
         environment, defined = dict(environment), set(defined)
-        steps, host = [], []
+        steps, host = list[HostBlock | ParallelRegion | ConditionalRegion](), list[Assignment]()
 
-        def flush_host():
+        def flush_host() -> None:
             if host:
                 reads, writes = array_effects(Block(tuple(host)))
                 steps.append(HostBlock(tuple(host), reads, writes))
@@ -87,7 +86,7 @@ def build_execution_plan(function: FunctionIR, *, options: CompilerOptions | Non
                 next_region[0] += 1
                 proof = prove_region(region_id, statement, environment, defined, later,
                                      injective=frozenset(name.lower() for name in options.injective_arrays))
-                if not proof.proven:
+                if proof.region is None:
                     failure = proof.failure
                     raise ParallelizationError(
                         failure.reason, failure.location, witness=failure.witness, conservative=failure.conservative
@@ -105,7 +104,7 @@ def build_execution_plan(function: FunctionIR, *, options: CompilerOptions | Non
     return build(function.body, environment, defined, Block(()))
 
 
-def format_plan(plan):
+def format_plan(plan: ExecutionPlan) -> str:
     lines = list(plan.reports)
     for step in plan.steps:
         if isinstance(step, HostBlock):

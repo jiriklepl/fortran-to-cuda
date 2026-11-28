@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -23,7 +24,7 @@ from compiler.ir import (
 
 if TYPE_CHECKING:
     from compiler.driver.options import CompilerOptions
-    from compiler.ir import Block, ExecutionPlan, Expr, FunctionIR, Symbol
+    from compiler.ir import Block, ExecutionPlan, Expr, FunctionIR, HostBlock, Symbol
 
 
 def _constant_integer(expression: Expr | int) -> int | None:
@@ -58,7 +59,7 @@ def _coefficient(expression: Expr, iterator: Symbol) -> int | None:
     return None
 
 
-def _accesses(block: Block):
+def _accesses(block: Block) -> Iterator[tuple[ArrayAccess, int]]:
     for statement in block.statements:
         if isinstance(statement, Assignment):
             if isinstance(statement.target, ArrayAccess):
@@ -82,7 +83,7 @@ def _accesses(block: Block):
 def _axis_scores(region: ParallelRegion) -> tuple[tuple[int, ...], ...]:
     accesses = tuple(_accesses(region.body))
     rank = max((access.symbol.rank for access, _ in accesses), default=0)
-    scores = []
+    scores: list[tuple[int, ...]] = []
     for loop in region.loops:
         score = [0] * rank
         stride = _constant_integer(loop.step)
@@ -99,7 +100,7 @@ def _axis_scores(region: ParallelRegion) -> tuple[tuple[int, ...], ...]:
 def schedule_plan(function: FunctionIR, plan: ExecutionPlan, *, options: CompilerOptions) -> ExecutionPlan:
     """Attach schedules without changing source loops or their bound evaluation order."""
     def schedule(current: ExecutionPlan) -> ExecutionPlan:
-        steps = []
+        steps: list[HostBlock | ParallelRegion | ConditionalRegion] = []
         reports = list(current.reports)
         for step in current.steps:
             if isinstance(step, ConditionalRegion):

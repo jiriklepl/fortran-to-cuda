@@ -1,54 +1,53 @@
+from __future__ import annotations
+
 import math
+from collections.abc import Sequence
 from pathlib import Path
 import re
 import shutil
+from typing import Any, Protocol
 
 
-def data_lines(path):
-    return [s for line in Path(path).read_text().splitlines()
+class ConfigProfile(Protocol):
+    """How an application takes its configuration, and the arguments it runs with."""
+    config_mode: str
+    runtime_arguments: Sequence[str]
+
+
+def data_lines(path: Path) -> list[str]:
+    return [s for line in path.read_text().splitlines()
             if (s := re.split(r"[!#]", line)[0].strip())]
 
 
-def parse_grid_spec(value):
+def parse_grid_spec(value: str) -> tuple[int, ...]:
     """Parse a 3D grid cell count specification like '128x64x64' or '128,64,64'."""
-    if isinstance(value, (tuple, list)):
-        parts = list(value)
-    elif isinstance(value, str):
-        parts = [part.strip() for part in re.split(r"[,xX]", value.strip())]
-    else:
-        raise ValueError(f"Invalid --grid specification: {value!r}")
+    parts = [part.strip() for part in re.split(r"[,xX]", value.strip())]
     if len(parts) != 3:
         raise ValueError(f"--grid must have 3 dimensions (NXxNYxNZ or NX,NY,NZ), got {value!r}")
     try:
         dims = tuple(int(part) for part in parts)
     except (TypeError, ValueError) as error:
         raise ValueError(f"--grid dimensions must be integers, got {value!r}") from error
-    if any(isinstance(part, bool) or d <= 0 for part, d in zip(parts, dims)):
+    if any(d <= 0 for d in dims):
         raise ValueError(f"--grid dimensions must be positive integers, got {value!r}")
     return dims
 
 
-def parse_domain_size_spec(value):
+def parse_domain_size_spec(value: str) -> tuple[float, ...]:
     """Parse a 3D domain length specification like '12x4x2' or '12,4,2'."""
-    if isinstance(value, (tuple, list)):
-        parts = list(value)
-    elif isinstance(value, str):
-        parts = [part.strip() for part in re.split(r"[,xX]", value.strip())]
-    else:
-        raise ValueError(f"Invalid --domain-size specification: {value!r}")
+    parts = [part.strip() for part in re.split(r"[,xX]", value.strip())]
     if len(parts) != 3:
         raise ValueError(f"--domain-size must have 3 lengths (LXxLYxLZ or LX,LY,LZ), got {value!r}")
     try:
         lengths = tuple(float(part) for part in parts)
     except (TypeError, ValueError) as error:
         raise ValueError(f"--domain-size lengths must be numbers, got {value!r}") from error
-    if any(isinstance(part, bool) or not math.isfinite(length) or length <= 0
-           for part, length in zip(parts, lengths)):
+    if any(not math.isfinite(length) or length <= 0 for length in lengths):
         raise ValueError(f"--domain-size lengths must be positive finite numbers, got {value!r}")
     return lengths
 
 
-def _positive_float(value, name):
+def _positive_float(value: float, name: str) -> float:
     try:
         parsed = float(value)
     except (TypeError, ValueError) as error:
@@ -58,7 +57,7 @@ def _positive_float(value, name):
     return parsed
 
 
-def _replace_conf_data_line(path, data_index, value, comment):
+def _replace_conf_data_line(path: Path, data_index: int, value: int | str, comment: str) -> None:
     lines = path.read_text().splitlines(keepends=True)
     data_indices = [i for i, s in enumerate(lines) if re.split(r"[!#]", s)[0].strip()]
     if data_index >= len(data_indices):
@@ -68,7 +67,7 @@ def _replace_conf_data_line(path, data_index, value, comment):
     path.write_text("".join(lines))
 
 
-def _replace_time_stepping_option(path, key, value):
+def _replace_time_stepping_option(path: Path, key: str, value: int | str) -> None:
     text = path.read_text()
     # Preserve offsets while masking comments, including inline and multiline
     # assignments. Never insert a duplicate of an existing active setting.
@@ -90,9 +89,11 @@ def _replace_time_stepping_option(path, key, value):
     path.write_text(text)
 
 
-def prepare_config(source, destination, *, steps=None, advection=None, grid=None,
-                   domain_size=None, end_time=None, cfl=None, re_number=None, profile=None):
-    source, destination = Path(source).resolve(), Path(destination)
+def prepare_config(source: Path, destination: Path, *, steps: int | None = None, advection: int | None = None,
+                   grid: str | None = None, domain_size: str | None = None, end_time: float | None = None,
+                   cfl: float | None = None, re_number: float | None = None,
+                   profile: ConfigProfile | None = None) -> dict[str, Any]:
+    source = source.resolve()
     if source.is_file() and (profile is None or profile.config_mode == "elmm-conf"):
         source = source.parent
     config_root = source.parent if source.is_file() else source
@@ -111,7 +112,7 @@ def prepare_config(source, destination, *, steps=None, advection=None, grid=None
             shutil.copy2(source, destination / source.name)
         else:
             raise ValueError(f"Configuration path does not exist: {source}")
-        overrides = {}
+        overrides: dict[str, float | dict[str, int] | dict[str, float]] = {}
         if steps is not None:
             if steps <= 0:
                 raise ValueError("--steps must be positive")

@@ -5,7 +5,7 @@ import pytest
 
 from compiler.resident.helpers import prepare_helpers
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import fortran_compiler
+from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
 pytestmark = pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
 
@@ -125,7 +125,7 @@ def test_a_point_loop_that_calls_them_is_an_entry(tmp_path):
     source = tmp_path / "walls.f90"
     source.write_text(WALLS)
     prepared = prepare(ResidentProject((source,), (Selection("all", ("walls::viscs",), minimum_nests=1),)),
-                       tmp_path / "prepared", fortran=fortran_compiler())
+                       tmp_path / "prepared", fortran=required_fortran())
     summary, = prepared["selections"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
     assert sorted((item.get("procedure") or item["caller"], next(key for key in ("version", "returns", "loop")
@@ -141,7 +141,7 @@ def test_a_procedure_that_changes_a_module_variable_is_not_inlined(tmp_path):
     source.write_text(WALLS.replace("  call flat_visc(wall, points(i)%ustar, dist, vel)\n",
                                     "  call flat_visc(wall, points(i)%ustar, dist, vel)\n  call counted(wall)\n"))
     prepared = prepare(ResidentProject((source,), (Selection("all", ("walls::viscs",)),)),
-                       tmp_path / "prepared", fortran=fortran_compiler())
+                       tmp_path / "prepared", fortran=required_fortran())
     rejection, = prepared["selections"][0]["rejected"]
     assert rejection["reason"] == "inline numerical helper changes or keeps more than its own arguments and locals"
 
@@ -226,7 +226,7 @@ end module
 
 def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or(tmp_path):
     text, records = prepare_helpers(ROUGH, ["rough::step"])
-    assert [(item["procedure"], "returns" in item, "loop" in item) for item in records] == [
+    assert [(item.get("procedure"), "returns" in item, "loop" in item) for item in records] == [
         ("rough::rough_ustar", True, False), ("rough::rough_ustar", False, True)]
     ustar = text[text.index("subroutine rough_ustar("):]
     # What follows the RETURN runs where the flag is clear; the loop counts to the cap of its OR.
@@ -235,7 +235,7 @@ def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or
     source = tmp_path / "rough.f90"
     source.write_text(ROUGH)
     prepared = prepare(ResidentProject((source,), (Selection("all", ("rough::step",), minimum_nests=1),)),
-                       tmp_path / "prepared", fortran=fortran_compiler())
+                       tmp_path / "prepared", fortran=required_fortran())
     summary, = prepared["selections"]
     # The visc write goes through xi, which the iteration sets from the list: it is checked like a write
     # through points(i)%xi. The CONTINUE does nothing.

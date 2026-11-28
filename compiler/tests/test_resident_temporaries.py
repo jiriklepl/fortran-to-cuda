@@ -1,6 +1,6 @@
 """A procedure's temporary arrays get storage the domain lends, instead of an allocation in every call."""
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import fortran_compiler
+from compiler.tests.resident_application_support import required_fortran
 
 SOURCE = """module smooth
 integer :: n
@@ -36,7 +36,7 @@ def prepared(tmp_path, *, use="", more=""):
     source = tmp_path / "smooth.f90"
     source.write_text(SOURCE.format(use=use, more=more))
     result = prepare(ResidentProject((source,), (Selection("all", ("smooth::twice",)),)), tmp_path / "prepared",
-                     fortran=fortran_compiler())
+                     fortran=required_fortran())
     return result, (tmp_path / "prepared/sources/smooth.f90").read_text()
 
 
@@ -69,6 +69,6 @@ def test_an_array_used_in_a_way_a_pointer_would_change_stays_an_allocation(tmp_p
         path = directory / "smooth.f90"
         path.write_text(source.format(use=use, more=more))
         result = prepare(ResidentProject((path,), (Selection("all", ("smooth::twice",)),)), directory / "prepared",
-                         fortran=fortran_compiler())
+                         fortran=required_fortran())
         assert result["temporaries"] == [], use or more
         assert "allocate(old" in (directory / "prepared/sources/smooth.f90").read_text()

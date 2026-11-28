@@ -1,24 +1,33 @@
 """Original lexical liveness context shared by preparation and emission."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal, overload
 
 from fparser.two.utils import Base
 
+from compiler.frontend.source_effects import Routine
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
 
 # The nodes one context may look at.
 _VISITS = 65536
 
+# What ``original_region_context`` keeps of a node: the node itself, the span of its source lines, and whether
+# a part of it has a line without a span.
+Summary = tuple[object, tuple[int, int] | None, bool]
+
 
 @dataclass(frozen=True)
 class OriginalRegionContext:
-    preceding: tuple
-    following: tuple
-    cyclic_following: tuple
+    preceding: tuple[Base, ...]
+    following: tuple[Base, ...]
+    cyclic_following: tuple[Base, ...]
 
 
-def original_region_context(routine, sources, known=None):
+def original_region_context(routine: Routine, sources: Sequence[Base], known: dict[int, Summary]) -> OriginalRegionContext:
     """What lies before and after the selected statements in their procedure.
 
     Keeps excluded suffixes and backedges as distinct original paths.
@@ -30,7 +39,7 @@ def original_region_context(routine, sources, known=None):
     """
     visits = 0
 
-    def tick():
+    def tick() -> None:
         nonlocal visits
         visits += 1
         if visits > _VISITS:
@@ -40,9 +49,9 @@ def original_region_context(routine, sources, known=None):
     # its aggregate, so recycled IDs cannot identify a different parser node.
     # An existing item with no span poisons the aggregate; an absent item does
     # not. Expression descendants remain part of the original full-walk proof.
-    spans_by_node = {} if known is None else known
+    spans_by_node = known
 
-    def children(node):
+    def children(node: object) -> tuple[object, ...]:
         if isinstance(node, Base):
             values = node.children
             return tuple(values) if isinstance(values, (list, tuple)) else (values,)
@@ -53,8 +62,9 @@ def original_region_context(routine, sources, known=None):
                          for child in (component if isinstance(component, (list, tuple)) else (component,)))
         return ()
 
-    def summary(node):
-        pending, active = [(node, None)], set()
+    def summary(node: object) -> tuple[tuple[int, int] | None, bool]:
+        pending: list[tuple[object, tuple[object, ...] | None]] = [(node, None)]
+        active: set[int] = set()
         while pending:
             current, descendants = pending.pop()
             key = id(current)
@@ -70,6 +80,7 @@ def original_region_context(routine, sources, known=None):
                 pending.extend((child, None) for child in reversed(descendants))
                 continue
             item = getattr(current, "item", None)
+            span: tuple[int, int] | None
             span, poisoned = (item.span, item.span is None) if item is not None else (None, False)
             for child in descendants:
                 _original, own_span, own_poisoned = spans_by_node[id(child)]
@@ -80,8 +91,15 @@ def original_region_context(routine, sources, known=None):
             active.remove(key)
         return spans_by_node[id(node)][1:]
 
-    def prepared_span(node, *, optional=False):
-        span, poisoned = None, False
+    @overload
+    def prepared_span(node: Base | Sequence[Base], *, optional: Literal[False] = False) -> tuple[int, int]: ...
+
+    @overload
+    def prepared_span(node: Base | Sequence[Base], *, optional: bool) -> tuple[int, int] | None: ...
+
+    def prepared_span(node: Base | Sequence[Base], *, optional: bool = False) -> tuple[int, int] | None:
+        span: tuple[int, int] | None = None
+        poisoned = False
         # Match walk's normalization of its root argument, including unknown
         # wrappers. A list encountered as a child is not itself descended.
         for root in node if isinstance(node, (list, tuple)) else (node,):
@@ -99,9 +117,11 @@ def original_region_context(routine, sources, known=None):
     if not spans:
         raise CompilationError("original numerical context requires a nonempty selection")
     first, last = min(span[0] for span in spans), max(span[1] for span in spans)
-    before, after, cyclic = [], [], []
+    before: list[Base] = []
+    after: list[Base] = []
+    cyclic: list[Base] = []
 
-    def visit(node):
+    def visit(node: Base) -> None:
         span = prepared_span(node, optional=True)
         if span is None:
             return
@@ -114,7 +134,7 @@ def original_region_context(routine, sources, known=None):
             for child in node.content:
                 visit(child)
             if kind_of(node) == "Block_Nonlabel_Do_Construct":
-                def collect_cyclic(item):
+                def collect_cyclic(item: Base) -> None:
                     span = prepared_span(item, optional=True)
                     if span is None:
                         return

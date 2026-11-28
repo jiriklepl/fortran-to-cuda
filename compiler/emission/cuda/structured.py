@@ -1,23 +1,28 @@
 """Ordered scalar preparation and guarded kernels with shared section buffers."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping
 
 from compiler.emission.common.abi import dimension_name
 from compiler.emission.common.c_family import C_OPERATORS, render_expression
 from compiler.ir import (
     ArrayAccess,
     Binary,
+    Expr,
     IntrinsicCall,
     Literal,
     Reference,
     Size,
+    Symbol,
     Unary,
 )
 
 
-def _query_expression(expression, scalar_indices):
+def _query_expression(expression: Expr, scalar_indices: Mapping[Symbol, int]) -> str:
     """Render source-width checked operations; invalid preparation stops reads."""
 
-    def q(value):
+    def q(value: Expr) -> str:
         return _query_expression(value, scalar_indices)
 
     if isinstance(expression, Literal):

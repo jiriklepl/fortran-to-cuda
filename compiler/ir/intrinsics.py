@@ -1,5 +1,8 @@
 """Target-independent signatures and model inquiries for supported intrinsics."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .integers import INTEGER_MAX, constant_integer
@@ -52,17 +55,18 @@ INTRINSIC_ARGUMENTS = {
 }
 
 
-def intrinsic_kind(name: str, arguments: tuple[Expr, ...], location: SourceLocation) -> int | None:
+def intrinsic_kind(name: str, arguments: Sequence[object], location: SourceLocation | None) -> int | None:
+    """The KIND an intrinsic that takes one is given; its other argument may be of any form, such as a fixed vector."""
     if name.lower() not in KIND_ARGUMENT or len(arguments) != 2:
         return None
-    kind = constant_integer(arguments[1], location)
+    kind = constant_integer(arguments[1], location) if isinstance(arguments[1], Expr) else None
     if kind is None:
         raise CompilationError(f"{name.upper()} KIND must be a constant INTEGER expression", location)
     return kind
 
 
 def intrinsic_type(
-    name: str, types: tuple[ScalarType, ...], location: SourceLocation, *, kind: int | None = None
+    name: str, types: tuple[ScalarType, ...], location: SourceLocation | None, *, kind: int | None = None
 ) -> ScalarType:
     name = name.lower()
     signature = INTRINSICS.get(name)

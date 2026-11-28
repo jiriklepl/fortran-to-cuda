@@ -81,6 +81,7 @@ def test_a_call_that_text_substitution_would_not_reproduce_stays_a_call(old, new
     assert old in SOURCE
     changed = SOURCE.replace(old, new)
     text, records = inlined(changed)
+    assert "reason" in records[0]
     assert reason in records[0]["reason"]
     assert "call edge(u" in text
 
@@ -91,6 +92,7 @@ def test_an_argument_the_statements_change_is_not_substituted():
                              "    integer, intent(in) :: component\n    integer :: i, n\n").replace(
         "    integer :: i\n    call edge(u, 1)", "    integer :: i, n\n    n = 1\n    call edge(u, n)")
     text, records = inlined(changed)
+    assert "reason" in records[0]
     assert "the statements change what the argument n names" in records[0]["reason"]
     assert "call edge(u, n)" in text
     assert records[1] == {
@@ -115,7 +117,7 @@ def test_the_nests_of_inlined_calls_share_the_callers_entry(tmp_path):
     assert summary("calls")[1] == (2, 2, [])
     # In place of the calls, the two copied nests and the caller's own form one entry.
     prepared, counts = summary("inlined", inline=("halos::edge",))
-    assert [item["inlined"] for item in prepared["inlined"]] == [True, True]
+    assert [item.get("inlined") for item in prepared["inlined"]] == [True, True]
     assert counts == (2, 4, [])
     text = (tmp_path / "inlined/sources/halos.f90").read_text()
     both = text[text.index("subroutine both"):text.index("end subroutine both")]

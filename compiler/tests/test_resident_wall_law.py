@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import fortran_compiler
+from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
 pytestmark = pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
 
@@ -95,7 +95,7 @@ def test_the_flux_loop_of_a_wall_law_is_an_entry(tmp_path):
     source = tmp_path / "law.f90"
     source.write_text(LAW)
     prepared = prepare(ResidentProject((source,), (Selection("all", ("law::fluxes",), minimum_nests=1),)),
-                       tmp_path / "prepared", fortran=fortran_compiler())
+                       tmp_path / "prepared", fortran=required_fortran())
     summary, = prepared["selections"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
     # The pointer to the element is the element, the optional result has a version without it.

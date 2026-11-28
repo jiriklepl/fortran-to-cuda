@@ -13,7 +13,7 @@ from compiler.resident import build as resident_build
 from compiler.resident.__main__ import main
 from compiler.resident.application import Edit, apply_edit, load, prepare, snapshot_inputs
 from compiler.resident.build import compiler_path, configure_and_compile
-from compiler.tests.resident_application_support import fortran_compiler
+from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -144,14 +144,14 @@ end program scale
         return path
 
     prepare(load(describe("$program::scale::twice")), {}, tmp_path / "prepared", variant="default",
-            fortran=fortran_compiler())
+            fortran=required_fortran())
     with pytest.raises(RuntimeError, match="Preprocessing failed"):
         prepare(load(describe("$program::scale::twice", include="")), {}, tmp_path / "unfound", variant="default",
-                fortran=fortran_compiler())
+                fortran=required_fortran())
     # The driver reports a compiler error in one line.
     with pytest.raises(SystemExit):
         main([str(describe("$program::scale::thrice")), "--output", str(tmp_path / "missing"),
-              "--fortran", fortran_compiler(), "--prepare-only"])
+              "--fortran", required_fortran(), "--prepare-only"])
     assert capsys.readouterr().err == "error: Resident procedure is unavailable: $program::scale::thrice\n"
 
 
@@ -185,7 +185,7 @@ def test_a_compiler_is_a_path_or_a_name_looked_up_on_path_as_a_shell_would(tmp_p
 @pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
 def test_the_driver_refuses_a_compiler_it_cannot_find_before_it_prepares(tmp_path, capsys):
     with pytest.raises(SystemExit):
-        main([str(ROOT / "benchmarks/cdu/cdu.toml"), "--output", str(tmp_path / "cdu"), "--fortran", fortran_compiler(),
+        main([str(ROOT / "benchmarks/cdu/cdu.toml"), "--output", str(tmp_path / "cdu"), "--fortran", required_fortran(),
               "--cxx", "no-such-cxx", "--nvcc", "no-such-nvcc", "--architecture", "86"])
     assert capsys.readouterr().err == "error: No such compiler: no-such-cxx\n"
     assert not (tmp_path / "cdu").exists()
@@ -231,11 +231,11 @@ def test_every_example_description_reads(description):
 @pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
 def test_the_kernel_example_prepares_its_entries_and_keeps_the_fields_on_the_device(tmp_path):
     application = load(ROOT / "benchmarks/cdu/cdu.toml")
-    prepared = prepare(application, {}, tmp_path / "build", variant="default", fortran=fortran_compiler())
+    prepared = prepare(application, {}, tmp_path / "build", variant="default", fortran=required_fortran())
     summary, = json.loads((tmp_path / "build/resident/prepared.json").read_text())["selections"]
     assert summary["nests"] >= 4
     assert not summary["rejected"]
-    main = next(Path(row["resident"]) for row in prepared["sources"] if row["original"].endswith("main.f90"))
+    main = next(Path(row["resident"]) for row in prepared["sources"] if (row["original"] or "").endswith("main.f90"))
     # The edits' directives became the domain's calls around the warm-up and the timed loop.
     text = main.read_text().lower()
     assert "begin_epoch" in text

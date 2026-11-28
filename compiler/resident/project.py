@@ -7,20 +7,24 @@ and expands the residency directives. What it returns says which file the
 resident build compiles for each original source and which entry directories
 to add; ``compiler.resident.build`` turns that into executables.
 """
+from __future__ import annotations
+
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from itertools import count
 from pathlib import Path
+from typing import Any, NotRequired, TypedDict
 
 from compiler.resident.array_statements import lower_array_statements
 from compiler.resident.configure import configure_sources, distinct_name
 from compiler.resident.directives import expand_directives
 from compiler.resident.helpers import prepare_helpers
-from compiler.resident.inlining import inline_calls
+from compiler.resident.inlining import InlineRecord, inline_calls
 from compiler.resident.procedures import holds_selected, integer_variables
 from compiler.resident.reductions import LOWERED_NESTS, lower_reductions, switch
 from compiler.resident.rewrites import inline_tile_scratch_nests, promote_line_snapshots
@@ -38,6 +42,74 @@ from compiler.scopes.resident_splice import ResidentDomain, may_be_kept, splice_
 # The domain of an application that keeps no residency state of its own; the
 # runtime provides this module (``resident_application.f90``).
 DEFAULT_DOMAIN = ResidentDomain("fort_resident_application", "resident", "resident_require")
+
+# What ``ResidentProject.edit`` returns: the texts it changed, by original path, and the sources it adds, by
+# plain file name.
+EditedTexts = Mapping[Path | str, str] | Mapping[Path, str] | Mapping[str, str]
+# What the audit says a piece of host code needs: the names of the arrays, the kind of access, and the records
+# of those arrays for ``resident_splice.host_access_block``.
+_Need = tuple[list[str], str, list[dict[str, Any]]]
+
+
+class ResidentSource(TypedDict):
+    """A source: its ``original`` file (None for one an edit added) and the ``resident`` file built in its place."""
+
+    original: str | None
+    resident: str
+    changed: bool
+
+
+class DomainRecord(TypedDict):
+    """The residency domain of a prepared project; ``default`` when it is ``DEFAULT_DOMAIN``."""
+
+    module: str
+    object: str
+    default: bool
+
+
+class SelectionSummary(TypedDict):
+    """What a selection compiled (see ``_summary``)."""
+
+    label: str
+    entries: int
+    nests: int
+    rejected: list[dict[str, Any]]
+    descended: NotRequired[list[dict[str, Any]]]
+
+
+class AuditFinding(TypedDict):
+    """A host statement that touches an array an entry binds (see ``audit``)."""
+
+    id: str
+    procedure: str
+    source: str
+    first_line: int
+    last_line: int
+    arrays: list[str]
+    calls: list[str]
+    text: str
+    access: str
+    # The statement's record, for the access generated around it; taken out before the report.
+    statement: NotRequired[dict[str, Any]]
+
+
+class PreparedProject(TypedDict):
+    """What ``prepare`` returns and writes as ``prepared.json``."""
+
+    version: int
+    kind: str
+    defines: list[str]
+    domain: DomainRecord
+    sources: list[ResidentSource]
+    entries: list[str]
+    selections: list[SelectionSummary]
+    directives: int
+    audit: list[AuditFinding]
+    inlined: list[InlineRecord]
+    helpers: list[dict[str, Any]]
+    array_statements: list[dict[str, Any]]
+    reductions: list[dict[str, Any]]
+    temporaries: list[dict[str, str]]
 
 
 @dataclass(frozen=True)
@@ -98,14 +170,14 @@ class ResidentProject:
     defines: tuple[str, ...] = ()
     include: tuple[Path, ...] = ()
     domain: ResidentDomain = DEFAULT_DOMAIN
-    rewrites: Mapping[str, tuple[str | Callable[[str], str], ...]] = field(default_factory=dict)
-    edit: Callable[[dict], dict] | None = None
-    native: Callable[[dict, str], str | None] | None = None
-    held: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    rewrites: Mapping[str, tuple[str | Callable[[str], str], ...]] = field(default_factory=lambda: {})
+    edit: Callable[[dict[Path, str]], EditedTexts] | None = None
+    native: Callable[[dict[str, Any], str], str | None] | None = None
+    held: Mapping[tuple[str, str], str] = field(default_factory=lambda: {})
     addressable: tuple[str | Path, ...] | None = None
 
 
-def _rewrite(name, text):
+def _rewrite(name: str | Callable[[str], str], text: str) -> str:
     if callable(name):
         return name(text)
     if name == "tile_scratch":
@@ -119,7 +191,8 @@ def _rewrite(name, text):
     return text
 
 
-def audit(extracted, packages, selected):
+def audit(extracted: Mapping[str, Any], packages: Sequence[Mapping[str, Any]], selected: Collection[str]
+          ) -> list[AuditFinding]:
     """Host statements of the selected procedures that touch an array an entry binds.
 
     Compiled entries keep such an array's newest values on the device, so a
@@ -151,7 +224,7 @@ def audit(extracted, packages, selected):
     The audit looks inside the selected procedures and follows their calls.
     """
     needed = _access_needed(extracted, packages, selected)
-    findings = []
+    findings: list[AuditFinding] = []
     for statement in extracted["host_statements"]:
         need = needed(statement)
         if need is not None:
@@ -164,7 +237,8 @@ def audit(extracted, packages, selected):
     return findings
 
 
-def _access_needed(extracted, packages, selected):
+def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str, Any]], selected: Collection[str]
+                   ) -> Callable[[Mapping[str, Any]], _Need | None]:
     """The judgment of ``audit`` on one piece of host code.
 
     The code is a host statement, or a nest that stays on the host, as the
@@ -176,7 +250,7 @@ def _access_needed(extracted, packages, selected):
              for resource in item["region"]["resources"] if resource["rank"]}
     forwarders = extracted.get("forwarders", {})
 
-    def covered(call, visiting=()):
+    def covered(call: str, visiting: tuple[str, ...] = ()) -> bool:
         """A selected procedure, or a wrapper around such procedures."""
         if any(fnmatchcase(call, pattern) for pattern in selected):
             return True
@@ -185,14 +259,14 @@ def _access_needed(extracted, packages, selected):
                     and not any(may_be_kept(resource, bound) for resource in wrapper["used"])
                     and all(covered(item, (*visiting, call)) for item in wrapper["calls"]))
 
-    def reaches(call, visiting=()):
+    def reaches(call: str, visiting: tuple[str, ...] = ()) -> bool:
         if any(fnmatchcase(call, pattern) for pattern in selected):
             return True
         wrapper = forwarders.get(call)
         return bool(wrapper and call not in visiting
                     and any(reaches(item, (*visiting, call)) for item in wrapper["calls"]))
 
-    def reached(calls):
+    def reached(calls: Iterable[str]) -> tuple[dict[str, dict[str, bool]], bool]:
         """The arrays that the host procedures behind ``calls`` touch without being handed them, and a flag.
 
         Each array comes with whether it may be ``written`` or ``released``.
@@ -200,7 +274,9 @@ def _access_needed(extracted, packages, selected):
         or to wrappers around them, is theirs. The flag says that a call may
         reach a procedure that is not known.
         """
-        found, opaque, pending, seen = {}, False, list(calls), set()
+        found: dict[str, dict[str, bool]] = {}
+        opaque, pending = False, list(calls)
+        seen: set[str] = set()
         while pending:
             name = pending.pop()
             record = forwarders.get(name) if name not in seen else None
@@ -217,7 +293,7 @@ def _access_needed(extracted, packages, selected):
                 known.update(written=known["written"] or item["written"], released=known["released"] or item["released"])
         return found, opaque
 
-    def needed(code):
+    def needed(code: Mapping[str, Any]) -> _Need | None:
         items = {item["resource"]: item for item in code["arrays"] if may_be_kept(item["resource"], bound)}
         if code.get("acknowledged"):
             return None
@@ -263,12 +339,12 @@ class _Sources:
     the file it was read from; ``changed`` are the sources that a pass changed.
     """
 
-    def __init__(self, directory, files):
+    def __init__(self, directory: Path, files: Iterable[tuple[Path, Path]]) -> None:
         self.directory, self.files = directory, dict(files)
         self.texts = {original: path.read_text() for original, path in self.files.items()}
-        self.changed = set()
+        self.changed: set[Path] = set()
 
-    def update(self, original, text):
+    def update(self, original: Path, text: str) -> None:
         if text == self.texts[original]:
             return
         path = self.directory / "rewritten" / self.files[original].name
@@ -277,9 +353,9 @@ class _Sources:
         self.files[original], self.texts[original] = path, text
         self.changed.add(original)
 
-    def each(self, rewrite):
+    def each(self, rewrite: Callable[[Path, str], tuple[str, Iterable[Mapping[str, Any]]]]) -> list[dict[str, Any]]:
         """Apply ``rewrite(original, text) -> (text, records)`` to every source; its records, with their source."""
-        found = []
+        found: list[dict[str, Any]] = []
         for original in self.files:
             text, records = rewrite(original, self.texts[original])
             self.update(original, text)
@@ -287,9 +363,9 @@ class _Sources:
         return found
 
 
-def _specialized(sources, selection, constants):
+def _specialized(sources: _Sources, selection: Selection, constants: Mapping[str, int]) -> None:
     """Give the selected procedures their versions for the selection's assumed conditions."""
-    by_source = {}
+    by_source: dict[Path, list[str]] = {}
     for name in selection.procedures:
         routine = name.rsplit("::", 1)[-1]
         if any(character in name for character in "*?["):
@@ -304,14 +380,16 @@ def _specialized(sources, selection, constants):
         sources.update(original, specialize(sources.texts[original], names, selection.assume, constants))
 
 
-def _rewritten_spans(sources, record, items):
+def _rewritten_spans(sources: _Sources, record: Mapping[str, Any], items: Iterable[dict[str, Any]]
+                     ) -> list[dict[str, Any]]:
     """The spans of ``items`` that hold a nest one rewrite wrote: they name its tag."""
     lines = sources.texts[record["source"]].splitlines()
     return [item for item in items if item["procedure"] == record["procedure"]
             and record["tag"] in "\n".join(lines[item["first_line"] - 1:item["last_line"]])]
 
 
-def _settle_reductions(package, lowered, chosen, sources):
+def _settle_reductions(package: dict[str, Any], lowered: Sequence[dict[str, Any]], chosen: Collection[str],
+                       sources: _Sources) -> dict[str, Any]:
     """Keep a rewritten reduction's entries only where all its nests compiled; return the package without the rest.
 
     A rewritten reduction runs on the device only when all its nests compiled.
@@ -337,13 +415,14 @@ def _settle_reductions(package, lowered, chosen, sources):
     return package
 
 
-def _reduction(entry, lowered):
+def _reduction(entry: Mapping[str, Any], lowered: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
     """The rewritten nest an exported entry belongs to: its parameters carry the nest's names."""
     return next((record for record in lowered if record["procedure"] == entry["procedure"]
                  and any(parameter["name"].startswith(record["tag"]) for parameter in entry["parameters"])), None)
 
 
-def _settle_array_statements(package, array_statements, chosen, sources):
+def _settle_array_statements(package: dict[str, Any], array_statements: Iterable[dict[str, Any]],
+                             chosen: Collection[str], sources: _Sources) -> dict[str, Any]:
     """Take the nests of array assignments that did not compile out of the rejections; return the package.
 
     Such a nest stays in place and runs on the host, as the statement did: it
@@ -360,11 +439,12 @@ def _settle_array_statements(package, array_statements, chosen, sources):
     return package
 
 
-def _compile_selection(selection, extracted, directory, *, host_threads, pool):
+def _compile_selection(selection: Selection, extracted: Mapping[str, Any], directory: Path, *, host_threads: int,
+                       pool: ProcessPoolExecutor | None) -> dict[str, Any]:
     """Compile the entries of one selection's procedures (see ``compile_resident_entries``)."""
     chosen = [name.lower() for name in selection.procedures]
 
-    def selected(item):
+    def selected(item: Mapping[str, Any]) -> bool:
         return any(fnmatchcase(item["procedure"], pattern) for pattern in chosen)
 
     group = {**extracted, "entries": [item for item in extracted["entries"] if selected(item)],
@@ -372,7 +452,7 @@ def _compile_selection(selection, extracted, directory, *, host_threads, pool):
     group = pass_scalars_by_value(group, directory / (selection.label + "-values"))
     retried = count(1)
 
-    def expand(region):
+    def expand(region: Mapping[str, Any]) -> dict[str, Any]:
         """The nests of an entry that did not compile, each exported as an entry of its own."""
         more = extracted["retry"](region["procedure"], region["first_line"], region["last_line"])
         return pass_scalars_by_value(more, directory / f"{selection.label}-values-{next(retried)}")
@@ -381,12 +461,13 @@ def _compile_selection(selection, extracted, directory, *, host_threads, pool):
                                     host_threads=host_threads, expand=expand, pool=pool)
 
 
-def _summary(selection, package):
+def _summary(selection: Selection, package: Mapping[str, Any]) -> SelectionSummary:
     """What a selection compiled; raises ValueError when it is fewer nests than the selection requires."""
     nests = sum(len(item["region"]["source_loop_spans"]) for item in package["entries"])
     if nests < selection.minimum_nests:
         raise ValueError(f"Selection {selection.label} compiled {nests} loop nests; "
                          f"at least {selection.minimum_nests} are required")
+    summary: SelectionSummary
     summary = {"label": selection.label, "entries": len(package["entries"]), "nests": nests,
                "rejected": package["rejected"]}
     if package.get("descended"):
@@ -395,13 +476,14 @@ def _summary(selection, package):
     return summary
 
 
-def _without(records, keys):
+def _without(records: Iterable[Mapping[str, Any]], keys: Collection[str]) -> list[dict[str, Any]]:
     """Records for the report: without the keys only the preparation uses, with their source as text."""
     return [{key: str(value) if key == "source" else value for key, value in record.items() if key not in keys}
             for record in records]
 
 
-def prepare(project, directory, *, fortran, host_threads=4, jobs=1):
+def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_threads: int = 4, jobs: int = 1
+            ) -> PreparedProject:
     """Write the resident variant of the application's sources into ``directory``.
 
     Returns, and writes as ``prepared.json``: ``sources``, one record per
@@ -425,7 +507,7 @@ def prepare(project, directory, *, fortran, host_threads=4, jobs=1):
     The directory must not exist. The entries are compiled ``jobs`` at a time,
     which changes nothing of what is written.
     """
-    directory = Path(directory).resolve()
+    directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     labels = [selection.label for selection in project.selections]
     if len(set(labels)) != len(labels):
@@ -450,7 +532,7 @@ def prepare(project, directory, *, fortran, host_threads=4, jobs=1):
     integers = integer_variables(sources.texts.values()) if any(
         selection.inline for selection in project.selections) else {}
     # Calls are replaced first, so that assumed conditions also fold what the calls brought in.
-    inlined = []
+    inlined: list[InlineRecord] = []
     for selection in project.selections:
         for original in originals if selection.inline else ():
             text, records = inline_calls(sources.texts[original], selection.procedures, selection.inline, constants,
@@ -470,7 +552,8 @@ def prepare(project, directory, *, fortran, host_threads=4, jobs=1):
     lowered = [record for record in reductions if "tag" in record]
 
     extracted = export_resident_entries(list(sources.files.values()), patterns, directory / "extracted")
-    packages, summaries = [], []
+    packages: list[dict[str, Any]] = []
+    summaries: list[SelectionSummary] = []
     with compiling_pool(jobs) or nullcontext() as pool:
         for selection in project.selections:
             chosen = [name.lower() for name in selection.procedures]
@@ -484,13 +567,14 @@ def prepare(project, directory, *, fortran, host_threads=4, jobs=1):
     spliced = splice_resident_entries(packages, directory / "spliced", domain=project.domain, native=project.native,
                                       held=project.held, host=accessed)
     replaced = {item["original"]["path"]: Path(item["replacement"]["path"]) for item in spliced["sources"]}
-    texts, touched = {}, set(sources.changed)
+    texts: dict[Path, str] = {}
+    touched = set(sources.changed)
     for original in originals:
         before = str(sources.files[original].resolve())
         texts[original] = replaced[before].read_text() if before in replaced else sources.texts[original]
         if before in replaced:
             touched.add(original)
-    by_source = {}
+    by_source: dict[str, dict[str, list[str]]] = {}
     for item in temporaries:
         by_source.setdefault(item["source"], {}).setdefault(item["procedure"], []).append(item["name"])
     for original in originals:
@@ -505,7 +589,7 @@ def prepare(project, directory, *, fortran, host_threads=4, jobs=1):
                 raise ValueError("Lost the switch of the rewritten reduction in " + record["procedure"])
             texts[record["source"]] = texts[record["source"]].replace(switch(record["tag"]),
                                                                       switch(record["tag"], compiled=False))
-    added = {}
+    added: dict[str, str] = {}
     if project.edit is not None:
         for key, text in project.edit(dict(texts)).items():
             if key in texts:
@@ -518,6 +602,7 @@ def prepare(project, directory, *, fortran, host_threads=4, jobs=1):
                 added[str(key)] = text
     records, directives = _write_sources(project, directory / "sources", originals, texts, touched, added)
 
+    result: PreparedProject
     result = {"version": 1, "kind": "resident_application", "defines": list(project.defines),
               "domain": {"module": project.domain.module, "object": project.domain.object,
                          "default": project.domain == DEFAULT_DOMAIN},
@@ -531,7 +616,9 @@ def prepare(project, directory, *, fortran, host_threads=4, jobs=1):
     return result
 
 
-def _host_access(extracted, packages, patterns, array_statements, sources):
+def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]], patterns: Collection[str],
+                 array_statements: Iterable[dict[str, Any]], sources: _Sources
+                 ) -> tuple[list[dict[str, Any]], list[AuditFinding], list[dict[str, Any]]]:
     """The lent temporaries, the audit's findings, and the host code that gets access generated around it."""
     # Temporary arrays of the selected procedures that entries keep on the device: the domain lends their
     # storage, so their ALLOCATE and DEALLOCATE are no host statements that need anything.
@@ -570,15 +657,17 @@ def _host_access(extracted, packages, patterns, array_statements, sources):
     return temporaries, findings, accessed
 
 
-def _write_sources(project, output, originals, texts, touched, added):
+def _write_sources(project: ResidentProject, output: Path, originals: Iterable[Path], texts: Mapping[Path, str],
+                   touched: Collection[Path], added: Mapping[str, str]) -> tuple[list[ResidentSource], int]:
     """Expand the directives, add TARGET where bindings need it, and write each changed source into ``output``.
 
     Returns one record per source and the number of directives expanded.
     """
     bindable_sources = None if project.addressable is None else {
-        item if isinstance(item, str) else Path(item).resolve() for item in project.addressable}
+        item if isinstance(item, str) else item.resolve() for item in project.addressable}
     output.mkdir()
-    records, directives, names = [], 0, set(added)
+    records: list[ResidentSource] = []
+    directives, names = 0, set(added)
     for original in originals:
         text, expanded = expand_directives(texts[original], project.domain, origin=original.stem.lower())
         directives += len(expanded)

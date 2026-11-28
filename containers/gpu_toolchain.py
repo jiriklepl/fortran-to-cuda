@@ -11,7 +11,21 @@ import platform
 import re
 import shutil
 import subprocess
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
+from typing import Any, NotRequired, TypedDict
+
+
+class GPUProbe(TypedDict):
+    """What nvidia-smi reports of the visible devices, or why it reports none."""
+    available: bool
+    devices: list[dict[str, str]]
+    error: str | None
+    argv: NotRequired[list[str]]
+
+
+_NO_OPTIONS: Mapping[str, str | Path] = MappingProxyType({})
 
 
 def _executable(explicit: str | Path | None, names: list[str], candidates: list[Path]) -> str:
@@ -31,7 +45,7 @@ def _version(executable: str) -> str:
     return (result.stdout + result.stderr).strip()
 
 
-def probe_gpu(nvidia_smi: str | Path | None = None) -> dict:
+def probe_gpu(nvidia_smi: str | Path | None = None) -> GPUProbe:
     """Report visible NVIDIA devices without treating sandbox denial as absence.
 
     A failed probe records its diagnostic. Compilation is still possible with an
@@ -45,7 +59,7 @@ def probe_gpu(nvidia_smi: str | Path | None = None) -> dict:
         result = subprocess.run(argv, text=True, capture_output=True, check=False, timeout=15)
     except (OSError, subprocess.TimeoutExpired) as error:
         return {"available": False, "devices": [], "error": str(error), "argv": argv}
-    devices = []
+    devices: list[dict[str, str]] = []
     if result.returncode == 0:
         for line in result.stdout.splitlines():
             fields = [field.strip() for field in line.split(",")]
@@ -62,7 +76,8 @@ def _architecture(value: object) -> str:
     return architecture
 
 
-def _cuda_runtime_directory(cuda_root: Path, compiler: str, explicit: str | Path | None) -> tuple[Path, dict]:
+def _cuda_runtime_directory(cuda_root: Path, compiler: str,
+                            explicit: str | Path | None) -> tuple[Path, dict[str, str | list[str]]]:
     if explicit is not None:
         directory = Path(explicit).resolve()
         if not (directory / "libcudart.so").is_file():
@@ -103,14 +118,14 @@ def _cuda_runtime_directory(cuda_root: Path, compiler: str, explicit: str | Path
 
 
 def discover_toolchain(
-    options: dict | None = None,
-    languages: tuple[str, ...] | list[str] = ("cuda",),
+    options: Mapping[str, str | Path] = _NO_OPTIONS,
+    languages: Sequence[str] = ("cuda",),
     *,
     nvcc: str | Path | None = None,
     cuda_host: str | Path | None = None,
     arch: str | None = None,
     cuda_runtime_dir: str | Path | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """Return JSON-serializable paths, versions, architecture and device status.
 
     CUDA defaults to g++-14 when installed, because a newer system GNU compiler
@@ -119,7 +134,6 @@ def discover_toolchain(
     ``cuda_runtime_dir`` (also accepted in options) selects a custom runtime
     directory; otherwise the selected CUDA host compiler determines the target.
     """
-    options = dict(options or {})
     unsupported = set(languages) - {"cuda"}
     if unsupported:
         raise ValueError(f"Unsupported GPU languages: {sorted(unsupported)}")
@@ -130,7 +144,7 @@ def discover_toolchain(
     if architecture is None:
         raise RuntimeError("Cannot determine the GPU architecture from nvidia-smi; supply an explicit architecture (for example 86). "
                            + str(device["error"]))
-    config: dict = {"architecture": _architecture(architecture), "device": device, "versions": {}}
+    config: dict[str, Any] = {"architecture": _architecture(architecture), "device": device, "versions": {}}
     if "cuda" in languages:
         config["nvcc"] = _executable(nvcc or options.get("nvcc") or os.environ.get("NVCC"),
                                       ["nvcc"], [Path("/usr/local/cuda/bin/nvcc")])

@@ -4,7 +4,7 @@ import pytest
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_reductions
 from compiler.scopes.resident_entries import export_resident_entries
-from compiler.tests.resident_application_support import fortran_compiler, relax_project
+from compiler.tests.resident_application_support import fortran_compiler, relax_project, required_fortran
 
 pytestmark = pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
 
@@ -31,7 +31,7 @@ end do
 end subroutine
 """)
     project = ResidentProject((source,), (Selection("all", ("$external::relax",), minimum_nests=4),))
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran_compiler())
+    prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     # The stencil, and the three nests of the sum; the directives are gone as in a module procedure.
     assert prepared["selections"] == [{"label": "all", "entries": 3, "nests": 4, "rejected": []}]
     text = (tmp_path / "prepared/sources/legacy.f90").read_text()
@@ -79,7 +79,7 @@ end subroutine
 
 
 def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
-    prepared = prepare(relax_project(), tmp_path / "prepared", fortran=fortran_compiler())
+    prepared = prepare(relax_project(), tmp_path / "prepared", fortran=required_fortran())
     # Three initial assignments in one entry, the sweep, the three nests of each maximum (in the
     # program and in the external procedure), the copy and the scaling.
     assert prepared["selections"] == [{"label": "all", "entries": 8, "nests": 12, "rejected": []}]

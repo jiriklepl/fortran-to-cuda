@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import fortran_compiler
+from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
 pytestmark = pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
 
@@ -74,7 +74,7 @@ def prepared(tmp_path_factory):
     source = directory / "state.f90"
     source.write_text(SOURCE)
     project = ResidentProject((source,), (Selection("all", ("work::step", "work::finish", "state::relax")),))
-    record = prepare(project, directory / "prepared", fortran=fortran_compiler())
+    record = prepare(project, directory / "prepared", fortran=required_fortran())
     text = Path(record["sources"][0]["resident"]).read_text()
     # The procedures of the second module, where the calls are.
     return record, text[text.index("module work"):]
@@ -160,7 +160,7 @@ end subroutine
 end module
 """)
     record = prepare(ResidentProject((source,), (Selection("all", ("walls::relax",)),)), tmp_path / "prepared",
-                     fortran=fortran_compiler())
+                     fortran=required_fortran())
     assert [(item["text"], item["arrays"]) for item in record["audit"]] == [
         ("total = points(1) % flux", ["points"]), ("CALL show(total)", ["points"])]
     text = Path(record["sources"][0]["resident"]).read_text()

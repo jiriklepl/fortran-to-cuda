@@ -5,12 +5,16 @@ snapshots keep their own native boundary. The result is numerical syntax, not
 source-effect authority; effects still come from the original assignment.
 """
 
+from __future__ import annotations
+
+from collections.abc import Iterable
 from copy import copy
 
 from fparser.common.readfortran import FortranStringReader
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base
 
+from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
 
@@ -18,7 +22,8 @@ from compiler.ir import CompilationError
 _SECTION_VARIABLES = 32
 
 
-def expand_full_sections(analysis, routine, node, variables, guards):
+def expand_full_sections(analysis: SourceEffects, routine: Routine, node: Base, variables: list[str],
+                         guards: list[str]) -> Base | None:
     """Return scalar numerical syntax after proving pointwise RHS semantics."""
     if kind_of(node) != "Assignment_Stmt":
         return None
@@ -37,7 +42,7 @@ def expand_full_sections(analysis, routine, node, variables, guards):
     if len(indices) != output.rank or any(index is not None and kind_of(index) == "Subscript_Triplet"
                                         and any(value is not None for value in index.items) for index in indices):
         raise CompilationError("nested array operation requires full section axes")
-    iterators = []
+    iterators: list[str] = []
     for _axis in axes:
         name = "fort_section_index_" + str(len(variables) + 1)
         if analysis._binding(routine.scope, name) or analysis._candidates(routine.scope, name):
@@ -47,12 +52,12 @@ def expand_full_sections(analysis, routine, node, variables, guards):
         if len(variables) > _SECTION_VARIABLES:
             raise CompilationError("nested section iterator budget exhausted")
 
-    def signature(items):
+    def signature(items: Iterable[Base | None]) -> tuple[str, ...]:
         return tuple(":" if item is None or (kind_of(item) == "Subscript_Triplet"
                                              and all(value is None for value in item.items))
                      else str(item).lower() for item in items)
 
-    def element(reference, binding, *, writing=False):
+    def element(reference: Base, binding: Binding, *, writing: bool = False) -> Base:
         own = tuple(children_of(reference.items[1])) if kind_of(reference) == "Part_Ref" else (None,) * binding.rank
         if len(own) != binding.rank:
             raise CompilationError("nested array operation subscript rank is inconsistent")
@@ -67,7 +72,7 @@ def expand_full_sections(analysis, routine, node, variables, guards):
             raise CompilationError("nested array expression ranks do not conform")
         names = iter(iterators)
         dimensions = iter(axes)
-        coordinates = []
+        coordinates: list[str] = []
         name = str(reference.items[0]) if kind_of(reference) == "Part_Ref" else str(reference)
         for axis, index in enumerate(own, 1):
             if axis not in section_axes:
@@ -82,7 +87,7 @@ def expand_full_sections(analysis, routine, node, variables, guards):
             coordinates.append(coordinate)
         return F.Part_Ref(name + "(" + ",".join(coordinates) + ")")
 
-    def expression(item):
+    def expression(item: object) -> object:
         if not isinstance(item, Base):
             return item
         kind = kind_of(item)

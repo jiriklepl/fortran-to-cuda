@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -23,6 +24,7 @@ from compiler.ir import (
     RegionAddressing,
     Size,
     SubscriptDecision,
+    Symbol,
     Unary,
     walk_expr,
 )
@@ -31,10 +33,10 @@ from .ranges import iterator_range, prove_range
 
 if TYPE_CHECKING:
     from compiler.driver.options import CompilerOptions
-    from compiler.ir import ExecutionPlan, Symbol
+    from compiler.ir import ExecutionPlan
 
 
-def _body_subscripts(block: Block):
+def _body_subscripts(block: Block) -> Iterator[Expr]:
     for statement in block.statements:
         if isinstance(statement, Assignment):
             expressions = (statement.target, statement.value)
@@ -64,7 +66,7 @@ def _mapped_references(expression: Expr, mapped: set[Symbol]) -> set[Symbol]:
     if isinstance(expression, Binary):
         return _mapped_references(expression.left, mapped) | _mapped_references(expression.right, mapped)
     if isinstance(expression, IntrinsicCall):
-        return set().union(*(_mapped_references(argument, mapped) for argument in expression.arguments))
+        return set[Symbol]().union(*(_mapped_references(argument, mapped) for argument in expression.arguments))
     # An array load is one source-width value. Its subscripts are separate sites.
     return set()
 
@@ -91,12 +93,12 @@ def _region_addressing(region: ParallelRegion, *, enabled: bool) -> RegionAddres
     ranges = tuple((loop.iterator, iterator_range(loop)) for loop in region.loops)
     environment = dict(ranges)
     mapped = set(environment)
-    body = region.body if region.body is not None else Block(region.assignments)
+    body = region.body
     # Facts are uniform across a region: only mapped iterators are refined. Equal
     # expressions can share decisions without conflating scalar lifetimes.
     occurrences = Counter(_body_subscripts(body))
-    decisions = []
-    wide_iterators = set()
+    decisions: list[SubscriptDecision] = []
+    wide_iterators: set[Symbol] = set()
     for expression, count in occurrences.items():
         proof = prove_range(expression, environment)
         references = _mapped_references(expression, mapped)
@@ -117,7 +119,7 @@ def _region_addressing(region: ParallelRegion, *, enabled: bool) -> RegionAddres
 
 def plan_addressing(plan: ExecutionPlan, *, options: CompilerOptions) -> ExecutionPlan:
     """Select wide-safe subscripts after scheduling, retaining all source IR."""
-    steps = []
+    steps: list[HostBlock | ParallelRegion | ConditionalRegion] = []
     reports = list(plan.reports)
     for step in plan.steps:
         if isinstance(step, ConditionalRegion):

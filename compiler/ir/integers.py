@@ -4,6 +4,8 @@ This models compile-time expressions only. Unknown runtime values stay unknown;
 no arithmetic is reassociated, widened, or replaced with wrapping arithmetic.
 """
 
+from __future__ import annotations
+
 from .nodes import (
     ArrayAccess,
     Binary,
@@ -58,7 +60,7 @@ def constant_integer(expression: Expr, location: SourceLocation | None = None) -
     integer operation. All children are visited before a parent is considered.
     """
 
-    def visit(node) -> tuple[bool, int | None]:
+    def visit(node: Expr) -> tuple[bool, int | None]:
         if isinstance(node, Literal):
             integer = node.dtype is ScalarType.INTEGER
             return integer, integer_literal(node.value, location) if integer else None
@@ -106,6 +108,7 @@ def constant_integer(expression: Expr, location: SourceLocation | None = None) -
                 raise CompilationError("default INTEGER division by zero", location)
             if not integer or any(value is None for value in arguments):
                 return integer, None
+            arguments = [value for value in arguments if value is not None]
             if name == "abs" and len(arguments) == 1:
                 value = abs(arguments[0])
             elif name in {"min", "max"} and len(arguments) >= 2:

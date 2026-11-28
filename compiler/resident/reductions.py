@@ -43,14 +43,19 @@ outer loop may be a nest whose every iteration accumulates for itself. ``private
 assigns that carry no value out of it; without it, such a scalar must be
 declared in the procedure and not be named again after the nest.
 """
+from __future__ import annotations
+
 import re
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from typing import TypedDict
 
-from fparser.two.utils import walk
+from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import kind_of, parse_fortran, part_of
+from compiler.frontend.syntax import kind_of, parse_fortran, part_of, required_part
 from compiler.resident.procedures import (
+    Procedure,
     declarations_end,
     heading_of,
     holds_selected,
@@ -72,7 +77,7 @@ DIRECT = 65536
 LOWERED_NESTS = 3
 
 
-def switch(tag, compiled=True):
+def switch(tag: str, compiled: bool = True) -> str:
     """The declaration of a rewritten reduction that says whether its nests run, as the rewrite writes it."""
     return f"logical, parameter :: {tag}compiled = {'.true.' if compiled else '.false.'}"
 
@@ -82,7 +87,7 @@ _OPERATORS = {"+": "+", "-": "+", "max": "max", "min": "min", ".or.": ".or.", ".
               "ior": None, "iand": None, "ieor": None, "*": None, ".eqv.": None, ".neqv.": None}
 
 
-def _declaration(name, scope):
+def _declaration(name: str, scope: Base) -> tuple[str, str, bool] | None:
     """``(type text, attribute text, is an array)`` of a variable one scope declares itself, or None."""
     statement = part_of(scope, "Function_Stmt")
     if statement is not None:
@@ -105,14 +110,14 @@ def _declaration(name, scope):
     return None
 
 
-def _category(dtype):
+def _category(dtype: str) -> str | None:
     text = " ".join(dtype.lower().split())
     if text.startswith(("real", "double precision")):
         return "real"
     return {"integer": "integer", "logical": "logical"}.get(text)
 
 
-def _operator(statement, name):
+def _operator(statement: Base, name: str) -> str | None:
     """How one assignment to ``name`` accumulates, or None when it does something else."""
     value = statement.items[2]
     kind = kind_of(value)
@@ -142,15 +147,54 @@ def _operator(statement, name):
 
 @dataclass
 class _Nest:
-    loops: list            # (variable, lower, upper, step) texts of the rectangular prefix, outermost first
-    body: tuple            # first and last line of the innermost prefix loop's body
-    reductions: dict       # variable -> (operator, category, type text)
-    temporaries: dict      # scalar the nest assigns -> type text
+    loops: list[tuple[str, ...]]  # (variable, lower, upper, step) texts of the rectangular prefix, outermost first
+    body: tuple[int, int]  # first and last line of the innermost prefix loop's body
+    reductions: dict[str, tuple[str, str, str]]  # variable -> (operator, category, type text)
+    temporaries: dict[str, str]  # scalar the nest assigns -> type text
 
 
-def _analyse(nest, scope, operators, private, lines, last_line):
+class _Lowered(TypedDict):
+    """The lines that replace one nest, the declarations they need, and the names of its flag and folded results."""
+
+    setup: list[str]
+    device: list[str]
+    host: list[str]
+    declarations: list[str]
+    infinity: bool
+    on: str
+    indent: str
+    folded: list[str]
+
+
+class _ReductionPlace(TypedDict):
+    """A nest that only accumulates scalars: its procedure and first line."""
+
+    procedure: str
+    line: int
+
+
+class KeptReduction(_ReductionPlace):
+    """A nest that stays as it is, and why."""
+
+    reason: str
+
+
+class RewrittenReduction(_ReductionPlace):
+    """A rewritten nest: the prefix of the names its rewrite introduced, and the variables it accumulates."""
+
+    tag: str
+    variables: list[str]
+
+
+ReductionRecord = KeptReduction | RewrittenReduction
+
+
+def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private: Collection[str], lines: Sequence[str],
+             last_line: int) -> _Nest | str | None:
     """Describe ``nest`` when it only accumulates scalars the rewrite can handle; otherwise say why not."""
-    assigned, counts, obstacle = {}, {}, None
+    assigned: dict[str, list[Base]] = {}
+    counts: dict[str, int] = {}
+    obstacle: str | None = None
     opening = line_span(nest)[0]
     for node in walk(nest):
         kind = kind_of(node)
@@ -172,11 +216,11 @@ def _analyse(nest, scope, operators, private, lines, last_line):
 
     scopes = (scope.node, *scope.hosts)
 
-    def declared(name):
+    def declared(name: str) -> tuple[tuple[str, str, bool] | None, int | None]:
         return next(((found, index) for index, found in enumerate(_declaration(name, item) for item in scopes)
                      if found is not None), (None, None))
 
-    reductions = {}
+    reductions: dict[str, str] = {}
     for name, statements in assigned.items():
         found = {_operator(statement, name) for statement in statements}
         operator = _OPERATORS.get(next(iter(found))) if len(found) == 1 and None not in found else None
@@ -188,7 +232,7 @@ def _analyse(nest, scope, operators, private, lines, last_line):
         return None
     if obstacle is not None:
         return obstacle
-    described = {}
+    described: dict[str, tuple[str, str, str]] = {}
     for name, operator in reductions.items():
         (declaration, _), stated = declared(name), operators.get(name)
         if declaration is None or declaration[2] or re.search(r"\b(parameter|pointer|allocatable)\b", declaration[1]):
@@ -203,9 +247,10 @@ def _analyse(nest, scope, operators, private, lines, last_line):
                     f"a reduction(+: {name}) directive or OpenMP clause says the order is free")
         described[name] = (operator, category, declaration[0])
 
-    loops, node, bound = [], nest, set(assigned)
+    loops: list[tuple[str, ...]] = []
+    node, bound = nest, set(assigned)
     while True:
-        statement = part_of(node, "Nonlabel_Do_Stmt")
+        statement = required_part(node, "Nonlabel_Do_Stmt")
         variable, limits = statement.items[1].items[1]
         variable = str(variable).lower()
         if any(name in bound for limit in limits for name in names_in(limit)):
@@ -223,14 +268,15 @@ def _analyse(nest, scope, operators, private, lines, last_line):
     innermost = nest
     for _ in loops[1:]:
         innermost = next(item for item in innermost.content if kind_of(item) == "Block_Nonlabel_Do_Construct")
-    body = (line_span(part_of(innermost, "Nonlabel_Do_Stmt"))[1] + 1, line_span(part_of(innermost, "End_Do_Stmt"))[0] - 1)
+    body = (line_span(required_part(innermost, "Nonlabel_Do_Stmt"))[1] + 1,
+            line_span(required_part(innermost, "End_Do_Stmt"))[0] - 1)
 
     inner_variables = {str(statement.items[1].items[1][0]).lower() for statement in walk(innermost)
                        if kind_of(statement) == "Nonlabel_Do_Stmt"} - {loops[-1][0]}
     from .procedures import escaping_names
 
     escaping = escaping_names(scope.node)
-    temporaries = {}
+    temporaries: dict[str, str] = {}
     after = "".join(_strip_inline_comment(line.rstrip("\n"))[0] + "\n" for line in lines[line_span(nest)[1]:last_line])
     for name in sorted((set(assigned) | inner_variables) - set(described)):
         declaration, depth = declared(name)
@@ -247,7 +293,7 @@ def _analyse(nest, scope, operators, private, lines, last_line):
     return _Nest(loops, body, described, temporaries)
 
 
-def _lowered(nest, info, number, lines):
+def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str]) -> _Lowered:
     """Text that replaces the nest, and the declarations it needs."""
     first, last = line_span(nest)
     original = lines[first - 1:last]
@@ -266,7 +312,11 @@ def _lowered(nest, info, number, lines):
         *(f"integer :: {tag}l{axis}, {tag}s{axis}, {tag}n{axis}, {copies[loop[0]]}"
           for axis, loop in enumerate(info.loops, 1)),
         *(f"{dtype} :: {copies[name]}" for name, dtype in info.temporaries.items())]
-    start, fold, merge, store, initial = [], [], [], [], []
+    start: list[str] = []
+    fold: list[str] = []
+    merge: list[str] = []
+    store: list[tuple[str, list[str]]] = []
+    initial: list[str] = []
     needs_infinity = False
     for index, (name, (operator, category, dtype)) in enumerate(reductions, 1):
         accumulator, partial, final, identity = accumulators[name], f"{tag}p{index}", f"{tag}q{index}", f"{tag}i{index}"
@@ -303,10 +353,10 @@ def _lowered(nest, info, number, lines):
             else:
                 store.append((target, [f"{target}({tag}slot) = {accumulator}"]))
 
-    def put(depth, items):
+    def put(depth: int, items: Iterable[str]) -> list[str]:
         return [indent + "  " * depth + item + "\n" for item in items]
 
-    def partial_results(depth, limit, stride, target):
+    def partial_results(depth: int, limit: str, stride: int, target: str) -> list[str]:
         """The nest that gives each of ``limit`` slots every ``stride``-th iteration and stores what it accumulates."""
         nest_text = put(depth, [f"do {tag}slot = 1, {limit}", *("  " + item for item in start),
                                 f"  do {tag}t = {tag}slot, {tag}total, {stride}"])
@@ -357,7 +407,7 @@ def _lowered(nest, info, number, lines):
                      for axis, (variable, *_) in enumerate(info.loops, 1)),
                    # With the values on the device and the nest not rewritten for them, the host needs them all back.
                    "else", f"  !$fort publish if({tag}wide /= 0)"])
-    header = line_span(part_of(nest, "Nonlabel_Do_Stmt"))[1] - first + 1
+    header = line_span(required_part(nest, "Nonlabel_Do_Stmt"))[1] - first + 1
     host += [*original[:header], indent + "  !$fort host\n", *original[header:]]
     host += put(0, ["end if"])
     return {"setup": setup, "device": device, "host": host, "declarations": declarations,
@@ -365,7 +415,7 @@ def _lowered(nest, info, number, lines):
             "folded": [f"{tag}q{index}" for index in range(1, len(reductions) + 1)]}
 
 
-def lower_reductions(text, procedures):
+def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[ReductionRecord]]:
     """Rewrite the accumulating loop nests of the selected procedures in one source.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection.
@@ -380,7 +430,9 @@ def lower_reductions(text, procedures):
     if not holds_selected(text, patterns):
         return text, []
     tree = parse_fortran(text)
-    edits, records, number = [], [], 0
+    edits: list[tuple[int, int, list[str]]] = []
+    records: list[ReductionRecord] = []
+    number = 0
     for scope in procedures_of(tree):
         if not any(fnmatchcase(scope.qualified, pattern) for pattern in patterns):
             continue
@@ -389,9 +441,10 @@ def lower_reductions(text, procedures):
             continue
         statement = heading_of(scope.node)
         last_line = line_span(scope.node.content[-1])[1]
-        declarations, uses_infinity, lowered = [], False, False
+        declarations: list[str] = []
+        uses_infinity, lowered = False, False
 
-        def runs(node, inside=False):
+        def runs(node: Base, inside: bool = False) -> Iterator[tuple[list[Base], bool]]:
             """Loop nests that directly follow each other, in every statement sequence of the procedure.
 
             Each run comes with whether it stands in the body of a loop. A loop
@@ -400,7 +453,7 @@ def lower_reductions(text, procedures):
             accumulation of its own in every iteration; the source says which
             by stating the order of the accumulation there.
             """
-            run = []
+            run: list[Base] = []
             for item in getattr(node, "content", ()):
                 kind = kind_of(item)
                 if kind == "Block_Nonlabel_Do_Construct":
@@ -422,7 +475,7 @@ def lower_reductions(text, procedures):
                     if len(body) > 1 and any(kind_of(part) == "Block_Nonlabel_Do_Construct" for part in body):
                         yield from runs(item, True)
 
-        def emit(group):
+        def emit(group: Sequence[tuple[Base, _Nest, _Lowered]]) -> None:
             """One replacement for nests whose results can come back together."""
             first, last = line_span(group[0][0])[0], line_span(group[-1][0])[1]
             parts = [item[2] for item in group]
@@ -442,19 +495,22 @@ def lower_reductions(text, procedures):
             edits.append((first, last, replacement))
 
         for run, inside in runs(execution):
-            group, accumulated = [], set()
+            group: list[tuple[Base, _Nest, _Lowered]] = []
+            accumulated: set[str] = set()
             for nest in run:
                 first, last = line_span(nest)
                 stated = first - 2
                 while stated >= 0 and not lines[stated].strip():
                     stated -= 1
                 marker = REDUCTION_LINE.match(lines[stated]) if stated >= 0 else None
+                operators: Mapping[str, str]
+                private: Collection[str]
                 operators, private = parse_license(marker.group(0)) if marker else ({}, set())
                 info = None
                 if (re.match(r"(?i)\s*do\b", lines[first - 1]) and re.match(r"(?i)\s*end\s*do\b", lines[last - 1])
                         and (marker is not None or not inside)):
                     info = _analyse(nest, scope, operators, private, lines, last_line)
-                record = {"procedure": scope.qualified, "line": first}
+                record: _ReductionPlace = {"procedure": scope.qualified, "line": first}
                 if isinstance(info, str):
                     records.append({**record, "reason": info})
                 if info is None or isinstance(info, str):
@@ -478,7 +534,7 @@ def lower_reductions(text, procedures):
                 emit(group)
         if lowered:
             indent = " " * (len(lines[line_span(statement)[0] - 1]) - len(lines[line_span(statement)[0] - 1].lstrip()) + 2)
-            uses = []
+            uses: list[str] = []
             if uses_infinity:
                 uses += ["use, intrinsic :: ieee_arithmetic, only: fort_red_ieee_value => ieee_value, &",
                          "  fort_red_negative_inf => ieee_negative_inf, fort_red_positive_inf => ieee_positive_inf"]

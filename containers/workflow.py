@@ -12,15 +12,23 @@ import shutil
 import subprocess
 import sys
 import uuid
+from typing import Any, TypedDict
+
+
+class SourceIdentity(TypedDict):
+    """The Git commit of a source tree, when it is a checkout, and the SHA-256 of each of its files."""
+    commit: str | None
+    files: dict[str, str]
+
 
 HERE = Path(__file__).resolve().parent
 WORKSPACE = Path(os.environ.get("WORKSPACE_ROOT", HERE.parent)).resolve()
 COMPILER = Path(os.environ.get("COMPILER_ROOT", WORKSPACE)).resolve()
 
 
-def source_identity(root):
+def source_identity(root: Path) -> SourceIdentity:
     excluded = {".git", ".cache", ".venv", "work", "results", "__pycache__", ".pytest_cache"}
-    hashes = {}
+    hashes: dict[str, str] = {}
     for directory, children, files in os.walk(root):
         children[:] = sorted(set(children) - excluded)
         for name in sorted(files):
@@ -32,16 +40,16 @@ def source_identity(root):
     return {"commit": commit.stdout.strip() if commit.returncode == 0 else None, "files": hashes}
 
 
-def visible_gpu_uuids():
+def visible_gpu_uuids() -> list[str]:
     """Use CUDA ordinals, which may differ from NVML/SLURM physical indices."""
     cuda = ctypes.CDLL("libcuda.so.1")
-    def check(status):
+    def check(status: int) -> None:
         if status:
             raise RuntimeError(f"CUDA driver device probe failed (status {status})")
     check(cuda.cuInit(0))
     count = ctypes.c_int()
     check(cuda.cuDeviceGetCount(ctypes.byref(count)))
-    result = []
+    result: list[str] = []
     for ordinal in range(count.value):
         device = ctypes.c_int()
         value = (ctypes.c_ubyte * 16)()
@@ -52,12 +60,13 @@ def visible_gpu_uuids():
     return result
 
 
-def selected_gpu(requested=None):
+def selected_gpu(requested: str | None = None) -> dict[str, Any]:
     smi = shutil.which("nvidia-smi")
     if not smi:
         raise RuntimeError("nvidia-smi is unavailable; run inside the allocated GPU environment")
     result = subprocess.run([smi, "--query-gpu=index,uuid,name,compute_cap,driver_version",
                              "--format=csv,noheader,nounits"], capture_output=True, text=True, check=True)
+    devices: list[dict[str, Any]]
     devices = [dict(zip(("index", "uuid", "name", "compute_capability", "driver"),
                         (part.strip() for part in row), strict=True)) for row in csv.reader(result.stdout.splitlines())]
     # nvidia-smi alone ignores CUDA_VISIBLE_DEVICES and can expose other jobs'
@@ -76,9 +85,11 @@ def selected_gpu(requested=None):
     return devices[0]
 
 
-def doctor(args, *, require_gpu=False, fortran=None):
+def doctor(args: argparse.Namespace, *, require_gpu: bool = False,
+           fortran: str | None = None) -> dict[str, Any]:
     from memory import memory_headroom
     fortran = fortran or os.environ.get("FC", "gfortran")
+    result: dict[str, Any]
     result = {"python": sys.version, "cpu_affinity": sorted(os.sched_getaffinity(0)),
               "memory_headroom_bytes": memory_headroom(), "tools": {},
               "source_roots": {"compiler": str(COMPILER)}}
@@ -98,7 +109,7 @@ def doctor(args, *, require_gpu=False, fortran=None):
         if not shutil.which(fortran):
             raise RuntimeError("native Fortran compiler is unavailable")
         from gpu_toolchain import discover_toolchain
-        gpu = result["gpu"]
+        gpu: dict[str, Any] = result["gpu"]
         architecture = gpu["compute_capability"].replace(".", "")
         explicit = args.arch.removeprefix("sm_").replace(".", "")
         if explicit not in {"auto", "native", architecture}:
@@ -114,12 +125,14 @@ def doctor(args, *, require_gpu=False, fortran=None):
     return result
 
 
-def plotting_python():
+def plotting_python() -> str:
     """Choose plotting dependencies independently of the compiler interpreter."""
     explicit = os.environ.get("PLOT_PYTHON")
     candidates = ([explicit] if explicit is not None else
                   [sys.executable, "python3", "python3.12", "python3.11", "python3.10", "python3.9",
                    "/usr/bin/python3", "/usr/bin/python3.9"])
+    failures: list[str]
+    seen: set[str]
     failures, seen = [], set()
     probe = ("import sys; "
              "assert sys.version_info >= (3, 9), 'plotting needs Python 3.9+'; "
@@ -145,7 +158,7 @@ def plotting_python():
                        + " | ".join(failures))
 
 
-def plot_experiment(report, output):
+def plot_experiment(report: Path, output: Path) -> None:
     """Render with an independent plotting Python; compiler Python is unchanged."""
     interpreter = plotting_python()
     print("Plotting interpreter:", interpreter, flush=True)
@@ -153,11 +166,11 @@ def plot_experiment(report, output):
                     "--output-dir", str(output)], check=True)
 
 
-def reproduce(args):
+def reproduce(args: argparse.Namespace) -> None:
     plot_experiment(args.experiment, args.output_dir / "figures")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     for name, aliases in (("doctor", []), ("reproduce-plots", ["reproduce"])):

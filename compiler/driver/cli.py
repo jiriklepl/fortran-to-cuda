@@ -1,5 +1,7 @@
 """Command-line orchestration and output publication."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import sys
@@ -94,7 +96,7 @@ def _parse_args() -> argparse.Namespace:
     return args
 
 
-def _offload_config(args):
+def _offload_config(args: argparse.Namespace) -> OffloadConfig:
     try:
         return OffloadConfig(args.host_threads)
     except ValueError as error:
@@ -102,7 +104,7 @@ def _offload_config(args):
 
 
 def _list_candidates(source_file: Path, args: argparse.Namespace, options: CompilerOptions) -> None:
-    records = []
+    records: list[dict[str, str | int | bool | None]] = []
     for candidate in discover_file(source_file):
         reason = candidate.reason
         if candidate.lowerable:

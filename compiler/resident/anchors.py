@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import re
 
+from fparser.two.Fortran2003 import Program
 from fparser.two.utils import walk
 
 from compiler.frontend import syntax
+from compiler.frontend.syntax import item_span
 
 
 def _sanitize_for_parse(text: str, undefined: tuple[str, ...] = ()) -> str:
     """Blank preprocessor lines and the blocks of ``undefined`` macros, keeping line numbers."""
     inactive = "|".join(re.escape(name.lower()) for name in undefined)
-    lines = []
+    lines: list[str] = []
     skip_inactive = False
     depth = 0
     inactive_depth = None
@@ -46,7 +48,7 @@ def _sanitize_for_parse(text: str, undefined: tuple[str, ...] = ()) -> str:
     return "".join(lines)
 
 
-def parse_fortran(text: str, *, undefined: tuple[str, ...] = ()):
+def parse_fortran(text: str, *, undefined: tuple[str, ...] = ()) -> Program:
     """The tree of Fortran text that may not have been preprocessed (see ``syntax.parse_fortran``).
 
     Text that still carries preprocessor lines is retried with those lines
@@ -55,7 +57,7 @@ def parse_fortran(text: str, *, undefined: tuple[str, ...] = ()):
     try:
         return syntax.parse_fortran(text)
     except Exception:
-        return syntax.parse_fortran(_sanitize_for_parse(text, tuple(undefined)))
+        return syntax.parse_fortran(_sanitize_for_parse(text, undefined))
 
 
 def _strip_inline_comment(line: str) -> tuple[str, str]:
@@ -145,6 +147,8 @@ def _tokenize_line(line: str, *, preserve_comments: bool) -> list[tuple[str, str
     raw_tokens: list[tuple[str, str]] = []
     for match in _TOKEN_SPEC.finditer(line):
         kind = match.lastgroup
+        # Every alternative of the pattern is a named group.
+        assert kind is not None
         value = match.group()
         if kind == "ws":
             continue
@@ -384,8 +388,8 @@ def find_routine_span(text: str, name: str, *, kind: str = "subroutine",
                 continue
             if str(stmt.items[1]).lower() != target:
                 continue
-            s_line = stmt.item.span[0]
-            e_line = end_stmt.item.span[1]
+            s_line = item_span(stmt)[0]
+            e_line = item_span(end_stmt)[1]
             char_span = (offsets[s_line][0], offsets[e_line][1])
             all_matches.append(char_span)
             parent_type = type(getattr(node, "parent", None)).__name__

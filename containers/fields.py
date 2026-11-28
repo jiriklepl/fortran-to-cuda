@@ -1,12 +1,23 @@
 """Read and compare the complete-array dumps of two application runs."""
+from __future__ import annotations
+
 import math
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, TypeAlias
 
 import numpy as np
+import numpy.typing as npt
+
+# The precision, storage shape and original bounds of a field, as its dump describes them.
+Layout: TypeAlias = dict[str, int | list[int]]
+# The values of one dumped field, and their layout when the dump describes it.
+Field: TypeAlias = tuple[npt.NDArray[Any], Layout | None]
 
 
-def fields(directory, driver):
+def fields(directory: Path, driver: Mapping[str, Any]) -> dict[str, Field]:
     """Read explicit native-precision dumps, optionally with original bounds."""
-    result = {}
+    result: dict[str, Field] = {}
     dtype = np.dtype(driver['dtype'])
     metadata = driver.get('metadata_format')
     if metadata not in (None, 'storage-shape-bounds-v1'):
@@ -15,7 +26,7 @@ def fields(directory, driver):
         values = np.fromfile(path, dtype=dtype)
         if path.stat().st_size != values.size * dtype.itemsize:
             raise ValueError('partial element in complete field')
-        layout = None
+        layout: Layout | None = None
         if metadata:
             parts = [int(value) for value in path.with_suffix('.shape').read_text().split()]
             rank, remainder = divmod(len(parts)-1, 3)
@@ -33,12 +44,13 @@ def fields(directory, driver):
     return result
 
 
-def compare_fields(actual, reference, driver):
+def compare_fields(actual: Mapping[str, Field], reference: Mapping[str, Field],
+                   driver: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     if any(not math.isfinite(driver[name]) or driver[name] < 0 for name in ('atol', 'rtol')):
         raise ValueError('validation tolerances must be finite and nonnegative')
     if actual.keys() != reference.keys():
         raise ValueError('missing complete fields')
-    comparisons = {}
+    comparisons: dict[str, dict[str, Any]] = {}
     for name, (values, layout) in actual.items():
         expected, original_layout = reference[name]
         if values.shape != expected.shape or layout != original_layout:

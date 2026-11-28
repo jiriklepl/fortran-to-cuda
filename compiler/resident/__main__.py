@@ -5,9 +5,12 @@
 
 See ``compiler.resident.application`` for the description.
 """
+from __future__ import annotations
+
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from compiler.ir import CompilationError
@@ -15,7 +18,7 @@ from compiler.resident.application import build, load, prepare
 from compiler.resident.build import compiler_path
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m compiler.resident", description=__doc__.split("\n\n")[0])
     parser.add_argument("application", type=Path, help="The application's TOML description")
     parser.add_argument("--input", action="append", default=[], metavar="NAME=PATH",
@@ -45,7 +48,7 @@ def main(argv=None):
             # Found before preparing, which can take minutes, rather than when CMake is given them.
             for tool in (args.fortran, args.cxx, args.nvcc):
                 compiler_path(tool)
-        given = {}
+        given: dict[str, Path] = {}
         for item in args.input:
             name, separator, path = item.partition("=")
             if not separator or not name or not path:

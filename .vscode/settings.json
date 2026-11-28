@@ -1,5 +1,6 @@
 {
     "cSpell.words": [
+        "CUDA",
         "dxmin",
         "dymin",
         "dzmin",
@@ -7,6 +8,7 @@
         "idxs",
         "inout",
         "Nonlabel",
+        "polybench",
         "Uadv",
         "Vadv",
         "Vdiv",

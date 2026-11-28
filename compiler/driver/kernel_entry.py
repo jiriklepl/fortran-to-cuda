@@ -1,18 +1,23 @@
 """Compile one kernel entry to its shared sources and public report."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping
 from pathlib import Path
 
 from compiler.analysis import format_plan
 from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
-from compiler.emission import generate_sources, read_common_header
+from compiler.emission import GeneratedSources, generate_sources, read_common_header
 from compiler.frontend import lower_file
-from compiler.ir import CompilationError
+from compiler.ir import CompilationError, ExecutionPlan, FunctionIR
 from compiler.offload.config import OffloadConfig
 
 
-def compile_kernel_entry(source_file, kernel, *, options: CompilerOptions, offload_config: OffloadConfig,
-                         common_header="common_functions.cuh"):
+def compile_kernel_entry(
+    source_file: Path, kernel: str, *, options: CompilerOptions, offload_config: OffloadConfig,
+    common_header: str = "common_functions.cuh",
+) -> tuple[FunctionIR, ExecutionPlan, GeneratedSources]:
     """Lower, schedule and emit one entry. Nothing is written."""
     function = lower_file(source_file, kernel)
     function, plan = prepare_function(function, options=options)
@@ -22,14 +27,16 @@ def compile_kernel_entry(source_file, kernel, *, options: CompilerOptions, offlo
     return function, plan, sources
 
 
-def kernel_entry_outputs(sources, *, common_header="common_functions.cuh"):
+def kernel_entry_outputs(sources: GeneratedSources, *, common_header: str = "common_functions.cuh") -> dict[str, str]:
     """The files of a compiled entry, by name."""
     outputs = {common_header: read_common_header()}
     outputs.update(sources.artifacts)
     return outputs
 
 
-def kernel_entry_report(kernel, plan, sources, outputs):
+def kernel_entry_report(
+    kernel: str, plan: ExecutionPlan, sources: GeneratedSources, outputs: Mapping[str, str]
+) -> dict[str, object]:
     """What a consumer needs to build and call the entry."""
     return {
         "kernel": kernel,
@@ -50,7 +57,7 @@ def kernel_entry_report(kernel, plan, sources, outputs):
     }
 
 
-def write_kernel_entry(outputs, directory):
+def write_kernel_entry(outputs: Mapping[str, str], directory: str | Path) -> Path:
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     for filename, code in outputs.items():

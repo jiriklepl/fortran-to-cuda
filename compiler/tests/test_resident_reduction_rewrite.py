@@ -83,6 +83,8 @@ def test_a_renamed_variable_keeps_its_name_in_character_literals_comments_and_fi
 def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_original():
     text, records = lower_reductions(LICENSED, ["measures::*"])
     limits, total = records
+    assert "tag" in limits
+    assert "tag" in total
     assert (limits["procedure"], limits["line"], limits["variables"]) == (
         "measures::limits", 17, ["cells", "fastest", "nan"])
     assert limits["tag"] == "fort_red1_"
@@ -130,6 +132,7 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
 def test_a_single_loop_and_a_function_result_take_the_short_form():
     text, records = lower_reductions(LICENSED, ["measures::total"])
     record, = records
+    assert "tag" in record
     assert (record["procedure"], record["variables"]) == ("measures::total", ["amount"])
     body = text[text.index("function total"):text.index("end function total")]
     assert "fort_red1_v_q = fort_red1_l1 + (fort_red1_t - 1) * fort_red1_s1\n" in body
@@ -160,7 +163,7 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
     end do
 """)
     text, records = lower_reductions(twice, ["measures::total"])
-    assert [record["tag"] for record in records] == ["fort_red1_", "fort_red2_"]
+    assert [record.get("tag") for record in records] == ["fort_red1_", "fort_red2_"]
     body = text[text.index("function total"):text.index("end function total")]
     # Both nests are started before the host asks for either result, and it asks once.
     assert body.count("!$fort observe(") == 1
@@ -173,7 +176,7 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
                             "do q = size(mass), 1, -1\n      heavy = max(heavy, amount * mass(q))").replace(
         "    integer :: q\n    amount = 0", "    integer :: q\n    real(knd) :: heavy\n    amount = 0")
     text, records = lower_reductions(chained, ["measures::total"])
-    assert [record["variables"] for record in records] == [["amount"], ["heavy"]]
+    assert [record.get("variables") for record in records] == [["amount"], ["heavy"]]
     assert text.count("!$fort observe(") == 2
 
 
@@ -228,9 +231,11 @@ def test_a_private_clause_stands_in_for_what_the_procedure_cannot_show():
     @LICENSE@
     do k = 1, nz""").replace("    end do\n  end subroutine limits", "    end do\n    end subroutine search\n  end subroutine limits")
     text, records = lower_reductions(hosted.replace("    @LICENSE@\n", ""), ["measures::limits::search"])
+    assert "reason" in records[0]
     assert "p is not local to the procedure and no private clause names it" in records[0]["reason"]
     text, records = lower_reductions(hosted.replace("@LICENSE@", "!$fort reduction(max: fastest) private(i, j, k, p)"),
                                      ["measures::limits::search"])
+    assert "tag" in records[0]
     assert records[0]["variables"] == ["cells", "fastest", "nan"]
     # The internal procedure declares the copies with the types its host gave the variables.
     search = text[text.index("subroutine search"):text.index("end subroutine search")]
@@ -238,6 +243,7 @@ def test_a_private_clause_stands_in_for_what_the_procedure_cannot_show():
     # A clause that names another operator than the nest uses is a mistake to report, not to follow.
     text, records = lower_reductions(hosted.replace("@LICENSE@", "!$fort reduction(min: fastest) private(i, j, k, p)"),
                                      ["measures::limits::search"])
+    assert "reason" in records[0]
     assert "fastest accumulates with max, not with the stated min" in records[0]["reason"]
 
 

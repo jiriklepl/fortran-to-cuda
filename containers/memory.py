@@ -1,10 +1,11 @@
 """The memory a run may take: what the host has available, within the limits of the cgroups it runs in."""
 from __future__ import annotations
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 
-def memory_headroom(proc=Path("/proc")):
+def memory_headroom(proc: Path = Path("/proc")) -> dict[str, int]:
     """Respect container/job cgroup limits as well as host available memory."""
     host = int(next(line.split()[1] for line in (proc / "meminfo").read_text().splitlines()
                     if line.startswith("MemAvailable:"))) * 1024
@@ -19,7 +20,7 @@ def memory_headroom(proc=Path("/proc")):
         legacy = filesystem[0] == "cgroup" and "memory" in filesystem[2].split(",")
         if not (unified or legacy):
             continue
-        unescape = lambda text: re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), text)
+        unescape: Callable[[str], str] = lambda text: re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), text)
         mount = Path(unescape(fields[4])).resolve()
         for _, controllers, group in memberships:
             if not ((unified and not controllers) or (legacy and "memory" in controllers.split(","))):

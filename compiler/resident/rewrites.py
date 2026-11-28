@@ -8,15 +8,31 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from typing import TypedDict
 
-from fparser.two.utils import walk
+from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import parse_fortran
+from compiler.frontend.syntax import item_span, parse_fortran
 
 from .anchors import _line_char_offsets, _split_top_level_args, find_routine_span
 
 
-def _do_loop_info(loop_node) -> tuple[str, list]:
+class InlinedScratch(TypedDict):
+    """A procedure whose tile scratch arrays were inlined into their consumer."""
+
+    routine: str
+    scratch_arrays: list[str]
+
+
+class PromotedSnapshot(TypedDict):
+    """A procedure whose line-copy buffer became a whole snapshot of ``source_array``."""
+
+    routine: str
+    snapshot: str
+    source_array: str
+
+
+def _do_loop_info(loop_node: Base) -> tuple[str, list[Base]]:
     header = next(
         (item for item in loop_node.content if type(item).__name__ == "Nonlabel_Do_Stmt"),
         None,
@@ -31,7 +47,7 @@ def _do_loop_info(loop_node) -> tuple[str, list]:
     return var, bounds
 
 
-def _loop_statements(node) -> list:
+def _loop_statements(node: Base) -> list[Base]:
     return [
         item
         for item in node.content
@@ -52,7 +68,9 @@ def _extract_consumer_upper_bound(bound_expr: str, outer_var: str, outer_hi: str
     return outer_hi.strip()
 
 
-def _parse_local_index_assignment(lhs_str: str, rhs_str: str, inner_vars: set[str], outer_vars: set[str]):
+def _parse_local_index_assignment(
+    lhs_str: str, rhs_str: str, inner_vars: set[str], outer_vars: set[str]
+) -> tuple[str, str, str, int] | None:
     """Match ``lvar = inner_var - outer_var (+ int)?``."""
     if "(" in lhs_str:
         return None
@@ -71,7 +89,7 @@ def _parse_local_index_assignment(lhs_str: str, rhs_str: str, inner_vars: set[st
 
 def _shift_vars(expression: str, var_map: dict[str, str], offsets: Sequence[int], ordered_axes: Sequence[str]) -> str:
     """Shift loop variables in ``expression`` in a single pass."""
-    mapping = {}
+    mapping: dict[str, str] = {}
     for axis_idx, pvar in enumerate(ordered_axes):
         cvar = var_map[pvar]
         off = offsets[axis_idx]
@@ -85,7 +103,7 @@ def _shift_vars(expression: str, var_map: dict[str, str], offsets: Sequence[int]
     return pattern.sub(lambda m: mapping[m.group(1).lower()], expression)
 
 
-def _unpack_3d_nest(nest_node):
+def _unpack_3d_nest(nest_node: Base) -> tuple[str, list[Base], str, list[Base], str, list[Base], list[Base]]:
     """Unpack a 3-level loop nest, allowing hoisted assignments between loop headers."""
     v2, b2 = _do_loop_info(nest_node)
     stmts2 = _loop_statements(nest_node)
@@ -103,11 +121,11 @@ def _unpack_3d_nest(nest_node):
     return v2, b2, v1, b1, v0, b0, assigns2 + assigns1 + _loop_statements(loops1[0])
 
 
-def inline_tile_scratch_nests(source_text: str) -> tuple[str, list[dict]]:
+def inline_tile_scratch_nests(source_text: str) -> tuple[str, list[InlinedScratch]]:
     """Inline 3D producer-consumer private tile scratch arrays into pointwise loops."""
     lines = source_text.splitlines(keepends=True)
     tree = parse_fortran(source_text)
-    changes: list[tuple[int, int, str, dict]] = []
+    changes: list[tuple[int, int, str, InlinedScratch]] = []
 
     for routine in (n for n in walk(tree) if type(n).__name__ == "Subroutine_Subprogram"):
         header = next(n for n in routine.content if type(n).__name__ == "Subroutine_Stmt")
@@ -182,7 +200,7 @@ def inline_tile_scratch_nests(source_text: str) -> tuple[str, list[dict]]:
             scratch_names = {arr for arr, _ in scratch_defs}
             # Determine consumer local index variables and map producer->consumer axes
             cons_local_idx: dict[str, tuple[str, int]] = {}
-            cons_body_stmts = []
+            cons_body_stmts: list[Base] = []
             for stmt in cons_stmts:
                 if type(stmt).__name__ == "Assignment_Stmt":
                     lhs_str = str(stmt.items[0]).strip()
@@ -262,8 +280,8 @@ def inline_tile_scratch_nests(source_text: str) -> tuple[str, list[dict]]:
                 + "\n".join(rendered_body)
                 + "\n        enddo\n      enddo\n    enddo\n"
             )
-            first = next(n for n in tile.content if type(n).__name__ == "Nonlabel_Do_Stmt").item.span[0]
-            last = tile.content[-1].item.span[1]
+            first = item_span(next(n for n in tile.content if type(n).__name__ == "Nonlabel_Do_Stmt"))[0]
+            last = item_span(tile.content[-1])[1]
             changes.append(
                 (
                     first,
@@ -279,7 +297,7 @@ def inline_tile_scratch_nests(source_text: str) -> tuple[str, list[dict]]:
     return "".join(lines), metadata
 
 
-def promote_line_snapshots(source_text: str) -> tuple[str, list[dict]]:
+def promote_line_snapshots(source_text: str) -> tuple[str, list[PromotedSnapshot]]:
     """Lift 1D line-copy buffers (``tmp = arr(:,j,k)``) into 3D snapshots.
 
     The snapshot is a local allocatable that the procedure allocates at its
@@ -287,10 +305,10 @@ def promote_line_snapshots(source_text: str) -> tuple[str, list[dict]]:
     lends (see ``storage.lend_storage``).
     """
     tree = parse_fortran(source_text)
-    edits: list[dict] = []
+    edits: list[PromotedSnapshot] = []
     text = source_text
 
-    candidate_routines = []
+    candidate_routines: list[tuple[str, str, str, str, str]] = []
     for routine in (n for n in walk(tree) if type(n).__name__ == "Subroutine_Subprogram"):
         header = next(n for n in routine.content if type(n).__name__ == "Subroutine_Stmt")
         rname = str(header.items[1]).lower()
@@ -329,13 +347,13 @@ def promote_line_snapshots(source_text: str) -> tuple[str, list[dict]]:
 
         # 1. Replace 1D declaration with 3D allocatable declaration via AST span.
         sub_tree = parse_fortran(body)
-        decl_span = None
+        decl_span: tuple[int, int] | None = None
         for decl in walk(sub_tree):
             if type(decl).__name__ != "Type_Declaration_Stmt":
                 continue
             for entity in decl.items[2].items:
                 if str(entity.items[0]).lower() == tmp_name.lower() and entity.items[1] is not None:
-                    decl_span = decl.item.span
+                    decl_span = item_span(decl)
                     break
             if decl_span is not None:
                 break
@@ -353,7 +371,7 @@ def promote_line_snapshots(source_text: str) -> tuple[str, list[dict]]:
         if first_exec is None:
             raise ValueError(f"Empty execution body in {rname}")
         body_offsets = _line_char_offsets(body)
-        insert_line = first_exec.item.span[0]
+        insert_line = item_span(first_exec)[0]
         insert_pos = body_offsets[insert_line][0]
         alloc_block = (
             f"    allocate({tmp_name}({lo_expr}:ubound({arr_name},1),{lo_expr}:ubound({arr_name},2),{lo_expr}:ubound({arr_name},3)))\n"

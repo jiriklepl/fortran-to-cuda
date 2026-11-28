@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from compiler.emission.common.abi import dimension_name
@@ -174,5 +175,5 @@ def render_assignment(assignment: Assignment, *, addressing: RegionAddressing | 
     )
 
 
-def indent(lines: list[str], depth: int = 1) -> list[str]:
+def indent(lines: Sequence[str], depth: int = 1) -> list[str]:
     return ["    " * depth + line if line else "" for line in lines]

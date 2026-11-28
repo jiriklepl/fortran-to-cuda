@@ -11,22 +11,25 @@ from __future__ import annotations
 import copy
 import math
 import re
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
+from typing import Any, TypeGuard, overload
 
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.component_bindings import component_access, references, source_scope_for
 from compiler.frontend.lowering import SCALARIZED_ELEMENTS
-from compiler.frontend.source_effects import Binding
-from compiler.frontend.syntax import children_of, kind_of, part_of
+from compiler.frontend.source_effects import Binding, Routine, Scope, SourceEffects
+from compiler.frontend.syntax import children_of, item_span, kind_of, part_of, required_part
 from compiler.ir import CompilationError
 from compiler.ir.integers import INTEGER_MAX, fits_integer, integer_text
 from compiler.scopes.constant_parameters import integer_constant, outline_constants
 from compiler.scopes.numerical import LOGICAL_TYPES, NUMERIC_TYPES, Parameter
-from compiler.scopes.segments import directive, fortran_lines, grouped_nodes, private_names, statement_span
+from compiler.scopes.segments import Group, directive, fortran_lines, grouped_nodes, private_names, statement_span
 
 # The elements of a local array that comes to an entry as values, and the most variables an entry captures.
 _VALUED_ELEMENTS = 16
@@ -48,14 +51,14 @@ class RegionExtraction:
 
     def write(self, directory: Path) -> Path:
         """Publish once, rejecting an accidental identity/content collision."""
-        path = Path(directory) / (self.entry.split("::")[0] + ".f90")
+        path = directory / (self.entry.split("::")[0] + ".f90")
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.read_text() != self.source:
             raise CompilationError("inline numerical artifact identity changed")
         path.write_text(self.source)
         return path
 
-    def public(self):
+    def public(self) -> dict[str, Any]:
         return {"source_identity": self.source_identity, "entry": self.entry,
                 "first_line": self.span[0], "last_line": self.span[1],
                 "resources": [binding.public() for binding in self.bindings],
@@ -65,7 +68,7 @@ class RegionExtraction:
                 "runtime_guards": list(self.runtime_guards), "final_iterators": list(self.final_iterators)}
 
 
-def _variable_names(node):
+def _variable_names(node: Any) -> Iterator[Base]:
     """Skip syntax names such as intrinsic keywords and DO construct labels."""
     if isinstance(node, (tuple, list)):
         for child in node:
@@ -85,7 +88,7 @@ def _variable_names(node):
         yield from _variable_names(child)
 
 
-def _named(analysis, routine, node, arrays):
+def _named(analysis: SourceEffects, routine: Routine, node: Base, arrays: bool) -> set[str]:
     """Roots of the scalars, or of the arrays, that ``node`` may read.
 
     Where the statement uses something its references cannot be resolved for
@@ -99,7 +102,7 @@ def _named(analysis, routine, node, arrays):
         return {binding.root for binding in found if binding is not None and bool(binding.rank) == arrays}
 
 
-def _scalar_reads(analysis, routine, node):
+def _scalar_reads(analysis: SourceEffects, routine: Routine, node: Base) -> set[str]:
     result = _named(analysis, routine, node, False)
     # Passing a lexical procedure to a native call may expose its captures even
     # though no scalar occurs in the actual argument text.
@@ -110,7 +113,8 @@ def _scalar_reads(analysis, routine, node):
     return result
 
 
-def _host_associated_reads(analysis, routine, helper, active=frozenset()):
+def _host_associated_reads(analysis: SourceEffects, routine: Routine, helper: Routine,
+                           active: frozenset[str] = frozenset()) -> set[str]:
     """Conservative lexical captures, including callbacks and entry bounds.
 
     This is liveness only. It neither executes a callee nor grants an effect or
@@ -125,7 +129,8 @@ def _host_associated_reads(analysis, routine, helper, active=frozenset()):
         raise CompilationError('inline scalar liveness needs a bounded nonrecursive lexical closure')
     active = active | {helper.qualified}
     roots = {binding.root for binding in routine.scope.bindings.values() if not binding.rank}
-    found, children = set(), {}
+    found: set[str] = set()
+    children: dict[str, Routine] = {}
     for part in (part_of(helper.scope.node, 'Specification_Part'), helper.execution):
         if part is None:
             continue
@@ -145,7 +150,7 @@ def _host_associated_reads(analysis, routine, helper, active=frozenset()):
     return found
 
 
-def _element_names(routine, binding):
+def _element_names(routine: Routine, binding: Binding) -> list[str]:
     """The variable, or for an array of rank two or more each of its elements, as assignment targets."""
     if binding.rank < 2:
         return [binding.name]
@@ -153,26 +158,26 @@ def _element_names(routine, binding):
             for subscript in _subscripts(_fixed_bounds(routine, binding))]
 
 
-def _openmp_private(loop):
+def _openmp_private(loop: Base) -> set[str]:
     """The scalars that the ``!$fort private`` comment of the loop's DO statement names.
 
     The preparation writes it there where it removes the loop's OpenMP directive.
     """
     opening = next(item for item in loop.content if kind_of(item) == "Nonlabel_Do_Stmt")
-    names = set()
+    names: set[str] = set()
     for item in loop.content:
         if kind_of(item) == "Comment" and getattr(item, "item", None) is not None \
-                and item.item.span[0] == opening.item.span[0]:
+                and item_span(item)[0] == item_span(opening)[0]:
             names |= private_names(str(item))
     return names
 
 
-def _logical_field(binding):
+def _logical_field(binding: Binding) -> bool:
     """A default LOGICAL field of the elements of a list: the entry reads the words it is stored in."""
     return "element_field" in binding.attributes and binding.dtype == "logical"
 
 
-def _helper(analysis, routine, name):
+def _helper(analysis: SourceEffects, routine: Routine, name: Base) -> Routine | None:
     candidates = analysis._candidates(routine.scope, name)
     if len(candidates) != 1:
         return None
@@ -186,15 +191,15 @@ _IMPURE = frozenset({"Write_Stmt", "Print_Stmt", "Read_Stmt", "Open_Stmt", "Clos
                      "Nullify_Stmt", "Entry_Stmt", "Data_Stmt", "Goto_Stmt", "Computed_Goto_Stmt"})
 
 
-def _declared_pure(helper):
-    statement = part_of(helper.scope.node, "Subroutine_Stmt") or part_of(helper.scope.node, "Function_Stmt")
+def _declared_pure(helper: Routine) -> bool:
+    statement = part_of(helper.scope.node, "Subroutine_Stmt") or required_part(helper.scope.node, "Function_Stmt")
     prefixes = [str(prefix).lower() for prefix in children_of(statement.items[0])]
     if "impure" in prefixes:
         return False
     return any(prefix in {"pure", "elemental"} for prefix in prefixes)
 
 
-def _pure(analysis, helper, visiting=()):
+def _pure(analysis: SourceEffects, helper: Routine, visiting: tuple[str, ...] = ()) -> bool:
     """Whether a helper does what a PURE procedure may, whether or not it says so.
 
     It changes nothing but its own locals and its dummies that have INTENT(OUT)
@@ -248,7 +253,8 @@ def _pure(analysis, helper, visiting=()):
     return True
 
 
-def _helper_actuals(analysis, routine, node, *, allow_omitted_optional=False):
+def _helper_actuals(analysis: SourceEffects, routine: Routine, node: Base, *,
+                    allow_omitted_optional: bool = False) -> tuple[Routine | None, tuple[Any, ...]]:
     """Resolve ordinary numerical calls without evaluating their actuals."""
     if kind_of(node) == "Call_Stmt":
         name, arguments = node.items
@@ -261,7 +267,8 @@ def _helper_actuals(analysis, routine, node, *, allow_omitted_optional=False):
     helper = _helper(analysis, routine, name)
     if helper is None:
         return None, ()
-    actuals, seen = {}, set()
+    actuals: dict[str, Any] = {}
+    seen: set[str] = set()
     positional = 0
     for value in children_of(arguments):
         keyword = kind_of(value) == "Actual_Arg_Spec"
@@ -287,7 +294,7 @@ def _helper_actuals(analysis, routine, node, *, allow_omitted_optional=False):
     return helper, tuple(actuals[name] for name in helper.arguments)
 
 
-def _element_count(binding, reference):
+def _element_count(binding: Binding, reference: Base) -> bool:
     """Whether ``reference`` names an array of derived type only to ask for its SIZE."""
     parent = getattr(getattr(reference, "parent", None), "parent", None)
     return (binding.rank == 1 and str(binding.dtype).lower().startswith("type") and kind_of(reference) == "Name"
@@ -295,11 +302,12 @@ def _element_count(binding, reference):
             and len(children_of(parent.items[1])) == 1)
 
 
-def _helper_closure(analysis, routine, loops):
+def _helper_closure(analysis: SourceEffects, routine: Routine, loops: Sequence[Base]) -> dict[str, Routine]:
     """Borrow only reached, explicitly pure source helpers and their captures."""
-    result, active = {}, []
+    result: dict[str, Routine] = {}
+    active: list[str] = []
 
-    def visit(owner, body):
+    def visit(owner: Routine, body: Base | None) -> None:
         # A field subscript is syntactically a Part_Ref too. Its component
         # name must not resolve as a same-spelling lexical procedure.
         component_selectors = {id(part) for reference in walk(body, F.Data_Ref) for part in reference.items}
@@ -331,14 +339,14 @@ def _helper_closure(analysis, routine, loops):
     return result
 
 
-def _validate_real_varargs(analysis, routine, node):
+def _validate_real_varargs(analysis: SourceEffects, routine: Routine, node: Base | None) -> None:
     """The supported native contract proves unordered two-operand MIN/MAX.
 
     Longer real expressions can be reassociated by the native compiler. Until
     that ordering is characterized, new source closures retain native execution
     unless every operand is an explicitly finite numeric literal.
     """
-    def dtype(value):
+    def dtype(value: Base) -> str | None:
         kind = kind_of(value)
         if kind == "Real_Literal_Constant":
             return "real"
@@ -359,7 +367,7 @@ def _validate_real_varargs(analysis, routine, node):
         types = {dtype(child) for child in children if not isinstance(child, (str, int))}
         return "real" if "real" in types else "integer" if types == {"integer"} else None
 
-    def finite_literal(value):
+    def finite_literal(value: Base) -> bool:
         kind = kind_of(value)
         if kind in {"Real_Literal_Constant", "Int_Literal_Constant"}:
             return math.isfinite(float(value.items[0].lower().replace("d", "e")))
@@ -379,8 +387,8 @@ def _validate_real_varargs(analysis, routine, node):
             raise CompilationError("inline real MIN/MAX with more than two operands needs proven finite values or a supported native ordering contract")
 
 
-def _intrinsic_shadowed(analysis, routine, name):
-    scope = routine.scope
+def _intrinsic_shadowed(analysis: SourceEffects, routine: Routine, name: str) -> bool:
+    scope: Scope | None = routine.scope
     while scope is not None:
         if name in scope.externals or name in scope.procedure_arguments:
             return True
@@ -388,7 +396,12 @@ def _intrinsic_shadowed(analysis, routine, name):
     return bool(analysis._binding(routine.scope, name) or analysis._candidates(routine.scope, F.Name(name)))
 
 
-def _iterator(node):
+def _do_constructs(nodes: Sequence[Group]) -> TypeGuard[Sequence[Base]]:
+    """Whether each of the nodes is a DO construct."""
+    return all(kind_of(item) == "Block_Nonlabel_Do_Construct" for item in nodes)
+
+
+def _iterator(node: Base) -> tuple[str, tuple[Base, ...]]:
     header = next((item for item in children_of(node) if kind_of(item) == "Nonlabel_Do_Stmt"), None)
     control = header.items[1] if header is not None else None
     counted = control.items[1] if control is not None and kind_of(control) == "Loop_Control" else None
@@ -397,7 +410,8 @@ def _iterator(node):
     return str(counted[0]).lower(), tuple(counted[1])
 
 
-def _loop_control(analysis, routine, loops, live, iterators, changed):
+def _loop_control(analysis: SourceEffects, routine: Routine, loops: Sequence[Base], live: AbstractSet[str],
+                  iterators: AbstractSet[str], changed: AbstractSet[str]) -> tuple[str, ...]:
     """The loops of a region without their statements, for the DO variables that are read after it.
 
     A counted loop leaves its variable with a value that only its bounds
@@ -412,12 +426,13 @@ def _loop_control(analysis, routine, loops, live, iterators, changed):
     if live - iterators:
         raise refusal
 
-    def variable(loop):
+    def variable(loop: Base) -> str:
         return analysis._binding(source_scope_for(analysis, loop, routine.scope), _iterator(loop)[0]).root
 
-    def control(loop, enclosing, depth):
+    def control(loop: Base, enclosing: frozenset[str], depth: int) -> list[str]:
         name, bounds = _iterator(loop)
-        root, inner = variable(loop), []
+        root = variable(loop)
+        inner: list[str] = []
         for child in children_of(loop):
             if kind_of(child) == "Block_Nonlabel_Do_Construct":
                 inner += control(child, enclosing | {root}, depth + 1)
@@ -434,11 +449,12 @@ def _loop_control(analysis, routine, loops, live, iterators, changed):
     return tuple(line for loop in loops for line in control(loop, frozenset(), 0))
 
 
-def _fixed_bounds(routine, binding):
+def _fixed_bounds(routine: Routine, binding: Binding) -> tuple[tuple[int, int], ...]:
     """The constant bounds of a local array, ``(lower, upper)`` per axis, within the element budget."""
     if not binding.rank or len(binding.shape_nodes) != binding.rank:
         raise CompilationError("inline private arrays require constant explicit bounds")
-    result, elements = [], 1
+    result: list[tuple[int, int]] = []
+    elements = 1
     scope = binding.declaring_scope or routine.scope
     for axis in binding.shape_nodes:
         if kind_of(axis) != "Explicit_Shape_Spec" or axis.items[1] is None:
@@ -457,27 +473,29 @@ def _fixed_bounds(routine, binding):
     return tuple(result)
 
 
-def _fixed_shape(routine, binding):
+def _fixed_shape(routine: Routine, binding: Binding) -> tuple[str, ...]:
     """The shape of a local array with constant bounds, as its declaration writes it."""
     return tuple(f"{integer_text(lower)}:{integer_text(upper)}" for lower, upper in _fixed_bounds(routine, binding))
 
 
-def _subscripts(bounds):
+def _subscripts(bounds: Sequence[tuple[int, int]]) -> list[tuple[int, ...]]:
     """Every subscript of an array with these bounds, in array element order."""
-    subscripts = [()]
+    subscripts: list[tuple[int, ...]] = [()]
     for lower, upper in reversed(bounds):
         subscripts = [(index, *rest) for index in range(lower, upper + 1) for rest in subscripts]
     return subscripts
 
 
-def _untile(analysis, routine, loop, helpers):
+def _untile(analysis: SourceEffects, routine: Routine, loop: Base, helpers: Mapping[str, Routine]
+            ) -> tuple[Base, tuple[str, ...], tuple[dict[str, str], ...]]:
     """Prove a perfect rectangular tile nest, with reached-point runtime guards.
 
     Only the coordinate enumeration changes. The ordinary dependence proof
     still establishes independence after this normalization; this function
     never authorizes a stencil recurrence or an index-as-data tile coordinate.
     """
-    chain, current = [], loop
+    chain: list[Base] = []
+    current = loop
     while kind_of(current) == "Block_Nonlabel_Do_Construct":
         chain.append(current)
         body = tuple(child for child in children_of(current)
@@ -489,9 +507,10 @@ def _untile(analysis, routine, loop, helpers):
         return loop, (), ()
     dimensions = len(chain) // 2
     outer, inner = chain[:dimensions], chain[dimensions:]
-    domains, guards = [], []
+    domains: list[dict[str, str]] = []
+    guards: list[str] = []
 
-    def check(value):
+    def check(value: Base) -> None:
         """A bound that is not a variable is a constant of the INTEGER ABI."""
         binding = analysis._binding(routine.scope, value) if kind_of(value) == "Name" else None
         if binding is not None and "parameter" not in binding.attributes:
@@ -560,9 +579,10 @@ def _untile(analysis, routine, loop, helpers):
     return result[0], tuple(guards), tuple(domains)
 
 
-def _upward_reads(analysis, routine, nodes):
+def _upward_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> set[str]:
     """Conservative scalar liveness, including original DO final values."""
-    defined, reads = set(), set()
+    defined: set[str] = set()
+    reads: set[str] = set()
     for node in nodes:
         kind = kind_of(node)
         if kind == "Comment":
@@ -578,11 +598,11 @@ def _upward_reads(analysis, routine, nodes):
                 defined.add(binding.root)
         elif kind == "Block_Nonlabel_Do_Construct":
             name, bounds = _iterator(node)
-            reads |= set().union(*(_scalar_reads(analysis, routine, bound) for bound in bounds)) - defined
+            reads |= set[str]().union(*(_scalar_reads(analysis, routine, bound) for bound in bounds)) - defined
             index = analysis._binding(routine.scope, name)
             if index:
                 defined.add(index.root)
-            body = tuple(item for item in children_of(node) if kind_of(item) not in {
+            body: Sequence[Base] = tuple(item for item in children_of(node) if kind_of(item) not in {
                 "Nonlabel_Do_Stmt", "End_Do_Stmt", "Comment"})
             reads |= _upward_reads(analysis, routine, body) - defined
         elif kind == "Call_Stmt":
@@ -591,7 +611,7 @@ def _upward_reads(analysis, routine, nodes):
                 reads |= _scalar_reads(analysis, routine, node) - defined
                 continue
             reads |= _host_associated_reads(analysis, routine, helper) - defined
-            outputs = set()
+            outputs: set[str] = set()
             for formal, actual in zip(helper.arguments, actuals, strict=True):
                 if actual is None:
                     continue  # An absent optional has no caller storage to observe or define.
@@ -632,16 +652,17 @@ def _upward_reads(analysis, routine, nodes):
     return reads
 
 
-def _upward_array_reads(analysis, routine, nodes):
+def _upward_array_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> set[str]:
     """Whole-private-array liveness across original following operations.
 
     A helper INTENT(OUT) defines a new private value before its later reads.
     Element writes alone do not establish a complete array definition here.
     The numerical frontend separately proves every used output element.
     """
-    def reads(node):
+    def reads(node: Base) -> set[str]:
         return _named(analysis, routine, node, True)
-    defined, incoming = set(), set()
+    defined: set[str] = set()
+    incoming: set[str] = set()
     for node in nodes:
         kind = kind_of(node)
         if kind == "Comment":
@@ -651,7 +672,7 @@ def _upward_array_reads(analysis, routine, nodes):
             if helper is None:
                 incoming |= reads(node) - defined
                 continue
-            outputs = set()
+            outputs: set[str] = set()
             for formal, actual in zip(helper.arguments, actuals, strict=True):
                 if actual is None:
                     continue
@@ -671,12 +692,12 @@ def _upward_array_reads(analysis, routine, nodes):
                     defined.add(binding.root)
         elif kind == "Block_Nonlabel_Do_Construct":
             _, bounds = _iterator(node)
-            incoming |= set().union(*(reads(bound) for bound in bounds)) - defined
+            incoming |= set[str]().union(*(reads(bound) for bound in bounds)) - defined
             body = tuple(child for child in children_of(node)
                          if kind_of(child) not in {"Nonlabel_Do_Stmt", "End_Do_Stmt", "Comment"})
             incoming |= _upward_array_reads(analysis, routine, body) - defined
         elif kind == "If_Construct":
-            branch = []
+            branch: list[Base] = []
             for child in children_of(node):
                 if kind_of(child) in {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt", "End_If_Stmt"}:
                     incoming |= _upward_array_reads(analysis, routine, branch) - defined
@@ -690,17 +711,17 @@ def _upward_array_reads(analysis, routine, nodes):
     return incoming
 
 
-def _allocated_names(node):
+def _allocated_names(node: Base) -> set[str]:
     if kind_of(node) != "Allocate_Stmt":
         return set()
-    result = set()
+    result: set[str] = set()
     for item in walk(node):
         if kind_of(item) == "Allocation":
             result.add(str(item.items[0]).lower())
     return result
 
 
-def _check_allocation(analysis, routine, binding, preceding):
+def _check_allocation(analysis: SourceEffects, routine: Routine, binding: Binding, preceding: Iterable[Base]) -> None:
     """Require an original allocation site of a local array before the region, leaving its existence to a guard.
 
     A conditional allocation need not execute on this invocation.  Fresh
@@ -721,7 +742,9 @@ def _check_allocation(analysis, routine, binding, preceding):
         raise CompilationError("inline local allocation lacks a preceding original allocation site: " + binding.root)
 
 
-def extract_region(analysis, routine, node, *, preceding=(), following=(), cyclic_following=(), spans=statement_span):
+def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, ...], *, preceding: Sequence[Base] = (),
+                   following: Sequence[Base] = (), cyclic_following: Sequence[Base] = (),
+                   spans: Callable[[Base], tuple[int, int]] = statement_span) -> RegionExtraction:
     """Construct a bounded candidate from serial counted loops of the original procedure.
 
     ``spans`` gives the source lines of a node (see ``segments.Spans``).
@@ -741,13 +764,13 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
         # A detached DO alone does not prove either serial participation or the
         # complete parallel region; retain the original operation in that case.
         raise CompilationError("inline OpenMP association requires its complete original source region")
-    nodes = tuple(node)
+    nodes = node
     if not nodes:
         raise CompilationError("inline numerical region is empty")
     selected_span = (min(statement_span(item)[0] for item in nodes),
                      max(statement_span(item)[1] for item in nodes))
 
-    def complete_original_groups(sequence):
+    def complete_original_groups(sequence: Sequence[Base]) -> None:
         for group in grouped_nodes(sequence):
             if isinstance(group, tuple):
                 first, last = spans(group[0])[0], spans(group[-1])[1]
@@ -777,7 +800,7 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
     if directive(nodes[0]) is not None:
         # A loop under an OpenMP directive is the work of a whole team; only serial loops are extracted.
         raise CompilationError("inline OpenMP association requires its complete original source region")
-    if not all(kind_of(item) == "Block_Nonlabel_Do_Construct" for item in nodes):
+    if not _do_constructs(nodes):
         raise CompilationError("inline numerical region requires serial counted DO loops")
     if len(nodes) > 1:
         # Membership and sorted line numbers do not prove a serial group:
@@ -785,7 +808,7 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
         # assignment or branch. Require their exact consecutive siblings.
         wanted = tuple(id(item) for item in nodes)
 
-        def consecutive(sequence):
+        def consecutive(sequence: Sequence[Base]) -> bool:
             effective = tuple(item for item in sequence
                               if kind_of(item) != "Comment" or directive(item) is not None)
             identities = tuple(id(item) for item in effective)
@@ -836,7 +859,7 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
             if directive(item) is not None:
                 raise CompilationError("nested inline OpenMP directives require a synchronization proof")
 
-    used = {}
+    used: dict[str, Binding] = {}
     for owner, loop in bodies:
         for binding, _reference in references(analysis, owner.scope, loop):
             if (owner is not routine and "parameter" not in binding.attributes
@@ -852,8 +875,12 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
         # The device copy of an array is as large as the array, and this one does not say how large it is.
         if any(kind_of(axis) == "Assumed_Size_Spec" for axis in binding.shape_nodes):
             raise CompilationError("an assumed-size array has no extent to keep on the device: " + binding.name)
-    writes, scalar_writes, iterators, local_arrays, assigned_scalars = set(), set(), set(), set(), set()
-    def write(binding, target):
+    writes: set[str] = set()
+    scalar_writes: set[str] = set()
+    iterators: set[str] = set()
+    local_arrays: set[str] = set()
+    assigned_scalars: set[str] = set()
+    def write(binding: Binding | None, target: Base) -> None:
         if binding is None:
             raise CompilationError("unresolved inline assignment target")
         if "parameter" in binding.attributes:
@@ -927,7 +954,7 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
             raise CompilationError("inline loop iterators require default INTEGER: " + root)
     # A scalar the original OpenMP directive of a loop made private has no value when an iteration starts:
     # reading it before the iteration sets it reads nothing a previous iteration left. It is given one.
-    undefined = {}
+    undefined: dict[int, list[Binding]] = {}
     for loop in loops:
         named = _openmp_private(loop)
         for root in scalar_writes & _upward_reads(analysis, routine, (loop,)):
@@ -944,9 +971,9 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
     live_scalars = (_upward_reads(following_analysis, routine, following)
                     | _upward_reads(following_analysis, routine, cyclic_following))
     # Nor has such a scalar a value after its loop: what follows does not read the region's.
-    private_names = set().union(*(_openmp_private(loop) for loop in loops))
+    private_names = set[str]().union(*(_openmp_private(loop) for loop in loops))
     live_scalars -= {root for root in scalar_writes if used[root].name.lower() in private_names}
-    final_iterators = ()
+    final_iterators: tuple[str, ...] = ()
     if scalar_writes & live_scalars:
         only_counted = iterators - assigned_scalars
         final_iterators = _loop_control(analysis, routine, loops, scalar_writes & live_scalars, only_counted,
@@ -985,14 +1012,14 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
     captures.update((binding.root, binding) for binding in constants.scalar_captures)
     # A short local array that the region only reads holds the values the procedure gave it before: they come
     # to the entry one scalar per element, and each iteration puts them into its own copy of the array.
-    valued = {}
+    valued: dict[str, tuple[Binding, list[Binding]]] = {}
     for root in sorted(local_arrays - written_locals):
         binding = used[root]
         bounds = _fixed_bounds(routine, binding)
         count = math.prod(max(0, upper - lower + 1) for lower, upper in bounds)
         if binding.name.lower() in private_names or count > _VALUED_ELEMENTS or binding.dtype not in {"real", "integer"}:
             continue
-        values = []
+        values: list[Binding] = []
         for subscript in _subscripts(bounds):
             text = ",".join(str(index) for index in subscript)
             element = replace(binding, name=f"{binding.name}({text})", root=f"{root}({text})", rank=0,
@@ -1029,7 +1056,7 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
             occupied.add(name)
             capture_names[root] = name
     arrays = {capture_names[root]: binding for root, binding in captures.items() if binding.rank}
-    lowers = {}
+    lowers: dict[tuple[str, int], str] = {}
     for name, binding in arrays.items():
         for axis in range(1, binding.rank + 1):
             lower = f"fort_region_lb_{name}_{axis}"
@@ -1044,7 +1071,7 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
     # A helper may declare its array dummies with constant lower bounds. The
     # copied helper declares them from one and shifts each element reference,
     # which addresses the same element of the actual argument.
-    helper_lowers = {}
+    helper_lowers: dict[int, tuple[int, ...]] = {}
     for helper in helpers.values():
         for argument in helper.arguments:
             binding = helper.scope.bindings.get(argument)
@@ -1061,12 +1088,13 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
                         and not (kind_of(name.parent) == "Part_Ref" and name.parent.items[0] is name)):
                     raise CompilationError("inline helper arrays with lower bounds require element references")
     occupied.update(helper_names.values())
-    section_variables, section_guards = [], []
+    section_variables: list[str] = []
+    section_guards: list[str] = []
 
-    def normalized_indices(name, indices, owner):
+    def normalized_indices(name: str, indices: Sequence[Any], owner: Routine) -> list[str]:
         if len(indices) != arrays[name].rank:
             raise CompilationError("inline numerical array accesses require rank-preserving indices")
-        rendered = []
+        rendered: list[str] = []
         for axis, index in enumerate(indices, 1):
             lower = lowers[name, axis]
 
@@ -1093,7 +1121,13 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
             rendered.append(f"({first}) - {lower} + 1 : ({last}) - {lower} + 1 : {stride}")
         return rendered
 
-    def transformed(value, owner=routine):
+    @overload
+    def transformed(value: Sequence[Any], owner: Routine = ...) -> Sequence[Any]: ...
+
+    @overload
+    def transformed(value: object, owner: Routine = ...) -> object: ...
+
+    def transformed(value: object, owner: Routine = routine) -> object:
         if isinstance(value, (tuple, list)):
             return type(value)(transformed(child, owner) for child in value)
         if not isinstance(value, Base):
@@ -1241,9 +1275,10 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
                        str(span) + "\0" + "\n".join(map(str, nodes)) + "\0" + helper_identity
                        + ("\0" + constants.identity if constants.identity else "")).encode()).hexdigest()
     module, procedure = "fort_inline_" + identity[:12], "region"
-    parameters, declarations = [], list(constants.declarations)
+    parameters: list[Parameter] = []
+    declarations = list(constants.declarations)
 
-    def numerical_type(binding):
+    def numerical_type(binding: Binding) -> str:
         # The numerical ABI uses default INTEGER and its C-bool LOGICAL model.
         # Their original kinds were checked above. Real temporaries must retain
         # their precision as well as the array/scalar captures.
@@ -1268,7 +1303,7 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
                      for binding in sorted(private.values(), key=lambda item: item.name)]
     normalized = [_untile(analysis, routine, loop, helpers) for loop in loops]
     runtime_guards = tuple(dict.fromkeys(guard for _, guards, _ in normalized for guard in guards))
-    body = []
+    body: list[str] = []
     for (loop, _, _), original in zip(normalized, loops, strict=True):
         text = str(transformed(loop))
         given = [f"{element.name} = {capture_names[element.root]}" for _root, (array, values) in sorted(valued.items())
@@ -1286,9 +1321,9 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
         body.append(text)
     declarations += ["integer :: " + name for name in section_variables]
     runtime_guards = tuple(dict.fromkeys((*runtime_guards, *section_guards)))
-    helper_sources = []
+    helper_sources: list[str] = []
     for qualified, helper in helpers.items():
-        statement = part_of(helper.scope.node, "Subroutine_Stmt") or part_of(helper.scope.node, "Function_Stmt")
+        statement = part_of(helper.scope.node, "Subroutine_Stmt") or required_part(helper.scope.node, "Function_Stmt")
         function = kind_of(statement) == "Function_Stmt"
         header = copy.copy(statement)
         prefix = transformed(statement.items[0], helper)
@@ -1296,7 +1331,7 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
             # The analysis found it pure; the entry's own copy says so.
             prefix = F.Prefix(("pure " + str(prefix)) if prefix is not None else "pure")
         header.items = (prefix, F.Name(helper_names[qualified]), *statement.items[2:])
-        local_declarations = []
+        local_declarations: list[str] = []
         for declaration in children_of(part_of(helper.scope.node, "Specification_Part")):
             if kind_of(declaration) in {"Implicit_Part", "Comment", "Use_Stmt"}:
                 # Original imported constants are resolved below. An unused
@@ -1316,7 +1351,7 @@ def extract_region(analysis, routine, node, *, preceding=(), following=(), cycli
                 # A DIMENSION attribute gives its shape to each entity, which then says it itself.
                 shared = next((item for item in children_of(attributes) if kind_of(item) == "Dimension_Attr_Spec"), None) \
                     if attributes is not None else None
-                rebased = []
+                rebased: list[Base] = []
                 for entity, binding in zip(retained, own, strict=True):
                     if id(binding) in helper_lowers:
                         entity = copy.copy(entity)

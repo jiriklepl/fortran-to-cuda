@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING
 
 from compiler.emission.c.declarations import cpp_declaration
@@ -12,7 +13,7 @@ from compiler.emission.common.schedules import checked_product, region_schedule
 from compiler.emission.common.symbols import region_body, region_symbols
 
 if TYPE_CHECKING:
-    from compiler.ir import ParallelRegion
+    from compiler.ir import ParallelRegion, Symbol
 
 
 def kernel_name(region: ParallelRegion) -> str:
@@ -23,7 +24,7 @@ def points_name(region: ParallelRegion) -> str:
     return f"kernel_region_{region.id}_points"
 
 
-def group_kernel_name(regions) -> str:
+def group_kernel_name(regions: Sequence[ParallelRegion]) -> str:
     return "kernel_group_" + "_".join(str(region.id) for region in regions) + "_device"
 
 
@@ -73,12 +74,12 @@ def _kernel_body(region: ParallelRegion) -> list[str]:
 MAX_GRID_BLOCKS = 65535
 
 
-def grid_blocks(blocks):
+def grid_blocks(blocks: str) -> str:
     """The blocks of a launch that needs ``blocks``, at most ``MAX_GRID_BLOCKS``, as a C++ expression."""
     return f"{blocks} > {MAX_GRID_BLOCKS} ? {MAX_GRID_BLOCKS} : {blocks}"
 
 
-def _work_parameters(region):
+def _work_parameters(region: ParallelRegion) -> Iterator[tuple[str, str]]:
     """``(C++ type, name)`` of what follows the arrays and scalars of a kernel: each loop's lower bound,
     stride and extent, and the number of points."""
     for axis in range(len(region.loops)):
@@ -88,12 +89,12 @@ def _work_parameters(region):
     yield "std::size_t", "fort_internal_total"
 
 
-def kernel_arguments(region):
+def kernel_arguments(region: ParallelRegion) -> list[tuple[str, str, Symbol | None]]:
     """``(C++ type, value, array)`` of each value a launch of the region's kernel passes, in order.
 
     ``array`` is the symbol whose device pointer the value is, or None.
     """
-    arguments = []
+    arguments: list[tuple[str, str, Symbol | None]] = []
     for argument in abi_arguments(region_symbols(region)):
         pointer = argument.dimension is None and argument.symbol.rank
         value = argument.name + "_device" if pointer else argument.name
@@ -106,7 +107,7 @@ def _kernel_parameters(region: ParallelRegion) -> list[str]:
             *(f"{ctype} {name}" for ctype, name in _work_parameters(region))]
 
 
-def _signature(prefix: str, parameters: list[str]) -> list[str]:
+def _signature(prefix: str, parameters: Sequence[str]) -> list[str]:
     lines = [prefix + "("]
     lines.extend(
         indent([parameter + ("," if index < len(parameters) - 1 else "") for index, parameter in enumerate(parameters)])
@@ -122,7 +123,7 @@ def generate_kernel(region: ParallelRegion) -> list[str]:
     return lines
 
 
-def generate_group_kernel(regions) -> list[str]:
+def generate_group_kernel(regions: Sequence[ParallelRegion]) -> list[str]:
     """One kernel that runs several regions, for regions that do not depend on each other.
 
     Every thread takes its share of the points of each member in turn, so the
@@ -130,8 +131,8 @@ def generate_group_kernel(regions) -> list[str]:
     The parameters are those of the members' own kernels, one member after
     another; a member with no points is passed a zero total.
     """
-    lines = []
-    parameters, calls = [], []
+    lines: list[str] = []
+    parameters, calls = list[str](), list[str]()
     for position, region in enumerate(regions):
         own = _kernel_parameters(region)
         lines.extend(_signature(
@@ -141,7 +142,7 @@ def generate_group_kernel(regions) -> list[str]:
         # The region's point loop, without the two declarations these parameters replace.
         lines.extend(_kernel_body(region)[2:])
         lines.extend(["}", ""])
-        names = []
+        names: list[str] = []
         for index, parameter in enumerate(own):
             declared_type, _, _name = parameter.rpartition(" ")
             names.append(f"fort_member{position}_{index}")

@@ -9,16 +9,20 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Iterable, Sequence
 
-from fparser.two.utils import walk
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import kind_of
 from compiler.ir import CompilationError
 
+# A node of a sequence of statements, or a group of them that runs as one (see ``grouped_nodes``).
+Group = Base | tuple[Base, ...]
 
-def fortran_lines(lines):
+
+def fortran_lines(lines: Iterable[str]) -> list[str]:
     """Wrap generated free-form syntax, including continued OpenMP comments."""
-    result = []
+    result: list[str] = []
     for original in lines:
         line = original
         openmp = line.lstrip().lower().startswith("!$omp")
@@ -26,7 +30,8 @@ def fortran_lines(lines):
             result.append(line)
             continue
         while len(line) > 112:
-            quote, boundary = None, None
+            quote: str | None = None
+            boundary: int | None = None
             for index, character in enumerate(line[:112]):
                 if character in {"'", '"'}:
                     quote = None if quote == character else character if quote is None else quote
@@ -40,7 +45,7 @@ def fortran_lines(lines):
     return result
 
 
-def directive(node):
+def directive(node: Group) -> str | None:
     """The text of an OpenMP directive line after ``!$omp``, or None for other nodes."""
     if kind_of(node) != "Comment":
         return None
@@ -55,9 +60,10 @@ _CLAUSE = re.compile(r"\b(reduction|private)\s*\(([^()]*)\)", re.IGNORECASE)
 _PRIVATE = re.compile(r"!\$fort\s+private\s*\(([^)]*)\)", re.IGNORECASE)
 
 
-def parse_license(text):
+def parse_license(text: str) -> tuple[dict[str, str], set[str]]:
     """The reduction operators and private names a ``!$fort reduction`` line or an OpenMP directive states."""
-    operators, private = {}, set()
+    operators: dict[str, str] = {}
+    private: set[str] = set()
     for clause, body in _CLAUSE.findall(text):
         if clause.lower() == "private":
             private.update(name.strip().lower() for name in body.split(",") if name.strip())
@@ -69,41 +75,41 @@ def parse_license(text):
     return operators, private
 
 
-def license_line(text):
+def license_line(text: str) -> str | None:
     """The ``!$fort reduction`` line for an OpenMP directive, or None when it has no reduction clause."""
     operators, private = parse_license(text)
     if not operators:
         return None
-    grouped = {}
+    grouped: dict[str, list[str]] = {}
     for name, operator in operators.items():
         grouped.setdefault(operator, []).append(name)
     line = "!$fort " + " ".join(f"reduction({operator}: {', '.join(names)})" for operator, names in grouped.items())
     return line + (f" private({', '.join(sorted(private))})" if private else "")
 
 
-def private_marker(names):
+def private_marker(names: Iterable[str]) -> str:
     """The comment that says, at the end of a DO statement, which scalars have no value when an iteration starts."""
     return "!$fort private(" + ", ".join(sorted(names)) + ")"
 
 
-def private_names(text):
+def private_names(text: str) -> set[str]:
     """The names of the ``!$fort private`` comment in ``text``; empty if it has none."""
     match = _PRIVATE.search(text)
     return {name.strip().lower() for name in match.group(1).split(",") if name.strip()} if match else set()
 
 
-def is_residency_directive(node):
+def is_residency_directive(node: Base) -> bool:
     """A ``!$fort`` line, other than the ``private`` one a loop's OpenMP directive left, which says nothing of residency."""
     text = str(node).lstrip().lower()
     return text.startswith("!$fort") and not re.match(r"!\$fort\s+private\b", text)
 
 
-def grouped_nodes(nodes):
+def grouped_nodes(nodes: Sequence[Base]) -> list[Group]:
     """Keep whole joined groups as one native scheduling operation."""
-    expanded = []
+    expanded: list[Base] = []
     for node in nodes:
         if kind_of(node) in {"Block_Nonlabel_Do_Construct", "If_Construct", "Associate_Construct"}:
-            prefix = []
+            prefix: list[Base] = []
             for item in node.content:
                 if kind_of(item) != "Comment":
                     break
@@ -118,7 +124,8 @@ def grouped_nodes(nodes):
                 continue
         expanded.append(node)
     nodes = expanded
-    result, index = [], 0
+    result: list[Group] = []
+    index = 0
     while index < len(nodes):
         start = directive(nodes[index])
         if start is not None and re.match(r"parallel(?:\s|$)", start):
@@ -157,22 +164,22 @@ def grouped_nodes(nodes):
     return result
 
 
-def statement_span(node):
-    items = [item for item in walk(node) if getattr(item, "item", None)]
+def statement_span(node: Base) -> tuple[int, int]:
+    items = [line for item in walk(node) if (line := getattr(item, "item", None))]
     if not items:
         raise CompilationError("structured source operation lacks an exact edit span")
-    spans = [item.item.span for item in items]
+    spans = [line.span for line in items]
     return min(span[0] for span in spans), max(span[1] for span in spans)
 
 
 class Spans:
     """``statement_span`` of the nodes of trees that do not change meanwhile, each computed once."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         # Each node is kept with its span, so that its id is not taken by another node.
-        self._known = {}
+        self._known: dict[int, tuple[Base, tuple[int, int]]] = {}
 
-    def __call__(self, node):
+    def __call__(self, node: Base) -> tuple[int, int]:
         known = self._known.get(id(node))
         if known is None or known[0] is not node:
             known = self._known[id(node)] = (node, statement_span(node))

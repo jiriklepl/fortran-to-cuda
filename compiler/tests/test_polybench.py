@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from compiler.resident.application import build, load, prepare
-from compiler.tests.resident_application_support import cuda_toolchain, fortran_compiler
+from compiler.tests.resident_application_support import cuda_toolchain, fortran_compiler, required_fortran
 
 ROOT = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location("polybench_describe", ROOT / "benchmarks/polybench/describe.py")
@@ -92,7 +92,7 @@ def test_the_suite_has_the_benchmarks_the_tests_expect(descriptions):
 @pytest.mark.parametrize("name", sorted(COVERAGE))
 def test_every_benchmark_prepares_what_the_compiler_takes_of_its_kernel(name, archive, descriptions, tmp_path):
     prepare(load(descriptions[name]), {"polybench": archive}, tmp_path / "build", variant=SIZE,
-            fortran=fortran_compiler())
+            fortran=required_fortran())
     summary, = json.loads((tmp_path / "build/resident/prepared.json").read_text())["selections"]
     assert (summary["entries"], summary["nests"], len(summary["rejected"])) == COVERAGE[name]
 

@@ -7,13 +7,18 @@ combined INTENT-based overwrite promise is manufactured by emission.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
+
 from compiler.emission.common.c_family import cpp_type, indent
 from compiler.emission.common.schedules import region_schedule
 from compiler.emission.cuda.kernels import grid_blocks, group_kernel_name, kernel_arguments, kernel_name
-from compiler.ir import ArrayAccess, referenced_symbols, walk_expr
+from compiler.ir import ArrayAccess, ParallelRegion, Symbol, referenced_symbols, walk_expr
+from compiler.offload.analysis import Unit
 
 
-def graph_group_eligible(regions, units, protected):
+def graph_group_eligible(
+    regions: Iterable[ParallelRegion], units: Mapping[int, Unit], protected: Mapping[int, Set[Symbol]]
+) -> bool:
     """Host-dependent launch geometry stays at its original execution point."""
     for region in regions:
         if protected[region.id]:
@@ -41,21 +46,21 @@ def graph_group_eligible(regions, units, protected):
 
 
 def generate_graph_group(
-    regions,
+    regions: Sequence[ParallelRegion],
     *,
-    units,
-    arrays,
-    capacity,
-    bounds,
-    descriptors,
-    group_key,
-    fallback,
-    accepted=(),
-    condition="fort_gpu_requested",
-    prepared_access=None,
-    merged=False,
-    prologue=(),
-):
+    units: Mapping[int, Unit],
+    arrays: Iterable[Symbol],
+    capacity: int,
+    bounds: Callable[[ParallelRegion], list[str]],
+    descriptors: Callable[[Unit], list[str]],
+    group_key: int,
+    fallback: Sequence[str],
+    accepted: Sequence[str] = (),
+    condition: str = "fort_gpu_requested",
+    prepared_access: str | None = None,
+    merged: bool = False,
+    prologue: Sequence[str] = (),
+) -> list[str]:
     """Emit an attempt to queue the regions' launches, with stable argument and effect storage.
 
     A rejected attempt falls through to the original per-task implementation.
@@ -80,14 +85,14 @@ def generate_graph_group(
         f"fort_scope_graph_task_v1 fort_graph_tasks[{len(regions)}]{{}};",
         "std::size_t fort_graph_count = 0;",
     ])
-    all_arguments = []
-    preparations = []
-    array_updates = []
-    active_arrays = {symbol: [] for symbol in arrays}
+    all_arguments: list[str] = []
+    preparations: list[str] = []
+    array_updates: list[str] = []
+    active_arrays: dict[Symbol, list[str]] = {symbol: [] for symbol in arrays}
     for ordinal, region in enumerate(regions):
         prefix = f"fort_graph_{ordinal}"
         access_name = prepared_access or prefix + "_access"
-        local_declarations, local_code = [], []
+        local_declarations, local_code = list[str](), list[str]()
         for line in descriptors(units[region.id]) if prepared_access is None else ():
             line = (
                 line.replace("fort_access", access_name)
@@ -155,7 +160,7 @@ def generate_graph_group(
                 active_arrays[array].append(prefix + "_active")
         preparations += ["{", *indent(code), "    }", "}"]
     requested = [(symbol, active) for symbol, active in active_arrays.items() if active]
-    reserves, pointers = [], []
+    reserves, pointers = list[str](), list[str]()
     if requested:
         reserves += [
             f"fort_buffer_t fort_graph_handles[{len(requested)}]{{}};",

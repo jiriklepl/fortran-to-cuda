@@ -1,5 +1,7 @@
 """Validated options shared by the public pipeline and command-line driver."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 from compiler.ir import CompilationError
@@ -31,3 +33,7 @@ class CompilerOptions:
     @property
     def resolved_indexing(self) -> str:
         return self.indexing or ("auto" if self.opt_level else "source")
+
+
+# What an entry point compiles with when its caller gives no options.
+DEFAULT_OPTIONS = CompilerOptions()

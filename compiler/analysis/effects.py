@@ -1,11 +1,18 @@
 """Scalar liveness and structural effects, independent of dependence mathematics."""
 
+from __future__ import annotations
+
+from collections.abc import Iterator
+
 from compiler.ir import (
     ArrayAccess,
     Assignment,
+    Block,
+    Expr,
     If,
     Loop,
     Reference,
+    Symbol,
     block_writes,
     referenced_symbols,
     statement_reads,
@@ -13,11 +20,11 @@ from compiler.ir import (
 )
 
 
-def header_reads(loop):
+def header_reads(loop: Loop) -> frozenset[Symbol]:
     return referenced_symbols(loop.lower) | referenced_symbols(loop.upper) | referenced_symbols(loop.step_expression())
 
 
-def all_loops(block):
+def all_loops(block: Block) -> Iterator[Loop]:
     for statement in block.statements:
         if isinstance(statement, Loop):
             yield statement
@@ -27,7 +34,7 @@ def all_loops(block):
             yield from all_loops(statement.else_body)
 
 
-def assignments(block):
+def assignments(block: Block) -> Iterator[Assignment]:
     for statement in block.statements:
         if isinstance(statement, Assignment):
             yield statement
@@ -38,7 +45,7 @@ def assignments(block):
             yield from assignments(statement.body)
 
 
-def mapped_prefix(loop):
+def mapped_prefix(loop: Loop) -> tuple[tuple[Loop, ...], Block]:
     """Map a rectangular perfect prefix; retain the remaining ordered body."""
     loops, body = [loop], loop.body
     written = block_writes(body)
@@ -57,9 +64,9 @@ def mapped_prefix(loop):
     return tuple(loops), body
 
 
-def definite_writes(block):
+def definite_writes(block: Block) -> frozenset[Symbol]:
     """Scalars defined on every control-flow path, excluding possibly empty loops."""
-    defined = set()
+    defined: set[Symbol] = set()
     for statement in block.statements:
         if isinstance(statement, Assignment) and isinstance(statement.target, Reference):
             defined.add(statement.target.symbol)
@@ -70,8 +77,8 @@ def definite_writes(block):
     return frozenset(defined)
 
 
-def upward_reads(block):
-    reads, defined = set(), set()
+def upward_reads(block: Block) -> frozenset[Symbol]:
+    reads, defined = set[Symbol](), set[Symbol]()
     for statement in block.statements:
         if isinstance(statement, Assignment):
             reads.update(statement_reads(statement) - defined)
@@ -92,11 +99,11 @@ def upward_reads(block):
     return frozenset(reads)
 
 
-def array_effects(block):
+def array_effects(block: Block) -> tuple[tuple[Symbol, ...], tuple[Symbol, ...]]:
     """Read data, excluding SIZE metadata; writes conservatively union branches."""
-    reads, writes = set(), set()
+    reads, writes = set[Symbol](), set[Symbol]()
 
-    def add_reads(expression):
+    def add_reads(expression: Expr) -> None:
         reads.update(node.symbol for node in walk_expr(expression) if isinstance(node, ArrayAccess))
 
     for statement in block.statements:

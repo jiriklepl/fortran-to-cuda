@@ -1,7 +1,11 @@
 """Numerical entries borrowing common buffers through the versioned public ABI."""
 
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Sequence, Set
 from dataclasses import dataclass
 from hashlib import sha256
+from typing import Any, TypedDict
 
 from compiler.analysis.sections import must_overlap
 from compiler.emission.c.declarations import cpp_declaration
@@ -14,6 +18,7 @@ from compiler.emission.common.c_family import (
     render_wide_condition,
 )
 from compiler.emission.common.loops import _loop_snapshot
+from compiler.emission.common.resources import RuntimeManifest
 from compiler.emission.common.schedules import checked_product, region_schedule
 from compiler.emission.common.symbols import host_symbols, region_symbols
 from compiler.emission.cuda.graphs import generate_graph_group, graph_group_eligible
@@ -21,17 +26,21 @@ from compiler.emission.cuda.kernels import generate_group_kernel, generate_kerne
 from compiler.emission.cuda.offload import _cpu_worker
 from compiler.emission.cuda.structured import _query_expression
 from compiler.emission.fortran.formatting import _fortran_list
-from compiler.emission.numerical_contract import numerical_build_contract, numerical_source_prologue
+from compiler.emission.numerical_contract import NumericalContract, numerical_build_contract, numerical_source_prologue
 from compiler.ir import (
     ArrayAccess,
     CompilationError,
     ConditionalRegion,
+    ExecutionPlan,
+    Expr,
+    FunctionIR,
     HostBlock,
     IntrinsicCall,
     Literal,
     ParallelRegion,
     Reference,
     ScalarType,
+    Symbol,
     block_writes,
     referenced_symbols,
     walk_expr,
@@ -42,13 +51,84 @@ from compiler.offload.analysis import (
     _unit_footprints,
 )
 from compiler.offload.codegen import query_expression
+from compiler.offload.config import OffloadConfig
+
+
+class ArrayParameter(TypedDict):
+    name: str
+    rank: int
+    dtype: str
+    written: bool
+
+
+class ScalarParameter(TypedDict):
+    name: str
+    dtype: str
+    passing: str
+
+
+class NumericalEnvironment(TypedDict):
+    required: bool
+    check: str
+
+
+class RegionExecution(TypedDict):
+    region: int
+    gpu_available: bool
+    protected_scalars: list[str]
+    native_footprints: str
+    reason: str | None
+
+
+class GraphLaunchGroup(TypedDict):
+    key: int
+    regions: list[int]
+
+
+class GraphExecution(TypedDict):
+    abi_version: int
+    runtime_api: str
+    groups: list[GraphLaunchGroup]
+
+
+class ScopedReport(TypedDict):
+    """The public description of a shared numerical entry: its ABI, parameters and regions."""
+
+    schema_version: int
+    abi_version: int
+    entry_abi_version: int
+    numerical_contract: NumericalContract
+    entry: str
+    fortran_module: str
+    fortran_procedure: str
+    cuda_source: str
+    fortran_source: str
+    array_parameters: list[ArrayParameter]
+    scalar_parameters: list[ScalarParameter]
+    argument_order: list[str]
+    modes: dict[str, int]
+    conditions: list[str]
+    numerical_environment: NumericalEnvironment
+    runtime_provenance: dict[str, Any]
+    host_threads: int
+    definition_changes: list[str]
+    parallel_regions: int
+    source: str
+    region_execution: list[RegionExecution]
+    graph_execution: GraphExecution
+
+
+class ScopedSourcesReport(ScopedReport):
+    """The entry's report with the manifest of the runtime it links."""
+
+    runtime: RuntimeManifest
 
 
 @dataclass(frozen=True)
 class ScopedEmission:
     cuda: str
     fortran: str
-    report: dict
+    report: ScopedReport
 
 
 TYPES = {
@@ -66,7 +146,9 @@ ENTRY_ABI_VERSION = 3
 _MERGED_ARGUMENTS = 384
 
 
-def generate_scoped(function, plan, config, common_header):
+def generate_scoped(
+    function: FunctionIR, plan: ExecutionPlan, config: OffloadConfig, common_header: str
+) -> ScopedEmission:
     arrays = tuple(s for s in function.parameters if s.rank)
     scalars = tuple(s for s in function.parameters if not s.rank)
     if any(s.intent != "in" for s in scalars):
@@ -87,15 +169,15 @@ def generate_scoped(function, plan, config, common_header):
         region=region.id, backend=backend, numerical_identity=sha256(identity.encode()).hexdigest())
         for region in plan.regions for backend in ("cuda", "generated_cpu")}
 
-    def trace_worker(region):
+    def trace_worker(region: ParallelRegion) -> str:
         return (f'fort_scoped::TracePosition fort_worker_trace(fort_context, "{procedure_id}", '
                 f'fort_gpu ? "{implementation_ids[region.id, "cuda"]}" : "{implementation_ids[region.id, "generated_cpu"]}");')
 
-    def trace_cpu(region):
+    def trace_cpu(region: ParallelRegion) -> str:
         return f'fort_worker_trace.implementation("{implementation_ids[region.id, "generated_cpu"]}");'
     scalar_signature = [(f"const {cpp_type(s)} fort_value_{s.cpp_name}" if s.by_value else
                          f"const {cpp_type(s)} *fort_scalar_{s.cpp_name}") for s in scalars]
-    def array_argument(symbol):
+    def array_argument(symbol: Symbol) -> str:
         return symbol.cpp_name + "_handle"
 
     signature = ["fort_scope_t fort_context", "int fort_mode",
@@ -108,9 +190,9 @@ def generate_scoped(function, plan, config, common_header):
              '#define FORT_SHARED_CHECK(expr) do { int fort_check_result = (expr); if (fort_check_result) return fort_check_result; } while (false)',
              f"namespace generated_kernels::{name} {{", "using namespace indexing;"]
     lines.insert(0, "#include <type_traits>")
-    region_invariants = {}
+    region_invariants: dict[int, frozenset[Symbol]] = {}
 
-    def collect(current, available):
+    def collect(current: ExecutionPlan, available: Iterable[Symbol]) -> set[Symbol]:
         scoped = set(available)
         for step in current.steps:
             if isinstance(step, HostBlock):
@@ -143,7 +225,7 @@ def generate_scoped(function, plan, config, common_header):
                   for e in (*box.lower, *box.upper))
         for r in plan.regions
     }
-    captures = {}
+    captures: dict[int, tuple[Symbol, ...]] = {}
     locals_ = host_symbols(function, plan)
     for region in plan.regions:
         used = set(region_symbols(region))
@@ -162,7 +244,7 @@ def generate_scoped(function, plan, config, common_header):
         lines.extend(generate_kernel(region))
         lines.extend(_cpu_worker(units[region.id], worker_signature + extra_signature, f"cpu_{region.id}"))
 
-    def launch_groups(current):
+    def launch_groups(current: ExecutionPlan) -> list[tuple[ParallelRegion, ...]]:
         """Runs of adjacent regions that one launch can execute concurrently.
 
         Members write no shared scalar, and where one writes an array that
@@ -172,19 +254,19 @@ def generate_scoped(function, plan, config, common_header):
         runtime, which rechecks the actual sections; the entry keeps its
         one-kernel-per-region path for a launch the runtime refuses.
         """
-        groups, run = [], []
+        groups, run = list[tuple[ParallelRegion, ...]](), list[ParallelRegion]()
 
-        def arrays_of(region):
+        def arrays_of(region: ParallelRegion) -> tuple[set[Symbol], set[Symbol]]:
             footprints = units[region.id].footprints
             return ({fp.symbol for fp in footprints if fp.reads or fp.full_read},
                     {fp.symbol for fp in footprints if fp.writes or fp.full_write})
 
-        def groupable(region):
+        def groupable(region: ParallelRegion) -> bool:
             return (graph_group_eligible((region,), units, protected)
                     and not any(not symbol.rank and symbol not in region.private_symbols
                                 for symbol in region.write_symbols))
 
-        def independent(first, second):
+        def independent(first: ParallelRegion, second: ParallelRegion) -> bool:
             if region_schedule(first).cuda_threads != region_schedule(second).cuda_threads:
                 return False
             first_reads, first_writes = arrays_of(first)
@@ -209,7 +291,7 @@ def generate_scoped(function, plan, config, common_header):
                         return False
             return True
 
-        def close():
+        def close() -> None:
             if len(run) > 1:
                 groups.append(tuple(run))
             run.clear()
@@ -220,7 +302,10 @@ def generate_scoped(function, plan, config, common_header):
                 groups.extend(launch_groups(step.then_plan))
                 groups.extend(launch_groups(step.else_plan))
                 continue
-            member = isinstance(step, ParallelRegion) and groupable(step)
+            if isinstance(step, HostBlock):
+                close()
+                continue
+            member = groupable(step)
             if (member and all(independent(earlier, step) for earlier in run)
                     and sum(len(kernel_arguments(region)) for region in (*run, step)) <= _MERGED_ARGUMENTS):
                 run.append(step)
@@ -245,7 +330,7 @@ def generate_scoped(function, plan, config, common_header):
     if function.requires_numerical_environment:
         lines += ["    if (!fort_runtime::numerical_environment_supported())",
                   '        return fort_scope_report_error(FORT_SCOPE_BOUNDARY, "unsupported numerical environment for real short reduction");']
-    setup = []
+    setup: list[str] = []
     for s in scalars:
         if s.by_value:
             setup += [f"    const {cpp_type(s)} &{s.cpp_name} = fort_value_{s.cpp_name};"]
@@ -253,9 +338,9 @@ def generate_scoped(function, plan, config, common_header):
         setup += [f"    if (!fort_scalar_{s.cpp_name})",
                   '        return fort_scope_report_error(FORT_SCOPE_ARGUMENT, "null shared scalar argument");',
                   f"    const {cpp_type(s)} &{s.cpp_name} = *fort_scalar_{s.cpp_name};"]
-    writes = set()
+    writes: set[Symbol] = set()
 
-    def written(current):
+    def written(current: ExecutionPlan) -> None:
         for step in current.steps:
             writes.update(step.write_symbols)
             if isinstance(step, ConditionalRegion):
@@ -263,7 +348,7 @@ def generate_scoped(function, plan, config, common_header):
                 written(step.else_plan)
 
     written(plan)
-    layout_setup = []
+    layout_setup: list[str] = []
     for i, a in enumerate(arrays):
         for b in arrays[:i]:
             if a in writes or b in writes:
@@ -290,7 +375,7 @@ def generate_scoped(function, plan, config, common_header):
             lines += [f"    FORT_SHARED_CHECK(fort_scope_forget_definition(fort_context, {s.cpp_name}_handle));"]
     lines += ["    const bool fort_gpu_requested = fort_mode == 1;"]
 
-    def prefetch(symbols):
+    def prefetch(symbols: Set[Symbol]) -> list[str]:
         ordered = [s for s in arrays if s in symbols]
         if not ordered:
             return []
@@ -301,11 +386,11 @@ def generate_scoped(function, plan, config, common_header):
         return [*result, "    FORT_SHARED_CHECK(fort_metadata.begin(false));",
                 "    FORT_SHARED_CHECK(fort_metadata.finish());", "}"]
 
-    def expression_reads(expressions):
+    def expression_reads(expressions: Iterable[Expr]) -> set[Symbol]:
         return {n.symbol for e in expressions for n in walk_expr(e) if isinstance(n, ArrayAccess)}
 
-    def bounds(region):
-        result = []
+    def bounds(region: ParallelRegion) -> list[str]:
+        result: list[str] = []
         for axis, loop in enumerate(region.loops):
             active = " && ".join(f"fort_internal_extent{k} > 0" for k in range(axis))
             expressions = loop.header_expressions()
@@ -316,14 +401,16 @@ def generate_scoped(function, plan, config, common_header):
         factors = tuple(f"fort_internal_extent{a}" for a in region_schedule(region).axis_order)
         return [*result, *checked_product("fort_internal_total", factors)]
 
-    def descriptors(unit):
+    def descriptors(unit: Unit) -> list[str]:
         result = [f"fort_scoped::AccessBatch<{capacity}> fort_access(fort_context);", "bool fort_valid = true;"]
         checked = any(isinstance(node, ArrayAccess)
                       for fp in unit.footprints for box in (*fp.reads, *fp.writes)
                       for expression in (*box.lower, *box.upper) for node in walk_expr(expression))
         if checked:
             result += ["offload::Data d;"]
-        value = (lambda expression: _query_expression(expression, {})) if checked else query_expression
+        value: Callable[[Expr], str] = (
+            (lambda expression: _query_expression(expression, {})) if checked else query_expression
+        )
         invalid = 'return fort_scope_report_error(FORT_SCOPE_ARGUMENT, "invalid physical entry footprint");'
 
         for fp in unit.footprints:
@@ -345,8 +432,8 @@ def generate_scoped(function, plan, config, common_header):
                     continue
                 if not boxes:
                     continue
+                fallback_var = f"{prefix}_{label}_fallback"
                 if not fp.exact:
-                    fallback_var = f"{prefix}_{label}_fallback"
                     result += [f"bool {fallback_var} = false;"]
                 for i, box in enumerate(boxes):
                     base = f"{prefix}_{label}_{i}"
@@ -385,7 +472,7 @@ def generate_scoped(function, plan, config, common_header):
             result += [f"FORT_SHARED_CHECK(fort_access.add({array_argument(s)}, {prefix}));"]
         return result
 
-    def host(step, executable):
+    def host(step: HostBlock, executable: Sequence[str]) -> list[str]:
         touched = set(step.read_symbols) | set(step.write_symbols)
         # Layout acquisition above has already checked this array-bearing
         # entry's context. Pure local integer/logical setup has no coherent
@@ -415,9 +502,9 @@ def generate_scoped(function, plan, config, common_header):
                 "    fort_entry_work_started=true;",
                 *indent(executable), "    FORT_SHARED_CHECK(fort_host.finish());", "}"]
 
-    graph_launch_groups = {}
+    graph_launch_groups: dict[int, GraphLaunchGroup] = {}
 
-    def queued_task(step, *, accepted):
+    def queued_task(step: ParallelRegion, *, accepted: Sequence[str]) -> list[str]:
         if not graph_group_eligible((step,), units, protected):
             return []
         key = int(sha256(f"{name}:graph:{step.id}".encode()).hexdigest()[:16], 16)
@@ -427,7 +514,7 @@ def generate_scoped(function, plan, config, common_header):
             group_key=key, fallback=(),
             accepted=accepted, condition="fort_gpu", prepared_access="fort_access")
 
-    def merged_launch(group, fallback):
+    def merged_launch(group: Sequence[ParallelRegion], fallback: Sequence[str]) -> list[str]:
         key = int(sha256(f"{name}:group:{'-'.join(str(region.id) for region in group)}".encode()).hexdigest()[:16], 16)
         graph_launch_groups[key] = {"key": key, "regions": [region.id for region in group]}
         position = (f'fort_scoped::TracePosition fort_worker_trace(fort_context, "{procedure_id}", '
@@ -441,8 +528,8 @@ def generate_scoped(function, plan, config, common_header):
     group_first = {group[0].id: group for group in merged_launches}
     group_last = {group[-1].id: group for group in merged_launches}
 
-    def execution(current):
-        result = []
+    def execution(current: ExecutionPlan) -> list[str]:
+        result: list[str] = []
         group_start = None
         for step in current.steps:
             if isinstance(step, ConditionalRegion):
@@ -521,7 +608,7 @@ def generate_scoped(function, plan, config, common_header):
     fortran += [f"      {TYPES[s.dtype][1]}, intent(in)" + (", value" if s.by_value else "") + f" :: {s.cpp_name}" for s in scalars]
     fortran += ["    end function"]
     fortran += ["  end interface", f"end module {name}", ""]
-    report = {
+    report: ScopedReport = {
         "schema_version": 1, "abi_version": 1, "entry_abi_version": ENTRY_ABI_VERSION,
         "numerical_contract": numerical_build_contract(),
         "entry": c_name, "fortran_module": name, "fortran_procedure": "run",
@@ -547,7 +634,7 @@ def generate_scoped(function, plan, config, common_header):
                               "native_footprints": "whole-resource" if protected_footprints[r.id] else "physical-sections",
                               "reason": "CUDA value capture would evaluate a protected scalar" if protected[r.id] else None}
                              for r in plan.regions],
+        "graph_execution": {"abi_version": 1, "runtime_api": "fort_scope_graph_enqueue_v1",
+                            "groups": list(graph_launch_groups.values())},
     }
-    report["graph_execution"] = {"abi_version": 1, "runtime_api": "fort_scope_graph_enqueue_v1",
-                                 "groups": list(graph_launch_groups.values())}
     return ScopedEmission(numerical_source_prologue() + "\n".join(lines), "\n".join(fortran), report)

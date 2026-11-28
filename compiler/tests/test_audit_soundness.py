@@ -280,6 +280,7 @@ end module
     routine = se.routines["m::s"]
     register_associates(se, routine)
     # Inside the unsupported ASSOCIATE block the alias names nothing: not the enclosing scope's x.
+    assert routine.execution is not None
     assoc = routine.execution.content[0]
     inner_assign = next(c for c in assoc.content if type(c).__name__ == "Assignment_Stmt")
     inner = source_scope_for(se, inner_assign, None)
@@ -381,7 +382,7 @@ contains
 end module
 """
     out, records = inline_calls(src, ["m::caller"], ["m::callee"], {})
-    assert [record["inlined"] for record in records] == [True]
+    assert [record.get("inlined") for record in records] == [True]
     assert "if (nx.gt.0) a(1) = 1.0" in out
 
 
@@ -397,6 +398,7 @@ end module
     out, records = lower_array_statements(src, ["m::s"])
     assert out == src
     assert records
+    assert "reason" in records[0]
     assert "scalar elements" in records[0]["reason"]
 
 
@@ -452,6 +454,7 @@ end module
     out, records = lower_reductions(src, ["m::calc"])
     assert out == src
     assert records
+    assert "reason" in records[0]
     assert "not local to the procedure" in records[0]["reason"]
 
 
@@ -697,7 +700,7 @@ contains
 end module
 """
     out, records = inline_calls(src, ["m::caller"], ["m::callee"], {})
-    assert [record["inlined"] for record in records] == [True]
+    assert [record.get("inlined") for record in records] == [True]
     # k holds x * 2 truncated: substituted, a(1) would be x itself.
     assert re.search(r"(\w+) = x \* 2\n\s*a\(1\) = \1 \* 0\.5", out)
 
@@ -714,6 +717,7 @@ end module
 """
     out, records = lower_array_statements(src, ["m::s"])
     assert out == src
+    assert "reason" in records[0]
     assert "scalar elements of x" in records[0]["reason"]
 
 

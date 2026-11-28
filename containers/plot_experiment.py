@@ -9,8 +9,10 @@ import argparse
 import hashlib
 import json
 import math
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 import statistics
+from typing import Any
 
 
 PHASE_SPECS = (
@@ -20,14 +22,14 @@ PHASE_SPECS = (
 )
 
 
-def summarize_phases(rows):
-    timings = [row.get("application_timing") or {} for row in rows]
+def summarize_phases(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]] | None:
+    timings: list[Mapping[str, Any]] = [row.get("application_timing") or {} for row in rows]
     present = [any(timing.get(key) is not None for _phase, key, *_rest in PHASE_SPECS) for timing in timings]
     if not any(present):
         return None
-    phases = {}
+    phases: dict[str, dict[str, Any]] = {}
     for phase, key, *_rest in PHASE_SPECS:
-        values = [timing.get(key) for timing in timings]
+        values: list[Any] = [timing.get(key) for timing in timings]
         if any(value is None or not math.isfinite(value) or value < 0 for value in values):
             raise ValueError("incomplete or invalid resident application phase timings")
         samples = [float(value) for value in values]
@@ -35,13 +37,13 @@ def summarize_phases(rows):
     return phases
 
 
-def write(path, value):
+def write(path: Path, value: Mapping[str, object]) -> None:
     with path.open("x") as stream:
         json.dump(value, stream, indent=2, allow_nan=False)
         stream.write("\n")
 
 
-def plot_resident(value, report, output):
+def plot_resident(value: Mapping[str, Any], report: Path, output: Path) -> None:
     policy = value["validation_policy"]
     rules = {"natural-channel-componentwise-relative-l2-1-percent": "Natural channel: 1% componentwise L2",
              "pointwise-1e-6-1e-5": "Pointwise field and VTK validation",
@@ -50,6 +52,7 @@ def plot_resident(value, report, output):
         raise ValueError("unsupported resident validation policy")
     natural = policy == "natural-channel-componentwise-relative-l2-1-percent"
     diagnostics = value["diagnostics"]
+    activity: Mapping[str, int]
     activity = (diagnostics[2].get("gpu_activity", {}).get("gpu_kernels_by_procedure", {})
                 if len(diagnostics) == 3 else {})
     if (value.get("status") != "passed" or len(diagnostics) != 3
@@ -65,14 +68,14 @@ def plot_resident(value, report, output):
     if any(row["traced"] or not row.get("outputs" if natural else "vtk", {}).get("passed")
            for row in value["runs"]):
         raise ValueError("all resident timing runs must be untraced and validated")
-    summary = {}
+    summary: dict[str, Any] = {}
     for mode in ("native", "resident"):
         rows = [row for row in value["runs"] if row["mode"] == mode and not row["warmup"]]
         if (not rows or any(row["traced"] or not row.get("outputs" if natural else "vtk", {}).get("passed")
                             or not math.isfinite(row["wall_seconds"]) or row["wall_seconds"] <= 0 for row in rows)):
             raise ValueError("validated, untraced resident timing samples required")
         samples = [row["wall_seconds"] for row in rows]
-        entry = {"samples_seconds": samples, "median_seconds": statistics.median(samples)}
+        entry: dict[str, Any] = {"samples_seconds": samples, "median_seconds": statistics.median(samples)}
         phases = summarize_phases(rows)
         if phases is not None:
             entry["phases"] = phases
@@ -92,7 +95,6 @@ def plot_resident(value, report, output):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import numpy as np
-    output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
     rows = [summary[mode] for mode in ("native", "resident")]
     has_phases = "phases" in summary["native"]
@@ -179,16 +181,16 @@ def plot_resident(value, report, output):
                          for path in sorted(output.iterdir()) if path.is_file()}})
 
 
-def plot_experiment(report, output):
+def plot_experiment(report: Path, output: Path) -> None:
     """Plot one resident comparison report, with no dependency on archived runs."""
-    report = Path(report).resolve(strict=True)
+    report = report.resolve(strict=True)
     value = json.loads(report.read_text())
     if "validation_policy" not in value:
         raise ValueError("only resident comparison reports can be plotted")
     return plot_resident(value, report, output)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)

@@ -26,13 +26,20 @@ values the statements do not change is replaced by that value, so no scalar
 assignment separates the nests. Other locals get names of their own in the
 caller.
 """
-import re
-from fnmatch import fnmatchcase
+from __future__ import annotations
 
-from fparser.two.utils import walk
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from fnmatch import fnmatchcase
+from types import MappingProxyType
+from typing import TypedDict
+
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import kind_of, parse_fortran, part_of
 from compiler.resident.procedures import (
+    Declaration,
+    Procedure,
     declarations_end,
     declarations_of,
     heading_of,
@@ -48,16 +55,51 @@ from .configure import serialize_openmp
 from .specialize import _Conditions, _fold
 
 _LITERAL = re.compile(r"[+-]?\d+\Z")
+_NO_CONSTANTS: Mapping[str, int] = MappingProxyType({})
+_NO_INTEGERS: Mapping[str, str] = MappingProxyType({})
 
 
-def normalized(text):
-    return re.sub(r"\s+", "", str(text)).lower()
+class _CallPlace(TypedDict):
+    """A call to a callee: the procedures and the line of the call."""
+
+    caller: str
+    callee: str
+    line: int
+
+
+class KeptCall(_CallPlace):
+    """A call that stays, and why."""
+
+    reason: str
+
+
+class InlinedCall(_CallPlace):
+    """A call replaced by the callee's statements."""
+
+    inlined: bool
+
+
+InlineRecord = KeptCall | InlinedCall
+
+
+def normalized(text: str) -> str:
+    return re.sub(r"\s+", "", text).lower()
 
 
 class _Callee:
     """What a procedure looks like to a caller that takes its statements; ``reason`` says why it cannot."""
 
-    def __init__(self, scope):
+    scope: Procedure
+    reason: str | None
+    dummies: list[str]
+    declared: dict[str, Declaration]
+    visible: dict[str, Declaration]
+    assigned: set[str]
+    passed: set[str]
+    locals: dict[str, str]
+    execution: Base | None
+
+    def __init__(self, scope: Procedure):
         self.scope, self.reason = scope, None
         # What a procedure that cannot be taken in has: no dummies, declarations, changes or locals.
         self.dummies, self.declared, self.visible, self.assigned, self.passed, self.locals = [], {}, {}, set(), set(), {}
@@ -87,7 +129,8 @@ class _Callee:
                 self.reason = f"its local {name} is more than a plain scalar"
         if set(self.dummies) - set(self.declared):
             self.reason = "it does not declare all its arguments"
-        assigned, passed = set(), set()
+        assigned: set[str] = set()
+        passed: set[str] = set()
         for item in walk(self.execution):
             kind = kind_of(item)
             if kind in {"Return_Stmt", "Stop_Stmt", "Goto_Stmt", "Cycle_Stmt", "Exit_Stmt"}:
@@ -109,7 +152,8 @@ class _Callee:
         self.locals = {name: dtype for name, (dtype, _a, _b, _i) in self.declared.items() if name not in self.dummies}
 
 
-def _converts_nothing(value, callee, dtype, integers, constants):
+def _converts_nothing(value: str, callee: _Callee, dtype: str, integers: Mapping[str, str],
+                      constants: Mapping[str, int]) -> bool:
     """Whether assigning ``value`` to an integer local of type ``dtype`` leaves it as it is.
 
     It does when ``value`` is integer literals and scalars of the local's own
@@ -138,11 +182,14 @@ def _converts_nothing(value, callee, dtype, integers, constants):
     return True
 
 
-def _substituted(lines, callee, indent, integers, constants):
+def _substituted(lines: Sequence[str], callee: _Callee, indent: str, integers: Mapping[str, str],
+                 constants: Mapping[str, int]) -> tuple[list[str], set[str]]:
     """Replace locals that are assigned once, at the top, from values the statements leave alone."""
     code = [_strip_inline_comment(line.rstrip("\n"))[0] for line in lines]
     base = min((len(line) - len(line.lstrip()) for line in code if line.strip()), default=0)
-    replaced, kept, depth = {}, [], 0
+    replaced: dict[str, str] = {}
+    kept: list[str] = []
+    depth = 0
     for index, line in enumerate(code):
         # Only a statement outside every construct runs each time; folding leaves branch bodies indented.
         statement = line.strip().lower()
@@ -166,7 +213,9 @@ def _substituted(lines, callee, indent, integers, constants):
     return [indent + line[base:] if line.strip() else line for line in kept], set(replaced)
 
 
-def inline_calls(text, callers, callees, constants=None, integers=None):
+def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
+                 constants: Mapping[str, int] = _NO_CONSTANTS,
+                 integers: Mapping[str, str] = _NO_INTEGERS) -> tuple[str, list[InlineRecord]]:
     """Replace calls to ``callees`` in the procedures matching ``callers`` by the callees' statements.
 
     Both are ``module::name`` values (``callers`` may be globs). ``constants``
@@ -185,7 +234,9 @@ def inline_calls(text, callers, callees, constants=None, integers=None):
     scopes = list(procedures_of(tree))
     available = {scope.qualified: _Callee(scope) for scope in scopes if scope.qualified in wanted}
     patterns = [pattern.lower() for pattern in callers]
-    edits, records, number = [], [], 0
+    edits: list[tuple[int, int, list[str]]] = []
+    records: list[InlineRecord] = []
+    number = 0
     for scope in scopes:
         if not any(fnmatchcase(scope.qualified, pattern) for pattern in patterns) or scope.qualified in available:
             continue
@@ -195,7 +246,7 @@ def inline_calls(text, callers, callees, constants=None, integers=None):
         module = scope.qualified.split("::", 1)[0]
         # A module's own arrays are whole arrays too; the caller's declarations come first.
         declared = {**(declarations_of(scope.hosts[-1]) if scope.hosts else {}), **declarations_of(scope.node)}
-        added = []
+        added: list[str] = []
         for call in walk(execution):
             if kind_of(call) != "Call_Stmt":
                 continue
@@ -203,7 +254,7 @@ def inline_calls(text, callers, callees, constants=None, integers=None):
             if callee is None:
                 continue
             first, last = line_span(call)
-            record = {"caller": scope.qualified, "callee": callee.scope.qualified, "line": first}
+            record: _CallPlace = {"caller": scope.qualified, "callee": callee.scope.qualified, "line": first}
             arguments = list(getattr(call.items[1], "items", ())) if call.items[1] is not None else []
             reason = callee.reason
             if reason is None and (not re.match(r"(?i)\s*call\b", lines[first - 1])
@@ -212,7 +263,8 @@ def inline_calls(text, callers, callees, constants=None, integers=None):
             if reason is None and (len(arguments) != len(callee.dummies)
                                    or any(kind_of(item) == "Actual_Arg_Spec" for item in arguments)):
                 reason = "the arguments are not all given, by position"
-            mapping, facts = {}, []
+            mapping: dict[str, str] = {}
+            facts: list[str] = []
             for dummy, actual in zip(callee.dummies, arguments, strict=False):
                 if reason is not None:
                     break
@@ -237,7 +289,7 @@ def inline_calls(text, callers, callees, constants=None, integers=None):
             if facts:
                 shadowed = {var for var, (_dtype, attrs, _bounds, _init) in callee.visible.items()
                             if "parameter" not in attrs}
-                scoped_constants = {k: v for k, v in (constants or {}).items() if k not in shadowed}
+                scoped_constants = {k: v for k, v in constants.items() if k not in shadowed}
                 body_lines = _fold(body, lines, _Conditions(facts, scoped_constants), [0])
             else:
                 start, stop = line_span(callee.execution)
@@ -246,7 +298,7 @@ def inline_calls(text, callers, callees, constants=None, integers=None):
             # The caller is a selected procedure: what it takes in runs serially like its own statements.
             body_lines = list(body_lines)
             serialize_openmp(body_lines, 0, len(body_lines))
-            body_lines, gone = _substituted(body_lines, callee, indent, integers or {}, constants or {})
+            body_lines, gone = _substituted(body_lines, callee, indent, integers, constants)
             fresh = {name: f"fort_inl{number}_{name}" for name in callee.locals if name not in gone}
             used = {name for name in fresh if any(re.search(rf"(?i)(?<![\w%]){re.escape(name)}(?!\w)", line)
                                                   for line in body_lines)}

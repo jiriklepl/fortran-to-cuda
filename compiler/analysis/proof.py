@@ -1,5 +1,7 @@
 """Structured parallel-proof outcomes, apart from semantic errors."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 from compiler.ir import CompilationError, ParallelRegion, SourceLocation
@@ -14,7 +16,9 @@ class ProofFailure:
 
 
 class ParallelizationError(CompilationError):
-    def __init__(self, reason: str, location: SourceLocation, *, witness=None, conservative=False):
+    def __init__(
+        self, reason: str, location: SourceLocation, *, witness: str | None = None, conservative: bool = False
+    ):
         self.failure = ProofFailure(reason, location, witness, conservative)
         super().__init__(reason, location)
 

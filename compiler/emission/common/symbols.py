@@ -70,7 +70,7 @@ def host_symbols(function: FunctionIR, plan: ExecutionPlan) -> tuple[Symbol, ...
 
 
 def region_body(region: ParallelRegion) -> Block:
-    return region.body if region.body is not None else Block(region.assignments)
+    return region.body
 
 
 def region_symbols(region: ParallelRegion) -> tuple[Symbol, ...]:

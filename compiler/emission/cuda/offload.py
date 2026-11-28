@@ -1,13 +1,15 @@
 """The host worker of a region; it uses the same checked compiler IR as the kernel."""
 
+from __future__ import annotations
 
 from compiler.emission.common.c_family import cpp_type, indent
 from compiler.emission.common.loops import mapped_coordinates, sequential_block
 from compiler.emission.common.schedules import region_schedule
 from compiler.emission.common.symbols import region_body
+from compiler.offload.analysis import Unit
 
 
-def _cpu_worker(unit, signature, name):
+def _cpu_worker(unit: Unit, signature: str, name: str) -> list[str]:
     region = unit.region
     bound_params = ", ".join(
         f"int fort_internal_lower{a}, int fort_internal_stride{a}, std::size_t fort_internal_extent{a}"

@@ -33,20 +33,35 @@ host code that takes care of its own access, so it is neither compiled nor
 reported. ``reduction`` before a nest says the named scalars only accumulate
 there and the order of their terms is free (see ``compiler.resident.reductions``).
 """
-import re
+from __future__ import annotations
 
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from typing import TypedDict
+
+from compiler.scopes.resident_splice import ResidentDomain
 from compiler.scopes.segments import FORT_LINE, parse_license
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:%[A-Za-z][A-Za-z0-9_]*)*\Z")
 _FIELD = re.compile(r"([A-Za-z][A-Za-z0-9_]*)\s*\(\s*:\s*\)\s*%\s*([A-Za-z][A-Za-z0-9_]*)\Z")
-_CLAUSES = {"enter": {"budget", "if", "device"}, "leave": set(), "close": set(), "publish": {"if"},
-            "observe": {"if"}, "release": set(), "active": set()}
+_CLAUSES: dict[str, set[str]] = {"enter": {"budget", "if", "device"}, "leave": set(), "close": set(), "publish": {"if"},
+                                 "observe": {"if"}, "release": set(), "active": set()}
 _ARGUMENTS = {"observe", "release", "active"}
 
 
-def _clauses(text, line):
+class DirectiveRecord(TypedDict):
+    """A residency directive that ``expand_directives`` found: its line, name, arrays and clauses."""
+
+    line: int
+    directive: str
+    arrays: list[str]
+    clauses: dict[str, str | None]
+
+
+def _clauses(text: str, line: int) -> tuple[str, list[str], dict[str, str | None]]:
     """Split ``name(args) clause(value) ...`` into the name, its arguments and its clauses."""
-    words, position = [], 0
+    words: list[tuple[str, str | None]] = []
+    position = 0
     while position < len(text):
         match = re.compile(r"\s*([A-Za-z_]\w*)\s*").match(text, position)
         if match is None:
@@ -73,7 +88,7 @@ def _clauses(text, line):
     if (arguments is not None) != (name in _ARGUMENTS):
         raise ValueError(f"The {name} directive on line {line} "
                          + ("needs a list of arrays" if name in _ARGUMENTS else "takes no arguments"))
-    names = []
+    names: list[str] = []
     if arguments is not None:
         names = [item.strip() for item in re.split(r",(?![^()]*\))", arguments)]
         if not all(_NAME.match(item) or (name == "observe" and _FIELD.match(item)) for item in names):
@@ -81,7 +96,7 @@ def _clauses(text, line):
     return name, names, clauses
 
 
-def _block(indent, domain, body, *, binding=False):
+def _block(indent: str, domain: ResidentDomain, body: Iterable[str], *, binding: bool = False) -> str:
     lines = ["block"]
     if binding:
         lines.append("  use, intrinsic :: iso_c_binding")
@@ -89,7 +104,8 @@ def _block(indent, domain, body, *, binding=False):
     return "".join(indent + line + "\n" for line in lines)
 
 
-def _generate(name, names, clauses, indent, domain, origin):
+def _generate(name: str, names: Sequence[str], clauses: Mapping[str, str | None], indent: str, domain: ResidentDomain,
+              origin: str) -> str:
     this = domain.object
     condition = clauses.get("if")
     active = f"{this}%active" + (f" .and. ({condition})" if condition else "")
@@ -118,20 +134,21 @@ def _generate(name, names, clauses, indent, domain, origin):
              for index, item in enumerate(arrays, 1)]
     if arrays:
         binds.append(f"  call {this}%observe({handles})")
-    for objects, member in (_FIELD.match(item).groups() for item in names if _FIELD.match(item)):
+    for objects, member in (field.groups() for item in names if (field := _FIELD.match(item))):
         binds.append(f"  if (size({objects}) > 0) call {this}%observe_field(c_loc({objects}(lbound({objects},1))%{member}))")
     declaration = [f"integer(c_int64_t) :: {handles}({len(arrays)})"] if arrays else []
     return _block(indent, domain, [*declaration, f"if ({active}) then", *binds, "endif"], binding=True)
 
 
-def expand_directives(text, domain, *, origin="source"):
+def expand_directives(text: str, domain: ResidentDomain, *, origin: str = "source") -> tuple[str, list[DirectiveRecord]]:
     """Replace every residency directive in ``text`` by the code it stands for.
 
     ``domain`` is the ``ResidentDomain`` the application's entries use;
     ``origin`` labels the bindings an ``observe`` makes, for the runtime's
     diagnostics. Returns the new text and one record per directive.
     """
-    output, records = [], []
+    output: list[str] = []
+    records: list[DirectiveRecord] = []
     for number, line in enumerate(text.splitlines(keepends=True), 1):
         match = FORT_LINE.match(line.rstrip("\r\n"))
         if match is None:

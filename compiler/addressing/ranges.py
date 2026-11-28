@@ -102,7 +102,7 @@ def prove_range(expression: Expr, iterator_ranges: Mapping[Symbol, IntegerRange]
         for argument in arguments:
             if argument.interval is None:
                 return argument
-        intervals = [argument.interval for argument in arguments]
+        intervals = [argument.interval for argument in arguments if argument.interval is not None]
         name = expression.name.lower()
         if name == "abs" and len(intervals) == 1:
             value = intervals[0]

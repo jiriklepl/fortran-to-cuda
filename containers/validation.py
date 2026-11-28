@@ -1,12 +1,29 @@
 """Validate application completion and numeric outputs without NumPy."""
+from __future__ import annotations
+
 from array import array
+from collections.abc import Mapping, Sequence
 import math
 from pathlib import Path
 import re
 import sys
+from typing import Any, TypeAlias, TypedDict
+
+# A legacy VTK file: its dimensions, and the values of its coordinates and fields, by name.
+VTK: TypeAlias = "tuple[tuple[int, ...], dict[str, array[float]]]"
 
 
-def validate_log(text, expected_max_steps=None, *, expected_completed_steps=None):
+class VTKComparison(TypedDict):
+    """How two VTK files compare: whether every value agrees within the tolerances, and each field's errors."""
+    passed: bool
+    atol: float
+    rtol: float
+    fields: dict[str, dict[str, float]]
+    note: str
+
+
+def validate_log(text: str, expected_max_steps: int | None = None, *,
+                 expected_completed_steps: int | None = None) -> dict[str, Any]:
     failures = ["ELMM Abort:", "Solution diverged.", "Maximum clock time exceeded.",
                 "Fortran runtime error", "ERROR STOP", "SIGSEGV", "Floating point exception"]
     for marker in failures:
@@ -21,7 +38,7 @@ def validate_log(text, expected_max_steps=None, *, expected_completed_steps=None
     if expected_completed_steps is not None and max(steps) != expected_completed_steps:
         raise ValueError(f"Workload differs from baseline: completed {max(steps)} timesteps, "
                          f"expected {expected_completed_steps}")
-    times = {}
+    times: dict[str, float | None] = {}
     for name, label in (("time_steps_seconds", "Total wall clock time for time steps"),
                         ("poisson_seconds", "Wall clock time for Poisson solver"),
                         ("initialization_seconds", "Wall clock time for initialization"),
@@ -34,13 +51,13 @@ def validate_log(text, expected_max_steps=None, *, expected_completed_steps=None
     return {"completed_steps": max(steps), "natural_end": natural_end, **times}
 
 
-def read_vtk(path, *, require_flow_fields=True):
-    fields = {}
-    with Path(path).open("rb") as stream:
-        def line():
+def read_vtk(path: Path, *, require_flow_fields: bool = True) -> VTK:
+    fields: dict[str, array[float]] = {}
+    with path.open("rb") as stream:
+        def line() -> str:
             return stream.readline().decode("ascii").strip()
 
-        def values(count, dtype):
+        def values(count: int, dtype: str) -> array[float]:
             if dtype not in {"float", "double"}:
                 raise ValueError(f"Unsupported VTK type: {dtype}")
             data = array("f" if dtype == "float" else "d")
@@ -99,14 +116,16 @@ def read_vtk(path, *, require_flow_fields=True):
     return shape, fields
 
 
-def compare_vtk(reference, candidate, *, atol=1e-6, rtol=1e-5):
+def compare_vtk(reference: tuple[tuple[int, ...], Mapping[str, Sequence[float]]],
+                candidate: tuple[tuple[int, ...], Mapping[str, Sequence[float]]], *,
+                atol: float = 1e-6, rtol: float = 1e-5) -> VTKComparison:
     if any(not math.isfinite(t) or t < 0 for t in (atol, rtol)):
         raise ValueError("Validation tolerances must be finite and nonnegative")
     ref_shape, ref_fields = reference
     shape, fields = candidate
     if shape != ref_shape or fields.keys() != ref_fields.keys():
         raise ValueError("Final-state field names or dimensions differ")
-    checks = {}
+    checks: dict[str, dict[str, float]] = {}
     for name, expected in ref_fields.items():
         actual = fields[name]
         if len(actual) != len(expected):

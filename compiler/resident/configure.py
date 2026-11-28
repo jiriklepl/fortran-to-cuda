@@ -1,27 +1,59 @@
 """Preprocess application sources into the text the compiler analyses and edits."""
+from __future__ import annotations
+
 import hashlib
 import re
 import subprocess
+from collections.abc import Iterable, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import TypedDict
 
-from compiler.frontend.syntax import parse_fortran
+from compiler.frontend.syntax import item_span, parse_fortran
 from compiler.resident.anchors import _strip_inline_comment
 from compiler.resident.procedures import heading_of, holds_selected, procedures_of
 from compiler.scopes.segments import license_line, parse_license, private_marker
 
 
-def _identity(path):
-    path = Path(path).resolve(strict=True)
+class Identity(TypedDict):
+    """A file, by its resolved path, and the SHA-256 digest of its bytes."""
+
+    path: str
+    sha256: str
+
+
+class ConfiguredSource(TypedDict):
+    """One preprocessed source: its original, its prepared copy, how it was made and what it lost."""
+
+    original: Identity
+    prepared: Identity
+    command: list[str]
+    # The ``line``, text (``directive``) and ``procedure`` of each OpenMP directive line blanked.
+    serialized_directives: list[dict[str, int | str]]
+
+
+class Configured(TypedDict):
+    """What ``configure_sources`` returns."""
+
+    version: int
+    kind: str
+    defines: list[str]
+    procedures: list[str]
+    sources: list[ConfiguredSource]
+
+
+def _identity(path: Path) -> Identity:
+    path = path.resolve(strict=True)
     return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
-def distinct_name(path):
+def distinct_name(path: Path) -> str:
     """A file name for a copy of ``path`` that copies of other files of the same name do not take."""
     return hashlib.sha256(str(path).encode()).hexdigest()[:12] + "_" + path.name
 
 
-def configure_sources(paths, procedures, directory, *, fortran, defines=(), include=()):
+def configure_sources(paths: Iterable[Path], procedures: Iterable[str], directory: Path, *, fortran: str,
+                      defines: Sequence[str] = (), include: Iterable[Path] = ()) -> Configured:
     """Preprocess each source and serialize the selected procedures.
 
     Writes one preprocessed copy of every file into ``directory``; the originals
@@ -36,27 +68,27 @@ def configure_sources(paths, procedures, directory, *, fortran, defines=(), incl
     accumulation order. Every statement, branch and expression stays. Returns
     the record of originals, prepared copies and removed directives.
     """
-    directory = Path(directory).resolve()
+    directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     selected = {name.lower() for name in procedures}
-    records = []
+    records: list[ConfiguredSource] = []
     for filename in paths:
-        source = Path(filename).resolve(strict=True)
+        source = filename.resolve(strict=True)
         before = _identity(source)
-        command = [str(fortran), "-cpp", "-E", "-P", "-O3", "-ffree-line-length-none", "-fopenmp",
+        command = [fortran, "-cpp", "-E", "-P", "-O3", "-ffree-line-length-none", "-fopenmp",
                    *("-D" + value for value in defines), "-I" + str(source.parent),
-                   *("-I" + str(Path(item).resolve()) for item in include), str(source)]
+                   *("-I" + str(item.resolve()) for item in include), str(source)]
         result = subprocess.run(command, text=True, capture_output=True, timeout=120)
         if result.returncode:
             raise RuntimeError("Preprocessing failed: " + str(source) + "\n" + result.stderr)
         lines = result.stdout.splitlines(keepends=True)
-        removed = []
+        removed: list[dict[str, int | str]] = []
         if holds_selected(result.stdout, [name for name in selected if "::" in name]):
             tree = parse_fortran(result.stdout)
             for scope in procedures_of(tree):
                 if not any(fnmatchcase(scope.qualified, pattern) for pattern in selected):
                     continue
-                first, last = heading_of(scope.node).item.span[0], scope.node.content[-1].item.span[1]
+                first, last = item_span(heading_of(scope.node))[0], item_span(scope.node.content[-1])[1]
                 removed += [{"line": index + 1, "directive": directive, "procedure": scope.qualified}
                             for index, directive in serialize_openmp(lines, first - 1, last)]
         target = directory / distinct_name(source)
@@ -69,7 +101,7 @@ def configure_sources(paths, procedures, directory, *, fortran, defines=(), incl
             "procedures": sorted(selected), "sources": records}
 
 
-def serialize_openmp(lines, first, last):
+def serialize_openmp(lines: list[str], first: int, last: int) -> list[tuple[int, str]]:
     """Blank the OpenMP directives in ``lines[first:last]``; return ``(index, text)`` of each removed line.
 
     The loop nests of a selected procedure become entries that one serial
@@ -79,7 +111,8 @@ def serialize_openmp(lines, first, last):
     clause and no reduction leaves ``!$fort private(...)`` at the end of the
     DO statement: the scalars it names have no value when an iteration starts.
     """
-    removed, index = [], first
+    removed: list[tuple[int, str]] = []
+    index = first
     while index < last:
         if not re.match(r"\s*!\$omp\b", lines[index], re.IGNORECASE):
             index += 1

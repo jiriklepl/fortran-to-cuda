@@ -94,6 +94,7 @@ def test_working_storage_of_the_procedure_is_not_looked_at():
     saved = source.replace("real(8) :: flux(6)", "real(8), save :: flux(6)")
     text, records = lower_array_statements(saved, ["work::step"])
     assert "flux(fort_arr1_1) = 0" in text
+    assert "lowered" in records[0]
     assert records[0]["lowered"]
 
 
@@ -122,9 +123,10 @@ end module
     assert "mean(fort_arr1_1, fort_arr1_2) = mean(fort_arr1_1, fort_arr1_2) + a(" in text
     assert "do fort_arr2_1 = 1, count\n" in text
     # The ONLY list of store does not pass other on, and nothing else declares it here.
+    assert "reason" in records[2]
     assert records[2]["reason"] == "other is not declared in the project's sources with all its attributes"
     # Without the other source the module that declares mean is still found, in the same text.
-    assert lower_array_statements(data + source, ["work::add"])[1][0]["lowered"]
+    assert lower_array_statements(data + source, ["work::add"])[1][0].get("lowered")
 
 
 def test_a_module_with_a_type_bound_procedure_is_looked_up_whole():

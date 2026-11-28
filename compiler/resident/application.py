@@ -84,13 +84,16 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, TypedDict
 
 import tomllib
 
 from compiler.resident.anchors import find_call_span, find_routine_span, find_unique_span
-from compiler.resident.project import DEFAULT_DOMAIN, ResidentProject, Selection
+from compiler.resident.configure import Identity
+from compiler.resident.project import DEFAULT_DOMAIN, PreparedProject, ResidentProject, ResidentSource, Selection
 from compiler.resident.project import prepare as prepare_project
 from compiler.scopes.resident_splice import ResidentDomain
 
@@ -144,7 +147,7 @@ class Build:
     link: tuple[str, ...] = ()
     resident_link: tuple[str, ...] = ()
     cmake: str = ""
-    source_options: dict = field(default_factory=dict)
+    source_options: Mapping[str, Sequence[str]] = field(default_factory=lambda: {})
 
 
 @dataclass(frozen=True)
@@ -153,34 +156,63 @@ class Application:
 
     root: Path
     name: str
-    inputs: dict
-    variants: dict
+    inputs: dict[str, Input]
+    variants: dict[str, tuple[str, ...]]
     sources: tuple[str, ...]
     program: str
     addressable: tuple[str, ...]
-    domain: ResidentDomain
-    held: dict
+    # None for an application that keeps no residency state of its own (see ``DEFAULT_DOMAIN``).
+    domain: ResidentDomain | None
+    held: dict[tuple[str, str], str]
     selections: tuple[Selection, ...]
-    rewrites: dict
+    rewrites: dict[str, tuple[str, ...]]
     patches: tuple[Edit, ...]
     source_rewrites: tuple[Edit, ...]
     edits: tuple[Edit, ...]
     build: Build
     executables: tuple[Executable, ...]
-    program_edits: dict
+    program_edits: dict[str, tuple[Edit, ...]]
 
-    def inputs_of(self, names):
+    def inputs_of(self, names: Iterable[str]) -> set[str]:
         """The inputs that the ``input:path`` names refer to."""
         return {name.split(":", 1)[0] for name in names if ":" in name}
 
 
-def _keys(table, allowed, where):
+class PreparedSource(ResidentSource):
+    """A source of the resident build, with the digest of its ``resident`` file when it was prepared."""
+
+    sha256: str
+
+
+class PreparedApplication(TypedDict):
+    """What ``prepare`` returns and writes as ``prepared.json``; ``build`` reads it."""
+
+    version: int
+    application: str
+    variant: str
+    inputs: dict[str, str]
+    sources: list[PreparedSource]
+    program: str
+    entry_directories: list[str]
+    packages: str
+
+
+class Built(TypedDict):
+    """What ``build`` returns and writes as ``built.json``."""
+
+    status: str
+    strict_fp: bool
+    binaries: dict[str, Identity]
+    libraries: dict[str, Identity]
+
+
+def _keys(table: Mapping[str, object], allowed: Iterable[str], where: str) -> None:
     unknown = set(table) - set(allowed)
     if unknown:
         raise ValueError(f"Unknown keys in {where}: " + ", ".join(sorted(unknown)))
 
 
-def _edit(table, root, where):
+def _edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
     _keys(table, {"file", "procedure", "function", "action", "text", "template", *_LOCATORS}, where)
     if table.get("action") not in _ACTIONS:
         raise ValueError(f"{where} needs an action: before, after or replace")
@@ -198,14 +230,14 @@ def _edit(table, root, where):
                 table.get("at"), between, table.get("call"), table.get("module_end"))
 
 
-def load(path):
+def load(path: Path) -> Application:
     """Read and check an application's description."""
-    path = Path(path).resolve(strict=True)
+    path = path.resolve(strict=True)
     root = path.parent
-    value = tomllib.loads(path.read_text())
+    value = tomllib.loads(path.read_text(encoding="utf-8"))
     _keys(value, {"name", "inputs", "variants", "sources", "program", "addressable", "domain", "held", "selection",
                   "rewrites", "patch", "rewrite", "edit", "build", "executable", "program_edit"}, path.name)
-    inputs = {}
+    inputs: dict[str, Input] = {}
     for name, table in value.get("inputs", {}).items():
         _keys(table, {"url", "revision", "copy", "suffixes", "names", "clean", "sha256"}, f"inputs.{name}")
         if "sha256" in table and ("revision" in table or "clean" in table):
@@ -214,7 +246,7 @@ def load(path):
                              tuple(table["copy"]) if "copy" in table else None, tuple(table.get("suffixes", ())),
                              tuple(table.get("names", ())), table.get("clean", False), table.get("sha256"))
     variants = {name: tuple(table.get("defines", ())) for name, table in value.get("variants", {}).items()}
-    selections = []
+    selections: list[Selection] = []
     for table in value.get("selection", ()):
         _keys(table, {"label", "procedures", "minimum_nests", "native_rejections", "assume", "inline"}, "selection")
         selections.append(Selection(table["label"], tuple(table["procedures"]), table.get("minimum_nests", 0),
@@ -224,15 +256,16 @@ def load(path):
     if domain is not None:
         _keys(domain, {"module", "object", "check", "prefix"}, "domain")
         domain = ResidentDomain(**domain)
-    held = {}
+    held: dict[tuple[str, str], str] = {}
     for table in value.get("held", ()):
         _keys(table, {"procedure", "array", "handle"}, "held")
         held[table["procedure"], table["array"]] = table["handle"]
     build = value.get("build", {})
     _keys(build, {"fortran_options", "include", "extra", "resident", "libraries", "link", "resident_link", "cmake",
                   "source_options"}, "build")
-    build = Build(**{key: tuple(item) if isinstance(item, list) else item for key, item in build.items()})
-    executables = []
+    fields: dict[str, Any] = {key: tuple(item) if isinstance(item, list) else item for key, item in build.items()}
+    build = Build(**fields)
+    executables: list[Executable] = []
     for table in value.get("executable", ()):
         _keys(table, {"name", "library", "edits"}, "executable")
         if table["library"] not in {"native", "resident"}:
@@ -259,7 +292,7 @@ def load(path):
     return application
 
 
-def apply_edit(text, edit):
+def apply_edit(text: str, edit: Edit) -> str:
     """The text with one edit made; raises ValueError where its place is not found exactly once."""
     low, high = 0, len(text)
     if edit.procedure is not None:
@@ -289,9 +322,9 @@ def apply_edit(text, edit):
     return text[:start] + edit.text.replace("{original}", text[start:end]) + text[end:]
 
 
-def _edited(texts, edits, locate):
+def _edited(texts: Mapping[Path, str], edits: Iterable[Edit], locate: Callable[[str], Path]) -> dict[Path, str]:
     """Apply edits to the texts of the paths ``locate`` gives for their files; returns the changed texts."""
-    changed = {}
+    changed: dict[Path, str] = {}
     for edit in edits:
         path = locate(edit.file)
         if path not in texts:
@@ -300,48 +333,48 @@ def _edited(texts, edits, locate):
     return changed
 
 
-def _identity(path):
+def _identity(path: str | Path) -> Identity:
     path = Path(path).resolve(strict=True)
     return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
-def _git(directory, *arguments):
+def _git(directory: Path, *arguments: str) -> str:
     return subprocess.run(["git", "-C", str(directory), *arguments], capture_output=True, text=True,
                           check=True).stdout.strip()
 
 
-def _check_revision(name, source, spec):
+def _check_revision(name: str, source: Path, revision: str, clean: bool) -> None:
     """An input is a git checkout of its revision or of a descendant; a ``clean`` one is exactly that revision."""
     try:
         head = _git(source, "rev-parse", "HEAD")
-        based = subprocess.run(["git", "-C", str(source), "merge-base", "--is-ancestor", spec.revision, head],
+        based = subprocess.run(["git", "-C", str(source), "merge-base", "--is-ancestor", revision, head],
                                capture_output=True, check=False).returncode == 0
-        changed = spec.clean and _git(source, "status", "--porcelain", "--untracked-files=all")
+        changed = clean and _git(source, "status", "--porcelain", "--untracked-files=all")
     except subprocess.CalledProcessError:
-        raise ValueError(f"Input {name} must be a git checkout based on {spec.revision}: {source}") from None
-    if spec.clean and (head != spec.revision or changed):
-        raise ValueError(f"Input {name} must be a clean checkout of {spec.revision}: {source}")
+        raise ValueError(f"Input {name} must be a git checkout based on {revision}: {source}") from None
+    if clean and (head != revision or changed):
+        raise ValueError(f"Input {name} must be a clean checkout of {revision}: {source}")
     if not based:
-        raise ValueError(f"Input {name} must be based on {spec.revision}: {source}")
+        raise ValueError(f"Input {name} must be based on {revision}: {source}")
 
 
-def _copy_tree(source, spec, target, origin=None):
+def _copy_tree(source: Path, spec: Input, target: Path, origin: Path | None = None) -> list[dict[str, Identity]]:
     """Copy what ``spec.copy`` names of ``source`` (all of it, without a list) to ``target``; return the records.
 
     ``origin`` stands for ``source`` in the records, where ``source`` does not outlive the copy.
     """
-    files = []
+    files: list[Path] = []
     for part in spec.copy if spec.copy is not None else (".",):
         root = source / part
         for path in sorted(root.rglob("*")) if root.is_dir() else [root]:
             if path.is_file() and (not spec.suffixes or path.suffix.lower() in spec.suffixes
                                    or path.name in spec.names):
                 files.append(path)
-    records = []
+    records: list[dict[str, Identity]] = []
     for path in files:
         output = target / path.relative_to(source)
         output.parent.mkdir(parents=True, exist_ok=True)
-        before = _identity(path)
+        before: Identity = _identity(path)
         shutil.copyfile(path, output)
         if _identity(path) != before or _identity(output)["sha256"] != before["sha256"]:
             raise ValueError("Source changed during snapshot: " + str(path))
@@ -351,7 +384,7 @@ def _copy_tree(source, spec, target, origin=None):
     return records
 
 
-def _unpack(name, archive, spec, target):
+def _unpack(name: str, archive: Path, spec: Input, target: Path) -> list[dict[str, Identity]]:
     """Check an archive input against its digest and copy what its ``copy`` list names out of it; return the records.
 
     An archive whose members all lie in one directory is unpacked without that directory.
@@ -370,20 +403,22 @@ def _unpack(name, archive, spec, target):
         return _copy_tree(root, spec, target, origin=archive)
 
 
-def snapshot_inputs(application, given, directory, names):
+def snapshot_inputs(application: Application, given: Mapping[str, Path], directory: Path, names: Iterable[str]
+                    ) -> tuple[dict[str, Path], dict[str, list[dict[str, Identity]]]]:
     """Copy the named inputs that have a ``copy`` list into ``directory``; return the path of each input.
 
     An input without one is used in place. An input with a ``revision`` is checked against it first. An input with
     a ``sha256`` is an archive of that digest, unpacked into ``directory``.
     """
-    paths, records = {}, {}
+    paths: dict[str, Path] = {}
+    records: dict[str, list[dict[str, Identity]]] = {}
     for name in sorted(names):
         spec = application.inputs[name]
         if name not in given:
             raise ValueError(f"Missing --input {name}=PATH")
-        source = Path(given[name]).resolve(strict=True)
+        source = given[name].resolve(strict=True)
         if spec.revision is not None:
-            _check_revision(name, source, spec)
+            _check_revision(name, source, spec.revision, spec.clean)
         if spec.sha256 is not None:
             records[name] = _unpack(name, source, spec, directory / name)
         elif spec.copy is None:
@@ -395,7 +430,7 @@ def snapshot_inputs(application, given, directory, names):
     return paths, records
 
 
-def _resolve(name, paths, root):
+def _resolve(name: str, paths: Mapping[str, Path], root: Path) -> Path:
     """The path an ``input:path`` name, or a path relative to the description, stands for."""
     if ":" in name:
         source, relative = name.split(":", 1)
@@ -403,18 +438,19 @@ def _resolve(name, paths, root):
     return root / name
 
 
-def prepare(application, given, directory, *, variant, fortran, jobs=1):
+def prepare(application: Application, given: Mapping[str, Path], directory: Path, *, variant: str, fortran: str,
+            jobs: int = 1) -> PreparedApplication:
     """Snapshot the inputs and write the resident sources and entries into ``directory``; return the record."""
     if variant not in application.variants:
         raise ValueError(f"Unknown variant {variant!r}: expected one of " + ", ".join(application.variants))
-    directory = Path(directory).resolve()
+    directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     needed = application.inputs_of((*application.sources, *application.addressable, *application.build.include))
     paths, records = snapshot_inputs(application, given, directory / "application", needed)
     sources = [_resolve(name, paths, application.root) for name in application.sources]
     program = _resolve(application.program, paths, application.root)
 
-    def locate(name):
+    def locate(name: str) -> Path:
         """The source an edit names: ``input:path``, or a file name no other source has."""
         if ":" in name:
             return _resolve(name, paths, application.root)
@@ -424,7 +460,7 @@ def prepare(application, given, directory, *, variant, fortran, jobs=1):
         return found[0]
 
     patched = _edited({path: path.read_text() for path in sources}, application.patches, locate)
-    patches = []
+    patches: list[dict[str, Identity]] = []
     for path, text in patched.items():
         if not path.resolve().is_relative_to(directory.resolve()):
             raise ValueError(f"Refusing to patch uncopied input file in place: {path}")
@@ -435,20 +471,21 @@ def prepare(application, given, directory, *, variant, fortran, jobs=1):
     (directory / "application" / "source-inputs.json").write_text(
         json.dumps({"inputs": records, "patches": patches}, indent=2) + "\n")
 
-    def rewrite(edits):
-        def apply(text, edits=edits):
+    def rewrite(edits: Sequence[Edit]) -> Callable[[str], str]:
+        def apply(text: str, edits: Sequence[Edit] = edits) -> str:
             for edit in edits:
                 text = apply_edit(text, edit)
             return text
         return apply
 
     # The project names the sources it rewrites by file name.
-    rewrites = {locate(name).name: tuple(items) for name, items in application.rewrites.items()}
-    for edit in application.source_rewrites:
-        name = locate(edit.file).name
-        rewrites[name] = (*rewrites.get(name, ()), rewrite((edit,)))
+    rewrites: dict[str, tuple[str | Callable[[str], str], ...]] = {
+        locate(name).name: tuple(items) for name, items in application.rewrites.items()}
+    for rewritten in application.source_rewrites:
+        name = locate(rewritten.file).name
+        rewrites[name] = (*rewrites.get(name, ()), rewrite((rewritten,)))
 
-    def edit(texts):
+    def edit(texts: dict[Path, str]) -> dict[Path, str]:
         """The application's own residency code, added once the entry calls are in place."""
         return _edited(texts, application.edits, locate)
 
@@ -468,6 +505,7 @@ def prepare(application, given, directory, *, variant, fortran, jobs=1):
     (directory / "host-accesses.json").write_text(json.dumps(
         [{key: item[key] for key in ("procedure", "arrays", "text", "access")} for item in prepared["audit"]],
         indent=2) + "\n")
+    result: PreparedApplication
     result = {"version": 3, "application": application.name, "variant": variant,
               "inputs": {name: str(path) for name, path in paths.items()},
               "sources": [{**row, "sha256": _identity(row["resident"])["sha256"]} for row in prepared["sources"]],
@@ -478,7 +516,8 @@ def prepare(application, given, directory, *, variant, fortran, jobs=1):
     return result
 
 
-def build(application, prepared, given, directory, *, fortran, cxx, nvcc, architecture, jobs, strict_fp=True):
+def build(application: Application, prepared: PreparedApplication, given: Mapping[str, Path], directory: Path, *,
+          fortran: str, cxx: str, nvcc: str, architecture: str, jobs: int, strict_fp: bool = True) -> Built:
     """Compile the native and resident libraries and the executables of a prepared application."""
     from compiler.resident.build import Executable as CMakeExecutable
     from compiler.resident.build import (
@@ -492,7 +531,7 @@ def build(application, prepared, given, directory, *, fortran, cxx, nvcc, archit
 
     if not re.fullmatch(r"[1-9][0-9]{1,2}[af]?", architecture):
         raise ValueError("An explicit CUDA architecture is required")
-    directory = Path(directory).resolve()
+    directory = directory.resolve()
     for row in prepared["sources"]:
         if _identity(row["resident"])["sha256"] != row["sha256"]:
             raise ValueError("Prepared application source changed: " + row["resident"])
@@ -508,23 +547,26 @@ def build(application, prepared, given, directory, *, fortran, cxx, nvcc, archit
     extra = [path for path in (_resolve(name, paths, own) for name in application.build.extra) if path.is_file()]
     native = [Path(row["original"]) for row in prepared["sources"]
               if row["original"] is not None and Path(row["original"]) != program] + extra
-    compiled = json.loads((directory / "resident" / "prepared.json").read_text())
+    compiled: PreparedProject = json.loads((directory / "resident" / "prepared.json").read_text())
     resident = resident_sources(compiled, runtime, programs=(program,)) + extra
     resident += [_resolve(name, paths, own) for name in application.build.resident]
-    mains = {}
+
+    mains: dict[str, Path] = {}
     for executable in application.executables:
-        text = (resident_program if executable.library == "resident" else program).read_text()
+        text = (resident_program if executable.library == "resident" else program).read_text(encoding="utf-8")
         for name in executable.edits:
             for edit in application.program_edits[name]:
                 text = apply_edit(text, edit)
         mains[executable.name] = directory / (executable.name + ".f90")
         mains[executable.name].write_text(text)
-    prologue = []
+
+    prologue: list[str] = []
     for line in application.build.cmake.splitlines():
         for name, path in paths.items():
             line = line.replace("{input:" + name + "}", cmake_path(path))
         if line.strip():
             prologue.append(line)
+
     libraries = application.build.libraries
     prologue += [f"find_library(LIB_{lib} NAMES {lib} lib{lib}.so.3 lib{lib}.so.0 REQUIRED)" for lib in libraries]
     prologue += ["add_library(native_libraries INTERFACE)",
@@ -540,7 +582,7 @@ def build(application, prepared, given, directory, *, fortran, cxx, nvcc, archit
         for row in prepared["sources"]
         if row["original"] is not None
     }
-    resolved_source_options = {}
+    resolved_source_options: dict[Path, tuple[str, ...]] = {}
     for name, options in application.build.source_options.items():
         resolved = _resolve(name, paths, own).resolve()
         resolved_source_options[resolved] = tuple(options)
@@ -562,6 +604,7 @@ def build(application, prepared, given, directory, *, fortran, cxx, nvcc, archit
     output = configure_and_compile(directory, fortran=fortran, cxx=cxx, nvcc=nvcc, architecture=architecture, jobs=jobs)
     if any(_identity(path)["sha256"] != digest for path, digest in inputs.items()):
         raise ValueError("Build source changed during compilation")
+    result: Built
     result = {"status": "PASS", "strict_fp": strict_fp,
               "binaries": {name: _identity(output / name) for name in mains},
               "libraries": {path.name: _identity(path) for path in sorted((output / "lib").glob("*.so"))}

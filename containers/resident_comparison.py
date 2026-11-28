@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 import json
 import math
 import os
@@ -16,23 +17,35 @@ import subprocess
 import sys
 import time
 import tomllib
+from typing import Any, TypeAlias, TypedDict
 
 import numpy as np
+import numpy.typing as npt
 
 from application_basis import application_paths, digest, prepare_application_basis
 from elmm_cases import compare_outputs, read_outputs, select_configuration
 from workflow import COMPILER, WORKSPACE, doctor, plot_experiment, source_identity
 from configuration import parse_domain_size_spec, parse_grid_spec, prepare_config
-from fields import compare_fields, fields
-from validation import compare_vtk, read_vtk, validate_log
+from fields import Field, compare_fields, fields
+from validation import VTK, compare_vtk, read_vtk, validate_log
 
 # ELMM's resident build: its description, read by python -m compiler.resident, pins the source trees too.
 APPLICATION = COMPILER / "benchmarks/elmm"
 DESCRIPTION = APPLICATION / "elmm.toml"
 REQUIRED_FIELDS = {"fields-" + name + ".bin" for name in
                    "U V W Pr Viscosity U2 V2 W2 Ustar Vstar Wstar".split()}
-FIELD_POLICY = {"dtype": "float64", "atol": 1e-6, "rtol": 1e-5,
-                "metadata_format": "storage-shape-bounds-v1"}
+
+
+class FieldPolicy(TypedDict):
+    """How the dumped fields of two runs are read and compared."""
+    dtype: str
+    atol: float
+    rtol: float
+    metadata_format: str
+
+
+FIELD_POLICY: FieldPolicy = {"dtype": "float64", "atol": 1e-6, "rtol": 1e-5,
+                             "metadata_format": "storage-shape-bounds-v1"}
 NATURAL_CHANNEL_FIELDS = {"fields-" + name + ".bin" for name in
                           "Moisture Pr Pr_avg Scalar Scalar_avg TDiff Temperature U U2 U_avg Ustar "
                           "V V2 V_avg Viscosity Vstar W W2 W_avg Wstar".split()}
@@ -50,18 +63,20 @@ NSYS_STATS_REPORTS = (
     "cuda_gpu_mem_time_sum",
     "cuda_gpu_mem_size_sum",
 )
+# The result of one long-run comparison: whether it passed, and the errors it found.
+Check: TypeAlias = dict[str, bool | int | float | str | None]
 
 
-def find_nsys(nvcc=None):
-    candidates = []
+def find_nsys(nvcc: Path | None = None) -> tuple[str, str]:
+    candidates: list[Path] = []
     found = shutil.which("nsys")
     if found:
         candidates.append(Path(found))
     if nvcc:
-        sibling = Path(nvcc).resolve().parent / "nsys"
+        sibling = nvcc.resolve().parent / "nsys"
         if sibling.is_file() and os.access(sibling, os.X_OK) and sibling not in candidates:
             candidates.append(sibling)
-    errors = []
+    errors: list[str] = []
     for candidate in candidates:
         probe = subprocess.run([str(candidate), "--version"], text=True, capture_output=True, check=False)
         if probe.returncode == 0:
@@ -73,8 +88,8 @@ def find_nsys(nvcc=None):
     raise RuntimeError("nsys executable not found in PATH or alongside nvcc")
 
 
-def run_nsys_profile(nsys_bin, binary, config, configuration, directory, env, timeout, *, steps_cap=None):
-    directory = Path(directory)
+def run_nsys_profile(nsys_bin: str, binary: str, config: Path, configuration: Mapping[str, Any], directory: Path,
+                     env: Mapping[str, str], timeout: float, *, steps_cap: int | None = None) -> dict[str, Any]:
     run_dir = directory / "run"
     tmp_dir = directory / "tmp"
     directory.mkdir(parents=True, exist_ok=False)
@@ -106,8 +121,8 @@ def run_nsys_profile(nsys_bin, binary, config, configuration, directory, env, ti
             raise RuntimeError(f"nsys completed without producing a .nsys-rep file in {directory}")
         report_file = matches[0]
     stats_file = directory / "stats.txt"
-    csv_files = {}
-    stats_error = None
+    csv_files: dict[str, str] = {}
+    stats_error: str | None = None
     stats_argv = [str(nsys_bin), "stats", "--force-export=true"]
     for report_name in NSYS_STATS_REPORTS:
         stats_argv.extend(["--report", report_name])
@@ -143,14 +158,14 @@ def run_nsys_profile(nsys_bin, binary, config, configuration, directory, env, ti
     }
 
 
-def summarize_phases(rows):
-    timings = [row.get("application_timing") or {} for row in rows]
+def summarize_phases(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, list[float] | float]] | None:
+    timings: list[Mapping[str, Any]] = [row.get("application_timing") or {} for row in rows]
     present = [any(timing.get(key) is not None for _phase, key in PHASE_KEYS) for timing in timings]
     if not any(present):
         return None
-    phases = {}
+    phases: dict[str, dict[str, list[float] | float]] = {}
     for phase, key in PHASE_KEYS:
-        values = [timing.get(key) for timing in timings]
+        values: list[Any] = [timing.get(key) for timing in timings]
         if any(value is None or not math.isfinite(value) or value < 0 for value in values):
             raise ValueError(f"incomplete or invalid application phase timing: {key}")
         samples = [float(value) for value in values]
@@ -158,12 +173,12 @@ def summarize_phases(rows):
     return phases
 
 
-def write(path, value):
-    Path(path).write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+def write(path: Path, value: Mapping[str, object]) -> None:
+    path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
-def solver_identity(root):
-    root = Path(root).resolve(strict=True)
+def solver_identity(root: Path) -> dict[str, str | list[str]]:
+    root = root.resolve(strict=True)
     revision = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
     status = subprocess.check_output(
         ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all", "--",
@@ -171,8 +186,7 @@ def solver_identity(root):
     return {"root": str(root), "revision": revision, "source_status": status.splitlines()}
 
 
-def prepare_dependencies(directory, *, application, vkfft):
-    directory = Path(directory)
+def prepare_dependencies(directory: Path, *, application: bool, vkfft: bool) -> Path:
     directory.mkdir(parents=True, exist_ok=False)
     pins = tomllib.loads(DESCRIPTION.read_text())["inputs"]
     names = (["elmm", "PoisFFT"] if application else []) + (["VkFFT"] if vkfft else [])
@@ -189,11 +203,11 @@ def prepare_dependencies(directory, *, application, vkfft):
     return directory
 
 
-def command(argv, *, cwd, env, log, timeout):
+def command(argv: Sequence[str | Path], *, cwd: Path, env: Mapping[str, str], log: Path, timeout: float) -> float:
     started = time.monotonic()
     process = None
     try:
-        with Path(log).open("x", encoding="utf-8") as output:
+        with log.open("x", encoding="utf-8") as output:
             process = subprocess.Popen([str(value) for value in argv], cwd=cwd, env=env,
                                        stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
             code = process.wait(timeout=timeout)
@@ -209,19 +223,22 @@ def command(argv, *, cwd, env, log, timeout):
             process.wait()
 
 
-def verify_resident_execution(packages, trace, required_procedures):
+def verify_resident_execution(packages: Iterable[Mapping[str, Any]], trace: str,
+                              required_procedures: Iterable[str]) -> dict[str, dict[str, int] | str]:
     """Require submitted GPU kernels, and reject observed generated-CPU work.
 
     A generated CUDA file or a GPU placement request does not establish actual
     execution. Match the runtime ledger to compiler-issued implementation IDs.
     This check is for traced milestones, outside untraced performance runs.
     """
-    implementations = {}
+    implementations: dict[str, tuple[str, str]] = {}
     for package in packages:
         for entry in package["entries"]:
             for record in entry["entry"]["runtime_provenance"]["records"]:
                 if record["kind"] == "implementation":
                     implementations[record["id"]] = (entry["region"]["procedure"], record["backend"])
+    kernels: Counter[str]
+    native: Counter[str]
     kernels, native = Counter(), Counter()
     for line in trace.splitlines():
         event = re.match(r"FORT_SCOPED (\w+)", line)
@@ -242,7 +259,8 @@ def verify_resident_execution(packages, trace, required_procedures):
             "evidence": "runtime launch/graph-kernel ledger matched to compiler implementation identities"}
 
 
-def application_environment(threads, gpu, cache, *, traced, resident_threads=None, device_budget=None):
+def application_environment(threads: int, gpu: str, cache: Path | None, *, traced: bool,
+                            resident_threads: int | None = None, device_budget: str | None = None) -> dict[str, str]:
     """The environment of one application run.
 
     ``threads`` is the OpenMP count the application starts with, the same for the native and the GPU
@@ -267,7 +285,9 @@ def application_environment(threads, gpu, cache, *, traced, resident_threads=Non
     return env
 
 
-def run_application(binary, config, configuration, directory, env, timeout, expected_steps=None):
+def run_application(binary: str, config: Path, configuration: Mapping[str, Any], directory: Path,
+                    env: Mapping[str, str], timeout: float,
+                    expected_steps: int | None = None) -> tuple[dict[str, Any], dict[str, VTK], str]:
     shutil.copytree(config, directory, ignore=shutil.ignore_patterns("output"))
     argv = [str(binary), *configuration["runtime_arguments"]]
     elapsed = command(argv, cwd=directory, env=env, log=directory / "application.log", timeout=timeout)
@@ -278,7 +298,7 @@ def run_application(binary, config, configuration, directory, env, timeout, expe
             "application_timing": timing}, vtk, log
 
 
-def compare_vtks(reference, actual, *, precision="dp"):
+def compare_vtks(reference: Mapping[str, VTK], actual: Mapping[str, VTK], *, precision: str = "dp") -> dict[str, Any]:
     if precision == "sp":
         result = compare_outputs(
             reference,
@@ -292,22 +312,24 @@ def compare_vtks(reference, actual, *, precision="dp"):
     return result
 
 
-def field_policy(precision="dp"):
+def field_policy(precision: str = "dp") -> FieldPolicy:
     if precision == "sp":
         return {**FIELD_POLICY, "dtype": "float32", "atol": 1.0, "rtol": 1e-2}
     return {**FIELD_POLICY, "dtype": "float64"}
 
 
-def read_fields(directory, expected_count=None, *, policy=None):
+def read_fields(directory: Path, expected_count: int | None = None, *,
+                policy: FieldPolicy = FIELD_POLICY) -> dict[str, Field]:
     paths = {path.name for path in directory.glob("fields-*.bin")}
     if not REQUIRED_FIELDS.issubset(paths):
         raise ValueError("Missing required full-precision diagnostic fields")
-    active_policy = dict(policy or FIELD_POLICY)
+    active_policy = dict(policy)
     active_policy["field_count"] = len(paths) if expected_count is None else expected_count
     return fields(directory, active_policy)
 
 
-def compare_long_vectors(reference, actual, *, criterion="relative_l2"):
+def compare_long_vectors(reference: npt.NDArray[Any] | Sequence[float], actual: npt.NDArray[Any] | Sequence[float], *,
+                         criterion: str = "relative_l2") -> Check:
     reference = np.asarray(reference, dtype=np.float64)
     actual = np.asarray(actual, dtype=np.float64)
     if reference.shape != actual.shape:
@@ -343,18 +365,18 @@ def compare_long_vectors(reference, actual, *, criterion="relative_l2"):
             "max_error_relative_to_reference_peak": peak_relative}
 
 
-def compare_long_fields(actual, reference):
+def compare_long_fields(actual: Mapping[str, Field], reference: Mapping[str, Field]) -> dict[str, dict[str, Any]]:
     pointwise = compare_fields(actual, reference, FIELD_POLICY)
     return {name: {**compare_long_vectors(reference[name][0], values), "pointwise": pointwise[name]}
             for name, (values, _layout) in actual.items()}
 
 
-def compare_long_vtk(reference, actual):
+def compare_long_vtk(reference: VTK, actual: VTK) -> dict[str, Check]:
     shape, expected = reference
     actual_shape, observed = actual
     if shape != actual_shape or list(expected) != list(observed):
         raise ValueError("Long-run VTK dimensions or field labels differ")
-    result = {}
+    result: dict[str, Check] = {}
     count = math.prod(shape)
     for name, values in expected.items():
         candidate = observed[name]
@@ -371,15 +393,14 @@ def compare_long_vtk(reference, actual):
     return result
 
 
-def compare_long_outputs(reference, actual):
-    reference, actual = Path(reference), Path(actual)
+def compare_long_outputs(reference: Path, actual: Path) -> dict[str, Any]:
     expected = {str(path.relative_to(reference)): path for path in reference.rglob("*") if path.is_file()}
     observed = {str(path.relative_to(actual)): path for path in actual.rglob("*") if path.is_file()}
     if expected.keys() != observed.keys():
         missing = sorted(expected.keys() - observed.keys())
         extra = sorted(observed.keys() - expected.keys())
         raise ValueError(f"Long-run output inventory differs: missing={missing[:3]}, extra={extra[:3]}")
-    results = {}
+    results: dict[str, dict[str, Check]] = {}
     for name, path in sorted(expected.items()):
         candidate = observed[name]
         if path.suffix == ".vtk":
@@ -414,10 +435,10 @@ def compare_long_outputs(reference, actual):
 
 
 class FieldComparisonError(ValueError):
-    def __init__(self, comparison, *, label=None):
+    def __init__(self, comparison: dict[str, dict[str, Any]], *, label: str | None = None) -> None:
         self.comparison = comparison
         failed = sorted((name, row) for name, row in comparison.items() if not row["passed"])
-        details = []
+        details: list[str] = []
         for name, row in failed[:3]:
             maximum = row["max_absolute_error"]
             error = f"{maximum:.6g}" if maximum is not None else "nonfinite"
@@ -428,20 +449,20 @@ class FieldComparisonError(ValueError):
         super().__init__(prefix + "Full-precision field comparison failed: " + ", ".join(details))
 
 
-def checked_fields(actual, reference, *, policy=None):
-    result = compare_fields(actual, reference, policy or FIELD_POLICY)
+def checked_fields(actual: Mapping[str, Field], reference: Mapping[str, Field], *,
+                   policy: FieldPolicy = FIELD_POLICY) -> dict[str, dict[str, Any]]:
+    result = compare_fields(actual, reference, policy)
     if not all(row["passed"] for row in result.values()):
         raise FieldComparisonError(result)
     return result
 
 
-def inspect_diagnostics(directory):
-    directory = Path(directory)
+def inspect_diagnostics(directory: Path) -> None:
     shape_file = directory / "native-reference/fields-U.shape"
     precision = "sp" if shape_file.is_file() and shape_file.read_text().split()[0] == "32" else "dp"
     policy = field_policy(precision)
     reference = read_fields(directory / "native-reference", policy=policy)
-    comparisons = {}
+    comparisons: dict[str, dict[str, object]] = {}
     for name in ("native-repeat", "resident"):
         candidate = directory / name
         if not candidate.is_dir():
@@ -457,11 +478,12 @@ def inspect_diagnostics(directory):
         raise SystemExit(1)
 
 
-def uses_natural_channel_policy(case, config, steps, *, precision="dp", overrides=None):
+def uses_natural_channel_policy(case: str, config: Path | None, steps: int | None, *, precision: str = "dp",
+                                overrides: Mapping[str, object] | bool | None = None) -> bool:
     return case == "channel" and config is None and steps is None and precision == "dp" and not overrides
 
 
-def require_natural_channel(row, log, expected_steps=None):
+def require_natural_channel(row: Mapping[str, Any], log: str, expected_steps: int | None = None) -> None:
     timing = row["application_timing"]
     steps = timing["completed_steps"]
     if steps < 1 or "Time limit reached." not in log:
@@ -472,7 +494,7 @@ def require_natural_channel(row, log, expected_steps=None):
         )
 
 
-def require_long_comparison(row, label):
+def require_long_comparison(row: Mapping[str, Any], label: str) -> None:
     failures = [name for name, result in row.get("fields", {}).items() if not result["passed"]]
     failures += [f"{name}:{component}" for name, components in row["outputs"]["files"].items()
                  for component, result in components.items() if not result["passed"]]
@@ -483,13 +505,14 @@ def require_long_comparison(row, label):
         raise ValueError(f"{label}: natural channel 1% comparison failed: {details}")
 
 
-def run(args):
+def run(args: argparse.Namespace) -> None:
     precision = getattr(args, "precision", "dp")
     policy = field_policy(precision)
     output = args.output_dir.resolve() / "resident"
     work = args.work_dir.resolve() / "resident"
     output.mkdir(parents=True, exist_ok=False)
     report_path = output / "report.json"
+    report: dict[str, Any]
     report = {"schema_version": 1, "status": "running", "release_qualified": False,
               "diagnostics": [], "runs": [], "work": str(work)}
     write(report_path, report)
@@ -589,11 +612,11 @@ def run(args):
         binaries = built["binaries"]
         identities = [*binaries.values(), *built["libraries"].values()]
 
-        def verify_binaries():
+        def verify_binaries() -> None:
             if any(digest(row["path"]) != row["sha256"] for row in identities):
                 raise ValueError("Built executable or library changed during comparison")
 
-        caches = {}
+        caches: dict[str, Path] = {}
         for name in ("diagnostic", "timing"):
             caches[name] = work / (name + "-cache")
             caches[name].mkdir(mode=0o700)
@@ -634,11 +657,13 @@ def run(args):
             elif natural_channel:
                 if reference_directory is None:
                     raise RuntimeError("Natural channel reference directory is missing")
+                assert reference_vtk is not None
                 row["fields"] = compare_long_fields(actual_fields, reference_fields)
                 row["vtk_pointwise"] = compare_outputs(reference_vtk, vtk, compare_vtk)
                 row["outputs"] = compare_long_outputs(reference_directory / "output", Path(row["directory"]) / "output")
                 require_long_comparison(row, name)
             else:
+                assert reference_vtk is not None
                 try:
                     row["fields"] = (
                         checked_fields(actual_fields, reference_fields)
@@ -658,6 +683,7 @@ def run(args):
                     packages, log, ["subgrid::sgs_sigma_uniform", "dynamics::convection"])
             write(report_path, report)
             print("Completed diagnostic:", name, "steps", row["application_timing"]["completed_steps"], flush=True)
+        assert reference_vtk is not None
         for round_number in range(args.warmups + args.repeats):
             order = ("native", "resident") if round_number % 2 == 0 else ("resident", "native")
             for mode in order:
@@ -688,7 +714,7 @@ def run(args):
                     else compare_vtks(reference_vtk, vtk, precision=precision)
                 )
                 write(report_path, report)
-                timing = row.get("application_timing") or {}
+                timing: Mapping[str, Any] = row.get("application_timing") or {}
                 if all(timing.get(key) is not None for _phase, key in PHASE_KEYS):
                     print(
                         mode, "round", round_number, "seconds", round(row["wall_seconds"], 3),
@@ -700,11 +726,11 @@ def run(args):
                 else:
                     print(mode, "round", round_number, "seconds", round(row["wall_seconds"], 3), flush=True)
         verify_binaries()
-        summary = {}
+        summary: dict[str, Any] = {}
         for mode in ("native", "resident"):
             mode_rows = [row for row in report["runs"] if row["mode"] == mode and not row["warmup"]]
             samples = [row["wall_seconds"] for row in mode_rows]
-            entry = {"samples_seconds": samples, "median_seconds": statistics.median(samples)}
+            entry: dict[str, Any] = {"samples_seconds": samples, "median_seconds": statistics.median(samples)}
             phases = summarize_phases(mode_rows)
             if phases is not None:
                 entry["phases"] = phases
@@ -719,6 +745,7 @@ def run(args):
             )
         report.update(status="passed", summary=summary, figures=str(output / "figures"))
         if nsys_enabled:
+            assert nsys_bin is not None
             verify_binaries()
             if nsys_steps is not None:
                 nsys_config_dir = work / "nsys-config"
@@ -765,7 +792,7 @@ def run(args):
     print("Figures:", output / "figures", flush=True)
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     deps = Path(os.environ["DEPS_ROOT"]) if os.environ.get("DEPS_ROOT") else None
     parser.add_argument("--app-root", type=Path, default=deps)

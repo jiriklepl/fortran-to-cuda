@@ -1,11 +1,18 @@
 """Source validity and definite definitions, run before choosing execution policy."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable
+from collections.abc import Set as AbstractSet
+
 from compiler.ir import (
     ArrayAccess,
     Assignment,
     Binary,
     Block,
     CompilationError,
+    Expr,
+    FunctionIR,
     If,
     IntrinsicCall,
     Literal,
@@ -13,6 +20,8 @@ from compiler.ir import (
     Reference,
     ScalarType,
     Size,
+    SourceLocation,
+    Symbol,
     Unary,
     block_writes,
     referenced_symbols,
@@ -24,13 +33,13 @@ from compiler.ir.intrinsics import intrinsic_kind, intrinsic_type
 from .effects import header_reads
 
 
-def expression_type(expression, location):
+def expression_type(expression: Expr, location: SourceLocation | None) -> ScalarType:
     dtype = _expression_type(expression, location)
     constant_integer(expression, location)
     return dtype
 
 
-def _expression_type(expression, location):
+def _expression_type(expression: Expr, location: SourceLocation | None) -> ScalarType:
     if isinstance(expression, Literal):
         return expression.dtype
     if isinstance(expression, (Reference, ArrayAccess)):
@@ -103,11 +112,13 @@ def _expression_type(expression, location):
     raise CompilationError("unsupported expression", location)
 
 
-def validate_block(block: Block, defined: set, active=frozenset()):
+def validate_block(
+    block: Block, defined: AbstractSet[Symbol], active: AbstractSet[Symbol] = frozenset()
+) -> set[Symbol]:
     defined = set(defined)
-    loop_written = set()
+    loop_written = set[Symbol]()
 
-    def require(symbols, location):
+    def require(symbols: Iterable[Symbol], location: SourceLocation) -> None:
         for symbol in sorted(symbols, key=lambda s: s.id):
             if not symbol.rank and symbol not in defined:
                 detail = "read before its per-iteration definition" if active else "read before definition"
@@ -171,7 +182,7 @@ def validate_block(block: Block, defined: set, active=frozenset()):
     return defined
 
 
-def validate_function(function):
+def validate_function(function: FunctionIR) -> set[Symbol]:
     for symbol in function.symbols:
         if symbol.rank and symbol.dtype is ScalarType.LOGICAL:
             raise CompilationError("LOGICAL arrays are unsupported")

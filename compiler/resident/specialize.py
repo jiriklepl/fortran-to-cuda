@@ -13,14 +13,18 @@ each other. The original body stays for every other case::
       <original body>
     end if
 """
+from __future__ import annotations
+
 import operator
 import re
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from fparser.two import Fortran2003
-from fparser.two.utils import walk
+from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import parse_fortran, parser
-from compiler.resident.procedures import _CHARACTER_LITERAL, normalized, procedures_of
+from compiler.frontend.syntax import item_span, parse_fortran, parser
+from compiler.resident.procedures import _CHARACTER_LITERAL, Declaration, normalized, procedures_of
 from compiler.scopes.segments import statement_span
 
 from .anchors import _logical_lines, _split_top_level_args, _strip_inline_comment
@@ -28,18 +32,20 @@ from .anchors import _logical_lines, _split_top_level_args, _strip_inline_commen
 _PARAMETERS = re.compile(r"(?i)^\s*integer\b[^!:]*\bparameter\b[^!:]*::(.*)$")
 _LITERAL = re.compile(r"[+-]?\d+\Z")
 # Every comparison of two known integers is decided, not only the equalities a condition may state.
-_RELATIONS = {"==": operator.eq, ".EQ.": operator.eq, "/=": operator.ne, ".NE.": operator.ne,
-              "<": operator.lt, ".LT.": operator.lt, "<=": operator.le, ".LE.": operator.le,
-              ">": operator.gt, ".GT.": operator.gt, ">=": operator.ge, ".GE.": operator.ge}
+_RELATIONS: dict[str, Callable[[int, int], bool]] = {
+    "==": operator.eq, ".EQ.": operator.eq, "/=": operator.ne, ".NE.": operator.ne,
+    "<": operator.lt, ".LT.": operator.lt, "<=": operator.le, ".LE.": operator.le,
+    ">": operator.gt, ".GT.": operator.gt, ">=": operator.ge, ".GE.": operator.ge}
 
 
-def integer_parameters(texts):
+def integer_parameters(texts: Iterable[str]) -> dict[str, int]:
     """Integer named constants with one literal value throughout ``texts``, by lower-case name.
 
     A name that is given different values in different places is left out:
     without scoping, its value at a use is not known.
     """
-    values, conflicting = {}, set()
+    values: dict[str, int] = {}
+    conflicting: set[str] = set()
     for text in texts:
         for line in _logical_lines(text):
             match = _PARAMETERS.match(line)
@@ -60,7 +66,15 @@ _SYMBOLS = {".EQ.": "==", ".NE.": "/=", ".LT.": "<", ".LE.": "<=", ".GT.": ">", 
 _MIRRORED = {"==": "==", "/=": "/=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
 
 
-class _Conditions:
+class _Decider(ABC):
+    """What decides the conditions of IF statements and constructs that ``_fold`` folds."""
+
+    @abstractmethod
+    def decide(self, node: Base) -> bool | None:
+        """True, False, or None when ``node`` is not decided."""
+
+
+class _Conditions(_Decider):
     """What a set of conditions ``expression <relation> integer constant`` decides about other conditions.
 
     An equality gives the expression its value. Another relation bounds it:
@@ -68,13 +82,13 @@ class _Conditions:
     variable, or ``.not.`` one, gives the variable its value.
     """
 
-    def __init__(self, conditions, constants):
+    def __init__(self, conditions: Iterable[str], constants: Mapping[str, int]):
         parser()  # the expression classes exist once a parser has been created
         self.constants = constants
-        self.known = {}
-        self.bounds = {}
-        self.names = set()
-        self.truths = {}
+        self.known: dict[str, int] = {}
+        self.bounds: dict[str, list[tuple[str, int]]] = {}
+        self.names: set[str] = set()
+        self.truths: dict[str, bool] = {}
         for text in conditions:
             node = Fortran2003.Expr(text)
             # A LOGICAL variable, or its negation, is a value of its own.
@@ -99,7 +113,7 @@ class _Conditions:
                 self.bounds.setdefault(key, []).append((relation, value))
             self.names |= {str(name).lower() for name in walk(node.items[0], Fortran2003.Name)}
 
-    def _implied(self, key, relation, value):
+    def _implied(self, key: str, relation: str, value: int) -> bool | None:
         """Whether the bounds known for ``key`` make ``key <relation> value`` true or false; None if neither."""
         lower, upper = (None, False), (None, False)
         for bound, constant in self.bounds.get(key, ()):
@@ -115,7 +129,7 @@ class _Conditions:
                  "==": (False, above or below), "/=": (above or below, False)}[relation]
         return True if truth[0] else False if truth[1] else None
 
-    def _value(self, node):
+    def _value(self, node: Base) -> int | None:
         if type(node).__name__ == "Parenthesis":
             return self._value(node.items[1])
         key = normalized(node)
@@ -125,7 +139,7 @@ class _Conditions:
             return int(key)
         return self.constants.get(key) if type(node).__name__ == "Name" else None
 
-    def decide(self, node):
+    def decide(self, node: Base) -> bool | None:
         """True, False, or None when the conditions do not decide ``node``."""
         kind = type(node).__name__
         if kind == "Parenthesis":
@@ -153,29 +167,29 @@ class _Conditions:
         return None
 
 
-def _decides(node, conditions, one_line):
+def _decides(node: Base, conditions: _Decider, one_line: bool) -> bool:
     """Whether the conditions decide an IF somewhere in ``node``."""
     kinds = {"If_Then_Stmt", "Else_If_Stmt", *(("If_Stmt",) if one_line else ())}
     return any(type(item).__name__ in kinds and conditions.decide(item.items[0]) is not None for item in walk(node))
 
 
-def _leading(comments, lines):
+def _leading(comments: Iterable[Base], lines: Sequence[str]) -> list[str]:
     """The lines of comments, and blank lines, the parser put in front of a construct that are lines of their own.
 
     A comment at the end of the line before belongs to that line, which is
     written with its statement.
     """
-    found = []
+    found: list[str] = []
     for item in comments:
         if getattr(item, "item", None) is None:
             continue
-        text = lines[item.item.span[0] - 1:item.item.span[1]]
+        text = lines[item_span(item)[0] - 1:item_span(item)[1]]
         if all(not line.strip() or line.lstrip().startswith("!") for line in text):
             found += text
     return found
 
 
-def _shares_a_line(first, last, lines):
+def _shares_a_line(first: int, last: int, lines: Sequence[str]) -> bool:
     """Whether one of lines ``first`` to ``last`` holds another statement, after a semicolon."""
     for line in lines[first - 1:last]:
         code, _comment = _strip_inline_comment(line.rstrip("\n"))
@@ -184,7 +198,8 @@ def _shares_a_line(first, last, lines):
     return False
 
 
-def _fold(nodes, lines, conditions, counter, one_line=False, covered=None):
+def _fold(nodes: Iterable[Base], lines: Sequence[str], conditions: _Decider, counter: list[int],
+          one_line: bool = False, covered: list[int] | None = None) -> list[str]:
     """The source lines of ``nodes`` with every decided IF construct folded, and with ``one_line`` every IF statement.
 
     Lines are written whole and once: a statement on a line already written,
@@ -193,14 +208,14 @@ def _fold(nodes, lines, conditions, counter, one_line=False, covered=None):
     IF must have its first and last lines to itself: ValueError otherwise.
     """
     covered = [0] if covered is None else covered
-    output = []
+    output: list[str] = []
 
-    def emit(first, last):
+    def emit(first: int, last: int) -> None:
         if last > covered[0]:
             output.extend(lines[max(first, covered[0] + 1) - 1:last])
             covered[0] = last
 
-    def alone(first, last):
+    def alone(first: int, last: int) -> None:
         if _shares_a_line(first, first, lines) or _shares_a_line(last, last, lines):
             raise ValueError("A decided IF shares a line with another statement: " + lines[first - 1].strip())
 
@@ -223,22 +238,22 @@ def _fold(nodes, lines, conditions, counter, one_line=False, covered=None):
                             if type(item).__name__ == "Nonlabel_Do_Stmt")
             opening, ending = node.content[position], node.content[-1]
             output += _leading(node.content[:position], lines)
-            emit(*opening.item.span)
+            emit(*item_span(opening))
             for item in node.content[position + 1:-1]:
                 if type(item).__name__ == "Comment":
                     continue
                 emit(covered[0] + 1, statement_span(item)[0] - 1)
                 output += _fold([item], lines, conditions, counter, one_line, covered)
-            emit(covered[0] + 1, ending.item.span[1])
+            emit(covered[0] + 1, item_span(ending)[1])
             continue
         if type(node).__name__ != "If_Construct":
             emit(first, last)
             continue
         alone(first, last)
-        branches = []
+        branches: list[tuple[Base, list[Base]]] = []
         for item in node.content:
             if type(item).__name__ in {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt"}:
-                branches.append([item, []])
+                branches.append((item, []))
             elif type(item).__name__ == "End_If_Stmt":
                 break
             elif branches:
@@ -246,7 +261,7 @@ def _fold(nodes, lines, conditions, counter, one_line=False, covered=None):
             else:
                 # A comment the parser attached in front of the construct's first statement.
                 output += _leading([item], lines)
-        kept = []
+        kept: list[tuple[Base, list[Base], bool | None]] = []
         for header, body in branches:
             value = True if type(header).__name__ == "Else_Stmt" else conditions.decide(header.items[0])
             if value is False:
@@ -257,11 +272,11 @@ def _fold(nodes, lines, conditions, counter, one_line=False, covered=None):
                 counter[0] += type(header).__name__ != "Else_Stmt"
                 break
         if kept and kept[0][2]:
-            covered[0] = max(covered[0], kept[0][0].item.span[1])
+            covered[0] = max(covered[0], item_span(kept[0][0])[1])
             output += _fold(kept[0][1], lines, conditions, counter, one_line, covered)
         elif kept:
             for position, (header, body, value) in enumerate(kept):
-                start, stop = header.item.span
+                start, stop = item_span(header)
                 text = lines[start - 1:stop]
                 indent = text[0][:len(text[0]) - len(text[0].lstrip())]
                 if value:
@@ -271,13 +286,14 @@ def _fold(nodes, lines, conditions, counter, one_line=False, covered=None):
                 output += text
                 covered[0] = max(covered[0], stop)
                 output += _fold(body, lines, conditions, counter, one_line, covered)
-            end = node.content[-1].item.span
+            end = item_span(node.content[-1])
             output += lines[end[0] - 1:end[1]]
         # The construct's lines are written or folded away, the comment after its END IF with them.
         covered[0] = max(covered[0], last)
     return output
 
-def specialize(text, procedures, conditions, constants):
+
+def specialize(text: str, procedures: Iterable[str], conditions: Sequence[str], constants: Mapping[str, int]) -> str:
     """Give each of ``procedures`` a version of its body for the case that ``conditions`` hold.
 
     ``procedures`` are ``module::name`` names of procedures of ``text`` (see
@@ -296,13 +312,13 @@ def specialize(text, procedures, conditions, constants):
 
     scopes = {scope.qualified: scope for scope in procedures_of(parse_fortran(text))}
     lines = text.splitlines(keepends=True)
-    edits = []
+    edits: list[tuple[int, int, list[str]]] = []
     for name in procedures:
         scope = scopes.get(name.lower())
         if scope is None:
             raise ValueError(f"Expected the procedure {name} to specialize")
         # A variable of the procedure or of a host, the innermost declaration first, is not a constant.
-        declared = {}
+        declared: dict[str, Declaration] = {}
         for host in (*reversed(scope.hosts), scope.node):
             declared.update(declarations_of(host))
         shadowed = {var for var, (_dtype, attrs, _bounds, _init) in declared.items() if "parameter" not in attrs}
@@ -314,7 +330,8 @@ def specialize(text, procedures, conditions, constants):
     return "".join(lines)
 
 
-def _specialized(procedure, name, lines, conditions, known):
+def _specialized(procedure: Base, name: str, lines: Sequence[str], conditions: Iterable[str],
+                 known: _Conditions) -> tuple[int, int, list[str]]:
     """The edit ``(first, last, lines)`` that gives one procedure its version for the case that ``known`` holds."""
     execution = next((part for part in procedure.content if type(part).__name__ == "Execution_Part"), None)
     if execution is None:
@@ -324,7 +341,7 @@ def _specialized(procedure, name, lines, conditions, known):
         if item is not None and (getattr(item, "label", None) is not None or getattr(item, "name", None)):
             raise ValueError(f"Procedure {name} has a labelled or named statement; its body cannot be written twice")
         # The conditions are tested once, at entry: the body must not be able to change them.
-        changed = ()
+        changed: Sequence[Fortran2003.Name] = ()
         if type(node).__name__ == "Assignment_Stmt":
             changed = [name for name in walk(node.items[0], Fortran2003.Name)][:1]
         elif type(node).__name__ == "Call_Stmt" and node.items[1] is not None:
