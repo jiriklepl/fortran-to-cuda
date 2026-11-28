@@ -185,10 +185,12 @@ class _OriginalTypes:
         return schema
 
     def declared(self, binding: Binding) -> OriginalActualType:
-        if binding.declaring_scope.bindings.get(binding.name) is not binding:
+        # A binding that no scope declares, such as an ASSOCIATE alias of a component, is no declared binding.
+        scope = binding.declaring_scope
+        if scope is None or scope.bindings.get(binding.name) is not binding:
             raise CompilationError("original call requires an exact declared binding")
         return OriginalActualType(binding.dtype, binding.kind, binding.rank, binding,
-                                  self.schema(binding.declaring_scope, binding.dtype))
+                                  self.schema(scope, binding.dtype))
 
     def indices(self, scope: Scope, part: Base, rank: int, depth: int) -> int:
         if kind_of(part) != "Part_Ref":

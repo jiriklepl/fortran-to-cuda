@@ -6,11 +6,14 @@ import re
 from pathlib import Path
 
 import pytest
+from fparser.two.Fortran2003 import Call_Stmt
+from fparser.two.utils import walk
 
 from compiler.analysis import ParallelizationError, build_execution_plan
 from compiler.emission.common.c_family import render_expression
 from compiler.emission.cuda.scoped import generate_scoped
 from compiler.frontend import lower_file
+from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.component_bindings import register_associates, source_scope_for
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import parse_fortran
@@ -287,6 +290,39 @@ end module
     assert inner is not None
     assert se._binding(inner, "x") is None
     assert se._binding(inner, "y") is se._binding(routine.scope, "y")
+
+
+def test_an_associate_alias_of_a_component_is_refused_as_a_call_actual(tmp_path: Path):
+    """An alias is no declared binding: the component's alias is refused like the variable's, not with a crash."""
+    p = tmp_path / "assoc.f90"
+    p.write_text(
+        """module m
+  type :: t
+    real(8) :: v
+  end type
+contains
+  subroutine take(a)
+    real(8), intent(inout) :: a
+    a = a + 1.0d0
+  end subroutine
+  subroutine s(o, y)
+    type(t), intent(inout) :: o
+    real(8), intent(inout) :: y
+    associate (c => o%v, n => y)
+      call take(c)
+      call take(n)
+    end associate
+  end subroutine
+end module
+"""
+    )
+    se = SourceEffects([p])
+    for call in walk(se.routines["m::s"].execution, Call_Stmt):
+        scope = source_scope_for(se, call, None)
+        assert scope is not None
+        assert scope.qualified == "m::s$associate:0"
+        with pytest.raises(CompilationError, match="exact declared binding"):
+            resolve_original_call(se, scope, call)
 
 
 # --- 3. Resident passes & scopes ---
