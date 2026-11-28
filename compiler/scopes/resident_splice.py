@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
@@ -79,6 +80,12 @@ def _distinct_check(requirements: Sequence[Mapping[str, Any]], number: int, doma
 _NOTHING_HELD: Mapping[tuple[str, str], str] = MappingProxyType({})
 
 
+def _held(held: Mapping[tuple[str, str], str], procedure: str, array: str) -> str | None:
+    """The handle the domain holds for an array of a procedure; the procedure is named by a pattern."""
+    return next((handle for (pattern, name), handle in held.items()
+                 if name == array and fnmatchcase(procedure, pattern.lower())), None)
+
+
 def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain: ResidentDomain,
                      held: Mapping[tuple[str, str], str] = _NOTHING_HELD) -> str:
     """The block that replaces one compiled span; ``@ORIGINAL@`` marks the native statements.
@@ -120,8 +127,8 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain
         name = owner + declared[len(declared.split("%", 1)[0]):]
         if parameter["lower_bound_dimension"] is not None:
             actual[parameter["name"]] = f"lbound({owner},{parameter['lower_bound_dimension']})"
-        elif parameter["rank"] and (region["procedure"], declared.lower()) in held:
-            actual[parameter["name"]] = held[region["procedure"], declared.lower()]
+        elif parameter["rank"] and (handle := _held(held, region["procedure"], declared.lower())) is not None:
+            actual[parameter["name"]] = handle
         elif parameter["rank"]:
             handle = f"{domain.prefix}_handle_{parameter['name']}"
             actual[parameter["name"]] = handle

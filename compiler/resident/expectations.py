@@ -8,7 +8,8 @@ stay on the device wherever it runs. Neither stops a build, and the results
 stay right.
 
 ``yield_of`` says what a preparation made of the selected procedures, in
-terms that do not depend on where the sources are or on their line numbers;
+terms that do not depend on where the sources are, on their line numbers or
+on the module a procedure stands in;
 ``compare`` tells what of it is worse or better than a recorded yield.
 """
 
@@ -17,6 +18,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from types import MappingProxyType
 from typing import Any, TypedDict
 
 
@@ -39,6 +41,11 @@ class Yield(TypedDict):
 _NEST = "(a loop nest)"
 
 
+def _named(procedure: str) -> str:
+    """A procedure as the record names it: without its module, which it may leave for another."""
+    return procedure.split("::", 1)[-1]
+
+
 def yield_of(packages: Iterable[Mapping[str, Any]], selections: Iterable[Mapping[str, Any]],
              audit: Iterable[Mapping[str, Any]]) -> Yield:
     """The yield of a preparation: of its packages of entries, its selection summaries and its audit."""
@@ -47,19 +54,19 @@ def yield_of(packages: Iterable[Mapping[str, Any]], selections: Iterable[Mapping
     found: dict[str, list[str]] = {"leave": [], "publish": []}
     for package in packages:
         for item in package["entries"]:
-            compiled[item["region"]["procedure"]] += len(item["region"]["source_loop_spans"])
+            compiled[_named(item["region"]["procedure"])] += len(item["region"]["source_loop_spans"])
     for summary in selections:
         for region in summary["rejected"]:
-            host[region["procedure"]] += 1
+            host[_named(region["procedure"])] += 1
             for access in found:
                 if region.get(access):
-                    found[access].append(f"{region['procedure']}: {_NEST}")
+                    found[access].append(f"{_named(region['procedure'])}: {_NEST}")
     accesses: Counter[str] = Counter()
     for finding in audit:
         if finding["access"] in found:
-            found[finding["access"]].append(f"{finding['procedure']}: {' '.join(finding['text'].split())}")
+            found[finding["access"]].append(f"{_named(finding['procedure'])}: {' '.join(finding['text'].split())}")
         else:
-            accesses[finding["procedure"]] += 1
+            accesses[_named(finding["procedure"])] += 1
     return {"compiled": dict(sorted(compiled.items())), "host": dict(sorted(host.items())),
             "accesses": dict(sorted(accesses.items())),
             "leaves": sorted(found["leave"]), "publishes": sorted(found["publish"])}
@@ -72,19 +79,31 @@ def reasons_of(selections: Iterable[Mapping[str, Any]]) -> dict[str, list[str]]:
         for region in summary["rejected"]:
             # A reason of the entry's compilation begins with the file and line it was compiled from.
             reason = re.sub(r"^/\S+:\d+(?: \(inlined through [^)]*\))?: ", "", str(region["reason"]))
-            known = reasons.setdefault(region["procedure"], [])
+            known = reasons.setdefault(_named(region["procedure"]), [])
             if reason not in known:
                 known.append(reason)
     return reasons
 
 
-def compare(expected: Yield, found: Yield, reasons: Mapping[str, list[str]]) -> tuple[list[str], list[str]]:
+def statements_of(audit: Iterable[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """The host statements that take arrays from the device, by procedure, as the sources write them."""
+    statements: dict[str, list[str]] = {}
+    for finding in audit:
+        if finding["access"] not in {"leave", "publish"}:
+            statements.setdefault(_named(finding["procedure"]), []).append(" ".join(finding["text"].split()))
+    return statements
+
+
+def compare(expected: Yield, found: Yield, reasons: Mapping[str, list[str]],
+            statements: Mapping[str, list[str]] = MappingProxyType({})) -> tuple[list[str], list[str]]:
     """What a yield has worse than the expected one, and what it has better, each as sentences.
 
     Worse is a procedure with fewer loop nests covered by entries, more on
     the host or more host statements that take arrays from the device, and
     host code that newly ends the stay on the device or brings every value
-    back. ``reasons`` gives, by procedure, why nests stay on the host.
+    back. ``reasons`` gives, by procedure, why nests stay on the host, and
+    ``statements`` the host statements that take arrays, of which a procedure
+    that has more than expected shows its own.
     """
     worse: list[str] = []
     better: list[str] = []
@@ -105,8 +124,11 @@ def compare(expected: Yield, found: Yield, reasons: Mapping[str, list[str]]) -> 
     for procedure in sorted({*expected["accesses"], *found["accesses"]}):
         now, before = found["accesses"].get(procedure, 0), expected["accesses"].get(procedure, 0)
         if now != before:
+            # The record keeps their number, not their text: which are new is for the reader to tell.
+            shown = "".join(f"\n      {statement}" for statement in statements.get(procedure, ())[:12])
             (worse if now > before else better).append(
-                f"{procedure}: {now} host statements take arrays from the device, {before} expected")
+                f"{procedure}: {now} host statements take arrays from the device, {before} expected"
+                + (shown if now > before else ""))
     for key, effect in (("leaves", "ends the stay on the device"), ("publishes", "brings every value back")):
         now, before = Counter(found[key]), Counter(expected[key])
         for statement in sorted((now - before).elements()):

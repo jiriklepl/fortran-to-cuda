@@ -218,7 +218,7 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
                  integers: Mapping[str, str] = _NO_INTEGERS) -> tuple[str, list[InlineRecord]]:
     """Replace calls to ``callees`` in the procedures matching ``callers`` by the callees' statements.
 
-    Both are ``module::name`` values (``callers`` may be globs). ``constants``
+    Both are ``module::name`` values or globs of them. ``constants``
     maps named integer constants to their values, for folding the branches a
     constant argument decides; ``integers`` gives the types of the integer
     variables of modules (see ``integer_variables``), for taking a local's
@@ -232,7 +232,8 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
     lines = text.splitlines(keepends=True)
     tree = parse_fortran(text)
     scopes = list(procedures_of(tree))
-    available = {scope.qualified: _Callee(scope) for scope in scopes if scope.qualified in wanted}
+    available = {scope.qualified: _Callee(scope) for scope in scopes
+                 if any(fnmatchcase(scope.qualified, pattern) for pattern in wanted)}
     patterns = [pattern.lower() for pattern in callers]
     edits: list[tuple[int, int, list[str]]] = []
     records: list[InlineRecord] = []

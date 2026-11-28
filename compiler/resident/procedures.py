@@ -111,8 +111,22 @@ def unit_names(text: str) -> set[str]:
 
 
 def holds_selected(text: str, patterns: Collection[str]) -> bool:
-    """Whether ``text`` may hold procedures that the ``module::name`` patterns select (see ``unit_names``)."""
-    return any(fnmatchcase(unit, pattern.split("::", 1)[0]) for unit in unit_names(text) for pattern in patterns)
+    """Whether ``text`` may hold procedures that the ``module::name`` patterns select (see ``unit_names``).
+
+    A cheap answer that spares parsing: a pattern's first part matches a
+    unit of the text and, where its second part is a plain name, the text
+    declares a procedure or program of that name. That keeps a pattern for
+    a procedure of whichever module, ``*::name``, from holding in every text.
+    """
+    units = unit_names(text)
+    for pattern in patterns:
+        unit, _, rest = pattern.partition("::")
+        name = rest.split("::", 1)[0]
+        if any(fnmatchcase(item, unit) for item in units) and (
+                not name or any(mark in name for mark in "*?[") or re.search(
+                    rf"(?i)\b(?:subroutine|function|program)[ \t]+{re.escape(name)}\b", text)):
+            return True
+    return False
 
 
 def procedures_of(tree: Base) -> Iterator[Procedure]:

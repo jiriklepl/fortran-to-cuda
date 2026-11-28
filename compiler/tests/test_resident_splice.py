@@ -154,6 +154,9 @@ def test_an_array_the_domain_already_holds_is_passed_by_its_handle(tmp_path):
     # With every array held, nothing is bound and no handle variable is declared.
     held = {("example::update", "work"): "flow%scratch", ("example::update", "u"): "flow%field"}
     assert "integer(c_int64_t)" not in entry_call_block(region, entry, domain, held)
+    # The procedure may be named by a pattern, such as one that holds whichever module it stands in.
+    assert entry_call_block(region, entry, domain, {("*::update", "work"): "flow%scratch"}) == block
+    assert "flow%scratch" not in entry_call_block(region, entry, domain, {("*::other", "work"): "flow%scratch"})
 
 
 INTERFACES = """module solver

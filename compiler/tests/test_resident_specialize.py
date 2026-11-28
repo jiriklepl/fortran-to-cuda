@@ -1,7 +1,11 @@
 """A procedure gets a second body with the branches that assumed conditions decide folded away."""
+from pathlib import Path
+
 import pytest
 
+from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.specialize import integer_parameters, specialize
+from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
 PARAMETERS = """module kinds
   integer, parameter :: WALL = 1, PERIODIC = 3, &  ! boundary kinds
@@ -189,3 +193,21 @@ end module
     folded = text[text.index("if ((.not. buoyant)) then"):text.index("    else\n    do i")]
     assert "2 * u(i)" not in folded
     assert "      if (moist) then\n        u(i) = 0\n      end if\n" in folded
+
+
+@pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
+def test_a_selection_with_assumed_conditions_names_its_procedure_whichever_module_it_is_in(tmp_path):
+    kinds, faces = tmp_path / "kinds.f90", tmp_path / "faces.f90"
+    kinds.write_text(PARAMETERS)
+    faces.write_text(SOURCE)
+    conditions = ("bc(west) == PERIODIC", "bc(east) == PERIODIC")
+    prepared = prepare(ResidentProject((kinds, faces), (Selection("faces", ("*::apply",), assume=conditions),)),
+                       tmp_path / "prepared", fortran=required_fortran())
+    text = Path(next(row["resident"] for row in prepared["sources"] if row["original"] == str(faces))).read_text()
+    assert "if ((bc(west) == PERIODIC) .and. &\n        (bc(east) == PERIODIC)) then" in text
+    # The conditions are assumed of one procedure: a pattern that names two says too little.
+    twice = tmp_path / "twice.f90"
+    twice.write_text(SOURCE.replace("module faces", "module others"))
+    with pytest.raises(ValueError, match=r"need the name of one procedure: \*::apply names 2"):
+        prepare(ResidentProject((kinds, faces, twice), (Selection("faces", ("*::apply",), assume=conditions),)),
+                tmp_path / "ambiguous", fortran=required_fortran())

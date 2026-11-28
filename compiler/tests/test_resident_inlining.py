@@ -58,6 +58,8 @@ def test_each_call_becomes_the_statements_its_arguments_select():
     assert "call edge" not in body
     assert "component" not in body
     assert "fort_inl1_n" not in body
+    # The callee, like the caller, may be named by a pattern, such as one for whichever module it stands in.
+    assert inline_calls(SOURCE, ("*::both",), ["*::edge"]) == (text, records)
     # The callee's loop variable gets a name of its own per call, declared after the caller's declarations.
     assert body.index("    integer :: i\n") < body.index("    INTEGER :: fort_inl1_i\n") < body.index(
         "    INTEGER :: fort_inl2_i\n") < body.index("    ! what the field's own cells hold")

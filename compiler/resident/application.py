@@ -103,7 +103,7 @@ import tomllib
 
 from compiler.resident.anchors import find_call_span, find_routine_span, find_unique_span
 from compiler.resident.configure import Identity
-from compiler.resident.expectations import Yield, compare, reasons_of, yield_of
+from compiler.resident.expectations import Yield, compare, reasons_of, statements_of, yield_of
 from compiler.resident.project import DEFAULT_DOMAIN, PreparedProject, ResidentProject, ResidentSource, Selection
 from compiler.resident.project import prepare as prepare_project
 from compiler.scopes.resident_splice import ResidentDomain
@@ -452,8 +452,8 @@ def _resolve(name: str, paths: Mapping[str, Path], root: Path) -> Path:
     return root / name
 
 
-def _check_yield(application: Application, variant: str, found: Yield, reasons: Mapping[str, list[str]], *,
-                 record: bool) -> None:
+def _check_yield(application: Application, variant: str, found: Yield, reasons: Mapping[str, list[str]],
+                 statements: Mapping[str, list[str]], *, record: bool) -> None:
     """Compare what a preparation yields with the application's record, or write the record for its variant."""
     if application.expected is None:
         return
@@ -469,7 +469,7 @@ def _check_yield(application: Application, variant: str, found: Yield, reasons: 
         return
     if variant not in recorded["variants"]:
         raise ValueError(f"{path} records nothing for variant {variant}: prepare it with --record-expected")
-    worse, better = compare(recorded["variants"][variant], found, reasons)
+    worse, better = compare(recorded["variants"][variant], found, reasons, statements)
     for line in better:
         print("Better than recorded:", line, flush=True)
     if worse:
@@ -561,7 +561,7 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
     (directory / "prepared.json").write_text(json.dumps(result, indent=2) + "\n")
     print("Prepared", len(result["entry_directories"]), "GPU entries", flush=True)
     _check_yield(application, variant, yield_of(packages, prepared["selections"], prepared["audit"]),
-                 reasons_of(prepared["selections"]), record=record)
+                 reasons_of(prepared["selections"]), statements_of(prepared["audit"]), record=record)
     return result
 
 

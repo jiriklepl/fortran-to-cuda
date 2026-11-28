@@ -10,7 +10,6 @@ to add; ``compiler.resident.build`` turns that into executables.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
@@ -20,12 +19,13 @@ from itertools import count
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
+from compiler.frontend.syntax import parse_fortran
 from compiler.resident.array_statements import lower_array_statements
 from compiler.resident.configure import configure_sources, distinct_name
 from compiler.resident.directives import expand_directives
 from compiler.resident.helpers import prepare_helpers
 from compiler.resident.inlining import InlineRecord, inline_calls
-from compiler.resident.procedures import holds_selected, integer_variables
+from compiler.resident.procedures import holds_selected, integer_variables, procedures_of
 from compiler.resident.reductions import LOWERED_NESTS, lower_reductions, switch
 from compiler.resident.rewrites import inline_tile_scratch_nests, promote_line_snapshots
 from compiler.resident.specialize import integer_parameters, specialize
@@ -369,15 +369,13 @@ def _specialized(sources: _Sources, selection: Selection, constants: Mapping[str
     """Give the selected procedures their versions for the selection's assumed conditions."""
     by_source: dict[Path, list[str]] = {}
     for name in selection.procedures:
-        routine = name.rsplit("::", 1)[-1]
-        if any(character in name for character in "*?["):
-            raise ValueError("Assumed conditions need exact procedure names: " + name)
-        # The declaration, not a reference: a procedure statement or its END, in a source of its module.
-        holders = [original for original, text in sources.texts.items() if holds_selected(text, [name.lower()])
-                   and re.search(rf"(?im)^\s*(?:\w+\s+)*(?:subroutine|function)\s+{re.escape(routine)}\b", text)]
-        if len(holders) != 1:
-            raise ValueError(f"Expected one source that defines {name}, found {len(holders)}")
-        by_source.setdefault(holders[0], []).append(name)
+        # A pattern may name the procedure, such as one for whichever module it stands in, if it names one.
+        found = [(original, scope.qualified) for original, text in sources.texts.items()
+                 if holds_selected(text, [name.lower()])
+                 for scope in procedures_of(parse_fortran(text)) if fnmatchcase(scope.qualified, name.lower())]
+        if len(found) != 1:
+            raise ValueError(f"Assumed conditions need the name of one procedure: {name} names {len(found)}")
+        by_source.setdefault(found[0][0], []).append(found[0][1])
     for original, names in by_source.items():
         sources.update(original, specialize(sources.texts[original], names, selection.assume, constants))
 

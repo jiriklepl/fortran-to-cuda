@@ -14,6 +14,7 @@ from compiler.resident.anchors import (
     replace_once,
 )
 from compiler.resident.configure import configure_sources
+from compiler.resident.procedures import holds_selected
 from compiler.resident.rewrites import inline_tile_scratch_nests, promote_line_snapshots
 from compiler.scopes.resident_entries import (
     compile_resident_entry,
@@ -232,6 +233,18 @@ def test_a_line_snapshot_is_allocated_ahead_of_a_construct_that_begins_the_proce
     rewritten, edits = promote_line_snapshots(leading)
     assert [edit["snapshot"] for edit in edits] == ["tmp"]
     assert rewritten.index("allocate(tmp(") < rewritten.index("if (dir == 1) then")
+
+
+
+def test_a_text_holds_a_selected_procedure_only_where_it_declares_one_of_its_name():
+    text = "module walls\ncontains\nsubroutine stress(a)\nend subroutine\nend module\nprogram driver\nend program\n"
+    assert holds_selected(text, ["walls::stress"])
+    assert holds_selected(text, ["walls::*"])
+    assert holds_selected(text, ["*::stress"])
+    assert holds_selected(text, ["$program::driver"])
+    # A pattern for whichever module does not hold in a text without the procedure, nor one for another module.
+    assert not holds_selected(text, ["*::viscosity"])
+    assert not holds_selected(text, ["flow::stress", "walls::viscosity"])
 
 
 CONFIGURED = """module numerics
