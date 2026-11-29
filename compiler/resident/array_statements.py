@@ -64,7 +64,7 @@ from .anchors import _strip_inline_comment
 _ELEMENTAL = frozenset({
     "abs", "sqrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
     "min", "max", "mod", "modulo", "sign", "real", "dble", "int", "nint", "floor", "ceiling", "aint", "anint", "dim",
-    "merge", "conjg", "aimag", "cmplx"})
+    "merge", "conjg", "aimag", "cmplx", "btest", "iand", "ior", "ieor", "not", "ishft", "ibset", "ibclr", "ibits"})
 _OPERATIONS = frozenset({"Level_2_Expr", "Level_2_Unary_Expr", "Add_Operand", "Mult_Operand", "Parenthesis",
                          "Level_4_Expr", "And_Operand", "Or_Operand", "Equiv_Operand"})
 # Statements that give a name a shape or storage outside its type declaration.

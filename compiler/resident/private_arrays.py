@@ -39,7 +39,16 @@ innermost of those loops need not run one iteration after another any more:
 where no scalar carries a value from one statement to another, and every
 array that one of them assigns is named in both by the same iteration's
 subscripts, each gets the loops for itself, so that its own loops stand
-directly inside them.
+directly inside them. A statement that stands alone under a condition which
+stays the same while the loops run takes the condition outside them:
+
+    do j = 1, n                         if (.not. open) then
+      if (.not. open) then                do j = 1, n
+        do i = -2, 0                        do i = -2, 0
+          on(i, j) = 0          ->            on(i, j) = 0
+        end do                              end do
+      end if                              end do
+    end do                              end if
 
 The array is left as it is, with the reason in the record, where it is used
 outside the loops that make it private, where the loops do not count by one
@@ -596,8 +605,47 @@ def _together(first: _Uses, second: _Uses, carried: Sequence[str]) -> bool:
     return False
 
 
+def _invariant(node: object, names: _Names, changed: Collection[str]) -> bool:
+    """Whether a condition has one value while a nest runs: scalars the nest gives no value, and constants.
+
+    Whether an optional argument is there is such a value too. An element
+    of an array or a function may give another in each iteration.
+    """
+    kind = kind_of(node)
+    if node is None or isinstance(node, str) or kind.endswith("_Literal_Constant") or kind.startswith("Signed_"):
+        return True
+    if isinstance(node, (list, tuple)):
+        return all(_invariant(item, names, changed) for item in node)
+    if kind == "Name":
+        try:
+            return not names.rank(str(node)) and str(node).lower() not in changed
+        except _Unchanged:
+            return False
+    if kind == "Intrinsic_Function_Reference":
+        return str(node.items[0]).lower() == "present"
+    if kind in {"Part_Ref", "Data_Ref", "Function_Reference", "Structure_Constructor", "Array_Constructor"}:
+        return False
+    return _invariant(getattr(node, "items", ()), names, changed)
+
+
+def _condition(statement: Base, lines: Sequence[str]) -> tuple[Base, int, int] | None:
+    """The condition of an IF construct of one branch, and the lines of its IF and END IF statements."""
+    if kind_of(statement) != "If_Construct":
+        return None
+    parts = [item for item in statement.content if kind_of(item) != "Comment"]
+    if kind_of(parts[0]) != "If_Then_Stmt" or kind_of(parts[-1]) != "End_If_Stmt" or any(
+            kind_of(item) in {"Else_If_Stmt", "Else_Stmt"} for item in parts) \
+            or not _own_line(lines, parts[0]) or not _own_line(lines, parts[-1]):
+        return None
+    return parts[0].items[0], line_span(parts[0])[0], line_span(parts[-1])[0]
+
+
 def _split(text: str, plans: dict[str, _Plan], modules: _Modules) -> str:
-    """Give the statements of the innermost carrying loop the loops each for itself, where that changes nothing."""
+    """Give the statements of the innermost carrying loop the loops each for itself, where that changes nothing.
+
+    A statement that then stands alone in the loops under a condition that
+    stays the same while they run takes the condition outside them.
+    """
     lines = text.splitlines(keepends=True)
     edits: list[tuple[int, int, list[str]]] = []
     for scope, execution in _selected(parse_fortran(text), plans):
@@ -607,7 +655,7 @@ def _split(text: str, plans: dict[str, _Plan], modules: _Modules) -> str:
             chain = _chain(loop, depth)
             statements = _body(chain[-1])
             carried = [control[0] for level in chain if (control := _control(level)) is not None]
-            if len(statements) < 2:
+            if not statements:
                 continue
             try:
                 uses = [_Uses(statement, names) for statement in statements]
@@ -621,7 +669,13 @@ def _split(text: str, plans: dict[str, _Plan], modules: _Modules) -> str:
                     if _together(uses[one], uses[other], carried):
                         cut[one + 1:other + 1] = [False] * (other - one)
             starts = [index for index in range(len(statements)) if cut[index]]
-            if len(starts) < 2:
+            changed = _changed((loop,), names)
+            # The statements that stand alone under a condition the loops do not change.
+            outside = {start: found for position, start in enumerate(starts)
+                       if (starts[position + 1] if position + 1 < len(starts) else len(statements)) == start + 1
+                       and (found := _condition(statements[start], lines)) is not None
+                       and _invariant(found[0], names, changed)}
+            if len(starts) < 2 and not outside:
                 continue
             openings = [line_span(next(item for item in level.content if kind_of(item) == "Nonlabel_Do_Stmt"))[0]
                         for level in chain]
@@ -640,8 +694,13 @@ def _split(text: str, plans: dict[str, _Plan], modules: _Modules) -> str:
                 # Comments ahead of a statement go with it.
                 begin = line_span(statements[start - 1])[1] + 1 if position else line_span(statements[0])[0]
                 end = line_span(statements[stop - 1])[1] if stop < len(statements) else closings[-1] - 1
-                replacement += (head if position == 0 else bare_head) + lines[begin - 1:end] \
-                    + (tail if stop == len(statements) else bare_tail)
+                opening = head if position == 0 else bare_head
+                closing = tail if stop == len(statements) else bare_tail
+                if start in outside:
+                    _found, then, endif = outside[start]
+                    replacement += lines[begin - 1:then] + opening + lines[then:endif - 1] + closing + lines[endif - 1:end]
+                else:
+                    replacement += opening + lines[begin - 1:end] + closing
             edits.append((first, last, replacement))
     return _apply(lines, edits)
 

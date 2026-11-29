@@ -397,7 +397,10 @@ Forms beyond plain array loops that are supported in selected procedures:
   get the loops each for itself where that changes nothing (no scalar carries
   a value between them, and an array that one assigns is named in both by the
   same iteration's subscripts): the copy of the lines and the work on them
-  become nests of their own, whose loops all run in parallel. The array stays
+  become nests of their own, whose loops all run in parallel. A statement
+  that then stands alone under a condition which the loops do not change (a
+  scalar they give no value, or whether an optional argument is there) takes
+  the condition outside them. The array stays
   as it is where it is used outside those loops, where a loop does not count
   by one or its bounds change, or where a LOGICAL array is used other than by
   its elements; `prepared.json` lists each array under `private_arrays`,

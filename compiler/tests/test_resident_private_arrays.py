@@ -102,6 +102,11 @@ def test_a_logical_array_is_kept_as_ones_and_zeros():
     assert "  if (j == 1) then\n    do fort_prv2_1 = 0, 1\n      on(fort_prv2_1, j) = merge(1, 0, .FALSE.)\n" in text
     assert "    if ((on(i, j) /= 0) .and. .not. (on(i-1, j) /= 0)) u(i, j) = 0\n" in text
     assert "    on(i, j) = merge(1, 0, (on(i+1, j) /= 0))\n" in text
+    # A bit of each element is a value of each element.
+    text, records = expand_private_arrays(line("  on = btest(nint(u(:, j)), 0)\n  u(1, j) = merge(1., 0., on(1))",
+                                               more="logical :: on(0:n)\n", private=", on"), ["lines::smooth"])
+    assert records[0].get("expanded")
+    assert "    on(fort_prv1_1, j) = merge(1, 0, BTEST(NINT(u(fort_prv1_1 - (lbound(on,1)) + (lbound(u,1)), j)), 0))\n" in text
 
 
 @pytest.mark.parametrize(("changes", "reason"), [
@@ -167,6 +172,33 @@ def test_statements_stay_in_one_run_of_the_loop_where_one_needs_what_another_lea
   call other(u, j)"""
     text, _records = expand_private_arrays(line(body), ["lines::smooth"])
     assert text.count("do j = 1, m  !$fort private(i, j)") == 1
+
+
+def test_a_statement_alone_under_a_condition_the_loops_leave_alone_takes_it_outside_them():
+    body = """  line = u(:, j)
+  if (n > 3) line(0:1) = 0
+  if (present(w)) line = line * w(:, j)
+  if (j > 3) line(1:2) = 1
+  do i = 1, n - 1
+    u(i, j) = line(i)
+  end do"""
+    source = line(body).replace("subroutine smooth(u, n, m)", "subroutine smooth(u, n, m, w)").replace(
+        "real :: s\n", "real :: s\nreal, intent(in), optional :: w(0:n, m)\n")
+    text, _records = expand_private_arrays(source, ["lines::smooth"])
+    # A scalar the loops give no value, and whether an optional argument is there, are known before the loops.
+    assert """  if (n > 3) then
+do j = 1, m  !$fort private(i, j)
+    do fort_prv2_1 = 0, 1
+      line(fort_prv2_1, j) = 0
+    end do
+end do
+  end if
+  if (PRESENT(w)) then
+do j = 1, m  !$fort private(i, j)
+    do fort_prv3_1 = lbound(line,1), ubound(line,1)
+""" in text
+    # The loop's own variable is not.
+    assert "do j = 1, m  !$fort private(i, j)\n  if (j > 3) then\n    do fort_prv4_1 = 1, 2\n" in text
 
 
 FILTER = """module filters
@@ -332,10 +364,10 @@ def test_a_line_handed_to_an_internal_procedure_is_filtered_by_entries_too(tmp_p
                                      {"procedure": "exchange::smooth", "name": "tmp"}]
     text = (tmp_path / "prepared/sources/exchange.f90").read_text()
     assert "INTEGER, POINTER, CONTIGUOUS :: act(:, :, :)\n" in text
-    # The copies and the filtering run all their loops at once. The two that close a line at a boundary of the
-    # field stand under a condition, and run their few points one after another.
+    # The copies and the filtering run all their loops at once, and so do the two that close a line at a
+    # boundary of the field: their conditions are those of the whole call, and stand outside the loops.
     plans = [json.loads((Path(entry) / "compiler-report.json").read_text())["execution_plan"]
              for entry in result["entries"]]
     schedules = [len(names.split(",")) for plan in plans
                  for names in re.findall(r"schedule fastest-first \[(.*?)\]", plan)]
-    assert schedules == [3, 3, 2, 3, 3, 3, 2, 3]
+    assert schedules == [3] * 10

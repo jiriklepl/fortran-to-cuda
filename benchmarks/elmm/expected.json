@@ -62,7 +62,6 @@
    "sequential": {
     "computeuvwfluxeswm::fluxes": 2,
     "computeviscswm": 2,
-    "filter3ord": 6,
     "fixpressuretoreference": 12,
     "groundustar": 3,
     "groundustarflat": 12,
@@ -155,7 +154,6 @@
    "sequential": {
     "computeuvwfluxeswm::fluxes": 2,
     "computeviscswm": 2,
-    "filter3ord": 6,
     "fixpressuretoreference": 12,
     "groundustar": 3,
     "groundustarflat": 12,
