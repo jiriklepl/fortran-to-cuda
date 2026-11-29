@@ -94,9 +94,10 @@ What the description contains:
 
   `expected.json` records what a preparation makes of them, for each
   variant: how many loop nests of each procedure entries cover, how many stay
-  on the host, and which host statements end the stay on the device. A
-  preparation that yields less stops and says what differs, so a change of
-  ELMM that costs coverage or residency fails the build instead of slowing
+  on the host, how many loops entries run one iteration after another, and
+  which host statements end the stay on the device. A preparation that
+  yields less stops and says what differs, so a change of ELMM that costs
+  coverage, parallel loops or residency fails the build instead of slowing
   it. `--record-expected` writes the record anew.
 - **The domain.** The pressure solver keeps state of its own on the device.
   Its Fortran and CUDA sources are in `sources/`, and they are the only

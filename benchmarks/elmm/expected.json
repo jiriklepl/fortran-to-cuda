@@ -54,6 +54,16 @@
     "savesurfaceframes": 1,
     "savevtkframes": 1
    },
+   "sequential": {
+    "computeuvwfluxeswm::fluxes": 2,
+    "computeviscswm": 2,
+    "fixpressuretoreference": 12,
+    "groundustar": 3,
+    "groundustarflat": 12,
+    "outtstep": 3,
+    "postpoisson": 12,
+    "timesteplength::get_u_dx_max": 6
+   },
    "accesses": {
     "buoyancyforce": 9,
     "convection": 1,
@@ -125,6 +135,16 @@
     "savestaggeredframes": 1,
     "savesurfaceframes": 1,
     "savevtkframes": 1
+   },
+   "sequential": {
+    "computeuvwfluxeswm::fluxes": 2,
+    "computeviscswm": 2,
+    "fixpressuretoreference": 12,
+    "groundustar": 3,
+    "groundustarflat": 12,
+    "outtstep": 3,
+    "postpoisson": 12,
+    "timesteplength::get_u_dx_max": 6
    },
    "accesses": {
     "buoyancyforce": 9,

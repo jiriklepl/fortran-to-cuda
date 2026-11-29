@@ -6,8 +6,9 @@
 name = "ELMMResident"
 
 # What a preparation makes of the selected procedures, by variant: the loop nests of each that entries cover and
-# those that stay on the host, and the host statements that end the stay on the device. A preparation that yields
-# less stops with what differs; --record-expected writes the record.
+# those that stay on the host, the loops entries run one iteration after another, and the host statements that end
+# the stay on the device. A preparation that yields less stops with what differs; --record-expected writes the
+# record.
 expected = "expected.json"
 
 # The sources of ELMM's serial build and PoisFFT's. ELMM's are the Fortran files of its source directory but for

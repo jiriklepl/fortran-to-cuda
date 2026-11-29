@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any, TypedDict
 
+from compiler.analysis.effects import all_loops
 from compiler.analysis.sections import must_overlap
 from compiler.emission.c.declarations import cpp_declaration
 from compiler.emission.common.abi import abi_arguments, dimension_name
@@ -632,7 +633,10 @@ def generate_scoped(
         "region_execution": [{"region": r.id, "gpu_available": not protected[r.id],
                               "protected_scalars": [s.name for s in sorted(protected[r.id], key=lambda s: s.id)],
                               "native_footprints": "whole-resource" if protected_footprints[r.id] else "physical-sections",
-                              "reason": "CUDA value capture would evaluate a protected scalar" if protected[r.id] else None}
+                              "reason": "CUDA value capture would evaluate a protected scalar" if protected[r.id] else None,
+                              # The loops whose iterations run at the same time, and those inside them that run one
+                              # iteration after another.
+                              "parallel_loops": len(r.loops), "sequential_loops": sum(1 for _ in all_loops(r.body))}
                              for r in plan.regions],
         "graph_execution": {"abi_version": 1, "runtime_api": "fort_scope_graph_enqueue_v1",
                             "groups": list(graph_launch_groups.values())},

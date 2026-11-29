@@ -13,7 +13,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def package(*entries):
-    return {"entries": [{"region": {"procedure": procedure, "source_loop_spans": [[1, 2]] * nests}}
+    # An entry of the walls runs one loop inside its parallel ones, in each of two regions.
+    return {"entries": [{"region": {"procedure": procedure, "source_loop_spans": [[1, 2]] * nests},
+                         "entry": {"region_execution": [{"sequential_loops": int(procedure.endswith("walls"))}] * 2}}
                         for procedure, nests in entries]}
 
 
@@ -28,7 +30,8 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
              {"procedure": "m::step", "text": "CALL show(a)", "access": "arrays"},
              {"procedure": "m::walls", "text": "CALL peek", "access": "publish"}]
     found = yield_of([package(("m::step", 2), ("m::step", 1), ("m::walls", 1))], selections, audit)
-    assert found == {"compiled": {"step": 3, "walls": 1}, "host": {"step": 2}, "accesses": {"step": 1},
+    assert found == {"compiled": {"step": 3, "walls": 1}, "host": {"step": 2}, "sequential": {"walls": 2},
+                     "accesses": {"step": 1},
                      "leaves": ["step: (a loop nest)", "step: CALL finish(a)"], "publishes": ["walls: CALL peek"]}
     # A procedure goes by its name within its module, which it may leave for another.
     assert yield_of([package(("other::step", 3), ("m::walls", 1))], [], [])["compiled"] == found["compiled"]
@@ -39,8 +42,10 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
 
 def test_fewer_nests_on_the_device_or_a_new_way_off_it_is_worse_and_the_reverse_is_better():
     expected = {"compiled": {"m::step": 3, "m::walls": 1, "m::moved": 2}, "host": {"m::step": 1},
+                "sequential": {"m::walls": 2},
                 "accesses": {"m::step": 1, "m::walls": 2}, "leaves": ["m::step: CALL finish(a)"], "publishes": []}
-    found = {"compiled": {"m::step": 2, "m::walls": 2}, "host": {"m::step": 2}, "accesses": {"m::step": 4, "m::walls": 1},
+    found = {"compiled": {"m::step": 2, "m::walls": 2}, "host": {"m::step": 2}, "sequential": {"m::step": 2, "m::walls": 1},
+             "accesses": {"m::step": 4, "m::walls": 1},
              "leaves": ["m::walls: IF (masked) CALL correct(a)"], "publishes": ["m::step: CALL peek"]}
     worse, better = compare(expected, found, {"m::step": ["unsupported inline numerical statement: Exit_Stmt"]},
                             {"m::step": ["CALL show(a)", "IF (kinds(1) == 3) THEN"]})
@@ -48,11 +53,13 @@ def test_fewer_nests_on_the_device_or_a_new_way_off_it_is_worse_and_the_reverse_
         "m::moved: entries cover 0 loop nests, 2 expected",
         "m::step: entries cover 2 loop nests, 3 expected, 2 stay on the host, 1 expected "
         "(unsupported inline numerical statement: Exit_Stmt)",
+        "m::step: entries run 2 loops one iteration after another, 0 expected",
         "m::step: 4 host statements take arrays from the device, 1 expected"
         "\n      CALL show(a)\n      IF (kinds(1) == 3) THEN",
         "m::walls now ends the stay on the device at: IF (masked) CALL correct(a)",
         "m::step now brings every value back at: CALL peek"]
     assert better == ["m::walls: entries cover 2 loop nests and 0 stay on the host, 1 and 0 expected",
+                      "m::walls: entries run 1 loops one iteration after another, 2 expected",
                       "m::walls: 1 host statements take arrays from the device, 2 expected",
                       "m::step no longer ends the stay on the device at: CALL finish(a)"]
     assert compare(expected, expected, {}) == ([], [])

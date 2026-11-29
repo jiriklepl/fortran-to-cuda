@@ -3,9 +3,9 @@
 An application's sources change under its description. A change may leave
 every edit in place and every selected procedure selected, and still cost
 what the description was written for: a loop nest that no longer compiles
-stays on the host, and a host statement that newly reaches entries ends the
-stay on the device wherever it runs. Neither stops a build, and the results
-stay right.
+stays on the host, one that compiles may run fewer of its loops at once, and
+a host statement that newly reaches entries ends the stay on the device
+wherever it runs. None of these stops a build, and the results stay right.
 
 ``yield_of`` says what a preparation made of the selected procedures, in
 terms that do not depend on where the sources are, on their line numbers or
@@ -29,6 +29,8 @@ class Yield(TypedDict):
     compiled: dict[str, int]
     # Loop nests that stay on the host, by procedure.
     host: dict[str, int]
+    # Loops that entries run one iteration after another, inside the loops they run at once, by procedure.
+    sequential: dict[str, int]
     # Host statements that take arrays from the device where they run, by procedure.
     accesses: dict[str, int]
     # Host code that ends the stay on the device where it runs, as ``procedure: statement``.
@@ -51,10 +53,13 @@ def yield_of(packages: Iterable[Mapping[str, Any]], selections: Iterable[Mapping
     """The yield of a preparation: of its packages of entries, its selection summaries and its audit."""
     compiled: Counter[str] = Counter()
     host: Counter[str] = Counter()
+    sequential: Counter[str] = Counter()
     found: dict[str, list[str]] = {"leave": [], "publish": []}
     for package in packages:
         for item in package["entries"]:
             compiled[_named(item["region"]["procedure"])] += len(item["region"]["source_loop_spans"])
+            sequential[_named(item["region"]["procedure"])] += sum(
+                region["sequential_loops"] for region in item["entry"]["region_execution"])
     for summary in selections:
         for region in summary["rejected"]:
             host[_named(region["procedure"])] += 1
@@ -68,6 +73,7 @@ def yield_of(packages: Iterable[Mapping[str, Any]], selections: Iterable[Mapping
         else:
             accesses[_named(finding["procedure"])] += 1
     return {"compiled": dict(sorted(compiled.items())), "host": dict(sorted(host.items())),
+            "sequential": {procedure: loops for procedure, loops in sorted(sequential.items()) if loops},
             "accesses": dict(sorted(accesses.items())),
             "leaves": sorted(found["leave"]), "publishes": sorted(found["publish"])}
 
@@ -99,9 +105,9 @@ def compare(expected: Yield, found: Yield, reasons: Mapping[str, list[str]],
     """What a yield has worse than the expected one, and what it has better, each as sentences.
 
     Worse is a procedure with fewer loop nests covered by entries, more on
-    the host or more host statements that take arrays from the device, and
-    host code that newly ends the stay on the device or brings every value
-    back. ``reasons`` gives, by procedure, why nests stay on the host, and
+    the host, more loops that entries run one iteration after another or
+    more host statements that take arrays from the device, and host code
+    that newly ends the stay on the device or brings every value back. ``reasons`` gives, by procedure, why nests stay on the host, and
     ``statements`` the host statements that take arrays, of which a procedure
     that has more than expected shows its own.
     """
@@ -121,6 +127,12 @@ def compare(expected: Yield, found: Yield, reasons: Mapping[str, list[str]],
         elif covered[0] > covered[1] or staying[0] < staying[1]:
             better.append(f"{procedure}: entries cover {covered[0]} loop nests and {staying[0]} stay on the host, "
                           f"{covered[1]} and {staying[1]} expected")
+    for procedure in sorted({*expected["sequential"], *found["sequential"]}):
+        now, before = found["sequential"].get(procedure, 0), expected["sequential"].get(procedure, 0)
+        if now != before:
+            # A loop that no longer runs its iterations at once costs time and nothing else: no nest is lost.
+            (worse if now > before else better).append(
+                f"{procedure}: entries run {now} loops one iteration after another, {before} expected")
     for procedure in sorted({*expected["accesses"], *found["accesses"]}):
         now, before = found["accesses"].get(procedure, 0), expected["accesses"].get(procedure, 0)
         if now != before:
