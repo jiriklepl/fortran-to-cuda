@@ -1023,7 +1023,9 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
             raise CompilationError("inline private array association is uncertain: " + root)
         if (binding.dtype, binding.kind) not in NUMERIC_TYPES:
             raise CompilationError("unsupported inline private array type: " + root)
-        if binding.name.lower() not in private_names and root in (
+        # What the region gives an array would be lost to what reads the array afterwards. An array it only
+        # reads keeps the procedure's values whatever the region does with its own copy.
+        if root in written_locals and binding.name.lower() not in private_names and root in (
                 _upward_array_reads(following_analysis, routine, following)
                 | _upward_array_reads(following_analysis, routine, cyclic_following)):
             raise CompilationError("inline private array is live after the region")
@@ -1420,14 +1422,27 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
             # A statement between two loops leaves only the outer one to run its iterations at once. The values
             # given never change, so where nothing else stands there the innermost of the loops that follow one
             # another sets them, as long as none of those loops reads the arrays for its bounds, itself or in
-            # a procedure it calls. (An element that is the same for the whole nest is a scalar of its own
-            # there, see ``_as_values``.)
+            # a procedure it calls. A bound that is one element of an array, at constant subscripts, is the
+            # value given for it: the loops ahead of where the values are set read that. (An element that is
+            # the same for the whole nest and stands under no condition is a scalar of its own there, see
+            # ``_as_values``.)
+            direct = {re.compile(r"(?i)(?<![\w%])" + re.escape(array.name) + r"\s*\(\s*" + r"\s*,\s*".join(
+                re.escape(index) for index in element.name[len(array.name) + 1:-1].split(",")) + r"\s*\)"):
+                      capture_names[element.root] for array, values in filled for element in values}
+
+            def given_values(line: str, direct: Mapping[re.Pattern[str], str] = direct) -> str:
+                for pattern, name in direct.items():
+                    line = pattern.sub(name, line)
+                return line
+
             inner = opening
+            lines[opening] = given_values(lines[opening])
             named = re.compile("(?i)(?<![\\w%])(?:fort_helper_\\d+|" + "|".join(
                 re.escape(array.name) for array, _ in filled) + ")(?!\\w)") if filled else None
             if not first and named is not None:
                 for index in range(opening + 1, len(lines)):
-                    if re.match(r"(?i)\s*do\b", lines[index]) and not named.search(lines[index]):
+                    if re.match(r"(?i)\s*do\b", lines[index]) and not named.search(given_values(lines[index])):
+                        lines[index] = given_values(lines[index])
                         inner = index
                     elif lines[index].strip() and not lines[index].lstrip().startswith("!"):
                         break

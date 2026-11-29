@@ -743,9 +743,9 @@ def _fixed_elements(analysis: SourceEffects, routine: Routine, nodes: Sequence[B
     whose subscripts are made of integer constants and of scalars the nests
     do not assign, and that the nests neither assign nor pass on. The read
     moves ahead of the nests, so the element must be reached in every
-    iteration (it stands under no condition) and the array must always be
-    there (not allocatable, a pointer or optional). Returns the references,
-    grouped by array resource.
+    iteration (it stands under no condition, or the same element also does)
+    and the array must always be there (not allocatable, a pointer or
+    optional). Returns the references, grouped by array resource.
     """
     try:
         arrays, _calls, _elsewhere, written, released = _array_uses(analysis, routine, nodes)
@@ -761,6 +761,9 @@ def _fixed_elements(analysis: SourceEffects, routine: Routine, nodes: Sequence[B
                 assigned.add(_counted(loop)[0])
     found: dict[str, list[Base]] = {}
     refused: set[str] = set()
+    # References under a condition, and the elements that stand under none, by their text.
+    guarded: dict[str, list[Base]] = {}
+    reached: dict[str, set[str]] = {}
     for node in nodes:
         for reference in walk(node, Part_Ref):
             binding = analysis._binding(routine.scope, reference.items[0]) if kind_of(reference.items[0]) == "Name" else None
@@ -778,10 +781,18 @@ def _fixed_elements(analysis: SourceEffects, routine: Routine, nodes: Sequence[B
             while above is not None and above not in nodes:
                 conditional = conditional or kind_of(above) in _CONDITIONAL
                 above = getattr(above, "parent", None)
-            if fixed and not conditional and above is not None:
+            if fixed and above is not None and conditional:
+                guarded.setdefault(root, []).append(reference)
+            elif fixed and above is not None:
                 found.setdefault(root, []).append(reference)
+                reached.setdefault(root, set()).add(_text(reference).lower().replace(" ", ""))
             else:
                 refused.add(root)
+    for root, references in guarded.items():
+        if all(_text(reference).lower().replace(" ", "") in reached.get(root, ()) for reference in references):
+            found[root] += references
+        else:
+            refused.add(root)
     return {root: references for root, references in found.items()
             if root not in refused and root not in written and root not in released
             and (arrays[root].dtype, arrays[root].kind) in NUMERIC_TYPES

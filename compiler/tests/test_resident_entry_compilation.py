@@ -1,6 +1,7 @@
 """Exported resident entries are compiled in process, exactly as the command line compiles them."""
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -315,3 +316,58 @@ def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
     assert "DO j = 1, m\nd = 0\n  !$fort private(i, j, d)\n  DO i = 1, n\n" in Path(entry["input_path"]).read_text()
     report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "partly-entry")
     assert "schedule fastest-first [j]" in report["execution_plan"]
+
+
+LIMITS = """module limits
+implicit none
+contains
+subroutine sweep(a, dir, closed)
+real(8), intent(inout) :: a(:,:,:)
+integer, intent(in) :: dir
+logical, intent(in) :: closed
+integer :: i, j, k, n(3)
+n(1) = ubound(a, 1) - 1
+n(2) = ubound(a, 2)
+n(3) = ubound(a, 3)
+do k = 1, n(3)
+  do j = 1, n(2)
+    if (closed) then
+      do i = n(dir) + 1, ubound(a, 1)
+        a(i, j, k) = 0
+      end do
+    end if
+  end do
+end do
+{then}end subroutine
+end module
+"""
+
+
+def test_a_short_array_of_limits_that_nests_only_read_reaches_them_whatever_reads_it_next(tmp_path):
+    def entries(name, then):
+        directory = tmp_path / name
+        directory.mkdir()
+        source = directory / "limits.f90"
+        source.write_text(LIMITS.format(then=then))
+        exported = export_resident_entries([source], ["limits::sweep"], directory / "exported")
+        assert not exported["rejected"]
+        entry, = pass_scalars_by_value(exported, directory / "values")["entries"]
+        report = compile_resident_entry(entry["input_path"], entry["entry"], directory / "entry")
+        return Path(entry["input_path"]).read_text(), re.findall(r"schedule fastest-first \[(.*?)\]",
+                                                                 report["execution_plan"])
+
+    # A host statement reads the array after the nest. The nest only reads it too, so it takes the values: the
+    # bounds of the loops ahead of where its own copy is filled are the values themselves.
+    text, schedules = entries("one", "a(1, 1, 1) = n(1)\n")
+    assert ("DO k = 1, fort_region_value_5\n  DO j = 1, fort_region_value_4\nn(1) = fort_region_value_3\n"
+            "n(2) = fort_region_value_4\nn(3) = fort_region_value_5\n    IF (closed) THEN\n"
+            "      DO i = n(dir) + 1, ") in text
+    assert schedules == ["j,k"]
+    # A second nest reads the element n(dir) in every iteration, so the one under the condition may be read
+    # ahead of the nests like it: each element is a scalar of the entry, and nothing stands between the loops.
+    text, schedules = entries("both", "do k = 1, n(3)\n  do j = 1, n(2)\n    do i = 1, n(dir)\n"
+                                      "      a(i, j, k) = 2 * a(i, j, k)\n    end do\n  end do\nend do\n")
+    assert " n(" not in text
+    assert "      DO i = fort_fixed_3 + 1, " in text
+    assert "    DO i = 1, fort_fixed_3\n" in text
+    assert schedules == ["j,k", "i,j,k"]
