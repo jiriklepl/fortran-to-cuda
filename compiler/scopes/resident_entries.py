@@ -593,6 +593,13 @@ def _array_uses(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
             except CompilationError:
                 procedure = None
                 candidates = analysis._candidates(routine.scope, call.items[0])
+                given = _given_procedures(analysis, routine, str(call.items[0]).lower())
+                if given:
+                    # Through a dummy procedure: each procedure that a call of this one gives it.
+                    calls.update(given)
+                    for item in given:
+                        may_write(item, call.items[1])
+                    continue
                 calls.update(candidates or ("$unresolved",))
                 if not candidates and _may_be_ours(analysis, routine, str(call.items[0]).lower()):
                     calls.add("$opaque")
@@ -656,6 +663,51 @@ def _may_be_ours(analysis: SourceEffects, routine: Routine, name: str) -> bool:
     if not hasattr(analysis, "procedure_names"):
         analysis.procedure_names = {key.rsplit("::", 1)[-1] for key in (*analysis.routines, *analysis.numerical_helpers)}
     return name in routine.scope.procedure_arguments or name in analysis.procedure_names
+
+
+def _given_procedures(analysis: SourceEffects, routine: Routine, name: str) -> tuple[str, ...]:
+    """The procedures a dummy procedure of ``routine`` stands for: what each call of the routine gives it.
+
+    The sources are the whole application, so the calls of a procedure are
+    all in them, as long as the procedure is only ever called by its name.
+    Empty where a call gives something other than the name of one procedure
+    of the sources, where no call is found, or where the routine's own name
+    is given to another procedure, which may then call it with anything.
+    """
+    if name not in routine.arguments or name not in routine.scope.procedure_arguments:
+        return ()
+    known = getattr(analysis, "given_procedures", None)
+    if known is None:
+        known = analysis.given_procedures = {}
+    key = (routine.qualified, name)
+    if key in known:
+        return known[key]
+    known[key] = ()
+    position = routine.arguments.index(name)
+    simple = routine.qualified.rsplit("::", 1)[-1]
+    found: set[str] = set()
+    for caller in {**analysis.routines, **analysis.numerical_helpers}.values():
+        for call in walk(caller.execution, Call_Stmt) if caller.execution is not None else ():
+            arguments = list(children_of(call.items[1])) if call.items[1] is not None else []
+            if kind_of(call.items[0]) != "Name" or str(call.items[0]).lower() != simple:
+                if any(kind_of(item) == "Name" and str(item).lower() == simple for item in walk(arguments)):
+                    return ()
+                continue
+            targets = analysis._candidates(caller.scope, call.items[0])
+            if routine.qualified not in targets:
+                continue
+            if len(targets) != 1:
+                return ()
+            keyword = next((item.items[1] for item in arguments
+                            if kind_of(item) == "Actual_Arg_Spec" and str(item.items[0]).lower() == name), None)
+            plain = [item for item in arguments if kind_of(item) != "Actual_Arg_Spec"]
+            actual = keyword if keyword is not None else plain[position] if position < len(plain) else None
+            given = analysis._candidates(caller.scope, actual) if kind_of(actual) == "Name" else []
+            if len(given) != 1 or str(actual).lower() in caller.scope.procedure_arguments:
+                return ()
+            found.add(given[0])
+    known[key] = tuple(sorted(found))
+    return known[key]
 
 
 class _Outside(TypedDict):

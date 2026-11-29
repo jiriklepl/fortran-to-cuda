@@ -1094,3 +1094,68 @@ end module
     assert text.count("call resident_require(fort_device_run(") == 2
     middle = text[text.index("fort_host = resident%active .and. ((n) >= (2))"):]
     assert middle.index("resident%held(a)") < middle.index("b(i) = b(i-1) + a(i)") < middle.index("host_done")
+
+
+GIVEN = """module sweeps
+implicit none
+abstract interface
+subroutine ends(a)
+real(8), contiguous, intent(inout) :: a(:)
+end subroutine
+end interface
+contains
+subroutine step(a)
+real(8), contiguous, intent(inout) :: a(:)
+call smooth(a, halo)
+{more}end subroutine
+subroutine smooth(a, boundary)
+real(8), contiguous, intent(inout) :: a(:)
+procedure(ends) :: boundary
+call relax(a)
+call boundary(a)
+end subroutine
+subroutine relax(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+do i = 2, size(a) - 1
+a(i) = 0.5d0 * a(i)
+enddo
+end subroutine
+subroutine halo(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+do i = 1, 1
+a(i) = a(i + 1)
+enddo
+end subroutine
+subroutine fixed(a)
+real(8), contiguous, intent(inout) :: a(:)
+a(1) = 0
+end subroutine
+subroutine apply(a, work)
+real(8), contiguous, intent(inout) :: a(:)
+external :: work
+call work(a, halo)
+end subroutine
+end module
+"""
+
+
+def test_a_call_through_a_dummy_procedure_is_what_the_calls_of_its_procedure_give_it(tmp_path):
+    def findings(name, more):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "sweeps.f90").write_text(GIVEN.format(more=more))
+        project = ResidentProject((directory / "sweeps.f90",), (Selection("all", (
+            "sweeps::step", "sweeps::smooth", "sweeps::relax", "sweeps::halo")),))
+        return [(item["text"], item["calls"], item["access"])
+                for item in prepare(project, directory / "prepared", fortran=required_fortran())["audit"]]
+
+    # Every call of smooth gives it halo, a selected procedure: the call through the dummy hands the array on.
+    assert findings("one", "") == []
+    # Another call gives it a procedure that is host code: the array may end up there, or in an entry.
+    assert findings("two", "call smooth(a, fixed)\n") == [
+        ("CALL boundary(a)", ["sweeps::fixed", "sweeps::halo"], "leave")]
+    # smooth itself is given to a procedure, which may call it with anything.
+    (text, calls, _access), = findings("handed", "call apply(a, smooth)\n")[-1:]
+    assert (text, calls) == ("CALL boundary(a)", ["$unresolved_procedure::sweeps::smooth::boundary"])

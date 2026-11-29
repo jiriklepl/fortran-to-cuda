@@ -617,7 +617,9 @@ call through a type-bound procedure counts as a call of every procedure
 bound under that name in the declared type of the object, in the types it
 extends and in the types that extend it (in every type of the sources where
 the object is a component), and an array it passes is changed only if one of
-them may change it. An array that no entry keeps does not count, however the
+them may change it. A call through a dummy procedure counts as a call of
+each procedure that the calls of its own procedure give it: the sources are
+the whole application, so all those calls are in them. An array that no entry keeps does not count, however the
 statement uses it. A dummy array counts whatever it
 is called, since the array it is associated with may be kept on the device
 under another name; the generated block asks the domain when it runs.
@@ -633,8 +635,9 @@ visible at the call under its own name is brought in by a `USE` in the
 generated block. Every value is published first where an array cannot be
 named there (it is private to its module, or a local name hides it), and
 where a call may reach a procedure of the sources that is not known: one
-through a dummy procedure, or a type-bound call whose bindings are not all
-found. A procedure that is not of the sources, an intrinsic or a library's,
+through a dummy procedure that some call gives more than the name of a
+procedure, or whose own procedure is itself handed on, or a type-bound call
+whose bindings are not all found. A procedure that is not of the sources, an intrinsic or a library's,
 sees only what it is handed. Where a called host procedure may deallocate a
 kept array, the stay on the device ends.
 
