@@ -14,6 +14,7 @@ from copy import copy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypedDict, overload
 
+from fparser.two import Fortran2003
 from fparser.two.utils import Base
 
 from compiler.frontend.syntax import children_of, declared_type, kind_of
@@ -206,11 +207,18 @@ def _element_field(analysis: SourceEffects, scope: Scope, node: Base) -> Compone
 
     The field of all elements is one array resource, ``objects%field``, with the
     shape and bounds of ``objects``. Its storage is strided through the array of
-    structures, which the ``element_field`` attribute tells consumers.
+    structures, which the ``element_field`` attribute tells consumers. A field
+    that is itself a vector of fixed size, ``objects(i)%vector`` or one element
+    of it, ``objects(i)%vector(k)``, is an array of two axes: the vector's
+    first, then that of ``objects``.
     """
     from dataclasses import replace
 
     reference, member = node.items
+    # The element of a vector field that the reference selects, where it selects one.
+    selected: tuple[Base, ...] = ()
+    if kind_of(member) == "Part_Ref":
+        member, selected = member.items[0], tuple(children_of(member.items[1]))
     root = analysis._binding(scope, reference.items[0])
     if root is None:
         raise CompilationError("source component object is unresolved: " + str(reference.items[0]))
@@ -220,18 +228,27 @@ def _element_field(analysis: SourceEffects, scope: Scope, node: Base) -> Compone
                                          + str(node))
     if root.attributes & {"pointer", "optional", "volatile", "asynchronous"}:
         raise CompilationError("source component object association or lifetime is uncertain: " + root.root)
-    field_binding, _ = _field_binding(analysis, root.declaring_scope or scope, root, str(member).lower(), node,
-                                      consumer_scope=scope)
-    if field_binding.rank or (field_binding.dtype, field_binding.kind) not in {("real", 4), ("real", 8),
-                                                                                ("integer", 4), ("logical", 4)}:
-        raise ComponentStorageUnsupported("an element field needs a scalar REAL, default INTEGER or default LOGICAL "
-                                          "component: " + str(node))
-    binding = replace(field_binding, name=root.name + "%" + str(member).lower(), rank=root.rank,
+    field_binding, field_scope = _field_binding(analysis, root.declaring_scope or scope, root, str(member).lower(),
+                                                node, consumer_scope=scope)
+    numeric = (field_binding.dtype, field_binding.kind)
+    vector = field_binding.rank == 1 and numeric in {("real", 4), ("real", 8), ("integer", 4)} \
+        and len(selected) <= 1 and not any(kind_of(item) == "Subscript_Triplet" for item in selected)
+    if not vector and (field_binding.rank or selected or numeric not in {("real", 4), ("real", 8), ("integer", 4),
+                                                                         ("logical", 4)}):
+        raise ComponentStorageUnsupported("an element field needs a REAL, default INTEGER or default LOGICAL "
+                                          "component that is a scalar or, but for LOGICAL, a vector: " + str(node))
+    # A vector field has its own axis ahead of the objects': every element of it, or the one selected.
+    own = (field_binding.lower_bounds, field_binding.lower_bound_nodes, field_binding.shape_nodes) if vector \
+        else ((), (), ())
+    binding = replace(field_binding, name=root.name + "%" + str(member).lower(), rank=root.rank + len(own[0]),
                       attributes=frozenset((field_binding.attributes | {"element_field"}) - {"allocatable"}),
-                      lower_bounds=root.lower_bounds, lower_bound_nodes=root.lower_bound_nodes,
-                      shape_nodes=root.shape_nodes)
+                      lower_bounds=(*own[0], *root.lower_bounds), lower_bound_nodes=(*own[1], *root.lower_bound_nodes),
+                      shape_nodes=(*own[2], *root.shape_nodes))
     binding.component_object = root
-    return ComponentAccess(binding, root, node, (str(member).lower(),), indices)
+    if vector and not selected:
+        upper = field_scope.constant(field_binding.shape_nodes[0].items[1])
+        selected = (Fortran2003.Subscript_Triplet(f"{field_binding.lower_bounds[0]}:{upper}"),)
+    return ComponentAccess(binding, root, node, (str(member).lower(),), (*selected, *indices))
 
 
 def component_access(analysis: SourceEffects, scope: Scope, node: Base) -> ComponentAccess | None:
@@ -249,7 +266,7 @@ def _component_access(analysis: SourceEffects, scope: Scope, node: Base) -> Comp
         return access(analysis, scope, node)
     # Resident entries bind a field of every element as one array; other consumers keep the boundary.
     if (getattr(analysis, "element_fields", False) and len(parts) == 2 and kind_of(parts[0]) == "Part_Ref"
-            and kind_of(parts[1]) == "Name"):
+            and kind_of(parts[1]) in {"Name", "Part_Ref"}):
         return _element_field(analysis, scope, node)
     if len(parts) < 2 or kind_of(parts[0]) != "Name":
         raise ComponentAccessUnsupported("source component needs one scalar variable object: " + str(node))

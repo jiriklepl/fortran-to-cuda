@@ -36,6 +36,19 @@ _VALUED_ELEMENTS = 16
 _CAPTURES = 64
 
 
+class _Text:
+    """Statements written as they are, in place of one statement of a tree that is only written out."""
+
+    def __init__(self, text: str):
+        self.text = text
+
+    def tofortran(self, tab: str = "", isfix: bool | None = None) -> str:
+        return "\n".join(tab + line for line in self.text.split("\n"))
+
+    def __str__(self) -> str:
+        return self.text
+
+
 @dataclass(frozen=True)
 class RegionExtraction:
     span: tuple[int, int]
@@ -1034,9 +1047,10 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
         if binding.attributes & {"pointer", "optional", "volatile", "asynchronous", "value"}:
             raise CompilationError("inline capture association is uncertain: " + binding.root)
         if _logical_field(binding):
-            # Its values come to the entry as the INTEGER words they are stored in, and are only read.
-            if binding.root in writes:
-                raise CompilationError("a LOGICAL field of a list is only read by an entry: " + binding.root)
+            # Its values come to the entry as the INTEGER words they are stored in: read as whether a word is
+            # not zero, and stored as one or zero.
+            if binding.rank != 1:
+                raise CompilationError("a LOGICAL field of a list is a scalar in each element: " + binding.root)
         elif (binding.dtype, binding.kind, binding.rank) == ("logical", 4, 0):
             # A default LOGICAL scalar comes to the entry converted to the entry's own kind, so it is only read.
             if binding.root in writes:
@@ -1092,6 +1106,8 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
                     raise CompilationError("inline helper arrays with lower bounds require element references")
     occupied.update(helper_names.values())
     section_variables: list[str] = []
+    # Flags that stand for LOGICAL fields in calls that may change them.
+    flag_variables: list[str] = []
     section_guards: list[str] = []
 
     def normalized_indices(name: str, indices: Sequence[Any], owner: Routine) -> list[str]:
@@ -1124,6 +1140,19 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
             rendered.append(f"({first}) - {lower} + 1 : ({last}) - {lower} + 1 : {stride}")
         return rendered
 
+    def stored_word(value: Base, owner: Routine) -> str | None:
+        """The word a LOGICAL field of one element of a list is stored in, as the entry names it; None otherwise."""
+        if kind_of(value) != "Data_Ref":
+            return None
+        try:
+            access = component_access(analysis, source_scope_for(analysis, value, owner.scope), value)
+        except CompilationError:
+            return None
+        if not _logical_field(access.binding) or access.binding.root not in captures or not access.indices:
+            return None
+        name = capture_names[access.binding.root]
+        return name + "(" + ",".join(normalized_indices(name, access.indices, owner)) + ")"
+
     @overload
     def transformed(value: Sequence[Any], owner: Routine = ...) -> Sequence[Any]: ...
 
@@ -1136,6 +1165,38 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
         if not isinstance(value, Base):
             return value
         kind = kind_of(value)
+        if kind == "Assignment_Stmt" and (word := stored_word(value.items[0], owner)) is not None:
+            # A LOGICAL field is stored as the word that is true or false.
+            return _Text(f"IF ({transformed(value.items[2], owner)}) THEN\n  {word} = 1\nELSE\n  {word} = 0\nEND IF")
+        if kind == "If_Stmt":
+            # An action that takes several statements needs the construct.
+            action = transformed(value.items[1], owner)
+            if isinstance(action, _Text):
+                return _Text(f"IF ({transformed(value.items[0], owner)}) THEN\n{action.tofortran('  ')}\nEND IF")
+            result = copy.copy(value)
+            result.items = (transformed(value.items[0], owner), action)
+            return result
+        if kind == "Call_Stmt":
+            helper, actuals = _helper_actuals(analysis, owner, value)
+            flags: dict[int, tuple[str, str, str]] = {}
+            for formal, actual in zip(helper.arguments if helper is not None else (), actuals, strict=False):
+                word = stored_word(actual, owner) if actual is not None else None
+                declared = helper.scope.bindings.get(formal) if helper is not None else None
+                if word is not None and (declared is None or declared.intent != "in"):
+                    flags[id(actual)] = (f"fort_region_flag_{len(flag_variables)}", word,
+                                         declared.intent if declared is not None and declared.intent else "inout")
+                    flag_variables.append(flags[id(actual)][0])
+            if flags:
+                # The call may change a LOGICAL field: it is given a flag of its own, which holds the field's
+                # value before the call unless the call only sets it, and whose value the field takes after.
+                arguments = copy.copy(value.items[1])
+                arguments.items = tuple(F.Name(flags[id(item)][0]) if id(item) in flags else transformed(item, owner)
+                                        for item in value.items[1].items)
+                call = copy.copy(value)
+                call.items = (F.Name(helper_names[helper.qualified]), arguments, *value.items[2:])
+                return _Text("\n".join([
+                    *(f"{flag} = ({word} /= 0)" for flag, word, intent in flags.values() if intent != "out"), str(call),
+                    *(f"IF ({flag}) THEN\n  {word} = 1\nELSE\n  {word} = 0\nEND IF" for flag, word, _ in flags.values())]))
         if kind == "Assignment_Stmt" and owner is routine:
             target = value.items[0]
             base = target.items[0] if kind_of(target) == "Part_Ref" else target
@@ -1215,14 +1276,16 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
             original_array = (analysis._binding(source_scope_for(analysis, arguments[0], owner.scope), arguments[0])
                               if arguments and kind_of(arguments[0]) in {"Name", "Data_Ref"} else None)
             if original_array is not None and _element_count(original_array, arguments[0]):
-                # Every element field has the extent of its array of derived type.
-                fields = sorted(name for root, name in capture_names.items()
+                # Every element field has the extent of its array of derived type, along its last axis: a
+                # vector field has its own axis ahead of it.
+                fields = sorted((name, captures[root].rank) for root, name in capture_names.items()
                                 if getattr(captures[root], "component_object", None) is not None
                                 and captures[root].component_object.root == original_array.root
                                 and "element_field" in captures[root].attributes)
                 if not fields:
                     raise CompilationError("SIZE of an array of derived type needs one of its fields in the region")
-                return F.Intrinsic_Function_Reference(f"SIZE({fields[0]})")
+                name, rank = fields[0]
+                return F.Intrinsic_Function_Reference(f"SIZE({name})" if rank == 1 else f"SIZE({name},{rank})")
             if original_array is None or original_array.root not in captures or not original_array.rank:
                 raise CompilationError("inline array inquiry requires an original array descriptor")
             name = capture_names[original_array.root]
@@ -1323,6 +1386,7 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
             text = "\n".join(lines)
         body.append(text)
     declarations += ["integer :: " + name for name in section_variables]
+    declarations += ["logical :: " + name for name in flag_variables]
     runtime_guards = tuple(dict.fromkeys((*runtime_guards, *section_guards)))
     helper_sources: list[str] = []
     for qualified, helper in helpers.items():

@@ -251,6 +251,59 @@ def test_a_point_loop_that_skips_points_and_iterates_a_counted_loop_is_an_entry(
     assert "real(5 + EXP(- 0.6931471805599453_8), 8)" in text[text.index("fort_device_run("):]
 
 
+# The same wall law over points that keep a mean velocity: a vector field that a called procedure relaxes, and a
+# LOGICAL field that says whether it has one yet, which the procedure sets.
+VECTORS = WALLS.replace("  real(knd) :: distx, disty, distz, ustar\n",
+                        "  real(knd) :: distx, disty, distz, ustar\n  real(knd) :: mean(3) = 0\n"
+                        "  logical :: seen = .false.\n").replace(
+    "  vel = [u(xi), 0.5_knd * u(xi), 0._knd]\n",
+    "  vel = [u(xi), 0.5_knd * u(xi), 0._knd]\n  call relax(points(i)%mean, points(i)%seen, vel)\n"
+    "  if (points(i)%seen) vel = points(i)%mean\n  if (vel(1) > 1.45_knd) points(i)%seen = .false.\n").replace(
+    "  visc(i) = wall\n", "  visc(i) = wall + points(i)%mean(2)\n").replace(
+    "subroutine counted(wall)\n", """subroutine relax(mean, seen, vel)
+real(knd), intent(inout) :: mean(3)
+logical, intent(inout) :: seen
+real(knd), intent(in) :: vel(3)
+if (seen) then
+  mean = mean + 0.25_knd * (vel - mean)
+else
+  mean = vel
+  seen = .true.
+end if
+end subroutine
+
+subroutine counted(wall)
+""")
+assert (VECTORS.count("mean(3)"), VECTORS.count("points(i)%mean"), VECTORS.count("points(i)%seen")) == (2, 3, 3)
+
+
+def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_procedure_may_change(tmp_path):
+    source = tmp_path / "walls.f90"
+    source.write_text(VECTORS)
+    prepared = prepare(ResidentProject((source,), (Selection("all", ("walls::viscs",), minimum_nests=1),)),
+                       tmp_path / "prepared", fortran=required_fortran())
+    summary, = prepared["selections"]
+    assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
+    text = Path(prepared["sources"][0]["resident"]).read_text()
+    # The field is bound with the number of values each point holds, and its own lower bound comes first.
+    assert ("bind_field(c_loc(points(lbound(points,1))%mean), &\n"
+            "          int(storage_size(points)/8,c_size_t),size(points,kind=c_size_t),FORT_SCOPE_REAL64, &\n"
+            "          .true.,origin='walls::viscs::points%mean', &\n"
+            "          extent=size(points(lbound(points,1))%mean,kind=c_size_t))") in text
+    assert "lbound(points(lbound(points,1))%mean,1)" in text
+    entry = Path(prepared["entries"][0]).parent.parent / "all-values"
+    region = next(entry.glob("*.f90")).read_text()
+    # The entry takes the field as an array of two axes, and the whole vector as a section along the first.
+    assert region.count("(:,:)") == 1
+    # The LOGICAL field is the words it is stored in: a flag of the entry's own stands for it in the call that
+    # may set it, and an assignment stores one or zero.
+    compact = region.replace("&", "").replace(" ", "").replace("\n", "")
+    assert "logical :: fort_region_flag_0\n" in region
+    assert compact.count("ELSEfort_region_field_") == 2
+    # The line may be continued anywhere: compare without its layout.
+    assert "(3)-fort_region_lb_fort_region_field_" in region.replace("&", "").replace(" ", "").replace("\n", "")
+
+
 MATRICES = """module sgs
 implicit none
 integer, parameter :: knd = 8

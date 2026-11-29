@@ -1044,7 +1044,8 @@ class _Lowerer:
             actual = bindings.get(name) if name is not None else None
             if type(actual_node).__name__ == "Actual_Arg_Spec" or (name is None and not callee.pure):
                 raise CompilationError("call arguments must be positional whole variables for non-pure helpers", location)
-            if expected.rank and actual is None and expected.bounds and expected.intent == "in" \
+            section = expected.intent in {"out", "inout"} and callee.pure and type(actual_node).__name__ == "Part_Ref"
+            if expected.rank and actual is None and expected.bounds and (expected.intent == "in" or section) \
                     and type(actual_node).__name__ != "Actual_Arg_Spec":
                 # An expression for a fixed INTENT(IN) array, such as an array constructor: its values go into
                 # an array of the dummy's shape first.
@@ -1054,8 +1055,19 @@ class _Lowerer:
                         or value.dtype is not expected.dtype:
                     raise CompilationError(f"type or shape mismatch for argument {formal} of {callee.name}", location)
                 prelude.extend(prefix)
-                prelude.extend(Assignment(Reference(element), item, location)
-                               for element, item in zip(copy.elements, value.elements, strict=True))
+                if section:
+                    # A section of an array for a dummy the helper may change: the helper works on a copy of its
+                    # elements, each of which goes back to its element after the call, like one element does.
+                    array = str(actual_node.items[0]).lower()
+                    elements = [item for item in value.elements if isinstance(item, ArrayAccess)]
+                    if len(elements) != len(value.elements) or declarations[array].intent == "in" \
+                            or declarations[array].constant or any(item.symbol.intent == "in" for item in elements):
+                        raise CompilationError(f"writable argument {formal} of {callee.name} aliases a read-only variable",
+                                               location)
+                    copied.extend(zip(elements, copy.elements, strict=True))
+                if expected.intent != "out":
+                    prelude.extend(Assignment(Reference(element), item, location)
+                                   for element, item in zip(copy.elements, value.elements, strict=True))
                 actual = copy
             if expected.rank:
                 if actual is None or not actual.rank:

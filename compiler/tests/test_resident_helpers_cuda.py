@@ -7,7 +7,7 @@ import pytest
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import cuda_toolchain
-from compiler.tests.test_resident_helpers import COUNTED, WALLS
+from compiler.tests.test_resident_helpers import COUNTED, VECTORS, WALLS
 
 pytestmark = pytest.mark.cuda
 
@@ -43,12 +43,14 @@ end program
 """
 
 
-@pytest.mark.parametrize("walls", [WALLS, COUNTED], ids=["capped", "counted"])
+@pytest.mark.parametrize("walls", [WALLS, COUNTED, VECTORS], ids=["capped", "counted", "vectors"])
 def test_the_wall_law_runs_on_the_device_with_the_host_results(tmp_path, walls):
     nvcc, host, fortran, architecture = cuda_toolchain()
     module, source = tmp_path / "walls.f90", tmp_path / "law.f90"
     module.write_text(walls)
-    source.write_text(MAIN)
+    # Where the points keep a mean velocity, what the three steps left of it is printed too.
+    source.write_text(MAIN.replace("  !$fort close\n", "  print '(3es25.17)', points(7)%mean, points(64)%mean\n  print *, count(points%seen)\n"
+                                   "  !$fort close\n") if walls is VECTORS else MAIN)
     project = ResidentProject((module, source), (Selection("all", ("walls::viscs",), minimum_nests=1),))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     binaries = build(prepared, tmp_path / "built", name="law", programs={"law": source}, fortran=fortran,

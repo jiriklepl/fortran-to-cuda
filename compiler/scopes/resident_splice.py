@@ -125,7 +125,13 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain
         # The array as the nests name it: a USE may have renamed it, and its own name may be another's here.
         owner = spelled.get(parameter["resource"].split("%", 1)[0], declared.split("%", 1)[0])
         name = owner + declared[len(declared.split("%", 1)[0]):]
-        if parameter["lower_bound_dimension"] is not None:
+        # A vector field of the elements has its own axis ahead of the elements'.
+        vector = element and binding["rank"] == 2
+        first = f"{owner}(lbound({owner},1))%{name.split('%', 1)[1]}" if element else ""
+        if parameter["lower_bound_dimension"] is not None and vector:
+            actual[parameter["name"]] = f"lbound({first},1)" if parameter["lower_bound_dimension"] == 1 \
+                else f"lbound({owner},1)"
+        elif parameter["lower_bound_dimension"] is not None:
             actual[parameter["name"]] = f"lbound({owner},{parameter['lower_bound_dimension']})"
         elif parameter["rank"] and (handle := _held(held, region["procedure"], declared.lower())) is not None:
             actual[parameter["name"]] = handle
@@ -140,11 +146,11 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain
                 if kind is None:
                     raise ValueError("Unsupported resident field ABI: " + str(binding))
                 kinds.add(kind)
-                member = name.split("%", 1)[1]
                 registration.append(
-                    f"        {handle}={domain.object}%bind_field(c_loc({owner}(lbound({owner},1))%{member}), &\n"
+                    f"        {handle}={domain.object}%bind_field(c_loc({first}), &\n"
                     f"          int(storage_size({owner})/8,c_size_t),size({owner},kind=c_size_t),{kind}, &\n"
-                    f"          {'.true.' if parameter['resource'] in written else '.false.'},origin='{origin}')")
+                    f"          {'.true.' if parameter['resource'] in written else '.false.'},origin='{origin}'"
+                    + (f", &\n          extent=size({first},kind=c_size_t))" if vector else ")"))
                 continue
             method = _BIND.get((binding["type"], binding["kind"]))
             if method is None:

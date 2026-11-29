@@ -582,57 +582,71 @@ contains
 
   ! Bind one field of every element of a rank-one array of derived type.
   ! first is the address of the field in the first element, stride the size of
-  ! one element in bytes. The values are copied from the structures when the
-  ! field is first bound and stay bound until the next publication.
-  function bind_field(self, first, stride, count, element_type, writing, origin) result(handle)
+  ! one element in bytes. A field that is a vector has extent values in each
+  ! element and is bound as an array of two axes, the vector's first. The
+  ! values are copied from the structures when the field is first bound and
+  ! stay bound until the next publication.
+  function bind_field(self, first, stride, count, element_type, writing, origin, extent) result(handle)
     class(resident_domain), intent(inout) :: self
     type(c_ptr), intent(in) :: first
     integer(c_size_t), intent(in) :: stride, count
     integer(c_int), intent(in) :: element_type
     logical, intent(in) :: writing
     character(*), optional, intent(in) :: origin
+    integer(c_size_t), optional, intent(in) :: extent
     integer(c_int64_t) :: handle
     type(field_mirror) :: item
+    ! The values of the field in one element, and the bytes of one value.
+    integer(c_size_t) :: each, one
     ! Memory one binding may set aside while it looks for a block no registration covers.
     integer(c_size_t), parameter :: avoided_limit=1073741824_c_size_t
     integer(c_size_t) :: set_aside
     logical :: collision
     integer :: i
     if (.not. self%active) error stop 'field binding outside a storage epoch'
-    if (count==0 .or. .not. c_associated(first)) error stop 'invalid or empty resident field'
+    each=1
+    if (present(extent)) each=extent
+    if (count==0 .or. each==0 .or. .not. c_associated(first)) error stop 'invalid or empty resident field'
+    select case(element_type)
+    case(FORT_SCOPE_INTEGER32, FORT_SCOPE_REAL32)
+      one=4
+    case(FORT_SCOPE_REAL64)
+      one=8
+    case default
+      error stop 'unsupported resident field type'
+    end select
     if (.not. allocated(self%mirrors)) allocate(self%mirrors(0))
     item%first=transfer(first,item%first)
     do i=1,size(self%mirrors)
       if (self%mirrors(i)%first/=item%first) cycle
       if (self%mirrors(i)%stride/=stride .or. self%mirrors(i)%count/=count .or. &
-          self%mirrors(i)%element_type/=element_type) error stop 'field layout changed inside an epoch'
+          self%mirrors(i)%element_type/=element_type .or. self%mirrors(i)%bytes/=one*each) &
+        error stop 'field layout changed inside an epoch'
       self%mirrors(i)%written=self%mirrors(i)%written .or. writing
       handle=self%mirrors(i)%handle
       return
     enddo
     item%stride=stride; item%count=count; item%element_type=element_type; item%written=writing
-    select case(element_type)
-    case(FORT_SCOPE_INTEGER32, FORT_SCOPE_REAL32)
-      item%bytes=4
-    case(FORT_SCOPE_REAL64)
-      item%bytes=8
-    case default
-      error stop 'unsupported resident field type'
-    end select
+    item%bytes=one*each
     if (stride<item%bytes) error stop 'invalid resident field stride'
     set_aside=0
     do
       select case(element_type)
       case(FORT_SCOPE_INTEGER32)
-        allocate(item%integers(count))
+        allocate(item%integers(count*each))
       case(FORT_SCOPE_REAL32)
-        allocate(item%singles(count))
+        allocate(item%singles(count*each))
       case default
-        allocate(item%doubles(count))
+        allocate(item%doubles(count*each))
       end select
       call copy_field(item,.true.)
-      item%handle=self%register_storage(mirror_address(item),[count],[1_c_int64_t],element_type,item%bytes, &
-                                        .true.,.false.,origin,collision)
+      if (present(extent)) then
+        item%handle=self%register_storage(mirror_address(item),[each,count],[1_c_int64_t,1_c_int64_t], &
+                                          element_type,one,.true.,.false.,origin,collision)
+      else
+        item%handle=self%register_storage(mirror_address(item),[count],[1_c_int64_t],element_type,one, &
+                                          .true.,.false.,origin,collision)
+      endif
       if (.not. collision) exit
       ! The allocator returned memory that is still registered for an array its
       ! owner has freed. The copy is the domain's own, so it can live anywhere:
