@@ -69,8 +69,8 @@ def test_each_call_becomes_the_statements_its_arguments_select():
 
 
 @pytest.mark.parametrize(("old", "new", "reason"), [
-    ("u(-1:), v(-1:), w(0:)", "u(0:), v(-1:), w(0:)", "u is not a whole array declared with the bounds of a"),
-    ("    call edge(u, 1)\n", "    call edge(u(:), 1)\n", "u(:) is not a whole array declared with the bounds of a"),
+    ("    call edge(u, 1)\n", "    call edge(u(1:), 1)\n", "u(1 :) is less than whole lines of u"),
+    ("    call edge(u, 1)\n", "    call edge(u + 1, 1)\n", "u + 1 is not a whole array declared with the bounds of a"),
     ("    call edge(u, 1)\n", "    call edge(u, component=1)\n", "the arguments are not all given, by position"),
     ("    integer, intent(in) :: component\n", "    integer :: component\n",
      "its scalar argument component is not INTENT(IN)"),
@@ -86,6 +86,59 @@ def test_a_call_that_text_substitution_would_not_reproduce_stays_a_call(old, new
     assert "reason" in records[0]
     assert reason in records[0]["reason"]
     assert "call edge(u" in text
+
+
+LINES = """module halos
+  implicit none
+  integer :: n
+contains
+  subroutine sweep(u, total)
+    real, intent(inout) :: u(0:, -2:, :)
+    real, intent(inout) :: total(:)
+    integer :: j, k
+    do k = 1, n
+      do j = 1, n
+        call line(u(:, j, k), total, k)
+      end do
+    end do
+  contains
+    subroutine line(a, sums, k)
+      real, intent(inout) :: a(-1:)
+      real, intent(inout) :: sums(0:)
+      integer, intent(in) :: k
+      integer :: i
+      do i = 1, n
+        if (a(i) < 0) cycle
+        a(i) = a(i - 1) + sum(a(i:)) + sum(a)
+        sums(k - 1) = sums(k - 1) + size(a) + maxval(sums(:k))
+      end do
+    end subroutine line
+  end subroutine sweep
+end module halos
+"""
+
+
+def test_a_dummy_that_takes_its_shape_from_the_call_is_written_as_the_elements_it_stands_for():
+    text, records = inline_calls(LINES, ["halos::sweep"], ["*::line"])
+    # The internal procedure is the caller's own, and its CYCLE goes on in its own loop.
+    assert records == [{"caller": "halos::sweep", "callee": "halos::sweep::line", "line": 11, "inlined": True}]
+    body = text[text.index("    do k = 1, n\n"):text.index("  contains\n    subroutine line")]
+    # A line of the field: the dummy's subscript, moved by the two lower bounds, stands where the call has the
+    # colon, in an element, in a section and in the whole of it.
+    assert "          if (u(fort_inl1_i - (-1) + (0), j, k) < 0) cycle\n" in body
+    assert ("          u(fort_inl1_i - (-1) + (0), j, k) = u(fort_inl1_i - 1 - (-1) + (0), j, k)"
+            " + sum(u(fort_inl1_i - (-1) + (0):, j, k)) + sum(u(:, j, k))\n") in body
+    # A whole array with another lower bound.
+    assert ("          total(k - 1 - (0) + (1)) = total(k - 1 - (0) + (1)) + size(u(:, j, k))"
+            " + maxval(total(:k - (0) + (1)))\n") in body
+    # The array is the caller's with the dummy's bounds: its name is all that changes.
+    same = LINES.replace("u(0:, -2:, :)", "u(-1:, -2:, :)")
+    text, _records = inline_calls(same, ["halos::sweep"], ["*::line"])
+    assert "          if (u(fort_inl1_i, j, k) < 0) cycle\n" in text
+    # The line has the field's bounds, not those the dummy would have.
+    asked = LINES.replace("        if (a(i) < 0) cycle\n", "        if (i == ubound(a, 1)) cycle\n")
+    text, records = inline_calls(asked, ["halos::sweep"], ["*::line"])
+    assert (text, records[0]["reason"]) == (asked, "the bounds of a are asked for")
 
 
 def test_an_argument_the_statements_change_is_not_substituted():

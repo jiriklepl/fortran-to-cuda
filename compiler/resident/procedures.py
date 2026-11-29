@@ -6,7 +6,7 @@ lines of the text it was parsed from; none changes a tree.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any
@@ -190,6 +190,54 @@ def renamed_lines(lines: Iterable[str], mapping: Mapping[str, str]) -> list[str]
             cursor = literal.end()
         renamed.append("".join(parts) + names(code[cursor:]) + comment + "\n")
     return renamed
+
+
+class Code:
+    """The code of some lines without their comments, as one text in which places are found and changed."""
+
+    def __init__(self, lines: Sequence[str]):
+        parts = [_strip_inline_comment(line.rstrip("\n")) for line in lines]
+        self.comments = [comment for _code, comment in parts]
+        self.text = "\n".join(code for code, _comment in parts)
+        # Character constants hold no names: found places are those of the code around them.
+        self.masked = "\n".join(_CHARACTER_LITERAL.sub(lambda match: " " * len(match.group(0)), code)
+                                for code, _comment in parts)
+        self.edits: list[tuple[int, int, int, str]] = []
+
+    def closing(self, opening: int) -> int:
+        """The place of the parenthesis that closes the one at ``opening``."""
+        depth = 0
+        for place in range(opening, len(self.masked)):
+            depth += (self.masked[place] == "(") - (self.masked[place] == ")")
+            if depth == 0:
+                return place
+        raise ValueError("A parenthesis is not closed in the lines of one statement")
+
+    def after(self, place: int) -> int:
+        """The first place at or after ``place`` that holds more than a blank."""
+        while place < len(self.masked) and self.masked[place] in " \t":
+            place += 1
+        return place
+
+    def statement_end(self, place: int) -> int:
+        """Where the code of the statement that holds ``place`` ends, behind its continuation lines."""
+        while True:
+            end = self.masked.find("\n", place)
+            if end < 0:
+                return len(self.masked.rstrip())
+            if not self.masked[place:end].rstrip().endswith("&"):
+                return place + len(self.masked[place:end].rstrip())
+            place = end + 1
+
+    def change(self, first: int, last: int, text: str, order: int = 0) -> None:
+        """Put ``text`` in place of what stands from ``first`` to ``last``; at one place, a lower ``order`` comes first."""
+        self.edits.append((first, last, order, text))
+
+    def lines(self) -> list[str]:
+        text = self.text
+        for first, last, _order, replacement in sorted(self.edits, reverse=True):
+            text = text[:first] + replacement + text[last:]
+        return [code + comment + "\n" for code, comment in zip(text.split("\n"), self.comments, strict=True)]
 
 
 def _extract_dimension(attrs: str) -> tuple[str | None, str]:

@@ -543,11 +543,14 @@ Each call to them from the selection's procedures is replaced by the callee's
 statements (`compiler.resident.inlining`), before the assumed conditions are
 folded, so the nests of the calls stand in the caller and are grouped like its
 own. The replacement is text substitution and is made only where that is
-exact: caller and callee are in one module; the callee has nothing but
-declarations of its dummies and plain scalar locals, and statements without
-RETURN; each array dummy gets a whole array declared with the same bounds;
-each scalar dummy is INTENT(IN) and gets something the statements do not
-change. A constant argument decides the callee's branches on it, a local that
+exact: caller and callee are in one module, or the callee is an internal
+procedure of the caller; the callee has nothing but declarations of its
+dummies and plain scalar locals, and statements without RETURN; each array
+dummy gets a whole array declared with the same bounds, or, where it takes
+its shape from the call (`a(:)`, `a(-2:)`), a whole array or whole lines of
+one, such as `u(:,j,k)`, with every subscript of the dummy written as the
+element it stands for; each scalar dummy is INTENT(IN) and gets something the
+statements do not change. A constant argument decides the callee's branches on it, a local that
 is assigned once from unchanged values is replaced by its value, and the
 callee's OpenMP directives go the way of the caller's. A call that does not
 fit stays a call; `prepared.json` lists each one under `inlined`.

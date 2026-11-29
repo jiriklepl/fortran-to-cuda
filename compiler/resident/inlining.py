@@ -10,11 +10,15 @@ grouping and the dependence proof decide what runs together.
 The replacement is exact text substitution, so it is made only where that is
 the whole story of the call:
 
-* caller and callee are procedures of the same module, and the callee has no
-  USE statements, internal procedures, RETURN or labelled statements;
+* caller and callee are procedures of the same module, or the callee is an
+  internal procedure of the caller, and the callee has no USE statements,
+  internal procedures, RETURN or labelled statements;
 * the callee declares only its dummies and scalar locals without attributes;
 * each array dummy gets a whole array whose declared bounds in the caller are
-  those of the dummy, so every subscript means the same element;
+  those of the dummy, so every subscript means the same element; or, where
+  the dummy takes its shape from the actual argument, a whole array or its
+  lines, such as ``u(:,j,k)``: each subscript is then written as the element
+  of the array it stands for;
 * each scalar dummy is INTENT(IN), is not assigned, and gets a name, a
   constant or an expression that the callee's statements do not change.
 
@@ -30,6 +34,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from types import MappingProxyType
 from typing import TypedDict
@@ -38,6 +43,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import kind_of, parse_fortran, part_of
 from compiler.resident.procedures import (
+    Code,
     Declaration,
     Procedure,
     declarations_end,
@@ -133,8 +139,11 @@ class _Callee:
         passed: set[str] = set()
         for item in walk(self.execution):
             kind = kind_of(item)
-            if kind in {"Return_Stmt", "Stop_Stmt", "Goto_Stmt", "Cycle_Stmt", "Exit_Stmt"}:
+            if kind in {"Return_Stmt", "Stop_Stmt", "Goto_Stmt"}:
                 self.reason = "it has a " + kind.removesuffix("_Stmt").upper() + " statement"
+            if kind in {"Cycle_Stmt", "Exit_Stmt"} and item.items[1] is not None:
+                # One without a name goes on in a loop of the callee's own, wherever its statements stand.
+                self.reason = "it has a " + kind.removesuffix("_Stmt").upper() + " statement that names a loop"
             if getattr(getattr(item, "item", None), "label", None) is not None:
                 self.reason = "it has a labelled statement"
             if kind == "Assignment_Stmt" and kind_of(item.items[0]) == "Name":
@@ -150,6 +159,129 @@ class _Callee:
         if self.reason is None and scalar_dummies & assigned:
             self.reason = "it changes a scalar argument"
         self.locals = {name: dtype for name, (dtype, _a, _b, _i) in self.declared.items() if name not in self.dummies}
+
+
+@dataclass
+class _Placed:
+    """Where the elements of an array dummy are: in ``base``, at its ``subscripts``.
+
+    A subscript is the text the call gives, or None for a dimension that the
+    dummy runs over; ``lowers`` holds, for each of those, the lower bound of
+    the dummy and of the array there.
+    """
+
+    base: str
+    subscripts: list[str | None]
+    lowers: list[tuple[str, str]]
+
+
+def _top_level(text: str, separator: str) -> list[tuple[int, int]]:
+    """The places of the parts of ``text`` that ``separator`` divides outside parentheses."""
+    parts: list[tuple[int, int]] = []
+    depth = start = 0
+    for place, character in enumerate(text):
+        depth += (character in "([") - (character in ")]")
+        if character == separator and depth == 0:
+            parts.append((start, place))
+            start = place + 1
+    return [*parts, (start, len(text))]
+
+
+def _lower_bounds(name: str, declaration: Declaration, assumed: bool = False) -> list[str] | None:
+    """The lower bound of each dimension of a declared array; with ``assumed``, None unless every extent is the actual's."""
+    _dtype, attributes, bounds, _initialized = declaration
+    if bounds is None:
+        return None
+    lowers: list[str] = []
+    for axis, (first, last) in enumerate(_top_level(bounds, ","), 1):
+        colons = _top_level(bounds[first:last], ":")
+        if len(colons) > 2 or (assumed and (len(colons) != 2 or bounds[colons[1][0] + first:last])):
+            return None
+        lower = bounds[first:last][colons[0][0]:colons[0][1]] if len(colons) == 2 else ""
+        if not lower and len(colons) == 2 and not assumed and re.search(r"\b(allocatable|pointer)\b", attributes):
+            lower = f"lbound({name},{axis})"
+        lowers.append(lower or "1")
+    return lowers
+
+
+def _placed(dummy: str, actual: Base, callee: _Callee, declared: Mapping[str, Declaration]) -> _Placed | str:
+    """Where a dummy that takes its shape from ``actual`` has its elements, or why the call cannot say."""
+    value = " ".join(str(actual).split())
+    refusal = f"{value} is not a whole array declared with the bounds of {dummy}"
+    lowers = _lower_bounds(dummy, callee.declared[dummy], assumed=True)
+    kind = kind_of(actual)
+    if lowers is None or kind not in {"Name", "Part_Ref"}:
+        return refusal
+    base = str(actual if kind == "Name" else actual.items[0])
+    mine = declared.get(base.lower())
+    own = _lower_bounds(base, mine) if mine is not None else None
+    if own is None:
+        return refusal
+    subscripts: list[str | None] = [None] * len(own)
+    if kind == "Part_Ref":
+        given = list(getattr(actual.items[1], "items", (actual.items[1],))) \
+            if kind_of(actual.items[1]) == "Section_Subscript_List" else [actual.items[1]]
+        if len(given) != len(own):
+            return refusal
+        for axis, item in enumerate(given):
+            if kind_of(item) == "Subscript_Triplet":
+                if any(part is not None for part in item.items):
+                    return f"{value} is less than whole lines of {base}"
+            elif any((found := declared.get(name)) is not None and found[2] is not None for name in names_in(item)):
+                return f"a subscript of {value} names an array"
+            elif set(names_in(item)) & callee.assigned:
+                return f"the statements change what the argument {value} names"
+            else:
+                subscripts[axis] = " ".join(str(item).split())
+    slots = [axis for axis, item in enumerate(subscripts) if item is None]
+    if len(slots) != len(lowers):
+        return refusal
+    return _Placed(base, subscripts, [(lower, own[axis]) for lower, axis in zip(lowers, slots, strict=True)])
+
+
+def _resubscripted(lines: Sequence[str], sections: Mapping[str, _Placed]) -> list[str] | str:
+    """The statements with each reference to an array dummy written as the elements it stands for.
+
+    Returns the reason instead where a reference asks for the dummy's own
+    bounds, which the array it stands for does not have.
+    """
+    code = Code(lines)
+    for dummy, placed in sections.items():
+        whole = placed.base + "(" + ", ".join(item or ":" for item in placed.subscripts) + ")"
+        for match in re.finditer(rf"(?i)(?<![\w%]){re.escape(dummy)}(?!\w)", code.masked):
+            following = code.after(match.end())
+            if code.masked[following:following + 1] != "(":
+                asked = re.search(r"(?i)(?<![\w%])(\w+)\s*\(\s*$", code.masked[:match.start()])
+                if asked is not None and asked.group(1).lower() in {"lbound", "ubound"}:
+                    return f"the bounds of {dummy} are asked for"
+                code.change(match.start(), match.end(), whole)
+                continue
+            closing = code.closing(following)
+            given = [(first + following + 1, last + following + 1)
+                     for first, last in _top_level(code.masked[following + 1:closing], ",")]
+            if len(given) != len(placed.lowers):
+                return f"{dummy} is not given a subscript for each dimension"
+            code.change(match.start(), match.end(), placed.base)
+            for (first, last), (lower, there) in zip(given, placed.lowers, strict=True):
+                if normalized(lower) == normalized(there):
+                    continue
+                # Each bound of a section, and the subscript of an element, moves with the lower bound.
+                for start, stop in _top_level(code.masked[first:last], ":")[:2]:
+                    if code.masked[first + start:first + stop].strip():
+                        end = first + start + len(code.masked[first + start:first + stop].rstrip())
+                        code.change(end, end, f" - ({lower}) + ({there})")
+            # The subscripts the call gives stand where the array has them.
+            order, position = 0, 0
+            for item in placed.subscripts:
+                if item is None:
+                    position += 1
+                    continue
+                order += 1
+                if position < len(given):
+                    code.change(given[position][0], given[position][0], item + ", ", order - len(placed.subscripts))
+                else:
+                    code.change(closing, closing, ", " + item, order)
+    return code.lines()
 
 
 def _converts_nothing(value: str, callee: _Callee, dtype: str, integers: Mapping[str, str],
@@ -244,14 +376,20 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
         execution = part_of(scope.node, "Execution_Part")
         if execution is None:
             continue
-        module = scope.qualified.split("::", 1)[0]
+        # A name is that of the innermost procedure that declares it: an internal procedure of the caller, of
+        # one of its hosts, or a procedure of the module.
+        parts = scope.qualified.split("::")
+        hosts = ["::".join(parts[:count]) for count in range(len(parts), 0, -1)]
         # A module's own arrays are whole arrays too; the caller's declarations come first.
-        declared = {**(declarations_of(scope.hosts[-1]) if scope.hosts else {}), **declarations_of(scope.node)}
+        declared: dict[str, Declaration] = {}
+        for host in (*reversed(scope.hosts), scope.node):
+            declared.update(declarations_of(host))
         added: list[str] = []
         for call in walk(execution):
             if kind_of(call) != "Call_Stmt":
                 continue
-            callee = available.get(module + "::" + str(call.items[0]).lower())
+            callee = next((found for host in hosts
+                           if (found := available.get(host + "::" + str(call.items[0]).lower())) is not None), None)
             if callee is None:
                 continue
             first, last = line_span(call)
@@ -265,6 +403,7 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
                                    or any(kind_of(item) == "Actual_Arg_Spec" for item in arguments)):
                 reason = "the arguments are not all given, by position"
             mapping: dict[str, str] = {}
+            sections: dict[str, _Placed] = {}
             facts: list[str] = []
             for dummy, actual in zip(callee.dummies, arguments, strict=False):
                 if reason is not None:
@@ -273,9 +412,18 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
                 value = " ".join(str(actual).split())
                 if bounds is not None:
                     mine = declared.get(value.lower())
-                    if kind_of(actual) != "Name" or mine is None or mine[2] != bounds:
-                        reason = f"{value} is not a whole array declared with the bounds of {dummy}"
-                    mapping[dummy] = value
+                    if kind_of(actual) == "Name" and mine is not None and mine[2] == bounds:
+                        mapping[dummy] = value
+                        continue
+                    placed = _placed(dummy, actual, callee, declared)
+                    if isinstance(placed, str):
+                        reason = placed
+                    elif kind_of(actual) == "Name" and all(
+                            normalized(lower) == normalized(there) for lower, there in placed.lowers):
+                        # The whole array, with the dummy's lower bounds: every reference means the same.
+                        mapping[dummy] = value
+                    else:
+                        sections[dummy] = placed
                 elif {name for name in names_in(actual)} & callee.assigned:
                     reason = f"the statements change what the argument {value} names"
                 else:
@@ -304,6 +452,14 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
             used = {name for name in fresh if any(re.search(rf"(?i)(?<![\w%]){re.escape(name)}(?!\w)", line)
                                                   for line in body_lines)}
             body_lines = renamed_lines(body_lines, {**{name: fresh[name] for name in used}, **mapping})
+            if sections:
+                # After the names of the callee are those of the caller: the call's subscripts are the caller's.
+                rewritten = _resubscripted(body_lines, sections)
+                if isinstance(rewritten, str):
+                    number -= 1
+                    records.append({**record, "reason": rewritten})
+                    continue
+                body_lines = rewritten
             added += [f"{callee.locals[name]} :: {fresh[name]}" for name in sorted(used)]
             edits.append((first, last, body_lines))
             records.append({**record, "inlined": True})
