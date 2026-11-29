@@ -1,4 +1,10 @@
-"""Prepare and check the pinned ELMM and PoisFFT sources every comparison builds from, without changing upstream checkouts."""
+"""Prepare and check the ELMM and PoisFFT sources a comparison builds from, without changing upstream checkouts.
+
+ELMM's description names the revision of each that it was written for. A
+checkout of that revision or of a descendant is taken as it is: the basis is
+a clean clone of the commit it stands at, and the receipt records that commit
+and the digest of every file, so that a result can be traced to its sources.
+"""
 from __future__ import annotations
 
 import argparse
@@ -11,8 +17,11 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import tomllib
+
 HERE = Path(__file__).resolve().parent
-DEFAULT_CONTRACT = HERE / "source_basis.json"
+# ELMM's description: the one place that says which revisions it is written for.
+DESCRIPTION = HERE.parent / "benchmarks/elmm/elmm.toml"
 
 
 def digest(path: str | Path) -> str:
@@ -28,34 +37,26 @@ def application_paths(app_root: Path) -> dict[str, Path]:
     return {"elmm": candidates[0], "PoisFFT": root / "PoisFFT"}
 
 
-def contract_path(paths: Mapping[str, Path], name: str) -> Path:
+def tracked_path(paths: Mapping[str, Path], name: str) -> Path:
+    """The file a ``repository/relative`` name stands for, inside that repository's checkout."""
     relative = Path(name)
     if relative.is_absolute() or ".." in relative.parts or len(relative.parts) < 2 or relative.parts[0] not in paths:
-        raise ValueError("invalid portable contract source: " + name)
+        raise ValueError("invalid application source name: " + name)
     path = (paths[relative.parts[0]] / Path(*relative.parts[1:])).resolve(strict=True)
     if not path.is_relative_to(paths[relative.parts[0]].resolve()):
-        raise ValueError("contract source escapes its application tree: " + name)
+        raise ValueError("application source escapes its tree: " + name)
     return path
 
 
-def verify_contract(app_root: Path, contract: Mapping[str, Any]) -> tuple[dict[str, Path], dict[str, str]]:
-    """Check every pinned source, include and build file hash of the source basis."""
-    paths = application_paths(app_root)
-    if contract.get("schema_version") != 2 or not contract.get("source_sha256"):
-        raise ValueError("unsupported or incomplete source basis")
-    hashes: dict[str, str] = {}
-    for table in ("source_sha256", "include_sha256", "build_sha256"):
-        for name, expected in contract[table].items():
-            path = contract_path(paths, name)
-            if digest(path) != expected:
-                raise ValueError("source basis hash mismatch: " + name)
-            hashes[str(path)] = expected
-    return paths, hashes
+def revisions(description: Path = DESCRIPTION) -> dict[str, dict[str, str]]:
+    """The repository and revision of each application source tree, as ELMM's description names them."""
+    inputs = tomllib.loads(description.read_text())["inputs"]
+    return {name: {"url": inputs[name]["url"], "revision": inputs[name]["revision"]} for name in ("elmm", "PoisFFT")}
 
 
-def repository_provenance(paths: Mapping[str, Path], contract: Mapping[str, Any],
+def repository_provenance(paths: Mapping[str, Path], described: Mapping[str, Mapping[str, str]],
                           command: Callable[..., tuple[str, float]]) -> dict[str, Any]:
-    """Require pinned pristine checkouts, including files the basis does not hash."""
+    """Require clean checkouts based on the described revisions; record what they hold."""
     repositories: dict[str, dict[str, Any]] = {}
     for name, root in paths.items():
         def git(*arguments: str) -> str:
@@ -65,8 +66,13 @@ def repository_provenance(paths: Mapping[str, Path], contract: Mapping[str, Any]
         if Path(git("rev-parse", "--show-toplevel")).resolve() != root.resolve():
             raise ValueError("application source must be its own Git checkout: " + name)
         revision = git("rev-parse", "--verify", "HEAD")
-        if revision != contract["repositories"][name]["revision"]:
-            raise ValueError("application repository revision mismatch: " + name)
+        base = described[name]["revision"]
+        try:
+            based = git("merge-base", base, "HEAD") == base
+        except RuntimeError:
+            based = False
+        if not based:
+            raise ValueError(f"application repository is not based on {base}: " + name)
         if git("status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=none"):
             raise ValueError("application repository has changed tracked inputs: " + name)
         # Include ignored files in this query. An ignored Fortran/include/build
@@ -80,27 +86,29 @@ def repository_provenance(paths: Mapping[str, Path], contract: Mapping[str, Any]
             omitted.append(relative)
         hashes: dict[str, str] = {}
         for relative in filter(None, git("ls-files", "-z").split("\0")):
-            path = contract_path(paths, name + "/" + relative)
+            path = tracked_path(paths, name + "/" + relative)
             if not path.is_file():
                 raise ValueError("unsupported tracked application input: " + name + "/" + relative)
             hashes[relative] = digest(path)
-        repositories[name] = {**contract["repositories"][name], "head": revision, "tracked_clean": True,
-                              "tracked_sha256": hashes, "omitted_untracked_artifacts": sorted(omitted)}
-    return {"schema_version": 1, "repositories": repositories}
+        repositories[name] = {**described[name], "head": revision, "at_revision": revision == base,
+                              "tracked_clean": True, "tracked_sha256": hashes,
+                              "omitted_untracked_artifacts": sorted(omitted)}
+    return {"schema_version": 2, "repositories": repositories}
 
 
 def preparation_receipt(root: Path) -> Path:
     return root.parent / (root.name + "-preparation.json")
 
 
-def prepare_application_basis(upstream_root: Path, destination: Path, *,
-                              contract_path: Path = DEFAULT_CONTRACT) -> Path:
-    """Create clean checkouts of the pinned revisions, or strictly validate existing ones.
+def prepare_application_basis(upstream_root: Path, destination: Path, *, description: Path = DESCRIPTION) -> Path:
+    """Create clean checkouts of the commits the upstream checkouts stand at, or validate existing ones.
 
+    Each must be the revision the description names or a descendant of it.
     The sources are the upstream ones, unchanged: both executables of a
-    comparison are built from them.
+    comparison are built from them. Changes that are not committed would not
+    be in a clone, so an upstream checkout that has some is refused.
     """
-    contract = json.loads(contract_path.read_text())
+    described = revisions(description)
     destination = destination.resolve()
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     environment.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
@@ -122,8 +130,7 @@ def prepare_application_basis(upstream_root: Path, destination: Path, *,
         return text.rstrip("\n")
 
     def validate() -> dict[str, Any]:
-        paths, _hashes = verify_contract(destination, contract)
-        return repository_provenance(paths, contract, command)
+        return repository_provenance(application_paths(destination), described, command)
 
     if destination.exists():
         validate()
@@ -137,15 +144,17 @@ def prepare_application_basis(upstream_root: Path, destination: Path, *,
     destination.mkdir(parents=True)
     receipt: dict[str, Any]
     receipt = {"schema_version": 2, "status": "in_progress", "no_builds_or_applications": True,
-               "recipe_sha256": digest(__file__), "contract_sha256": digest(contract_path), "commands": commands}
+               "recipe_sha256": digest(__file__), "description_sha256": digest(description), "commands": commands}
     try:
         for name, origin in upstream.items():
+            if git(origin, "status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=none"):
+                raise ValueError("application repository has changes that are not committed: " + name)
             target = destination / name
             command(["git", "-c", "core.hooksPath=/dev/null", "clone", "--no-checkout", "--no-hardlinks",
                      "--", origin, target])
-            git(target, "checkout", "--detach", contract["repositories"][name]["revision"])
+            git(target, "checkout", "--detach", git(origin, "rev-parse", "--verify", "HEAD"))
             if git(target, "status", "--porcelain=v1", "--untracked-files=all"):
-                raise ValueError("pinned upstream checkout is not clean")
+                raise ValueError("upstream checkout is not clean")
         receipt.update(status="prepared_clean_common_basis", repositories=validate())
     except BaseException as error:
         receipt.update(status="failed", error={"type": type(error).__name__, "message": str(error)})

@@ -196,8 +196,9 @@ A capped smoke run is not evidence of full-workload performance.
 
 ### Source basis
 
-Both executables are built from upstream ELMM
-`ddb426fca5b020216083f02a218292fea70c1df2` and the pinned PoisFFT. ELMM's
+Both executables are built from the same upstream ELMM and PoisFFT sources:
+by default the revisions the description names (ELMM
+`ddb426fca5b020216083f02a218292fea70c1df2`). ELMM's
 description changes one loop (its `[[patch]]`) in the copy it builds from: the sum of the pressure
 reference plane, which ELMM does with an OpenMP reduction whose result differs
 in rounding from run to run, is done by one thread, so that a native run
@@ -205,9 +206,14 @@ repeats itself (the `native-repeat` diagnostic checks that). The resident
 executable computes the same sum on the device in a fixed order of its own.
 The fields of the two executables are compared with the tolerances described
 above, not bit for bit.
-`containers/source_basis.json` pins the repository revisions and the hashes of
-the reviewed sources, includes and build files; drift in the sources or in that
-file fails before the build. The `channel-simple` input records its cloud
+ELMM's description (`benchmarks/elmm/elmm.toml`) names the revision of each
+source tree it is written for, and a checkout of that revision or of a
+descendant is accepted as it is. The comparison builds from a clean clone of
+the commit the checkout stands at, and its receipt records that commit and
+the digest of every tracked file, so a result can be traced to its sources;
+changes that are not committed are refused, because the clone would leave them
+out. What a newer revision costs shows in the preparation, which compares what
+it yields with the description's record. The `channel-simple` input records its cloud
 repository revision and parser conversions in `cases/channel-simple/origin.json`.
 
 The comparison checks the sources out under `WORK_DIR/resident/application-basis`.
@@ -219,9 +225,9 @@ read-only inputs:
     --upstream-root "$DEPS_ROOT" --output out/applications
 ```
 
-It creates clean ELMM/PoisFFT Git siblings at the pinned revisions and records
+It creates clean ELMM/PoisFFT Git siblings at the commits the checkouts stand at and records
 every command in `OUTPUT-preparation.json` beside them. Reusing a destination
-validates its pinned revisions and all tracked inputs; dirty or unexpected
+validates that each is still based on its described revision and clean; dirty or unexpected
 sources are rejected, never reset.
 
 
