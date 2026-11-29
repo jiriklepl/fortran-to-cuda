@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.scopes.resident_entries import compile_resident_entry, export_resident_entries, pass_scalars_by_value
 from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
 pytestmark = pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
@@ -236,3 +237,48 @@ def test_a_short_module_array_that_nests_only_read_is_given_to_the_entry_as_its_
                   if "kinds" in text)
     assert "integer :: kinds(1:2)\n" in region
     assert "kinds(1) = fort_region_value_1\nkinds(2) = fort_region_value_2\n" in region
+
+
+LIMITS = """module m
+integer :: lim(3), kinds(2)
+contains
+subroutine s(a)
+real(8), intent(inout) :: a(:,:,:)
+integer :: i, j, k
+do k = 1, size(a, 3)
+  do j = 1, BOUND
+    do i = 1, size(a, 1)
+      if (wall(i)) a(i,j,k) = a(i,j,k) + 1
+    end do
+  end do
+end do
+end subroutine
+pure logical function wall(i)
+integer, intent(in) :: i
+wall = kinds(1) == 1 .and. i > lim(1)
+end function
+pure integer function upto(k)
+integer, intent(in) :: k
+upto = lim(2) + k
+end function
+end module
+"""
+
+
+@pytest.mark.parametrize(("bound", "loops"), [("size(a, 2)", "i,j,k"), ("lim(k)", None), ("upto(k)", "k")])
+def test_the_values_of_a_module_array_are_set_where_all_the_loops_can_still_run_at_once(tmp_path, bound, loops):
+    source = tmp_path / "m.f90"
+    source.write_text(LIMITS.replace("BOUND", bound))
+    exported = export_resident_entries([source], ["m::s"], tmp_path / "exported")
+    assert not exported["rejected"]
+    entry, = pass_scalars_by_value(exported, tmp_path / "values")["entries"]
+    text = Path(entry["input_path"]).read_text()
+    values = "kinds(1) = fort_region_value_1\n"
+    # A statement between two loops leaves the outer one alone to run in parallel: the values are set in the
+    # innermost loop, unless a loop on the way needs them for its bounds, in what it reads or in what it calls.
+    before = text[:text.index(values)].rstrip().splitlines()[-1].strip()
+    assert before.startswith("DO i = 1" if loops == "i,j,k" else "DO k = 1")
+    if loops is None:
+        return  # A loop whose bound is an element that changes from one iteration to the next is not compiled.
+    report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "entry")
+    assert f"schedule fastest-first [{loops}]" in report["execution_plan"]

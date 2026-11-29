@@ -1406,18 +1406,32 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
     for (loop, _, _), original in zip(normalized, loops, strict=True):
         text = str(transformed(loop))
         # An array of a module may be named only in what the nest calls: every nest is given its values.
-        given = [f"{element.name} = {capture_names[element.root]}" for root, (array, values) in sorted(valued.items())
-                 for element in values
-                 if root in module_values or re.search(rf"(?i)(?<![\w%]){re.escape(array.name)}(?!\w)", text)]
+        filled = [(array, values) for root, (array, values) in sorted(valued.items())
+                  if root in module_values or re.search(rf"(?i)(?<![\w%]){re.escape(array.name)}(?!\w)", text)]
+        given = [f"{element.name} = {capture_names[element.root]}" for _array, values in filled for element in values]
         if id(original) in undefined or given:
             lines = text.split("\n")
             opening = next(index for index, line in enumerate(lines) if re.match(r"(?i)\s*do\b", line))
             zero = {binding.root: ".false." if binding.dtype == "logical" else "0"
                     for binding in undefined.get(id(original), ())}
-            lines[opening + 1:opening + 1] = [
-                f"{name} = {zero[binding.root]}" for binding in sorted(undefined.get(id(original), ()),
-                                                                     key=lambda item: item.name)
-                for name in _element_names(routine, binding)] + given
+            first = [f"{name} = {zero[binding.root]}" for binding in sorted(undefined.get(id(original), ()),
+                                                                             key=lambda item: item.name)
+                     for name in _element_names(routine, binding)]
+            # A statement between two loops leaves only the outer one to run its iterations at once. The values
+            # given never change, so where nothing else stands there the innermost of the loops that follow one
+            # another sets them, as long as none of those loops reads the arrays for its bounds, itself or in
+            # a procedure it calls. (An element that is the same for the whole nest is a scalar of its own
+            # there, see ``_as_values``.)
+            inner = opening
+            named = re.compile("(?i)(?<![\\w%])(?:fort_helper_\\d+|" + "|".join(
+                re.escape(array.name) for array, _ in filled) + ")(?!\\w)") if filled else None
+            if not first and named is not None:
+                for index in range(opening + 1, len(lines)):
+                    if re.match(r"(?i)\s*do\b", lines[index]) and not named.search(lines[index]):
+                        inner = index
+                    elif lines[index].strip() and not lines[index].lstrip().startswith("!"):
+                        break
+            lines[inner + 1:inner + 1] = first + given
             text = "\n".join(lines)
         body.append(text)
     declarations += ["integer :: " + name for name in section_variables]
