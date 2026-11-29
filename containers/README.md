@@ -42,9 +42,9 @@ USER=$(id -un)
 export DEPS_ROOT=/work/$USER/elmm-deps
 mkdir -p "$DEPS_ROOT"
 git clone https://bitbucket.org/LadaF/elmm.git "$DEPS_ROOT/elmm"
-git -C "$DEPS_ROOT/elmm" checkout --detach ddb426fca5b020216083f02a218292fea70c1df2
+git -C "$DEPS_ROOT/elmm" checkout --detach a2f92542a776a8c7090dc4a43fd8b2ddf1818acf
 git clone https://github.com/LadaF/PoisFFT.git "$DEPS_ROOT/PoisFFT"
-git -C "$DEPS_ROOT/PoisFFT" checkout --detach 256a2338254c08f611881b2df5e72bdfa73bc257
+git -C "$DEPS_ROOT/PoisFFT" checkout --detach 7e7ebcd75130553ef2cf58548ec519933a3d3426
 git clone https://github.com/DTolm/VkFFT.git "$DEPS_ROOT/VkFFT"
 git -C "$DEPS_ROOT/VkFFT" checkout --detach 066a17c17068c0f11c9298d848c2976c71fad1c1
 ```
@@ -198,7 +198,7 @@ A capped smoke run is not evidence of full-workload performance.
 
 Both executables are built from the same upstream ELMM and PoisFFT sources:
 by default the revisions the description names (ELMM
-`ddb426fca5b020216083f02a218292fea70c1df2`). ELMM's
+`a2f92542a776a8c7090dc4a43fd8b2ddf1818acf`, of its branch `compact-filters`). ELMM's
 description changes one loop (its `[[patch]]`) in the copy it builds from: the sum of the pressure
 reference plane, which ELMM does with an OpenMP reduction whose result differs
 in rounding from run to run, is done by one thread, so that a native run

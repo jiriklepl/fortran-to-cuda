@@ -23,17 +23,19 @@
     "computeviscswm": 1,
     "convection": 15,
     "coriolisforce": 2,
-    "filter3ord": 6,
+    "filter3ord": 15,
     "fixpressuretoreference": 13,
     "groundustar": 3,
     "groundustarflat": 12,
+    "maskedpressuregradient": 3,
     "momentumdiffusion_4ord_5point": 45,
     "momentumdiffusion_nobranch_2ord": 39,
     "multiply_3d": 1,
     "nullinterior": 3,
-    "outtstep": 15,
-    "postpoisson": 22,
-    "prepoisson": 16,
+    "nullsolidboundaryfaces": 3,
+    "outtstep": 14,
+    "postpoisson": 23,
+    "prepoisson": 10,
     "pressuregrad": 11,
     "set_3d": 1,
     "set_int_3d": 1,
@@ -43,33 +45,37 @@
    "host": {
     "computeuvwfluxeswm::fluxes": 1,
     "computeviscswm": 1,
+    "filtervelocity": 3,
     "ibmasssources": 6,
     "ibmomentum": 6,
+    "meangradientstresswm::face": 1,
     "momentumdiffusion_4ord_5point": 9,
-    "outtstep": 3,
+    "outtstep": 4,
     "postpoisson": 2,
     "prepoisson": 28,
     "resistanceforce::apply": 1,
     "savestaggeredframes": 1,
     "savesurfaceframes": 1,
-    "savevtkframes": 1
+    "savevtkframes": 1,
+    "tframebase_save": 2
    },
    "sequential": {
     "computeuvwfluxeswm::fluxes": 2,
     "computeviscswm": 2,
+    "filter3ord": 6,
     "fixpressuretoreference": 12,
     "groundustar": 3,
     "groundustarflat": 12,
-    "outtstep": 3,
     "postpoisson": 12,
     "timesteplength::get_u_dx_max": 6
    },
    "accesses": {
-    "buoyancyforce": 9,
-    "convection": 1,
-    "fixpressuretoreference": 8,
+    "buoyancyforce": 12,
+    "convection": 2,
+    "fixpressuretoreference": 1,
     "linear_forcing": 2,
     "outtstep": 10,
+    "postpoisson": 1,
     "rayleigh_damping_uvw": 1,
     "stressboundaryflux": 2,
     "tframebase_save": 1
@@ -78,10 +84,15 @@
     "convection: CALL CDU_variable_z(Ustar, U, V, W)",
     "convection: CALL CDV_variable_z(Vstar, U, V, W)",
     "convection: CALL CDW_variable_z(Wstar, U, V, W)",
+    "filtervelocity: (a loop nest)",
+    "filtervelocity: (a loop nest)",
     "linear_forcing: CALL linear_forcing_tke0_epsilon0_filter(U2, V2, W2, U, V, W)",
-    "outtstep: CALL AddScalarFluxes"
+    "maskedpressuregradient: CALL CorrectedFaces4(Pr, all_rows, all_faces)",
+    "maskedpressuregradient: IF (.NOT. initialized) CALL InitMaskedPoisson"
    ],
-   "publishes": []
+   "publishes": [
+    "postpoisson: CALL MaskedVelocityCorrection(U, V, W, Phi, dt2)"
+   ]
   },
   "sp": {
    "compiled": {
@@ -105,17 +116,19 @@
     "computeviscswm": 1,
     "convection": 15,
     "coriolisforce": 2,
-    "filter3ord": 6,
+    "filter3ord": 15,
     "fixpressuretoreference": 13,
     "groundustar": 3,
     "groundustarflat": 12,
+    "maskedpressuregradient": 3,
     "momentumdiffusion_4ord_5point": 45,
     "momentumdiffusion_nobranch_2ord": 39,
     "multiply_3d": 1,
     "nullinterior": 3,
-    "outtstep": 15,
-    "postpoisson": 22,
-    "prepoisson": 16,
+    "nullsolidboundaryfaces": 3,
+    "outtstep": 14,
+    "postpoisson": 23,
+    "prepoisson": 10,
     "pressuregrad": 11,
     "set_3d": 1,
     "set_int_3d": 1,
@@ -125,33 +138,37 @@
    "host": {
     "computeuvwfluxeswm::fluxes": 1,
     "computeviscswm": 1,
+    "filtervelocity": 3,
     "ibmasssources": 6,
     "ibmomentum": 6,
+    "meangradientstresswm::face": 1,
     "momentumdiffusion_4ord_5point": 9,
-    "outtstep": 3,
+    "outtstep": 4,
     "postpoisson": 2,
     "prepoisson": 28,
     "resistanceforce::apply": 1,
     "savestaggeredframes": 1,
     "savesurfaceframes": 1,
-    "savevtkframes": 1
+    "savevtkframes": 1,
+    "tframebase_save": 2
    },
    "sequential": {
     "computeuvwfluxeswm::fluxes": 2,
     "computeviscswm": 2,
+    "filter3ord": 6,
     "fixpressuretoreference": 12,
     "groundustar": 3,
     "groundustarflat": 12,
-    "outtstep": 3,
     "postpoisson": 12,
     "timesteplength::get_u_dx_max": 6
    },
    "accesses": {
-    "buoyancyforce": 9,
-    "convection": 1,
-    "fixpressuretoreference": 8,
+    "buoyancyforce": 12,
+    "convection": 2,
+    "fixpressuretoreference": 1,
     "linear_forcing": 2,
     "outtstep": 10,
+    "postpoisson": 1,
     "rayleigh_damping_uvw": 1,
     "stressboundaryflux": 2,
     "tframebase_save": 1
@@ -160,10 +177,15 @@
     "convection: CALL CDU_variable_z(Ustar, U, V, W)",
     "convection: CALL CDV_variable_z(Vstar, U, V, W)",
     "convection: CALL CDW_variable_z(Wstar, U, V, W)",
+    "filtervelocity: (a loop nest)",
+    "filtervelocity: (a loop nest)",
     "linear_forcing: CALL linear_forcing_tke0_epsilon0_filter(U2, V2, W2, U, V, W)",
-    "outtstep: CALL AddScalarFluxes"
+    "maskedpressuregradient: CALL CorrectedFaces4(Pr, all_rows, all_faces)",
+    "maskedpressuregradient: IF (.NOT. initialized) CALL InitMaskedPoisson"
    ],
-   "publishes": []
+   "publishes": [
+    "postpoisson: CALL MaskedVelocityCorrection(U, V, W, Phi, dt2)"
+   ]
   }
  }
 }

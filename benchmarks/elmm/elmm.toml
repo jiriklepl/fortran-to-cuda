@@ -12,9 +12,11 @@ name = "ELMMResident"
 expected = "expected.json"
 
 # The sources of ELMM's serial build and PoisFFT's. ELMM's are the Fortran files of its source directory but for
-# those of its other builds: ELMM adds, splits and moves modules, and its SConstruct follows.
+# those of its other builds: ELMM adds, splits and moves modules, and its SConstruct follows. The module BuildInfo,
+# which ELMM's SConstruct generates from the state of its checkout, is one of this description's sources.
 sources = [
     "elmm:src/*.f90",
+    "sources/build_info.f90",
     "PoisFFT:src/customfftw3.f90",
     "PoisFFT:src/precisions.f90",
     "PoisFFT:src/parameters.f90",
@@ -61,16 +63,18 @@ addressable = [
     "elmm:src/surfacemapframes.f90",
 ]
 
+# ELMM's branch compact-filters as of 2026-11-07, 507 commits after its master (ddb426f, 2026-10-02), and the
+# PoisFFT master it needs.
 [inputs.elmm]
 url = "https://bitbucket.org/LadaF/elmm.git"
-revision = "ddb426fca5b020216083f02a218292fea70c1df2"
+revision = "a2f92542a776a8c7090dc4a43fd8b2ddf1818acf"
 copy = ["src"]
 suffixes = [".f90", ".f", ".c", ".h", ".cc", ".cpp"]
 names = ["SConstruct"]
 
 [inputs.PoisFFT]
 url = "https://github.com/LadaF/PoisFFT.git"
-revision = "256a2338254c08f611881b2df5e72bdfa73bc257"
+revision = "7e7ebcd75130553ef2cf58548ec519933a3d3426"
 copy = ["src"]
 suffixes = [".f90", ".f", ".c", ".h", ".cc", ".cpp"]
 names = ["SConstruct"]
@@ -119,12 +123,18 @@ handle = "resident_flow%phi"
 # procedures between modules, and no two of these share a name.
 # What a step computes: the subgrid model, the terms of the momentum equations and their array utilities.
 # The immersed-boundary procedures loop over point lists; selected, their loops take the fields to the
-# host where there are points, and cost nothing where there are none.
+# host where there are points, and cost nothing where there are none. Convection's filtering of the
+# intermediate velocity and the pressure gradient of a masked solver only call on in the supported
+# configuration: selected, they hand the fields to what they call.
 [[selection]]
 label = "rk"
 procedures = [
     "*::sgs_sigma_uniform",
     "*::convection",
+    "*::convection::filterustar",
+    "*::convection::boundintermediate",
+    "*::filtervelocity",
+    "*::maskedpressuregradient",
     "*::pressuregrad",
     "*::momentumdiffusion_nobranch_2ord",
     "*::momentumdiffusion_4ord_5point",
@@ -153,15 +163,19 @@ assume = ["Btype(We) == BC_PERIODIC", "Btype(Ea) == BC_PERIODIC", "Btype(So) == 
 label = "advection"
 procedures = ["momentumadvection::*"]
 
+# The filter works on one line of a field at a time, in an internal procedure: its statements stand in the
+# loops over the lines.
 [[selection]]
 label = "filter"
 procedures = ["*::filter3ord"]
+inline = ["*::filter3ord::filterline"]
 
 # The pressure step: the Poisson right-hand side, the halo of the solution, the correction, and the
-# reference of the pressure.
+# reference of the pressure. The faces of solid boundaries are set to zero for the right-hand side and
+# with the velocity boundaries.
 [[selection]]
 label = "pressure"
-procedures = ["*::prepoisson", "*::postpoisson", "*::fixpressuretoreference"]
+procedures = ["*::prepoisson", "*::postpoisson", "*::fixpressuretoreference", "*::nullsolidboundaryfaces"]
 
 # The halos of the solution and the pressure, for the pressure boundary types that follow from
 # the supported configuration.
@@ -208,6 +222,12 @@ procedures = [
 label = "walls"
 procedures = ["*::computeviscswm", "*::computeuvwfluxeswm::fluxes"]
 assume = ["molecular_viscosity > 0", "wallmodeltype == 1", ".not. enable_buoyancy", ".not. enable_moisture"]
+
+# The wall stress of the mean gradient, which the step asks for at each stage and which does nothing with
+# the default wall model: selected, the call hands its fields on instead of bringing them to the host.
+[[selection]]
+label = "wall_stress"
+procedures = ["*::meangradientstresswm::face"]
 
 [rewrites]
 "advection.f90" = ["tile_scratch"]
