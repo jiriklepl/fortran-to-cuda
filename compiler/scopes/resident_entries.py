@@ -27,6 +27,7 @@ from fparser.two.Fortran2003 import (
     Name,
     Part_Ref,
     Read_Stmt,
+    Type_Declaration_Stmt,
 )
 from fparser.two.utils import Base, walk
 
@@ -873,33 +874,78 @@ def _readable(analysis: SourceEffects, routine: Routine, parameter: Parameter) -
     return not binding.attributes & {"allocatable", "pointer", "optional"}
 
 
-def _temporaries(analysis: SourceEffects, routine: Routine, procedure: str) -> list[dict[str, Any]]:
-    """The temporary arrays of a procedure: locals it allocates and deallocates once, in its own statements.
+# Statements that divide the statements of one construct into branches.
+_BRANCHES = frozenset({"Else_If_Stmt", "Else_Stmt", "Case_Stmt", "Type_Guard_Stmt", "Masked_Elsewhere_Stmt",
+                       "Elsewhere_Stmt"})
 
-    Between the two statements such an array belongs to one call, and its
-    values are dead before and after. That is all the domain needs to know to
-    lend storage that stays from call to call (see ``compiler.resident.storage.lend_storage``),
-    which takes a pointer in place of the allocatable. The exchange is exact
-    only where the array is used like any array: by its elements and sections,
-    by its bounds, or passed whole to a procedure that takes an ordinary array.
-    Listed are REAL arrays of rank three, the shape the domain lends. A
-    procedure with a RETURN, with internal procedures, or with a temporary used
-    in any other way gets none.
+
+def _leaves(nodes: Iterable[Base]) -> bool:
+    """Whether an EXIT or CYCLE in the statements may go on outside them."""
+    def left(node: object, loops: int) -> bool:
+        kind = kind_of(node)
+        if kind in {"Exit_Stmt", "Cycle_Stmt"}:
+            return not loops or children_of(node)[1] is not None
+        loops += kind == "Block_Nonlabel_Do_Construct" or kind == "Block_Label_Do_Construct"
+        return any(left(item, loops) for item in children_of(node) if isinstance(item, Base))
+    return any(left(node, 0) for node in nodes)
+
+
+def _paired(allocations: Sequence[Base], deallocations: Sequence[Base]) -> bool:
+    """Whether each ALLOCATE has its DEALLOCATE: later among the same statements, and reached whenever it is.
+
+    The two stand in one list of statements, in one branch where the list
+    has branches, and nothing between them leaves it. A pair is through
+    before the next one begins.
+    """
+    if not allocations or len(allocations) != len(deallocations):
+        return False
+    ordered = sorted([*allocations, *deallocations], key=lambda item: statement_span(item)[0])
+    for first, second in zip(ordered[::2], ordered[1::2], strict=True):
+        if kind_of(first) != "Allocate_Stmt" or kind_of(second) != "Deallocate_Stmt" or first.parent is not second.parent:
+            return False
+        siblings = list(children_of(first.parent))
+        between = siblings[next(index for index, item in enumerate(siblings) if item is first) + 1:
+                           next(index for index, item in enumerate(siblings) if item is second)]
+        if any(kind_of(item) in _BRANCHES for item in between) or _leaves(between):
+            return False
+    return True
+
+
+def _temporaries(analysis: SourceEffects, routine: Routine, procedure: str) -> list[dict[str, Any]]:
+    """The temporary arrays of a procedure: locals that its own statements allocate and deallocate in pairs.
+
+    Between the two statements of a pair such an array belongs to one call,
+    and its values are dead before and after. That is all the domain needs to
+    know to lend storage that stays from call to call (see
+    ``compiler.resident.storage.lend_storage``), which takes a pointer in
+    place of the allocatable. The exchange is exact only where the array is
+    used like any array: by its elements and sections, by its bounds, or
+    passed whole to a procedure that takes an ordinary array. Listed are REAL
+    and default INTEGER arrays of rank three, what the domain lends, each with
+    the lines of its ALLOCATE and DEALLOCATE statements. A procedure with a RETURN gets
+    none, nor does a temporary that an internal procedure names or that is
+    used in any other way.
     """
     node = routine.scope.node
     execution = routine.execution
-    if any(kind_of(item) == "Internal_Subprogram_Part" for item in children_of(node)) \
-            or any(kind_of(item) in {"Return_Stmt", "Goto_Stmt", "Computed_Goto_Stmt"} for item in walk(execution)):
+    if any(kind_of(item) in {"Return_Stmt", "Goto_Stmt", "Computed_Goto_Stmt"} for item in walk(execution)):
         return []
+    # What the internal procedures name of this one's: not what they declare themselves.
+    inner: set[str] = set()
+    for part in (item for item in children_of(node) if kind_of(item) == "Internal_Subprogram_Part"):
+        for internal in children_of(part):
+            own = {str(entity.items[0]).lower() for statement in walk(internal, Type_Declaration_Stmt)
+                   for entity in children_of(statement.items[2])}
+            inner |= {str(name).lower() for name in walk(internal, Name)} - own
     candidates = {name: binding for name, binding in routine.scope.bindings.items()
-                  if binding.rank == 3 and binding.dtype == "real" and binding.kind in {4, 8} and binding.intent is None
+                  if binding.rank == 3 and (binding.dtype, binding.kind) in {("real", 4), ("real", 8), ("integer", 4)}
+                  and binding.intent is None
                   and "allocatable" in binding.attributes
                   and not binding.attributes & {"save", "pointer", "target", "optional", "parameter"}
-                  and name not in routine.arguments}
+                  and name not in routine.arguments and name not in inner}
     if not candidates:
         return []
-    statements: dict[str, dict[str, Base]] = {"Allocate_Stmt": {}, "Deallocate_Stmt": {}}
-    top = {id(item) for item in children_of(execution)}
+    statements: dict[str, dict[str, list[Base]]] = {"Allocate_Stmt": {}, "Deallocate_Stmt": {}}
     allowed: set[int] = set()
     refused: set[str] = set()
     for statement in walk(execution, (Allocate_Stmt, Deallocate_Stmt)):
@@ -917,13 +963,12 @@ def _temporaries(analysis: SourceEffects, routine: Routine, procedure: str) -> l
         mine = [name for name in named if name in candidates]
         if not mine:
             continue
-        # One statement allocates or deallocates temporaries only, at the top of the procedure's statements.
-        if not plain or len(mine) != len(named) or id(statement) not in top or any(
-                name in statements[kind] for name in mine):
+        # One statement allocates or deallocates temporaries only.
+        if not plain or len(mine) != len(named):
             refused.update(mine)
             continue
         for name in mine:
-            statements[kind][name] = statement
+            statements[kind].setdefault(name, []).append(statement)
         allowed.update(id(item) for item in walk(statement, Name))
     for reference in walk(execution, Part_Ref):
         allowed.add(id(reference.items[0]))
@@ -946,18 +991,20 @@ def _temporaries(analysis: SourceEffects, routine: Routine, procedure: str) -> l
             refused.add(str(name).lower())
     found: list[dict[str, Any]] = []
     for name, binding in sorted(candidates.items()):
-        allocate, deallocate = statements["Allocate_Stmt"].get(name), statements["Deallocate_Stmt"].get(name)
-        if name in refused or allocate is None or deallocate is None \
-                or statement_span(allocate)[1] >= statement_span(deallocate)[0]:
+        allocations = statements["Allocate_Stmt"].get(name, [])
+        deallocations = statements["Deallocate_Stmt"].get(name, [])
+        if name in refused or not _paired(allocations, deallocations):
             continue
         found.append({"procedure": procedure, "source": str(routine.scope.path), "name": binding.name,
                       "resource": binding.root, "kind": binding.kind,
-                      "allocate": list(statement_span(allocate)), "deallocate": list(statement_span(deallocate))})
+                      "allocate": [list(statement_span(item)) for item in allocations],
+                      "deallocate": [list(statement_span(item)) for item in deallocations]})
     # Arrays that share a statement go together or not at all.
     kept = {item["name"].lower() for item in found}
     for kind in statements:
-        for name, statement in statements[kind].items():
-            partners = {other for other, node in statements[kind].items() if node is statement}
+        for name, mine in statements[kind].items():
+            partners = {other for other, theirs in statements[kind].items()
+                        if any(one is another for one in mine for another in theirs)}
             if name in kept and not partners <= kept:
                 kept -= partners
     return [item for item in found if item["name"].lower() in kept]

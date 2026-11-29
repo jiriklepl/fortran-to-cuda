@@ -625,7 +625,8 @@ def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]
     resources = {resource["resource"] for package in packages for item in package["entries"]
                  for resource in item["region"]["resources"] if resource["rank"]}
     temporaries = [item for item in extracted.get("temporaries", ()) if item["resource"] in resources]
-    lent = {(item["source"], *item[key]) for item in temporaries for key in ("allocate", "deallocate")}
+    lent = {(item["source"], *span) for item in temporaries for key in ("allocate", "deallocate")
+            for span in item[key]}
     # Host statements in the body of a loop count where the host runs the loop, not where it is an entry.
     reached = [item for item in extracted["host_statements"] if not item.get("alternative_of")]
     reached += [item for package in packages for item in package.get("host_statements", ())]

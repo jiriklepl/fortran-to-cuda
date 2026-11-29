@@ -54,7 +54,10 @@ def lend_storage(text: str, domain: ResidentDomain, temporaries: Mapping[str, It
             continue
         found: dict[str, set[str]] = {"declared": set(), "allocated": set(), "deallocated": set()}
         local: list[tuple[int, int, str]] = []
-        for node in walk(scope.node):
+        # The procedure's own declarations and statements: an internal procedure's names are its own.
+        own = [part for part in scope.node.content
+               if kind_of(part) in {"Specification_Part", "Execution_Part"}]
+        for node in walk(own):
             kind = type(node).__name__
             if kind == "Type_Declaration_Stmt":
                 dtype, attributes, entities = node.items

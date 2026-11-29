@@ -1,5 +1,10 @@
 """A procedure's temporary arrays get storage the domain lends, instead of an allocation in every call."""
+from fparser.two.Fortran2003 import Allocate_Stmt, Deallocate_Stmt
+from fparser.two.utils import walk
+
+from compiler.frontend.syntax import parse_fortran
 from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.scopes.resident_entries import _paired
 from compiler.tests.resident_application_support import required_fortran
 
 SOURCE = """module smooth
@@ -72,3 +77,23 @@ def test_an_array_used_in_a_way_a_pointer_would_change_stays_an_allocation(tmp_p
                          fortran=required_fortran())
         assert result["temporaries"] == [], use or more
         assert "allocate(old" in (directory / "prepared/sources/smooth.f90").read_text()
+
+
+def test_each_allocation_needs_its_deallocation_among_the_same_statements():
+    def paired(body):
+        tree = parse_fortran("subroutine s(n)\ninteger :: n, i\nreal, allocatable :: a(:,:,:)\n"
+                             f"{body}end subroutine\n")
+        return _paired(walk(tree, Allocate_Stmt), walk(tree, Deallocate_Stmt))
+
+    pair = "allocate(a(n,n,n))\na = 0\ndeallocate(a)\n"
+    # One pair, a pair in each branch, and a pair in each run of a loop.
+    assert paired(pair)
+    assert paired(f"if (n > 1) then\n{pair}else\n{pair}end if\n")
+    assert paired(f"do i = 1, n\n{pair}end do\n")
+    # A loop inside the pair may be left; the pair itself may not, nor may its halves stand in two branches.
+    assert paired("allocate(a(n,n,n))\ndo i = 1, n\nif (i > 2) exit\nend do\ndeallocate(a)\n")
+    assert not paired("do i = 1, n\nallocate(a(n,n,n))\nif (i > 2) exit\ndeallocate(a)\nend do\n")
+    assert not paired("if (n > 1) then\nallocate(a(n,n,n))\nelse\ndeallocate(a)\nend if\n")
+    assert not paired("allocate(a(n,n,n))\nif (n > 1) then\ndeallocate(a)\nend if\n")
+    assert not paired("allocate(a(n,n,n))\nallocate(a(n,n,n))\ndeallocate(a)\n")
+    assert not paired("allocate(a(n,n,n))\n")

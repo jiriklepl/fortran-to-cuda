@@ -33,6 +33,12 @@ module fort_resident_domain
     logical :: borrowed=.false.
   end type
 
+  type :: work_integer32_3_slot
+    integer(c_int64_t) :: site=0,handle=0
+    integer(c_int), pointer, contiguous :: values(:,:,:)=>null()
+    logical :: borrowed=.false.
+  end type
+
   ! One numeric field of the elements of an array of derived type. Its values
   ! are strided through the structures, so the domain keeps a contiguous copy
   ! that the runtime manages like any bound array, and writes the copy back to
@@ -68,6 +74,7 @@ module fort_resident_domain
     type(field_mirror), allocatable, private :: avoided(:)
     type(work_real32_3_slot), allocatable, private :: work3_f32(:)
     type(work_real64_3_slot), allocatable, private :: work3(:)
+    type(work_integer32_3_slot), allocatable, private :: work3_i32(:)
   contains
     procedure :: begin_epoch
     procedure :: unclaimed
@@ -96,10 +103,12 @@ module fort_resident_domain
     generic :: release_work_real_3 => release_work_real32_3, release_work_real64_3
     procedure :: work_real32_3
     procedure :: work_real64_3
-    generic :: work => work_real32_3, work_real64_3
+    procedure :: work_integer32_3
+    generic :: work => work_real32_3, work_real64_3, work_integer32_3
     procedure :: work_done_real32_3
     procedure :: work_done_real64_3
-    generic :: work_done => work_done_real32_3, work_done_real64_3
+    procedure :: work_done_integer32_3
+    generic :: work_done => work_done_real32_3, work_done_real64_3, work_done_integer32_3
     procedure :: publish
     procedure :: end_epoch
     procedure :: close
@@ -902,6 +911,54 @@ contains
       do i=1,size(self%work3)
         if (.not.associated(values,self%work3(i)%values)) cycle
         self%work3(i)%borrowed=.false.
+        nullify(values)
+        return
+      enddo
+    endif
+    deallocate(values)
+  end subroutine
+
+  ! The same for a temporary INTEGER array, such as the ones and zeros a LOGICAL work array is kept as.
+  subroutine work_integer32_3(self,site,lower,upper,values)
+    class(resident_domain), intent(inout) :: self
+    integer(c_int64_t), intent(in) :: site
+    integer, intent(in) :: lower(3),upper(3)
+    integer(c_int), pointer, contiguous, intent(out) :: values(:,:,:)
+    type(work_integer32_3_slot) :: slot
+    integer :: i
+    if (.not.(self%active .and. all(upper>=lower))) then
+      allocate(values(lower(1):upper(1),lower(2):upper(2),lower(3):upper(3)))
+      return
+    endif
+    if (site==0) error stop 'workspace outside a checked epoch'
+    if (.not.allocated(self%work3_i32)) allocate(self%work3_i32(0))
+    do i=1,size(self%work3_i32)
+      if (self%work3_i32(i)%site/=site) cycle
+      if (any(lbound(self%work3_i32(i)%values)/=lower).or.any(ubound(self%work3_i32(i)%values)/=upper)) cycle
+      ! Another call that is still under way, of a recursive procedure, has this one.
+      if (self%work3_i32(i)%borrowed) cycle
+      ! Its values are dead; they stay until this invocation's writes replace them in queue order.
+      call resident_require(fort_scope_recycle_v1(self%context,self%work3_i32(i)%handle))
+      self%work3_i32(i)%borrowed=.true.
+      values=>self%work3_i32(i)%values
+      return
+    enddo
+    slot%site=site
+    allocate(slot%values(lower(1):upper(1),lower(2):upper(2),lower(3):upper(3)))
+    slot%handle=self%bind_integer32(slot%values,lower,.false.,persistent=.true.)
+    slot%borrowed=.true.
+    self%work3_i32=[self%work3_i32,slot]
+    values=>slot%values
+  end subroutine
+
+  subroutine work_done_integer32_3(self,values)
+    class(resident_domain), intent(inout) :: self
+    integer(c_int), pointer, contiguous, intent(inout) :: values(:,:,:)
+    integer :: i
+    if (allocated(self%work3_i32)) then
+      do i=1,size(self%work3_i32)
+        if (.not.associated(values,self%work3_i32(i)%values)) cycle
+        self%work3_i32(i)%borrowed=.false.
         nullify(values)
         return
       enddo
