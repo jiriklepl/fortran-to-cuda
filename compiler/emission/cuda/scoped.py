@@ -204,9 +204,10 @@ def generate_scoped(
                         else:
                             scoped.discard(assignment.target.symbol)
             elif isinstance(step, ParallelRegion):
-                # The region's own loop variables change in it too, whatever the host gave them before.
-                written = (set(step.private_symbols) | block_writes(step.body)
-                           | {loop.iterator for loop in step.loops})
+                # The region's own loop variables change in it too, whatever the host gave them before. An array
+                # keeps its extents whatever the region gives its elements.
+                written = {symbol for symbol in (set(step.private_symbols) | block_writes(step.body)
+                                                 | {loop.iterator for loop in step.loops}) if not symbol.rank}
                 region_invariants[step.id] = frozenset(scoped - written)
                 scoped -= written
             elif isinstance(step, ConditionalRegion):
