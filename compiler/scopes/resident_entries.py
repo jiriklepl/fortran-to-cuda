@@ -1070,8 +1070,10 @@ class _ProcedureExport:
                                        cyclic_following=surroundings.cyclic_following, spans=self.spans)
             path = extracted.write(self.directory)
             public = extracted.public()
+            # A constant evaluated at the call is a value like any other that is always there.
+            evaluated = dict(extracted.evaluated)
             readable = sorted(parameter.name for parameter in extracted.parameters
-                              if _readable(self.analysis, self.routine, parameter))
+                              if parameter.resource in evaluated or _readable(self.analysis, self.routine, parameter))
         except CompilationError as error:
             undo()
             # A larger interface can expose an unsupported association
@@ -1094,7 +1096,7 @@ class _ProcedureExport:
         structures: list[dict[str, str]] = []
         # Variables that a USE renamed: the call names them as the nests do. An element passed as a
         # value is named as the nests write it.
-        spelled = dict(values)
+        spelled = {**values, **evaluated}
         for node in nodes:
             for name in walk(node, Name):
                 binding = self.analysis._binding(self.routine.scope, name)

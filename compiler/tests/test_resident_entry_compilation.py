@@ -221,3 +221,49 @@ def test_an_element_that_bounds_a_loop_is_passed_as_a_scalar(tmp_path):
     # The procedure's tree is as it was: a second export finds the same elements.
     again, = export_resident_entries([source], ["m::s"], tmp_path / "again")["entries"]
     assert again["spelled"] == entry["spelled"]
+
+
+CONSTANTS = """module sgs
+implicit none
+integer, parameter :: knd = 8
+contains
+subroutine model(a, b)
+real(knd), intent(in) :: a(:)
+real(knd), intent(out) :: b(:)
+integer :: i
+do i = 1, size(a)
+  call third(b(i), a(i))
+end do
+end subroutine
+pure subroutine third(s, x)
+real(knd), intent(out) :: s
+real(knd), intent(in) :: x
+integer, parameter :: wide = 8
+real(wide), parameter :: pi_s = acos(-1._wide)
+real(wide), parameter :: third_pi = pi_s / 3
+s = real(cos(third_pi + x) + pi_s, knd)
+end subroutine
+end module
+"""
+
+
+def test_a_constant_of_a_called_procedure_is_evaluated_where_the_entry_is_called(tmp_path):
+    source = tmp_path / "sgs.f90"
+    source.write_text(CONSTANTS)
+    exported = export_resident_entries([source], ["sgs::model"], tmp_path / "exported")
+    assert not exported["rejected"]
+    entry, = pass_scalars_by_value(exported, tmp_path / "values")["entries"]
+    # Only Fortran evaluates ACOS: the call passes each constant as its initializer, in the constant's type.
+    assert entry["spelled"] == {"sgs::third::pi_s": "real(ACOS(- 1._8), 8)",
+                                "sgs::third::third_pi": "real(real(ACOS(- 1._8), 8) / 3, 8)"}
+    text = Path(entry["input_path"]).read_text()
+    assert "acos" not in text.lower()
+    assert "pi_s" not in text
+    assert text.count("real(8), value, intent(in) :: fort_region_parameter_") == 2
+    assert compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "entry")["supported"]
+    # A name that may not be the intrinsic where the entry is called keeps the nest on the host.
+    shadowed = tmp_path / "shadowed.f90"
+    shadowed.write_text(CONSTANTS.replace("integer :: i\n", "integer :: i\nreal(knd) :: acos(2)\n", 1))
+    rejection, = export_resident_entries([shadowed], ["sgs::model"], tmp_path / "shadowed")["rejected"]
+    assert "not surely intrinsic" in rejection["reason"]
+

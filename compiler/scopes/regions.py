@@ -48,6 +48,8 @@ class RegionExtraction:
     runtime_guards: tuple[str, ...] = ()
     # Loops without statements that leave the DO variables read after the region with their final values.
     final_iterators: tuple[str, ...] = ()
+    # Constants the calling procedure cannot name, by resource: the expressions it passes for them.
+    evaluated: tuple[tuple[str, str], ...] = ()
 
     def write(self, directory: Path) -> Path:
         """Publish once, rejecting an accidental identity/content collision."""
@@ -65,7 +67,8 @@ class RegionExtraction:
                 "parameters": [{"name": item.name, "resource": item.resource, "rank": item.rank,
                                 "lower_bound_dimension": item.lower_bound_dimension} for item in self.parameters],
                 "written_resources": sorted(self.written_resources),
-                "runtime_guards": list(self.runtime_guards), "final_iterators": list(self.final_iterators)}
+                "runtime_guards": list(self.runtime_guards), "final_iterators": list(self.final_iterators),
+                **({"evaluated": dict(self.evaluated)} if self.evaluated else {})}
 
 
 def _variable_names(node: Any) -> Iterator[Base]:
@@ -1340,8 +1343,10 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
             if kind_of(declaration) != "Type_Declaration_Stmt":
                 raise CompilationError("unsupported inline numerical helper specification: " + kind_of(declaration))
             dtype, attributes, entities = declaration.items
+            # A constant that the entry declares or is given is no longer the helper's own.
             retained = [entity for entity in children_of(entities)
-                        if helper.scope.bindings[str(entity.items[0]).lower()].root not in constants.names]
+                        if (root := helper.scope.bindings[str(entity.items[0]).lower()].root) not in constants.names
+                        and not (root in captures and "parameter" in captures[root].attributes)]
             if not retained:
                 continue
             entities = copy.copy(entities)
@@ -1385,4 +1390,5 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
                                    "end subroutine", "end module"])) + "\n"
     return RegionExtraction(span, source, module + "::" + procedure, tuple(parameters),
                             tuple(sorted(captures.values(), key=lambda item: item.root)), frozenset(writes),
-                            identity, runtime_guards=runtime_guards, final_iterators=final_iterators)
+                            identity, runtime_guards=runtime_guards, final_iterators=final_iterators,
+                            evaluated=constants.evaluated)

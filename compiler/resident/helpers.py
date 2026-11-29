@@ -27,6 +27,23 @@ prepared source and only there:
 * A SELECT CASE on a variable becomes an IF construct with one condition per
   CASE and the CASE DEFAULT as its ELSE, in these procedures and in the
   selected ones.
+* A counted loop that an EXIT or a CYCLE leaves becomes one that runs every
+  iteration to its end: ``if (c) cycle`` becomes ``if (.not. (c)) then``
+  around the statements that follow; an EXIT clears a flag that guards the
+  whole body, set before the loop; and one at the end of a branch of an IF
+  construct clears a flag that guards what follows the construct. That is
+  done in the selected procedures as well, where each EXIT or CYCLE stands
+  in the loop's body itself or ends such a branch, and for an EXIT where
+  nothing reads the loop variable after the loop: it is then what the loop
+  counts to.
+* An assignment to a whole small array of rank two or more, ``g = real(grads, wide)``
+  for two 3 by 3 matrices, becomes the assignments of its elements. That is
+  done where the procedure itself declares every variable of the statement,
+  the arrays with the same constant bounds, and the right side is made of
+  operators and elemental intrinsic functions: each element then depends on
+  the elements at its own place only. In a selected procedure it is done
+  inside loops; an array assignment outside them becomes a loop nest (see
+  ``array_statements``).
 * A loop without control that counts its iterations up to a cap, such as an
   iteration to convergence that gives up after fifty tries, becomes its body,
   for the first iteration, which always runs, followed by a counted loop over
@@ -41,9 +58,12 @@ it is, with the reason in its record.
 """
 from __future__ import annotations
 
+import copy
+import math
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from fnmatch import fnmatchcase
+from itertools import product
 from typing import NotRequired, TypedDict
 
 from fparser.two import Fortran2003
@@ -53,6 +73,7 @@ from compiler.frontend.syntax import children_of, item_span, kind_of, parse_fort
 from compiler.resident.procedures import (
     Procedure,
     declarations_end,
+    declarations_of,
     heading_of,
     holds_selected,
     line_span,
@@ -82,11 +103,13 @@ class VersionRecord(TypedDict):
 
 
 class RewriteRecord(TypedDict):
-    """A rewrite of a procedure (``pointer``, ``cases``, ``returns`` or ``loop``), or the ``reason`` it has none."""
+    """A rewrite of a procedure (``pointer``, ``cases``, ``left``, ``elements``, ``returns`` or ``loop``), or the ``reason`` it has none."""
 
     procedure: str
     pointer: NotRequired[int]
     cases: NotRequired[int]
+    left: NotRequired[int]
+    elements: NotRequired[int]
     returns: NotRequired[bool]
     loop: NotRequired[int]
     reason: NotRequired[str]
@@ -487,6 +510,233 @@ def _counted_loop(statements: Sequence[Base], lines: Sequence[str],
     return None
 
 
+# The intrinsic functions that give each element of their array arguments its own result.
+_ELEMENTAL = {"abs", "acos", "aint", "anint", "asin", "atan", "atan2", "ceiling", "cos", "cosh", "dble", "dim", "exp",
+              "floor", "int", "log", "log10", "max", "min", "mod", "modulo", "nint", "real", "sign", "sin", "sinh",
+              "sqrt", "tan", "tanh"}
+# The most elements an array assignment written element by element may have.
+_ELEMENTS = 16
+_OPERATIONS = {"Level_2_Expr", "Level_2_Unary_Expr", "Add_Operand", "Mult_Operand", "Parenthesis", "Level_3_Expr",
+               "Actual_Arg_Spec_List", "Actual_Arg_Spec", "Real_Literal_Constant", "Int_Literal_Constant",
+               "Signed_Real_Literal_Constant", "Signed_Int_Literal_Constant", "Intrinsic_Name"}
+
+
+def _constant_bounds(text: str | None) -> tuple[tuple[int, int], ...] | None:
+    """The bounds of an array declared with integer literals, per axis; None for any other declaration."""
+    bounds: list[tuple[int, int]] = []
+    for axis in (text or ":").split(","):
+        lower, colon, upper = axis.partition(":")
+        lower, upper = (lower, upper) if colon else ("1", lower)
+        if not re.fullmatch(r"-?\d+", lower.strip()) or not re.fullmatch(r"-?\d+", upper.strip()):
+            return None
+        bounds.append((int(lower), int(upper)))
+    return tuple(bounds)
+
+
+def _at_element(value: object, arrays: Collection[str], subscripts: str) -> object:
+    """An expression of whole arrays as the expression of their elements at ``subscripts``."""
+    if isinstance(value, (tuple, list)):
+        return type(value)(_at_element(part, arrays, subscripts) for part in value)
+    if not isinstance(value, Base):
+        return value
+    if kind_of(value) == "Name":
+        return Fortran2003.Part_Ref(f"{value}({subscripts})") if str(value).lower() in arrays else value
+    if kind_of(value) == "Part_Ref":
+        return value
+    result = copy.copy(value)
+    if hasattr(value, "items"):
+        result.items = _at_element(value.items, arrays, subscripts)
+    return result
+
+
+def _element_assignments(scope: _Node, lines: Sequence[str], inside_loops: bool) -> _Edit | None:
+    """One edit that writes the assignment of a small array of rank two or more as those of its elements."""
+    execution = part_of(scope.node, "Execution_Part")
+    if execution is None:
+        return None
+    declared = declarations_of(scope.node)
+    shapes = {name: bounds for name, item in declared.items()
+              if item[2] is not None and (bounds := _constant_bounds(item[2])) is not None}
+    scalars = {name for name, item in declared.items() if item[2] is None}
+
+    def elemental(value: object, bounds: tuple[tuple[int, int], ...]) -> bool:
+        """Whether an expression gives each element from scalars and the elements at its own place."""
+        if isinstance(value, (tuple, list)):
+            return all(elemental(part, bounds) for part in value)
+        if not isinstance(value, Base):
+            return True
+        kind = kind_of(value)
+        if kind == "Name":
+            return str(value).lower() in scalars or shapes.get(str(value).lower()) == bounds
+        if kind == "Intrinsic_Function_Reference":
+            return str(value.items[0]).lower() in _ELEMENTAL and elemental(value.items[1], bounds)
+        if kind == "Part_Ref":
+            # One element of an array the procedure declares, at scalar subscripts: a scalar.
+            return declared.get(str(value.items[0]).lower(), (None, None, None))[2] is not None and all(
+                kind_of(subscript) != "Subscript_Triplet" and elemental(subscript, ())
+                for subscript in (children_of(value.items[1]) if kind_of(value.items[1]) == "Section_Subscript_List"
+                                  else (value.items[1],)))
+        return kind in _OPERATIONS and elemental(getattr(value, "items", ()), bounds)
+
+    for statement in walk(execution, Fortran2003.Assignment_Stmt):
+        target, _operator, value = statement.items
+        bounds = shapes.get(str(target).lower()) if kind_of(target) == "Name" else None
+        # A statement of its own, on lines of its own.
+        if bounds is None or len(bounds) < 2 or getattr(statement, "item", None) is None:
+            continue
+        extents = [upper - lower + 1 for lower, upper in bounds]
+        if not 1 <= math.prod(extents) <= _ELEMENTS or not elemental(value, bounds):
+            continue
+        # One element of the array itself would be read after it was assigned.
+        if any(str(reference.items[0]).lower() == str(target).lower() for reference in walk(value, Fortran2003.Part_Ref)):
+            continue
+        if inside_loops:
+            above = statement.parent
+            while above is not None and kind_of(above) not in _LOOPS:
+                above = above.parent
+            if above is None:
+                continue
+        first, last = item_span(statement)
+        code = [_strip_inline_comment(line.rstrip("\n"))[0] for line in lines[first - 1:last]]
+        if any(";" in line for line in code) or not code[0].lstrip().lower().startswith(str(target).lower()):
+            continue
+        margin = lines[first - 1][:len(lines[first - 1]) - len(lines[first - 1].lstrip())]
+        arrays = set(shapes)
+        places = product(*(range(lower, upper + 1) for lower, upper in reversed(bounds)))
+        return first, last, [
+            f"{margin}{_at_element(target, arrays, place)} = {_at_element(value, arrays, place)}\n"
+            for place in (",".join(map(str, reversed(item))) for item in places)]
+    return None
+
+
+_LEAVES = {"Exit_Stmt", "Cycle_Stmt"}
+_LOOPS = {"Block_Nonlabel_Do_Construct", "Block_Label_Do_Construct"}
+
+
+def _leaving(nodes: Iterable[object]) -> list[Base]:
+    """The EXIT and CYCLE statements among ``nodes`` and inside them that belong to the loop around them."""
+    found: list[Base] = []
+    for node in nodes:
+        if not isinstance(node, Base) or kind_of(node) in _LOOPS:
+            continue
+        if kind_of(node) in _LEAVES:
+            found.append(node)
+        else:
+            found += _leaving(getattr(node, "content", None) or getattr(node, "items", None) or ())
+    return found
+
+
+def _counter(loop: Base) -> str | None:
+    """The variable a DO construct counts with; None for a loop without control or a DO WHILE."""
+    control = next(item for item in loop.content if kind_of(item) == "Nonlabel_Do_Stmt").items[1]
+    counted = control.items[1] if control is not None else None
+    return str(counted[0]).lower() if counted is not None else None
+
+
+def _read_outside(procedure: Base, loop: Base, variable: str) -> bool:
+    """Whether anything outside ``loop`` may read ``variable`` as the loop leaves it.
+
+    Nothing does where every other mention of it stands in a loop that counts
+    with it, which sets it first.
+    """
+    for name in walk(procedure, Fortran2003.Name):
+        if str(name).lower() != variable:
+            continue
+        node: Base | None = name
+        while node is not None and node is not loop and not (
+                kind_of(node) == "Block_Nonlabel_Do_Construct" and _counter(node) == variable):
+            node = node.parent
+        if node is None and kind_of(name.parent) not in {"Entity_Decl", "Entity_Decl_List"}:
+            return True
+    return False
+
+
+def _left_loop(procedure: Base, statements: Sequence[Base], lines: Sequence[str],
+               number: int) -> tuple[_Edit, list[str]] | None:
+    """One edit that writes a counted loop which EXIT or CYCLE leave as one that runs to its end, or None.
+
+    Returns the edit and the flags it uses. The innermost loop comes first; a
+    loop that cannot be written so is left as it is.
+    """
+    for statement in statements:
+        if kind_of(statement) == "If_Construct":
+            for _header, part in _branches(statement)[0]:
+                edit = _left_loop(procedure, part, lines, number)
+                if edit is not None:
+                    return edit
+        if kind_of(statement) != "Block_Nonlabel_Do_Construct":
+            continue
+        opening = next(item for item in statement.content if kind_of(item) == "Nonlabel_Do_Stmt")
+        closing = statement.content[-1]
+        inside = [item for item in statement.content if kind_of(item) not in {"Nonlabel_Do_Stmt", "End_Do_Stmt"}]
+        edit = _left_loop(procedure, [item for item in inside if kind_of(item) != "Comment"], lines, number)
+        if edit is not None:
+            return edit
+        leaves = _leaving(inside)
+        variable = _counter(statement)
+        # A leave that names its construct may leave another loop than this one.
+        if not leaves or variable is None or kind_of(closing) != "End_Do_Stmt" \
+                or any(leave.items[1] is not None for leave in leaves):
+            continue
+        exits = any(kind_of(leave) == "Exit_Stmt" for leave in leaves)
+        if exits and _read_outside(procedure, statement, variable):
+            continue
+        go, on = f"fort_go_{number}", f"fort_on_{number}"
+        first = line_span(opening)[0]
+        margin = lines[first - 1][:len(lines[first - 1]) - len(lines[first - 1].lstrip())] + "  "
+        used: list[str] = [go] if exits else []
+
+        def written(items: Sequence[Base], margin: str = margin, go: str = go, on: str = on,
+                    used: list[str] = used) -> list[str] | None:
+            """The statements of the body from here on, with what follows a leave under its condition."""
+            output: list[str] = []
+            for position, item in enumerate(items):
+                kind = kind_of(item)
+                start, stop = item_span(item) if kind == "Comment" else line_span(item)
+                text = list(lines[start - 1:stop])
+                own = _leaving([item])
+                if not own:
+                    output += text
+                    continue
+                if kind in _LEAVES:
+                    # Nothing after it runs in this iteration.
+                    return output + ([f"{margin}{go} = .false.\n"] if kind == "Exit_Stmt" else [])
+                rest = written(items[position + 1:])
+                if rest is None:
+                    return None
+                follows = any(kind_of(other) != "Comment" for other in items[position + 1:])
+                if kind == "If_Stmt" and kind_of(item.items[1]) in _LEAVES:
+                    if kind_of(item.items[1]) == "Exit_Stmt":
+                        return output + [f"{margin}if ({item.items[0]}) then\n", f"{margin}  {go} = .false.\n",
+                                         *([f"{margin}else\n", *rest] if follows else rest), f"{margin}end if\n"]
+                    return output + ([f"{margin}if (.not. ({item.items[0]})) then\n", *rest, f"{margin}end if\n"]
+                                     if follows else rest)
+                if kind != "If_Construct" or any(
+                        _leaving(part) and (kind_of(part[-1]) not in _LEAVES or len(_leaving(part)) != 1)
+                        for _header, part in _branches(item)[0]):
+                    return None
+                for leave in own:
+                    line = line_span(leave)[0] - start
+                    word, cleared = ("exit", f"{on} = .false.; {go} = .false.") \
+                        if kind_of(leave) == "Exit_Stmt" else ("cycle", f"{on} = .false.")
+                    text[line] = re.sub(rf"(?i)\b{word}\b", cleared, text[line], count=1)
+                if on not in used:
+                    used.append(on)
+                return output + [f"{margin}{on} = .true.\n", *text,
+                                 *([f"{margin}if ({on}) then\n", *rest, f"{margin}end if\n"] if follows else rest)]
+            return output
+
+        body = written(inside)
+        if body is None:
+            continue
+        head, tail = line_span(opening), line_span(closing)
+        replacement = [*([f"{margin[:-2]}{go} = .true.\n"] if exits else []), *lines[head[0] - 1:head[1]],
+                       *([f"{margin}if ({go}) then\n", *body, f"{margin}end if\n"] if exits else body),
+                       *lines[tail[0] - 1:tail[1]]]
+        return (head[0], tail[1], replacement), used
+    return None
+
+
 def _exits_list(statements: Iterable[Base]) -> list[Base]:
     return [leave for item in statements for leave in ([item] if kind_of(item) == "Exit_Stmt" else _exits(item))]
 
@@ -745,9 +995,9 @@ def _rewrite(node: Base, qualified: str, lines: list[str], text: str,
              selected: bool) -> tuple[list[_Edit], RewriteRecord | None]:
     """The next rewrite of a procedure: its edits and record; no edits and maybe a record where there is none.
 
-    A pointer to the element of a list and a SELECT CASE are rewritten in any
-    procedure; the RETURN statements and capped loops only in those the
-    selected ones call. A record without edits says why a rewrite cannot be
+    A pointer to the element of a list, a SELECT CASE and a counted loop that
+    EXIT or CYCLE leave are rewritten in any procedure; the RETURN statements
+    and capped loops only in those the selected ones call. A record without edits says why a rewrite cannot be
     made; the procedure gets no more of them then.
     """
     scope = _Node(node)
@@ -758,7 +1008,18 @@ def _rewrite(node: Base, qualified: str, lines: list[str], text: str,
     if found is not None:
         return [found], {"procedure": qualified, "cases": found[0]}
     execution = part_of(node, "Execution_Part")
-    if selected or execution is None:
+    if execution is None:
+        return [], None
+    number = 1 + max((int(found) for found in re.findall(r"(?i)\bfort_(?:go|on|trip)_(\d+)\b", text)), default=0)
+    left = _left_loop(node, list(execution.content), lines, number)
+    if left is not None:
+        edit, flags = left
+        return ([edit, _declare(scope, lines, [f"logical :: {flag}" for flag in flags])] if flags else [edit],
+                {"procedure": qualified, "left": edit[0]})
+    found = _element_assignments(scope, lines, inside_loops=selected)
+    if found is not None:
+        return [found], {"procedure": qualified, "elements": found[0]}
+    if selected:
         return [], None
     if _returns(execution):
         found = _return_edit(list(execution.content), lines)
@@ -774,7 +1035,6 @@ def _rewrite(node: Base, qualified: str, lines: list[str], text: str,
         indent = lines[start - 1][:len(lines[start - 1]) - len(lines[start - 1].lstrip())]
         return ([(start, stop, [f"{indent}{flag} = .false.\n", *flagged]), _declare(scope, lines, [f"logical :: {flag}"])],
                 {"procedure": qualified, "returns": True})
-    number = 1 + max((int(found) for found in re.findall(r"(?i)\bfort_trip_(\d+)\b", text)), default=0)
     found = _counted_loop(list(execution.content), lines, number)
     if isinstance(found, str):
         return [], {"procedure": qualified, "reason": found}

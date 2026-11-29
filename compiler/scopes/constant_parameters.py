@@ -2,8 +2,11 @@
 
 Initializers retain their Fortran types and expressions. Unsupported scalar
 initializers can instead supply their original Fortran value through a visible,
-read-only scalar capture. Array initializers retain the complete constant proof.
-Values are never folded using Python floating-point arithmetic.
+read-only scalar capture; a constant that the calling procedure does not see,
+such as one a called procedure declares for itself, supplies it through its
+initializer, written as the call can evaluate it. Array initializers retain
+the complete constant proof. Values are never folded using Python
+floating-point arithmetic.
 """
 
 from __future__ import annotations
@@ -36,6 +39,8 @@ class ConstantParameters:
     declarations: tuple[str, ...]
     identity: str
     scalar_captures: tuple[Binding, ...] = ()
+    # For a captured constant that the calling procedure cannot name: the expression that has its value there.
+    evaluated: tuple[tuple[str, str], ...] = ()
 
 
 def integer_constant(scope: Scope, value: Base) -> F.Level_2_Expr:
@@ -75,6 +80,7 @@ def outline_constants(analysis: SourceEffects, routine: Routine, bindings: Itera
     ordered: list[tuple[str, str]] = []
     active: set[str] = set()
     captures: list[Binding] = []
+    evaluated: list[tuple[str, str]] = []
     capture_authority: list[str] = []
     visits = 0
 
@@ -183,15 +189,83 @@ def outline_constants(analysis: SourceEffects, routine: Routine, bindings: Itera
             result.items = normalize(value.items, scope, depth)
         return result
 
+    def intrinsic(name: str, scope: Scope) -> bool:
+        """Whether a name means the intrinsic procedure in a scope: nothing else is called so there."""
+        return not (analysis._binding(scope, name) or analysis._candidates(scope, F.Name(name))
+                    or analysis._unknown_exports(scope))
+
+    def at_call(binding: Binding, depth: int) -> str:
+        """A scalar constant as an expression of literals and intrinsic functions, of the constant's type.
+
+        The calling procedure evaluates it, in Fortran: what it names must
+        mean there what it means where the constant is declared.
+        """
+        nonlocal visits
+        if depth >= _DEPTH or binding.rank or (binding.dtype, binding.kind) not in NUMERIC_TYPES:
+            raise CompilationError("inline scalar PARAMETER cannot be evaluated where its entry is called: "
+                                   + binding.root)
+        scope, initializer = declaration(binding)
+        parts: dict[str, str] = {}
+
+        def written(value: object) -> object:
+            nonlocal visits
+            visits += 1
+            if visits > _VISITS:
+                raise CompilationError("inline constant initializer exceeds the expression budget")
+            if isinstance(value, (tuple, list)):
+                return type(value)(written(child) for child in value)
+            if not isinstance(value, Base):
+                return value
+            kind = kind_of(value)
+            if kind == "Name":
+                other = analysis._binding(scope, value)
+                if other is None or "parameter" not in other.attributes or other.rank:
+                    raise CompilationError("inline initializer requires original constant operands")
+                if other.dtype == "integer" and other.kind == 4:
+                    return integer_constant(scope, value)
+                # A name of its own for the constant's expression, which takes its place in the text.
+                name = f"fort_at_call_{len(parts)}_{depth}"
+                parts[name] = at_call(other, depth + 1)
+                return F.Name(name)
+            if kind == "Intrinsic_Function_Reference":
+                if not intrinsic(str(value.items[0]).lower(), scope) \
+                        or not intrinsic(str(value.items[0]).lower(), routine.scope):
+                    raise CompilationError("inline constant initializer calls a name that is not surely intrinsic")
+            elif kind in {"Ac_Implied_Do", "Function_Reference", "Structure_Constructor", "Data_Ref", "Part_Ref",
+                          "Array_Constructor"}:
+                raise CompilationError("inline constant initializer requires bounded numeric expressions")
+            if kind == "Kind_Selector":
+                return F.Kind_Selector("(kind=" + str(scope.kinds.integer(
+                    value.items[1], SourceLocation(str(scope.path)))) + ")")
+            result = copy.copy(value)
+            if kind in {"Real_Literal_Constant", "Int_Literal_Constant"} and value.items[1] is not None:
+                result.items = (value.items[0], str(scope.constant(value.items[1])))
+            elif hasattr(value, "items"):
+                result.items = written(value.items)
+            return result
+
+        text = str(written(initializer))
+        for name, part in parts.items():
+            text = text.replace(name, part)
+        convert = "int" if binding.dtype == "integer" else "real"
+        if not intrinsic(convert, routine.scope):
+            raise CompilationError("inline constant initializer calls a name that is not surely intrinsic")
+        return f"{convert}({text}, {binding.kind})"
+
     def capture(binding: Binding) -> None:
         if (binding.rank or "parameter" not in binding.attributes
                 or (binding.dtype, binding.kind) not in NUMERIC_TYPES):
             raise CompilationError("inline scalar PARAMETER requires its supported original numeric type")
         try:
             visible = resource_binding(analysis, routine, binding.root)
-        except CompilationError as error:
-            raise CompilationError("inline scalar PARAMETER is unavailable in the original owner: "
-                                   + binding.root) from error
+        except CompilationError:
+            # The calling procedure does not see it: a constant of a procedure it calls. It can still
+            # evaluate what the constant is declared as.
+            evaluated.append((binding.root, at_call(binding, 0)))
+            captures.append(binding)
+            capture_authority.append(binding.root + "\0" + evaluated[-1][1] + "\0"
+                                     + analysis.sources[str(declaration(binding)[0].path)])
+            return
         if visible is not binding:
             raise CompilationError("inline scalar PARAMETER requires its original visible binding") from None
         scope, initializer = declaration(binding)
@@ -221,4 +295,4 @@ def outline_constants(analysis: SourceEffects, routine: Routine, bindings: Itera
     # initializers can differ even when their original edit target is unchanged.
     authority = "\0".join([*(root + "\0" + text for root, text in ordered), *capture_authority])
     identity = sha256(authority.encode()).hexdigest()
-    return ConstantParameters(names, tuple(text for _, text in ordered), identity, tuple(captures))
+    return ConstantParameters(names, tuple(text for _, text in ordered), identity, tuple(captures), tuple(evaluated))

@@ -7,7 +7,7 @@ import pytest
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import cuda_toolchain
-from compiler.tests.test_resident_helpers import WALLS
+from compiler.tests.test_resident_helpers import COUNTED, WALLS
 
 pytestmark = pytest.mark.cuda
 
@@ -43,10 +43,11 @@ end program
 """
 
 
-def test_the_wall_law_runs_on_the_device_with_the_host_results(tmp_path):
+@pytest.mark.parametrize("walls", [WALLS, COUNTED], ids=["capped", "counted"])
+def test_the_wall_law_runs_on_the_device_with_the_host_results(tmp_path, walls):
     nvcc, host, fortran, architecture = cuda_toolchain()
     module, source = tmp_path / "walls.f90", tmp_path / "law.f90"
-    module.write_text(WALLS)
+    module.write_text(walls)
     source.write_text(MAIN)
     project = ResidentProject((module, source), (Selection("all", ("walls::viscs",), minimum_nests=1),))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
@@ -63,6 +64,7 @@ def test_the_wall_law_runs_on_the_device_with_the_host_results(tmp_path):
         return result.stdout, result.stderr
 
     output, trace = run("law", FORT_RUNTIME_TRACE="1")
-    # NORM2, the iteration to convergence and the copies of the friction velocities give the host's bits.
+    # NORM2, the iteration to convergence, however it is left, and the copies of the friction velocities give
+    # the host's bits.
     assert output == run("law-native")[0]
     assert sum(line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")) for line in trace.splitlines()) == 3

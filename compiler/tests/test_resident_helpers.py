@@ -146,6 +146,166 @@ def test_a_procedure_that_changes_a_module_variable_is_not_inlined(tmp_path):
     assert rejection["reason"] == "inline numerical helper changes or keeps more than its own arguments and locals"
 
 
+# The same wall law with a counted iteration that two EXIT statements leave, in a loop that skips points.
+COUNTED = WALLS.replace("""integer :: i
+i = 0
+do
+  i = i + 1
+  previous = ustar""", """integer :: i
+! A constant of its own that only Fortran evaluates: the entry is given its value.
+real(knd), parameter :: shift = 5 + exp(-0.6931471805599453_knd)
+do i = 1, 50
+  previous = ustar""").replace("/ 0.4_knd + 5.5_knd)", "/ 0.4_knd + shift)").replace("""  if (i >= 50) then
+    ustar = 0
+    exit
+  end if""", """  if (ustar < 1e-3_knd) then
+    ustar = 1e-3_knd
+    exit
+  end if""").replace("""do i = 1, size(points)
+  xi = points(i)%xi""", """do i = 1, size(points)
+  visc(i) = 0
+  if (points(i)%distz > 0.1_knd) cycle
+  xi = points(i)%xi""")
+assert (COUNTED.count("exit"), COUNTED.count("cycle"), COUNTED.count("do i = 1, 50"), COUNTED.count("shift")) \
+    == (2, 1, 1, 2)
+
+LEFT = """module m
+contains
+subroutine top(a, act)
+real(8), intent(inout) :: a(:)
+logical, intent(in) :: act(:)
+integer :: i
+do i = 1, size(a)
+  call newton(a(i))
+end do
+do i = 2, size(a) - 1
+  ! inactive points keep their values
+  if (.not. act(i)) cycle
+  a(i) = 2 * a(i)
+end do
+end subroutine
+subroutine newton(x)
+real(8), intent(inout) :: x
+real(8) :: z, z_new
+integer :: i
+z = x
+do i = 1, 100
+  z_new = z - (z*z - 2) / (2*z)
+  if (z_new < 0) exit
+  if (abs(z_new - z) <= 1d-12 * z) then
+    z = z_new
+    exit
+  end if
+  z = z_new
+end do
+x = z
+end subroutine
+subroutine search(x, found)
+real(8), intent(in) :: x(:)
+integer, intent(out) :: found
+integer :: i
+do i = 1, size(x)
+  if (x(i) > 0) exit
+end do
+found = i
+end subroutine
+end module
+"""
+
+
+def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end():
+    text, records = prepare_helpers(LEFT, ["m::top"])
+    assert records == [{"procedure": "m::newton", "left": 21}, {"procedure": "m::top", "left": 10}]
+    # A CYCLE under a condition is the condition, negated, around what follows; the comment stays.
+    skipping = text[text.index("do i = 2"):text.index("end subroutine")]
+    assert skipping == ("do i = 2, size(a) - 1\n  ! inactive points keep their values\n"
+                        "  if (.not. (.NOT. act(i))) then\n  a(i) = 2 * a(i)\n  end if\nend do\n")
+    # An EXIT clears the flag that guards the body; one that ends a branch also skips what follows the construct.
+    newton = text[text.index("subroutine newton"):text.index("subroutine search")]
+    assert "exit" not in newton
+    assert newton.index("fort_go_1 = .true.") < newton.index("do i = 1, 100") < newton.index("if (fort_go_1) then") \
+        < newton.index("if (z_new < 0) then") < newton.index("  fort_go_1 = .false.\n  else") \
+        < newton.index("fort_on_1 = .true.") < newton.index("fort_on_1 = .false.; fort_go_1 = .false.") \
+        < newton.index("if (fort_on_1) then") < newton.index("z = z_new\n  end if\n  end if\n  end if\nend do")
+    assert "  logical :: fort_go_1\n  logical :: fort_on_1\n" in newton
+    # A loop whose variable is read after it keeps its EXIT: the rewritten loop would count on.
+    searching, records = prepare_helpers(LEFT.replace("call newton(a(i))", "call search(a, i)"), ["m::top"])
+    assert searching[searching.index("subroutine search"):] == LEFT[LEFT.index("subroutine search"):]
+    assert [record["procedure"] for record in records] == ["m::top"]
+
+
+def test_a_point_loop_that_skips_points_and_iterates_a_counted_loop_is_an_entry(tmp_path):
+    source = tmp_path / "walls.f90"
+    source.write_text(COUNTED)
+    prepared = prepare(ResidentProject((source,), (Selection("all", ("walls::viscs",), minimum_nests=1),)),
+                       tmp_path / "prepared", fortran=required_fortran())
+    summary, = prepared["selections"]
+    assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
+    assert sorted((item.get("procedure") or item["caller"], next(key for key in ("version", "returns", "left")
+                                                                  if key in item))
+                  for item in prepared["helpers"]) == [
+        ("walls::flat_ustar", "left"), ("walls::flat_visc", "returns"), ("walls::flat_visc", "version"),
+        ("walls::viscs", "left")]
+    # The wall law's own constant is evaluated where the entry is called, by Fortran, and passed by value.
+    text = Path(prepared["sources"][0]["resident"]).read_text()
+    assert "real(5 + EXP(- 0.6931471805599453_8), 8)" in text[text.index("fort_device_run("):]
+
+
+MATRICES = """module sgs
+implicit none
+integer, parameter :: knd = 8
+contains
+subroutine model(a, b)
+real(knd), intent(in) :: a(:)
+real(knd), intent(out) :: b(:)
+real(knd) :: g(2,2), h(2,2)
+integer :: i
+do i = 1, size(a)
+  g = a(i)
+  h = 2 * g + 1
+  call sigmas(b(i), h)
+end do
+h = 0
+end subroutine
+pure subroutine sigmas(s, grads)
+real(knd), intent(out) :: s
+real(knd), intent(in) :: grads(2,2)
+integer, parameter :: wide = 8
+real(wide) :: gr(2,2), v(2), scale
+scale = 2
+gr = real(grads, wide) * scale
+v = gr(:,1)
+gr = gr * gr(1,1)
+gr = matmul(gr, gr)
+s = real(gr(1,1) + v(2), knd)
+end subroutine
+end module
+"""
+
+
+def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements(tmp_path):
+    text, records = prepare_helpers(MATRICES, ["sgs::model"])
+    assert [(record["procedure"], record["elements"]) for record in records] == [
+        ("sgs::model", 11), ("sgs::model", 15), ("sgs::sigmas", 29)]
+    model = text[text.index("subroutine model"):text.index("pure subroutine sigmas")]
+    # In the order of the array's elements; a scalar on the right side is the same for each.
+    assert ("  g(1, 1) = a(i)\n  g(2, 1) = a(i)\n  g(1, 2) = a(i)\n  g(2, 2) = a(i)\n"
+            "  h(1, 1) = 2 * g(1, 1) + 1\n  h(2, 1) = 2 * g(2, 1) + 1\n") in model
+    # Outside loops, an array assignment of a selected procedure becomes a loop nest elsewhere.
+    assert "end do\nh = 0\n" in model
+    sigmas = text[text.index("pure subroutine sigmas"):]
+    assert "gr(2, 2) = REAL(grads(2, 2), wide) * scale\n" in sigmas
+    # A vector, an element of the array itself and a function of whole arrays stay as they are.
+    assert "v = gr(:,1)\ngr = gr * gr(1,1)\ngr = matmul(gr, gr)\n" in sigmas
+    # The nest that calls the procedure is an entry with the matrices as scalars.
+    source = tmp_path / "sgs.f90"
+    source.write_text(MATRICES.replace("gr = gr * gr(1,1)\ngr = matmul(gr, gr)\n", ""))
+    prepared = prepare(ResidentProject((source,), (Selection("all", ("sgs::model",), minimum_nests=1),)),
+                       tmp_path / "prepared", fortran=required_fortran())
+    summary, = prepared["selections"]
+    assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
+
+
 def test_what_follows_an_early_return_keeps_the_directive_that_closes_it():
     text = """module m
 contains
