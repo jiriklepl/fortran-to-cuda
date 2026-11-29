@@ -189,3 +189,50 @@ end module
     assert tail.count("if (resident%active) call resident%publish()") == 2
     assert tail.index("publish()") < tail.index("total = points(1)%flux") < tail.rindex("publish()") \
         < tail.index("call show(total)")
+
+
+KINDS = """module flow
+implicit none
+integer, parameter :: we = 1, ea = 2
+integer :: kinds(2)
+real(8), allocatable :: u(:)
+contains
+subroutine step(a)
+real(8), intent(inout) :: a(:)
+integer :: i
+do i = 1, size(a)
+  if (wall(i)) a(i) = a(i) + u(i)
+end do
+if (kinds(we) == 3) then
+  do i = 1, size(a)
+    a(i) = 2 * a(i)
+  end do
+end if
+end subroutine
+pure logical function wall(i)
+integer, intent(in) :: i
+wall = (kinds(we) == 1 .and. i > 2) .or. kinds(ea) == 1
+end function
+end module
+"""
+
+
+def test_a_short_module_array_that_nests_only_read_is_given_to_the_entry_as_its_values(tmp_path):
+    source = tmp_path / "flow.f90"
+    source.write_text(KINDS)
+    prepared = prepare(ResidentProject((source,), (Selection("all", ("flow::step",), minimum_nests=2),)),
+                       tmp_path / "prepared", fortran=required_fortran())
+    # The array has no place on the device, so the condition on it in host code needs nothing.
+    assert prepared["audit"] == []
+    text = Path(prepared["sources"][0]["resident"]).read_text()
+    first = text[text.index("block"):text.index("end block")]
+    assert "bind_real64(a," in first
+    assert "(kinds," not in first
+    assert "          kinds(1), &\n          kinds(2), &\n" in first
+    # Should an entry elsewhere keep it, its values come back before the call reads them.
+    assert "call resident%observe([resident%held(kinds)])" in first
+    # In the entry it is an array of the entry's own that every iteration fills, also for what the nest calls.
+    region = next(text for text in map(Path.read_text, (tmp_path / "prepared/all-values").glob("*.f90"))
+                  if "kinds" in text)
+    assert "integer :: kinds(1:2)\n" in region
+    assert "kinds(1) = fort_region_value_1\nkinds(2) = fort_region_value_2\n" in region

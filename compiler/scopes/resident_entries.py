@@ -1115,7 +1115,8 @@ class _ProcedureExport:
                         **({"runs": runs} if runs else {}),
                         **({"spelled": spelled} if spelled else {}),
                         # Arrays whose elements the call reads on the host: their values must be there.
-                        **({"observed": sorted({arrays_named[root] for root in fixed})} if fixed else {}),
+                        **({"observed": sorted({*(arrays_named[root] for root in fixed), *extracted.valued})}
+                           if fixed or extracted.valued else {}),
                         "readable_scalars": readable,
                         **_alternative(outer)})
         if len(nodes) == 1 and _around_nests(nodes[0]):

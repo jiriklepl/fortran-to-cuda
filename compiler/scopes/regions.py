@@ -63,6 +63,8 @@ class RegionExtraction:
     final_iterators: tuple[str, ...] = ()
     # Constants the calling procedure cannot name, by resource: the expressions it passes for them.
     evaluated: tuple[tuple[str, str], ...] = ()
+    # The arrays of modules whose values the call reads on the host and passes, as the procedure names them.
+    valued: tuple[str, ...] = ()
 
     def write(self, directory: Path) -> Path:
         """Publish once, rejecting an accidental identity/content collision."""
@@ -81,7 +83,8 @@ class RegionExtraction:
                                 "lower_bound_dimension": item.lower_bound_dimension} for item in self.parameters],
                 "written_resources": sorted(self.written_resources),
                 "runtime_guards": list(self.runtime_guards), "final_iterators": list(self.final_iterators),
-                **({"evaluated": dict(self.evaluated)} if self.evaluated else {})}
+                **({"evaluated": dict(self.evaluated)} if self.evaluated else {}),
+                **({"valued": list(self.valued)} if self.valued else {})}
 
 
 def _variable_names(node: Any) -> Iterator[Base]:
@@ -1019,7 +1022,26 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
             if binding.name.lower() in _openmp_private(loop) and binding not in undefined.get(id(loop), ()) \
                     and root in _upward_array_reads(analysis, routine, (loop,)):
                 undefined.setdefault(id(loop), []).append(binding)
-    private = {root: used[root] for root in sorted(scalar_writes | local_arrays)}
+    # A short array of a module that the region only reads, such as the kinds of the six boundaries, needs no
+    # place on the device either: the entry is given its values, and host code that reads it needs nothing back.
+    # The call names its elements, so the calling procedure must see the array under its name.
+    module_values: set[str] = set()
+    for root, binding in used.items():
+        module = root.split("::", 1)[0]
+        if (root in writes or root in local_arrays or not binding.rank or root.count("::") != 1
+                or module not in analysis.modules or hasattr(binding, "component_object")
+                or binding.dtype not in {"real", "integer"} or (binding.dtype, binding.kind) not in NUMERIC_TYPES
+                or binding.attributes & {"allocatable", "pointer", "target", "parameter", "optional", "volatile",
+                                         "asynchronous", "value"}
+                or analysis._binding(routine.scope, binding.name) is not binding):
+            continue
+        try:
+            extents = [max(0, upper - lower + 1) for lower, upper in _fixed_bounds(routine, binding)]
+        except CompilationError:
+            continue
+        if 1 <= math.prod(extents) <= _VALUED_ELEMENTS:
+            module_values.add(root)
+    private = {root: used[root] for root in sorted(scalar_writes | local_arrays | module_values)}
     occupied = {binding.name for binding in used.values()}
     occupied.update(name for helper in helpers.values() for name in helper.scope.bindings)
     constants = outline_constants(analysis, routine, used.values(), occupied, _fixed_shape)
@@ -1029,7 +1051,7 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
     # A short local array that the region only reads holds the values the procedure gave it before: they come
     # to the entry one scalar per element, and each iteration puts them into its own copy of the array.
     valued: dict[str, tuple[Binding, list[Binding]]] = {}
-    for root in sorted(local_arrays - written_locals):
+    for root in sorted((local_arrays - written_locals) | module_values):
         binding = used[root]
         bounds = _fixed_bounds(routine, binding)
         count = math.prod(max(0, upper - lower + 1) for lower, upper in bounds)
@@ -1372,8 +1394,10 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
     body: list[str] = []
     for (loop, _, _), original in zip(normalized, loops, strict=True):
         text = str(transformed(loop))
-        given = [f"{element.name} = {capture_names[element.root]}" for _root, (array, values) in sorted(valued.items())
-                 for element in values if re.search(rf"(?i)(?<![\w%]){re.escape(array.name)}(?!\w)", text)]
+        # An array of a module may be named only in what the nest calls: every nest is given its values.
+        given = [f"{element.name} = {capture_names[element.root]}" for root, (array, values) in sorted(valued.items())
+                 for element in values
+                 if root in module_values or re.search(rf"(?i)(?<![\w%]){re.escape(array.name)}(?!\w)", text)]
         if id(original) in undefined or given:
             lines = text.split("\n")
             opening = next(index for index, line in enumerate(lines) if re.match(r"(?i)\s*do\b", line))
@@ -1455,4 +1479,5 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
     return RegionExtraction(span, source, module + "::" + procedure, tuple(parameters),
                             tuple(sorted(captures.values(), key=lambda item: item.root)), frozenset(writes),
                             identity, runtime_guards=runtime_guards, final_iterators=final_iterators,
-                            evaluated=constants.evaluated)
+                            evaluated=constants.evaluated,
+                            valued=tuple(sorted(used[root].name for root in module_values)))
