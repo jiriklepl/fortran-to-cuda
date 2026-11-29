@@ -774,7 +774,9 @@ end module example
 - Fixed-size private numerical arrays with constant explicit bounds, including
   negative bounds, scalarize to independently defined scalar storage. Each array
   has at most 256 elements. Constant indexing loops are unrolled with a shared
-  256-iteration budget; unknown private subscripts remain boundaries. Array
+  256-iteration budget, and so is a loop around a point of the loops it stands
+  in, such as `do ii = i-3, i+3` with `w(ii-i)`: it has as many iterations
+  wherever the point is. Unknown private subscripts remain boundaries. Array
   arguments retain Fortran element-order association and dummy-bound rebasing.
   Explicit-shape helper arrays require private fixed array actuals or read-only
   fixed `PARAMETER` vectors.

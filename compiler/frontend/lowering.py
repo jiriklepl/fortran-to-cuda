@@ -126,6 +126,32 @@ class _Routine:
 _Element = TypeVar("_Element")
 
 
+def _names(node: object, name: str) -> bool:
+    return any(type(item).__name__ == "Name" and str(item).lower() == name for item in walk(node))
+
+
+def _indexes_bounded(node: object, iterator: str, bindings: Mapping[str, object]) -> bool:
+    """Whether a loop's variable is a subscript of an array whose elements are known one by one.
+
+    Not counted is a subscript inside a loop around the variable, such as
+    ``do ii = i-3, i+3``: that loop's variable is the one that says which
+    element it is, as far from ``i`` as each of its iterations.
+    """
+    if isinstance(node, (list, tuple)):
+        return any(_indexes_bounded(item, iterator, bindings) for item in node)
+    kind = type(node).__name__
+    if kind == "Block_Nonlabel_Do_Construct":
+        header = next((item for item in node.content if type(item).__name__ == "Nonlabel_Do_Stmt"), None)
+        control = header.items[1] if header is not None else None
+        counted = control.items[1] if control is not None else None
+        if counted and all(_names(bound, iterator) for bound in counted[1][:2]):
+            return False
+    if kind == "Part_Ref" and isinstance(bindings.get(str(node.items[0]).lower()), _BoundedArray) \
+            and _names(node.items[1], iterator):
+        return True
+    return _indexes_bounded(getattr(node, "children", ()), iterator, bindings) if isinstance(node, Base) else False
+
+
 @dataclass(frozen=True)
 class _BoundedArray(ABC, Generic[_Element]):
     """A Fortran array of constant bounds whose elements are known one by one."""
@@ -362,7 +388,9 @@ class _Lowerer:
         self.target_node: int | None = None
         self.inline_calls = 0
         self.private_array_groups = 0
-        self.unrolled_values: dict[Symbol, int] = {}
+        # The value of the variable of each loop that is being written out iteration by iteration: a constant,
+        # or the expression that is as far from a point of the loops around it as the iteration says.
+        self.unrolled_values: dict[Symbol, int | Expr] = {}
         self.unrolled_iterations = 0
         self.vector_elements = 0
         self.constant_initialization = False
@@ -919,16 +947,19 @@ class _Lowerer:
                 if (isinstance(lower, _FixedVector) or isinstance(upper, _FixedVector)
                         or any(self.dtype(value) != ScalarType.INTEGER for value in (lower, upper))):
                     raise CompilationError("loop bounds must be INTEGER expressions", location)
-                private_index = any(
-                    type(access).__name__ == "Part_Ref"
-                    and isinstance(bindings.get(str(access.items[0]).lower()), _BoundedArray)
-                    and any(type(name).__name__ == "Name" and str(name).lower() == str(iterator_node).lower()
-                            for name in walk(access.items[1]))
-                    for child in loop_nodes[1:-1] for access in walk(child)
-                )
+                private_index = _indexes_bounded(loop_nodes[1:-1], str(iterator_node).lower(), bindings)
                 if private_index:
                     start, stop = constant_integer(lower, location), constant_integer(upper, location)
                     stride = step if isinstance(step, int) else constant_integer(step, location)
+                    around = False
+                    if (start is None or stop is None) and stride:
+                        # A loop around a point of the loops it stands in, such as ``do ii = i-3, i+3``, has as
+                        # many iterations wherever the point is: its variable is the lower bound and a constant.
+                        point, first = self.integer_affine(lower, location)
+                        other, last = self.integer_affine(upper, location)
+                        if point and point == other and all(
+                                isinstance(term, Reference) and term.symbol in active_iterators for term in point):
+                            around, start, stop = True, first, last
                     if start is None or stop is None or stride is None or stride == 0:
                         raise CompilationError("private array indexing loops require bounded constant ranges", location)
                     trip_count = max(0, (stop-start)//stride+1)
@@ -936,19 +967,28 @@ class _Lowerer:
                         raise CompilationError("private array indexing loop exceeds the "
                                                f"{SCALARIZED_ELEMENTS}-iteration unrolling budget", location)
                     self.unrolled_iterations += trip_count
+                    integer_literal(str(start + trip_count*stride), location)
+
+                    def reached(ordinal: int, lower: Expr = lower, start: int = start, stride: int = stride,
+                                around: bool = around) -> int | Expr:
+                        if not around:
+                            return start + ordinal*stride
+                        return Binary("+", lower, Literal(str(ordinal*stride), ScalarType.INTEGER)) if ordinal else lower
+
+                    def written(value: int | Expr) -> Expr:
+                        return Literal(str(value), ScalarType.INTEGER) if isinstance(value, int) else value
+
                     old_values = dict(self.unrolled_values)
                     try:
                         for ordinal in range(trip_count):
-                            value = start + ordinal*stride
-                            statements.append(Assignment(Reference(iterator), Literal(str(value), ScalarType.INTEGER), location))
+                            value = reached(ordinal)
+                            statements.append(Assignment(Reference(iterator), written(value), location))
                             self.unrolled_values[iterator] = value
                             statements.extend(self.block(tuple(loop_nodes[1:-1]), routine, bindings, declarations,
                                                          ancestors, provenance, active_iterators | {iterator}).statements)
                     finally:
                         self.unrolled_values = old_values
-                    final = start + trip_count*stride
-                    integer_literal(str(final), location)
-                    statements.append(Assignment(Reference(iterator), Literal(str(final), ScalarType.INTEGER), location))
+                    statements.append(Assignment(Reference(iterator), written(reached(trip_count)), location))
                     continue
                 body = self.block(
                     tuple(loop_nodes[1:-1]),
@@ -1280,6 +1320,21 @@ class _Lowerer:
                 values.append((Reference(symbol),) * extent)
         return self.fixed_vector(dtype, (operation(*items) for items in zip(*values, strict=True)), location)
 
+    def constant_subscript(self, index: Expr, location: SourceLocation) -> int | None:
+        """The value of a subscript that is a constant, also once equal variables cancel.
+
+        They do in ``w(ii - i)`` inside ``do ii = i-3, i+3``, where each
+        iteration's ``ii`` is written as ``i`` and a constant.
+        """
+        value = constant_integer(index, location)
+        if value is None and any(not isinstance(known, int) for known in self.unrolled_values.values()):
+            try:
+                terms, offset = self.integer_affine(index, location)
+            except CompilationError:
+                return None
+            return None if terms else offset
+        return value
+
     def integer_affine(self, expression: Expr, location: SourceLocation,
                        depth: int = 0) -> tuple[dict[Expr, int], int]:
         """Cancel equal runtime origins without evaluating any runtime bound."""
@@ -1363,7 +1418,7 @@ class _Lowerer:
         for coordinate in coordinates:
             indices = tuple(coordinate if axis == vector_axis else value for axis, value in enumerate(axes))
             if bounded:
-                constants = tuple(constant_integer(index, location) for index in indices)
+                constants = tuple(self.constant_subscript(index, location) for index in indices)
                 if not _constant(constants):
                     raise CompilationError("private sections require constant subscripts and bounds", location)
                 elements.append(array.value(constants, location))
@@ -1638,7 +1693,8 @@ class _Lowerer:
             if isinstance(symbol, _BoundedArray) or symbol.rank:
                 return self.vector_section(symbol, (None,) * symbol.rank, bindings, location)
             if symbol in self.unrolled_values:
-                return Literal(str(self.unrolled_values[symbol]), ScalarType.INTEGER)
+                value = self.unrolled_values[symbol]
+                return Literal(str(value), ScalarType.INTEGER) if isinstance(value, int) else value
             return Reference(symbol)
         if kind == "Logical_Literal_Constant":
             value, literal_kind = node.items
@@ -1678,7 +1734,7 @@ class _Lowerer:
             if not _scalars(indices) or any(self.dtype(index) != ScalarType.INTEGER for index in indices):
                 raise CompilationError("array subscripts must be INTEGER expressions", location)
             if isinstance(symbol, _BoundedArray):
-                constants = tuple(constant_integer(index, location) for index in indices)
+                constants = tuple(self.constant_subscript(index, location) for index in indices)
                 if not _constant(constants):
                     if isinstance(symbol, _PrivateArray) and symbol.rank == 1 and id(node) != self.target_node \
                             and symbol.bounds[0][1] - symbol.bounds[0][0] < _SELECTED_ELEMENTS:

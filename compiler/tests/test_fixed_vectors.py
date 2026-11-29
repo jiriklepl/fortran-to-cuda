@@ -256,3 +256,31 @@ def test_omitted_reverse_bounds_retain_declared_bounds_instead_of_reversing(tmp_
     used = [value.symbol.private_array_origin.element_offset for value in walk_expr(last.value)
             if isinstance(value, Reference) and value.symbol.private_array_origin]
     assert used == [0, 3]
+
+
+def test_a_loop_around_a_point_of_the_loop_it_stands_in_is_written_out_iteration_by_iteration(tmp_path):
+    weights = "real(8),parameter::w(-1:1)=[0.25d0,0.5d0,0.25d0]\ninteger::ii"
+    function = lower_file(source(tmp_path, weights, """do i=2,n-1
+b(i)=0
+do ii=i-1,i+1
+b(i)=b(i)+w(ii-i)*a(ii)
+enddo
+enddo"""), "evaluate")
+    loop, = function.body.statements
+    # Wherever the point is, the loop has three iterations: none is left, and each names its weight.
+    assert not any(hasattr(item, "body") for item in loop.body.statements)
+    sums = [item for item in loop.body.statements if isinstance(item.target, ArrayAccess)][1:]
+    assert [literal.value for item in sums for literal in walk_expr(item.value)
+            if isinstance(literal, Literal) and literal.dtype is ScalarType.REAL] == ["0.25e0", "0.5e0", "0.25e0"]
+    # Its variable is the point and a constant.
+    steps = [item for item in loop.body.statements if isinstance(item.target, Reference) and item.target.symbol.name == "ii"]
+    assert len(steps) == 4
+    assert all(any(isinstance(part, Reference) and part.symbol.name == "i" for part in walk_expr(item.value))
+               for item in steps)
+    assert len(build_execution_plan(function).regions) == 1
+    # A loop from a point to a bound has no such number of iterations, nor has one around a variable that is
+    # no loop's.
+    for body in ("do i=2,n-1\ndo ii=i,n\nb(i)=b(i)+w(ii-i)*a(ii)\nenddo\nenddo",
+                 "do i=2,n-1\ndo ii=origin-1,origin+1\nb(i)=b(i)+w(ii-origin)*a(ii)\nenddo\nenddo"):
+        with pytest.raises(CompilationError, match="bounded constant ranges"):
+            lower_file(source(tmp_path, weights, body), "evaluate")
