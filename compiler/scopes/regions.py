@@ -600,6 +600,11 @@ def _untile(analysis: SourceEffects, routine: Routine, loop: Base, helpers: Mapp
 
 def _upward_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> set[str]:
     """Conservative scalar liveness, including original DO final values."""
+    return _exposed_reads(analysis, routine, nodes)[0]
+
+
+def _exposed_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> tuple[set[str], set[str]]:
+    """The scalars statements may read before they set them, and those they set whichever way they run."""
     defined: set[str] = set()
     reads: set[str] = set()
     for node in nodes:
@@ -655,20 +660,26 @@ def _upward_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Bas
             defined |= outputs
         elif kind == "If_Construct":
             body = []
+            branches: list[set[str]] = []
             for child in children_of(node):
                 if kind_of(child) in {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt", "End_If_Stmt"}:
-                    reads |= _upward_reads(analysis, routine, body) - defined
+                    if kind_of(child) != "If_Then_Stmt":
+                        exposed, known = _exposed_reads(analysis, routine, body)
+                        reads |= exposed - defined
+                        branches.append(known)
                     body = []
                     reads |= _scalar_reads(analysis, routine, child) - defined
                 else:
                     body.append(child)
-            reads |= _upward_reads(analysis, routine, body) - defined
-            # Branch-local definitions do not establish a definition after IF.
+            # What one branch sets is set after the IF only where one of the branches always runs and each
+            # of them sets it.
+            if any(kind_of(child) == "Else_Stmt" for child in children_of(node)):
+                defined |= set.intersection(*branches)
         else:
             # Unknown calls can read any referenced scalar; their conditional
             # writes do not establish a subsequent definition.
             reads |= _scalar_reads(analysis, routine, node) - defined
-    return reads
+    return reads, defined
 
 
 def _upward_array_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> set[str]:

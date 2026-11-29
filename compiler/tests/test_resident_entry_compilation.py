@@ -267,3 +267,51 @@ def test_a_constant_of_a_called_procedure_is_evaluated_where_the_entry_is_called
     rejection, = export_resident_entries([shadowed], ["sgs::model"], tmp_path / "shadowed")["rejected"]
     assert "not surely intrinsic" in rejection["reason"]
 
+
+
+BRANCHES = """module sgs
+implicit none
+integer, parameter :: knd = 8
+contains
+subroutine model(visc, strain, n, m)
+integer, intent(in) :: n, m
+real(knd), intent(inout) :: visc(n, m)
+real(knd), intent(in) :: strain(n, m)
+real(knd) :: d
+integer :: i, j
+do j = 1, m  !$fort private(i, j, d)
+  do i = 1, n
+    if (strain(i, j) > 0) then
+      d = strain(i, j) ** 2
+      d = max(1._knd, d)
+    else
+      d = 0
+    end if
+    visc(i, j) = visc(i, j) + d
+  end do
+end do
+end subroutine
+end module
+"""
+
+
+def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
+    source = tmp_path / "sgs.f90"
+    source.write_text(BRANCHES)
+    exported = export_resident_entries([source], ["sgs::model"], tmp_path / "exported")
+    assert not exported["rejected"]
+    entry, = pass_scalars_by_value(exported, tmp_path / "values")["entries"]
+    text = Path(entry["input_path"]).read_text()
+    # Nothing stands between the two loops, so both of them run in parallel.
+    assert "DO j = 1, m\n  !$fort private(i, j, d)\n  DO i = 1, n\n" in text
+    report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "entry")
+    assert "schedule fastest-first [i,j]" in report["execution_plan"]
+    # Set in one branch only, it may be read as the loop's OpenMP directive left it: each iteration of that loop
+    # gives it a value first, and that loop alone runs in parallel.
+    partly = tmp_path / "partly.f90"
+    partly.write_text(BRANCHES.replace("    else\n      d = 0\n", ""))
+    exported = export_resident_entries([partly], ["sgs::model"], tmp_path / "partly")
+    entry, = pass_scalars_by_value(exported, tmp_path / "partly-values")["entries"]
+    assert "DO j = 1, m\nd = 0\n  !$fort private(i, j, d)\n  DO i = 1, n\n" in Path(entry["input_path"]).read_text()
+    report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "partly-entry")
+    assert "schedule fastest-first [j]" in report["execution_plan"]
