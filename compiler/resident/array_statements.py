@@ -353,9 +353,12 @@ def _wrapped(text: str, indent: str) -> list[str]:
     return [*lines, current.rstrip() + "\n"]
 
 
-def _nest(statement: Base, names: _Names, number: int,
-          indent: str) -> tuple[list[str], list[str], list[str]] | None:
-    """The loop nest for one array assignment, or None when the statement assigns no array of this file."""
+def _nest(statement: Base, names: _Names, number: int, indent: str,
+          prefix: str = "fort_arr") -> tuple[list[str], list[str], list[str]] | None:
+    """The loop nest for one array assignment, or None when the statement assigns no array of this file.
+
+    Its loop variables are ``<prefix><number>_<dimension>``.
+    """
     target, _, value = statement.items
     kind = kind_of(target)
     if kind == "Name":
@@ -389,7 +392,7 @@ def _nest(statement: Base, names: _Names, number: int,
     if whole and names.allocatable(name) and operands and not any(normalized(item) == name for item in operands):
         raise _Unchanged(f"it may give {name} a new shape")
     ranges = _sections(target, names)
-    variables = [f"fort_arr{number}_{axis}" for axis in range(1, len(ranges) + 1)]
+    variables = [f"{prefix}{number}_{axis}" for axis in range(1, len(ranges) + 1)]
     text = " ".join(str(value).split())
     replaced: dict[str, str] = {}
     for operand in operands:

@@ -15,7 +15,7 @@ from compiler.resident.anchors import (
 )
 from compiler.resident.configure import configure_sources
 from compiler.resident.procedures import holds_selected
-from compiler.resident.rewrites import inline_tile_scratch_nests, promote_line_snapshots
+from compiler.resident.rewrites import inline_tile_scratch_nests
 from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
@@ -147,93 +147,6 @@ def test_a_tile_scratch_array_is_inlined_into_its_consumer():
     assert "0.25d0" in body.lower()
     # A source without the producer and consumer pair is left alone.
     assert inline_tile_scratch_nests(STEP) == (STEP, [])
-
-
-LINES = """module filters_mod
-  implicit none
-contains
-  subroutine smooth(U, dir)
-    real(8), dimension(-2:, -2:, -2:), intent(inout) :: U
-    integer, intent(in) :: dir
-    integer :: i, j, k, ii, jj, kk
-    integer :: maxi, maxj, maxk
-    real(8) :: S
-    real(8) :: tmp(-2:ubound(U,dir))
-
-    maxi = ubound(U, 1) - 3
-    maxj = ubound(U, 2) - 3
-    maxk = ubound(U, 3) - 3
-
-    if (dir == 1) then
-      do k = 1, maxk
-        do j = 1, maxj
-          tmp = U(:, j, k)
-          do i = 1, maxi
-            S = 0._8
-            do ii = i - 1, i + 1
-              S = S + tmp(ii)
-            end do
-            U(i, j, k) = S / 3
-          enddo
-        enddo
-      enddo
-    else if (dir == 2) then
-      do k = 1, maxk
-        do i = 1, maxi
-          tmp = U(i, :, k)
-          do j = 1, maxj
-            S = 0._8
-            do jj = j - 1, j + 1
-              S = S + tmp(jj)
-            end do
-            U(i, j, k) = S / 3
-          enddo
-        enddo
-      enddo
-    else
-      do j = 1, maxj
-        do i = 1, maxi
-          tmp = U(i, j, :)
-          do k = 1, maxk
-            S = 0._8
-            do kk = k - 1, k + 1
-              S = S + tmp(kk)
-            end do
-            U(i, j, k) = S / 3
-          enddo
-        enddo
-      enddo
-    end if
-  end subroutine smooth
-end module filters_mod
-"""
-
-
-def test_a_line_snapshot_becomes_a_whole_snapshot_that_a_directive_releases():
-    rewritten, edits = promote_line_snapshots(LINES)
-    assert [(edit["routine"], edit["snapshot"], edit["source_array"]) for edit in edits] == [("smooth", "tmp", "U")]
-    compact = rewritten.replace(" ", "").lower()
-    assert "allocatable::tmp(:,:,:)" in compact
-    assert "allocate(tmp(" in compact
-    # Each read of the copied line now reads the same element of the snapshot.
-    assert "tmp((i+ii),j,k)" in compact or "tmp(ii,j,k)" in compact
-    assert "tmp=u(:,j,k)" not in compact
-    # The snapshot's device copy is retired before the procedure returns and deallocates it.
-    assert rewritten.index("    deallocate(tmp)\n") < rewritten.lower().rindex("end subroutine smooth")
-
-
-
-def test_a_line_snapshot_is_allocated_ahead_of_a_construct_that_begins_the_procedure():
-    # The same procedure with its limits as arguments: its first executable statement is the IF construct.
-    leading = LINES.replace("smooth(U, dir)", "smooth(U, dir, maxi, maxj, maxk)").replace(
-        "    integer :: maxi, maxj, maxk\n", "    integer, intent(in) :: maxi, maxj, maxk\n")
-    for axis, name in enumerate("ijk", 1):
-        leading = leading.replace(f"    max{name} = ubound(U, {axis}) - 3\n", "")
-    assert "= ubound" not in leading
-    rewritten, edits = promote_line_snapshots(leading)
-    assert [edit["snapshot"] for edit in edits] == ["tmp"]
-    assert rewritten.index("allocate(tmp(") < rewritten.index("if (dir == 1) then")
-
 
 
 def test_a_text_holds_a_selected_procedure_only_where_it_declares_one_of_its_name():

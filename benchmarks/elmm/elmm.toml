@@ -211,7 +211,6 @@ assume = ["molecular_viscosity > 0", "wallmodeltype == 1", ".not. enable_buoyanc
 
 [rewrites]
 "advection.f90" = ["tile_scratch"]
-"filters.f90" = ["line_snapshot"]
 
 # ELMM sums the pressure of its reference plane with an OpenMP reduction, whose partial sums combine in the order
 # the threads finish: two runs of one executable differ in rounding, and over thousands of steps in their step

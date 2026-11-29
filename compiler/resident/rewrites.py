@@ -1,7 +1,7 @@
-"""Rewrite loop forms written for a CPU cache into forms whose points are independent.
+"""Rewrite a loop form written for a CPU cache into one whose points are independent.
 
-Both rewrites keep every arithmetic expression and its evaluation order. They
-change only where intermediate values live, so that each output point can be
+The rewrite keeps every arithmetic expression and its evaluation order. It
+changes only where intermediate values live, so that each output point can be
 computed on its own.
 """
 from __future__ import annotations
@@ -14,8 +14,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import item_span, parse_fortran
 
-from .anchors import _line_char_offsets, _split_top_level_args, find_routine_span
-from .procedures import line_span
+from .anchors import _split_top_level_args
 
 
 class InlinedScratch(TypedDict):
@@ -23,14 +22,6 @@ class InlinedScratch(TypedDict):
 
     routine: str
     scratch_arrays: list[str]
-
-
-class PromotedSnapshot(TypedDict):
-    """A procedure whose line-copy buffer became a whole snapshot of ``source_array``."""
-
-    routine: str
-    snapshot: str
-    source_array: str
 
 
 def _do_loop_info(loop_node: Base) -> tuple[str, list[Base]]:
@@ -296,164 +287,3 @@ def inline_tile_scratch_nests(source_text: str) -> tuple[str, list[InlinedScratc
         lines[first - 1 : last] = [replacement]
     metadata = [meta for _, _, _, meta in sorted(changes, key=lambda item: item[0])]
     return "".join(lines), metadata
-
-
-def promote_line_snapshots(source_text: str) -> tuple[str, list[PromotedSnapshot]]:
-    """Lift 1D line-copy buffers (``tmp = arr(:,j,k)``) into 3D snapshots.
-
-    The snapshot is a local allocatable that the procedure allocates at its
-    start and deallocates at its end: a temporary whose storage the domain
-    lends (see ``storage.lend_storage``).
-    """
-    tree = parse_fortran(source_text)
-    edits: list[PromotedSnapshot] = []
-    text = source_text
-
-    candidate_routines: list[tuple[str, str, str, str, str]] = []
-    for routine in (n for n in walk(tree) if type(n).__name__ == "Subroutine_Subprogram"):
-        header = next(n for n in routine.content if type(n).__name__ == "Subroutine_Stmt")
-        rname = str(header.items[1]).lower()
-        # Look for 1D declaration using ubound(<arr>, <dim>)
-        found = False
-        for decl in walk(routine):
-            if type(decl).__name__ != "Type_Declaration_Stmt":
-                continue
-            dtype, attrs, entities = decl.items
-            if attrs is not None and "allocatable" in str(attrs).lower():
-                continue
-            for entity in entities.items:
-                shape = entity.items[1]
-                if shape is None or len(getattr(shape, "items", ())) != 1:
-                    continue
-                dim_spec = shape.items[0]
-                hi = str(getattr(dim_spec, "items", (None, None))[1] or "")
-                m = re.fullmatch(
-                    r"ubound\(\s*([a-z_][a-z0-9_]*)\s*,\s*[a-z_][a-z0-9_]*\s*\)",
-                    re.sub(r"\s+", "", hi),
-                    re.I,
-                )
-                if m:
-                    lo_expr = re.sub(r"\s+", "", str(dim_spec.items[0]))
-                    tmp_name = str(entity.items[0])
-                    arr_name = m.group(1)
-                    candidate_routines.append((rname, str(dtype), tmp_name, arr_name, lo_expr))
-                    found = True
-                    break
-            if found:
-                break
-
-    for rname, dtype_str, tmp_name, arr_name, lo_expr in reversed(candidate_routines):
-        r_lo, r_hi = find_routine_span(text, rname)
-        body = text[r_lo:r_hi]
-
-        # 1. Replace 1D declaration with 3D allocatable declaration via AST span.
-        sub_tree = parse_fortran(body)
-        decl_span: tuple[int, int] | None = None
-        for decl in walk(sub_tree):
-            if type(decl).__name__ != "Type_Declaration_Stmt":
-                continue
-            for entity in decl.items[2].items:
-                if str(entity.items[0]).lower() == tmp_name.lower() and entity.items[1] is not None:
-                    decl_span = item_span(decl)
-                    break
-            if decl_span is not None:
-                break
-        if decl_span is None:
-            raise ValueError(f"Missing 1D snapshot declaration for {tmp_name} in {rname}")
-        body_offsets = _line_char_offsets(body)
-        d_lo = body_offsets[decl_span[0]][0]
-        d_hi = body_offsets[decl_span[1]][1]
-        body = body[:d_lo] + f"    {dtype_str}, allocatable :: {tmp_name}(:,:,:)" + body[d_hi:]
-
-        # 2. Insert 3D allocation & copy before the first executable assignment / control statement.
-        sub_tree = parse_fortran(body)
-        sub_exec = next(n for n in walk(sub_tree) if type(n).__name__ == "Execution_Part")
-        first_exec = next((n for n in sub_exec.content if type(n).__name__ != "Comment"), None)
-        if first_exec is None:
-            raise ValueError(f"Empty execution body in {rname}")
-        body_offsets = _line_char_offsets(body)
-        # The first executable statement may be a construct, which begins at its first statement.
-        insert_line = line_span(first_exec)[0]
-        insert_pos = body_offsets[insert_line][0]
-        alloc_block = (
-            f"    allocate({tmp_name}({lo_expr}:ubound({arr_name},1),{lo_expr}:ubound({arr_name},2),{lo_expr}:ubound({arr_name},3)))\n"
-            f"    do k={lo_expr},ubound({arr_name},3)\n"
-            f"      do j={lo_expr},ubound({arr_name},2)\n"
-            f"        do i={lo_expr},ubound({arr_name},1)\n"
-            f"          {tmp_name}(i,j,k)={arr_name}(i,j,k)\n"
-            f"        enddo\n"
-            f"      enddo\n"
-            f"    enddo\n\n"
-        )
-        body = body[:insert_pos] + alloc_block + body[insert_pos:]
-
-        # 3. Replace line copies tmp = U(:,j,k) / U(i,:,k) / U(i,j,:) and 1D tmp(idx) reads.
-        line_patterns = [
-            (rf"(?im)^[ \t]*{re.escape(tmp_name)}\s*=\s*{re.escape(arr_name)}\s*\(\s*:\s*,\s*([a-z_]\w*)\s*,\s*([a-z_]\w*)\s*\)[ \t]*$", 0),
-            (rf"(?im)^[ \t]*{re.escape(tmp_name)}\s*=\s*{re.escape(arr_name)}\s*\(\s*([a-z_]\w*)\s*,\s*:\s*,\s*([a-z_]\w*)\s*\)[ \t]*$", 1),
-            (rf"(?im)^[ \t]*{re.escape(tmp_name)}\s*=\s*{re.escape(arr_name)}\s*\(\s*([a-z_]\w*)\s*,\s*([a-z_]\w*)\s*,\s*:\s*\)[ \t]*$", 2),
-        ]
-        # Replace single-axis reads inside each branch (or by matching index variables ii/jj/kk)
-        for pat_str, axis in line_patterns:
-            m_line = re.search(pat_str, body)
-            if m_line is None:
-                raise ValueError(f"Missing line snapshot assignment for axis {axis} in {rname}")
-            v1, v2 = m_line.group(1), m_line.group(2)
-            body = body[: m_line.start()] + "! Input line is in the complete snapshot." + body[m_line.end() :]
-            idx_name = ("ii", "jj", "kk")[axis]
-            if not re.search(rf"\b{re.escape(tmp_name)}\s*\(\s*{idx_name}\s*\)", body, re.IGNORECASE):
-                # Fallback: infer 1D index name from inner do-loop in the surrounding construct
-                inner_do = re.search(
-                    r"(?im)do\s+([a-z_]\w*)\s*=\s*[a-z_]\w*\s*-\s*(\d+)\s*,\s*[a-z_]\w*\s*\+\s*\2\b",
-                    body[m_line.start() :],
-                )
-                if inner_do:
-                    idx_name = inner_do.group(1)
-            coords = [v1, v2]
-            coords.insert(axis, idx_name)
-            coord_str = ",".join(coords)
-            read_pat = re.compile(rf"\b{re.escape(tmp_name)}\s*\(\s*{re.escape(idx_name)}\s*\)", re.IGNORECASE)
-            if not read_pat.search(body):
-                raise ValueError(f"Missing 1D snapshot read {tmp_name}({idx_name}) in {rname}")
-            body = read_pat.sub(f"{tmp_name}({coord_str})", body)
-
-        # 4. Express fixed symmetric stencil offsets directly: do ii = i-R, i+R -> do ii = -R, R
-        stencil_pat = re.compile(
-            r"(?ims)^([ \t]*)do\s+([a-z_]\w*)\s*=\s*([a-z_]\w*)\s*-\s*(\d+)\s*,\s*\3\s*\+\s*\4\b(.*?)^\s*end\s*do\b"
-        )
-        found_stencils = list(stencil_pat.finditer(body))
-        if not found_stencils:
-            raise ValueError(f"Missing original symmetric filter accumulation in {rname}")
-        for m_loop in reversed(found_stencils):
-            idx_v, axis_v, radius = m_loop.group(2), m_loop.group(3), m_loop.group(4)
-            original_loop = m_loop.group(0)
-            shifted = re.sub(
-                rf"\b{re.escape(idx_v)}\b",
-                f"({axis_v}+{idx_v})",
-                original_loop,
-                flags=re.IGNORECASE,
-            )
-            shifted = re.sub(
-                rf"\(\s*{re.escape(axis_v)}\s*\+\s*{re.escape(idx_v)}\s*\)\s*-\s*{re.escape(axis_v)}\b",
-                idx_v,
-                shifted,
-                flags=re.IGNORECASE,
-            )
-            shifted = re.sub(
-                rf"(?i)do\s+\(\s*{re.escape(axis_v)}\s*\+\s*{re.escape(idx_v)}\s*\)\s*=\s*{re.escape(axis_v)}\s*-\s*{radius}\s*,\s*{re.escape(axis_v)}\s*\+\s*{radius}\b",
-                f"do {idx_v} = -{radius}, {radius}",
-                shifted,
-                count=1,
-            )
-            body = body[: m_loop.start()] + shifted + body[m_loop.end() :]
-
-        # 5. Release snapshot before end subroutine
-        ending = re.search(rf"(?im)^[ \t]*end\s*subroutine(?:\s+{re.escape(rname)})?\b", body)
-        if ending is None:
-            raise ValueError(f"Missing procedure end in {rname}")
-        release_block = f"\n    deallocate({tmp_name})\n"
-        body = body[: ending.start()] + release_block + body[ending.start() :]
-        text = text[:r_lo] + body + text[r_hi:]
-        edits.append({"routine": rname, "snapshot": tmp_name, "source_array": arr_name})
-
-    return text, edits

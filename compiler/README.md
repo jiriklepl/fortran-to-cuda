@@ -385,6 +385,25 @@ Forms beyond plain array loops that are supported in selected procedures:
   that does not compile runs on the host like the statement it came from,
   with the access to its arrays that any host statement gets.
 
+- **Private arrays of run-time size.** A loop that works on a line of a field
+  at a time often keeps a copy of the line in an array that its OpenMP
+  directive makes private, such as `real :: tmp(-2:ubound(u,dir))`. An entry
+  runs all iterations at once and needs a line for each, so the preparation
+  (`compiler.resident.private_arrays`) gives the array one more dimension for
+  each of the loops that stand directly inside one another, from the one the
+  directive names, and allocates it around them. An array assignment that
+  names the array is written as its loops, and a LOGICAL array is kept as
+  INTEGER ones and zeros. The statements of the innermost of those loops then
+  get the loops each for itself where that changes nothing (no scalar carries
+  a value between them, and an array that one assigns is named in both by the
+  same iteration's subscripts): the copy of the lines and the work on them
+  become nests of their own, whose loops all run in parallel. The array stays
+  as it is where it is used outside those loops, where a loop does not count
+  by one or its bounds change, or where a LOGICAL array is used other than by
+  its elements; `prepared.json` lists each array under `private_arrays`,
+  `expanded` or with the `reason`. Arrays of constant size are held as
+  scalars by the entry and are not touched.
+
 - **Arrays of any declared shape but one.** The arrays of a nest may be
   assumed-shape or explicit-shape dummies (with constant or run-time lower
   bounds), allocatable dummies, and module arrays; the entry gets their
