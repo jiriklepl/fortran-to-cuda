@@ -1,4 +1,5 @@
 """An array that every assignment gives one constant is read as that constant."""
+
 import subprocess
 from pathlib import Path
 
@@ -90,8 +91,13 @@ end do
 print *, 'same'
 end program
 """)
-    subprocess.run([fortran, "-O0", "-fcheck=all", "masks.f90", "folded.f90", "check.f90", "-o", "check"], cwd=tmp_path,
-                   check=True, capture_output=True, text=True)
+    subprocess.run(
+        [fortran, "-O0", "-fcheck=all", "masks.f90", "folded.f90", "check.f90", "-o", "check"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
     result = subprocess.run(["./check"], cwd=tmp_path, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "same" in result.stdout
@@ -104,29 +110,51 @@ def changed(old, new):
 
 def test_an_array_stays_where_something_else_could_give_it_a_value_or_uses_it_whole():
     for text, array, reason in (
-            (changed("deallocate(use)\n", "call other(use)\ndeallocate(use)\n"), "use", "it is used by more than its elements"),
-            (changed("allocate(on(n))\n", "allocate(on(n))\nprint *, size(on)\n"), "on", "it is used by more than its elements"),
-            (changed("and. on(j)) u", "and. all(on(j:j))) u"), "on", "it is read by sections"),
-            (changed("and. on(j)) u", "and. taken(on(j))) u"), "on", "it is an argument of a function"),
-            (changed("allocate(use(0:m, 1:n))\n", "allocate(use(0:m, 1:n), stat=i)\n"), "use",
-             "a statement allocates it with other arrays, or with options"),
-            (changed("allocate(on(n))\n", "allocate(on(extent(n)))\n"), "on", "its bounds call a function"),
-            (changed("  on(j) = .true.\n", "  on(j) = .true.; i = 0\n"), "on",
-             "a statement that names it shares its lines, or has a label"),
-            # The loop that only fills the array would go, and the statement after it reads where it stopped.
-            (changed("if (.not. open) then\n", "u(0, 1) = i\nif (.not. open) then\n"), "use",
-             "a loop that would go leaves i to a later statement")):
+        (
+            changed("deallocate(use)\n", "call other(use)\ndeallocate(use)\n"),
+            "use",
+            "it is used by more than its elements",
+        ),
+        (
+            changed("allocate(on(n))\n", "allocate(on(n))\nprint *, size(on)\n"),
+            "on",
+            "it is used by more than its elements",
+        ),
+        (changed("and. on(j)) u", "and. all(on(j:j))) u"), "on", "it is read by sections"),
+        (changed("and. on(j)) u", "and. taken(on(j))) u"), "on", "it is an argument of a function"),
+        (
+            changed("allocate(use(0:m, 1:n))\n", "allocate(use(0:m, 1:n), stat=i)\n"),
+            "use",
+            "a statement allocates it with other arrays, or with options",
+        ),
+        (changed("allocate(on(n))\n", "allocate(on(extent(n)))\n"), "on", "its bounds call a function"),
+        (
+            changed("  on(j) = .true.\n", "  on(j) = .true.; i = 0\n"),
+            "on",
+            "a statement that names it shares its lines, or has a label",
+        ),
+        # The loop that only fills the array would go, and the statement after it reads where it stopped.
+        (
+            changed("if (.not. open) then\n", "u(0, 1) = i\nif (.not. open) then\n"),
+            "use",
+            "a loop that would go leaves i to a later statement",
+        ),
+    ):
         result, records = folded(text)
         assert {record["array"]: record.get("reason") for record in records}.get(array) == reason, (array, records)
         assert f"allocate({array}(" in result
     # An array that is given two values, or values by sections, is none of them: it has no record.
-    for text in (changed("    use(i, j) = merge(1, 0, .TRUE.)\n", "    use(i, j) = merge(1, 0, .TRUE.)\n    use(0, j) = 2\n"),
-                 changed("  on(j) = .true.\n", "  on(j:j) = .true.\n")):
+    for text in (
+        changed("    use(i, j) = merge(1, 0, .TRUE.)\n", "    use(i, j) = merge(1, 0, .TRUE.)\n    use(0, j) = 2\n"),
+        changed("  on(j) = .true.\n", "  on(j:j) = .true.\n"),
+    ):
         assert len(folded(text)[1]) == 1
 
 
 def test_an_array_of_the_caller_or_of_another_kind_is_not_looked_at():
-    kept = MASKS.replace("integer, allocatable :: use(:, :), act(:, :)", "integer(8), allocatable :: use(:, :), act(:, :)")
+    kept = MASKS.replace(
+        "integer, allocatable :: use(:, :), act(:, :)", "integer(8), allocatable :: use(:, :), act(:, :)"
+    )
     assert [record["array"] for record in folded(kept)[1]] == ["on"]
     text = """module m
 contains
@@ -177,17 +205,22 @@ end module
 def test_a_version_without_an_optional_argument_loses_the_mask_the_argument_would_have_set(tmp_path):
     source = tmp_path / "lines.f90"
     source.write_text(LINES)
-    prepared = prepare(ResidentProject((source,), Selection(("lines::smooth", "lines::twice"))), tmp_path / "prepared",
-                       fortran=required_fortran())
+    prepared = prepare(
+        ResidentProject((source,), Selection(("lines::smooth", "lines::twice"))),
+        tmp_path / "prepared",
+        fortran=required_fortran(),
+    )
     assert prepared["selection"]["rejected"] == []
-    constant = [(record["procedure"], record["array"], record.get("constant")) for record in prepared["constant_arrays"]]
+    constant = [
+        (record["procedure"], record["array"], record.get("constant")) for record in prepared["constant_arrays"]
+    ]
     assert [record[1:] for record in constant] == [("el", "1")]
     name = constant[0][0].removeprefix("lines::")
     assert name.startswith("smooth_")
     text = Path(next(row["resident"] for row in prepared["sources"])).read_text(encoding="utf-8").lower()
     # The version with the argument keeps its mask; the one without names none.
     before, _heading, version = text.partition("subroutine " + name)
-    version = version[:version.index("end subroutine")]
+    version = version[: version.index("end subroutine")]
     assert "el(" in before
     assert "el(" not in version
     assert "tmp(" in version

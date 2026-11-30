@@ -144,8 +144,9 @@ def test_the_loop_along_which_an_iteration_reaches_furthest_follows_the_fastest_
         return Binary("+", Binary("-", Binary("+", index, _integer(by)), Reference(lower)), _integer(1))
 
     # Elements three to either side along the last loop: that loop comes right after the fastest one.
-    reaching = body(ArrayAccess(other, (first, second, shifted(third, -3))),
-                    ArrayAccess(other, (first, second, shifted(third, 3))))
+    reaching = body(
+        ArrayAccess(other, (first, second, shifted(third, -3))), ArrayAccess(other, (first, second, shifted(third, 3)))
+    )
     assert order(region) == (0, 1, 2)
     assert order(reaching) == (0, 2, 1)
     assert "reaches=(0, 0, 6)" in schedule_plan(ExecutionPlan((reaching,)), options=CompilerOptions()).reports[0]
@@ -157,12 +158,24 @@ def test_the_loop_along_which_an_iteration_reaches_furthest_follows_the_fastest_
     assert order(looped) == (0, 2, 1)
     # A loop along which an iteration reaches no further than a compact stencil keeps the order of the
     # dimensions, and so do loops that reach equally far.
-    assert order(body(ArrayAccess(other, (first, second, shifted(third, -2))),
-                      ArrayAccess(other, (first, second, shifted(third, 2))))) == (0, 1, 2)
-    assert order(body(ArrayAccess(other, (first, shifted(second, -3), shifted(third, -3))),
-                      ArrayAccess(other, (first, shifted(second, 3), shifted(third, 3))))) == (0, 1, 2)
-    assert order(body(ArrayAccess(other, (shifted(first, -4), second, third)),
-                      ArrayAccess(other, (shifted(first, 4), second, third)))) == (0, 1, 2)
+    assert order(
+        body(
+            ArrayAccess(other, (first, second, shifted(third, -2))),
+            ArrayAccess(other, (first, second, shifted(third, 2))),
+        )
+    ) == (0, 1, 2)
+    assert order(
+        body(
+            ArrayAccess(other, (first, shifted(second, -3), shifted(third, -3))),
+            ArrayAccess(other, (first, shifted(second, 3), shifted(third, 3))),
+        )
+    ) == (0, 1, 2)
+    assert order(
+        body(
+            ArrayAccess(other, (shifted(first, -4), second, third)),
+            ArrayAccess(other, (shifted(first, 4), second, third)),
+        )
+    ) == (0, 1, 2)
     assert order(body(ArrayAccess(array, (first, second, third)))) == (0, 1, 2)
 
 
