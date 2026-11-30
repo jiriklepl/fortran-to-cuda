@@ -749,15 +749,25 @@ def test_an_application_run_inherits_no_application_or_runtime_switches(monkeypa
 
 
 def test_a_traced_run_must_stay_on_the_device_and_solve_its_pressure_there():
-    def trace(epochs, solves):
+    def trace(epochs, solves, downloads=()):
+        # Three fields and a small array on the device; ``downloads`` are the handles that come back.
         return "".join(f"FORT_SCOPED device_commit buffer=1 generation={number} bytes=0\n"
                        for number in range(1, epochs + 1)) + "FORT_SCOPED external_commit bytes=2\n" * solves \
+            + "".join(f"FORT_SCOPED allocate buffer=1 generation=1 bytes={size} context=2 buffer_handle={handle} x\n"
+                      for handle, size in ((1, 4000), (2, 4096), (3, 3000), (4, 64))) \
+            + "".join(f"FORT_SCOPED download buffer=1 generation=1 bytes={4000 if handle < 4 else 64} context=2 "
+                      f"buffer_handle={handle} owner=unknown\n" for handle in downloads) \
             + " Wall clock time for loop: 1.0\nFORT_SCOPED close bytes=0\n"
 
     # One stay for the pressure of the initial state and one for the time steps; three solves a step and one.
-    assert runner.verify_residency(trace(2, 61), 20) == {
-        "epochs": 2, "device_pressure_solves": 61,
-        "evidence": "storage generations and external commits of the runtime ledger"}
+    # The fields come back when the stay ends and for an output, a small array as often as the host asks.
+    assert runner.verify_residency(trace(2, 61, [1, 2, 3, 1, 2, 3] + [4] * 500), 20) == {
+        "epochs": 2, "device_pressure_solves": 61, "field_downloads": 6,
+        "evidence": "storage generations, external commits and downloads of the runtime ledger"}
+    assert runner.verify_residency(trace(2, 61), 20)["field_downloads"] == 0
+    # A host statement that takes two fields in each of the three stages of a step does not end the stay.
+    with pytest.raises(ValueError, match="Fields came back from the device 126 times in 20 time steps, 3 different"):
+        runner.verify_residency(trace(2, 61, [1, 2, 3, 1, 2, 3] + [1, 2] * 60), 20)
     assert runner.verify_residency(trace(2, 4), 1)["epochs"] == 2
     with pytest.raises(ValueError, match="left the device and came back 121 times in 20 time steps"):
         runner.verify_residency(trace(121, 61), 20)

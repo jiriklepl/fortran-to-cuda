@@ -264,9 +264,11 @@ def verify_residency(trace: str, steps: int) -> dict[str, int | str]:
 
     A build can pass every comparison and still hand its fields back in each
     stage of each step: host code that the time step reaches ends the stay
-    on the device, and the pressure solve then runs on the host. The runtime
-    counts the stays as storage generations, and each device solve commits
-    what the solver wrote from outside the entries.
+    on the device, and the pressure solve then runs on the host, or a host
+    statement takes the fields it uses and gives them back. The runtime
+    counts the stays as storage generations, each device solve commits what
+    the solver wrote from outside the entries, and each array that comes
+    back is a download.
     """
     generations = [int(value) for value in re.findall(r"^FORT_SCOPED .*? generation=(\d+)\b", trace, re.MULTILINE)]
     epochs = max(generations, default=0)
@@ -275,8 +277,19 @@ def verify_residency(trace: str, steps: int) -> dict[str, int | str]:
         raise ValueError(f"The device solved the pressure {solves} times in {steps} time steps")
     if epochs > max(2, steps // 4):
         raise ValueError(f"The fields left the device and came back {epochs} times in {steps} time steps")
-    return {"epochs": epochs, "device_pressure_solves": solves,
-            "evidence": "storage generations and external commits of the runtime ledger"}
+    # A host statement may also take a field for itself in every stage without ending the stay. A field is
+    # an array at least half as large as the largest on the device. Each may come back once when the stay
+    # ends and once for an output; beyond that, one a step is far below what a statement of the step costs.
+    largest = max((int(size) for size in re.findall(r"^FORT_SCOPED allocate .*? bytes=(\d+)\b", trace, re.MULTILINE)),
+                  default=0)
+    downloads = [handle for size, handle in re.findall(
+        r"^FORT_SCOPED download .*? bytes=(\d+)\b.*? buffer_handle=(\d+)\b", trace, re.MULTILINE)
+        if largest and 2 * int(size) >= largest]
+    if len(downloads) > 2 * len(set(downloads)) + steps:
+        raise ValueError(f"Fields came back from the device {len(downloads)} times in {steps} time steps, "
+                         f"{len(set(downloads))} different ones")
+    return {"epochs": epochs, "device_pressure_solves": solves, "field_downloads": len(downloads),
+            "evidence": "storage generations, external commits and downloads of the runtime ledger"}
 
 
 def application_environment(threads: int, gpu: str, cache: Path | None, *, traced: bool,

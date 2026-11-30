@@ -173,6 +173,15 @@ original pointwise checks on full fields, bounds and final/available averaged
 VTK output. Natural `channel` defaults to a two-hour Slurm allocation and a
 one-hour per-process timeout; both can be overridden.
 
+The traced resident run must also have stayed on the device, which no
+comparison of results shows. Its trace is checked for three things: the
+pressure was solved on the device in every step; the fields left the device
+and came back at most a few times (two stays are the rule: one for the
+pressure of the initial state and one for the time steps); and arrays as
+large as a field came back no more often than twice each plus once a step,
+which a host statement that takes fields in every stage exceeds many times
+over. The report keeps the counts as `residency`.
+
 Field comparison failures retain the diagnostic stage and full per-field
 statistics in the report. To inspect saved dumps, including from earlier runs,
 without rebuilding or using a GPU, using the original pointwise rule:
