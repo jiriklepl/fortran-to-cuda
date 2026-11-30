@@ -56,13 +56,16 @@ def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_i
         "m::step: entries run 2 loops one iteration after another, 0 before",
         "m::step: 4 host statements take arrays from the device, 1 before"
         "\n      CALL show(a)\n      IF (kinds(1) == 3) THEN",
-        "m::walls now ends the stay on the device at: IF (masked) CALL correct(a)",
-        "m::step now brings every value back at: CALL peek"]
+        "m::walls: 1 host statements end the stay on the device, 0 before\n      IF (masked) CALL correct(a)",
+        "m::step: 1 host statements bring every value back, 0 before\n      CALL peek"]
     assert better == ["m::walls: 0 loop nests stay on the host, 1 before",
                       "m::walls: entries run 1 loops one iteration after another, 2 before",
                       "m::walls: 1 host statements take arrays from the device, 2 before",
-                      "m::step no longer ends the stay on the device at: CALL finish(a)"]
+                      "m::step: 0 host statements end the stay on the device, 1 before"]
     assert compare(before, before, {}) == ([], [])
+    # A statement that ends the stay as it did, with another text, is the statement it was.
+    reworded = {**before, "leaves": ["m::step: CALL finish(a, rows)"]}
+    assert compare(before, reworded, {}) == ([], [])
 
 
 @pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")

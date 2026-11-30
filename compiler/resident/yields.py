@@ -108,8 +108,8 @@ def compare(before: Yield, found: Yield, reasons: Mapping[str, list[str]],
 
     Worse is a procedure with more loop nests on the host, more loops that
     entries run one iteration after another or more host statements that take
-    arrays from the device, and host code that newly ends the stay on the
-    device or brings every value back. How many nests entries cover is not
+    arrays from the device, end the stay on it or bring every value back,
+    each counted by procedure. How many nests entries cover is not
     compared: a nest that moves to another procedure is lost only if it ends
     up on the host or behind a host statement, which shows there. ``reasons``
     gives, by procedure, why nests of ``found`` stay on the host, and
@@ -139,12 +139,17 @@ def compare(before: Yield, found: Yield, reasons: Mapping[str, list[str]],
             (worse if now > earlier else better).append(
                 f"{procedure}: {now} host statements take arrays from the device, {earlier} before"
                 + (shown if now > earlier else ""))
-    for key, effect in (("leaves", "ends the stay on the device"), ("publishes", "brings every value back")):
-        now, earlier = Counter(found[key]), Counter(before[key])
-        for statement in sorted((now - earlier).elements()):
-            procedure, text = statement.split(": ", 1)
-            worse.append(f"{procedure} now {effect} at: {text}")
-        for statement in sorted((earlier - now).elements()):
-            procedure, text = statement.split(": ", 1)
-            better.append(f"{procedure} no longer {effect} at: {text}")
+    for key, effect in (("leaves", "end the stay on the device"), ("publishes", "bring every value back")):
+        # By procedure and number, like the others: a statement whose text changed, such as a call with one
+        # more argument, is the statement it was. Where there are more, those not seen before are shown.
+        now, earlier = (Counter(statement.split(": ", 1)[0] for statement in yielded[key])
+                        for yielded in (found, before))
+        unseen = Counter(found[key]) - Counter(before[key])
+        for procedure in sorted({*now, *earlier}):
+            if now[procedure] != earlier[procedure]:
+                shown = "".join(f"\n      {statement.split(': ', 1)[1]}" for statement in sorted(unseen.elements())
+                                if statement.split(": ", 1)[0] == procedure)
+                (worse if now[procedure] > earlier[procedure] else better).append(
+                    f"{procedure}: {now[procedure]} host statements {effect}, {earlier[procedure]} before"
+                    + (shown if now[procedure] > earlier[procedure] else ""))
     return worse, better
