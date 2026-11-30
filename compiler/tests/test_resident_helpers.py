@@ -350,6 +350,16 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
     assert "gr(2, 2) = REAL(grads(2, 2), wide) * scale\n" in sigmas
     # A vector, an element of the array itself and a function of whole arrays stay as they are.
     assert "v = gr(:,1)\ngr = gr * gr(1,1)\ngr = matmul(gr, gr)\n" in sigmas
+    # The kind a value is converted to is a constant wherever it is declared, such as in the module; a
+    # variable from there could be an array.
+    outside = MATRICES.replace("integer, parameter :: knd = 8\n", "integer, parameter :: knd = 8, wide = 8\n"
+                                                                   "real(wide) :: scale\n").replace(
+        "integer, parameter :: wide = 8\nreal(wide) :: gr(2,2), v(2), scale\n", "real(wide) :: gr(2,2), v(2)\n")
+    assert outside.count("wide = 8") == 1
+    text, _records = prepare_helpers(outside.replace(" * scale", ""), ["sgs::model"])
+    assert "gr(2, 2) = REAL(grads(2, 2), wide)\n" in text
+    text, _records = prepare_helpers(outside, ["sgs::model"])
+    assert "gr = real(grads, wide) * scale\n" in text
     # The nest that calls the procedure is an entry with the matrices as scalars.
     source = tmp_path / "sgs.f90"
     source.write_text(MATRICES.replace("gr = gr * gr(1,1)\ngr = matmul(gr, gr)\n", ""))

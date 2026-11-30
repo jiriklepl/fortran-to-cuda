@@ -549,6 +549,10 @@ def _at_element(value: object, arrays: Collection[str], subscripts: str) -> obje
     return result
 
 
+# Intrinsic functions whose second argument is the kind of the result.
+_CONVERSIONS = frozenset({"real", "int", "nint", "floor", "ceiling", "aint", "anint"})
+
+
 def _element_assignments(scope: _Node, lines: Sequence[str], inside_loops: bool) -> _Edit | None:
     """One edit that writes the assignment of a small array of rank two or more as those of its elements."""
     execution = part_of(scope.node, "Execution_Part")
@@ -569,7 +573,12 @@ def _element_assignments(scope: _Node, lines: Sequence[str], inside_loops: bool)
         if kind == "Name":
             return str(value).lower() in scalars or shapes.get(str(value).lower()) == bounds
         if kind == "Intrinsic_Function_Reference":
-            return str(value.items[0]).lower() in _ELEMENTAL and elemental(value.items[1], bounds)
+            function = str(value.items[0]).lower()
+            arguments = list(children_of(value.items[1])) if value.items[1] is not None else []
+            if function in _CONVERSIONS and len(arguments) == 2 and kind_of(arguments[1]) != "Actual_Arg_Spec":
+                # The kind converted to is a constant wherever it is declared: in a host or a module too.
+                arguments = arguments[:1]
+            return function in _ELEMENTAL and elemental(arguments, bounds)
         if kind == "Part_Ref":
             # One element of an array the procedure declares, at scalar subscripts: a scalar.
             return declared.get(str(value.items[0]).lower(), (None, None, None))[2] is not None and all(
