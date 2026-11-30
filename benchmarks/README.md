@@ -92,13 +92,15 @@ What the description contains:
     pressure step;
   - the diagnostics, the outputs, the forces and the wall model.
 
-  `expected.json` records what a preparation makes of them, for each
-  variant: how many loop nests of each procedure entries cover, how many stay
-  on the host, how many loops entries run one iteration after another, and
-  which host statements end the stay on the device. A preparation that
-  yields less stops and says what differs, so a change of ELMM that costs
-  coverage, parallel loops or residency fails the build instead of slowing
-  it. `--record-expected` writes the record anew.
+  Each preparation writes what it made of them into its `prepared.json`
+  (`yields`): how many loop nests of each procedure entries cover, how many
+  stay on the host, how many loops entries run one iteration after another,
+  and which host statements take arrays from the device or end the stay on
+  it. A change of ELMM or of the compiler can cost any of these without
+  failing a build or changing a result, so prepare with
+  `--compare <directory of the preparation before>` after one: it says what
+  is better and stops on what is worse. A run then shows what the case
+  actually pays (see the residency check in `containers/README.md`).
 - **The domain.** The pressure solver keeps state of its own on the device.
   Its Fortran and CUDA sources are in `sources/`, and they are the only
   sources the description adds. The description names their module as the

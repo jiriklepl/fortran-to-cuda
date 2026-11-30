@@ -40,8 +40,6 @@ of an input tree)::
     label = "rk"; procedures = [...]; minimum_nests = 131
     assume = [...]; inline = [...]; native_rejections = true
 
-    expected = "expected.json"             # what a preparation yields (see below)
-
     [rewrites]                             # the compiler's loop rewrites, by file name
     "advection.f90" = ["tile_scratch"]
 
@@ -65,13 +63,15 @@ them, the whole procedure. ``action`` is ``before``, ``after`` or
 ``replace``; ``text`` or ``template`` (a file) is what is inserted, where a
 replacement's ``{original}`` stands for what it replaces.
 
-``expected`` names a record of what a preparation makes of the selected
-procedures, by variant: the loop nests of each that entries cover and those
-that stay on the host, and the host statements that end the stay on the
-device or bring every value back (see ``expectations``). A preparation
-that yields less stops with what differs, procedure by procedure: sources
-that changed under the description may still take every edit and lose what
-it was written for. ``--record-expected`` writes the record instead.
+A preparation writes down what it made of the selected procedures, as
+``yields`` in its ``prepared.json``: the loop nests of each that entries cover
+and those that stay on the host, the loops that entries run one iteration
+after another, and the host statements that take arrays from the device, end
+the stay on it or bring every value back (see ``yields``). Sources that
+changed under the description may still take every edit and lose what it was
+written for, and so may a change of the compiler: ``--compare DIRECTORY``
+says what the preparation has worse and better than the one in that
+directory, procedure by procedure, and fails where something is worse.
 
 The build::
 
@@ -111,9 +111,9 @@ import tomllib
 
 from compiler.resident.anchors import find_call_span, find_routine_span, find_unique_span
 from compiler.resident.configure import Identity
-from compiler.resident.expectations import Yield, compare, reasons_of, statements_of, yield_of
 from compiler.resident.project import DEFAULT_DOMAIN, PreparedProject, ResidentProject, ResidentSource, Selection
 from compiler.resident.project import prepare as prepare_project
+from compiler.resident.yields import Yield, compare, reasons_of, statements_of, yield_of
 from compiler.scopes.resident_splice import ResidentDomain
 
 _ACTIONS = {"before", "after", "replace"}
@@ -191,8 +191,6 @@ class Application:
     build: Build
     executables: tuple[Executable, ...]
     program_edits: dict[str, tuple[Edit, ...]]
-    # The record of what a preparation yields, relative to the description; None for an application without.
-    expected: str | None = None
     # Patterns of files that the patterns among the sources do not stand for.
     exclude: tuple[str, ...] = ()
 
@@ -218,6 +216,8 @@ class PreparedApplication(TypedDict):
     program: str
     entry_directories: list[str]
     packages: str
+    # What the preparation made of the selected procedures (see ``compiler.resident.yields``).
+    yields: Yield
 
 
 class Built(TypedDict):
@@ -259,8 +259,7 @@ def load(path: Path) -> Application:
     root = path.parent
     value = tomllib.loads(path.read_text(encoding="utf-8"))
     _keys(value, {"name", "inputs", "variants", "sources", "program", "addressable", "domain", "held", "selection",
-                  "rewrites", "patch", "rewrite", "edit", "build", "executable", "program_edit", "expected",
-                  "exclude"}, path.name)
+                  "rewrites", "patch", "rewrite", "edit", "build", "executable", "program_edit", "exclude"}, path.name)
     inputs: dict[str, Input] = {}
     for name, table in value.get("inputs", {}).items():
         _keys(table, {"url", "revision", "copy", "suffixes", "names", "clean", "sha256"}, f"inputs.{name}")
@@ -307,7 +306,7 @@ def load(path: Path) -> Application:
         tuple(_edit(table, root, "patch") for table in value.get("patch", ())),
         tuple(_edit(table, root, "rewrite") for table in value.get("rewrite", ())),
         tuple(_edit(table, root, "edit") for table in value.get("edit", ())), build, tuple(executables), program_edits,
-        value.get("expected"), tuple(value.get("exclude", ())))
+        tuple(value.get("exclude", ())))
     # Where patterns stand for sources, the files they stand for are known when the inputs are.
     if application.program not in application.sources and not any(map(_is_pattern, application.sources)):
         raise ValueError("The program is one of the sources: " + application.program)
@@ -491,44 +490,35 @@ def _resolve(name: str, paths: Mapping[str, Path], root: Path) -> Path:
     return root / name
 
 
-def _check_yield(application: Application, variant: str, found: Yield, reasons: Mapping[str, list[str]],
-                 statements: Mapping[str, list[str]], *, record: bool) -> None:
-    """Compare what a preparation yields with the application's record, or write the record for its variant."""
-    if application.expected is None:
-        return
-    path = application.root / application.expected
-    recorded: dict[str, Any] = json.loads(path.read_text()) if path.is_file() else {"version": 1, "variants": {}}
-    if recorded.get("version") != 1:
-        raise ValueError(f"Unsupported record of what a preparation yields: {path}")
-    if record:
-        recorded["variants"][variant] = found
-        recorded["variants"] = dict(sorted(recorded["variants"].items()))
-        path.write_text(json.dumps(recorded, indent=1) + "\n")
-        print("Recorded what variant", variant, "yields in", path, flush=True)
-        return
-    if variant not in recorded["variants"]:
-        raise ValueError(f"{path} records nothing for variant {variant}: prepare it with --record-expected")
-    worse, better = compare(recorded["variants"][variant], found, reasons, statements)
+def _compare_yield(found: Yield, earlier: Path, reasons: Mapping[str, list[str]],
+                   statements: Mapping[str, list[str]]) -> None:
+    """Say what a preparation yields better than an earlier one, and fail with what it yields worse."""
+    record = earlier / "prepared.json"
+    if not record.is_file():
+        raise ValueError(f"No preparation to compare with: {record} is missing")
+    before = json.loads(record.read_text()).get("yields")
+    if before is None:
+        raise ValueError(f"{record} does not say what its preparation yields: prepare it again")
+    worse, better = compare(before, found, reasons, statements)
     for line in better:
-        print("Better than recorded:", line, flush=True)
+        print(f"Better than in {earlier}:", line, flush=True)
     if worse:
-        raise ValueError(f"The preparation yields less than {path.name} records for variant {variant}:\n"
-                         + "".join(f"  {line}\n" for line in worse)
-                         + "Prepare with --record-expected to accept what it yields now.")
+        raise ValueError(f"The preparation yields less than the one in {earlier}:\n"
+                         + "".join(f"  {line}\n" for line in worse).rstrip("\n"))
+    if not better:
+        print("The preparation yields what the one in", earlier, "does", flush=True)
 
 
 def prepare(application: Application, given: Mapping[str, Path], directory: Path, *, variant: str, fortran: str,
-            jobs: int = 1, record: bool = False) -> PreparedApplication:
+            jobs: int = 1, earlier: Path | None = None) -> PreparedApplication:
     """Snapshot the inputs and write the resident sources and entries into ``directory``; return the record.
 
-    Where the application records what a preparation yields, this one is
-    compared with the record once everything is written, and ``record``
-    writes the record instead.
+    The record says what the preparation yields. With ``earlier``, the
+    directory of another preparation, the two are compared once everything
+    is written: what this one yields worse is an error.
     """
     if variant not in application.variants:
         raise ValueError(f"Unknown variant {variant!r}: expected one of " + ", ".join(application.variants))
-    if record and application.expected is None:
-        raise ValueError("The description names no record of what a preparation yields: expected = \"...\"")
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     needed = application.inputs_of((*application.sources, *application.addressable, *application.build.include))
@@ -598,11 +588,12 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
               "inputs": {name: str(path) for name, path in paths.items()},
               "sources": [{**row, "sha256": _identity(row["resident"])["sha256"]} for row in prepared["sources"]],
               "program": str(program), "entry_directories": prepared["entries"],
-              "packages": str(directory / "packages.json")}
+              "packages": str(directory / "packages.json"),
+              "yields": yield_of(packages, prepared["selections"], prepared["audit"])}
     (directory / "prepared.json").write_text(json.dumps(result, indent=2) + "\n")
     print("Prepared", len(result["entry_directories"]), "GPU entries", flush=True)
-    _check_yield(application, variant, yield_of(packages, prepared["selections"], prepared["audit"]),
-                 reasons_of(prepared["selections"]), statements_of(prepared["audit"]), record=record)
+    if earlier is not None:
+        _compare_yield(result["yields"], earlier, reasons_of(prepared["selections"]), statements_of(prepared["audit"]))
     return result
 
 

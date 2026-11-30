@@ -154,6 +154,14 @@ end program scale
         main([str(describe("$program::scale::thrice")), "--output", str(tmp_path / "missing"),
               "--fortran", required_fortran(), "--prepare-only"])
     assert capsys.readouterr().err == "error: Resident procedure is unavailable: $program::scale::thrice\n"
+    # It compares a preparation with an earlier one where asked to.
+    main([str(describe("$program::scale::twice")), "--output", str(tmp_path / "again"),
+          "--fortran", required_fortran(), "--prepare-only", "--compare", str(tmp_path / "prepared")])
+    assert f"The preparation yields what the one in {tmp_path / 'prepared'} does\n" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main([str(describe("$program::scale::twice")), "--output", str(tmp_path / "again"),
+              "--fortran", required_fortran(), "--build-prepared", "--compare", str(tmp_path / "prepared")])
+    assert capsys.readouterr().err == "error: Only a preparation is compared with an earlier one\n"
 
 
 def test_a_compiler_is_a_path_or_a_name_looked_up_on_path_as_a_shell_would(tmp_path, monkeypatch):
