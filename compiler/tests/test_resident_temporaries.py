@@ -60,6 +60,17 @@ def test_an_array_allocated_and_deallocated_in_each_call_is_lent_by_the_domain(t
     assert "release_real" not in text
 
 
+def test_host_code_that_reads_a_lent_array_asks_whether_the_pointer_is_there(tmp_path):
+    result, text = prepared(tmp_path, use="n = n + 0 * int(old(1,1,1))")
+    assert result["temporaries"] == [{"procedure": "smooth::twice", "name": "old"}]
+    assert [(finding["text"], finding["access"]) for finding in result["audit"]] == [
+        ("n = n + 0 * INT(old(1, 1, 1))", "arrays")]
+    # The statement takes the array from the device where it is there: of a pointer, that is ASSOCIATED.
+    access = text[text.index("fort_host = resident%active"):text.index("n = n + 0 * int(old(1,1,1))")]
+    assert "= associated(old)\n" in access
+    assert "allocated(old)" not in text
+
+
 def test_an_array_used_in_a_way_a_pointer_would_change_stays_an_allocation(tmp_path):
     for number, (use, more) in enumerate((
             # Whether it is allocated is asked, the whole array is written out, it is handed to unknown code.

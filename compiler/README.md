@@ -666,7 +666,9 @@ the source and shape; otherwise the array is allocated as before. The exchange
 is made only where a pointer behaves like the allocatable did: the array is
 used by its elements, sections and bounds, or passed whole to a procedure that
 takes an ordinary array, the procedure has no RETURN, and no internal
-procedure names the array. `prepared["temporaries"]` lists the arrays.
+procedure names the array. Host code that takes such an array from the device
+asks whether the pointer is associated, where it would ask of another
+whether it is allocated. `prepared["temporaries"]` lists the arrays.
 
 `compiler/tests/apps/box` is a complete small application built this way. Its
 resident run writes the same bytes as its native run

@@ -12,7 +12,7 @@ from hashlib import sha256
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import children_of, item_span, kind_of, parse_fortran
-from compiler.resident.procedures import procedures_of
+from compiler.resident.procedures import line_span, procedures_of
 from compiler.scopes.resident_splice import ResidentDomain
 
 
@@ -100,6 +100,15 @@ def lend_storage(text: str, domain: ResidentDomain, temporaries: Mapping[str, It
                 found["deallocated"].update(str(item).lower() for item in parts)
         if not (found["declared"] == found["allocated"] == found["deallocated"] == names):
             raise ValueError("The temporary arrays of " + scope.qualified + " are not where the export found them")
+        # Host code that takes such an array from the device first asks whether it is there. The procedure's
+        # own statements do not ask (see ``resident_entries._temporaries``), so every question is a generated one.
+        asked = re.compile(r"(?i)\ballocated(\s*\(\s*(?:" + "|".join(map(re.escape, sorted(names))) + r")\s*\))")
+        taken = {line for first, last, _text in local for line in range(first, last + 1)}
+        for part in own:
+            first, last = line_span(part)
+            for line in range(first, last + 1):
+                if line not in taken and asked.search(lines[line - 1]):
+                    changes.append((line, line, asked.sub(r"associated\1", lines[line - 1])))
         changes += local
         done[scope.qualified] = sorted(names)
     if set(done) != {procedure for procedure, names in wanted.items() if names}:
