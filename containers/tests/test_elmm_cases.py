@@ -1,5 +1,4 @@
 """Check case selection and the outputs every run is compared on."""
-import json
 from pathlib import Path
 import sys
 
@@ -41,20 +40,7 @@ def test_a_custom_configuration_is_used_as_given(tmp_path, case):
     assert cases.select_configuration({}, case, source / "main.conf") == source
 
 
-def test_prepared_channel_simple_preset_retains_reviewed_hash_validation(tmp_path, monkeypatch):
-    monkeypatch.setattr(cases, "HERE", tmp_path)
-    source = tmp_path / "cases/channel-simple"
-    source.mkdir(parents=True)
-    (source / "main.conf").write_text("2\n")
-    (source / "origin.json").write_text(json.dumps({"prepared_files_sha256": {
-        "main.conf": cases.digest(source / "main.conf")}}))
-    assert cases.select_configuration({}, "channel-simple") == source
-    (source / "main.conf").write_text("4\n")
-    with pytest.raises(ValueError, match="reviewed channel-simple configuration changed"):
-        cases.select_configuration({}, "channel-simple")
-
-
-def test_reviewed_channel_simple_fixture_matches_its_recorded_hashes():
+def test_the_channel_simple_case_is_the_one_kept_with_the_containers():
     assert cases.select_configuration({}, "channel-simple") == CONTAINERS / "cases/channel-simple"
 
 

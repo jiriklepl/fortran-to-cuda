@@ -221,9 +221,11 @@ descendant is accepted as it is. The comparison builds from a clean clone of
 the commit the checkout stands at, and its receipt records that commit and
 the digest of every tracked file, so a result can be traced to its sources;
 changes that are not committed are refused, because the clone would leave them
-out. What a newer revision costs shows in the preparation, which compares what
-it yields with the description's record. The `channel-simple` input records its cloud
-repository revision and parser conversions in `cases/channel-simple/origin.json`.
+out. What a newer revision costs shows in what the preparation yields (its
+`prepared.json`, which `--compare` sets against an earlier preparation's) and
+in the residency check of the traced run. The `channel-simple` input is kept
+in this repository; `cases/channel-simple/origin.json` notes the cloud
+repository revision it came from and what was converted for ELMM's parser.
 
 The comparison checks the sources out under `WORK_DIR/resident/application-basis`.
 The same preparation can also run on its own, using upstream checkouts as
