@@ -1159,3 +1159,52 @@ def test_a_call_through_a_dummy_procedure_is_what_the_calls_of_its_procedure_giv
     # smooth itself is given to a procedure, which may call it with anything.
     (text, calls, _access), = findings("handed", "call apply(a, smooth)\n")[-1:]
     assert (text, calls) == ("CALL boundary(a)", ["$unresolved_procedure::sweeps::smooth::boundary"])
+
+
+WEIGHTED = """module sweeps
+implicit none
+contains
+subroutine step(a, w)
+real(8), contiguous, intent(inout) :: a(:)
+real(8), contiguous, intent(in) :: w(:)
+call smooth(a)
+{more}end subroutine
+subroutine smooth(a, w)
+real(8), contiguous, intent(inout) :: a(:)
+real(8), contiguous, intent(in), optional :: w(:)
+integer :: i
+do i = 2, size(a) - 1
+a(i) = 0.5d0 * a(i)
+enddo
+if (present(w)) then
+do i = 2, size(a) - 1
+a(i) = a(i) * w(i)
+enddo
+endif
+end subroutine
+end module
+"""
+
+
+def test_the_version_of_a_selected_procedure_without_its_optional_arguments_is_selected_too(tmp_path):
+    def prepared(name, more):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "sweeps.f90").write_text(WEIGHTED.format(more=more))
+        project = ResidentProject((directory / "sweeps.f90",), (Selection("all", ("sweeps::step", "sweeps::smooth")),))
+        result = prepare(project, directory / "prepared", fortran=required_fortran())
+        return result, (directory / "prepared/sources/sweeps.f90").read_text()
+
+    # The call leaves the weights out and calls the version without them. The version is selected like the
+    # procedure it is a copy of: its one nest is an entry, and nothing ends the stay on the device at the call.
+    result, text = prepared("absent", "")
+    assert [(record["callee"], record["version"]) for record in result["helpers"] if "version" in record] == [
+        ("sweeps::smooth", "smooth_fort_1")]
+    assert "call smooth_fort_1(a)" in text
+    assert result["audit"] == []
+    assert "fort_device_run" in text[text.index("subroutine smooth_fort_1"):]
+    assert "end_epoch" not in text
+    summary, = result["selections"]
+    assert [region["procedure"] for region in summary["rejected"]] == ["sweeps::smooth"]
+    # The procedure itself keeps the nest that reads the weights on the host: they may not be there.
+    assert "uncertain: argument::w" in summary["rejected"][0]["reason"]

@@ -493,7 +493,9 @@ Forms beyond plain array loops that are supported in selected procedures:
   (also in the selected procedures); a SELECT CASE on a variable is an IF
   construct (also in the selected procedures); a call that leaves out optional arguments calls a
   copy of the procedure without them, in which `present` of each dummy is
-  the constant it is at that call and the branches this decides are gone; a
+  the constant it is at that call and the branches this decides are gone
+  (the copy of a selected procedure is selected with it, so its nests
+  become entries as well); a
   RETURN that leaves early becomes the end of an IF branch whose ELSE holds
   what follows, or, where what follows would be needed in two branches, sets
   a flag that guards it; and a loop without control that counts its

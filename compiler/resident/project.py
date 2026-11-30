@@ -13,7 +13,7 @@ import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from itertools import count
 from pathlib import Path
@@ -549,6 +549,13 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
         text, patterns, [other for source, other in sources.texts.items() if source != original]))
     # What the selected procedures call is written in a form their loop nests can take in.
     helpers = sources.each(lambda _original, text: prepare_helpers(text, patterns))
+    # A call that leaves out optional arguments now calls a version of its procedure without them. The version
+    # of a selected procedure is selected with it: its nests are those of the procedure, and become entries too.
+    selections = [replace(selection, procedures=(*selection.procedures, *sorted({
+        record["callee"].rsplit("::", 1)[0] + "::" + record["version"] for record in helpers
+        if "version" in record and any(fnmatchcase(record["callee"], name.lower()) for name in selection.procedures)})))
+        for selection in project.selections]
+    patterns = [name.lower() for selection in selections for name in selection.procedures]
     # Array assignments outside loops become the loop nests they stand for.
     array_statements = sources.each(lambda original, text: lower_array_statements(
         text, patterns, [other for source, other in sources.texts.items() if source != original]))
@@ -560,7 +567,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     packages: list[dict[str, Any]] = []
     summaries: list[SelectionSummary] = []
     with compiling_pool(jobs) or nullcontext() as pool:
-        for selection in project.selections:
+        for selection in selections:
             chosen = [name.lower() for name in selection.procedures]
             package = _compile_selection(selection, extracted, directory, host_threads=host_threads, pool=pool)
             package = _settle_reductions(package, lowered, chosen, sources)
