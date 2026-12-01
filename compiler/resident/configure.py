@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from compiler.frontend.syntax import item_span, parse_fortran
-from compiler.resident.anchors import _strip_inline_comment
+from compiler.resident.anchors import strip_inline_comment
 from compiler.resident.procedures import heading_of, holds_selected, procedures_of
 from compiler.scopes.segments import license_line, parse_license, private_marker
 
@@ -136,7 +136,7 @@ def serialize_openmp(lines: list[str], first: int, last: int) -> list[tuple[int,
             loop = next((item for item in range(group[-1] + 1, min(last, group[-1] + 8))
                          if re.match(r"(?i)\s*do\b", lines[item])), None)
             if loop is not None and not lines[loop].rstrip().endswith("&"):
-                code, comment = _strip_inline_comment(lines[loop].rstrip("\n"))
+                code, comment = strip_inline_comment(lines[loop].rstrip("\n"))
                 lines[loop] = (code.rstrip() + "  " + private_marker(parse_license(text)[1])
                                + (" " + comment if comment else "") + "\n")
         index = group[-1] + 1

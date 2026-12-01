@@ -81,8 +81,9 @@ from compiler.resident.procedures import (
     procedures_of,
 )
 
-from .anchors import _strip_inline_comment
-from .specialize import _Decider, _fold
+from .anchors import strip_inline_comment
+from .names import ELEMENTAL
+from .specialize import Decider, fold
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
 # Each rewrite takes one step per round; a procedure has few of them.
@@ -118,7 +119,7 @@ class RewriteRecord(TypedDict):
 HelperRecord = VersionRecord | RewriteRecord
 
 
-class _Literals(_Decider):
+class _Literals(Decider):
     """Decides conditions made of the logical constants that ``present`` became."""
 
     def decide(self, node: Base) -> bool | None:
@@ -235,7 +236,7 @@ def _copy(scope: Procedure, lines: list[str], name: str, absent: frozenset[str],
         wrapped = parse_fortran("subroutine fort_fold\n" + "".join(body) + "end subroutine\n")
         folded_execution = part_of(next(node for node in walk(wrapped) if kind_of(node) == "Subroutine_Subprogram"),
                                  "Execution_Part")
-        folded = _fold(list(folded_execution.content), ["\n", *body], _Literals(), [0], one_line=True) \
+        folded = fold(list(folded_execution.content), ["\n", *body], _Literals(), [0], one_line=True) \
             if folded_execution is not None else []
         rest = [*lines[covered:start - 1], *folded, *lines[stop:last]]
     ending = rest[-1]
@@ -243,7 +244,7 @@ def _copy(scope: Procedure, lines: list[str], name: str, absent: frozenset[str],
                       lambda found: found.group(1) + name, ending)
     output += rest
     used = re.compile(r"(?i)(?<![\w%])(" + "|".join(map(re.escape, sorted(absent))) + r")(?!\w)")
-    if any(used.search(_strip_inline_comment(line.rstrip("\n"))[0]) for line in output[1:]):
+    if any(used.search(strip_inline_comment(line.rstrip("\n"))[0]) for line in output[1:]):
         return None
     return output
 
@@ -510,10 +511,6 @@ def _counted_loop(statements: Sequence[Base], lines: Sequence[str],
     return None
 
 
-# The intrinsic functions that give each element of their array arguments its own result.
-_ELEMENTAL = {"abs", "acos", "aint", "anint", "asin", "atan", "atan2", "ceiling", "cos", "cosh", "dble", "dim", "exp",
-              "floor", "int", "log", "log10", "max", "min", "mod", "modulo", "nint", "real", "sign", "sin", "sinh",
-              "sqrt", "tan", "tanh"}
 # The most elements an array assignment written element by element may have.
 _ELEMENTS = 16
 _OPERATIONS = {"Level_2_Expr", "Level_2_Unary_Expr", "Add_Operand", "Mult_Operand", "Parenthesis", "Level_3_Expr",
@@ -578,7 +575,7 @@ def _element_assignments(scope: _Node, lines: Sequence[str], inside_loops: bool)
             if function in _CONVERSIONS and len(arguments) == 2 and kind_of(arguments[1]) != "Actual_Arg_Spec":
                 # The kind converted to is a constant wherever it is declared: in a host or a module too.
                 arguments = arguments[:1]
-            return function in _ELEMENTAL and elemental(arguments, bounds)
+            return function in ELEMENTAL and elemental(arguments, bounds)
         if kind == "Part_Ref":
             # One element of an array the procedure declares, at scalar subscripts: a scalar.
             return declared.get(str(value.items[0]).lower(), (None, None, None))[2] is not None and all(
@@ -606,7 +603,7 @@ def _element_assignments(scope: _Node, lines: Sequence[str], inside_loops: bool)
             if above is None:
                 continue
         first, last = item_span(statement)
-        code = [_strip_inline_comment(line.rstrip("\n"))[0] for line in lines[first - 1:last]]
+        code = [strip_inline_comment(line.rstrip("\n"))[0] for line in lines[first - 1:last]]
         if any(";" in line for line in code) or not code[0].lstrip().lower().startswith(str(target).lower()):
             continue
         margin = lines[first - 1][:len(lines[first - 1]) - len(lines[first - 1].lstrip())]
@@ -829,7 +826,7 @@ def _element_pointer(scope: _Node | Procedure, lines: Sequence[str]) -> _Edit | 
     top level, pointing at the element the loop variable selects. One loop is
     rewritten per call. Returns (first, last, lines) or None.
     """
-    from .procedures import _CHARACTER_LITERAL, _strip_inline_comment, escaping_names
+    from .procedures import CHARACTER_LITERAL, escaping_names, strip_inline_comment
 
     execution = part_of(scope.node, "Execution_Part")
     specification = part_of(scope.node, "Specification_Part")
@@ -879,10 +876,10 @@ def _element_pointer(scope: _Node | Procedure, lines: Sequence[str]) -> _Edit | 
         pattern = re.compile(r"(?i)(?<![\w%])" + re.escape(name) + r"(\s*%)")
 
         def replace_outside_literals(line: str, pattern: re.Pattern[str] = pattern, element: str = element) -> str:
-            code, comment = _strip_inline_comment(line.rstrip("\n"))
+            code, comment = strip_inline_comment(line.rstrip("\n"))
             parts: list[str] = []
             cursor = 0
-            for literal in _CHARACTER_LITERAL.finditer(code):
+            for literal in CHARACTER_LITERAL.finditer(code):
                 parts += [pattern.sub(lambda found: element + found.group(1), code[cursor:literal.start()]),
                           literal.group(0)]
                 cursor = literal.end()

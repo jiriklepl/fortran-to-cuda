@@ -60,7 +60,7 @@ def parse_fortran(text: str, *, undefined: tuple[str, ...] = ()) -> Program:
         return syntax.parse_fortran(_sanitize_for_parse(text, undefined))
 
 
-def _strip_inline_comment(line: str) -> tuple[str, str]:
+def strip_inline_comment(line: str) -> tuple[str, str]:
     """Split a Fortran line into (code, comment) respecting quotes and !$omp."""
     in_single = False
     in_double = False
@@ -85,14 +85,14 @@ def _strip_inline_comment(line: str) -> tuple[str, str]:
     return line, ""
 
 
-def _logical_lines(text: str) -> list[str]:
+def logical_lines(text: str) -> list[str]:
     """Join Fortran '&' line continuations into logical lines."""
     raw_lines = text.splitlines()
     logical: list[str] = []
     current = ""
     continuing = False
     for raw in raw_lines:
-        code, comment = _strip_inline_comment(raw)
+        code, comment = strip_inline_comment(raw)
         stripped = code.rstrip()
         if continuing:
             lead = stripped.lstrip()
@@ -249,7 +249,7 @@ def _comment_mask(text: str) -> list[bool]:
 
 
 def _find_token_matches(text: str, anchor: str, *, preserve_comments: bool) -> list[tuple[int, int]]:
-    logical = _logical_lines(anchor)
+    logical = logical_lines(anchor)
     stmt_regexes: list[str] = []
     for line in logical:
         tokens = _tokenize_line(line, preserve_comments=preserve_comments)
@@ -299,7 +299,7 @@ def find_unique_span(text: str, anchor: str, *, message: str | None = None) -> t
         raise ValueError(message or f"Expected exactly one occurrence of the anchor: {anchor!r}")
 
     has_plain_comment = any(
-        _strip_inline_comment(line)[1].strip() for line in anchor.splitlines()
+        strip_inline_comment(line)[1].strip() for line in anchor.splitlines()
     )
     if has_plain_comment:
         matches = _find_token_matches(text, anchor, preserve_comments=True)
@@ -351,7 +351,7 @@ def replace_once(
     return text[:start] + replacement + text[end:]
 
 
-def _line_char_offsets(text: str) -> list[tuple[int, int]]:
+def line_char_offsets(text: str) -> list[tuple[int, int]]:
     """Return 1-indexed line offsets ``[(line_start, line_end_no_nl), ...]``."""
     offsets: list[tuple[int, int]] = [(0, 0)]  # dummy index 0
     pos = 0
@@ -378,7 +378,7 @@ def find_routine_span(text: str, name: str, *, kind: str = "subroutine",
     if tree is not None:
         top_matches: list[tuple[int, int]] = []
         all_matches: list[tuple[int, int]] = []
-        offsets = _line_char_offsets(text)
+        offsets = line_char_offsets(text)
         for node in walk(tree):
             if type(node).__name__ != sub_kind:
                 continue
@@ -420,7 +420,7 @@ def find_routine_span(text: str, name: str, *, kind: str = "subroutine",
     raise ValueError(f"Expected one complete original {name} procedure")
 
 
-def _split_top_level_args(arg_str: str) -> list[str]:
+def split_top_level_args(arg_str: str) -> list[str]:
     args: list[str] = []
     cur: list[str] = []
     depth = 0
@@ -539,7 +539,7 @@ def find_all_calls(text: str, callee_name: str) -> list[tuple[int, int, str, lis
             i += 1
         if end_pos is None:
             continue
-        args = _split_top_level_args(text[arg_start : end_pos - 1])
+        args = split_top_level_args(text[arg_start : end_pos - 1])
         results.append((call_start, end_pos, text[call_start:end_pos], args))
     return results
 

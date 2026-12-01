@@ -14,7 +14,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import item_span, parse_fortran
 
-from .anchors import _split_top_level_args
+from .anchors import split_top_level_args
 
 
 class InlinedScratch(TypedDict):
@@ -51,7 +51,7 @@ def _extract_consumer_upper_bound(bound_expr: str, outer_var: str, outer_hi: str
     text = re.sub(r"\s+", "", bound_expr)
     m = re.fullmatch(r"min\((.+)\)", text, re.IGNORECASE)
     if m:
-        args = _split_top_level_args(m.group(1))
+        args = split_top_level_args(m.group(1))
         for arg in args:
             if not re.search(rf"\b{re.escape(outer_var)}\b", arg, re.IGNORECASE):
                 return arg

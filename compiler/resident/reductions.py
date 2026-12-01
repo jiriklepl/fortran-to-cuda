@@ -66,7 +66,7 @@ from compiler.resident.procedures import (
 )
 from compiler.scopes.segments import REDUCTION_LINE, parse_license
 
-from .anchors import _strip_inline_comment
+from .anchors import strip_inline_comment
 
 SLOTS = 65536
 FINAL = 256
@@ -277,7 +277,7 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
 
     escaping = escaping_names(scope.node)
     temporaries: dict[str, str] = {}
-    after = "".join(_strip_inline_comment(line.rstrip("\n"))[0] + "\n" for line in lines[line_span(nest)[1]:last_line])
+    after = "".join(strip_inline_comment(line.rstrip("\n"))[0] + "\n" for line in lines[line_span(nest)[1]:last_line])
     for name in sorted((set(assigned) | inner_variables) - set(described)):
         declaration, depth = declared(name)
         if declaration is None or declaration[2] or _category(declaration[0]) is None:

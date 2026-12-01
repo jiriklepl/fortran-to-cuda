@@ -56,9 +56,9 @@ from compiler.resident.procedures import (
     renamed_lines,
 )
 
-from .anchors import _strip_inline_comment
+from .anchors import strip_inline_comment
 from .configure import serialize_openmp
-from .specialize import _Conditions, _fold
+from .specialize import Conditions, fold
 
 _LITERAL = re.compile(r"[+-]?\d+\Z")
 _NO_CONSTANTS: Mapping[str, int] = MappingProxyType({})
@@ -317,7 +317,7 @@ def _converts_nothing(value: str, callee: _Callee, dtype: str, integers: Mapping
 def _substituted(lines: Sequence[str], callee: _Callee, indent: str, integers: Mapping[str, str],
                  constants: Mapping[str, int]) -> tuple[list[str], set[str]]:
     """Replace locals that are assigned once, at the top, from values the statements leave alone."""
-    code = [_strip_inline_comment(line.rstrip("\n"))[0] for line in lines]
+    code = [strip_inline_comment(line.rstrip("\n"))[0] for line in lines]
     base = min((len(line) - len(line.lstrip()) for line in code if line.strip()), default=0)
     replaced: dict[str, str] = {}
     kept: list[str] = []
@@ -397,7 +397,7 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
             arguments = list(getattr(call.items[1], "items", ())) if call.items[1] is not None else []
             reason = callee.reason
             if reason is None and (not re.match(r"(?i)\s*call\b", lines[first - 1])
-                                   or _strip_inline_comment(lines[last - 1].rstrip("\n"))[0].rstrip()[-1:] != ")"):
+                                   or strip_inline_comment(lines[last - 1].rstrip("\n"))[0].rstrip()[-1:] != ")"):
                 reason = "the call is not a statement of its own"
             if reason is None and (len(arguments) != len(callee.dummies)
                                    or any(kind_of(item) == "Actual_Arg_Spec" for item in arguments)):
@@ -439,7 +439,7 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
                 shadowed = {var for var, (_dtype, attrs, _bounds, _init) in callee.visible.items()
                             if "parameter" not in attrs}
                 scoped_constants = {k: v for k, v in constants.items() if k not in shadowed}
-                body_lines = _fold(body, lines, _Conditions(facts, scoped_constants), [0])
+                body_lines = fold(body, lines, Conditions(facts, scoped_constants), [0])
             else:
                 start, stop = line_span(callee.execution)
                 body_lines = lines[start - 1:stop]

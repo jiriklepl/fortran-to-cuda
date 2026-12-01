@@ -79,11 +79,13 @@ from compiler.resident.procedures import (
     names_in,
     normalized,
     procedures_of,
+    wrapped,
 )
-from compiler.scopes.segments import _PRIVATE, private_marker, private_names
+from compiler.scopes.segments import PRIVATE_MARKER, private_marker, private_names
 
-from .anchors import _strip_inline_comment
-from .array_statements import _ELEMENTAL, _Modules, _Names, _nest, _subscripts, _Unchanged, _wrapped
+from .anchors import strip_inline_comment
+from .array_statements import loop_nest
+from .names import ELEMENTAL, Modules, Names, Unchanged, subscripts_of
 
 _INQUIRIES = frozenset({"lbound", "ubound", "size"})
 _TYPES = re.compile(r"(?i)(real|integer|logical|double\s*precision)\b")
@@ -124,7 +126,7 @@ def _marked(loop: Base, lines: Sequence[str]) -> set[str]:
     """The names of the ``!$fort private`` comment at the end of the loop's DO statement."""
     opening = next(item for item in loop.content if kind_of(item) == "Nonlabel_Do_Stmt")
     # Read from the line: the tree keeps a comment with whatever construct follows it.
-    return private_names(_strip_inline_comment(lines[line_span(opening)[1] - 1].rstrip("\n"))[1])
+    return private_names(strip_inline_comment(lines[line_span(opening)[1] - 1].rstrip("\n"))[1])
 
 
 def _marked_loops(nodes: Iterable[Base], lines: Sequence[str]) -> Iterator[tuple[Base, set[str]]]:
@@ -159,11 +161,11 @@ def _chain(loop: Base, depth: int | None = None) -> list[Base]:
 def _own_line(lines: Sequence[str], node: Base) -> bool:
     """Whether a statement stands on a line of its own, without a label or a name."""
     first, last = line_span(node)
-    return first == last and ";" not in _strip_inline_comment(lines[first - 1].rstrip("\n"))[0] \
+    return first == last and ";" not in strip_inline_comment(lines[first - 1].rstrip("\n"))[0] \
         and getattr(node.item, "label", None) is None and getattr(node.item, "name", None) is None
 
 
-def _changed(nodes: Iterable[Base], names: _Names) -> set[str]:
+def _changed(nodes: Iterable[Base], names: Names) -> set[str]:
     """The names that statements may give a value: assigned, counted by a loop, or handed to a procedure."""
     found: set[str] = set()
     for node in nodes:
@@ -204,24 +206,24 @@ def _dimensions(bounds: str) -> list[tuple[str, str]] | None:
     return found
 
 
-def _identifiers(text: str, names: _Names) -> set[str]:
+def _identifiers(text: str, names: Names) -> set[str]:
     """The names of variables in an expression's text: not its intrinsic functions."""
     found: set[str] = set()
     for match in _NAME.finditer(text):
         name = match.group(0).lower()
-        if text[match.end():].lstrip().startswith("(") and name in _ELEMENTAL | _INQUIRIES and names.find(name) is None:
+        if text[match.end():].lstrip().startswith("(") and name in ELEMENTAL | _INQUIRIES and names.find(name) is None:
             continue
         found.add(name)
     return found
 
 
-def _constant(text: str, names: _Names) -> bool:
+def _constant(text: str, names: Names) -> bool:
     """Whether an expression names nothing but constants."""
     return all((declared := names.find(name)) is not None and "parameter" in declared[1]
                for name in _identifiers(text, names))
 
 
-def _stable(text: str, names: _Names, own: Collection[str], changed: Collection[str]) -> bool:
+def _stable(text: str, names: Names, own: Collection[str], changed: Collection[str]) -> bool:
     """Whether an expression has the value of the procedure's start wherever the procedure evaluates it.
 
     It has where it names constants, the procedure's own variables that
@@ -256,7 +258,7 @@ def _indent(line: str) -> str:
     return line[:len(line) - len(line.lstrip())]
 
 
-def _extend(text: str, patterns: Collection[str], modules: _Modules, refused: dict[str, dict[str, str]]
+def _extend(text: str, patterns: Collection[str], modules: Modules, refused: dict[str, dict[str, str]]
             ) -> tuple[str, dict[str, _Plan], list[PrivateArrayRecord]]:
     """Give the private arrays of run-time size their further dimensions and their allocations."""
     lines = text.splitlines(keepends=True)
@@ -272,7 +274,7 @@ def _extend(text: str, patterns: Collection[str], modules: _Modules, refused: di
         if not loops:
             continue
         own, dummies = declarations_of(scope.node), set(dummy_names(scope.node))
-        names = _Names(scope, modules)
+        names = Names(scope, modules)
         specification = part_of(scope.node, "Specification_Part")
         internal = part_of(scope.node, "Internal_Subprogram_Part")
         # What the internal procedures name of this one's, and what they may change: not what they declare.
@@ -350,7 +352,7 @@ def _extend(text: str, patterns: Collection[str], modules: _Modules, refused: di
             first = line_span(next(item for item in execution.content if kind_of(item) != "Comment"))[0]
             edits.append((first, first - 1, [f"{margin}{name} = {bound}\n" for bound, name in taken.items()]))
             after = declarations_end(scope.node)
-            edits.append((after + 1, after, _wrapped("integer :: " + ", ".join(taken.values()), margin)))
+            edits.append((after + 1, after, wrapped("integer :: " + ", ".join(taken.values()), margin)))
         for statement in (specification.content if specification is not None else ()):
             if kind_of(statement) != "Type_Declaration_Stmt":
                 continue
@@ -361,7 +363,7 @@ def _extend(text: str, patterns: Collection[str], modules: _Modules, refused: di
             first, last = line_span(statement)
             indent = _indent(lines[first - 1])
             others = [str(entity) for entity in entities.items if entity not in mine]
-            replacement = _wrapped(f"{dtype}{', ' + str(attributes) if attributes is not None else ''} :: "
+            replacement = wrapped(f"{dtype}{', ' + str(attributes) if attributes is not None else ''} :: "
                                    + ", ".join(others), indent) if others else []
             for entity in mine:
                 name = str(entity.items[0])
@@ -401,8 +403,8 @@ def _extend(text: str, patterns: Collection[str], modules: _Modules, refused: di
                                     "(" + ", ".join([":"] * len(chosen[name])) + ", " + suffix + ")")
             rewritten = code.lines()
             kept = sorted((named[id(loop)] - set(mine)) | {control[0] for control in controls})
-            rewritten[0] = _PRIVATE.sub(lambda _match, kept=kept: private_marker(kept), rewritten[0])
-            allocations = [line for name in mine for line in _wrapped(
+            rewritten[0] = PRIVATE_MARKER.sub(lambda _match, kept=kept: private_marker(kept), rewritten[0])
+            allocations = [line for name in mine for line in wrapped(
                 f"allocate({name}({', '.join([*declared_bounds[name], *carried])}))", indent)]
             edits.append((first, last, [*allocations, *rewritten, *(f"{indent}deallocate({name})\n" for name in mine)]))
             records += [{"procedure": scope.qualified, "array": name, "line": first, "expanded": True,
@@ -416,14 +418,14 @@ def _nests(execution: Base, plan: _Plan, lines: Sequence[str]) -> list[Base]:
             if any(kind_of(item) == "Name" and str(item).lower() in plan.arrays for item in walk(loop))]
 
 
-def _lowered(text: str, plans: dict[str, _Plan], modules: _Modules) -> str:
+def _lowered(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
     """Write the array assignments that name an expanded array as their loops."""
     lines = text.splitlines(keepends=True)
     edits: list[tuple[int, int, list[str]]] = []
     number = 0
     for scope, execution in _selected(parse_fortran(text), plans):
         plan = plans[scope.qualified]
-        names = _Names(scope, modules)
+        names = Names(scope, modules)
         added: list[str] = []
         for loop in _nests(execution, plan, lines):
             conditional = {id(item.items[1]) for item in walk(loop) if kind_of(item) == "If_Stmt"}
@@ -438,26 +440,26 @@ def _lowered(text: str, plans: dict[str, _Plan], modules: _Modules) -> str:
                     continue
                 first, last = line_span(node)
                 if getattr(node.item, "label", None) is not None or any(
-                        ";" in _strip_inline_comment(line.rstrip("\n"))[0] for line in lines[first - 1:last]):
+                        ";" in strip_inline_comment(line.rstrip("\n"))[0] for line in lines[first - 1:last]):
                     continue
                 indent = _indent(lines[first - 1])
                 try:
-                    made = _nest(statement, names, number + 1, indent + ("  " if condition is not None else ""),
+                    made = loop_nest(statement, names, number + 1, indent + ("  " if condition is not None else ""),
                                  prefix="fort_prv")
-                except _Unchanged:
+                except Unchanged:
                     continue
                 if made is None:
                     continue
                 number += 1
                 nest, variables, _arrays = made
                 if condition is not None:
-                    nest = [*_wrapped(f"if ({condition}) then", indent), *nest, indent + "end if\n"]
+                    nest = [*wrapped(f"if ({condition}) then", indent), *nest, indent + "end if\n"]
                 edits.append((first, last, nest))
                 added += variables
         if added:
             heading = line_span(heading_of(scope.node))[1]
             after = declarations_end(scope.node)
-            edits.append((after + 1, after, _wrapped("integer :: " + ", ".join(added),
+            edits.append((after + 1, after, wrapped("integer :: " + ", ".join(added),
                                                      " " * (len(_indent(lines[heading - 1])) + 2))))
     return _apply(lines, edits)
 
@@ -481,7 +483,7 @@ def _integers(text: str, plans: dict[str, _Plan]) -> str:
                     str(entity) for entity in statement.items[2].items) + "\n"]))
         for loop in _nests(execution, plans[scope.qualified], lines):
             elements = {id(item.items[0]) for item in walk(loop) if kind_of(item) == "Part_Ref" and not any(
-                kind_of(subscript) == "Subscript_Triplet" for subscript in _subscripts(item))}
+                kind_of(subscript) == "Subscript_Triplet" for subscript in subscripts_of(item))}
             handed = {id(name) for call in walk(loop) if kind_of(call) == "Call_Stmt"
                       for name in walk(call) if kind_of(name) == "Name"}
             # Its bounds are no values of its elements.
@@ -515,7 +517,7 @@ def _integers(text: str, plans: dict[str, _Plan]) -> str:
 class _Uses:
     """What one statement of a loop's body names: scalars it sets, loop variables, free names, and array elements."""
 
-    def __init__(self, statement: Base, names: _Names):
+    def __init__(self, statement: Base, names: Names):
         self.assigned: set[str] = set()
         self.counted: set[str] = set()
         self.free: set[str] = set()
@@ -535,13 +537,13 @@ class _Uses:
                 self._visit(item, bound, counted)
             return
         if getattr(node, "item", None) is not None and kind not in _PLAIN and kind != "Comment":
-            raise _Unchanged("a statement of another kind")
+            raise Unchanged("a statement of another kind")
         if kind == "Comment":
             return
         if kind == "Block_Nonlabel_Do_Construct":
             control = _control(node)
             if control is None:
-                raise _Unchanged("a loop that does not count")
+                raise Unchanged("a loop that does not count")
             for item in control[1]:
                 self._visit(item, bound, counted)
             self.counted.add(control[0])
@@ -563,7 +565,7 @@ class _Uses:
                 self.written.add(str(target.items[0]).lower())
                 self._visit(target, bound, counted)
             else:
-                raise _Unchanged("an assignment to more than a variable or an element")
+                raise Unchanged("an assignment to more than a variable or an element")
             self._visit(node.items[2], bound, counted)
         elif kind == "Name":
             name = str(node).lower()
@@ -574,15 +576,15 @@ class _Uses:
         elif kind == "Part_Ref":
             name = str(node.items[0]).lower()
             if not self.names.rank(name):
-                raise _Unchanged("a function is called")
-            self.references.setdefault(name, []).append([normalized(item) for item in _subscripts(node)])
+                raise Unchanged("a function is called")
+            self.references.setdefault(name, []).append([normalized(item) for item in subscripts_of(node)])
             self._visit(node.items[1], bound, counted)
         elif kind == "Intrinsic_Function_Reference" and str(node.items[0]).lower() in _INQUIRIES:
             # The bounds of an array are no values of its elements.
             arguments = list(getattr(node.items[1], "items", ()))
             self._visit(arguments[1:] if arguments and kind_of(arguments[0]) == "Name" else arguments, bound, counted)
         elif kind in {"Data_Ref", "Function_Reference", "Structure_Constructor", "Array_Constructor"}:
-            raise _Unchanged("more than variables and elements")
+            raise Unchanged("more than variables and elements")
         else:
             children = getattr(node, "items", None)
             self._visit(children if children is not None else getattr(node, "content", ()), bound, counted)
@@ -605,7 +607,7 @@ def _together(first: _Uses, second: _Uses, carried: Sequence[str]) -> bool:
     return False
 
 
-def _invariant(node: object, names: _Names, changed: Collection[str]) -> bool:
+def _invariant(node: object, names: Names, changed: Collection[str]) -> bool:
     """Whether a condition has one value while a nest runs: scalars the nest gives no value, and constants.
 
     Whether an optional argument is there is such a value too. An element
@@ -619,7 +621,7 @@ def _invariant(node: object, names: _Names, changed: Collection[str]) -> bool:
     if kind == "Name":
         try:
             return not names.rank(str(node)) and str(node).lower() not in changed
-        except _Unchanged:
+        except Unchanged:
             return False
     if kind == "Intrinsic_Function_Reference":
         return str(node.items[0]).lower() == "present"
@@ -640,7 +642,7 @@ def _condition(statement: Base, lines: Sequence[str]) -> tuple[Base, int, int] |
     return parts[0].items[0], line_span(parts[0])[0], line_span(parts[-1])[0]
 
 
-def _split(text: str, plans: dict[str, _Plan], modules: _Modules) -> str:
+def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
     """Give the statements of the innermost carrying loop the loops each for itself, where that changes nothing.
 
     A statement that then stands alone in the loops under a condition that
@@ -650,7 +652,7 @@ def _split(text: str, plans: dict[str, _Plan], modules: _Modules) -> str:
     edits: list[tuple[int, int, list[str]]] = []
     for scope, execution in _selected(parse_fortran(text), plans):
         plan = plans[scope.qualified]
-        names = _Names(scope, modules)
+        names = Names(scope, modules)
         for loop, depth in zip(_nests(execution, plan, lines), plan.depths, strict=True):
             chain = _chain(loop, depth)
             statements = _body(chain[-1])
@@ -659,7 +661,7 @@ def _split(text: str, plans: dict[str, _Plan], modules: _Modules) -> str:
                 continue
             try:
                 uses = [_Uses(statement, names) for statement in statements]
-            except _Unchanged:
+            except Unchanged:
                 continue
             if any(item.leaves or (item.assigned | item.counted) & set(carried) for item in uses):
                 continue
@@ -718,9 +720,9 @@ def expand_private_arrays(text: str, procedures: Iterable[str],
     stays as it is.
     """
     patterns = [pattern.lower() for pattern in procedures]
-    if _PRIVATE.search(text) is None or not holds_selected(text, patterns):
+    if PRIVATE_MARKER.search(text) is None or not holds_selected(text, patterns):
         return text, []
-    modules = _Modules(text, sources)
+    modules = Modules(text, sources)
     refused: dict[str, dict[str, str]] = {}
     while True:
         try:

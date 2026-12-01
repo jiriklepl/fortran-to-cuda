@@ -24,10 +24,10 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import item_span, parse_fortran, parser
-from compiler.resident.procedures import _CHARACTER_LITERAL, Declaration, normalized, procedures_of
+from compiler.resident.procedures import CHARACTER_LITERAL, Declaration, normalized, procedures_of
 from compiler.scopes.segments import statement_span
 
-from .anchors import _logical_lines, _split_top_level_args, _strip_inline_comment
+from .anchors import logical_lines, split_top_level_args, strip_inline_comment
 
 _PARAMETERS = re.compile(r"(?i)^\s*integer\b[^!:]*\bparameter\b[^!:]*::(.*)$")
 _LITERAL = re.compile(r"[+-]?\d+\Z")
@@ -47,11 +47,11 @@ def integer_parameters(texts: Iterable[str]) -> dict[str, int]:
     values: dict[str, int] = {}
     conflicting: set[str] = set()
     for text in texts:
-        for line in _logical_lines(text):
+        for line in logical_lines(text):
             match = _PARAMETERS.match(line)
             if match is None:
                 continue
-            for entity in _split_top_level_args(match.group(1)):
+            for entity in split_top_level_args(match.group(1)):
                 name, equals, value = (part.strip() for part in entity.partition("="))
                 value = value.replace(" ", "")
                 if not equals or not re.fullmatch(r"[A-Za-z]\w*", name) or not _LITERAL.match(value):
@@ -66,15 +66,15 @@ _SYMBOLS = {".EQ.": "==", ".NE.": "/=", ".LT.": "<", ".LE.": "<=", ".GT.": ">", 
 _MIRRORED = {"==": "==", "/=": "/=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
 
 
-class _Decider(ABC):
-    """What decides the conditions of IF statements and constructs that ``_fold`` folds."""
+class Decider(ABC):
+    """What decides the conditions of IF statements and constructs that ``fold`` folds."""
 
     @abstractmethod
     def decide(self, node: Base) -> bool | None:
         """True, False, or None when ``node`` is not decided."""
 
 
-class _Conditions(_Decider):
+class Conditions(Decider):
     """What a set of conditions ``expression <relation> integer constant`` decides about other conditions.
 
     An equality gives the expression its value. Another relation bounds it:
@@ -167,7 +167,7 @@ class _Conditions(_Decider):
         return None
 
 
-def _decides(node: Base, conditions: _Decider, one_line: bool) -> bool:
+def _decides(node: Base, conditions: Decider, one_line: bool) -> bool:
     """Whether the conditions decide an IF somewhere in ``node``."""
     kinds = {"If_Then_Stmt", "Else_If_Stmt", *(("If_Stmt",) if one_line else ())}
     return any(type(item).__name__ in kinds and conditions.decide(item.items[0]) is not None for item in walk(node))
@@ -192,13 +192,13 @@ def _leading(comments: Iterable[Base], lines: Sequence[str]) -> list[str]:
 def _shares_a_line(first: int, last: int, lines: Sequence[str]) -> bool:
     """Whether one of lines ``first`` to ``last`` holds another statement, after a semicolon."""
     for line in lines[first - 1:last]:
-        code, _comment = _strip_inline_comment(line.rstrip("\n"))
-        if ";" in _CHARACTER_LITERAL.sub("", code):
+        code, _comment = strip_inline_comment(line.rstrip("\n"))
+        if ";" in CHARACTER_LITERAL.sub("", code):
             return True
     return False
 
 
-def _fold(nodes: Iterable[Base], lines: Sequence[str], conditions: _Decider, counter: list[int],
+def fold(nodes: Iterable[Base], lines: Sequence[str], conditions: Decider, counter: list[int],
           one_line: bool = False, covered: list[int] | None = None) -> list[str]:
     """The source lines of ``nodes`` with every decided IF construct folded, and with ``one_line`` every IF statement.
 
@@ -243,7 +243,7 @@ def _fold(nodes: Iterable[Base], lines: Sequence[str], conditions: _Decider, cou
                 if type(item).__name__ == "Comment":
                     continue
                 emit(covered[0] + 1, statement_span(item)[0] - 1)
-                output += _fold([item], lines, conditions, counter, one_line, covered)
+                output += fold([item], lines, conditions, counter, one_line, covered)
             emit(covered[0] + 1, item_span(ending)[1])
             continue
         if type(node).__name__ != "If_Construct":
@@ -273,7 +273,7 @@ def _fold(nodes: Iterable[Base], lines: Sequence[str], conditions: _Decider, cou
                 break
         if kept and kept[0][2]:
             covered[0] = max(covered[0], item_span(kept[0][0])[1])
-            output += _fold(kept[0][1], lines, conditions, counter, one_line, covered)
+            output += fold(kept[0][1], lines, conditions, counter, one_line, covered)
         elif kept:
             for position, (header, body, value) in enumerate(kept):
                 start, stop = item_span(header)
@@ -285,7 +285,7 @@ def _fold(nodes: Iterable[Base], lines: Sequence[str], conditions: _Decider, cou
                     text = [re.sub(r"(?i)^(\s*)else\s*if\b", r"\1if", text[0], count=1), *text[1:]]
                 output += text
                 covered[0] = max(covered[0], stop)
-                output += _fold(body, lines, conditions, counter, one_line, covered)
+                output += fold(body, lines, conditions, counter, one_line, covered)
             end = item_span(node.content[-1])
             output += lines[end[0] - 1:end[1]]
         # The construct's lines are written or folded away, the comment after its END IF with them.
@@ -323,7 +323,7 @@ def specialize(text: str, procedures: Iterable[str], conditions: Sequence[str], 
             declared.update(declarations_of(host))
         shadowed = {var for var, (_dtype, attrs, _bounds, _init) in declared.items() if "parameter" not in attrs}
         scoped_constants = {k: v for k, v in constants.items() if k not in shadowed}
-        known = _Conditions(conditions, scoped_constants)
+        known = Conditions(conditions, scoped_constants)
         edits.append(_specialized(scope.node, name, lines, conditions, known))
     for first, last, replacement in sorted(edits, reverse=True):
         lines[first - 1:last] = replacement
@@ -331,7 +331,7 @@ def specialize(text: str, procedures: Iterable[str], conditions: Sequence[str], 
 
 
 def _specialized(procedure: Base, name: str, lines: Sequence[str], conditions: Iterable[str],
-                 known: _Conditions) -> tuple[int, int, list[str]]:
+                 known: Conditions) -> tuple[int, int, list[str]]:
     """The edit ``(first, last, lines)`` that gives one procedure its version for the case that ``known`` holds."""
     execution = next((part for part in procedure.content if type(part).__name__ == "Execution_Part"), None)
     if execution is None:
@@ -351,7 +351,7 @@ def _specialized(procedure: Base, name: str, lines: Sequence[str], conditions: I
                              + " ".join(str(node).split()))
     first, last = statement_span(execution)
     counter = [0]
-    folded = _fold(execution.content, lines, known, counter)
+    folded = fold(execution.content, lines, known, counter)
     if not counter[0]:
         raise ValueError(f"The assumed conditions decide no branch of {name}")
     original = lines[first - 1:last]

@@ -57,7 +57,7 @@ def directive(node: Group) -> str | None:
 FORT_LINE = re.compile(r"^(?P<indent>[ \t]*)!\$fort\b[ \t]*(?P<body>.*?)[ \t]*$", re.IGNORECASE)
 REDUCTION_LINE = re.compile(r"^[ \t]*!\$fort[ \t]+reduction\b(?P<body>.*?)[ \t]*$", re.IGNORECASE)
 _CLAUSE = re.compile(r"\b(reduction|private)\s*\(([^()]*)\)", re.IGNORECASE)
-_PRIVATE = re.compile(r"!\$fort\s+private\s*\(([^)]*)\)", re.IGNORECASE)
+PRIVATE_MARKER = re.compile(r"!\$fort\s+private\s*\(([^)]*)\)", re.IGNORECASE)
 
 
 def parse_license(text: str) -> tuple[dict[str, str], set[str]]:
@@ -94,7 +94,7 @@ def private_marker(names: Iterable[str]) -> str:
 
 def private_names(text: str) -> set[str]:
     """The names of the ``!$fort private`` comment in ``text``; empty if it has none."""
-    match = _PRIVATE.search(text)
+    match = PRIVATE_MARKER.search(text)
     return {name.strip().lower() for name in match.group(1).split(",") if name.strip()} if match else set()
 
 

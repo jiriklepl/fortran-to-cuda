@@ -14,7 +14,7 @@ from typing import Any
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import kind_of, part_of, required_part
-from compiler.resident.anchors import _strip_inline_comment
+from compiler.resident.anchors import strip_inline_comment
 
 # What ``declarations_of`` knows of an entity: type text, attribute text, array bounds text or None, and
 # whether it is initialized.
@@ -158,7 +158,7 @@ def procedures_of(tree: Base) -> Iterator[Procedure]:
 
 
 # A character literal, to the end of the line where it is continued on the next.
-_CHARACTER_LITERAL = re.compile(r"'(?:[^']|'')*(?:'|$)|\"(?:[^\"]|\"\")*(?:\"|$)")
+CHARACTER_LITERAL = re.compile(r"'(?:[^']|'')*(?:'|$)|\"(?:[^\"]|\"\")*(?:\"|$)")
 # What code is read as when names are replaced: a dotted operator or logical constant (.and., .eq., .true.), a
 # number (1, 1.5, 1.e3, .5d0, 2_8; the dot of 1.eq.n is the operator's), or a name.
 _TOKENS = re.compile(r"\.[a-z]+\.|(?:\d+(?:\.(?![a-z]+\.)\d*)?|\.\d+)(?:[edq][+-]?\d+)?(?:_\w+)?|[a-z_]\w*",
@@ -182,10 +182,10 @@ def renamed_lines(lines: Iterable[str], mapping: Mapping[str, str]) -> list[str]
 
     renamed: list[str] = []
     for line in lines:
-        code, comment = _strip_inline_comment(line.rstrip("\n"))
+        code, comment = strip_inline_comment(line.rstrip("\n"))
         parts: list[str] = []
         cursor = 0
-        for literal in _CHARACTER_LITERAL.finditer(code):
+        for literal in CHARACTER_LITERAL.finditer(code):
             parts += [names(code[cursor:literal.start()]), literal.group(0)]
             cursor = literal.end()
         renamed.append("".join(parts) + names(code[cursor:]) + comment + "\n")
@@ -196,11 +196,11 @@ class Code:
     """The code of some lines without their comments, as one text in which places are found and changed."""
 
     def __init__(self, lines: Sequence[str]):
-        parts = [_strip_inline_comment(line.rstrip("\n")) for line in lines]
+        parts = [strip_inline_comment(line.rstrip("\n")) for line in lines]
         self.comments = [comment for _code, comment in parts]
         self.text = "\n".join(code for code, _comment in parts)
         # Character constants hold no names: found places are those of the code around them.
-        self.masked = "\n".join(_CHARACTER_LITERAL.sub(lambda match: " " * len(match.group(0)), code)
+        self.masked = "\n".join(CHARACTER_LITERAL.sub(lambda match: " " * len(match.group(0)), code)
                                 for code, _comment in parts)
         self.edits: list[tuple[int, int, int, str]] = []
 
@@ -238,6 +238,24 @@ class Code:
         for first, last, _order, replacement in sorted(self.edits, reverse=True):
             text = text[:first] + replacement + text[last:]
         return [code + comment + "\n" for code, comment in zip(text.split("\n"), self.comments, strict=True)]
+
+
+# The width past which a generated statement is continued on the next line.
+_WIDTH = 110
+
+
+def wrapped(text: str, indent: str) -> list[str]:
+    """One statement as lines no longer than the free-form limit allows."""
+    if "'" in text or '"' in text:
+        return [indent + text + "\n"]  # A blank inside a character constant is no place to continue.
+    lines: list[str] = []
+    current = indent
+    for word in text.split(" "):
+        if len(current) + len(word) + 3 > _WIDTH and current.strip():
+            lines.append(current.rstrip() + " &\n")
+            current = indent + "  "
+        current += word + " "
+    return [*lines, current.rstrip() + "\n"]
 
 
 def _extract_dimension(attrs: str) -> tuple[str | None, str]:
