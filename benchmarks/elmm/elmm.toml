@@ -57,11 +57,11 @@ addressable = [
     "elmm:src/surfacemapframes.f90",
 ]
 
-# ELMM's branch compact-filters as of 2026-11-07, 507 commits after its master (ddb426f, 2026-10-02), and the
-# PoisFFT master it needs.
+# The head of ELMM's branch compact-filters on 2026-11-23, 515 commits after its master (ddb426f, 2026-10-02),
+# and the PoisFFT master it needs.
 [inputs.elmm]
 url = "https://bitbucket.org/LadaF/elmm.git"
-revision = "a2f92542a776a8c7090dc4a43fd8b2ddf1818acf"
+revision = "fb4342db601dd8c7fe56718aeacf29e651149a14"
 copy = ["src"]
 suffixes = [".f90", ".f", ".c", ".h", ".cc", ".cpp"]
 names = ["SConstruct"]
@@ -158,7 +158,8 @@ label = "advection"
 procedures = ["momentumadvection::*"]
 
 # The filter works on one line of a field at a time, in an internal procedure: its statements stand in the
-# loops over the lines.
+# loops over the lines. With near_walls=full_stencil it reads an optional array of the points with a whole
+# stencil; the three nests that do stay on the host, and FilterVelocity's branch for that option is host code.
 [[selection]]
 label = "filter"
 procedures = ["*::filter3ord"]
