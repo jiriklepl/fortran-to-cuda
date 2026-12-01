@@ -546,10 +546,13 @@ text = '''
 file = "elmm:src/main.f90"
 at = '  call Dynamics_Deallocate'
 action = "before"
-template = "templates/field-dumps.f90"
+dump = [
+    "U", "V", "W", "Pr", "Viscosity", "Dynamics::U2", "Dynamics::V2", "Dynamics::W2", "Dynamics::Ustar",
+    "Dynamics::Vstar", "Dynamics::Wstar", "Temperature", "Moisture", "Scalar", "TDiff",
+]
 
 [[program_edit.fields]]
 file = "elmm:src/main.f90"
 at = '  call DeallocateGlobals'
 action = "before"
-template = "templates/average-dumps.f90"
+dump = ["OutputData::U_avg", "OutputData::V_avg", "OutputData::W_avg", "OutputData::Pr_avg", "OutputData::Scalar_avg"]

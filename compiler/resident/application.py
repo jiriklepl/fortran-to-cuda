@@ -61,7 +61,11 @@ end of the second), ``call`` (the CALL statement of that procedure) or
 ``module_end`` (before ``END MODULE`` of that module), or, with none of
 them, the whole procedure. ``action`` is ``before``, ``after`` or
 ``replace``; ``text`` or ``template`` (a file) is what is inserted, where a
-replacement's ``{original}`` stands for what it replaces.
+replacement's ``{original}`` stands for what it replaces. ``dump`` in their
+place lists allocatable arrays, each a name its place sees or
+``Module::name``: what is inserted writes each one that is allocated out
+whole, as ``fields-<name>.bin`` beside ``fields-<name>.shape`` (storage size,
+shape and bounds), for comparing two builds field by field.
 
 A preparation writes down what it made of the selected procedures, as
 ``yields`` in its ``prepared.json``: the loop nests of each that entries cover
@@ -235,17 +239,45 @@ def _keys(table: Mapping[str, object], allowed: Iterable[str], where: str) -> No
         raise ValueError(f"Unknown keys in {where}: " + ", ".join(sorted(unknown)))
 
 
+def _dump(names: Sequence[str]) -> str:
+    """The statements that write allocatable arrays out whole, where they are allocated.
+
+    Each array goes to ``fields-<name>.bin`` as its bytes, beside
+    ``fields-<name>.shape`` with its storage size, shape and bounds. A name is
+    one the place of the statements sees, or ``Module::name``.
+    """
+    uses: list[str] = []
+    writes: list[str] = []
+    for item in names:
+        module, _, name = item.rpartition("::")
+        local = f"fort_dump_{name}" if module else name
+        if module:
+            uses.append(f"    use {module}, only: {local} => {name}\n")
+        writes += [f"    if (allocated({local})) then\n",
+                   f"      open(newunit=fort_dump_unit, file='fields-{name}.bin', access='stream', form='unformatted', &\n",
+                   "           status='new')\n",
+                   f"      write(fort_dump_unit) {local}\n",
+                   "      close(fort_dump_unit)\n",
+                   f"      open(newunit=fort_dump_unit, file='fields-{name}.shape', status='new')\n",
+                   f"      write(fort_dump_unit, *) storage_size({local}), shape({local}), lbound({local}), "
+                   f"ubound({local})\n",
+                   "      close(fort_dump_unit)\n",
+                   "    end if\n"]
+    return "".join(["  block\n", *uses, "    integer :: fort_dump_unit\n", *writes, "  end block\n"])
+
+
 def _edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
-    _keys(table, {"file", "procedure", "function", "action", "text", "template", *_LOCATORS}, where)
+    _keys(table, {"file", "procedure", "function", "action", "text", "template", "dump", *_LOCATORS}, where)
     if table.get("action") not in _ACTIONS:
         raise ValueError(f"{where} needs an action: before, after or replace")
     if sum(key in table for key in _LOCATORS) > 1:
         raise ValueError(f"{where} locates its place in more than one way")
     if not any(key in table for key in _LOCATORS) and "procedure" not in table:
         raise ValueError(f"{where} locates no place")
-    if ("text" in table) == ("template" in table):
-        raise ValueError(f"{where} needs either a text or a template")
-    text = table["text"] if "text" in table else (root / table["template"]).read_text()
+    if sum(key in table for key in ("text", "template", "dump")) != 1:
+        raise ValueError(f"{where} needs one of a text, a template and arrays to dump")
+    text = table["text"] if "text" in table else _dump(table["dump"]) if "dump" in table \
+        else (root / table["template"]).read_text()
     between = tuple(table["between"]) if "between" in table else None
     if between is not None and len(between) != 2:
         raise ValueError(f"{where}: between names two pieces of text")

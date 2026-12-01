@@ -61,6 +61,36 @@ def test_an_edit_can_add_a_procedure_before_another_or_at_the_end_of_a_module():
     assert text.endswith("  end subroutine second\n\n  ! last\nend module m\n")
 
 
+@pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required to run the program")
+def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(tmp_path):
+    (tmp_path / "fields.f90").write_text("module fields\nreal(8), allocatable :: average(:,:)\nend module\n")
+    (tmp_path / "main.f90").write_text("program p\nuse fields\nreal, allocatable :: u(:), unused(:)\n"
+                                       "allocate(u(-1:2), average(2,3))\nu = [1., 2., 3., 4.]\naverage = 0.5d0\n"
+                                       "print *, 'done'\nend program\n")
+    (tmp_path / "app.toml").write_text(
+        'name = "a"\nsources = ["fields.f90", "main.f90"]\nprogram = "main.f90"\n[variants.default]\n'
+        '[[executable]]\nname = "a"\nlibrary = "native"\nedits = ["fields"]\n'
+        '[[program_edit.fields]]\nfile = "main.f90"\nat = "print *, \'done\'"\naction = "before"\n'
+        'dump = ["u", "unused", "fields::average"]\n')
+    edit, = load(tmp_path / "app.toml").program_edits["fields"]
+    text = apply_edit((tmp_path / "main.f90").read_text(), edit)
+    assert "    use fields, only: fort_dump_average => average\n" in text
+    assert text.index("end block") < text.index("print *, 'done'")
+    (tmp_path / "dumping.f90").write_text(text)
+    subprocess.run([required_fortran(), "fields.f90", "dumping.f90", "-o", "dumping"], cwd=tmp_path, check=True)
+    subprocess.run(["./dumping"], cwd=tmp_path, check=True)
+    # Each allocated array as its bytes, beside its storage size, shape and bounds; nothing of the others.
+    assert sorted(path.name for path in tmp_path.glob("fields-*")) == [
+        "fields-average.bin", "fields-average.shape", "fields-u.bin", "fields-u.shape"]
+    assert (tmp_path / "fields-u.shape").read_text().split() == ["32", "4", "-1", "2"]
+    assert (tmp_path / "fields-average.shape").read_text().split() == ["64", "2", "3", "1", "1", "2", "3"]
+    assert (tmp_path / "fields-average.bin").stat().st_size == 6 * 8
+    # An edit says what it inserts in one way.
+    (tmp_path / "app.toml").write_text((tmp_path / "app.toml").read_text() + 'text = "x"\n')
+    with pytest.raises(ValueError, match="one of a text, a template and arrays to dump"):
+        load(tmp_path / "app.toml")
+
+
 def test_a_description_is_checked_where_it_is_read(tmp_path):
     def write(text):
         path = tmp_path / "app.toml"
