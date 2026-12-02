@@ -21,6 +21,7 @@ from typing import Any, NotRequired, TypedDict
 
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.array_statements import lower_array_statements
+from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
 from compiler.resident.configure import configure_sources, distinct_name
 from compiler.resident.directives import expand_directives
 from compiler.resident.helpers import prepare_helpers
@@ -28,7 +29,6 @@ from compiler.resident.inlining import InlineRecord, inline_calls
 from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import holds_selected, integer_variables, procedures_of
 from compiler.resident.reductions import LOWERED_NESTS, lower_reductions, switch
-from compiler.resident.rewrites import inline_tile_scratch_nests
 from compiler.resident.specialize import integer_parameters, specialize
 from compiler.resident.storage import addressable_arrays, lend_storage
 from compiler.scopes.resident_entries import (
@@ -98,6 +98,7 @@ class PreparedProject(TypedDict):
     array_statements: list[dict[str, Any]]
     reductions: list[dict[str, Any]]
     private_arrays: list[dict[str, Any]]
+    strips: list[dict[str, Any]]
     followed: list[str]
     temporaries: list[dict[str, str]]
 
@@ -139,8 +140,8 @@ class ResidentProject:
 
     ``sources`` are all Fortran sources that the selected procedures and the
     modules they use live in. ``rewrites`` maps a source file name to the
-    rewrites applied to it before export: the name of the compiler's loop
-    rewrite (``tile_scratch``) or functions from text to text. ``edit(texts)`` gets the text of every source, by original path,
+    functions from text to text that are applied to it before export.
+    ``edit(texts)`` gets the text of every source, by original path,
     after the entry calls are in place and before directives are expanded; it
     returns the texts it changed, and may add new sources under a plain file
     name. It is how directives and residency code reach sources the
@@ -164,23 +165,11 @@ class ResidentProject:
     selections: tuple[Selection, ...]
     defines: tuple[str, ...] = ()
     include: tuple[Path, ...] = ()
-    rewrites: Mapping[str, tuple[str | Callable[[str], str], ...]] = field(default_factory=lambda: {})
+    rewrites: Mapping[str, tuple[Callable[[str], str], ...]] = field(default_factory=lambda: {})
     edit: Callable[[dict[Path, str]], EditedTexts] | None = None
     native: Callable[[dict[str, Any], str], str | None] | None = None
     addressable: tuple[str | Path, ...] | None = None
     follow: bool = True
-
-
-def _rewrite(name: str | Callable[[str], str], text: str) -> str:
-    if callable(name):
-        return name(text)
-    if name == "tile_scratch":
-        text, changes = inline_tile_scratch_nests(text)
-    else:
-        raise ValueError("Unknown source rewrite: " + name)
-    if not changes:
-        raise ValueError(f"The {name} rewrite found nothing to change")
-    return text
 
 
 def audit(extracted: Mapping[str, Any], packages: Sequence[Mapping[str, Any]], selected: Collection[str]
@@ -501,8 +490,11 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     accumulate scalars, each with ``compiled`` or the ``reason`` it stays on
     the host (see ``compiler.resident.reductions``); ``private_arrays``, the
     arrays of run-time size that a loop's OpenMP directive made private, each
-    ``expanded`` over the loops of a nest or with the ``reason`` it stays as
-    it is (see ``compiler.resident.private_arrays``); and ``temporaries``, the
+    ``expanded`` over the loops of a nest (see
+    ``compiler.resident.private_arrays``), ``forwarded`` to where it is read
+    (see ``compiler.resident.cache_forms``) or with the ``reason`` it stays as
+    it is; ``strips``, the nests whose loops over strips were joined with the
+    loops over a strip's points (ibid.); and ``temporaries``, the
     arrays a selected procedure allocates and deallocates in each call, whose
     storage the domain lends instead (see ``storage.lend_storage``).
     The directory must not exist. The entries are compiled ``jobs`` at a time,
@@ -524,8 +516,8 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
                                    for item, original in zip(configured["sources"], originals, strict=True)))
     for original in originals:
         text = sources.texts[original]
-        for name in project.rewrites.get(original.name, ()):
-            text = _rewrite(name, text)
+        for rewrite in project.rewrites.get(original.name, ()):
+            text = rewrite(text)
         sources.update(original, text)
 
     constants = integer_parameters(sources.texts.values()) if any(
@@ -545,6 +537,16 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
             _specialized(sources, selection, constants)
     # A private array of run-time size gets elements for each iteration of the loops it is private to.
     private_arrays = sources.each(lambda original, text: expand_private_arrays(
+        text, patterns, [other for source, other in sources.texts.items() if source != original]))
+    # One that could get none, a scratch array of a nest written for a cache, is read as what defines it,
+    # and the nest's loops over strips and over a strip's points become loops over the points.
+    forwarded = sources.each(lambda original, text: forward_scratch_arrays(
+        text, patterns, [other for source, other in sources.texts.items() if source != original]))
+    # The record of such an array says what became of it in the end.
+    looked_at = {(record["procedure"], record["array"]) for record in forwarded}
+    private_arrays = [record for record in private_arrays if "reason" not in record
+                      or (record["procedure"], record["array"]) not in looked_at] + forwarded
+    strips = sources.each(lambda original, text: join_strips(
         text, patterns, [other for source, other in sources.texts.items() if source != original]))
     # What the selected procedures call is written in a form their loop nests can take in.
     helpers = sources.each(lambda _original, text: prepare_helpers(text, patterns))
@@ -623,7 +625,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
               "helpers": _without(helpers, ()),
               "array_statements": _without(array_statements, {"tag", "arrays", "text"}),
               "reductions": _without(reductions, {"tag"}),
-              "private_arrays": _without(private_arrays, ()),
+              "private_arrays": _without(private_arrays, ()), "strips": _without(strips, ()),
               "followed": followed,
               "temporaries": [{"procedure": item["procedure"], "name": item["name"]} for item in temporaries]}
     (directory / "prepared.json").write_text(json.dumps(result, indent=2) + "\n")

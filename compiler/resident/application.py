@@ -35,9 +35,6 @@ of an input tree)::
     label = "rk"; procedures = [...]; minimum_nests = 131
     assume = [...]; inline = [...]; native_rejections = true
 
-    [rewrites]                             # the compiler's loop rewrites, by file name
-    "advection.f90" = ["tile_scratch"]
-
     [[patch]]    # edits of the snapshot itself: the native and the resident build see them
     [[rewrite]]  # edits of the preprocessed sources, before the compiler's passes
     [[edit]]     # edits after the entry calls are in place; may add residency directives
@@ -180,7 +177,6 @@ class Application:
     # None for every source.
     addressable: tuple[str, ...] | None
     selections: tuple[Selection, ...]
-    rewrites: dict[str, tuple[str, ...]]
     patches: tuple[Edit, ...]
     source_rewrites: tuple[Edit, ...]
     edits: tuple[Edit, ...]
@@ -283,7 +279,7 @@ def load(path: Path) -> Application:
     root = path.parent
     value = tomllib.loads(path.read_text(encoding="utf-8"))
     _keys(value, {"name", "inputs", "variants", "sources", "program", "addressable", "selection",
-                  "rewrites", "patch", "rewrite", "edit", "build", "executable", "program_edit", "exclude"}, path.name)
+                  "patch", "rewrite", "edit", "build", "executable", "program_edit", "exclude"}, path.name)
     inputs: dict[str, Input] = {}
     for name, table in value.get("inputs", {}).items():
         _keys(table, {"url", "revision", "copy", "suffixes", "names", "clean", "sha256"}, f"inputs.{name}")
@@ -318,7 +314,6 @@ def load(path: Path) -> Application:
     application = Application(
         root, value["name"], inputs, variants, tuple(value["sources"]), value["program"],
         tuple(value["addressable"]) if "addressable" in value else None, tuple(selections),
-        {name: tuple(items) for name, items in value.get("rewrites", {}).items()},
         tuple(_edit(table, root, "patch") for table in value.get("patch", ())),
         tuple(_edit(table, root, "rewrite") for table in value.get("rewrite", ())),
         tuple(_edit(table, root, "edit") for table in value.get("edit", ())), build, tuple(executables), program_edits,
@@ -574,8 +569,7 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
         return apply
 
     # The project names the sources it rewrites by file name.
-    rewrites: dict[str, tuple[str | Callable[[str], str], ...]] = {
-        locate(name).name: tuple(items) for name, items in application.rewrites.items()}
+    rewrites: dict[str, tuple[Callable[[str], str], ...]] = {}
     for rewritten in application.source_rewrites:
         name = locate(rewritten.file).name
         rewrites[name] = (*rewrites.get(name, ()), rewrite((rewritten,)))

@@ -87,9 +87,26 @@ def license_line(text: str) -> str | None:
     return line + (f" private({', '.join(sorted(private))})" if private else "")
 
 
-def private_marker(names: Iterable[str]) -> str:
-    """The comment that says, at the end of a DO statement, which scalars have no value when an iteration starts."""
-    return "!$fort private(" + ", ".join(sorted(names)) + ")"
+_COLLAPSE = re.compile(r"\bcollapse\s*\(\s*(\d+)\s*\)", re.IGNORECASE)
+
+
+def private_marker(names: Iterable[str], collapse: int = 1) -> str:
+    """The comment at the end of a DO statement for what its OpenMP directive said of the loop.
+
+    The names have no value when an iteration starts. With ``collapse``, the
+    iterations of that many loops, this one and the ones directly inside it,
+    are one set that the directive let run in any order.
+    """
+    return "!$fort private(" + ", ".join(sorted(names)) + ")" + (f" collapse({collapse})" if collapse > 1 else "")
+
+
+def collapsed_loops(text: str) -> int:
+    """How many loops the ``!$fort private`` comment in ``text`` speaks of: 1 without ``collapse``, 0 without the comment."""
+    match = PRIVATE_MARKER.search(text)
+    if match is None:
+        return 0
+    stated = _COLLAPSE.match(text[match.end():].lstrip())
+    return int(stated.group(1)) if stated else 1
 
 
 def private_names(text: str) -> set[str]:

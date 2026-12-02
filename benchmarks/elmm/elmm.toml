@@ -171,9 +171,6 @@ label = "walls"
 procedures = ["*::computeviscswm", "*::computeuvwfluxeswm::fluxes"]
 assume = ["molecular_viscosity > 0", "wallmodeltype == 1", ".not. enable_buoyancy", ".not. enable_moisture"]
 
-[rewrites]
-"advection.f90" = ["tile_scratch"]
-
 # ELMM sums the pressure of its reference plane with an OpenMP reduction, whose partial sums combine in the order
 # the threads finish: two runs of one executable differ in rounding, and over thousands of steps in their step
 # count. The master thread sums the plane; the directive says the order is free where the fields are on the device.

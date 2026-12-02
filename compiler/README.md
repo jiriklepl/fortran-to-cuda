@@ -295,8 +295,8 @@ A directive between two nests ends their shared entry, and a nest with a
 directive inside it is left to the host. An application that cannot carry
 directives in its own source passes `edit(texts)` to the project: it gets
 every source after the entry calls are in place, returns the ones it changed
-and may add new ones. `rewrites` applies the compiler's loop rewrites, or the
-application's own functions, to a source before export.
+and may add new ones. `rewrites` applies the application's own functions to
+a source before export.
 
 Device code that is no entry, such as a library's solver, works on the same
 arrays through the domain, the object `resident` of the runtime's module
@@ -421,7 +421,26 @@ Forms beyond plain array loops that are supported in selected procedures:
   by one or its bounds change, or where a LOGICAL array is used other than by
   its elements; `prepared.json` lists each array under `private_arrays`,
   `expanded` or with the `reason`. Arrays of constant size are held as
-  scalars by the entry and are not touched.
+  scalars by the entry and are not touched. What a `parallel` construct makes
+  private counts for the loops of its loop directives, where the name stands
+  in those loops only.
+
+- **Nests written for a cache.** A nest that works through its points strip
+  by strip (a loop with a step over the strips, and inside it a loop from the
+  strip's first point to `min(first + step - 1, last)`) keeps what a strip
+  needs twice in a private scratch array sized for the cache. No dimension
+  for the iterations can be given to such an array, and a device has no cache
+  to fit. The preparation takes both back (`compiler.resident.cache_forms`).
+  A read of the scratch array becomes the expression that one perfect nest of
+  assignments gave the element before, in the same pass through the block,
+  where the bounds show that the nest assigned every element that is read;
+  the nest then goes. The loop over the strips and the loop over a strip's
+  points become one loop over the points, for as many loops as the OpenMP
+  directive let run in any order (`collapse`), where nothing but the bounds
+  names a strip; a step that is no positive constant is asked first, since
+  no strip runs with a step below one. `prepared.json` lists the arrays under
+  `private_arrays` as `forwarded`, or with the `reason` they stay, and the
+  joined nests under `strips`.
 
 - **Arrays of any declared shape but one.** The arrays of a nest may be
   assumed-shape or explicit-shape dummies (with constant or run-time lower

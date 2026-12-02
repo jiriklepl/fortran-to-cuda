@@ -101,6 +101,44 @@ def configure_sources(paths: Iterable[Path], procedures: Iterable[str], director
             "procedures": sorted(selected), "sources": records}
 
 
+def _construct_privates(lines: Sequence[str], first: int, last: int) -> dict[int, set[str]]:
+    """What a ``parallel`` construct makes private for each loop directive inside it, by the directive's line.
+
+    A name that is private to the construct belongs to each thread for the
+    whole of it: it may be given a value before a loop and read in the loop.
+    Only a name that stands nowhere in the construct but in the loops of its
+    loop directives has no value when an iteration of one of them starts.
+    """
+    directives = [(index, re.sub(r"(?i)^\s*!\$omp&?", "", lines[index]).strip())
+                  for index in range(first, last) if re.match(r"(?i)\s*!\$omp\b", lines[index])]
+    found: dict[int, set[str]] = {}
+    for place, (opening, text) in enumerate(directives):
+        if not re.match(r"(?i)parallel\b(?!\s*do\b)", text):
+            continue
+        closing = next((index for index, other in directives[place + 1:] if re.match(r"(?i)end\s+parallel\b", other)),
+                       None)
+        # The directive with its continuation lines.
+        clauses, index = text, opening
+        while clauses.rstrip().endswith("&") and index + 1 < last:
+            index += 1
+            clauses = clauses.rstrip().rstrip("&") + " " + re.sub(r"(?i)^\s*!\$omp&?", "", lines[index]).strip()
+        private = parse_license(clauses)[1]
+        if closing is None or not private:
+            continue
+        inside = [(index, other) for index, other in directives if opening < index < closing]
+        loops = [index for index, other in inside if re.match(r"(?i)do\b", other)]
+        ends = [index for index, other in inside if re.match(r"(?i)end\s+do\b", other)]
+        if len(loops) != len(ends) or any(begin > end for begin, end in zip(loops, ends, strict=True)):
+            continue  # A loop directive without its END DO directive: where its loop ends is not said.
+        outside = [lines[index] for index in range(opening + 1, closing)
+                   if not any(begin <= index <= end for begin, end in zip(loops, ends, strict=True))]
+        code = "\n".join(strip_inline_comment(line.rstrip("\n"))[0] for line in outside).lower()
+        kept = {name for name in private if not re.search(rf"(?<![\w%]){re.escape(name)}(?!\w)", code)}
+        for index in loops:
+            found[index] = kept
+    return found
+
+
 def serialize_openmp(lines: list[str], first: int, last: int) -> list[tuple[int, str]]:
     """Blank the OpenMP directives in ``lines[first:last]``; return ``(index, text)`` of each removed line.
 
@@ -109,9 +147,14 @@ def serialize_openmp(lines: list[str], first: int, last: int) -> list[tuple[int,
     ``!$fort reduction`` line: what the clause says about the order of an
     accumulation outlives the directive. A loop directive with a ``private``
     clause and no reduction leaves ``!$fort private(...)`` at the end of the
-    DO statement: the scalars it names have no value when an iteration starts.
+    DO statement: the names have no value when an iteration starts. So do
+    the names that a ``parallel`` construct around the loop directive makes
+    private, where they stand in its loops only (see ``_construct_privates``),
+    and a ``collapse`` clause stays with them: the iterations of that many
+    loops may run in any order.
     """
     removed: list[tuple[int, str]] = []
+    constructs = _construct_privates(lines, first, last)
     index = first
     while index < last:
         if not re.match(r"\s*!\$omp\b", lines[index], re.IGNORECASE):
@@ -128,16 +171,18 @@ def serialize_openmp(lines: list[str], first: int, last: int) -> list[tuple[int,
             removed.append((item, lines[item].rstrip()))
             lines[item] = "\n"
         stated = license_line(text)
+        private = parse_license(text)[1] | constructs.get(index, set())
         if stated is not None:
             lines[index] = indent + stated + "\n"
-        elif re.search(r"(?i)\bdo\b", text) and parse_license(text)[1]:
-            # The scalars a loop's directive makes private have no value when an iteration starts. That is
-            # said at the end of the DO statement, where it stays with the loop through every rewrite.
+        elif re.search(r"(?i)\bdo\b", text) and not re.match(r"(?i)\s*end\b", text) and private:
+            # What a loop's directive makes private has no value when an iteration starts. That is said at
+            # the end of the DO statement, where it stays with the loop through every rewrite.
             loop = next((item for item in range(group[-1] + 1, min(last, group[-1] + 8))
                          if re.match(r"(?i)\s*do\b", lines[item])), None)
             if loop is not None and not lines[loop].rstrip().endswith("&"):
                 code, comment = strip_inline_comment(lines[loop].rstrip("\n"))
-                lines[loop] = (code.rstrip() + "  " + private_marker(parse_license(text)[1])
+                collapse = re.search(r"(?i)\bcollapse\s*\(\s*(\d+)\s*\)", text)
+                lines[loop] = (code.rstrip() + "  " + private_marker(private, int(collapse.group(1)) if collapse else 1)
                                + (" " + comment if comment else "") + "\n")
         index = group[-1] + 1
     return removed

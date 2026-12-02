@@ -1,4 +1,4 @@
-"""Whole-source preparation for a resident build: anchors, preprocessing, loop rewrites and entry guards."""
+"""Whole-source preparation for a resident build: anchors, preprocessing and entry guards."""
 import shutil
 from pathlib import Path
 
@@ -15,7 +15,6 @@ from compiler.resident.anchors import (
 )
 from compiler.resident.configure import configure_sources
 from compiler.resident.procedures import holds_selected
-from compiler.resident.rewrites import inline_tile_scratch_nests
 from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
@@ -96,57 +95,6 @@ end module exchange
     assert "exchange_with_neighbours" not in str(tree)
     start, end = find_routine_span(source, "halo", undefined=("DISTRIBUTED",))
     assert source[start:end].lstrip().startswith("subroutine halo(a)")
-
-
-TILED = """module m_tile
-  implicit none
-contains
-  subroutine tiled_step(nx, ny, nz, bx, a, b)
-    integer, intent(in) :: nx, ny, nz, bx
-    real(8), intent(in) :: a(0:nx+1, 0:ny+1, 0:nz+1)
-    real(8), intent(out) :: b(1:nx, 1:ny, 1:nz)
-    real(8) :: scratch(1:bx+1, 1:bx, 1:bx)
-    integer :: i, j, k, ib, jb, kb, tx, ty, tz, rx, ry, rz
-    do kb = 1, nz, bx
-      do jb = 1, ny, bx
-        do ib = 1, nx, bx
-          do k = kb, min(kb + bx - 1, nz)
-            tz = k - kb + 1
-            do j = jb, min(jb + bx - 1, ny)
-              ty = j - jb + 1
-              do i = ib, min(ib + bx, nx + 1)
-                tx = i - ib + 1
-                scratch(tx, ty, tz) = 0.25d0 * a(i, j, k)
-              end do
-            end do
-          end do
-          do k = kb, min(kb + bx - 1, nz)
-            rz = k - kb + 1
-            do j = jb, min(jb + bx - 1, ny)
-              ry = j - jb + 1
-              do i = ib, min(ib + bx - 1, nx)
-                rx = i - ib + 1
-                b(i, j, k) = scratch(rx + 1, ry, rz) - scratch(rx, ry, rz)
-              end do
-            end do
-          end do
-        end do
-      end do
-    end do
-  end subroutine tiled_step
-end module m_tile
-"""
-
-
-def test_a_tile_scratch_array_is_inlined_into_its_consumer():
-    rewritten, changes = inline_tile_scratch_nests(TILED)
-    assert len(changes) == 1
-    body = rewritten.split("integer :: i, j, k, ib, jb, kb, tx, ty, tz, rx, ry, rz", 1)[1]
-    # The producer's formula now stands where the scratch values were read.
-    assert "scratch(" not in body
-    assert "0.25d0" in body.lower()
-    # A source without the producer and consumer pair is left alone.
-    assert inline_tile_scratch_nests(STEP) == (STEP, [])
 
 
 def test_a_text_holds_a_selected_procedure_only_where_it_declares_one_of_its_name():

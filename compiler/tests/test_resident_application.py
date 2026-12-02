@@ -218,11 +218,8 @@ def test_a_description_that_cannot_be_followed_is_refused(tmp_path):
     with pytest.raises(ValueError, match="distinct labels"):
         prepare(ResidentProject((source,), (selection, selection)), tmp_path / "labels", fortran=required_fortran())
     with pytest.raises(ValueError, match="not project sources: other.f90"):
-        prepare(ResidentProject((source,), (selection,), rewrites={"other.f90": ("tile_scratch",)}),
+        prepare(ResidentProject((source,), (selection,), rewrites={"other.f90": (str.lower,)}),
                 tmp_path / "rewrite", fortran=required_fortran())
-    with pytest.raises(ValueError, match="rewrite found nothing to change"):
-        prepare(ResidentProject((source,), (selection,), rewrites={"pair.f90": ("tile_scratch",)}),
-                tmp_path / "nothing", fortran=required_fortran())
 
 
 def test_an_edit_can_add_directives_to_sources_the_application_does_not_own(tmp_path):
