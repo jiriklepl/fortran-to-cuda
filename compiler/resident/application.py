@@ -633,6 +633,12 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
     return result
 
 
+def buildable_in(application: Application, directory: Path) -> None:
+    """Refuse a build directory inside the description's own, which a build copies into its directory."""
+    if directory.resolve().is_relative_to(application.root.resolve()):
+        raise ValueError(f"The build's directory lies in the description's, which the build copies: {directory}")
+
+
 def build(application: Application, prepared: PreparedApplication, given: Mapping[str, Path], directory: Path, *,
           fortran: str, cxx: str, nvcc: str, architecture: str, jobs: int, strict_fp: bool = True) -> Built:
     """Compile the native and resident libraries and the executables of a prepared application."""
@@ -648,6 +654,7 @@ def build(application: Application, prepared: PreparedApplication, given: Mappin
 
     if not re.fullmatch(r"[1-9][0-9]{1,2}[af]?", architecture):
         raise ValueError("An explicit CUDA architecture is required")
+    buildable_in(application, directory)
     directory = directory.resolve()
     for row in prepared["sources"]:
         if _identity(row["resident"])["sha256"] != row["sha256"]:

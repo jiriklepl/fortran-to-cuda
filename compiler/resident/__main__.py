@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from compiler.ir import CompilationError
-from compiler.resident.application import build, load, prepare
+from compiler.resident.application import build, buildable_in, load, prepare
 from compiler.resident.build import compiler_path
 
 
@@ -60,6 +60,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                 raise ValueError("An input is NAME=PATH: " + item)
             given[name] = Path(path)
         application = load(args.application)
+        if not args.prepare_only:
+            # Before preparing, like the compilers.
+            buildable_in(application, args.output)
         if args.build_prepared:
             prepared = json.loads((args.output / "prepared.json").read_text())
         else:

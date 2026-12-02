@@ -286,6 +286,16 @@ def test_a_pattern_of_sources_stands_for_the_files_that_are_there(tmp_path):
         _sources(load(tmp_path / "app.toml"), {})
 
 
+def test_the_driver_refuses_to_build_inside_the_directory_of_the_description(tmp_path, capsys):
+    shutil.copytree(ROOT / "benchmarks/cdu", tmp_path / "cdu")
+    # The build copies that directory into its own. Refused before anything is prepared.
+    with pytest.raises(SystemExit):
+        main([str(tmp_path / "cdu/cdu.toml"), "--output", str(tmp_path / "cdu/out"), "--fortran", "sh", "--cxx", "sh",
+              "--nvcc", "sh", "--architecture", "86"])
+    assert "lies in the description's" in capsys.readouterr().err
+    assert not (tmp_path / "cdu/out").exists()
+
+
 @pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
 def test_the_kernel_example_prepares_its_entries_and_keeps_the_fields_on_the_device(tmp_path):
     application = load(ROOT / "benchmarks/cdu/cdu.toml")
