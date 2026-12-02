@@ -2,8 +2,8 @@
 #
 # The step of the supported configuration (see templates/rk-supported.f90) runs as compiled entries of ELMM's
 # own loops: the subgrid model, the momentum terms, the boundaries, advection, the filter, the pressure step
-# around a device Poisson solver (sources/device_poisson.f90), the diagnostics, the outputs, the forces and the
-# wall model.
+# around the device Poisson solver of poisson-solver, the diagnostics, the outputs, the forces and the wall
+# model.
 name = "ELMMResident"
 
 # The sources of ELMM's serial build and PoisFFT's. ELMM's are the Fortran files of its source directory but for
@@ -235,9 +235,9 @@ action = "replace"
 text = '''
           block
             use fort_resident_application, only: resident
-            use device_poisson, only: device_poisson_solve
+            use poisson_solver_resident, only: poisson_solver_resident_solve
             if (resident%active .and. DevicePoissonSupported()) then
-              call device_poisson_solve(resident, Phi, RHS, &
+              call poisson_solver_resident_solve(resident, Phi, RHS, &
                   real([gxmax-gxmin, gymax-gymin, gzmax-gzmin], kind(1.d0)), PoissonBtype, discretization_order)
             else
 {original}
@@ -331,7 +331,7 @@ template = "templates/rk-supported.f90"
 fortran_options = ["-O3", "-fopenmp", "-ffree-line-length-none", "-fbacktrace", "-g"]
 include = ["elmm:src", "PoisFFT:src"]
 extra = ["elmm:src/lapack.f", "elmm:src/rng_par_zig_c.c", "elmm:src/pthreads.c"]
-resident = ["sources/device_poisson.f90"]
+resident = ["solver:src/resident_binding.f90"]
 libraries = ["fftw3_omp", "fftw3f_omp", "fftw3", "fftw3f", "blas", "lapack"]
 link = ["OpenMP::OpenMP_Fortran", "pthread"]
 resident_link = ["poisson-solver", "CUDA::cudart"]

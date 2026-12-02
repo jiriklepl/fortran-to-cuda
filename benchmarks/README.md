@@ -105,13 +105,13 @@ What the description contains:
   `--compare <directory of the preparation before>` after one: it says what
   is better and stops on what is worse. A run then shows what the case
   actually pays (see the residency check in `containers/README.md`).
-- **The device solver.** `sources/device_poisson.f90` puts the Poisson
-  solver of `poisson-solver` behind one call. It knows nothing of ELMM: it
-  takes the two arrays as they are, makes the solver for their grid within
-  what the domain's budget has left, runs it through the runtime's call for
-  device code that is not an entry, and retires it when the domain closes.
-  With the stand-in for the module ELMM's build generates, it is the only
-  source the description adds.
+- **The device solver.** `poisson-solver` brings its own binding for the
+  runtime, `src/resident_binding.f90`, which the resident build compiles: one
+  call that takes the two arrays as they are, makes the solver for their grid
+  within what the domain's budget has left, runs it through the runtime's
+  call for device code that is not an entry, and retires it when the domain
+  closes. The only source the description adds is the stand-in for the
+  module ELMM's build generates.
 - **Edits.** They are anchored on ELMM's text and use Fortran files in
   `templates/`:
   - one `[[patch]]` sums the pressure reference plane serially, for both
