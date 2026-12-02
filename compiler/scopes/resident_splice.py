@@ -196,7 +196,7 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
     return "\n".join(code) + "\n"
 
 
-_OPENING = {"group", "If_Then_Stmt", "Else_If_Stmt", "Associate_Stmt"}
+_OPENING = {"group", "If_Then_Stmt", "Else_If_Stmt", "Associate_Stmt", "Select_Case_Stmt"}
 
 
 def published_native_block() -> str:
@@ -311,12 +311,17 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str]) -> str | 
 
 
 def _on_shared_lines(statements: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """Host statements that stand on the same source lines as one: their block goes around those lines once."""
+    """Host statements that stand on the same source lines as one: their block goes around those lines once.
+
+    The statements that open the parts of a construct (``opens``) stand on
+    the lines of the first of them only: the block goes before the construct.
+    """
     order = ("read", "write", "release")
     merged: list[Mapping[str, Any]] = []
     for statement in sorted(statements, key=lambda item: (item["source"], item["first_line"], item["last_line"])):
         last = merged[-1] if merged else None
-        if last is None or last["source"] != statement["source"] or statement["first_line"] > last["last_line"]:
+        if last is None or last["source"] != statement["source"] \
+                or statement["first_line"] > last.get("opens", last["last_line"]):
             merged.append(statement)
             continue
         both: dict[str, Any] = {**last, "last_line": max(last["last_line"], statement["last_line"]),
@@ -325,8 +330,10 @@ def _on_shared_lines(statements: Iterable[Mapping[str, Any]]) -> list[Mapping[st
                 "leaves": bool(last.get("leaves") or statement.get("leaves")),
                 "leave": bool(last.get("leave") or statement.get("leave")),
                 "publish": bool(last.get("publish") or statement.get("publish"))}
-        for key in ("condition", "action", "condition_names", "runs", "arrays"):
+        for key in ("condition", "action", "condition_names", "runs", "arrays", "opens"):
             both.pop(key, None)
+        if both["kind"] in _OPENING:
+            both["opens"] = min(item.get("opens", item["last_line"]) for item in (last, statement))
         if "arrays" in last and "arrays" in statement:
             arrays: dict[str, Mapping[str, Any]] = {}
             for item in (*last["arrays"], *statement["arrays"]):

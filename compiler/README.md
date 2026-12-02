@@ -633,12 +633,16 @@ the hand-over around it:
 - arrays it may change (an assignment target, input, an actual argument the
   called procedure does not take `INTENT(IN)`) belong to the host until the
   statement is through, and the device copy is outdated after;
-- an array it deallocates is released first.
+- an array it deallocates is released first. `MOVE_ALLOC(from, to)` touches
+  no value: what is kept of an allocation stays with it under its new name,
+  and only what `to` held before is released.
 
 The generated block asks the domain which of the arrays it holds when the
 statement runs. An array that is empty, not allocated, or that no entry has
 used yet costs nothing, and a dummy that is part of a bound array stands for
-that array. The access of a one-line IF is taken inside its condition, and
+that array. A statement in a branch of an IF construct or in a case of a
+SELECT CASE construct takes its access there, so a branch that is not taken
+costs nothing. The access of a one-line IF is taken inside its condition, and
 that of a host loop, or of several loops next to each other, only when one
 of them runs at all. Where arrays cannot be
 handed over one by one (a field of an array of derived type, or statements
@@ -661,9 +665,13 @@ OpenMP construct with its directives: each gets its access once, around the
 whole of it.
 
 A loop is looked into only where entries run in it. Such a loop works on no
-points (its variable is no subscript of an array in it), and a call in it
-comes to a loop of a selected procedure; in a selected procedure, a loop
-around nests is one too. The host runs it, and a host statement in it takes
+points, and a call in it comes to a loop of a selected procedure; in a
+selected procedure, a loop around nests is one too. A loop works on points
+where its variable is a subscript of an array in it. Two uses do not count:
+a subscript of a table, whose extent there is a constant of the program (the
+stages of a time step with their coefficients, the three directions), and a
+subscript that picks the part of an array a procedure is handed (one field
+of several). The host runs it, and a host statement in it takes
 its arrays in each iteration, between the entries: an array that the
 statement changes and an entry uses crosses twice per iteration, which the
 audit shows as that statement. Every other loop is one piece of host code,
@@ -684,8 +692,11 @@ followed procedures.
 Nothing is generated for a statement that a residency directive directly
 precedes, or that only passes such arrays whole to procedures that are
 selected or followed. A wrapper that is neither and only passes its arrays
-on counts as what it calls; a section or an expression of an array is a use,
-not a hand-over; asking for an array's bounds or allocation is not a read. A
+on counts as what it calls. A part of an array that stands in memory as an
+array of its own (all of the leading dimensions and one index in each of the
+others, of a contiguous array) is handed on like the array; any other
+section, or an expression of an array, is a use. Asking for an array's bounds
+or allocation is not a read. A
 call through a type-bound procedure counts as a call of every procedure
 bound under that name in the declared type of the object, in the types it
 extends and in the types that extend it (in every type of the sources where

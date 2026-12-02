@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 _INQUIRIES = {"lbound", "ubound", "size", "shape", "allocated", "associated", "present", "kind", "rank",
               "storage_size", "is_contiguous"}
-_CONSTRUCT_HEADERS = {"If_Then_Stmt", "Else_If_Stmt", "Associate_Stmt"}
+_CONSTRUCT_HEADERS = {"If_Then_Stmt", "Else_If_Stmt", "Associate_Stmt", "Select_Case_Stmt"}
 
 
 def _entry_groups(sequence: Sequence[Base], acknowledged: set[int]) -> Iterator[Group]:
@@ -514,11 +514,16 @@ def _array_uses(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
     """The arrays ``nodes`` name, the procedures they call, and the arrays that are used outside a call.
 
     A whole array that is an actual argument is the called procedure's
-    business. A section or an expression of it is evaluated here, so it counts
-    as a use, like any other mention. Asking for an array's bounds or
+    business, and so is a part of one that stands in memory as an array of
+    its own (see ``_whole_part``). Any other section or an expression of it is
+    evaluated here, so it counts as a use, like any other mention. Asking for an array's bounds or
     allocation, or allocating it, reads none of its values. Also returns the
     arrays the statements may change (an assignment target, input, an argument
     of a procedure that does not take it INTENT(IN)) and those they deallocate.
+
+    ``MOVE_ALLOC(from, to)`` touches no value. The allocation of ``from``
+    goes on under the other name, with whatever is kept of it, so ``from``
+    is no use at all; what ``to`` held before is deallocated.
     """
     arrays: dict[str, Binding] = {}
     calls: set[str] = set()
@@ -527,6 +532,7 @@ def _array_uses(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
     written: set[str] = set()
     released: set[str] = set()
     others: set[int] = set()
+    moved: set[int] = set()
 
     def named(node: Base) -> set[str]:
         found = (analysis._binding(routine.scope, name) for name in walk(node, Name) if id(name) not in others)
@@ -566,11 +572,22 @@ def _array_uses(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
             value = argument.items[1] if kind_of(argument) == "Actual_Arg_Spec" else argument
             if kind_of(value) == "Name":
                 passed.add(id(value))
+            elif kind_of(value) == "Part_Ref" and kind_of(value.items[0]) == "Name" and _whole_part(
+                    analysis._binding(routine.scope, value.items[0]), value):
+                passed.add(id(value.items[0]))
 
     for node in nodes:
         # A component or a keyword may be spelled like an array of the scope; it is not that array.
         others = _other_names(node)
         for call in walk(node, Call_Stmt):
+            if str(call.items[0]).lower() == "move_alloc" and not analysis._candidates(routine.scope, call.items[0]):
+                given = {(str(item.items[0]).lower() if kind_of(item) == "Actual_Arg_Spec" else ("from", "to")[place]):
+                         (item.items[1] if kind_of(item) == "Actual_Arg_Spec" else item)
+                         for place, item in enumerate(children_of(call.items[1])[:2])}
+                if kind_of(given.get("from")) == "Name" and kind_of(given.get("to")) == "Name":
+                    moved.add(id(given["from"]))
+                    released.update(named(given["to"]))
+                    continue
             whole_arguments(call.items[1])
             if kind_of(call.items[0]) == "Procedure_Designator":
                 # Through a type-bound procedure: every procedure bound under the name, if they are known.
@@ -639,11 +656,32 @@ def _array_uses(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
                 elsewhere.add(access.binding.root)
         for name in walk(node, Name):
             binding = analysis._binding(routine.scope, name)
-            if binding is not None and binding.rank and id(name) not in inquired and id(name) not in others:
+            if binding is not None and binding.rank and id(name) not in inquired | moved and id(name) not in others:
                 arrays[binding.root] = _spelled(binding, name)
                 if id(name) not in passed:
                     elsewhere.add(binding.root)
     return arrays, calls, elsewhere, written & set(arrays), released & set(arrays)
+
+
+def _whole_part(binding: Binding | None, reference: Base) -> bool:
+    """Whether a section is a part of an array that stands in memory as an array of its own.
+
+    All of the leading dimensions and one index in each of the others, of an
+    array that is contiguous itself: one field of several, or one plane. A
+    procedure is handed such a part as it is handed an array, with no copy
+    made where the call stands.
+    """
+    if binding is None or not binding.rank:
+        return False
+    if not binding.attributes & {"allocatable", "contiguous"} and any(
+            kind_of(axis) != "Explicit_Shape_Spec" for axis in binding.shape_nodes):
+        return False
+    subscripts = reference.items[1].items if kind_of(reference.items[1]) == "Section_Subscript_List" \
+        else (reference.items[1],)
+    whole = [kind_of(item) == "Subscript_Triplet" and all(part is None for part in item.items) for item in subscripts]
+    leading = whole.index(False) if False in whole else len(whole)
+    return leading > 0 and not any(whole[leading:]) and not any(
+        kind_of(item) == "Subscript_Triplet" for item in subscripts[leading:])
 
 
 def _spelled(binding: Binding, name: Base) -> Binding:
@@ -710,17 +748,49 @@ def _given_procedures(analysis: SourceEffects, routine: Routine, name: str) -> t
     return known[key]
 
 
+def _table(binding: Binding, dimension: int) -> bool:
+    """Whether a dimension of an array has an extent that is a constant of the program.
+
+    Such an array is a table, of coefficients or of the directions, and a
+    loop through it runs as often as the program says, not as the problem is
+    large.
+    """
+    if dimension >= len(binding.shape_nodes) or binding.declaring_scope is None:
+        return False
+    axis = binding.shape_nodes[dimension]
+    if kind_of(axis) != "Explicit_Shape_Spec":
+        return False
+    try:
+        for bound in axis.items:
+            if bound is not None:
+                binding.declaring_scope.constant(bound)
+    except CompilationError:
+        return False
+    return True
+
+
 def _over_points(analysis: SourceEffects, routine: Routine, loop: Base) -> bool:
     """Whether a loop works on the elements of arrays: its variable is a subscript of one somewhere in it.
 
     A loop that is none, such as one over the three directions that calls a
-    procedure for each, is a loop the host runs around what it calls.
+    procedure for each, is a loop the host runs around what it calls. So is
+    one whose variable only picks from tables (see ``_table``): the stages of
+    a time step, each with its coefficients. And so is one whose variable
+    picks the section of an array that a procedure is handed, such as one of
+    several fields: the points are the called procedure's.
     """
     variable = _counted(loop)[0]
     for reference in walk(loop, Part_Ref):
         binding = analysis._binding(routine.scope, reference.items[0]) if kind_of(reference.items[0]) == "Name" else None
-        if binding is not None and binding.rank and any(
-                str(name).lower() == variable for name in walk(reference.items[1], Name)):
+        if binding is None or not binding.rank:
+            continue
+        subscripts = reference.items[1].items if kind_of(reference.items[1]) == "Section_Subscript_List" \
+            else (reference.items[1],)
+        if any(kind_of(item) == "Subscript_Triplet" for item in subscripts) and kind_of(reference.parent) in {
+                "Actual_Arg_Spec_List", "Actual_Arg_Spec", "Call_Stmt"}:
+            continue
+        if any(str(name).lower() == variable and not _table(binding, dimension)
+               for dimension, subscript in enumerate(subscripts) for name in walk(subscript, Name)):
             return True
     return False
 
@@ -1553,6 +1623,10 @@ class _ProcedureExport:
                                     "text": text if len(text) <= 240 else text[:237] + "...",
                                     "id": host_statement_id(self.procedure, text),
                                     **used, **_statement_form(nodes), "acknowledged": acknowledged,
+                                    # The statements that open the parts of a construct take their access
+                                    # before the first of them: what stands between them is not theirs.
+                                    **({"opens": statement_span(nodes[0])[1]} if len(nodes) > 1 and all(
+                                        kind_of(node) in _CONSTRUCT_HEADERS for node in nodes) else {}),
                                     # Loops that do not run need nothing.
                                     **({"runs": runs} if (runs := _runs(self.analysis, self.routine, nodes)) else {}),
                                     **_alternative(outer)})
@@ -1563,7 +1637,8 @@ class _ProcedureExport:
             nodes = tuple(group) if isinstance(group, tuple) else (group,)
             carries = any(is_residency_directive(item) for node in nodes for item in walk(node)
                           if kind_of(item) == "Comment")
-            if len(nodes) == 1 and kind_of(nodes[0]) in {"If_Construct", "Associate_Construct", "Block_Construct"}:
+            if len(nodes) == 1 and kind_of(nodes[0]) in {"If_Construct", "Associate_Construct", "Block_Construct",
+                                                         "Case_Construct"}:
                 # The construct's own statements (its conditions, selectors) are host code as well.
                 self.host(tuple(item for item in nodes[0].content if kind_of(item) in _CONSTRUCT_HEADERS),
                      id(nodes[0]) in follows or carries, outer)
@@ -1574,6 +1649,9 @@ class _ProcedureExport:
                     and _around_nests(nodes[0]):
                 # A loop around nests, with directives between them: the host runs it.
                 self.within(nodes[0], outer)
+            elif len(nodes) == 1 and kind_of(nodes[0]) in _CONSTRUCT_HEADERS:
+                # A statement that opens a part of the construct being looked into: recorded with the others.
+                continue
             else:
                 # A nest that carries a residency directive is host code that manages its own access.
                 self.host(nodes, id(nodes[0]) in follows or carries, outer)

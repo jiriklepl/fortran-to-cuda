@@ -1490,3 +1490,157 @@ end module
     assert [(finding["procedure"], finding["text"]) for finding in result["audit"]] == [
         ("passes::around", "a(1) = a(SIZE(a))"),
         ("passes::smooth", "DO d = 1, n DO i = 2, SIZE(a) a(i) = a(i) + a(i - 1) END DO a(1) = a(SIZE(a)) END DO")]
+
+
+def test_moving_an_allocation_moves_what_is_kept_of_it_and_needs_no_values(tmp_path):
+    source = tmp_path / "swaps.f90"
+    source.write_text("""module swaps
+implicit none
+real(8), allocatable :: now(:), next(:)
+contains
+subroutine step()
+integer :: i
+do i = 2, size(now) - 1
+next(i) = 0.5d0 * (now(i-1) + now(i+1))
+enddo
+call exchange(now, next)
+end subroutine
+subroutine exchange(a, b)
+real(8), allocatable, intent(inout) :: a(:), b(:)
+real(8), allocatable :: tmp(:)
+call move_alloc(a, tmp)
+call move_alloc(b, a)
+call move_alloc(from=tmp, to=b)
+end subroutine
+end module
+""")
+    project = ResidentProject((source,), (Selection("all", ("swaps::step",)),))
+    result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
+    text = (tmp_path / "prepared/sources/swaps.f90").read_text()
+    assert result["followed"] == ["swaps::exchange"]
+    exchange = text[text.index("subroutine exchange"):]
+    # The allocations change their names; the values on the device stay with the allocations. Only what
+    # the receiving name held before would go, and that is asked where the statement stands.
+    assert "host_modify" not in exchange
+    assert "observe" not in exchange
+    assert [(finding["text"], finding["arrays"]) for finding in result["audit"]] == [
+        ("CALL move_alloc(b, a)", ["a"]), ("CALL move_alloc(from = tmp, to = b)", ["b"])]
+    assert exchange.index("if (fort_host .and. allocated(a)) call resident%release_real(a)") \
+        < exchange.index("call move_alloc(b, a)")
+    assert "resident" not in exchange[:exchange.index("call move_alloc(a, tmp)")]
+
+
+def test_the_cases_of_a_select_construct_are_looked_at_each_for_itself(tmp_path):
+    source = tmp_path / "kinds.f90"
+    source.write_text("""module kinds
+implicit none
+integer :: mode = 0
+real(8), allocatable :: w(:)
+contains
+subroutine step(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+do i = 2, size(a) - 1
+a(i) = 0.5d0 * a(i) + w(i)
+enddo
+select case (mode + 1)
+case (1)
+a(1) = a(2)
+case (2)
+print *, a(1)
+case default
+mode = 0
+end select
+end subroutine
+end module
+""")
+    project = ResidentProject((source,), (Selection("all", ("kinds::step",)),))
+    result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
+    text = (tmp_path / "prepared/sources/kinds.f90").read_text()
+    edge = text[text.index("select case (mode + 1)"):]
+    # A case that touches nothing costs nothing: each statement has its array where it stands.
+    assert [(finding["text"], finding["access"]) for finding in result["audit"]] == [
+        ("a(1) = a(2)", "arrays"), ("PRINT *, a(1)", "arrays")]
+    assert "resident" not in text[text.index("end block", text.index("fort_device_run")):text.index("case (1)")]
+    assert edge.index("case (1)") < edge.index("host_modify") < edge.index("a(1) = a(2)") < edge.index("host_done") \
+        < edge.index("case (2)") < edge.index("resident%observe") < edge.index("print *, a(1)") \
+        < edge.index("case default")
+    assert "resident" not in edge[edge.index("case default"):]
+
+
+def test_a_loop_through_a_table_or_through_the_fields_it_hands_on_is_run_by_the_host(tmp_path):
+    source = tmp_path / "stages.f90"
+    source.write_text("""module stages
+implicit none
+real(8), parameter :: alpha(3) = [0.5d0, 0.25d0, 0.25d0]
+contains
+subroutine march(fields)
+real(8), contiguous, intent(inout) :: fields(:,:)
+integer :: l, s
+do l = 1, 3
+do s = 1, size(fields, 2)
+call start(fields(:, s), alpha(l))
+call relax(fields(:, s))
+enddo
+enddo
+end subroutine
+subroutine start(a, weight)
+real(8), contiguous, intent(inout) :: a(:)
+real(8), intent(in) :: weight
+a(1) = weight * a(2)
+end subroutine
+subroutine relax(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+do i = 2, size(a) - 1
+a(i) = 0.5d0 * a(i)
+enddo
+end subroutine
+end module
+""")
+    project = ResidentProject((source,), (Selection("all", ("stages::march", "stages::relax")),))
+    result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
+    text = (tmp_path / "prepared/sources/stages.f90").read_text()
+    # The stages pick their coefficient from a table of three, and the inner loop picks the field that the
+    # procedures get: neither works on points. Both are loops that the host runs around the entries in
+    # relax, so what they call is followed and nothing ends the stay on the device.
+    assert result["followed"] == ["stages::start"]
+    assert "end_epoch" not in text
+    # A field of several is handed on like an array: the call takes nothing for itself.
+    assert "resident" not in text[text.index("subroutine march"):text.index("subroutine start")]
+    assert ("stages::start", "a(1) = weight * a(2)", "arrays") in [
+        (finding["procedure"], finding["text"], finding["access"]) for finding in result["audit"]]
+    assert not [finding for finding in result["audit"] if finding["access"] != "arrays"]
+
+
+def test_the_conditions_of_a_construct_do_not_take_what_its_branches_use(tmp_path):
+    source = tmp_path / "sides.f90"
+    source.write_text("""module sides
+implicit none
+integer, allocatable :: side(:)
+contains
+subroutine step(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+do i = 2, size(a) - 1
+a(i) = 0.5d0 * a(i) + side(1)
+enddo
+if (side(1) == 1) then
+a(1) = a(2)
+else if (side(2) == 2) then
+a(1) = 0
+else
+print *, side(2)
+end if
+end subroutine
+end module
+""")
+    project = ResidentProject((source,), (Selection("all", ("sides::step",)),))
+    prepare(project, tmp_path / "prepared", fortran=required_fortran())
+    text = (tmp_path / "prepared/sources/sides.f90").read_text()
+    rest = text[text.index("end block", text.index("fort_device_run")):]
+    # The conditions read the array of the sides, which comes up to date before the construct. The
+    # statements of the branches stand between the conditions' lines; each keeps its own access.
+    assert "publish" not in rest
+    assert rest.index("resident%held(side)])") < rest.index("if (side(1) == 1) then") < rest.index("host_modify") \
+        < rest.index("a(1) = a(2)") < rest.index("host_done") < rest.index("else if (side(2) == 2) then")
