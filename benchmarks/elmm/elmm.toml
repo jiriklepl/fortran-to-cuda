@@ -2,7 +2,8 @@
 #
 # The step of the supported configuration (see templates/rk-supported.f90) runs as compiled entries of ELMM's
 # own loops: the subgrid model, the momentum terms, the boundaries, advection, the filter, the pressure step
-# around a device Poisson solver (sources/), the diagnostics, the outputs, the forces and the wall model.
+# around a device Poisson solver (sources/device_poisson.f90), the diagnostics, the outputs, the forces and the
+# wall model.
 name = "ELMMResident"
 
 # The sources of ELMM's serial build and PoisFFT's. ELMM's are the Fortran files of its source directory but for
@@ -61,29 +62,6 @@ defines = ["DPREC"]
 [variants.sp]
 defines = []
 
-# The pressure step's state, which holds the domain of the time step and the solver.
-[domain]
-module = "elmm_resident_pressure_state"
-object = "resident_flow"
-check = "pressure_require"
-prefix = "rk"
-
-# The solver's scratch arrays are bound once per pressure step and passed to entries by handle.
-[[held]]
-procedure = "*::prepoisson"
-array = "rhs"
-handle = "resident_flow%rhs"
-
-[[held]]
-procedure = "*::bound_phi"
-array = "phi"
-handle = "resident_flow%phi"
-
-[[held]]
-procedure = "*::postpoisson"
-array = "phi"
-handle = "resident_flow%phi"
-
 # The procedures whose loop nests become entries. Each is named without its module (``*::name``): ELMM moves
 # procedures between modules, and no two of these share a name. What they call on the way to each other is
 # not named: the compiler follows their calls, and host statements in there take the arrays they use.
@@ -134,10 +112,17 @@ inline = ["*::filter3ord::filterline"]
 
 # The pressure step: the Poisson right-hand side, the halo of the solution, the correction, and the
 # reference of the pressure. The faces of solid boundaries are set to zero for the right-hand side and
-# with the velocity boundaries.
+# with the velocity boundaries. PressureCorrection holds the calls of the solvers: selected, a solver
+# of the host takes the solution and the right-hand side where it runs.
 [[selection]]
 label = "pressure"
-procedures = ["*::prepoisson", "*::postpoisson", "*::fixpressuretoreference", "*::nullsolidboundaryfaces"]
+procedures = [
+    "*::pressurecorrection",
+    "*::prepoisson",
+    "*::postpoisson",
+    "*::fixpressuretoreference",
+    "*::nullsolidboundaryfaces",
+]
 
 # The halos of the solution and the pressure, for the pressure boundary types that follow from
 # the supported configuration.
@@ -232,38 +217,14 @@ function = true
 action = "before"
 template = "templates/ground-ustar-flat.f90"
 
-# The pressure step: the device solver in place of PoisFFT, its scratch arrays bound once, and the epoch of a
-# pressure correction outside the time step's ended with it.
-[[edit]]
-file = "pressure.f90"
-at = '''
-  use Parameters
-'''
-action = "after"
-text = '''
-  use, intrinsic :: iso_c_binding
-  use fort_scoped_memory, only: FORT_SCOPE_GPU
-  use elmm_gpu_pressure, only: elmm_gpu_pressure_config_v1
-  use elmm_resident_pressure_state, only: resident_pressure => resident_flow, pressure_require
-'''
-
-[[edit]]
-file = "pressure.f90"
-at = '''
-  type(pressure_solution_control) :: pressure_solution
-'''
-action = "after"
-text = '''
-  public :: FinalizeResidentPressure
-'''
-
+# The pressure step: the device solver in place of PoisFFT where it can stand in for it. A pressure correction
+# outside the time step's stay on the device is a stay of its own.
 [[edit]]
 file = "pressure.f90"
 at = '    call PrePoisson(U,V,W,Q,RHS,dt2,mass_flux)'
 action = "before"
 text = '''
-    call StartResidentPressure(Phi,RHS)
-
+    !$fort stay if(DevicePoissonSupported())
 '''
 
 [[edit]]
@@ -272,42 +233,30 @@ procedure = 'PressureCorrection'
 call = 'Poiss_PoisFFT'
 action = "replace"
 text = '''
-          if (resident_pressure%active) then
-            call resident_pressure%solve()
-          else
+          block
+            use fort_resident_application, only: resident
+            use device_poisson, only: device_poisson_solve
+            if (resident%active .and. DevicePoissonSupported()) then
+              call device_poisson_solve(resident, Phi, RHS, &
+                  real([gxmax-gxmin, gymax-gymin, gzmax-gzmin], kind(1.d0)), PoissonBtype, discretization_order)
+            else
 {original}
-          endif'''
-
-[[edit]]
-file = "pressure.f90"
-procedure = 'PressureCorrection'
-call = 'Poiss_Residue'
-action = "replace"
-text = '''
-      if (resident_pressure%active) call resident_pressure%observe_scratch()
-{original}'''
-
-[[edit]]
-file = "pressure.f90"
-at = '    end if !update_pressure'
-action = "after"
-text = '''
-
-    if (resident_pressure%active .and. .not. resident_pressure%joined) call resident_pressure%publish()'''
+            end if
+          end block'''
 
 [[edit]]
 file = "pressure.f90"
 at = '  end subroutine PressureCorrection'
 action = "before"
 text = '''
-    if (resident_pressure%active .and. .not. resident_pressure%joined) call resident_pressure%end_epoch()
+    !$fort end stay
 '''
 
 [[edit]]
 file = "pressure.f90"
 module_end = 'Pressure'
 action = "before"
-template = "templates/pressure-solver.f90"
+template = "templates/device-poisson-supported.f90"
 
 # Every value comes back while all fields still exist.
 [[edit]]
@@ -315,37 +264,17 @@ file = "elmm:src/main.f90"
 at = '  call Dynamics_Deallocate'
 action = "before"
 text = '''
-  block
-    use Pressure, only: FinalizeResidentPressure
-    call FinalizeResidentPressure()
-  end block
+  !$fort close
 '''
 
-# One epoch for the time step's stages, opened where ELMM's configuration is the supported one.
-[[edit]]
-file = "tsteps.f90"
-procedure = 'TMarchRK3'
-at = '''
-    use RungeKutta_coefficients
-'''
-action = "after"
-text = '''
-    use, intrinsic :: iso_c_binding
-    use elmm_resident_pressure_state, only: resident_flow
-'''
-
+# The time step's stages stay on the device where ELMM's configuration is the supported one.
 [[edit]]
 file = "tsteps.f90"
 procedure = 'TMarchRK3'
 call = 'SubgridStresses'
 action = "before"
 text = '''
-      if (.not. resident_flow%joined) then
-        if (ResidentRKSupported()) then
-          call resident_flow%begin_epoch(0_c_int)
-          resident_flow%joined=.true.
-        endif
-      endif
+      !$fort enter if(ResidentRKSupported())
 
 '''
 
@@ -365,8 +294,9 @@ text = '''
 call IBMomentum(U2, V2, W2)
 
       block
+        use fort_resident_application, only: resident
         use ImmersedBoundary, only: UIBPoints, VIBPoints, WIBPoints
-        if (.not. resident_flow%active .or. size(UIBPoints)+size(VIBPoints)+size(WIBPoints)>0) &
+        if (.not. resident%active .or. size(UIBPoints)+size(VIBPoints)+size(WIBPoints)>0) &
           call BoundUVW(U2, V2, W2)
       end block
 '''
@@ -384,8 +314,9 @@ text = '''
 call IBMomentum(U, V, W)
 
       block
+        use fort_resident_application, only: resident
         use ImmersedBoundary, only: UIBPoints, VIBPoints, WIBPoints
-        if (.not. resident_flow%active .or. size(UIBPoints)+size(VIBPoints)+size(WIBPoints)>0) &
+        if (.not. resident%active .or. size(UIBPoints)+size(VIBPoints)+size(WIBPoints)>0) &
           call BoundUVW(U, V, W)
       end block
 '''
@@ -398,9 +329,9 @@ template = "templates/rk-supported.f90"
 
 [build]
 fortran_options = ["-O3", "-fopenmp", "-ffree-line-length-none", "-fbacktrace", "-g"]
-include = ["elmm:src", "PoisFFT:src", "sources"]
+include = ["elmm:src", "PoisFFT:src"]
 extra = ["elmm:src/lapack.f", "elmm:src/rng_par_zig_c.c", "elmm:src/pthreads.c"]
-resident = ["sources/gpu_pressure.f90", "sources/resident_pressure_state.f90", "sources/gpu_pressure.cpp"]
+resident = ["sources/device_poisson.f90"]
 libraries = ["fftw3_omp", "fftw3f_omp", "fftw3", "fftw3f", "blas", "lapack"]
 link = ["OpenMP::OpenMP_Fortran", "pthread"]
 resident_link = ["poisson-solver", "CUDA::cudart"]

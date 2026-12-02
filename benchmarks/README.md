@@ -105,10 +105,13 @@ What the description contains:
   `--compare <directory of the preparation before>` after one: it says what
   is better and stops on what is worse. A run then shows what the case
   actually pays (see the residency check in `containers/README.md`).
-- **The domain.** The pressure solver keeps state of its own on the device.
-  Its Fortran and CUDA sources are in `sources/`, and they are the only
-  sources the description adds. The description names their module as the
-  residency domain and lists the arrays it binds itself.
+- **The device solver.** `sources/device_poisson.f90` puts the Poisson
+  solver of `poisson-solver` behind one call. It knows nothing of ELMM: it
+  takes the two arrays as they are, makes the solver for their grid within
+  what the domain's budget has left, runs it through the runtime's call for
+  device code that is not an entry, and retires it when the domain closes.
+  With the stand-in for the module ELMM's build generates, it is the only
+  source the description adds.
 - **Edits.** They are anchored on ELMM's text and use Fortran files in
   `templates/`:
   - one `[[patch]]` sums the pressure reference plane serially, for both
@@ -116,9 +119,12 @@ What the description contains:
   - two `[[rewrite]]` edits accumulate the mean friction velocity at the
     ground over module arrays, which an entry can bind
     (`templates/ground-ustar-flat.f90`);
-  - the `[[edit]]` entries call the device Poisson solver, open and close the
-    epoch, and decide when ELMM's configuration is the supported one
-    (`templates/rk-supported.f90`).
+  - the `[[edit]]` entries call the device solver in place of PoisFFT where
+    it can stand in for it (`templates/device-poisson-supported.f90`), and
+    say with residency directives where values stay on the device: for the
+    time step where ELMM's configuration is the supported one
+    (`templates/rk-supported.f90`), and for a pressure correction outside
+    of it.
 - **The build.** A CMake prologue adds the solver, with VkFFT, to the
   build. Besides it come the system libraries both executables link and the
   one per-file option of ELMM's own build.
