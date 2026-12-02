@@ -111,6 +111,7 @@ class PreparedProject(TypedDict):
     array_statements: list[dict[str, Any]]
     reductions: list[dict[str, Any]]
     private_arrays: list[dict[str, Any]]
+    followed: list[str]
     temporaries: list[dict[str, str]]
 
 
@@ -165,7 +166,12 @@ class ResidentProject:
     unique, as names; None means every source. Dummy arrays get it in every
     source (see ``storage.addressable_arrays``).
     ``include`` lists the directories that preprocessing searches for included
-    files after each source's own.
+    files after each source's own. With ``follow``, the procedures that the
+    selected ones call are looked at as well, and those they call in turn:
+    their statements get access to arrays where they stand, and their loop
+    nests stay on the host (see ``resident_entries.followed_procedures``).
+    Without it, a call into such a procedure is judged where it stands, by
+    all that the procedure may do.
     """
 
     sources: tuple[Path, ...]
@@ -178,6 +184,7 @@ class ResidentProject:
     native: Callable[[dict[str, Any], str], str | None] | None = None
     held: Mapping[tuple[str, str], str] = field(default_factory=lambda: {})
     addressable: tuple[str | Path, ...] | None = None
+    follow: bool = True
 
 
 def _rewrite(name: str | Callable[[str], str], text: str) -> str:
@@ -242,6 +249,9 @@ def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str,
                    ) -> Callable[[Mapping[str, Any]], _Need | None]:
     """The judgment of ``audit`` on one piece of host code.
 
+    ``selected`` are the procedures that see to their own arrays: the
+    selected ones and those the export followed.
+
     The code is a host statement, or a nest that stays on the host, as the
     export describes them. The answer is None, or the names of the arrays it
     needs, the kind of access, and the records of those arrays for the block
@@ -260,7 +270,12 @@ def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str,
                     and not any(may_be_kept(resource, bound) for resource in wrapper["used"])
                     and all(covered(item, (*visiting, call)) for item in wrapper["calls"]))
 
+    # Of the followed procedures, only those that reach a selected one may come to an entry.
+    aside = set(extracted.get("followed", ())) - set(extracted.get("reaching", ()))
+
     def reaches(call: str, visiting: tuple[str, ...] = ()) -> bool:
+        if call in aside:
+            return False
         if any(fnmatchcase(call, pattern) for pattern in selected):
             return True
         wrapper = forwarders.get(call)
@@ -563,7 +578,9 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     reductions = sources.each(lambda _original, text: lower_reductions(text, patterns))
     lowered = [record for record in reductions if "tag" in record]
 
-    extracted = export_resident_entries(list(sources.files.values()), patterns, directory / "extracted")
+    extracted = export_resident_entries(list(sources.files.values()), patterns, directory / "extracted",
+                                        follow=project.follow)
+    followed: list[str] = extracted["followed"]
     packages: list[dict[str, Any]] = []
     summaries: list[SelectionSummary] = []
     with compiling_pool(jobs) or nullcontext() as pool:
@@ -575,7 +592,9 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
             summaries.append(_summary(selection, package))
             packages.append(package if selection.native_rejections else {**package, "rejected": []})
 
-    temporaries, findings, accessed = _host_access(extracted, packages, patterns, array_statements, sources)
+    # What the selected procedures call is host code that is looked at where it stands.
+    watched = [*patterns, *followed]
+    temporaries, findings, accessed = _host_access(extracted, packages, watched, array_statements, sources)
     spliced = splice_resident_entries(packages, directory / "spliced", domain=project.domain, native=project.native,
                                       held=project.held, host=accessed)
     replaced = {item["original"]["path"]: Path(item["replacement"]["path"]) for item in spliced["sources"]}
@@ -624,6 +643,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
               "array_statements": _without(array_statements, {"tag", "arrays", "text"}),
               "reductions": _without(reductions, {"tag"}),
               "private_arrays": _without(private_arrays, ()),
+              "followed": followed,
               "temporaries": [{"procedure": item["procedure"], "name": item["name"]} for item in temporaries]}
     (directory / "prepared.json").write_text(json.dumps(result, indent=2) + "\n")
     return result

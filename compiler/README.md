@@ -613,9 +613,33 @@ procedures, and a loop statement that reads an array while entries run in the
 loop, end the stay on the device instead: the entries in there need the arrays
 where the host statement needs them too.
 
+The selected procedures are not all the code that is looked at. A procedure
+of the sources that a selected one calls is *followed*, and so is each that
+it calls in turn: its statements get access where they stand, like the host
+statements of a selected procedure, and a call of it needs nothing for the
+arrays it is handed whole. So a procedure on the way from one selected
+procedure to another needs no selection of its own, and a statement deep in
+the calls takes the one array it uses, where otherwise the call at the top
+would have ended the stay on the device for all of them. A loop nest of a
+followed procedure is host code like its other statements, and so is an
+OpenMP construct with its directives: each gets its access once, around the
+whole of it. A loop that works on no points and only goes around nests or
+around calls is entered.
+
+The statements of a followed procedure ask the domain, so one thread must run
+them, and not once for each point. Not followed, wherever else it is called,
+is therefore a procedure that a loop over points calls (the loop's variable
+is a subscript of an array in it) or that is called inside an OpenMP parallel
+construct, a procedure with OpenMP directives outside such a construct, and
+whatever one of these calls in turn. Neither are `PURE` and `ELEMENTAL`
+procedures, procedures that are not of the sources, and procedures that
+neither name an array other than their own locals nor reach a procedure that
+does. A call of a procedure that is not followed is judged where it stands,
+as described below. `prepared["followed"]` names the followed procedures.
+
 Nothing is generated for a statement that a residency directive directly
 precedes, or that only passes such arrays whole to procedures that are
-selected themselves. A wrapper that is not selected and only passes its arrays
+selected or followed. A wrapper that is neither and only passes its arrays
 on counts as what it calls; a section or an expression of an array is a use,
 not a hand-over; asking for an array's bounds or allocation is not a read. A
 call through a type-bound procedure counts as a call of every procedure
@@ -631,9 +655,9 @@ under another name; the generated block asks the domain when it runs.
 An array of derived type counts when entries keep
 one of its fields; its values come back to its elements with everything else.
 
-A host procedure called from a selected one may use arrays it is not handed:
-module arrays, or variables of the calling procedure where it is internal to
-it. The call gets access to those as well, followed through the host
+A host procedure that is called without being followed may use arrays it is
+not handed: module arrays, or variables of the calling procedure where it is
+internal to it. The call gets access to those as well, through the host
 procedures that the called one calls in turn; an array a procedure only
 passes whole to selected procedures is theirs. A module array that is not
 visible at the call under its own name is brought in by a `USE` in the
@@ -652,7 +676,7 @@ access, each with its procedure, lines, text, arrays and `access` (`arrays`,
 device ends): every one is a place where
 arrays may travel, so a statement that shows up in a hot path is worth
 selecting or rewriting. The audit looks inside the selected procedures and
-follows their calls; host code that runs while values are kept on the device
+the followed ones; host code that runs while values are kept on the device
 without a selected procedure calling it needs a residency directive.
 
 A selected procedure's temporary arrays get storage that the domain lends. An

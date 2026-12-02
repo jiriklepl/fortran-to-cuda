@@ -285,7 +285,8 @@ def audited(tmp_path, procedures, *, before="", **options):
     tmp_path.mkdir(exist_ok=True)
     source = tmp_path / "audited.f90"
     source.write_text(AUDITED.format(before=before))
-    project = ResidentProject((source,), (Selection("all", procedures),), **options)
+    # These are about calls that are judged where they stand, as those of a procedure that cannot be followed.
+    project = ResidentProject((source,), (Selection("all", procedures),), **{"follow": False, **options})
     return prepare(project, tmp_path / "prepared", fortran=required_fortran())["audit"]
 
 
@@ -327,7 +328,7 @@ subroutine untouched(c)""")
     def findings(directory, procedures, source):
         directory.mkdir()
         (directory / "audited.f90").write_text(source.format(before=""))
-        project = ResidentProject((directory / "audited.f90",), (Selection("all", procedures),))
+        project = ResidentProject((directory / "audited.f90",), (Selection("all", procedures),), follow=False)
         return [item["text"] for item in prepare(project, directory / "prepared", fortran=required_fortran())["audit"]]
 
     # The wrapper is host code, but everything it does with the array is done by a selected procedure.
@@ -464,7 +465,7 @@ if (a(1) > 0) a(1) = 0
 end subroutine
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("mixed::step", "mixed::double")),))
+    project = ResidentProject((source,), (Selection("all", ("mixed::step", "mixed::double")),), follow=False)
     prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     # both is host code that touches the array itself and also calls a selected procedure with it: giving
     # it the array would take it from the entry inside. The values come home before the call instead.
@@ -879,7 +880,8 @@ def test_a_call_through_a_type_bound_procedure_is_what_the_bound_procedures_are(
     source = tmp_path / "frames.f90"
     source.write_text(FRAMES)
     prepared = prepare(ResidentProject((source,), (Selection("all", (
-        "frames::step", "frames::save_all", "frames::frame_save")),)), tmp_path / "prepared", fortran=required_fortran())
+        "frames::step", "frames::save_all", "frames::frame_save")),), follow=False), tmp_path / "prepared",
+        fortran=required_fortran())
     # save is bound to a selected procedure: the calls through it hand nothing over, in every step. fill is
     # deferred; the one procedure an extending type binds under that name reads the array and is host code.
     # What an unrelated type binds under the same names, which would change the array, is not reached.
@@ -966,7 +968,7 @@ end module
         < nest.index("b(i) = b(i-1) + b(i)") < nest.index("call resident%host_done([ &")
 
 
-def test_a_nest_left_to_the_host_that_reaches_entries_ends_the_stay_on_the_device(tmp_path):
+def test_a_loop_around_calls_is_run_by_the_host_and_what_it_calls_is_followed(tmp_path):
     source = tmp_path / "reach.f90"
     source.write_text("""module reach
 contains
@@ -1004,12 +1006,17 @@ end module
         Selection("all", ("reach::scale", "reach::outer", "reach::twice")),))
     prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = Path(prepared["sources"][0]["resident"]).read_text()
-    # The host cannot hold the array through the loop: the entry in there needs it on the device, and the
-    # statement before the entry needs it on the host. The loop keeps its statements.
+    # The loop calls a host procedure that changes the array and then reaches an entry. The host runs the
+    # loop as it is; the statement that changes the array has it for itself where it stands, in the procedure
+    # that is followed, and the entry after it finds the array on the device again.
+    assert prepared["followed"] == ["reach::helper"]
     outer = text[text.index("subroutine outer"):text.index("subroutine twice")]
-    assert outer.index("if (resident%active .and. ((steps) >= (1))) call resident%end_epoch()") \
-        < outer.index("do i = 1, steps\ncall helper(a, i)\nenddo")
-    assert "host_modify" not in outer
+    assert "resident" not in outer
+    assert "do i = 1, steps\ncall helper(a, i)\nenddo" in outer
+    helper = text[text.index("subroutine helper"):text.index("subroutine outer")]
+    assert helper.index("call resident%host_modify([ &\n          resident%held(a)])") < helper.index("a(k) = 0") \
+        < helper.index("call resident%host_done([ &\n          resident%held(a)])") < helper.index("call scale(a)")
+    assert "end_epoch" not in text
     # A loop that only hands the array to a selected procedure needs nothing: the entry sees to it.
     twice = text[text.index("subroutine twice"):]
     assert "resident" not in twice
@@ -1147,7 +1154,7 @@ def test_a_call_through_a_dummy_procedure_is_what_the_calls_of_its_procedure_giv
         directory.mkdir()
         (directory / "sweeps.f90").write_text(GIVEN.format(more=more))
         project = ResidentProject((directory / "sweeps.f90",), (Selection("all", (
-            "sweeps::step", "sweeps::smooth", "sweeps::relax", "sweeps::halo")),))
+            "sweeps::step", "sweeps::smooth", "sweeps::relax", "sweeps::halo")),), follow=False)
         return [(item["text"], item["calls"], item["access"])
                 for item in prepare(project, directory / "prepared", fortran=required_fortran())["audit"]]
 
@@ -1208,3 +1215,201 @@ def test_the_version_of_a_selected_procedure_without_its_optional_arguments_is_s
     assert [region["procedure"] for region in summary["rejected"]] == ["sweeps::smooth"]
     # The procedure itself keeps the nest that reads the weights on the host: they may not be there.
     assert "uncertain: argument::w" in summary["rejected"][0]["reason"]
+
+
+FOLLOWED = """module sweeps
+implicit none
+integer :: kind_of_sweep = 1
+real(8) :: total
+contains
+subroutine step(a)
+real(8), contiguous, intent(inout) :: a(:)
+call relax(a)
+call sweep(a)
+end subroutine
+subroutine sweep(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: d
+if (kind_of_sweep == 1) then
+  do d = 1, 3
+    call relax(a)
+    call ends(a)
+  end do
+else
+  call old(a)
+end if
+call report(d)
+end subroutine
+subroutine ends(a)
+real(8), contiguous, intent(inout) :: a(:)
+call relax(a)
+end subroutine
+subroutine old(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+total = 0
+!$omp parallel do reduction(+: total)
+do i = 1, size(a)
+total = total + a(i)
+enddo
+!$omp end parallel do
+a(1) = total
+end subroutine
+subroutine report(d)
+integer, intent(in) :: d
+print *, d
+end subroutine
+subroutine relax(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+do i = 2, size(a) - 1
+a(i) = 0.5d0 * a(i)
+enddo
+end subroutine
+end module
+"""
+
+
+def test_what_selected_procedures_call_is_followed_and_given_access_where_it_stands(tmp_path):
+    def prepared(name, **options):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "sweeps.f90").write_text(FOLLOWED)
+        project = ResidentProject((directory / "sweeps.f90",), (Selection("all", ("sweeps::step", "sweeps::relax")),),
+                                  **options)
+        return prepare(project, directory / "prepared", fortran=required_fortran()), \
+            (directory / "prepared/sources/sweeps.f90").read_text()
+
+    result, text = prepared("followed")
+    # The procedure between the step and its work, with a loop and a branch around its calls, and what it
+    # calls in turn. A procedure that has nothing to do with arrays is none of them.
+    assert result["followed"] == ["sweeps::ends", "sweeps::old", "sweeps::sweep"]
+    # Nothing ends the stay on the device, at the call or in the loop over the directions: each statement of
+    # the followed procedures that touches the array gets it where it stands, a loop nest like any other.
+    assert "end_epoch" not in text
+    assert [(finding["procedure"], finding["text"], finding["access"]) for finding in result["audit"]] == [
+        ("sweeps::old", "!$omp parallel do reduction(+: total) DO i = 1, SIZE(a) total = total + a(i) END DO "
+                        "!$omp end parallel do", "arrays"),
+        ("sweeps::old", "a(1) = total", "arrays")]
+    sweep = text[text.index("subroutine sweep"):text.index("subroutine ends")]
+    assert "resident" not in sweep
+    old = text[text.index("subroutine old"):text.index("subroutine report")]
+    # The nest of the followed procedure stays on the host with the array brought to it. Its OpenMP
+    # construct is whole inside the block, so the threads run the loop and not what asks the domain.
+    assert old.index("call resident%observe([ &\n          resident%held(a)])") \
+        < old.index("!$omp parallel do reduction(+: total)") < old.index("do i = 1, size(a)") \
+        < old.index("!$omp end parallel do") < old.index("end block")
+    assert "fort_device_run" not in old
+    # Without following, the call is judged where it stands: it reaches an entry and host code, so the stay ends.
+    result, text = prepared("judged", follow=False)
+    assert result["followed"] == []
+    assert [(finding["procedure"], finding["text"], finding["access"]) for finding in result["audit"]] == [
+        ("sweeps::step", "CALL sweep(a)", "leave")]
+    assert "!$omp parallel do" in text
+
+
+CALLED = """module sweeps
+implicit none
+real(8), allocatable :: weights(:)
+real(8) :: total
+contains
+subroutine step(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+call relax(a)
+call clear(a(1:2))
+call edge(a)
+SERIAL
+do i = 1, size(a)
+a(i) = a(i) + weight(i)
+enddo
+END
+end subroutine
+subroutine clear(part)
+real(8), intent(out) :: part(:)
+part = 0
+end subroutine
+subroutine edge(a)
+real(8), contiguous, intent(inout) :: a(:)
+a(1) = a(1) + weight(1)
+call relax(a)
+end subroutine
+real(8) function weight(i)
+integer, intent(in) :: i
+weight = weights(i)
+end function
+subroutine relax(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+do i = 2, size(a) - 1
+a(i) = 0.5d0 * a(i) + weights(i)
+enddo
+end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize("threads", [False, True])
+def test_a_procedure_that_a_loop_over_points_or_threads_call_is_not_followed(tmp_path, threads):
+    source = tmp_path / "sweeps.f90"
+    source.write_text(CALLED.replace("SERIAL", "!$omp parallel do" if threads else "")
+                      .replace("END", "!$omp end parallel do" if threads else ""))
+    project = ResidentProject((source,), (Selection("all", ("sweeps::step", "sweeps::relax")),))
+    result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
+    # weight is called for each element of a, in the second case by several threads where the host runs the
+    # nest: its statements must not ask the domain, though edge calls it once as well. clear touches
+    # nothing but what it is handed and reaches no entry; edge reaches one.
+    assert result["followed"] == ["sweeps::clear", "sweeps::edge"]
+    text = (tmp_path / "prepared/sources/sweeps.f90").read_text()
+    weight = text[text.index("function weight"):text.index("subroutine relax")]
+    assert "resident" not in weight
+    found = {(finding["procedure"], finding["text"]): (finding["arrays"], finding["access"])
+             for finding in result["audit"]}
+    # The section is the host's for the call, which reaches no entry: nothing ends the stay on the device.
+    assert found["sweeps::step", "CALL clear(a(1 : 2))"] == (["a"], "arrays")
+    assert "end_epoch" not in text
+    # The statement of the followed procedure gets its array and the one that the function it calls reads.
+    assert found["sweeps::edge", "a(1) = a(1) + weight(1)"] == (["a", "weights"], "arrays")
+    assert not any(procedure == "sweeps::weight" for procedure, _text in found)
+
+
+def test_a_nest_of_a_followed_procedure_gets_its_arrays_once_around_all_its_loops(tmp_path):
+    source = tmp_path / "planes.f90"
+    source.write_text("""module planes
+implicit none
+contains
+subroutine step(a)
+real(8), contiguous, intent(inout) :: a(:,:)
+call relax(a)
+call carry(a)
+end subroutine
+subroutine carry(a)
+real(8), contiguous, intent(inout) :: a(:,:)
+integer :: i, k
+do k = 2, size(a, 2)
+do i = 1, size(a, 1)
+a(i,k) = a(i,k) + a(i,k-1)
+enddo
+enddo
+end subroutine
+subroutine relax(a)
+real(8), contiguous, intent(inout) :: a(:,:)
+integer :: i, k
+do k = 1, size(a, 2)
+do i = 1, size(a, 1)
+a(i,k) = 0.5d0 * a(i,k)
+enddo
+enddo
+end subroutine
+end module
+""")
+    project = ResidentProject((source,), (Selection("all", ("planes::step", "planes::relax")),))
+    result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
+    assert result["followed"] == ["planes::carry"]
+    text = (tmp_path / "prepared/sources/planes.f90").read_text()
+    carry = text[text.index("subroutine carry"):text.index("subroutine relax")]
+    # Each plane needs the one before it, which makes the outer loop no loop around nests that the host
+    # would run with a block in each iteration: it works on the elements of the array like the inner one.
+    assert carry.count("host_modify") == 1
+    assert carry.index("fort_host = resident%active .and. ((SIZE(a, 2)) >= (2))") < carry.index("host_modify") \
+        < carry.index("do k = 2, size(a, 2)") < carry.index("enddo\nenddo") < carry.index("host_done")

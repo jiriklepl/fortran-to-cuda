@@ -81,7 +81,9 @@ def prepared(tmp_path_factory):
     directory = tmp_path_factory.mktemp("module-arrays")
     source = directory / "state.f90"
     source.write_text(SOURCE)
-    project = ResidentProject((source,), (Selection("all", ("work::step", "work::finish", "work::maybe", "work::unless_empty", "state::relax")),))
+    # The calls are judged where they stand, as those of host procedures that cannot be followed.
+    project = ResidentProject((source,), (Selection("all", ("work::step", "work::finish", "work::maybe", "work::unless_empty",
+                                                            "state::relax")),), follow=False)
     record = prepare(project, directory / "prepared", fortran=required_fortran())
     text = Path(record["sources"][0]["resident"]).read_text()
     # The procedures of the second module, where the calls are.
@@ -182,14 +184,16 @@ end module
 """)
     record = prepare(ResidentProject((source,), (Selection("all", ("walls::relax",)),)), tmp_path / "prepared",
                      fortran=required_fortran())
-    assert [(item["text"], item["arrays"]) for item in record["audit"]] == [
-        ("total = points(1) % flux", ["points"]), ("CALL show(total)", ["points"])]
+    # The statement of the procedure itself, and the one of the procedure it calls, which is followed.
+    assert [(item["procedure"], item["text"], item["arrays"]) for item in record["audit"]] == [
+        ("walls::relax", "total = points(1) % flux", ["points"]),
+        ("walls::show", "total = total + points(2) % flux", ["points"])]
     text = Path(record["sources"][0]["resident"]).read_text()
     # The device has the newest values of the field; they come back to the elements with a publication.
-    tail = text[text.index("n = n + 1"):text.index("subroutine show")]
+    tail = text[text.index("n = n + 1"):]
     assert tail.count("if (resident%active) call resident%publish()") == 2
-    assert tail.index("publish()") < tail.index("total = points(1)%flux") < tail.rindex("publish()") \
-        < tail.index("call show(total)")
+    assert tail.index("publish()") < tail.index("total = points(1)%flux") < tail.index("call show(total)") \
+        < tail.rindex("publish()") < tail.index("total = total + points(2)%flux")
 
 
 KINDS = """module flow
