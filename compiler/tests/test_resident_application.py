@@ -1413,3 +1413,84 @@ end module
     assert carry.count("host_modify") == 1
     assert carry.index("fort_host = resident%active .and. ((SIZE(a, 2)) >= (2))") < carry.index("host_modify") \
         < carry.index("do k = 2, size(a, 2)") < carry.index("enddo\nenddo") < carry.index("host_done")
+
+
+def test_only_a_loop_in_which_entries_run_is_entered(tmp_path):
+    source = tmp_path / "passes.f90"
+    source.write_text("""module passes
+implicit none
+real(8), allocatable :: w(:)
+contains
+subroutine step(a, n, s)
+real(8), contiguous, intent(inout) :: a(:)
+integer, intent(in) :: n
+real(8), intent(out) :: s
+integer :: i
+call relax(a)
+call smooth(a, n)
+call around(a, n)
+s = 0
+do i = 1, size(a)
+s = 0.5d0 * s + at(i, a)
+enddo
+end subroutine
+subroutine smooth(a, n)
+real(8), contiguous, intent(inout) :: a(:)
+integer, intent(in) :: n
+integer :: d, i
+do d = 1, n
+do i = 2, size(a)
+a(i) = a(i) + a(i-1)
+enddo
+a(1) = a(size(a))
+enddo
+end subroutine
+subroutine around(a, n)
+real(8), contiguous, intent(inout) :: a(:)
+integer, intent(in) :: n
+integer :: d
+do d = 1, n
+a(1) = a(size(a))
+call relax(a)
+enddo
+end subroutine
+real(8) function at(i, a)
+integer, intent(in) :: i
+real(8), contiguous, intent(in) :: a(:)
+at = a(i) * w(i)
+end function
+subroutine relax(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+do i = 2, size(a) - 1
+a(i) = 0.5d0 * a(i) + w(i)
+enddo
+end subroutine
+end module
+""")
+    project = ResidentProject((source,), (Selection("all", ("passes::step", "passes::relax")),))
+    result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
+    text = (tmp_path / "prepared/sources/passes.f90").read_text()
+    # The function is called for each element, with nothing in the loop that says so but what it does with
+    # the variable it is handed. No entry runs in that loop, so it is one piece of host code: it gets its
+    # arrays once, and the function, which a statement of its own would have asked the domain in, is not
+    # followed.
+    assert result["followed"] == ["passes::around", "passes::smooth"]
+    assert "resident" not in text[text.index("function at"):text.index("subroutine relax")]
+    step = text[text.index("subroutine step"):text.index("subroutine smooth")]
+    assert step.count("resident%observe") == 2
+    assert step.index("fort_host = resident%active .and. ((SIZE(a)) >= (1))") < step.index("resident%held(w)])") \
+        < step.index("do i = 1, size(a)") < step.index("end block")
+    # Neither does one run in the loop of the followed procedure that goes around a nest and a statement.
+    smooth = text[text.index("subroutine smooth"):text.index("subroutine around")]
+    assert smooth.count("host_modify") == 1
+    assert smooth.index("fort_host = resident%active .and. ((n) >= (1))") < smooth.index("host_modify") \
+        < smooth.index("do d = 1, n") < smooth.index("enddo\na(1) = a(size(a))\nenddo") < smooth.index("host_done")
+    # A loop whose call comes to an entry is run by the host, and its statement has the array in between.
+    around = text[text.index("subroutine around"):text.index("real(8) function at")]
+    assert around.index("do d = 1, n") < around.index("host_modify") < around.index("a(1) = a(size(a))") \
+        < around.index("host_done") < around.index("call relax(a)\nenddo")
+    assert "end_epoch" not in text
+    assert [(finding["procedure"], finding["text"]) for finding in result["audit"]] == [
+        ("passes::around", "a(1) = a(SIZE(a))"),
+        ("passes::smooth", "DO d = 1, n DO i = 2, SIZE(a) a(i) = a(i) + a(i - 1) END DO a(1) = a(SIZE(a)) END DO")]

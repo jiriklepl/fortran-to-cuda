@@ -623,19 +623,28 @@ the calls takes the one array it uses, where otherwise the call at the top
 would have ended the stay on the device for all of them. A loop nest of a
 followed procedure is host code like its other statements, and so is an
 OpenMP construct with its directives: each gets its access once, around the
-whole of it. A loop that works on no points and only goes around nests or
-around calls is entered.
+whole of it.
 
-The statements of a followed procedure ask the domain, so one thread must run
-them, and not once for each point. Not followed, wherever else it is called,
-is therefore a procedure that a loop over points calls (the loop's variable
-is a subscript of an array in it) or that is called inside an OpenMP parallel
-construct, a procedure with OpenMP directives outside such a construct, and
-whatever one of these calls in turn. Neither are `PURE` and `ELEMENTAL`
-procedures, procedures that are not of the sources, and procedures that
-neither name an array other than their own locals nor reach a procedure that
-does. A call of a procedure that is not followed is judged where it stands,
-as described below. `prepared["followed"]` names the followed procedures.
+A loop is looked into only where entries run in it. Such a loop works on no
+points (its variable is no subscript of an array in it), and a call in it
+comes to a loop of a selected procedure; in a selected procedure, a loop
+around nests is one too. The host runs it, and a host statement in it takes
+its arrays in each iteration, between the entries: an array that the
+statement changes and an entry uses crosses twice per iteration, which the
+audit shows as that statement. Every other loop is one piece of host code,
+which gets its arrays once, around all its iterations.
+
+The statements of a followed procedure ask the domain. That is worth its cost
+between entries and nowhere else, and one thread must run them. Not followed,
+wherever else it is called, is therefore a procedure that is called in a loop
+that is not looked into (once for each point, at worst) or inside an OpenMP
+parallel construct, a procedure with OpenMP directives outside such a
+construct, and whatever one of these calls in turn. Neither are `PURE` and
+`ELEMENTAL` procedures, procedures that are not of the sources, and
+procedures that neither name an array other than their own locals nor reach
+a procedure that does. A call of a procedure that is not followed is judged
+where it stands, as described below. `prepared["followed"]` names the
+followed procedures.
 
 Nothing is generated for a statement that a residency directive directly
 precedes, or that only passes such arrays whole to procedures that are

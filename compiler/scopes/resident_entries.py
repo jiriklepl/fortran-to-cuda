@@ -765,15 +765,54 @@ def _followable(analysis: SourceEffects, name: str) -> bool:
     return not re.search(r"(?i)\b(pure|elemental)\b", str(heading.items[0] or ""))
 
 
-def _over_calls(analysis: SourceEffects, routine: Routine, loop: Base) -> bool:
-    """Whether a loop is one the host runs around what it calls: it calls procedures of the sources, per no point."""
-    return not _over_points(analysis, routine, loop) and any(
-        _called(analysis, routine, call) for call in walk(loop, (Call_Stmt, Part_Ref)))
+def _launching(analysis: SourceEffects, selected: Collection[str]) -> set[str]:
+    """The procedures in whose calls an entry may run.
+
+    Those are the selected procedures that hold a loop, which is what becomes
+    an entry, and whatever reaches one of them by calls. Looked at is what
+    the selected procedures reach by calls of procedures that could be
+    followed (see ``_followable``).
+    """
+    calls: dict[str, set[str]] = {}
+    pending = list(selected)
+    while pending:
+        current = pending.pop()
+        if current in calls:
+            continue
+        calls[current] = set()
+        routine = analysis.routines.get(current)
+        if routine is None or routine.execution is None:
+            continue
+        for call in walk(routine.execution, (Call_Stmt, Part_Ref)):
+            calls[current].update(name for name in _called(analysis, routine, call) if _followable(analysis, name))
+        pending += calls[current]
+    found = {name for name in selected if (routine := analysis.routines.get(name)) is not None
+             and routine.execution is not None
+             and any(kind_of(item) == "Block_Nonlabel_Do_Construct" for item in walk(routine.execution))}
+    grown = True
+    while grown:
+        grown = False
+        for name, called in calls.items():
+            if name not in found and called & found:
+                found.add(name)
+                grown = True
+    return found
 
 
-def _around(analysis: SourceEffects, routine: Routine, loop: Base) -> bool:
-    """Whether a loop of host code is no nest itself: it works on no points, and holds nests or calls."""
-    return not _over_points(analysis, routine, loop) and (_around_nests(loop) or _over_calls(analysis, routine, loop))
+def _holds_entries(analysis: SourceEffects, routine: Routine, loop: Base, launching: Collection[str],
+                   nests: bool) -> bool:
+    """Whether a loop is one that the host runs while entries run in it, so that its statements are looked at.
+
+    Such a loop works on no points, and a call in it comes to an entry (see
+    ``_launching``). With ``nests``, in a selected procedure, the nests of the
+    loop are entries themselves (see ``_around_nests``). Any other loop is one
+    piece of host code: it gets its arrays once, around all its iterations,
+    and no statement in it, or in what it calls, asks again.
+    """
+    if _over_points(analysis, routine, loop):
+        return False
+    return nests and _around_nests(loop) or any(
+        name in launching for call in walk(loop, (Call_Stmt, Part_Ref)) for name in _called(analysis, routine, call))
 
 
 def _threaded(execution: Base) -> tuple[set[int], bool]:
@@ -799,24 +838,29 @@ def _threaded(execution: Base) -> tuple[set[int], bool]:
     return inside, orphaned
 
 
-def followed_procedures(analysis: SourceEffects, selected: Collection[str]) -> tuple[list[str], list[str]]:
+def followed_procedures(analysis: SourceEffects, selected: Collection[str]
+                        ) -> tuple[list[str], list[str], set[str]]:
     """The procedures that the selected ones reach by calls and whose statements are looked at like theirs.
 
-    Returns them, and those of them that reach a selected procedure in turn:
-    a statement that calls one of these may come to an entry.
+    Returns them, those of them in whose calls an entry may run, and all the
+    procedures of which that holds (see ``_launching``).
 
     A call from a selected procedure into host code used to be judged where
     it stands, by everything the called procedure may do. A procedure that
     is followed gets the access its own statements need, where they need it,
     and its calls are followed in turn; its loop nests stay on the host.
 
-    The statements of a followed procedure ask the domain, so one thread must
-    run them, and not once per point. Not followed, wherever else it is
-    called, is therefore what a loop over the elements of arrays calls (that
-    works on one point at a time, as part of its nest), what an OpenMP
-    parallel construct calls, a procedure with OpenMP directives that belong
-    to a construct elsewhere, and whatever one of these calls in turn.
+    The statements of a followed procedure ask the domain. That is worth
+    its cost where the host runs between entries, and nowhere else: not once
+    per point, and not in every iteration of a loop that is host code as a
+    whole. One thread must run them, too. Not followed, wherever else it is
+    called, is therefore what is called in a loop that holds no entries (see
+    ``_holds_entries``: a loop over the elements of arrays, or one whose calls
+    come to no entry), what an OpenMP parallel construct calls, a procedure
+    with OpenMP directives that belong to a construct elsewhere, and whatever
+    one of these calls in turn.
     """
+    launching = _launching(analysis, selected)
     seen = set(selected)
     pending = list(selected)
     calls: dict[str, set[str]] = {}
@@ -832,17 +876,20 @@ def followed_procedures(analysis: SourceEffects, selected: Collection[str]) -> t
             threaded, orphaned = set(), True
         if orphaned:
             barred.add(current)
-        points: dict[int, bool] = {}
+        entered: dict[int, bool] = {}
         for call in walk(routine.execution, (Call_Stmt, Part_Ref)):
+            names = _called(analysis, routine, call)
+            if not names:
+                continue
             above = call.parent
             inside = id(call) in threaded
             while above is not None and above is not routine.execution and not inside:
                 if kind_of(above) == "Block_Nonlabel_Do_Construct":
-                    if id(above) not in points:
-                        points[id(above)] = _over_points(analysis, routine, above)
-                    inside = points[id(above)]
+                    if id(above) not in entered:
+                        entered[id(above)] = _holds_entries(analysis, routine, above, launching, current in selected)
+                    inside = not entered[id(above)]
                 above = getattr(above, "parent", None)
-            for name in _called(analysis, routine, call):
+            for name in names:
                 if inside:
                     barred.add(name)
                     continue
@@ -863,7 +910,7 @@ def followed_procedures(analysis: SourceEffects, selected: Collection[str]) -> t
             continue
         if any(not root.startswith(name + "::") for root in arrays):
             kept.add(name)
-    # What threads or loops over points call, with all that this calls in turn, by whatever call.
+    # What threads or loops without entries call, with all that this calls in turn, by whatever call.
     pending = sorted(barred)
     while pending:
         routine = analysis.routines.get(pending.pop())
@@ -883,15 +930,8 @@ def followed_procedures(analysis: SourceEffects, selected: Collection[str]) -> t
             if calls.get(name, set()) & kept:
                 kept.add(name)
                 grown = True
-    entering = set(selected)
-    grown = True
-    while grown:
-        grown = False
-        for name in kept - entering:
-            if calls.get(name, set()) & entering:
-                entering.add(name)
-                grown = True
-    return sorted(kept - set(selected)), sorted(entering - set(selected))
+    followed = kept - set(selected)
+    return sorted(followed), sorted(followed & launching), launching
 
 
 class _Outside(TypedDict):
@@ -1321,11 +1361,14 @@ class _ProcedureExport:
     context: dict[int, Summary]
 
     def __init__(self, analysis: SourceEffects, directory: Path, host_procedure: Callable[[str], _HostRecord | None],
-                 procedure: str, splitting: Collection[tuple[int, int]] | None = None, *, follow: bool = False) -> None:
+                 procedure: str, splitting: Collection[tuple[int, int]] | None = None, *, follow: bool = False,
+                 launching: Collection[str] = ()) -> None:
         self.analysis, self.directory, self.host_procedure = analysis, directory, host_procedure
         self.procedure, self.routine, self.splitting = procedure, analysis.routines[procedure], splitting
         # A procedure that is followed, not selected: its nests are host code, no entries.
         self.follow = follow
+        # The procedures in whose calls an entry may run (see ``_launching``).
+        self.launching = launching
         self.entries, self.rejected, self.host_statements = [], [], []
         # The procedure's tree changes only for the while that _as_values passes elements as values.
         self.spans, self.context = Spans(), {}
@@ -1334,10 +1377,10 @@ class _ProcedureExport:
     def emit(self, nodes: Sequence[Base], sequence: Sequence[Base], outer: _Outer = ()) -> None:
         if self.follow:
             # Its nests are host code. Nests next to each other count one by one; an OpenMP construct, with
-            # its directives, as a whole. A loop that is no nest, around nests or around calls, is entered.
+            # its directives, as a whole. Only a loop in which entries run is entered.
             whole = any(kind_of(node) != "Block_Nonlabel_Do_Construct" for node in nodes)
             for group in ((tuple(nodes),) if whole else tuple((node,) for node in nodes)):
-                if len(group) == 1 and _around(self.analysis, self.routine, group[0]):
+                if len(group) == 1 and _holds_entries(self.analysis, self.routine, group[0], self.launching, False):
                     self.within(group[0], outer)
                 else:
                     self.host(group, False, outer)
@@ -1388,10 +1431,11 @@ class _ProcedureExport:
                 for node in nodes:
                     self.emit((node,), sequence, outer)
                 return
-            if len(nodes) == 1 and (_around_nests(nodes[0]) or _over_calls(self.analysis, self.routine, nodes[0])):
-                # Not a nest but a loop around nests or around calls, such as an iteration, a time loop or
-                # a loop over the directions: the host runs it, and what stands in its body is looked at in
-                # its own right.
+            if len(nodes) == 1 and (_around_nests(nodes[0]) or _holds_entries(
+                    self.analysis, self.routine, nodes[0], self.launching, True)):
+                # Not a nest but a loop around nests, or around calls that come to entries, such as an
+                # iteration, a time loop or a loop over the directions: the host runs it, and what stands
+                # in its body is looked at in its own right.
                 self.within(nodes[0], outer)
                 return
             self.rejected.append({"procedure": self.procedure, "source": str(self.routine.scope.path),
@@ -1588,21 +1632,23 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
                     binding.attributes = binding.attributes - {"save"}
     directory.mkdir(parents=True, exist_ok=False)
     resolved_procedures = _resolve_procedures(analysis, procedures)
-    followed, reaching = followed_procedures(analysis, resolved_procedures) if follow else ([], [])
+    followed, reaching, launching = followed_procedures(analysis, resolved_procedures) if follow else ([], [], set())
     temporaries: list[dict[str, Any]] = []
     host_procedure, host_procedures = _host_procedures(analysis, {*resolved_procedures, *followed})
     exports: list[_ProcedureExport] = []
     for procedure in resolved_procedures:
-        exports.append(_ProcedureExport(analysis, directory, host_procedure, procedure))
+        exports.append(_ProcedureExport(analysis, directory, host_procedure, procedure, launching=launching))
         temporaries += _temporaries(analysis, analysis.routines[procedure], procedure)
-    exports += [_ProcedureExport(analysis, directory, host_procedure, procedure, follow=True) for procedure in followed]
+    exports += [_ProcedureExport(analysis, directory, host_procedure, procedure, follow=True, launching=launching)
+                for procedure in followed]
     entries = [item for export in exports for item in export.entries]
     rejected = [item for export in exports for item in export.rejected]
     host_statements = [item for export in exports for item in export.host_statements]
 
     def retry(procedure: str, first: int, last: int) -> dict[str, Any]:
         """The nests of a span that was exported as one entry, each as an entry of its own."""
-        export = _ProcedureExport(analysis, directory, host_procedure, procedure, splitting={(first, last)})
+        export = _ProcedureExport(analysis, directory, host_procedure, procedure, splitting={(first, last)},
+                                  launching=launching)
         return {"source_inputs": analysis.sources, "entries": export.entries, "rejected": export.rejected,
                 "host_statements": export.host_statements}
 
