@@ -92,6 +92,10 @@ What the description contains:
     pressure step;
   - the diagnostics, the outputs, the forces and the wall model.
 
+  The procedures that these call, such as the one that filters the
+  intermediate velocity, are not named: the compiler follows the calls of
+  selected procedures (see the audit in `compiler/README.md`).
+
   Each preparation writes what it made of them into its `prepared.json`
   (`yields`): how many loop nests of each procedure entries cover, how many
   stay on the host, how many loops entries run one iteration after another,

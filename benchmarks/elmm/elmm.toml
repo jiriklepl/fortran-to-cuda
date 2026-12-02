@@ -85,20 +85,16 @@ array = "phi"
 handle = "resident_flow%phi"
 
 # The procedures whose loop nests become entries. Each is named without its module (``*::name``): ELMM moves
-# procedures between modules, and no two of these share a name.
+# procedures between modules, and no two of these share a name. What they call on the way to each other is
+# not named: the compiler follows their calls, and host statements in there take the arrays they use.
 # What a step computes: the subgrid model, the terms of the momentum equations and their array utilities.
 # The immersed-boundary procedures loop over point lists; selected, their loops take the fields to the
-# host where there are points, and cost nothing where there are none. Convection's filtering of the
-# intermediate velocity and the pressure gradient of a masked solver only call on in the supported
-# configuration: selected, they hand the fields to what they call.
+# host where there are points, and cost nothing where there are none.
 [[selection]]
 label = "rk"
 procedures = [
     "*::sgs_sigma_uniform",
     "*::convection",
-    "*::convection::filterustar",
-    "*::convection::boundintermediate",
-    "*::filtervelocity",
     "*::maskedpressuregradient",
     "*::pressuregrad",
     "*::momentumdiffusion_nobranch_2ord",
@@ -188,12 +184,6 @@ procedures = [
 label = "walls"
 procedures = ["*::computeviscswm", "*::computeuvwfluxeswm::fluxes"]
 assume = ["molecular_viscosity > 0", "wallmodeltype == 1", ".not. enable_buoyancy", ".not. enable_moisture"]
-
-# The wall stress of the mean gradient, which the step asks for at each stage and which does nothing with
-# the default wall model: selected, the call hands its fields on instead of bringing them to the host.
-[[selection]]
-label = "wall_stress"
-procedures = ["*::meangradientstresswm::face"]
 
 [rewrites]
 "advection.f90" = ["tile_scratch"]
