@@ -13,10 +13,9 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import children_of, item_span, kind_of, parse_fortran
 from compiler.resident.procedures import line_span, procedures_of
-from compiler.scopes.resident_splice import ResidentDomain
 
 
-def lend_storage(text: str, domain: ResidentDomain, temporaries: Mapping[str, Iterable[str]]) -> str:
+def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
     """Let the domain lend the storage of a procedure's temporary arrays.
 
     ``temporaries`` maps a procedure (``module::name``, as the export names
@@ -44,7 +43,7 @@ def lend_storage(text: str, domain: ResidentDomain, temporaries: Mapping[str, It
     def block(node: Base, calls: Iterable[str]) -> str:
         indent = margin(node)
         body = [f"{indent}block", f"{indent}  use, intrinsic :: iso_c_binding, only: c_int64_t",
-                f"{indent}  use {domain.module}, only: {domain.object}",
+                f"{indent}  use fort_resident_application, only: resident",
                 *(f"{indent}  {call}" for call in calls), f"{indent}end block"]
         return "".join(line + "\n" for line in body)
 
@@ -86,7 +85,7 @@ def lend_storage(text: str, domain: ResidentDomain, temporaries: Mapping[str, It
                     # One place in the source, one piece of storage per shape it is asked for.
                     site = int.from_bytes(sha256(f"{scope.qualified}::{name.lower()}".encode()).digest()[:8],
                                           "big") & ((1 << 63) - 1)
-                    calls.append(f"call {domain.object}%work({site}_c_int64_t, &\n"
+                    calls.append(f"call resident%work({site}_c_int64_t, &\n"
                                  f"{margin(node)}    [integer :: {', '.join(lower for lower, _upper in bounds)}], &\n"
                                  f"{margin(node)}    [integer :: {', '.join(upper for _lower, upper in bounds)}], {name})")
                     found["allocated"].add(name.lower())
@@ -96,7 +95,7 @@ def lend_storage(text: str, domain: ResidentDomain, temporaries: Mapping[str, It
                 parts = [listed] if type(listed).__name__ == "Name" else list(listed.items)
                 if not any(str(item).lower() in names for item in parts):
                     continue
-                local.append((*span(node), block(node, [f"call {domain.object}%work_done({item})" for item in parts])))
+                local.append((*span(node), block(node, [f"call resident%work_done({item})" for item in parts])))
                 found["deallocated"].update(str(item).lower() for item in parts)
         if not (found["declared"] == found["allocated"] == found["deallocated"] == names):
             raise ValueError("The temporary arrays of " + scope.qualified + " are not where the export found them")

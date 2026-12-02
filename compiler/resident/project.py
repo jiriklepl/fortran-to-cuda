@@ -38,11 +38,7 @@ from compiler.scopes.resident_entries import (
     host_statement_id,
     pass_scalars_by_value,
 )
-from compiler.scopes.resident_splice import ResidentDomain, may_be_kept, splice_resident_entries
-
-# The domain of an application that keeps no residency state of its own; the
-# runtime provides this module (``resident_application.f90``).
-DEFAULT_DOMAIN = ResidentDomain("fort_resident_application", "resident", "resident_require")
+from compiler.scopes.resident_splice import may_be_kept, splice_resident_entries
 
 # What ``ResidentProject.edit`` returns: the texts it changed, by original path, and the sources it adds, by
 # plain file name.
@@ -58,14 +54,6 @@ class ResidentSource(TypedDict):
     original: str | None
     resident: str
     changed: bool
-
-
-class DomainRecord(TypedDict):
-    """The residency domain of a prepared project; ``default`` when it is ``DEFAULT_DOMAIN``."""
-
-    module: str
-    object: str
-    default: bool
 
 
 class SelectionSummary(TypedDict):
@@ -100,7 +88,6 @@ class PreparedProject(TypedDict):
     version: int
     kind: str
     defines: list[str]
-    domain: DomainRecord
     sources: list[ResidentSource]
     entries: list[str]
     selections: list[SelectionSummary]
@@ -159,8 +146,7 @@ class ResidentProject:
     name. It is how directives and residency code reach sources the
     application does not own. ``native(region, original)`` may return the
     replacement for a rejected nest instead of the default, which publishes
-    the device values first. ``held`` maps ``(procedure, array name)`` to a
-    handle expression for arrays the domain binds itself. ``addressable`` lists
+    the device values first. ``addressable`` lists
     the sources whose own arrays (module arrays, allocatable locals) get the
     TARGET attribute a binding needs, as paths or, where a file name is
     unique, as names; None means every source. Dummy arrays get it in every
@@ -178,11 +164,9 @@ class ResidentProject:
     selections: tuple[Selection, ...]
     defines: tuple[str, ...] = ()
     include: tuple[Path, ...] = ()
-    domain: ResidentDomain = DEFAULT_DOMAIN
     rewrites: Mapping[str, tuple[str | Callable[[str], str], ...]] = field(default_factory=lambda: {})
     edit: Callable[[dict[Path, str]], EditedTexts] | None = None
     native: Callable[[dict[str, Any], str], str | None] | None = None
-    held: Mapping[tuple[str, str], str] = field(default_factory=lambda: {})
     addressable: tuple[str | Path, ...] | None = None
     follow: bool = True
 
@@ -595,8 +579,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     # What the selected procedures call is host code that is looked at where it stands.
     watched = [*patterns, *followed]
     temporaries, findings, accessed = _host_access(extracted, packages, watched, array_statements, sources)
-    spliced = splice_resident_entries(packages, directory / "spliced", domain=project.domain, native=project.native,
-                                      held=project.held, host=accessed)
+    spliced = splice_resident_entries(packages, directory / "spliced", native=project.native, host=accessed)
     replaced = {item["original"]["path"]: Path(item["replacement"]["path"]) for item in spliced["sources"]}
     texts: dict[Path, str] = {}
     touched = set(sources.changed)
@@ -611,7 +594,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     for original in originals:
         names = by_source.get(str(sources.files[original].resolve())) or by_source.get(str(sources.files[original]))
         if names:
-            texts[original] = lend_storage(texts[original], project.domain, names)
+            texts[original] = lend_storage(texts[original], names)
             touched.add(original)
     for record in lowered:
         if not record.get("compiled"):
@@ -635,8 +618,6 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
 
     result: PreparedProject
     result = {"version": 1, "kind": "resident_application", "defines": list(project.defines),
-              "domain": {"module": project.domain.module, "object": project.domain.object,
-                         "default": project.domain == DEFAULT_DOMAIN},
               "sources": records, "entries": [item["directory"] for package in packages for item in package["entries"]],
               "selections": summaries, "directives": directives, "audit": findings, "inlined": inlined,
               "helpers": _without(helpers, ()),
@@ -703,7 +684,7 @@ def _write_sources(project: ResidentProject, output: Path, originals: Iterable[P
     records: list[ResidentSource] = []
     directives, names = 0, set(added)
     for original in originals:
-        text, expanded = expand_directives(texts[original], project.domain, origin=original.stem.lower())
+        text, expanded = expand_directives(texts[original], origin=original.stem.lower())
         directives += len(expanded)
         changed = original in touched or bool(expanded)
         # Every source's dummy arrays get the attribute; the arrays of its own only where they are bound.
@@ -720,7 +701,7 @@ def _write_sources(project: ResidentProject, output: Path, originals: Iterable[P
             resident.write_text(text)
         records.append({"original": str(original), "resident": str(resident), "changed": changed})
     for name, text in added.items():
-        text, expanded = expand_directives(text, project.domain, origin=Path(name).stem.lower())
+        text, expanded = expand_directives(text, origin=Path(name).stem.lower())
         directives += len(expanded)
         (output / name).write_text(text)
         records.append({"original": None, "resident": str(output / name), "changed": True})

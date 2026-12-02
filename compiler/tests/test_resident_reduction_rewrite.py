@@ -8,11 +8,8 @@ from compiler.resident.directives import expand_directives
 from compiler.resident.procedures import renamed_lines
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import DIRECT, FINAL, SLOTS, lower_reductions
-from compiler.scopes.resident_splice import ResidentDomain
 from compiler.scopes.segments import license_line, parse_license
 from compiler.tests.resident_application_support import fortran_compiler
-
-DOMAIN = ResidentDomain("my_state", "flow", "check")
 
 SOURCE = """module measures
   implicit none
@@ -94,7 +91,7 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
     # directive whether the values are on the device: nothing else in it names the domain.
     assert body.index("real(knd) :: p\n") < body.index("logical, parameter :: fort_red1_compiled = .true.")
     assert "    fort_red1_now = .false.\n    !$fort active(fort_red1_now)\n" in body
-    assert "flow" not in body
+    assert "resident" not in body
     assert f"REAL(KIND = knd), save, target :: fort_red1_p1({SLOTS}), fort_red1_q1({FINAL})" in body
     # A logical is accumulated in one byte and stored as an integer; an integer count stays one.
     assert "logical(1) :: fort_red1_a2\n" in body
@@ -143,9 +140,9 @@ def test_a_single_loop_and_a_function_result_take_the_short_form():
     assert text[text.index("subroutine limits"):text.index("end subroutine limits")] == LICENSED[
         LICENSED.index("subroutine limits"):LICENSED.index("end subroutine limits")]
     # What is left expands like any source with residency directives.
-    expanded, directives = expand_directives(text, DOMAIN)
+    expanded, directives = expand_directives(text)
     assert [item["directive"] for item in directives] == ["active", "observe", "host", "publish", "host"]
-    assert "fort_red1_now = flow%active" in expanded
+    assert "fort_red1_now = resident%active" in expanded
     assert "!$fort" not in expanded
 
 

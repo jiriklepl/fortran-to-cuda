@@ -31,12 +31,6 @@ of an input tree)::
     addressable = ["elmm:src/a.f90", ...]  # the only sources whose own arrays get the TARGET a binding needs;
                                            # without the key, those of every source
 
-    [domain]                               # the residency domain (see ResidentDomain)
-    module = "..."; object = "..."; check = "..."; prefix = "rk"
-
-    [[held]]                               # arrays the domain binds itself
-    procedure = "m::p"; array = "a"; handle = "state%a"
-
     [[selection]]                          # see Selection
     label = "rk"; procedures = [...]; minimum_nests = 131
     assume = [...]; inline = [...]; native_rejections = true
@@ -116,10 +110,9 @@ import tomllib
 
 from compiler.resident.anchors import find_call_span, find_routine_span, find_unique_span
 from compiler.resident.configure import Identity
-from compiler.resident.project import DEFAULT_DOMAIN, PreparedProject, ResidentProject, ResidentSource, Selection
+from compiler.resident.project import PreparedProject, ResidentProject, ResidentSource, Selection
 from compiler.resident.project import prepare as prepare_project
 from compiler.resident.yields import Yield, compare, reasons_of, statements_of, yield_of
-from compiler.scopes.resident_splice import ResidentDomain
 
 _ACTIONS = {"before", "after", "replace"}
 _LOCATORS = ("at", "between", "call", "module_end")
@@ -186,9 +179,6 @@ class Application:
     program: str
     # None for every source.
     addressable: tuple[str, ...] | None
-    # None for an application that keeps no residency state of its own (see ``DEFAULT_DOMAIN``).
-    domain: ResidentDomain | None
-    held: dict[tuple[str, str], str]
     selections: tuple[Selection, ...]
     rewrites: dict[str, tuple[str, ...]]
     patches: tuple[Edit, ...]
@@ -292,7 +282,7 @@ def load(path: Path) -> Application:
     path = path.resolve(strict=True)
     root = path.parent
     value = tomllib.loads(path.read_text(encoding="utf-8"))
-    _keys(value, {"name", "inputs", "variants", "sources", "program", "addressable", "domain", "held", "selection",
+    _keys(value, {"name", "inputs", "variants", "sources", "program", "addressable", "selection",
                   "rewrites", "patch", "rewrite", "edit", "build", "executable", "program_edit", "exclude"}, path.name)
     inputs: dict[str, Input] = {}
     for name, table in value.get("inputs", {}).items():
@@ -309,14 +299,6 @@ def load(path: Path) -> Application:
         selections.append(Selection(table["label"], tuple(table["procedures"]), table.get("minimum_nests", 0),
                                     table.get("native_rejections", True), tuple(table.get("assume", ())),
                                     tuple(table.get("inline", ()))))
-    domain = value.get("domain")
-    if domain is not None:
-        _keys(domain, {"module", "object", "check", "prefix"}, "domain")
-        domain = ResidentDomain(**domain)
-    held: dict[tuple[str, str], str] = {}
-    for table in value.get("held", ()):
-        _keys(table, {"procedure", "array", "handle"}, "held")
-        held[table["procedure"], table["array"]] = table["handle"]
     build = value.get("build", {})
     _keys(build, {"fortran_options", "include", "extra", "resident", "libraries", "link", "resident_link", "cmake",
                   "source_options"}, "build")
@@ -335,7 +317,7 @@ def load(path: Path) -> Application:
         raise ValueError("Executables name program edits that are not described: " + ", ".join(sorted(unknown)))
     application = Application(
         root, value["name"], inputs, variants, tuple(value["sources"]), value["program"],
-        tuple(value["addressable"]) if "addressable" in value else None, domain, held, tuple(selections),
+        tuple(value["addressable"]) if "addressable" in value else None, tuple(selections),
         {name: tuple(items) for name, items in value.get("rewrites", {}).items()},
         tuple(_edit(table, root, "patch") for table in value.get("patch", ())),
         tuple(_edit(table, root, "rewrite") for table in value.get("rewrite", ())),
@@ -605,7 +587,7 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
     project = ResidentProject(
         sources=tuple(sources), selections=application.selections, defines=application.variants[variant],
         include=tuple(_resolve(name, paths, application.root) for name in application.build.include),
-        domain=application.domain or DEFAULT_DOMAIN, rewrites=rewrites, edit=edit if application.edits else None, held=application.held,
+        rewrites=rewrites, edit=edit if application.edits else None,
         addressable=None if application.addressable is None else tuple(
             _resolve(name, paths, application.root) for name in application.addressable))
     prepared = prepare_project(project, directory / "resident", fortran=fortran, jobs=jobs)

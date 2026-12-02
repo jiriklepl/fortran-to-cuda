@@ -299,8 +299,8 @@ and may add new ones. `rewrites` applies the compiler's loop rewrites, or the
 application's own functions, to a source before export.
 
 Device code that is no entry, such as a library's solver, works on the same
-arrays through the domain, which is the runtime's `fort_resident_application`
-module unless the project names another:
+arrays through the domain, the object `resident` of the runtime's module
+`fort_resident_application`:
 
 - it binds each array like an entry does (`domain%bind`), and runs through
   the runtime's external call (`fort_scope_external_execute_v1`) with what it
@@ -312,13 +312,10 @@ module unless the project names another:
 - `domain%at_close(procedure)` has the domain call it once before it closes,
   with every value back on the host, to free what it holds on the device.
 
-`benchmarks/elmm/sources/device_poisson.f90` is such code, for a Poisson
+`poisson-solver/src/resident_binding.f90` is such code, for a Poisson
 solver, in Fortran alone. A part of the computation that is to stay on the
 device whether or not a longer stay surrounds it stands between `!$fort stay`
-and `!$fort end stay`; its host code keeps the threads it has. An application
-with residency state of its own names its domain object with
-`ResidentDomain`, and lists in `held` the arrays its domain binds itself,
-which entries then take by handle.
+and `!$fort end stay`; its host code keeps the threads it has.
 
 The same project can be described in TOML, together with what surrounds it:
 
@@ -760,11 +757,12 @@ steps, all in `compiler.scopes`:
   span instead. `storage.addressable_arrays` adds `TARGET` to the
   arrays a domain can bind.
 
-The caller names its domain with `ResidentDomain(module, object, check)`. It
-keeps everything the compiler cannot know: which procedures to export, when
-the domain is active, and the effects of native code. `compiler.runtime.
-RESIDENT_SOURCES` lists the runtime translation units such an application
-links, and `compiler.emission.numerical_contract` the compile options they require.
+The domain is the object `resident` of the runtime's module
+`fort_resident_application`. The caller keeps everything the compiler cannot
+know: which procedures to export, when the domain is active, and the effects
+of native code. `compiler.runtime.RESIDENT_SOURCES` lists the runtime
+translation units such an application links, and
+`compiler.emission.numerical_contract` the compile options they require.
 
 ## Supported Fortran subset
 

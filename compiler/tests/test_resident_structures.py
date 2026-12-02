@@ -10,7 +10,7 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
     pass_scalars_by_value,
 )
-from compiler.scopes.resident_splice import ResidentDomain, entry_call_block
+from compiler.scopes.resident_splice import entry_call_block
 
 SOURCE = """module walls
 implicit none
@@ -228,18 +228,18 @@ def test_the_call_block_binds_fields_and_checks_before_it_runs(exported, tmp_pat
     entry, = entries(exported, "correct")
     package = compile_resident_entries({**exported[1], "entries": [entry], "rejected": []}, tmp_path / "entries")
     item, = package["entries"]
-    block = entry_call_block(item["region"], item["entry"], ResidentDomain("state", "flow", "require"))
+    block = entry_call_block(item["region"], item["entry"])
     assert "use fort_scoped_memory, only: FORT_SCOPE_GPU, FORT_SCOPE_INTEGER32, FORT_SCOPE_REAL64" in block
-    assert ("flow%bind_field(c_loc(points(lbound(points,1))%flux), &\n"
+    assert ("resident%bind_field(c_loc(points(lbound(points,1))%flux), &\n"
             "          int(storage_size(points)/8,c_size_t),size(points,kind=c_size_t),FORT_SCOPE_REAL64, &\n"
             "          .false.,origin='walls::correct::points%flux')") in block
     # The fields' lower bounds are those of the list.
     assert block.count("lbound(points,1), &") + block.count("lbound(points,1)))") == 3
     order = [block.index(text) for text in (
-        "      fort_resident = flow%active .and. ((SIZE(points)) >= (1)) .and. size(points) > 0\n",
-        "flow%bind_field(", "if (any(fort_checked /= [flow%generation, flow%stamp",
-        "DO i = 1, SIZE(points)", "fort_resident = fort_distinct", "call require(fort_device_run(",
-        "if (flow%active .and. ((SIZE(points)) >= (1))) call flow%publish()", "@ORIGINAL@")]
+        "      fort_resident = resident%active .and. ((SIZE(points)) >= (1)) .and. size(points) > 0\n",
+        "resident%bind_field(", "if (any(fort_checked /= [resident%generation, resident%stamp",
+        "DO i = 1, SIZE(points)", "fort_resident = fort_distinct", "call resident_require(fort_device_run(",
+        "if (resident%active .and. ((SIZE(points)) >= (1))) call resident%publish()", "@ORIGINAL@")]
     assert order == sorted(order)
     assert block.rstrip().endswith("@ORIGINAL@\n      endif\n    end block")
 
@@ -248,7 +248,7 @@ def test_all_tuples_of_an_array_are_checked_in_one_mask(exported, tmp_path):
     entry, = entries(exported, "pair")
     package = compile_resident_entries({**exported[1], "entries": [entry], "rejected": []}, tmp_path / "entries")
     item, = package["entries"]
-    block = entry_call_block(item["region"], item["entry"], ResidentDomain("state", "flow", "require"))
+    block = entry_call_block(item["region"], item["entry"])
     # An element that the two nests both name must be found, so their tuples share the mask.
     assert block.count(" allocate(fort_seen_") == 1
     assert block.count("deallocate(fort_seen_1)") == 1

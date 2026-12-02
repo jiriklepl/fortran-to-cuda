@@ -45,7 +45,6 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TypedDict
 
-from compiler.scopes.resident_splice import ResidentDomain
 from compiler.scopes.segments import FORT_LINE, parse_license
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:%[A-Za-z][A-Za-z0-9_]*)*\Z")
@@ -105,46 +104,45 @@ def _clauses(text: str, line: int) -> tuple[str, list[str], dict[str, str | None
     return name, names, clauses
 
 
-def _block(indent: str, domain: ResidentDomain, body: Iterable[str], *, binding: bool = False) -> str:
+def _block(indent: str, body: Iterable[str], *, binding: bool = False) -> str:
     lines = ["block"]
     if binding:
         lines.append("  use, intrinsic :: iso_c_binding")
-    lines += [f"  use {domain.module}, only: {domain.object}", *("  " + line for line in body), "end block"]
+    lines += ["  use fort_resident_application, only: resident", *("  " + line for line in body), "end block"]
     return "".join(indent + line + "\n" for line in lines)
 
 
-def _generate(name: str, names: Sequence[str], clauses: Mapping[str, str | None], indent: str, domain: ResidentDomain,
-              origin: str) -> str:
-    this = domain.object
+def _generate(name: str, names: Sequence[str], clauses: Mapping[str, str | None], indent: str, origin: str) -> str:
+    this = "resident"
     condition = clauses.get("if")
     active = f"{this}%active" + (f" .and. ({condition})" if condition else "")
     if name == "enter":
         budget = f", int({clauses['budget']}, c_size_t)" if "budget" in clauses else ""
         start = f"call {this}%begin_epoch(int({clauses.get('device', '0')}, c_int){budget})"
         guarded = [f"if ({condition}) {start}"] if condition else [start]
-        return _block(indent, domain, [f"if (.not. {this}%active) then", *("  " + line for line in guarded), "endif"],
+        return _block(indent, [f"if (.not. {this}%active) then", *("  " + line for line in guarded), "endif"],
                       binding=True)
     if name == "leave":
-        return _block(indent, domain, [f"if ({this}%active) call {this}%end_epoch()"])
+        return _block(indent, [f"if ({this}%active) call {this}%end_epoch()"])
     if name == "stay":
         budget = f", int({clauses['budget']}, c_size_t)" if "budget" in clauses else ""
         wanted = f"({condition})" if condition else ".true."
-        return _block(indent, domain,
+        return _block(indent,
                       [f"call {this}%begin_stay({wanted}, int({clauses.get('device', '0')}, c_int){budget})"], binding=True)
     if name == "end stay":
-        return _block(indent, domain, [f"call {this}%end_stay()"])
+        return _block(indent, [f"call {this}%end_stay()"])
     if name == "close":
-        return _block(indent, domain, [f"call {this}%close()"])
+        return _block(indent, [f"call {this}%close()"])
     if name == "publish":
-        return _block(indent, domain, [f"if ({active}) call {this}%publish()"])
+        return _block(indent, [f"if ({active}) call {this}%publish()"])
     if name == "active":
         if len(names) != 1:
             raise ValueError("The active directive takes one logical variable")
-        return _block(indent, domain, [f"{names[0]} = {this}%active"])
+        return _block(indent, [f"{names[0]} = {this}%active"])
     if name == "release":
-        return _block(indent, domain, [f"if ({this}%active) then",
+        return _block(indent, [f"if ({this}%active) then",
                                        *(f"  call {this}%release_real({item})" for item in names), "endif"])
-    handles = f"{domain.prefix}_observed"
+    handles = "fort_observed"
     arrays = [item for item in names if not _FIELD.match(item)]
     binds = [f"  {handles}({index}) = {this}%bind({item}, lbound({item}), .true., origin='{origin}::{item.lower()}')"
              for index, item in enumerate(arrays, 1)]
@@ -153,13 +151,12 @@ def _generate(name: str, names: Sequence[str], clauses: Mapping[str, str | None]
     for objects, member in (field.groups() for item in names if (field := _FIELD.match(item))):
         binds.append(f"  if (size({objects}) > 0) call {this}%observe_field(c_loc({objects}(lbound({objects},1))%{member}))")
     declaration = [f"integer(c_int64_t) :: {handles}({len(arrays)})"] if arrays else []
-    return _block(indent, domain, [*declaration, f"if ({active}) then", *binds, "endif"], binding=True)
+    return _block(indent, [*declaration, f"if ({active}) then", *binds, "endif"], binding=True)
 
 
-def expand_directives(text: str, domain: ResidentDomain, *, origin: str = "source") -> tuple[str, list[DirectiveRecord]]:
+def expand_directives(text: str, *, origin: str = "source") -> tuple[str, list[DirectiveRecord]]:
     """Replace every residency directive in ``text`` by the code it stands for.
 
-    ``domain`` is the ``ResidentDomain`` the application's entries use;
     ``origin`` labels the bindings an ``observe`` makes, for the runtime's
     diagnostics. Returns the new text and one record per directive.
     """
@@ -179,7 +176,7 @@ def expand_directives(text: str, domain: ResidentDomain, *, origin: str = "sourc
             continue
         name, names, clauses = _clauses(match.group("body"), number)
         try:
-            output.append(_generate(name, names, clauses, match.group("indent"), domain, origin))
+            output.append(_generate(name, names, clauses, match.group("indent"), origin))
         except ValueError as error:
             raise ValueError(f"{error} (line {number})") from error
         records.append({"line": number, "directive": name, "arrays": names, "clauses": clauses})

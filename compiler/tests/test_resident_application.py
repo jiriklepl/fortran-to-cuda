@@ -28,7 +28,6 @@ def test_the_box_is_prepared_from_its_description(box):
         ("step", 2, 2, []), ("halo", 1, 3, []), ("sources", 5, 5, []), ("diagnostics", 4, 6, [])]
     assert len(prepared["entries"]) == 12
     assert all((Path(entry) / name).is_file() for entry in prepared["entries"] for name in ENTRY_SOURCES)
-    assert prepared["domain"] == {"module": "fort_resident_application", "object": "resident", "default": True}
     # Four in the sources, and five that each of the three rewritten accumulating loops brings.
     assert prepared["directives"] == 19
     # The one array assignment outside a loop, in store, was written as its nest.

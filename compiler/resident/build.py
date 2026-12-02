@@ -22,7 +22,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from compiler.emission.numerical_contract import CUDA_OPTIONS, HOST_OPTIONS
-from compiler.runtime import DEFAULT_DOMAIN_SOURCE, RESIDENT_SOURCES
+from compiler.runtime import RESIDENT_SOURCES
 
 if TYPE_CHECKING:
     # Only a type: importing it would load the whole preparation with the build.
@@ -214,8 +214,6 @@ def resident_sources(prepared: PreparedProject, runtime: Path, *, programs: Iter
     sources = [Path(item["resident"]) for item in prepared["sources"]
                if item["original"] is None or str(Path(item["original"]).resolve()) not in programs]
     sources += [runtime / name for name in RESIDENT_SOURCES]
-    if prepared["domain"]["default"]:
-        sources.append(runtime / DEFAULT_DOMAIN_SOURCE)
     for entry in prepared["entries"]:
         sources += [Path(entry) / name for name in ENTRY_SOURCES]
     return sources

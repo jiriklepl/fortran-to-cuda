@@ -1,41 +1,24 @@
 """Put calls to compiled resident entries back into the source they came from.
 
-The caller owns a residency domain: a Fortran object that extends the
-runtime's ``resident_domain`` and says whether it is active. Each compiled
-entry replaces its source span with a block that binds the arrays to that
-domain and calls the entry while the domain is active, and runs the original
-statements otherwise. A span the compiler rejected stays native; the domain
-publishes its device values first unless the caller supplies its own text.
-This module infers no effects and grants no activation: both stay with the
-caller.
+The application has one residency domain, the object ``resident`` of the
+runtime's module ``fort_resident_application``, which says whether it is
+active. Each compiled entry replaces its source span with a block that binds
+the arrays to the domain and calls the entry while the domain is active, and
+runs the original statements otherwise. A span the compiler rejected stays
+native; the domain publishes its device values first unless the caller
+supplies its own text. The local names of a generated block start with
+``fort``. This module infers no effects and grants no activation: both stay
+with the caller.
 """
 from __future__ import annotations
 
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from fnmatch import fnmatchcase
 from hashlib import sha256
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any
 
 _BIND = {("real", 8): "bind_real64", ("real", 4): "bind_real32", ("integer", 4): "bind_integer32"}
-
-
-@dataclass(frozen=True)
-class ResidentDomain:
-    """How generated code reaches the caller's residency domain.
-
-    ``module`` exports ``object``, the domain variable, and ``check``, a
-    subroutine that takes an entry's status. ``prefix`` starts the local names
-    of the generated block.
-    """
-
-    module: str
-    object: str
-    check: str
-    prefix: str = "fort"
 
 
 def _identity(path: Path) -> dict[str, str]:
@@ -48,15 +31,14 @@ _FIELD = {("real", 8): "FORT_SCOPE_REAL64", ("real", 4): "FORT_SCOPE_REAL32", ("
           ("logical", 4): "FORT_SCOPE_INTEGER32"}
 
 
-def _distinct_check(requirements: Sequence[Mapping[str, Any]], number: int, domain: ResidentDomain,
-                    indent: str) -> list[str]:
+def _distinct_check(requirements: Sequence[Mapping[str, Any]], number: int, indent: str) -> list[str]:
     """Fortran that clears the ``distinct`` flag unless the subscript tuples of one array name each element once.
 
     ``requirements`` are all those of the array: its tuples are marked in one
     mask, so an element that two of them name, in any nests, is found too.
     """
     array, rank = requirements[0]["array"], len(requirements[0]["indices"])
-    seen = f"{domain.prefix}_seen_{number}"
+    seen = f"fort_seen_{number}"
     lines = [f"allocate({seen}(" + ",".join(f"lbound({array},{axis}):ubound({array},{axis})"
                                            for axis in range(1, rank + 1)) + "))",
              f"{seen} = .false."]
@@ -65,9 +47,9 @@ def _distinct_check(requirements: Sequence[Mapping[str, Any]], number: int, doma
         tuple_text = "[" + ", ".join(indices) + "]"
         lines += requirement["loops"]
         lines += [f"if (any({tuple_text} < lbound({array})) .or. any({tuple_text} > ubound({array}))) then",
-                  f"  {domain.prefix}_distinct = .false.",
+                  "  fort_distinct = .false.",
                   f"else if ({seen}({', '.join(indices)})) then",
-                  f"  {domain.prefix}_distinct = .false.",
+                  "  fort_distinct = .false.",
                   "else",
                   f"  {seen}({', '.join(indices)}) = .true.",
                   "endif"]
@@ -76,22 +58,9 @@ def _distinct_check(requirements: Sequence[Mapping[str, Any]], number: int, doma
     return [indent + line for line in lines]
 
 
-# No array of which the domain already holds a handle.
-_NOTHING_HELD: Mapping[tuple[str, str], str] = MappingProxyType({})
-
-
-def _held(held: Mapping[tuple[str, str], str], procedure: str, array: str) -> str | None:
-    """The handle the domain holds for an array of a procedure; the procedure is named by a pattern."""
-    return next((handle for (pattern, name), handle in held.items()
-                 if name == array and fnmatchcase(procedure, pattern.lower())), None)
-
-
-def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain: ResidentDomain,
-                     held: Mapping[tuple[str, str], str] = _NOTHING_HELD) -> str:
+def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str:
     """The block that replaces one compiled span; ``@ORIGINAL@`` marks the native statements.
 
-    ``held`` maps ``(procedure, array name)`` to an expression for a handle the
-    domain already holds; such an array is passed by that handle, not bound.
     A field of an array of derived type is bound through the domain's copy of
     it. Where the entry writes through index values, the block first checks,
     once per publication, that the subscript tuples of each such array name
@@ -133,10 +102,8 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain
                 else f"lbound({owner},1)"
         elif parameter["lower_bound_dimension"] is not None:
             actual[parameter["name"]] = f"lbound({owner},{parameter['lower_bound_dimension']})"
-        elif parameter["rank"] and (handle := _held(held, region["procedure"], declared.lower())) is not None:
-            actual[parameter["name"]] = handle
         elif parameter["rank"]:
-            handle = f"{domain.prefix}_handle_{parameter['name']}"
+            handle = f"fort_handle_{parameter['name']}"
             actual[parameter["name"]] = handle
             by_resource[parameter["resource"]] = handle
             handles.append(handle)
@@ -147,7 +114,7 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain
                     raise ValueError("Unsupported resident field ABI: " + str(binding))
                 kinds.add(kind)
                 registration.append(
-                    f"        {handle}={domain.object}%bind_field(c_loc({first}), &\n"
+                    f"        {handle}=resident%bind_field(c_loc({first}), &\n"
                     f"          int(storage_size({owner})/8,c_size_t),size({owner},kind=c_size_t),{kind}, &\n"
                     f"          {'.true.' if parameter['resource'] in written else '.false.'},origin='{origin}'"
                     + (f", &\n          extent=size({first},kind=c_size_t))" if vector else ")"))
@@ -155,7 +122,7 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain
             method = _BIND.get((binding["type"], binding["kind"]))
             if method is None:
                 raise ValueError("Unsupported resident array ABI: " + str(binding))
-            registration.append(f"        {handle}={domain.object}%{method}({name},lbound({name}),.true., &\n"
+            registration.append(f"        {handle}=resident%{method}({name},lbound({name}),.true., &\n"
                                 f"          origin='{origin}',tolerant=.true.)")
             plain.append(handle)
         elif binding["type"] == "logical" and binding["kind"] != 1:
@@ -166,31 +133,31 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain
     if region.get("observed"):
         # The call reads elements of these arrays on the host. Should entries keep one on the device, its
         # values come back first.
-        registration.insert(0, f"        call {domain.object}%observe([" + ", ".join(
-            f"{domain.object}%held({name})" for name in region["observed"]) + "])")
-    run = f"{domain.prefix}_device_run"
-    arguments = [f"{domain.object}%context", "FORT_SCOPE_GPU"] + [actual[name] for name in entry["argument_order"][2:]]
+        registration.insert(0, "        call resident%observe([" + ", ".join(
+            f"resident%held({name})" for name in region["observed"]) + "])")
+    run = "fort_device_run"
+    arguments = ["resident%context", "FORT_SCOPE_GPU"] + [actual[name] for name in entry["argument_order"][2:]]
     guards = ["        if (.not. (" + guard + ")) error stop 'resident numerical geometry changed'"
               for guard in region["runtime_guards"]]
     conditional = bool(entry.get("conditions"))
-    resident, status = f"{domain.prefix}_resident", f"{domain.prefix}_status"
+    resident, status = "fort_resident", "fort_status"
     passed = "          " + ", &\n          ".join(arguments)
     # The statements run on the device; DO variables that are read afterwards get their final values here.
     after = ["        " + line for line in region.get("final_iterators", ())]
     if conditional:
         call = [f"        {status} = {run}( &", passed + ")",
                 f"        {resident} = {status} /= FORT_SCOPE_DECLINED", f"        if ({resident}) then",
-                f"          call {domain.check}({status})", *("  " + line for line in after), "        endif"]
+                f"          call resident_require({status})", *("  " + line for line in after), "        endif"]
     else:
-        call = [f"        call {domain.check}({run}( &", passed + "))", *after]
+        call = [f"        call resident_require({run}( &", passed + "))", *after]
     code = ["    block", "      use, intrinsic :: iso_c_binding",
             "      use fort_scoped_memory, only: " + ", ".join(
                 ["FORT_SCOPE_GPU", *(["FORT_SCOPE_DECLINED"] if conditional else []), *sorted(kinds)]),
-            f"      use {domain.module}, only: {domain.object}, {domain.check}",
+            "      use fort_resident_application, only: resident, resident_require",
             "      use " + entry["fortran_module"] + f", only: {run} => run",
             *(["      integer(c_int64_t) :: " + ",".join(handles)] if handles else [])]
     # Where no nest of the entry has an iteration, the original statements have nothing to do either.
-    active = f"{domain.object}%active" + (f" .and. ({region['runs']})" if region.get("runs") else "")
+    active = "resident%active" + (f" .and. ({region['runs']})" if region.get("runs") else "")
     code.append(f"      logical :: {resident}")
     if conditional:
         code.append(f"      integer(c_int) :: {status}")
@@ -198,9 +165,9 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain
                       if root in by_resource}) if checks else []
     check_key_len = 2 + len(indices)
     if checks:
-        code += [f"      logical, save :: {domain.prefix}_distinct = .false.",
-                 f"      integer(c_int64_t), save :: {domain.prefix}_checked({check_key_len}) = -1_c_int64_t"]
-        code += [f"      logical, allocatable :: {domain.prefix}_seen_{number}({','.join(':' * len(group[0]['indices']))})"
+        code += ["      logical, save :: fort_distinct = .false.",
+                 f"      integer(c_int64_t), save :: fort_checked({check_key_len}) = -1_c_int64_t"]
+        code += [f"      logical, allocatable :: fort_seen_{number}({','.join(':' * len(group[0]['indices']))})"
                  for number, group in enumerate(checked_arrays.values(), 1)]
     # An empty array of derived type has no element whose fields could be bound.
     code.append(f"      {resident} = {active}" + "".join(f" .and. size({item['name']}) > 0" for item in structures))
@@ -211,20 +178,20 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain
         code.append(f"        {resident} = all([" + ", ".join(plain) + "] /= 0_c_int64_t)")
     code.append("      endif")
     if checks:
-        check_key = ", ".join([f"{domain.object}%generation", f"{domain.object}%stamp", *indices])
+        check_key = ", ".join(["resident%generation", "resident%stamp", *indices])
         code += [f"      if ({resident}) then",
-                 f"        if (any({domain.prefix}_checked /= [{check_key}])) then"]
+                 f"        if (any(fort_checked /= [{check_key}])) then"]
         if indices:
-            code.append(f"          call {domain.object}%observe([" + ", ".join(indices) + "])")
-        code.append(f"          {domain.prefix}_distinct = .true.")
+            code.append("          call resident%observe([" + ", ".join(indices) + "])")
+        code.append("          fort_distinct = .true.")
         for number, group in enumerate(checked_arrays.values(), 1):
-            code += _distinct_check(group, number, domain, "          ")
-        code += [f"          {domain.prefix}_checked = [{check_key}]",
-                 "        endif", f"        {resident} = {domain.prefix}_distinct", "      endif"]
+            code += _distinct_check(group, number, "          ")
+        code += [f"          fort_checked = [{check_key}]",
+                 "        endif", f"        {resident} = fort_distinct", "      endif"]
     code += [f"      if ({resident}) then", *call,
              # An entry that declines leaves everything as it was, for the original statements.
              *(["      endif", f"      if (.not. {resident}) then"] if conditional else ["      else"]),
-             f"        if ({active}) call {domain.object}%publish()", "@ORIGINAL@", "      endif"]
+             f"        if ({active}) call resident%publish()", "@ORIGINAL@", "      endif"]
     code.append("    end block")
     return "\n".join(code) + "\n"
 
@@ -232,10 +199,10 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], domain
 _OPENING = {"group", "If_Then_Stmt", "Else_If_Stmt", "Associate_Stmt"}
 
 
-def published_native_block(domain: ResidentDomain) -> str:
+def published_native_block() -> str:
     """A rejected span: publish the domain's device values, then run the original statements."""
-    return (f"    block\n      use {domain.module}, only: {domain.object}\n"
-            f"      if ({domain.object}%active) call {domain.object}%publish()\n@ORIGINAL@\n    end block\n")
+    return ("    block\n      use fort_resident_application, only: resident\n"
+            "      if (resident%active) call resident%publish()\n@ORIGINAL@\n    end block\n")
 
 
 def may_be_kept(resource: str, bound: Collection[str]) -> bool:
@@ -254,7 +221,7 @@ def _holds_fields(resource: str, bound: Iterable[str]) -> bool:
     return any(item.startswith(resource + "%") for item in bound)
 
 
-def host_access_block(code: Mapping[str, Any], bound: Collection[str], domain: ResidentDomain) -> str | None:
+def host_access_block(code: Mapping[str, Any], bound: Collection[str]) -> str | None:
     """The block around host statements that touch arrays entries keep on the device.
 
     ``code`` describes the statements as the export does: their ``arrays``
@@ -273,7 +240,7 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str], domain: R
     """
     arrays = [item for item in code.get("arrays", ()) if may_be_kept(item["resource"], bound)]
     if "arrays" not in code:
-        return published_native_block(domain)
+        return published_native_block()
     if not arrays and not code.get("leave") and not code.get("publish"):
         return None
     condition = code.get("condition")
@@ -285,8 +252,8 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str], domain: R
         # hand-over of arrays covers that. The values come back and stay until the application enters again.
         runs = f" .and. ({code['runs']})" if code.get("runs") else ""
         margin = "      " if inner else "    "
-        block = (f"{margin}block\n{margin}  use {domain.module}, only: {domain.object}\n"
-                 f"{margin}  if ({domain.object}%active{runs}) call {domain.object}%end_epoch()\n{margin}end block\n")
+        block = (f"{margin}block\n{margin}  use fort_resident_application, only: resident\n"
+                 f"{margin}  if (resident%active{runs}) call resident%end_epoch()\n{margin}end block\n")
         return f"    if ({condition}) then\n{block}@ACTION@\n    end if\n" if inner else block
     modes = {mode: [item for item in arrays if item["access"] == mode] for mode in ("read", "write", "release")}
     # The opening statements of a construct take their access before the construct, and cannot hand
@@ -300,40 +267,40 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str], domain: R
         and all(len(item.get("exists", ())) <= 1 for item in arrays)
     margin = "      " if inner else "    "
     if not precise:
-        body = [f"{margin}block", f"{margin}  use {domain.module}, only: {domain.object}",
-                f"{margin}  if ({domain.object}%active) call {domain.object}%publish()", "@ORIGINAL@", f"{margin}end block"]
+        body = [f"{margin}block", f"{margin}  use fort_resident_application, only: resident",
+                f"{margin}  if (resident%active) call resident%publish()", "@ORIGINAL@", f"{margin}end block"]
         if opening:
             body = [*body[:3], body[4]]
     else:
         def handles(items: Iterable[Mapping[str, Any]]) -> str:
             # Asked of the domain, not registered: an array no entry has used yet has nothing on the device.
-            return ", &\n".join(f"{margin}      {domain.object}%held({item['name']})" for item in items)
+            return ", &\n".join(f"{margin}      resident%held({item['name']})" for item in items)
 
         def calls(action: str, items: Sequence[Mapping[str, Any]], when: Mapping[int | None, str]) -> list[str]:
             """One call for the arrays that always exist, and one each for those that may not."""
             groups = [[item for item in items if not item.get("exists")],
                       *([item] for item in items if item.get("exists"))]
             return [f"{margin}  if ({when[id(group[0])] if group[0].get('exists') else when[None]}) "
-                    f"call {domain.object}%{action}([ &\n{handles(group)}])" for group in groups if group]
+                    f"call resident%{action}([ &\n{handles(group)}])" for group in groups if group]
 
-        active = f"{domain.object}%active" + (f" .and. ({code['runs']})" if code.get("runs") else "")
+        active = "resident%active" + (f" .and. ({code['runs']})" if code.get("runs") else "")
         # An array that is not allocated, associated or present has nothing on the device and cannot be bound.
         # Whether it exists is asked once: the statements may allocate it.
         maybe = [item for item in arrays if item.get("exists") and item["access"] != "release"]
-        when = {None: f"{domain.prefix}_host",
-                **{id(item): f"{domain.prefix}_host{number}" for number, item in enumerate(maybe, 1)}}
-        body = [f"{margin}block", f"{margin}  use {domain.module}, only: {domain.object}",
+        when = {None: "fort_host",
+                **{id(item): f"fort_host{number}" for number, item in enumerate(maybe, 1)}}
+        body = [f"{margin}block", f"{margin}  use fort_resident_application, only: resident",
                 # Module arrays that host procedures called from here use, under names of their own.
                 *(f"{margin}  use {item['use'][0]}, only: {item['name']} => {item['use'][1]}"
                   for item in arrays if item.get("use")),
                 f"{margin}  logical :: {', '.join(when.values())}",
-                f"{margin}  {domain.prefix}_host = {active}",
+                f"{margin}  fort_host = {active}",
                 *(f"{margin}  {when[id(item)]} = {item['exists'][0]}({item['name']})" for item in maybe),
-                *(f"{margin}  {when[id(item)]} = {when[id(item)]} .and. {domain.prefix}_host" for item in maybe)]
+                *(f"{margin}  {when[id(item)]} = {when[id(item)]} .and. fort_host" for item in maybe)]
         # RELEASE takes the arrays themselves; the other two take their handles.
-        body += [f"{margin}  if ({domain.prefix}_host"
+        body += [f"{margin}  if (fort_host"
                  + "".join(f" .and. {inquiry}({item['name']})" for inquiry in item.get("exists", ()))
-                 + f") call {domain.object}%release_real({item['name']})" for item in modes["release"]]
+                 + f") call resident%release_real({item['name']})" for item in modes["release"]]
         body += calls("observe", modes["read"], when) + calls("host_modify", modes["write"], when)
         body += [] if opening else ["@ORIGINAL@"]
         body += calls("host_done", modes["write"], when)
@@ -371,9 +338,8 @@ def _on_shared_lines(statements: Iterable[Mapping[str, Any]]) -> list[Mapping[st
     return merged
 
 
-def splice_resident_entries(packages: Sequence[Mapping[str, Any]], directory: Path, *, domain: ResidentDomain,
+def splice_resident_entries(packages: Sequence[Mapping[str, Any]], directory: Path, *,
                             native: Callable[[dict[str, Any], str], str | None] | None = None,
-                            held: Mapping[tuple[str, str], str] = _NOTHING_HELD,
                             host: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Write each source with its compiled spans replaced by entry calls.
 
@@ -382,8 +348,7 @@ def splice_resident_entries(packages: Sequence[Mapping[str, Any]], directory: Pa
     a procedure where no span compiled: its arrays may be ones that entries
     of other procedures keep on the device. ``native(region,
     original)`` may return the complete replacement for a rejected span, or
-    None for the default. ``held`` names arrays the domain already holds a
-    handle for (see ``entry_call_block``). ``host`` lists host statements, as
+    None for the default. ``host`` lists host statements, as
     the export records them, that get the same access around them; those that
     share source lines get it together. Sources
     are checked against the hashes the export recorded. Writes and returns
@@ -396,7 +361,7 @@ def splice_resident_entries(packages: Sequence[Mapping[str, Any]], directory: Pa
     bound = {resource["resource"] for package in packages for item in package["entries"]
              for resource in item["region"]["resources"] if resource.get("rank", 1)}
     for statement in _on_shared_lines(host):
-        block = host_access_block(statement, bound, domain)
+        block = host_access_block(statement, bound)
         if block is not None:
             # A block without the statements goes in front of them.
             last = statement["last_line"] if "@ORIGINAL@" in block or "@ACTION@" in block else statement["first_line"] - 1
@@ -407,10 +372,10 @@ def splice_resident_entries(packages: Sequence[Mapping[str, Any]], directory: Pa
         for item in package["entries"]:
             region = item["region"]
             edits.setdefault(region["source"], []).append(
-                (region["first_line"], region["last_line"], entry_call_block(region, item["entry"], domain, held), None,
+                (region["first_line"], region["last_line"], entry_call_block(region, item["entry"]), None,
                  None))
         for region in package["rejected"]:
-            block = host_access_block(region, bound, domain)
+            block = host_access_block(region, bound)
             if block is not None and "@ORIGINAL@" not in block and "@ACTION@" not in block:
                 # A block without the statements goes in front of them.
                 block += "@ORIGINAL@\n"

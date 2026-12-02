@@ -2,7 +2,7 @@
 from hashlib import sha256
 
 from compiler.scopes.resident_entries import export_resident_entries
-from compiler.scopes.resident_splice import ResidentDomain, splice_resident_entries
+from compiler.scopes.resident_splice import splice_resident_entries
 
 HEAD = """module halo
 contains
@@ -93,11 +93,11 @@ last = j + k
                "entries": [{"region": region,
                             "entry": {"fortran_module": "fort_halo",
                                       "argument_order": ["context", "mode", *(item["name"] for item in region["parameters"])]}}]}
-    splice_resident_entries([package], tmp_path / "spliced", domain=ResidentDomain("state", "flow", "require"))
+    splice_resident_entries([package], tmp_path / "spliced")
     text = (tmp_path / "spliced/halo.f90").read_text()
     active, native = text.split("      else\n", 1)
     # After the call, in the branch that did not run the statements.
-    assert active.split("call require(fort_device_run(", 1)[1].split("))\n", 1)[1] == (
+    assert active.split("call resident_require(fort_device_run(", 1)[1].split("))\n", 1)[1] == (
         "        do k = 1, m\n          do j = 1, n\n          end do\n        end do\n")
     assert "a(0,j,k) = a(n,j,k)" in native
     assert "last = j + k" in native.split("end block", 1)[1]
