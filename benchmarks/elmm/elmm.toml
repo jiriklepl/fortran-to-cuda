@@ -1,9 +1,12 @@
 # ELMM, the large-eddy simulation of the atmospheric boundary layer, with its time step on the GPU.
 #
-# The step of the supported configuration (see templates/rk-supported.f90) runs as compiled entries of ELMM's
-# own loops: the subgrid model, the momentum terms, the boundaries, advection, the filter, the pressure step
-# around the device Poisson solver of poisson-solver, the diagnostics, the outputs, the forces and the wall
-# model.
+# The time step runs as compiled entries of ELMM's own loops: the subgrid model, the momentum terms, the
+# boundaries, advection, the filter, the pressure step around the device Poisson solver of poisson-solver, the
+# diagnostics, the outputs, the forces and the wall model. The selections name what the step runs in the
+# configurations it was measured in (a channel with periodic sides, with and without the explicit filter, the
+# Coriolis force and the fourth-order advection). Whatever else a configuration brings is host code that the
+# compiler finds from the time step's procedure and gives its arrays where it stands: such a run is as right
+# as any other and pays for what it moves, which the audit of its preparation lists.
 name = "ELMMResident"
 
 # The sources of ELMM's serial build and PoisFFT's. ELMM's are the Fortran files of its source directory but for
@@ -72,6 +75,7 @@ defines = []
 [[selection]]
 label = "rk"
 procedures = [
+    "*::tmarchrk3",
     "*::sgs_sigma_uniform",
     "*::convection",
     "*::maskedpressuregradient",
@@ -86,16 +90,16 @@ procedures = [
     "*::ibmomentum",
     "*::ibmasssources",
     "*::nullinterior",
+    "*::divergencewm",
 ]
 
 # The boundaries of the velocity components, and of the mass sources of the pressure equation. The
-# boundary types of the supported configuration decide the faces' branches: the six faces of a
-# boundary application are one entry, and the corner and edge copies of the three components stand
-# next to them. Its other boundary modes are excluded by the activation condition.
+# boundary types of a channel with periodic sides decide the faces' branches where they are those: the
+# six faces of a boundary application are then one entry, and the corner and edge copies of the three
+# components stand next to them.
 [[selection]]
 label = "boundary"
 procedures = ["*::bounduvw_do_bc", "*::bound_q"]
-native_rejections = false
 inline = ["*::periodic_corners_edges"]
 assume = ["Btype(We) == BC_PERIODIC", "Btype(Ea) == BC_PERIODIC", "Btype(So) == BC_PERIODIC", "Btype(No) == BC_PERIODIC", "Btype(Bo) == BC_NOSLIP", "Btype(To) == BC_NOSLIP"]
 
@@ -125,8 +129,8 @@ procedures = [
     "*::nullsolidboundaryfaces",
 ]
 
-# The halos of the solution and the pressure, for the pressure boundary types that follow from
-# the supported configuration.
+# The halos of the solution and the pressure, with the branches of a channel's pressure boundary types
+# decided where they are those.
 [[selection]]
 label = "pressure_halo"
 procedures = ["*::bound_phi", "*::bound_pr"]
@@ -149,8 +153,7 @@ procedures = [
     "*::tframebase_save",
 ]
 
-# Forces that every step calls and that act only in configurations where the fields are not kept on
-# the device. Selected, their loops and calls take care of their arrays should they ever run there.
+# Forces that every step calls, each of which acts in some configurations only.
 [[selection]]
 label = "forces"
 procedures = [
@@ -219,7 +222,8 @@ template = "templates/ground-ustar-flat.f90"
 # outside the time step's stay on the device is a stay of its own.
 [[edit]]
 file = "pressure.f90"
-at = '    call PrePoisson(U,V,W,Q,RHS,dt2,mass_flux)'
+procedure = 'PressureCorrection'
+call = 'PrePoisson'
 action = "before"
 text = '''
     !$fort stay if(DevicePoissonSupported())
@@ -265,65 +269,16 @@ text = '''
   !$fort close
 '''
 
-# The time step's stages stay on the device where ELMM's configuration is the supported one.
+# The time step's stages stay on the device.
 [[edit]]
 file = "tsteps.f90"
 procedure = 'TMarchRK3'
 call = 'SubgridStresses'
 action = "before"
 text = '''
-      !$fort enter if(ResidentRKSupported())
+      !$fort enter
 
 '''
-
-# ELMM applies the velocity boundaries before and after IBMomentum. Without immersed-boundary points IBMomentum
-# changes nothing, and the supported boundaries only copy interior values: the second application would
-# rewrite what the first one wrote.
-[[edit]]
-file = "tsteps.f90"
-procedure = 'TMarchRK3'
-at = '''
-call IBMomentum(U2, V2, W2)
-
-      call BoundUVW(U2, V2, W2)
-'''
-action = "replace"
-text = '''
-call IBMomentum(U2, V2, W2)
-
-      block
-        use fort_resident_application, only: resident
-        use ImmersedBoundary, only: UIBPoints, VIBPoints, WIBPoints
-        if (.not. resident%active .or. size(UIBPoints)+size(VIBPoints)+size(WIBPoints)>0) &
-          call BoundUVW(U2, V2, W2)
-      end block
-'''
-
-[[edit]]
-file = "tsteps.f90"
-procedure = 'TMarchRK3'
-at = '''
-call IBMomentum(U, V, W)
-
-      call BoundUVW(U, V, W)
-'''
-action = "replace"
-text = '''
-call IBMomentum(U, V, W)
-
-      block
-        use fort_resident_application, only: resident
-        use ImmersedBoundary, only: UIBPoints, VIBPoints, WIBPoints
-        if (.not. resident%active .or. size(UIBPoints)+size(VIBPoints)+size(WIBPoints)>0) &
-          call BoundUVW(U, V, W)
-      end block
-'''
-
-[[edit]]
-file = "tsteps.f90"
-module_end = 'TimeSteps'
-action = "before"
-template = "templates/rk-supported.f90"
 
 [build]
 fortran_options = ["-O3", "-fopenmp", "-ffree-line-length-none", "-fbacktrace", "-g"]

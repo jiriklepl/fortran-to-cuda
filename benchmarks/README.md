@@ -88,13 +88,22 @@ What the description contains:
   source directory, without those of its MPI and CGAL builds and the files
   other sources include, followed by PoisFFT's. Ten selections name ELMM's
   time step, each procedure without its module:
-  - the Runge-Kutta stages, the boundaries, advection, the filter and the
-    pressure step;
+  - the procedure of the time step with its Runge-Kutta stages, the
+    boundaries, advection, the filter and the pressure step;
   - the diagnostics, the outputs, the forces and the wall model.
 
   The procedures that these call, such as the one that filters the
   intermediate velocity, are not named: the compiler follows the calls of
-  selected procedures (see the audit in `compiler/README.md`).
+  selected procedures (see the audit in `compiler/README.md`). That is also
+  what makes a run right in any configuration of ELMM. The description lists
+  no configurations: whatever a configuration runs that is not selected is
+  host code reached from the time step, which gets the arrays it uses where
+  it stands. The selections cover what the step runs in a channel with
+  periodic sides, with and without the explicit filter, the Coriolis force
+  and the fourth-order advection; there nothing travels within a step.
+  Another configuration pays for what its host code moves. A passive scalar,
+  whose procedures are not selected, makes the run slower than the native
+  one; the audit of the preparation says which statements to select for it.
 
   Each preparation writes what it made of them into its `prepared.json`
   (`yields`): how many loop nests of each procedure entries cover, how many
@@ -122,9 +131,7 @@ What the description contains:
   - the `[[edit]]` entries call the device solver in place of PoisFFT where
     it can stand in for it (`templates/device-poisson-supported.f90`), and
     say with residency directives where values stay on the device: for the
-    time step where ELMM's configuration is the supported one
-    (`templates/rk-supported.f90`), and for a pressure correction outside
-    of it.
+    time step, and for a pressure correction outside of it.
 - **The build.** A CMake prologue adds the solver, with VkFFT, to the
   build. Besides it come the system libraries both executables link and the
   one per-file option of ELMM's own build.
