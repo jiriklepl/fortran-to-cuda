@@ -125,9 +125,6 @@ What the description contains:
   `templates/`:
   - one `[[patch]]` sums the pressure reference plane serially, for both
     builds, so that a native run repeats itself;
-  - two `[[rewrite]]` edits accumulate the mean friction velocity at the
-    ground over module arrays, which an entry can bind
-    (`templates/ground-ustar-flat.f90`);
   - the `[[edit]]` entries call the device solver in place of PoisFFT where
     it can stand in for it (`templates/device-poisson-supported.f90`), and
     say with residency directives where values stay on the device: for the

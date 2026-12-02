@@ -136,10 +136,12 @@ label = "pressure_halo"
 procedures = ["*::bound_phi", "*::bound_pr"]
 assume = ["PrBtype(We) == BC_PERIODIC", "PrBtype(Ea) == BC_PERIODIC", "PrBtype(So) == BC_PERIODIC", "PrBtype(No) == BC_PERIODIC", "PrBtype(Bo) == BC_NEUMANN", "PrBtype(To) == BC_NEUMANN"]
 
-# What a step reads of the flow without changing it: the CFL number and the mean friction velocities.
+# What a step reads of the flow without changing it: the CFL number and the mean friction velocities. The
+# one over the velocity points reaches their lists through the pointers of a table, which no entry can bind:
+# its loops stay on the host, and the two fields they read come up to date for them.
 [[selection]]
 label = "diagnostics"
-procedures = ["*::timesteplength::get_u_dx_max", "*::groundustar", "*::groundustarflat"]
+procedures = ["*::timesteplength::get_u_dx_max", "*::groundustar", "*::groundustaruvw"]
 
 # What a step adds to the running averages, and the frame writers, which hand the fields to the code
 # that fills a frame where one is due.
@@ -194,29 +196,6 @@ at = '''
         !$omp end single
 '''
 template = "templates/serial-pressure-reference.f90"
-
-# ELMM's mean friction velocity at the ground reaches the lists of wall points through pointer components of an
-# array of derived type, which an entry cannot bind. With points only on the walls below and above, four module
-# arrays hold all of them: a procedure of its own accumulates over those, in ELMM's order, on the device.
-[[rewrite]]
-file = "wallmodels.f90"
-procedure = "GroundUstarUVW"
-function = true
-between = ["      !$omp parallel reduction(+:res,n)\n", "      !$omp end parallel\n"]
-action = "replace"
-text = '''
-      if (size(UxmWMpoints) + size(UxpWMpoints) + size(UymWMpoints) + size(UypWMpoints) + size(VxmWMpoints) + size(VxpWMpoints) + size(VymWMpoints) + size(VypWMpoints) == 0) then
-        call GroundUstarFlat(res, n)
-      else
-{original}      end if
-'''
-
-[[rewrite]]
-file = "wallmodels.f90"
-procedure = "GroundUstarUVW"
-function = true
-action = "before"
-template = "templates/ground-ustar-flat.f90"
 
 # The pressure step: the device solver in place of PoisFFT where it can stand in for it. A pressure correction
 # outside the time step's stay on the device is a stay of its own.
