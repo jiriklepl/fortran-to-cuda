@@ -241,12 +241,14 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str]) -> str | 
     arrays = [item for item in code.get("arrays", ()) if may_be_kept(item["resource"], bound)]
     if "arrays" not in code:
         return published_native_block()
-    if not arrays and not code.get("leave") and not code.get("publish"):
+    through = code.get("through", ())
+    if not arrays and not through and not code.get("leave") and not code.get("publish"):
         return None
     condition = code.get("condition")
     # The access of a one-line IF belongs to its action where the condition reads none of the arrays: a
     # condition that is rarely true must not bring arrays back, nor end the stay on the device.
-    inner = condition is not None and not {item["name"].lower() for item in arrays} & set(code["condition_names"])
+    inner = condition is not None and not {item["name"].split("%", 1)[0].lower() for item in arrays} \
+        & set(code["condition_names"])
     if code.get("leave"):
         # Entries run somewhere inside these statements, beside host code that uses the same arrays: no
         # hand-over of arrays covers that. The values come back and stay until the application enters again.
@@ -259,9 +261,13 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str]) -> str | 
     # The opening statements of a construct take their access before the construct, and cannot hand
     # anything back after it.
     opening = code.get("kind") in _OPENING
-    # The fields of an array of derived type come back to its elements only with everything else.
+    # A field of the elements of an array of derived type that the statements only read is brought up
+    # to date by itself. Changed, or as part of its whole array, it comes back only with everything else.
+    fields = [item for item in arrays if item["field"]]
+    modes = {mode: [item for item in items if not item["field"]] for mode, items in modes.items()}
     precise = not code.get("publish") \
-        and all(not item["field"] and not _holds_fields(item["resource"], bound) for item in arrays) \
+        and all(item["access"] == "read" and item["rank"] == 1 and "object" in item for item in fields) \
+        and all(not _holds_fields(item["resource"], bound) for item in arrays if not item["field"]) \
         and not (modes["write"] and (code.get("leaves") or opening)) \
         and all(item["type"] == "real" for item in modes["release"]) \
         and all(len(item.get("exists", ())) <= 1 for item in arrays)
@@ -289,25 +295,59 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str]) -> str | 
         maybe = [item for item in arrays if item.get("exists") and item["access"] != "release"]
         when = {None: "fort_host",
                 **{id(item): f"fort_host{number}" for number, item in enumerate(maybe, 1)}}
-        body = [f"{margin}block", f"{margin}  use fort_resident_application, only: resident",
+        body = [f"{margin}block",
+                *([f"{margin}  use, intrinsic :: iso_c_binding, only: c_loc"] if through or fields else []),
+                f"{margin}  use fort_resident_application, only: resident",
                 # Module arrays that host procedures called from here use, under names of their own.
                 *(f"{margin}  use {item['use'][0]}, only: {item['name']} => {item['use'][1]}"
                   for item in arrays if item.get("use")),
                 f"{margin}  logical :: {', '.join(when.values())}",
+                *([f"{margin}  integer :: " + ", ".join(
+                    f"fort_t{axis}" for axis in range(1, max(item["rank"] for item in through) + 1))] if through else []),
                 f"{margin}  fort_host = {active}",
-                *(f"{margin}  {when[id(item)]} = {item['exists'][0]}({item['name']})" for item in maybe),
+                *(f"{margin}  {when[id(item)]} = {item['exists'][0]}({item.get('object', item['name'])})"
+                  for item in maybe),
                 *(f"{margin}  {when[id(item)]} = {when[id(item)]} .and. fort_host" for item in maybe)]
         # RELEASE takes the arrays themselves; the other two take their handles.
         body += [f"{margin}  if (fort_host"
                  + "".join(f" .and. {inquiry}({item['name']})" for inquiry in item.get("exists", ()))
                  + f") call resident%release_real({item['name']})" for item in modes["release"]]
         body += calls("observe", modes["read"], when) + calls("host_modify", modes["write"], when)
+        for item in fields:
+            objects, member = item["object"], item["name"].split("%", 1)[1]
+            body += [f"{margin}  if ({when[id(item)] if item.get('exists') else when[None]}) then",
+                     f"{margin}    if (size({objects}) > 0) call resident%observe_field("
+                     f"c_loc({objects}(lbound({objects}, 1))%{member}))",
+                     f"{margin}  end if"]
+        body += _lists_observed(through, margin + "  ")
         body += [] if opening else ["@ORIGINAL@"]
         body += calls("host_done", modes["write"], when)
         body += [f"{margin}end block"]
     if inner:
         body =[f"    if ({condition}) then", *[line.replace("@ORIGINAL@", "@ACTION@") for line in body], "    end if"]
     return "\n".join(body) + "\n"
+
+
+def _lists_observed(through: Iterable[Mapping[str, Any]], margin: str) -> list[str]:
+    """Bring up to date the fields that statements read through the lists of a table (``_through_tables``).
+
+    Every list of the table is asked: which of them the statements read is
+    theirs to decide. The domain knows a field by where its first value
+    stands, under whatever name an entry bound it.
+    """
+    lines: list[str] = []
+    for item in through:
+        axes = [f"fort_t{axis}" for axis in range(1, item["rank"] + 1)]
+        one = f"{item['table']}({', '.join(axes)})%{item['component']}"
+        lines += [f"{margin}if (fort_host) then",
+                  *(f"{margin}do {name} = lbound({item['table']}, {axis}), ubound({item['table']}, {axis})"
+                    for axis, name in reversed(list(enumerate(axes, 1)))),
+                  f"{margin}  if ({item['exists']}({one})) then",
+                  f"{margin}    if (size({one}) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%{item['field']}))",
+                  f"{margin}  end if",
+                  *(f"{margin}end do" for _name in axes),
+                  f"{margin}end if"]
+    return lines
 
 
 def _on_shared_lines(statements: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:

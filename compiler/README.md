@@ -644,10 +644,15 @@ that array. A statement in a branch of an IF construct or in a case of a
 SELECT CASE construct takes its access there, so a branch that is not taken
 costs nothing. The access of a one-line IF is taken inside its condition, and
 that of a host loop, or of several loops next to each other, only when one
-of them runs at all. Where arrays cannot be
-handed over one by one (a field of an array of derived type, or statements
-that control can leave before the arrays are handed back) all device values
-are published first. A call into host code that itself reaches selected
+of them runs at all. A field of the elements of an array of derived type
+that the statement only reads comes up to date by itself, also where the
+statement reaches it through the lists of a table (`faces(i, j)%points(k)%flux`,
+with a pointer or an allocatable `points` in each element of `faces`): every
+list of the table is asked, and the domain knows a field by where its first
+value stands, under whatever name an entry bound it. Where arrays cannot be
+handed over one by one (a statement that changes such a field or uses its
+array as a whole, or statements that control can leave before the arrays are
+handed back) all device values are published first. A call into host code that itself reaches selected
 procedures, and a loop statement that reads an array while entries run in the
 loop, end the stay on the device instead: the entries in there need the arrays
 where the host statement needs them too.
@@ -707,8 +712,8 @@ the whole application, so all those calls are in them. An array that no entry ke
 statement uses it. A dummy array counts whatever it
 is called, since the array it is associated with may be kept on the device
 under another name; the generated block asks the domain when it runs.
-An array of derived type counts when entries keep
-one of its fields; its values come back to its elements with everything else.
+A field of the elements of an array of derived type counts when an entry
+keeps it, and the array as a whole when entries keep one of its fields.
 
 A host procedure that is called without being followed may use arrays it is
 not handed: module arrays, or variables of the calling procedure where it is

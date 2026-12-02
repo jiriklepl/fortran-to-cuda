@@ -1644,3 +1644,65 @@ end module
     assert "publish" not in rest
     assert rest.index("resident%held(side)])") < rest.index("if (side(1) == 1) then") < rest.index("host_modify") \
         < rest.index("a(1) = a(2)") < rest.index("host_done") < rest.index("else if (side(2) == 2) then")
+
+
+def test_a_field_read_through_the_lists_of_a_table_is_brought_up_to_date(tmp_path):
+    source = tmp_path / "walls.f90"
+    source.write_text("""module walls
+implicit none
+type point
+integer :: zk
+real(8) :: ustar
+end type
+type list
+type(point), pointer :: points(:) => null()
+end type
+type(point), allocatable, target :: lower(:), upper(:)
+type(list) :: faces(2)
+contains
+subroutine fluxes()
+integer :: k
+do k = 1, size(lower)
+lower(k)%ustar = 2 * lower(k)%ustar * lower(k)%zk
+enddo
+do k = 1, size(upper)
+upper(k)%ustar = 3 * upper(k)%ustar
+enddo
+end subroutine
+real(8) function mean() result(res)
+integer :: i, k, n
+res = 0
+n = 0
+if (.not. any(lower%zk == 1)) return
+do i = 1, 2
+do k = 1, size(faces(i)%points)
+if (faces(i)%points(k)%zk == 1) then
+res = res + faces(i)%points(k)%ustar
+n = n + 1
+endif
+enddo
+enddo
+res = res / max(n, 1)
+end function
+end module
+""")
+    project = ResidentProject((source,), (Selection("all", ("walls::fluxes", "walls::mean")),))
+    result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    summary, = result["selections"]
+    # The entries keep the friction velocity of each array of points on the device. The mean reaches the
+    # same arrays through the pointers of a table, which no entry can bind: its loops stay on the host.
+    assert [region["procedure"] for region in summary["rejected"]] == ["walls::mean"]
+    mean = text[text.index("function mean"):]
+    # Each list of the table is asked for the two fields that the loops read, under whatever name an entry
+    # bound them; nothing else comes back.
+    assert "publish" not in mean
+    one = "faces(fort_t1)%points"
+    for field in ("ustar", "zk"):
+        assert f"if (size({one}) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%{field}))" in mean
+    # So is the one field that a condition reads of all the elements of an array.
+    assert mean.index("if (size(lower) > 0) call resident%observe_field(c_loc(lower(lbound(lower, 1))%zk))") \
+        < mean.index("any(lower%zk == 1)")
+    nest = mean[mean.index("any(lower%zk == 1)"):]
+    assert nest.index("do fort_t1 = lbound(faces, 1), ubound(faces, 1)") < nest.index(f"if (associated({one})) then") \
+        < nest.index("observe_field") < nest.index("do i = 1, 2") < nest.rindex("end block")

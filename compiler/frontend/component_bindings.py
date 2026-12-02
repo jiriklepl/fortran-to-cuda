@@ -144,6 +144,25 @@ def _typename(dtype: Base | str) -> str | None:
     return match.group(1) if match else None
 
 
+def member_of(analysis: SourceEffects, scope: Scope, dtype: Base | str, member: str
+              ) -> tuple[str, frozenset[str], int, Scope] | None:
+    """A component of a derived type: its type, attributes and rank, and the scope that defines the type.
+
+    None where the sources do not say. Unlike a binding, this is also there
+    for a pointer or an allocatable component.
+    """
+    typename = _typename(dtype)
+    schema = _schema(analysis, scope, typename) if typename else None
+    declaration = schema.members.get(member) if schema is not None and not schema.reason else None
+    if schema is None or declaration is None:
+        return None
+    declared, attributes, entity = declaration
+    flags = frozenset(str(item).split("(")[0].strip().lower() for item in attributes)
+    shape = entity.items[1] if entity.items[1] is not None else next(
+        (item for item in attributes if str(item).lower().startswith("dimension")), None)
+    return str(declared).lower(), flags, 0 if shape is None else str(shape).count(",") + 1, schema.scope
+
+
 def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, member: str, node: Base, *,
                    consumer_scope: Scope) -> tuple[Binding, Scope]:
     from compiler.frontend.source_effects import Binding

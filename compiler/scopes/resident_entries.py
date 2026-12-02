@@ -32,7 +32,7 @@ from fparser.two.Fortran2003 import (
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.call_bindings import resolve_original_call
-from compiler.frontend.component_bindings import ComponentAccess, component_access
+from compiler.frontend.component_bindings import ComponentAccess, component_access, member_of
 from compiler.frontend.source_effects import Binding, Routine, Scope, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
@@ -650,10 +650,19 @@ def _array_uses(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
             try:
                 access = component_access(analysis, routine.scope, ref)
             except CompilationError:
-                access = None
+                # ``objects%field``: the field of every element, which is the same array as that of one.
+                access = _whole_field(analysis, routine, ref)
+                if access is not None:
+                    moved.add(id(ref.items[0]))
             if access is not None and access.binding.rank and getattr(access.root_binding, "rank", 0) == 0:
                 arrays[access.binding.root] = access.binding
                 elsewhere.add(access.binding.root)
+            elif access is not None and "element_field" in access.binding.attributes:
+                # One field of the elements of an array of derived type: that field, not the whole array.
+                arrays[access.binding.root] = access.binding
+                elsewhere.add(access.binding.root)
+                first = ref.items[0]
+                moved.add(id(first.items[0] if kind_of(first) == "Part_Ref" else first))
         for name in walk(node, Name):
             binding = analysis._binding(routine.scope, name)
             if binding is not None and binding.rank and id(name) not in inquired | moved and id(name) not in others:
@@ -661,6 +670,59 @@ def _array_uses(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
                 if id(name) not in passed:
                     elsewhere.add(binding.root)
     return arrays, calls, elsewhere, written & set(arrays), released & set(arrays)
+
+
+def _through_tables(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
+                    ) -> tuple[list[dict[str, Any]], bool]:
+    """The fields that statements reach through an array component of an element of an array of derived type.
+
+    ``faces(i, j)%points(k)%flux``: each element of ``faces`` has a list of
+    points of its own, which a pointer associates with an array or which is
+    allocated for it. Such a list is an array of derived type like any
+    other, and an entry elsewhere may keep its fields on the device under the
+    name of the array it is. Returns one record per such field, with the
+    array, its rank, the component and whether that is associated or
+    allocated; and whether the statements assign one, which no hand-over of
+    a single array covers.
+    """
+    found: dict[tuple[str, str, str], dict[str, Any]] = {}
+    assigned = False
+    for node in nodes:
+        targets = {id(statement.items[0]) for statement in walk(node, Assignment_Stmt)}
+        for reference in walk(node, Data_Ref):
+            parts = reference.items
+            if len(parts) != 3 or kind_of(parts[0]) != "Part_Ref" or kind_of(parts[0].items[0]) != "Name" \
+                    or kind_of(parts[1]) != "Part_Ref" or kind_of(parts[1].items[0]) != "Name" \
+                    or kind_of(parts[2]) != "Name":
+                continue
+            table = analysis._binding(routine.scope, parts[0].items[0])
+            if table is None or not table.rank:
+                continue
+            component = member_of(analysis, table.declaring_scope or routine.scope, table.dtype,
+                                  str(parts[1].items[0]).lower())
+            if component is None or component[2] != 1 or not component[1] & {"pointer", "allocatable"}:
+                continue
+            field = member_of(analysis, component[3], component[0], str(parts[2]).lower())
+            if field is None or field[2] or not re.match(r"(real|integer|logical|double)", field[0]):
+                continue
+            key = str(parts[0].items[0]).lower(), str(parts[1].items[0]).lower(), str(parts[2]).lower()
+            found[key] = {"table": str(parts[0].items[0]), "rank": table.rank, "component": key[1], "field": key[2],
+                          "exists": "associated" if "pointer" in component[1] else "allocated"}
+            assigned = assigned or id(reference) in targets
+    return [found[key] for key in sorted(found)], assigned
+
+
+def _whole_field(analysis: SourceEffects, routine: Routine, reference: Base) -> ComponentAccess | None:
+    """What ``objects%field`` accesses, for a rank-one array of derived type and a field of its elements."""
+    if len(reference.items) != 2 or any(kind_of(item) != "Name" for item in reference.items):
+        return None
+    binding = analysis._binding(routine.scope, reference.items[0])
+    if binding is None or binding.rank != 1:
+        return None
+    try:
+        return component_access(analysis, routine.scope, Data_Ref(f"{reference.items[0]}(1) % {reference.items[1]}"))
+    except CompilationError:
+        return None
 
 
 def _whole_part(binding: Binding | None, reference: Base) -> bool:
@@ -1408,8 +1470,11 @@ def _touched(arrays: Mapping[str, Binding], written: Collection[str], released: 
              "rank": binding.rank, "field": hasattr(binding, "component_object"),
              # All the code does with the array is pass it whole to procedures.
              "handed": root not in elsewhere,
-             # What must hold for the array to exist when the statements start.
-             "exists": sorted(_EXISTS[name] for name in binding.attributes if name in _EXISTS),
+             # What must hold for the array to exist when the statements start: for a field of the
+             # elements of an array of derived type, of that array.
+             **({"object": binding.component_object.name} if "element_field" in binding.attributes else {}),
+             "exists": sorted(_EXISTS[name] for name in getattr(binding, "component_object", binding).attributes
+                              if name in _EXISTS),
              "access": "release" if root in released else "write" if root in written else "read"}
             for root, binding in sorted(arrays.items())]
 
@@ -1598,8 +1663,10 @@ class _ProcedureExport:
                 # A private array, or one a local name hides: it cannot be named here.
                 item["unnameable"] = True
             reached.append(item)
+        through, assigned = _through_tables(self.analysis, self.routine, nodes)
         return {"arrays": _touched(arrays, written, released, elsewhere), "calls": sorted(calls - {"$opaque"}),
-                **({"reached": reached} if reached else {}), **({"opaque": True} if "$opaque" in calls else {})}
+                **({"reached": reached} if reached else {}), **({"through": through} if through else {}),
+                **({"opaque": True} if "$opaque" in calls or assigned else {})}
 
     def host_code(self, nodes: Sequence[Base]) -> dict[str, Any]:
         """How a nest that stays on the host touches arrays, for the access it then needs; {} if unknown."""
@@ -1614,7 +1681,7 @@ class _ProcedureExport:
         if self.splitting is not None and not outer:
             return
         used = self.uses(nodes)
-        if used["arrays"] or used.get("reached") or used.get("opaque"):
+        if used["arrays"] or used.get("reached") or used.get("opaque") or used.get("through"):
             first = min(statement_span(node)[0] for node in nodes)
             last = max(statement_span(node)[1] for node in nodes)
             text = " ".join(" ".join(str(node).split()) for node in nodes)

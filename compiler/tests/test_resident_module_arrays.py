@@ -155,7 +155,7 @@ def test_an_entry_binds_a_renamed_module_array_under_the_name_its_nest_uses(prep
     assert "lbound(w,1)" in step
 
 
-def test_host_code_that_uses_a_list_whose_fields_are_kept_gets_every_value_back(tmp_path):
+def test_host_code_that_reads_a_field_of_a_list_gets_that_field_and_one_that_changes_it_every_value(tmp_path):
     source = tmp_path / "walls.f90"
     source.write_text("""module walls
 type point
@@ -175,6 +175,7 @@ enddo
 n = n + 1
 total = points(1)%flux
 call show(total)
+points(1)%flux = 0
 end subroutine
 subroutine show(total)
 real(8), intent(inout) :: total
@@ -186,14 +187,20 @@ end module
                      fortran=required_fortran())
     # The statement of the procedure itself, and the one of the procedure it calls, which is followed.
     assert [(item["procedure"], item["text"], item["arrays"]) for item in record["audit"]] == [
-        ("walls::relax", "total = points(1) % flux", ["points"]),
-        ("walls::show", "total = total + points(2) % flux", ["points"])]
+        ("walls::relax", "total = points(1) % flux", ["points%flux"]),
+        ("walls::relax", "points(1) % flux = 0", ["points%flux"]),
+        ("walls::show", "total = total + points(2) % flux", ["points%flux"])]
     text = Path(record["sources"][0]["resident"]).read_text()
-    # The device has the newest values of the field; they come back to the elements with a publication.
+    # The device has the newest values of the field. A statement that reads them gets the field, which the
+    # domain knows by where its first value stands; nothing else comes back.
     tail = text[text.index("n = n + 1"):]
-    assert tail.count("if (resident%active) call resident%publish()") == 2
-    assert tail.index("publish()") < tail.index("total = points(1)%flux") < tail.index("call show(total)") \
-        < tail.rindex("publish()") < tail.index("total = total + points(2)%flux")
+    asked = "if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points, 1))%flux))"
+    assert tail.count(asked) == 2
+    assert tail.index("fort_host1 = allocated(points)") < tail.index(asked) < tail.index("total = points(1)%flux") \
+        < tail.index("call show(total)") < tail.rindex(asked) < tail.index("total = total + points(2)%flux")
+    # A statement that changes them cannot hand the one field back: every value comes back first.
+    assert tail.count("if (resident%active) call resident%publish()") == 1
+    assert tail.index("call show(total)") < tail.index("publish()") < tail.index("points(1)%flux = 0")
 
 
 KINDS = """module flow

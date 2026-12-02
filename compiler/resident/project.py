@@ -309,8 +309,10 @@ def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str,
             # What the code reaches is not all known, or cannot be named here: every value comes back first.
             return arrays, "publish", kept
         if not arrays:
-            return None
-        if all(item["handed"] for item in kept) and code["calls"] and all(covered(call) for call in code["calls"]):
+            # The fields it reaches through the lists of a table are asked for where the statements stand.
+            return ([], "arrays", []) if code.get("through") else None
+        if all(item["handed"] for item in kept) and code["calls"] and all(covered(call) for call in code["calls"]) \
+                and not code.get("through"):
             return None
         # A call into host code that itself reaches selected procedures cannot simply be given the
         # arrays: the entries in there need them on the device. Nor can a loop statement that reads an
