@@ -271,6 +271,7 @@ directives. They are comments, so the same source still builds natively:
 |---|---|
 | `!$fort enter [budget(<bytes>)] [if(<condition>)] [device(<n>)]` | Start keeping values on the device, unless that is already the case |
 | `!$fort leave` | Bring every value back to the host and stop |
+| `!$fort stay [budget(<bytes>)] [if(<condition>)] [device(<n>)]` … `!$fort end stay` | Keep values on the device for the part of the computation between the two, unless they already are: then neither does anything |
 | `!$fort close` | Also free the device state; run it before the arrays are deallocated |
 | `!$fort publish [if(<condition>)]` | Bring every value back and forget the device copies, before host code whose accesses are not known |
 | `!$fort observe(<arrays>) [if(<condition>)]` | Bring the named arrays back and keep their device copies, for host code that reads them |
@@ -294,12 +295,30 @@ A directive between two nests ends their shared entry, and a nest with a
 directive inside it is left to the host. An application that cannot carry
 directives in its own source passes `edit(texts)` to the project: it gets
 every source after the entry calls are in place, returns the ones it changed
-and may add new ones. An application with residency state of its own (a
-device solver, persistent work arrays) names its domain object with
-`ResidentDomain`, and lists in `held` the arrays its domain binds itself, which
-entries then take by handle; the default domain is the runtime's
-`fort_resident_application` module. `rewrites` applies the compiler's loop
-rewrites, or the application's own functions, to a source before export.
+and may add new ones. `rewrites` applies the compiler's loop rewrites, or the
+application's own functions, to a source before export.
+
+Device code that is no entry, such as a library's solver, works on the same
+arrays through the domain, which is the runtime's `fort_resident_application`
+module unless the project names another:
+
+- it binds each array like an entry does (`domain%bind`), and runs through
+  the runtime's external call (`fort_scope_external_execute_v1`) with what it
+  reads and writes of each, so that the runtime brings the values there
+  first and knows what changed;
+- device memory of its own counts against the domain's budget as a workspace
+  (`fort_scope_domain_workspace_reserve_v1`, sized within
+  `domain%unclaimed()`);
+- `domain%at_close(procedure)` has the domain call it once before it closes,
+  with every value back on the host, to free what it holds on the device.
+
+`benchmarks/elmm/sources/device_poisson.f90` is such code, for a Poisson
+solver, in Fortran alone. A part of the computation that is to stay on the
+device whether or not a longer stay surrounds it stands between `!$fort stay`
+and `!$fort end stay`; its host code keeps the threads it has. An application
+with residency state of its own names its domain object with
+`ResidentDomain`, and lists in `held` the arrays its domain binds itself,
+which entries then take by handle.
 
 The same project can be described in TOML, together with what surrounds it:
 

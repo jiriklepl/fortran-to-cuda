@@ -7,6 +7,8 @@ them. They are comments, so the same source builds natively unchanged.
 
     !$fort enter [budget(<bytes>)] [if(<condition>)] [device(<ordinal>)]
     !$fort leave
+    !$fort stay [budget(<bytes>)] [if(<condition>)] [device(<ordinal>)]
+    !$fort end stay
     !$fort close
     !$fort publish [if(<condition>)]
     !$fort observe(<array>[, <array>...]) [if(<condition>)]
@@ -17,7 +19,11 @@ them. They are comments, so the same source builds natively unchanged.
 
 ``enter`` starts keeping values on the device unless that is already the case;
 without ``budget`` the domain may use what the device has free at that point.
-``leave`` brings every value back and stops. ``close`` also frees the device
+``leave`` brings every value back and stops. ``stay`` and ``end stay`` do both
+for a part of the computation: values are kept on the device from one to the
+other unless they already are, and then neither does anything, so that the
+part can stand inside a longer stay as well as on its own. Its host code keeps
+the threads it has. ``close`` also frees the device
 state and must run before the bound arrays are deallocated at program end.
 ``publish`` brings every value back to the host and forgets the device copies:
 put it before host code whose accesses are not known. ``observe`` brings back
@@ -25,8 +31,8 @@ only the named arrays and keeps their device copies, for host code that reads
 them. One field of an array of derived type is named ``objects(:)%field``. ``release`` retires a temporary's device copy without bringing it back,
 before the temporary is deallocated. ``active`` sets a logical variable to
 whether values are on the device now, for source that does something else in
-that case. Every other directive except ``enter`` and ``close`` does nothing
-while values are not on the device.
+that case. Every other directive except ``enter``, ``stay`` and ``close`` does
+nothing while values are not on the device.
 
 The last two generate no code. ``host`` inside a loop nest says the nest is
 host code that takes care of its own access, so it is neither compiled nor
@@ -45,6 +51,7 @@ from compiler.scopes.segments import FORT_LINE, parse_license
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:%[A-Za-z][A-Za-z0-9_]*)*\Z")
 _FIELD = re.compile(r"([A-Za-z][A-Za-z0-9_]*)\s*\(\s*:\s*\)\s*%\s*([A-Za-z][A-Za-z0-9_]*)\Z")
 _CLAUSES: dict[str, set[str]] = {"enter": {"budget", "if", "device"}, "leave": set(), "close": set(), "publish": {"if"},
+                                 "stay": {"budget", "if", "device"}, "end stay": set(),
                                  "observe": {"if"}, "release": set(), "active": set()}
 _ARGUMENTS = {"observe", "release", "active"}
 
@@ -80,6 +87,8 @@ def _clauses(text: str, line: int) -> tuple[str, list[str], dict[str, str | None
         words.append((word, value))
     if not words:
         raise ValueError(f"Empty residency directive on line {line}")
+    if words == [("end", None), ("stay", None)]:
+        words = [("end stay", None)]
     (name, arguments), clauses = words[0], dict(words[1:])
     if name not in _CLAUSES:
         raise ValueError(f"Unknown residency directive on line {line}: {name}")
@@ -117,6 +126,13 @@ def _generate(name: str, names: Sequence[str], clauses: Mapping[str, str | None]
                       binding=True)
     if name == "leave":
         return _block(indent, domain, [f"if ({this}%active) call {this}%end_epoch()"])
+    if name == "stay":
+        budget = f", int({clauses['budget']}, c_size_t)" if "budget" in clauses else ""
+        wanted = f"({condition})" if condition else ".true."
+        return _block(indent, domain,
+                      [f"call {this}%begin_stay({wanted}, int({clauses.get('device', '0')}, c_int){budget})"], binding=True)
+    if name == "end stay":
+        return _block(indent, domain, [f"call {this}%end_stay()"])
     if name == "close":
         return _block(indent, domain, [f"call {this}%close()"])
     if name == "publish":

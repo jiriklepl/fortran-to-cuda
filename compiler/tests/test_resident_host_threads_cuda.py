@@ -1,4 +1,8 @@
-"""An epoch narrows the OpenMP team to FORT_RESIDENT_HOST_THREADS and gives the count back when it ends."""
+"""An epoch narrows the OpenMP team to FORT_RESIDENT_HOST_THREADS and gives the count back when it ends.
+
+A stay for a part of the computation is an epoch that keeps the team, and what
+registered with the domain is told when it closes.
+"""
 import os
 import shutil
 import subprocess
@@ -39,7 +43,31 @@ program test
   ! An epoch during which the host still does its parallel work keeps the team.
   call owner%begin_epoch(0_c_int,1048576_c_size_t,keep_team=.true.)
   print '(a,i0)', 'kept ', omp_get_max_threads()
+  call owner%end_epoch()
+  call owner%at_close(told)
+  call owner%at_close(told)
+  ! A stay that is not wanted begins nothing, and its end ends nothing.
+  call owner%begin_stay(.false.,0_c_int)
+  print '(a,l1)', 'unwanted ', owner%active
+  call owner%end_stay()
+  ! A stay inside a stay lasts as long as the outer one, which keeps the team.
+  call owner%begin_stay(.true.,0_c_int)
+  call owner%begin_stay(.false.,0_c_int)
+  call owner%end_stay()
+  print '(a,l1,1x,i0)', 'inner ', owner%active, omp_get_max_threads()
+  call owner%end_stay()
+  print '(a,l1)', 'after ', owner%active
+  ! Inside an epoch that something else began, a stay neither begins nor ends anything.
+  call owner%begin_epoch(0_c_int)
+  call owner%begin_stay(.true.,0_c_int)
+  call owner%end_stay()
+  print '(a,l1)', 'epoch ', owner%active
   call owner%close()
+contains
+  subroutine told(domain)
+    class(resident_domain), intent(inout) :: domain
+    print '(a,l1)', 'closing ', domain%active
+  end subroutine
 end program
 '''
 
@@ -82,10 +110,12 @@ def test_the_team_is_narrowed_only_while_the_epoch_lasts(tmp_path):
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.split() == [*["inside", "2", "outside", "4"] * 2, "kept", "4"]
+    # What registered twice is told once, after the epoch that the close ended.
+    stays = ["unwanted", "F", "inner", "T", "4", "after", "F", "epoch", "T", "closing", "F"]
+    assert result.stdout.split() == [*["inside", "2", "outside", "4"] * 2, "kept", "4", *stays]
     # Without the variable, or with a count that would widen the team, nothing changes.
-    assert teams(None).stdout.split() == [*["inside", "4", "outside", "4"] * 2, "kept", "4"]
-    assert teams("9").stdout.split() == [*["inside", "4", "outside", "4"] * 2, "kept", "4"]
+    assert teams(None).stdout.split() == [*["inside", "4", "outside", "4"] * 2, "kept", "4", *stays]
+    assert teams("9").stdout.split() == [*["inside", "4", "outside", "4"] * 2, "kept", "4", *stays]
     refused = teams("none")
     assert refused.returncode != 0
     assert "FORT_RESIDENT_HOST_THREADS must be a positive integer" in refused.stderr

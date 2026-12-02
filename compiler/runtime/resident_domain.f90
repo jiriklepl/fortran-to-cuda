@@ -54,6 +54,11 @@ module fort_resident_domain
     real(c_double), pointer :: doubles(:)=>null()
   end type
 
+  ! What is to run when the domain closes (see at_close).
+  type :: closing_hook
+    procedure(closing), pointer, nopass :: run=>null()
+  end type
+
   type :: resident_domain
     integer(c_int64_t) :: domain=0, context=0, generation=0
     ! Advances whenever host code may have changed bound values: at every
@@ -63,6 +68,9 @@ module fort_resident_domain
     logical :: active=.false.
     ! The team size to give back when the epoch ends, if the epoch narrowed it.
     integer, private :: outer_threads=0
+    ! How many stays for a part of the computation are open, the one that began the epoch first.
+    integer, private :: stays=0
+    type(closing_hook), allocatable, private :: hooks(:)
     type(registered_storage), allocatable, private :: storage(:)
     ! Where a tolerant binding was declined, each place once: its report was made.
     character(len=96), allocatable, private :: declined_origins(:)
@@ -77,6 +85,9 @@ module fort_resident_domain
     type(work_integer32_3_slot), allocatable, private :: work3_i32(:)
   contains
     procedure :: begin_epoch
+    procedure :: begin_stay
+    procedure :: end_stay
+    procedure :: at_close
     procedure :: unclaimed
     procedure :: register_storage
     procedure :: bind_real32
@@ -113,6 +124,13 @@ module fort_resident_domain
     procedure :: end_epoch
     procedure :: close
   end type
+
+  abstract interface
+    subroutine closing(domain)
+      import :: resident_domain
+      class(resident_domain), intent(inout) :: domain
+    end subroutine
+  end interface
 contains
   subroutine resident_require(status)
     integer(c_int), intent(in) :: status
@@ -193,6 +211,49 @@ contains
       if (keep_team) return
     endif
     call narrow_team(self)
+  end subroutine
+
+  ! A stay for a part of the computation: values are kept on the device from
+  ! here to the matching end_stay, unless they already are, and then neither
+  ! does anything. Without wanted, nothing begins here either. The host goes on
+  ! with its parallel work around such a part, so its team is left as it is.
+  subroutine begin_stay(self, wanted, device, budget)
+    class(resident_domain), intent(inout) :: self
+    logical, intent(in) :: wanted
+    integer(c_int), intent(in) :: device
+    integer(c_size_t), optional, intent(in) :: budget
+    if (self%stays > 0) then
+      self%stays = self%stays + 1
+    else if (wanted .and. .not. self%active) then
+      call self%begin_epoch(device,budget,keep_team=.true.)
+      self%stays = 1
+    endif
+  end subroutine
+
+  subroutine end_stay(self)
+    class(resident_domain), intent(inout) :: self
+    if (self%stays == 0) return
+    self%stays = self%stays - 1
+    if (self%stays == 0 .and. self%active) call self%end_epoch()
+  end subroutine
+
+  ! Device state that is not the domain's but lives on its device and within
+  ! its budget, such as a library's solver, has to go before the domain does.
+  ! run is called once when the domain closes, with every value back on the
+  ! host and all queued work through.
+  subroutine at_close(self, run)
+    class(resident_domain), intent(inout) :: self
+    procedure(closing) :: run
+    type(closing_hook), allocatable :: hooks(:)
+    integer :: i
+    if (.not. allocated(self%hooks)) allocate(self%hooks(0))
+    do i=1,size(self%hooks)
+      if (associated(self%hooks(i)%run,run)) return
+    enddo
+    allocate(hooks(size(self%hooks)+1))
+    hooks(:size(self%hooks))=self%hooks
+    hooks(size(hooks))%run=>run
+    call move_alloc(hooks,self%hooks)
   end subroutine
 
   ! The part of the budget that nothing claims now: the cap to give a library
@@ -1006,6 +1067,8 @@ contains
     endif
     call self%publish()
     self%active=.false.
+    ! However the epoch ends, the stays that it was for are over.
+    self%stays=0
     !$ if (self%outer_threads > 0) call omp_set_num_threads(self%outer_threads)
     self%outer_threads = 0
   end subroutine
@@ -1015,6 +1078,13 @@ contains
     integer :: i
     if (self%domain == 0) return
     call self%end_epoch()
+    if (allocated(self%hooks)) then
+      call resident_require(fort_scope_wait(self%context))
+      do i=1,size(self%hooks)
+        call self%hooks(i)%run(self)
+      enddo
+      deallocate(self%hooks)
+    endif
     if (allocated(self%work3_f32)) then
       do i=1,size(self%work3_f32)
         call resident_require(fort_scope_discard_v1(self%context,self%work3_f32(i)%handle))

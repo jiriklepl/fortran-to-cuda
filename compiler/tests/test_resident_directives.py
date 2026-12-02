@@ -60,6 +60,26 @@ def test_leave_close_and_publish_act_on_the_whole_domain():
     assert "if (flow%active .and. (count > 0)) call flow%publish()" in expand("!$fort publish if(count > 0)")[0]
 
 
+def test_a_stay_is_for_a_part_of_the_computation_and_stands_inside_a_longer_one():
+    block, records = expand("    !$fort stay if(solvable()) device(gpu)")
+    # Whether anything begins is the domain's to decide: it counts the stays that are open.
+    assert block == ("    block\n"
+                     "      use, intrinsic :: iso_c_binding\n"
+                     "      use my_state, only: flow\n"
+                     "      call flow%begin_stay((solvable()), int(gpu, c_int))\n"
+                     "    end block\n")
+    assert records == [{"line": 2, "directive": "stay", "arrays": [], "clauses": {"if": "solvable()", "device": "gpu"}}]
+    assert "  call flow%begin_stay(.true., int(0, c_int), int(1024, c_size_t))\n" in expand("!$fort stay budget(1024)")[0]
+    block, records = expand("  !$fort end stay")
+    assert "    call flow%end_stay()\n" in block
+    assert records[0]["directive"] == "end stay"
+    for line, message in (("!$fort end", "Unknown residency directive on line 2: end"),
+                          ("!$fort end stay if(x)", "Unknown residency directive on line 2: end"),
+                          ("!$fort stay(a)", "takes no arguments")):
+        with pytest.raises(ValueError, match=message):
+            expand(line)
+
+
 def test_observe_binds_the_named_arrays_and_keeps_their_device_copies():
     block, records = expand("  !$fort observe(U, state%pressure) if(mode == 2)")
     assert block == ("  block\n"
