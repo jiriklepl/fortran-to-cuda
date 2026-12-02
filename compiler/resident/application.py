@@ -28,7 +28,8 @@ of an input tree)::
     sources = ["elmm:src/*.f90", ...]      # what the compiler reads: files, or patterns of file names
     exclude = ["elmm:src/*-inc.f90"]       # what of the patterns' files is no source
     program = "elmm:src/main.f90"          # the one of them that is the main program: in no library
-    addressable = ["elmm:src/a.f90", ...]  # sources whose own arrays get the TARGET a binding needs
+    addressable = ["elmm:src/a.f90", ...]  # the only sources whose own arrays get the TARGET a binding needs;
+                                           # without the key, those of every source
 
     [domain]                               # the residency domain (see ResidentDomain)
     module = "..."; object = "..."; check = "..."; prefix = "rk"
@@ -183,7 +184,8 @@ class Application:
     variants: dict[str, tuple[str, ...]]
     sources: tuple[str, ...]
     program: str
-    addressable: tuple[str, ...]
+    # None for every source.
+    addressable: tuple[str, ...] | None
     # None for an application that keeps no residency state of its own (see ``DEFAULT_DOMAIN``).
     domain: ResidentDomain | None
     held: dict[tuple[str, str], str]
@@ -333,7 +335,7 @@ def load(path: Path) -> Application:
         raise ValueError("Executables name program edits that are not described: " + ", ".join(sorted(unknown)))
     application = Application(
         root, value["name"], inputs, variants, tuple(value["sources"]), value["program"],
-        tuple(value.get("addressable", ())), domain, held, tuple(selections),
+        tuple(value["addressable"]) if "addressable" in value else None, domain, held, tuple(selections),
         {name: tuple(items) for name, items in value.get("rewrites", {}).items()},
         tuple(_edit(table, root, "patch") for table in value.get("patch", ())),
         tuple(_edit(table, root, "rewrite") for table in value.get("rewrite", ())),
@@ -342,7 +344,7 @@ def load(path: Path) -> Application:
     # Where patterns stand for sources, the files they stand for are known when the inputs are.
     if application.program not in application.sources and not any(map(_is_pattern, application.sources)):
         raise ValueError("The program is one of the sources: " + application.program)
-    unknown = application.inputs_of((*application.sources, *application.addressable,
+    unknown = application.inputs_of((*application.sources, *(application.addressable or ()),
                                      *build.include, *build.extra, *build.source_options)) - set(inputs)
     if unknown:
         raise ValueError("Paths name inputs that are not described: " + ", ".join(sorted(unknown)))
@@ -553,7 +555,8 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
         raise ValueError(f"Unknown variant {variant!r}: expected one of " + ", ".join(application.variants))
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
-    needed = application.inputs_of((*application.sources, *application.addressable, *application.build.include))
+    needed = application.inputs_of((*application.sources, *(application.addressable or ()),
+                                    *application.build.include))
     paths, records = snapshot_inputs(application, given, directory / "application", needed)
     sources = _sources(application, paths)
     program = _resolve(application.program, paths, application.root)
@@ -603,7 +606,8 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
         sources=tuple(sources), selections=application.selections, defines=application.variants[variant],
         include=tuple(_resolve(name, paths, application.root) for name in application.build.include),
         domain=application.domain or DEFAULT_DOMAIN, rewrites=rewrites, edit=edit if application.edits else None, held=application.held,
-        addressable=tuple(_resolve(name, paths, application.root) for name in application.addressable))
+        addressable=None if application.addressable is None else tuple(
+            _resolve(name, paths, application.root) for name in application.addressable))
     prepared = prepare_project(project, directory / "resident", fortran=fortran, jobs=jobs)
     for row in prepared["selections"]:
         print("Generated", row["label"], row["entries"], "entries covering", row["nests"], "source nests", flush=True)

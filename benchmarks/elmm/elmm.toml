@@ -28,35 +28,6 @@ exclude = [
 ]
 program = "elmm:src/main.f90"
 
-# The sources whose arrays an entry or a residency block binds.
-addressable = [
-    "elmm:src/parameters.f90",
-    "elmm:src/arrayutilities.f90",
-    "elmm:src/subgrid.f90",
-    "elmm:src/dynamics.f90",
-    "elmm:src/momentum_diffusion.f90",
-    "elmm:src/advection.f90",
-    "elmm:src/scalarboundaries.f90",
-    "elmm:src/boundaries.f90",
-    "elmm:src/tsteps.f90",
-    "elmm:src/linearforcing.f90",
-    "elmm:src/volumesources.f90",
-    "elmm:src/sponge.f90",
-    "elmm:src/tiling.f90",
-    "elmm:src/filters.f90",
-    "elmm:src/wallmodels.f90",
-    "elmm:src/advection_variable_z.f90",
-    "elmm:src/water_thermodynamics.f90",
-    "elmm:src/scalar_diffusion.f90",
-    "elmm:src/pressure.f90",
-    "elmm:src/main.f90",
-    "elmm:src/outputs.f90",
-    "elmm:src/frames_common.f90",
-    "elmm:src/vtkframes.f90",
-    "elmm:src/frames.f90",
-    "elmm:src/surfacemapframes.f90",
-]
-
 # The head of ELMM's branch compact-filters on 2026-11-23, 515 commits after its master (ddb426f, 2026-10-02),
 # and the PoisFFT master it needs.
 [inputs.elmm]

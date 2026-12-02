@@ -5,7 +5,6 @@
 name = "{name}"
 sources = ["polybench:{path}"]
 program = "polybench:{path}"
-addressable = ["polybench:{path}"]
 
 [inputs.polybench]
 url = "{url}"
