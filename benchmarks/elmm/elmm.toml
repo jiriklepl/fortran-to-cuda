@@ -84,6 +84,8 @@ procedures = [
     "*::momentumdiffusion_4ord_5point",
     "*::boundviscosity",
     "*::add_3d",
+    "*::assign_3d",
+    "*::add_multiplied_3d",
     "*::set_3d",
     "*::set_int_3d",
     "*::multiply_3d",
@@ -166,6 +168,30 @@ procedures = [
     "*::resistanceforce",
     "*::resistanceforce::apply",
     "*::rayleigh_damping_uvw",
+]
+
+# What a step does with the scalars it carries (temperature, moisture, passive scalars): their Runge-Kutta
+# stages, advection, diffusion and volume sources. A configuration without scalars runs none of it.
+[[selection]]
+label = "scalars"
+procedures = [
+    "*::scalarrk3",
+    "*::scalarrk3::scalarextra",
+    "*::scalarrk3::temperatureextra",
+    "*::scalarrk3::moistureextra",
+    "*::scalarrkstage",
+    "*::advscalar",
+    "*::kappascalar",
+    "*::kappascalar_4ord",
+    "*::scalardiffusion_nobranch",
+    "*::scalardiffusion_4ord_5point",
+    "*::computetdiff",
+    "*::commonbase",
+    "*::scalarvolumesources",
+    "*::fluxkernel",
+    "*::variablefluxkernel",
+    "*::temperaturevolumesources",
+    "*::moisturevolumesources",
 ]
 
 # The wall model: the eddy viscosity and friction velocity at the wall points, and the wall fluxes of

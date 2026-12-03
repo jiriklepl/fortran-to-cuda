@@ -101,9 +101,14 @@ What the description contains:
   it stands. The selections cover what the step runs in a channel with
   periodic sides, with and without the explicit filter, the Coriolis force
   and the fourth-order advection; there nothing travels within a step.
-  Another configuration pays for what its host code moves. A passive scalar,
-  whose procedures are not selected, makes the run slower than the native
-  one; the audit of the preparation says which statements to select for it.
+  Another configuration pays for what its host code moves; the audit of the
+  preparation says which statements to select for it. The procedures of the
+  scalars (temperature, moisture, passive scalars) are selected as well, but
+  a step that carries a scalar is not free of travel yet: the scalar arrays
+  come back to the host a few times a stage, because some procedures bind
+  the arrays of all scalars and others one scalar's part of them, and the
+  flux loops of the scalar advection in y and z run most of their
+  iterations one after another on the device.
 
   Each preparation writes what it made of them into its `prepared.json`
   (`yields`): how many loop nests of each procedure entries cover, how many
