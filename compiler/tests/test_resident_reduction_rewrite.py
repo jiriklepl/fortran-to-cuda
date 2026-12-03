@@ -146,6 +146,64 @@ def test_a_single_loop_and_a_function_result_take_the_short_form():
     assert "!$fort" not in expanded
 
 
+LISTED = """module walls
+  implicit none
+  type point
+    real(8) :: flux
+  end type
+  type face
+    type(point), pointer :: points(:)
+  end type
+  type(face) :: faces(6, 2)
+  real(8), allocatable :: plain(:,:)
+contains
+  real(8) function through() result(total)
+    integer :: i, j, k
+    total = 0
+    !$fort reduction(+: total)
+    do j = 1, 2
+      do i = 1, 6
+        do k = 1, size(faces(i, j)%points)
+          total = total + faces(i, j)%points(k)%flux
+        end do
+      end do
+    end do
+  end function through
+
+  real(8) function whole() result(total)
+    integer :: i, k
+    total = 0
+    !$fort reduction(+: total)
+    do i = 1, size(plain, 2)
+      do k = 1, size(plain, 1)
+        total = total + plain(k, i)
+      end do
+    end do
+  end function whole
+end module walls
+"""
+
+
+def test_loops_that_only_choose_the_array_stay_around_the_sum_over_it():
+    text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
+    assert [(record["procedure"], record["variables"]) for record in records] == [
+        ("walls::through", ["total"]), ("walls::whole", ["total"])]
+    through = text[text.index("function through"):text.index("end function through")]
+    # Each element of faces has a list of its own: the host goes from list to list, and the sum over one list
+    # is what the device takes, once for each.
+    order = ["do j = 1, 2\n", "do i = 1, 6\n", "fort_red1_wide = -1\n",
+             "fort_red1_n1 = max(0, ((SIZE(faces(i, j) % points)) - fort_red1_l1 + fort_red1_s1) / fort_red1_s1)\n",
+             "fort_red1_a1 = fort_red1_a1 + faces(i, j)%points(fort_red1_v_k)%flux\n",
+             "!$fort observe(fort_red1_q1) if(fort_red1_on)\n", "total = total + fort_red1_q1(fort_red1_slot)\n",
+             "      end do\n    end do\n"]
+    assert [through.index(line) for line in order] == sorted(through.index(line) for line in order)
+    assert "fort_red1_v_i" not in through
+    # The loops over one array of two dimensions are one nest, as before.
+    whole = text[text.index("function whole"):text.index("end function whole")]
+    assert "do i = 1, size(plain, 2)" not in whole[:whole.index("!$fort publish")]
+    assert "fort_red2_a1 = fort_red2_a1 + plain(fort_red2_v_k, fort_red2_v_i)\n" in whole
+
+
 def test_nests_that_follow_each_other_bring_their_values_back_together():
     twice = LICENSED.replace("""    do q = 1, size(mass)
       amount = amount + mass(q)

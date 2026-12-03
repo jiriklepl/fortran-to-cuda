@@ -149,7 +149,7 @@ def _generate(name: str, names: Sequence[str], clauses: Mapping[str, str | None]
     if arrays:
         binds.append(f"  call {this}%observe({handles})")
     for objects, member in (field.groups() for item in names if (field := _FIELD.match(item))):
-        binds.append(f"  if (size({objects}) > 0) call {this}%observe_field(c_loc({objects}(lbound({objects},1))%{member}))")
+        binds.append(f"  if (size({objects}) > 0) call {this}%observe_field(c_loc({objects}(lbound({objects},1))%{member}), size({objects}))")
     declaration = [f"integer(c_int64_t) :: {handles}({len(arrays)})"] if arrays else []
     return _block(indent, [*declaration, f"if ({active}) then", *binds, "endif"], binding=True)
 

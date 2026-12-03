@@ -321,7 +321,8 @@ def _helper_actuals(analysis: SourceEffects, routine: Routine, node: Base, *,
 def _element_count(binding: Binding, reference: Base) -> bool:
     """Whether ``reference`` names an array of derived type only to ask for its SIZE."""
     parent = getattr(getattr(reference, "parent", None), "parent", None)
-    return (binding.rank == 1 and str(binding.dtype).lower().startswith("type") and kind_of(reference) == "Name"
+    return (binding.rank == 1 and str(binding.dtype).lower().startswith("type")
+            and (kind_of(reference) == "Name" or "list" in binding.attributes)
             and kind_of(parent) == "Intrinsic_Function_Reference" and str(parent.items[0]).lower() == "size"
             and len(children_of(parent.items[1])) == 1)
 

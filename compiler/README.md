@@ -379,7 +379,11 @@ Forms beyond plain array loops that are supported in selected procedures:
   must therefore be local to the procedure and not be named after the nest,
   or be listed in a `private` clause of the OpenMP directive or of the
   `reduction` directive. `prepared.json` lists every such nest under
-  `reductions`, with `compiled` or the `reason` it stays on the host. A nest
+  `reductions`, with `compiled` or the `reason` it stays on the host. Where
+  the outer loops of a nest only choose the array that the inner loop goes
+  over (`do j`, `do i`, `do k = 1, size(faces(i, j)%points)`), they stay as
+  they are and the sum is rewritten for each list, under the directive of
+  the whole nest. A nest
   that also writes array elements, calls a subroutine, has more iterations
   than a default integer counts, or whose rewritten form the compiler rejects,
   stays on the host; in the last two cases the device values are published
@@ -549,6 +553,20 @@ Forms beyond plain array loops that are supported in selected procedures:
   extends another has the components of both, and each is bound where it
   stands in an element, whichever type declares it; a type with parameters
   stays out.
+  The array may be the list of one element of a table:
+  `faces(i, j)%points(k)%flux`, with a rank-one pointer or allocatable
+  `points` in each element of `faces`. The list is bound as the array it is
+  when the entry is called. The subscripts of the table are therefore names
+  or constants that the nest leaves alone; a loop that goes from list to
+  list is the host's, and what stands in it is an entry per list. A list
+  that is not associated, that is empty, or whose elements stand apart
+  (`points => all(1:n:2)`) leaves the statements to the host. A list may be
+  an array that also has a name of its own, or a part of one. A nest that
+  writes a field and uses the same field of the same type under another
+  such name stays on the host, and the domain keeps one copy of a value
+  however it is bound: a field bound as a part of what is kept, or across
+  it, brings the kept copy back first and is kept as it is bound now, which
+  the standard error says once per place.
 - **Procedures that a nest calls.** A nest that calls a procedure is an
   entry when the procedure's statements can be inlined into it (see the
   supported subset below). A variable of the procedure's module that the
@@ -688,8 +706,13 @@ of them runs at all. A field of the elements of an array of derived type
 that the statement only reads comes up to date by itself, also where the
 statement reaches it through the lists of a table (`faces(i, j)%points(k)%flux`,
 with a pointer or an allocatable `points` in each element of `faces`): every
-list of the table is asked, and the domain knows a field by where its first
-value stands, under whatever name an entry bound it. Where arrays cannot be
+list of the table is asked, and the domain knows a field by where its
+values stand, under whatever name an entry bound it. Where an entry binds a
+field through such a list, the array may have a name of its own in host
+code: every array of the list's type counts as one that entries may keep. A
+statement that reaches a kept field in a way no array stands for (through a
+pointer that is no element of a table, or in an array of higher rank) has
+all device values published first. Where arrays cannot be
 handed over one by one (a statement that changes such a field or uses its
 array as a whole, or statements that control can leave before the arrays are
 handed back) all device values are published first, where the statements

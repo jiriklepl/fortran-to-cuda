@@ -12,7 +12,7 @@ from collections.abc import Generator, Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, overload
 
 from fparser.two.utils import Base, walk
 
@@ -102,6 +102,10 @@ class BindingRecord(TypedDict):
     attributes: list[str]
     lower_bounds: tuple[str, ...]
     shape: list[_AxisRecord]
+    # Of a field of the elements of an array of derived type that an entry binds: ``type%field``, and for
+    # the field of a list the resources of the arrays that the list may be.
+    of: NotRequired[str]
+    may_be: NotRequired[list[str]]
 
 
 @dataclass

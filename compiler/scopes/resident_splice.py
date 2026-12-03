@@ -106,11 +106,18 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
         declared = binding["name"]
         element = "element_field" in binding.get("attributes", ())
         # The array as the nests name it: a USE may have renamed it, and its own name may be another's here.
-        owner = spelled.get(parameter["resource"].split("%", 1)[0], declared.split("%", 1)[0])
-        name = owner + declared[len(declared.split("%", 1)[0]):]
+        # A field's array of derived type is all that stands before the field: an array, or the list of one
+        # element of a table.
+        cut = (lambda text: text.rsplit("%", 1)[0]) if element else (lambda text: text.split("%", 1)[0])
+        root, head = cut(parameter["resource"]), cut(declared)
+        owner = spelled.get(root, head)
+        if root not in spelled and "(" in root and root.split("(", 1)[0] in spelled and "(" in head:
+            # An element that comes as a value, or a list, of an array that has another name here.
+            owner = spelled[root.split("(", 1)[0]] + head[head.index("("):]
+        name = owner + declared[len(head):]
         # A vector field of the elements has its own axis ahead of the elements'.
         vector = element and binding["rank"] == 2
-        first = f"{owner}(lbound({owner},1))%{name.split('%', 1)[1]}" if element else ""
+        first = f"{owner}(lbound({owner},1))%{name.rsplit('%', 1)[1]}" if element else ""
         if parameter["lower_bound_dimension"] is not None and vector:
             actual[parameter["name"]] = f"lbound({first},1)" if parameter["lower_bound_dimension"] == 1 \
                 else f"lbound({owner},1)"
@@ -134,6 +141,10 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
                     f"          int(storage_size({owner})/8,c_size_t),size({owner},kind=c_size_t),{kind}, &\n"
                     f"          {'.true.' if parameter['resource'] in written else '.false.'},origin='{origin}'"
                     + (f", &\n          extent=size({first},kind=c_size_t))" if vector else ")"))
+                if any("may_be" in item for item in bindings.values()):
+                    # A list may be a part of an array whose field another parameter binds, or the other way
+                    # round: binding the one makes the domain forget the other.
+                    plain.append(handle)
                 continue
             method = _BIND.get((binding["type"], binding["kind"]))
             if method is None:
@@ -204,7 +215,15 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
         code += [f"      logical, allocatable :: fort_seen_{number}({','.join(':' * len(group[0]['indices']))})"
                  for number, group in enumerate(checked_arrays.values(), 1)]
     # An empty array of derived type has no element whose fields could be bound.
-    code.append(f"      {resident} = {active}" + "".join(f" .and. size({item['name']}) > 0" for item in structures))
+    code.append(f"      {resident} = {active}" + "".join(f" .and. size({item['name']}) > 0" for item in structures
+                                                       if not item.get("exists")))
+    for item in structures:
+        if item.get("exists"):
+            # Neither has a list that is not there, and one whose elements stand apart is not what a binding
+            # takes it for. Each is asked only when the one before it holds.
+            code += [f"      if ({resident}) {resident} = {item['exists']}({item['name']})",
+                     f"      if ({resident}) {resident} = size({item['name']}) > 0",
+                     f"      if ({resident}) {resident} = is_contiguous({item['name']})"]
     code += [f"      if ({resident}) then", *guards, *registration]
     if plain:
         # An array that cannot be kept as it is bound here (it is empty, or a strided section) has no
@@ -238,6 +257,29 @@ def published_native_block() -> str:
     """A rejected span: publish the domain's device values, then run the original statements."""
     return ("    block\n      use fort_resident_application, only: resident\n"
             "      if (resident%active) call resident%publish()\n@ORIGINAL@\n    end block\n")
+
+
+def bound_resources(packages: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The resources of the arrays that entries bind, and of those that such an array may be.
+
+    The field of a list (``table(i, j)%points%flux``) is bound as the array
+    that the list is when the entry is called, which host code may know by a
+    name of its own: the export lists them (``may_be``).
+    """
+    found: set[str] = set()
+    for package in packages:
+        for item in package["entries"]:
+            for resource in item["region"]["resources"]:
+                if resource.get("rank", 1):
+                    found.add(resource["resource"])
+                    found.update(resource.get("may_be", ()))
+    return found
+
+
+def bound_fields(packages: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The fields of elements of arrays of derived type that entries bind, each as ``type%field``."""
+    return {resource["of"] for package in packages for item in package["entries"]
+            for resource in item["region"]["resources"] if "of" in resource}
 
 
 def may_be_kept(resource: str, bound: Collection[str]) -> bool:
@@ -353,7 +395,7 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str]) -> str | 
             objects, member = item["object"], item["name"].split("%", 1)[1]
             body += [f"{margin}  if ({when[id(item)] if item.get('exists') else when[None]}) then",
                      f"{margin}    if (size({objects}) > 0) call resident%observe_field("
-                     f"c_loc({objects}(lbound({objects}, 1))%{member}))",
+                     f"c_loc({objects}(lbound({objects}, 1))%{member}), size({objects}))",
                      f"{margin}  end if"]
         body += _lists_observed(through, margin + "  ")
         body += [] if opening else ["@ORIGINAL@"]
@@ -368,8 +410,8 @@ def _lists_observed(through: Iterable[Mapping[str, Any]], margin: str) -> list[s
     """Bring up to date the fields that statements read through the lists of a table (``_through_tables``).
 
     Every list of the table is asked: which of them the statements read is
-    theirs to decide. The domain knows a field by where its first value
-    stands, under whatever name an entry bound it.
+    theirs to decide. The domain knows a field by where its values stand,
+    under whatever name an entry bound it.
     """
     lines: list[str] = []
     for item in through:
@@ -379,7 +421,8 @@ def _lists_observed(through: Iterable[Mapping[str, Any]], margin: str) -> list[s
                   *(f"{margin}do {name} = lbound({item['table']}, {axis}), ubound({item['table']}, {axis})"
                     for axis, name in reversed(list(enumerate(axes, 1)))),
                   f"{margin}  if ({item['exists']}({one})) then",
-                  f"{margin}    if (size({one}) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%{item['field']}))",
+                  f"{margin}    if (size({one}) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%{item['field']}), "
+                  f"size({one}))",
                   f"{margin}  end if",
                   *(f"{margin}end do" for _name in axes),
                   f"{margin}end if"]
@@ -441,8 +484,7 @@ def splice_resident_entries(packages: Sequence[Mapping[str, Any]], directory: Pa
     directory.mkdir(parents=True, exist_ok=False)
     edits: dict[str, list[tuple[int, int, str, dict[str, Any] | None, str | None]]] = {}
     expected: dict[str, str] = {}
-    bound = {resource["resource"] for package in packages for item in package["entries"]
-             for resource in item["region"]["resources"] if resource.get("rank", 1)}
+    bound = bound_resources(packages)
     for statement in _on_shared_lines(host):
         block = host_access_block(statement, bound)
         if block is not None:

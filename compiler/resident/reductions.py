@@ -293,6 +293,35 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
     return _Nest(loops, body, described, temporaries)
 
 
+def _over_one_array(nest: Base) -> Base:
+    """The nest inside ``nest`` that runs over one array, where the loops around it choose the array.
+
+        do j = 1, 2
+          do i = 1, 6
+            do k = 1, size(faces(i, j)%points)
+              total = total + faces(i, j)%points(k)%flux
+
+    Each element of ``faces`` has a list of its own, and the loops over
+    ``i`` and ``j`` go from list to list: they run around the nest over the
+    elements of one list, which accumulates once for each. ``nest`` itself
+    where its loops choose no array.
+    """
+    node = nest
+    while True:
+        control = required_part(node, "Nonlabel_Do_Stmt").items[1]
+        inner = [item for item in node.content if kind_of(item) not in {"Comment", "Nonlabel_Do_Stmt", "End_Do_Stmt"}]
+        if control is None or control.items[1] is None or len(inner) != 1 \
+                or kind_of(inner[0]) != "Block_Nonlabel_Do_Construct":
+            return node
+        variable = str(control.items[1][0]).lower()
+        # An element of an array component of the element that the loop's variable selects.
+        if not any(len(reference.items) >= 3 and kind_of(reference.items[0]) == "Part_Ref"
+                   and kind_of(reference.items[1]) == "Part_Ref" and variable in names_in(reference.items[0].items[1])
+                   for reference in walk(inner[0]) if kind_of(reference) == "Data_Ref"):
+            return node
+        node = inner[0]
+
+
 def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str]) -> _Lowered:
     """Text that replaces the nest, and the declarations it needs."""
     first, last = line_span(nest)
@@ -497,8 +526,8 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
         for run, inside in runs(execution):
             group: list[tuple[Base, _Nest, _Lowered]] = []
             accumulated: set[str] = set()
-            for nest in run:
-                first, last = line_span(nest)
+            for outer in run:
+                first, last = line_span(outer)
                 stated = first - 2
                 while stated >= 0 and not lines[stated].strip():
                     stated -= 1
@@ -506,6 +535,9 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
                 operators: Mapping[str, str]
                 private: Collection[str]
                 operators, private = parse_license(marker.group(0)) if marker else ({}, set())
+                # What is said of the loops that choose an array is said of the nest over each array.
+                nest = _over_one_array(outer)
+                first, last = line_span(nest)
                 info = None
                 if (re.match(r"(?i)\s*do\b", lines[first - 1]) and re.match(r"(?i)\s*end\s*do\b", lines[last - 1])
                         and (marker is not None or not inside)):
@@ -518,8 +550,10 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
                         emit(group)
                     group, accumulated = [], set()
                     continue
-                # Nests share one trip to the host unless a later one reads what an earlier one accumulates.
-                if group and set(names_in(nest)) & accumulated - set(info.reductions):
+                # Nests share one trip to the host unless a later one reads what an earlier one accumulates, or
+                # one of them stands in loops of its own.
+                if group and (set(names_in(nest)) & accumulated - set(info.reductions)
+                              or not all(item[0] in run for item in (*group, (nest,)))):
                     emit(group)
                     group, accumulated = [], set()
                 number += 1

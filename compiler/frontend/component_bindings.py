@@ -242,6 +242,48 @@ def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, membe
     return binding, schema.scope
 
 
+def _list(analysis: SourceEffects, scope: Scope, element: Base, member: str) -> Binding:
+    """``table(i, j)%list``: the rank-one array of derived type that one element of a table has for itself.
+
+    A pointer associates the list with an array, or it is allocated for the
+    element. It is an array of derived type like any other, and is bound
+    by where it stands in memory when an entry is called; which array that is
+    depends on the subscripts, which are part of the binding's names. The
+    ``list`` attribute tells consumers so: they see to it that the subscripts
+    stay as they are while the list is used, and that nothing is written
+    where another name may reach.
+    """
+    from compiler.frontend.source_effects import Binding
+
+    table = analysis._binding(scope, element.items[0])
+    subscripts = tuple(children_of(element.items[1]))
+    unsupported = ComponentAccessUnsupported(
+        "source component needs one element of a rank-one array of derived type: " + str(element) + " % " + member)
+    if table is None or table.rank != len(subscripts) or hasattr(table, "component_object") \
+            or any(kind_of(item) not in {"Name", "Int_Literal_Constant"} for item in subscripts):
+        raise unsupported
+    if table.attributes & {"pointer", "optional", "volatile", "asynchronous"}:
+        raise CompilationError("source component object association or lifetime is uncertain: " + table.root)
+    typename = _typename(table.dtype)
+    schema = _schema(analysis, table.declaring_scope or scope, typename) if typename else None
+    found = declaring(schema, member, lambda owner, name: _schema(analysis, owner, name)) if schema is not None else None
+    if found is None:
+        raise unsupported
+    schema, (dtype, attributes, entity) = found
+    flags = frozenset(str(item).split("(")[0].strip().lower() for item in attributes)
+    dimension = next((item.items[1] for item in attributes if kind_of(item) == "Dimension_Component_Attr_Spec"), None)
+    axes = tuple(children_of(entity.items[1] if entity.items[1] is not None else dimension))
+    if len(axes) != 1 or not flags & {"pointer", "allocatable"} or flags & {"volatile", "asynchronous"} \
+            or _typename(dtype) is None:
+        raise unsupported
+    if (schema.private or "private" in flags) and scope.module != schema.scope.module:
+        raise CompilationError("source component is private in its defining module: " + member)
+    selected = "(" + ", ".join(str(item).lower() for item in subscripts) + ")%" + member
+    return Binding(table.name + selected, table.root + selected, str(dtype).lower(), None, 1, table.intent,
+                   frozenset((flags & {"pointer", "allocatable"}) | {"list"} | (table.attributes & {"save", "target"})),
+                   ("1",), (None,), axes, declaring_scope=schema.scope)
+
+
 def _element_field(analysis: SourceEffects, scope: Scope, node: Base) -> ComponentAccess:
     """``objects(i)%field``: one numeric field of the elements of a rank-one array of derived type.
 
@@ -250,23 +292,25 @@ def _element_field(analysis: SourceEffects, scope: Scope, node: Base) -> Compone
     structures, which the ``element_field`` attribute tells consumers. A field
     that is itself a vector of fixed size, ``objects(i)%vector`` or one element
     of it, ``objects(i)%vector(k)``, is an array of two axes: the vector's
-    first, then that of ``objects``.
+    first, then that of ``objects``. The array of derived type may be the list
+    of one element of a table, ``table(i, j)%objects`` (see ``_list``).
     """
     from dataclasses import replace
 
-    reference, member = node.items
+    *selector, reference, member = node.items
     # The element of a vector field that the reference selects, where it selects one.
     selected: tuple[Base, ...] = ()
     if kind_of(member) == "Part_Ref":
         member, selected = member.items[0], tuple(children_of(member.items[1]))
-    root = analysis._binding(scope, reference.items[0])
+    root = _list(analysis, scope, selector[0], str(reference.items[0]).lower()) if selector \
+        else analysis._binding(scope, reference.items[0])
     if root is None:
         raise CompilationError("source component object is unresolved: " + str(reference.items[0]))
     indices = tuple(children_of(reference.items[1]))
     if root.rank != 1 or len(indices) != 1 or kind_of(indices[0]) == "Subscript_Triplet":
         raise ComponentAccessUnsupported("source component needs one element of a rank-one array of derived type: "
                                          + str(node))
-    if root.attributes & {"pointer", "optional", "volatile", "asynchronous"}:
+    if root.attributes & {"optional", "volatile", "asynchronous"} or "pointer" in root.attributes and not selector:
         raise CompilationError("source component object association or lifetime is uncertain: " + root.root)
     field_binding, field_scope = _field_binding(analysis, root.declaring_scope or scope, root, str(member).lower(),
                                                 node, consumer_scope=scope)
@@ -305,8 +349,17 @@ def _component_access(analysis: SourceEffects, scope: Scope, node: Base) -> Comp
         from compiler.frontend.native_metadata import access
         return access(analysis, scope, node)
     # Resident entries bind a field of every element as one array; other consumers keep the boundary.
-    if (getattr(analysis, "element_fields", False) and len(parts) == 2 and kind_of(parts[0]) == "Part_Ref"
-            and kind_of(parts[1]) in {"Name", "Part_Ref"}):
+    if (getattr(analysis, "element_fields", False) and len(parts) in {2, 3}
+            and all(kind_of(part) == "Part_Ref" for part in parts[:-1]) and kind_of(parts[-1]) in {"Name", "Part_Ref"}
+            and all(kind_of(part.items[0]) == "Name" for part in parts[:-1])):
+        if len(parts) == 2 and kind_of(parts[1]) == "Name":
+            # ``table(i, j)%list``, named whole to ask for its size, where the component is such a list.
+            try:
+                whole = _list(analysis, scope, parts[0], str(parts[1]).lower())
+            except CompilationError:
+                whole = None
+            if whole is not None:
+                return ComponentAccess(whole, whole, node, (str(parts[1]).lower(),))
         return _element_field(analysis, scope, node)
     if len(parts) < 2 or kind_of(parts[0]) != "Name":
         raise ComponentAccessUnsupported("source component needs one scalar variable object: " + str(node))

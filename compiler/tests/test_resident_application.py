@@ -83,7 +83,7 @@ def test_directives_in_the_source_place_the_epoch_and_the_host_reads(box):
     observe = diagnostics.index("call resident%observe(fort_observed)")
     assert "fort_observed(1) = resident%bind(a, lbound(a), .true., origin='diagnostics::a')" in diagnostics[:observe]
     # One field of the source list is brought back through the domain's copy of it.
-    field = diagnostics.index("if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points,1))%seen))")
+    field = diagnostics.index("if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points,1))%seen), size(points))")
     assert observe < field < diagnostics.index("energy = energy + a(i,j,k)*a(i,j,k)")
     # The energy loop was not selected: it stays host code and keeps no entry call.
     report = diagnostics[diagnostics.index("subroutine report"):diagnostics.index("end subroutine report")]
@@ -1754,9 +1754,9 @@ end module
     assert "publish" not in mean
     one = "faces(fort_t1)%points"
     for field in ("ustar", "zk"):
-        assert f"if (size({one}) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%{field}))" in mean
+        assert f"if (size({one}) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%{field}), size({one}))" in mean
     # So is the one field that a condition reads of all the elements of an array.
-    assert mean.index("if (size(lower) > 0) call resident%observe_field(c_loc(lower(lbound(lower, 1))%zk))") \
+    assert mean.index("if (size(lower) > 0) call resident%observe_field(c_loc(lower(lbound(lower, 1))%zk), size(lower))") \
         < mean.index("any(lower%zk == 1)")
     nest = mean[mean.index("any(lower%zk == 1)"):]
     assert nest.index("do fort_t1 = lbound(faces, 1), ubound(faces, 1)") < nest.index(f"if (associated({one})) then") \

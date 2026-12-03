@@ -731,15 +731,79 @@ contains
 
   ! Bring one field of an array of derived type back into its structures and
   ! keep its device copy. first is the address of the field in the first
-  ! element. A field that is not bound is already current on the host.
-  subroutine observe_field(self, first)
+  ! element, count the number of elements. A field that is not bound is
+  ! already current on the host. The array may be known to the domain as part
+  ! of another, or parts of it may be: every copy that holds values of these
+  ! elements comes back.
+  subroutine observe_field(self, first, count)
     class(resident_domain), intent(inout) :: self
     type(c_ptr), intent(in) :: first
+    integer, intent(in) :: count
+    integer(c_int64_t), allocatable :: handles(:)
+    integer(c_intptr_t) :: address
     integer :: i
-    if (.not. allocated(self%mirrors)) return
+    if (.not. allocated(self%mirrors) .or. count < 1) return
+    address=transfer(first,address)
+    allocate(handles(0))
     do i=1,size(self%mirrors)
-      if (self%mirrors(i)%first==transfer(first,self%mirrors(i)%first)) call self%observe([self%mirrors(i)%handle])
+      associate (kept => self%mirrors(i))
+        ! The same field stands a whole number of elements away.
+        if (kept%first <= address+int(count-1,c_intptr_t)*int(kept%stride,c_intptr_t) &
+            .and. address <= kept%first+int((kept%count-1)*kept%stride,c_intptr_t)) then
+          if (modulo(kept%first-address,int(kept%stride,c_intptr_t)) == 0) handles=[handles,kept%handle]
+        endif
+      end associate
     enddo
+    if (size(handles) > 0) call self%observe(handles)
+  end subroutine
+
+  ! A field is kept as it is bound: from its first element, for a number of
+  ! elements. Where a binding takes values of which the domain keeps a copy in
+  ! another way (the field of a part of the array, or of an array that this
+  ! is a part of), that copy goes back into its structures and is forgotten,
+  ! as make_room does for arrays: two copies of one value would go apart.
+  subroutine forget_fields(self, first, stride, count, bytes, origin)
+    class(resident_domain), intent(inout) :: self
+    integer(c_intptr_t), intent(in) :: first
+    integer(c_size_t), intent(in) :: stride, count, bytes
+    character(*), optional, intent(in) :: origin
+    logical, allocatable :: shares(:)
+    integer(c_intptr_t) :: apart
+    character(len=96) :: place
+    integer :: i
+    allocate(shares(size(self%mirrors)))
+    do i=1,size(self%mirrors)
+      associate (kept => self%mirrors(i))
+        shares(i)=first < kept%first+int((kept%count-1)*kept%stride+kept%bytes,c_intptr_t) &
+                  .and. kept%first < first+int((count-1)*stride+bytes,c_intptr_t)
+        if (shares(i) .and. kept%stride == stride) then
+          ! Elements of one size: the fields share values where they meet inside an element.
+          apart=modulo(first-kept%first,int(stride,c_intptr_t))
+          shares(i)=apart < int(kept%bytes,c_intptr_t) .or. int(stride,c_intptr_t)-apart < int(bytes,c_intptr_t)
+        endif
+      end associate
+    enddo
+    if (.not. any(shares)) return
+    place='unknown'
+    if (present(origin)) place=origin
+    if (.not. allocated(self%declined_origins)) allocate(self%declined_origins(0))
+    if (.not. any(self%declined_origins == place)) then
+      ! Two places that bind one field in two ways pay for its way to the host and back each time one
+      ! follows the other: say so once.
+      self%declined_origins=[self%declined_origins,place]
+      write(error_unit,'(a,a,a)') 'Resident field is kept on the device anew as it is bound at ',trim(place), &
+        '; what was kept of its values in another way came back to the host.'
+    endif
+    do i=1,size(shares)
+      if (.not. shares(i)) cycle
+      call self%observe([self%mirrors(i)%handle])
+      call resident_require(fort_scope_unregister(self%context,self%mirrors(i)%handle))
+      self%storage=pack(self%storage,self%storage%handle /= self%mirrors(i)%handle)
+      if (associated(self%mirrors(i)%integers)) deallocate(self%mirrors(i)%integers)
+      if (associated(self%mirrors(i)%singles)) deallocate(self%mirrors(i)%singles)
+      if (associated(self%mirrors(i)%doubles)) deallocate(self%mirrors(i)%doubles)
+    enddo
+    self%mirrors=pack(self%mirrors,.not. shares)
   end subroutine
 
   function mirror_address(mirror) result(address)
@@ -776,7 +840,8 @@ contains
   ! one element in bytes. A field that is a vector has extent values in each
   ! element and is bound as an array of two axes, the vector's first. The
   ! values are copied from the structures when the field is first bound and
-  ! stay bound until the next publication.
+  ! stay bound until the next publication, or until the field is bound in
+  ! another way: the handle a caller holds then names nothing (see kept).
   function bind_field(self, first, stride, count, element_type, writing, origin, extent) result(handle)
     class(resident_domain), intent(inout) :: self
     type(c_ptr), intent(in) :: first
@@ -810,13 +875,14 @@ contains
     item%first=transfer(first,item%first)
     do i=1,size(self%mirrors)
       if (self%mirrors(i)%first/=item%first) cycle
+      ! Bound in another way than before: see forget_fields.
       if (self%mirrors(i)%stride/=stride .or. self%mirrors(i)%count/=count .or. &
-          self%mirrors(i)%element_type/=element_type .or. self%mirrors(i)%bytes/=one*each) &
-        error stop 'field layout changed inside an epoch'
+          self%mirrors(i)%element_type/=element_type .or. self%mirrors(i)%bytes/=one*each) cycle
       self%mirrors(i)%written=self%mirrors(i)%written .or. writing
       handle=self%mirrors(i)%handle
       return
     enddo
+    call forget_fields(self,item%first,stride,count,one*each,origin)
     item%stride=stride; item%count=count; item%element_type=element_type; item%written=writing
     item%bytes=one*each
     if (stride<item%bytes) error stop 'invalid resident field stride'

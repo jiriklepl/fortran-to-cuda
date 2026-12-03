@@ -25,6 +25,7 @@ from fparser.two.Fortran2003 import (
     Deallocate_Stmt,
     Intrinsic_Function_Reference,
     Name,
+    Nonlabel_Do_Stmt,
     Part_Ref,
     Read_Stmt,
     Type_Declaration_Stmt,
@@ -157,15 +158,22 @@ def _carries(loop: Base) -> bool:
     return False
 
 
-def _around_nests(loop: Base) -> bool:
+def _around_nests(loop: Base, conditional: bool = False) -> bool:
     """Whether a loop may be one that the host runs around nests, and not the outer loop of a nest.
 
     Either its body is more than one nest (a loop nest beside other statements
     or nests), or its body is one nest and its iterations may depend on each
-    other (see ``_carries``).
+    other (see ``_carries``). With ``conditional``, a nest also counts where
+    it stands under the conditions of the body.
     """
     body = [item for item in children_of(loop) if kind_of(item) not in {"Nonlabel_Do_Stmt", "End_Do_Stmt", "Comment"}]
-    if not any(kind_of(item) == "Block_Nonlabel_Do_Construct" for item in body):
+
+    def nests(items: Iterable[Base]) -> bool:
+        return any(kind_of(item) == "Block_Nonlabel_Do_Construct"
+                   or conditional and kind_of(item) in {"If_Construct", "Block_Construct"} and nests(children_of(item))
+                   for item in items)
+
+    if not nests(body):
         return False
     return len(body) > 1 or _carries(loop)
 
@@ -200,6 +208,11 @@ def _runs(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]) -> s
             inquired = {id(reference.items[1].items[0]) for reference in walk(bound, Intrinsic_Function_Reference)
                         if str(reference.items[0]).lower() in _INQUIRIES and reference.items[1] is not None
                         and reference.items[1].items}
+            # The list of a table's element that is asked for its size: no value of an array is read for that.
+            inquired |= {id(reference.items[0].items[0]) for reference in walk(bound, Data_Ref)
+                         if id(reference) in inquired and kind_of(reference.items[0]) == "Part_Ref"
+                         and all(kind_of(item) in {"Name", "Int_Literal_Constant"}
+                                 for item in children_of(reference.items[0].items[1]))}
             for name in walk(bound, Name):
                 binding = analysis._binding(routine.scope, name)
                 if binding is not None and binding.rank and id(name) not in inquired:
@@ -243,6 +256,43 @@ def _structure_fields(analysis: SourceEffects, scope: Scope, node: Base | Sequen
         if access is not None and "element_field" in access.binding.attributes:
             fields[access.binding.root] = access
     return fields
+
+
+class _ListChosenInside(CompilationError):
+    """The statements choose the list they use themselves: a loop of theirs goes from list to list."""
+
+
+def _lists_as_bound(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base], written: Collection[str]) -> None:
+    """Refuse nests that use the list of a table's element in a way one binding of the list does not cover.
+
+    ``table(i, j)%list`` is bound as the array it is when the entry is
+    called. The nests must leave ``i`` and ``j`` as they are, or they would go
+    on to another list. And the list may be an array that is also known by a
+    name of its own, or the list of another element: a field that the nests
+    write could be one they also use under another of these names, so where
+    they use a field through a list and the same field of the same type in
+    another way, they write neither.
+    """
+    fields = _structure_fields(analysis, routine.scope, nodes)
+    lists = {resource: access for resource, access in fields.items() if "list" in access.root_binding.attributes}
+    if not lists:
+        return
+    changed = {str(statement.items[1].items[1][0]).lower() for node in nodes for statement in walk(node, Nonlabel_Do_Stmt)
+               if statement.items[1] is not None and statement.items[1].items[1] is not None}
+    changed |= {str(statement.items[0]).lower() for node in nodes for statement in walk(node, Assignment_Stmt)
+                if kind_of(statement.items[0]) == "Name"}
+    changed |= {str(name).lower() for node in nodes for call in walk(node, Call_Stmt) for name in walk(call, Name)}
+    for _resource, access in sorted(lists.items()):
+        subscripts = {str(name).lower() for name in walk(access.selector.items[0].items[1], Name)}
+        if subscripts & changed:
+            raise _ListChosenInside("the statements change which list they use: " + access.root_binding.name)
+    same: dict[tuple[str, tuple[str, ...]], set[str]] = {}
+    for resource, access in fields.items():
+        same.setdefault((str(access.root_binding.dtype).replace(" ", ""), access.path), set()).add(resource)
+    for group in same.values():
+        if len(group) > 1 and group & set(lists) and group & set(written):
+            raise CompilationError("a field that the statements write may be one they use through a list: "
+                                   + ", ".join(sorted(fields[resource].binding.name for resource in group)))
 
 
 def _structure_objects(analysis: SourceEffects, scope: Scope, node: Base | Sequence[Base]) -> frozenset[str]:
@@ -653,6 +703,10 @@ def _array_uses(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
             if access is not None and access.binding.rank and getattr(access.root_binding, "rank", 0) == 0:
                 arrays[access.binding.root] = access.binding
                 elsewhere.add(access.binding.root)
+            elif access is not None and "element_field" in access.binding.attributes \
+                    and "list" in access.root_binding.attributes:
+                # Which list it is, the statements decide as they run: see ``_through_tables``.
+                continue
             elif access is not None and "element_field" in access.binding.attributes:
                 # One field of the elements of an array of derived type: that field, not the whole array.
                 arrays[access.binding.root] = access.binding
@@ -669,7 +723,7 @@ def _array_uses(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
 
 
 def _through_tables(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
-                    ) -> tuple[list[dict[str, Any]], bool]:
+                    ) -> tuple[list[dict[str, Any]], bool, set[int]]:
     """The fields that statements reach through an array component of an element of an array of derived type.
 
     ``faces(i, j)%points(k)%flux``: each element of ``faces`` has a list of
@@ -678,11 +732,12 @@ def _through_tables(analysis: SourceEffects, routine: Routine, nodes: Sequence[B
     other, and an entry elsewhere may keep its fields on the device under the
     name of the array it is. Returns one record per such field, with the
     array, its rank, the component and whether that is associated or
-    allocated; and whether the statements assign one, which no hand-over of
-    a single array covers.
+    allocated; whether the statements assign one, which no hand-over of
+    a single array covers; and the references themselves, by identity.
     """
     found: dict[tuple[str, str, str], dict[str, Any]] = {}
     assigned = False
+    references: set[int] = set()
     for node in nodes:
         targets = {id(statement.items[0]) for statement in walk(node, Assignment_Stmt)}
         for reference in walk(node, Data_Ref):
@@ -705,7 +760,70 @@ def _through_tables(analysis: SourceEffects, routine: Routine, nodes: Sequence[B
             found[key] = {"table": str(parts[0].items[0]), "rank": table.rank, "component": key[1], "field": key[2],
                           "exists": "associated" if "pointer" in component[1] else "allocated"}
             assigned = assigned or id(reference) in targets
-    return [found[key] for key in sorted(found)], assigned
+            references.add(id(reference))
+    return [found[key] for key in sorted(found)], assigned, references
+
+
+_TYPE = re.compile(r"(?:type|class)\s*\(\s*(\w+)\s*\)")
+
+
+def _fields_inside(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base], *, through: bool) -> list[str]:
+    """The fields of elements of arrays of derived type that statements reach in a way no array item records.
+
+    ``box%points(k)%flux``, ``grid(i, j)%flux``, ``faces(i)%points(k)%normal(m)``:
+    the elements stand in an array that the statements do not name as one, or
+    not as a rank-one array of a name of its own. No access to one array
+    covers such a reference. Each field comes as ``type%field``, for whoever
+    knows which fields entries keep on the device: under whatever name an
+    entry binds a field of that type, the statements may reach it. With
+    ``through``, the fields reached through the lists of a table count too
+    (``_through_tables``): in a procedure whose statements get no access
+    generated where they stand.
+    """
+    found: set[str] = set()
+    for node in nodes:
+        covered = set[int]() if through else _through_tables(analysis, routine, (node,))[2]
+        for reference in walk(node, Data_Ref):
+            if id(reference) in covered:
+                continue
+            try:
+                access = component_access(analysis, routine.scope, reference)
+            except CompilationError:
+                access = _whole_field(analysis, routine, reference)
+            if access is not None and "element_field" in access.binding.attributes \
+                    and "list" not in access.root_binding.attributes:
+                # An array item says it.
+                continue
+            parts = [part.items[0] if kind_of(part) == "Part_Ref" else part for part in reference.items]
+            owner = analysis._binding(routine.scope, parts[0]) if kind_of(parts[0]) == "Name" else None
+            if owner is None:
+                continue
+            dtype, rank, scope = str(owner.dtype), owner.rank, owner.declaring_scope or routine.scope
+            for part in parts[1:]:
+                member = member_of(analysis, scope, dtype, str(part).lower()) if kind_of(part) == "Name" else None
+                if member is None:
+                    break
+                typename = _TYPE.fullmatch(dtype.lower())
+                if rank and typename and re.match(r"(real|integer|logical|double|complex)", member[0]):
+                    found.add(f"{typename[1]}%{str(part).lower()}")
+                dtype, rank, scope = member[0], member[2], member[3]
+    return sorted(found)
+
+
+def _same_fields(analysis: SourceEffects, access: ComponentAccess) -> list[str]:
+    """The fields that the field of a list may be, as the resources an entry or host code names them by.
+
+    A list is an array that a pointer of an element of a table is
+    associated with, and that may have a name of its own: any array of the
+    list's type, of any procedure or module. What host code does with one of
+    them it may do with the list an entry keeps.
+    """
+    dtype = str(access.root_binding.dtype).replace(" ", "")
+    scopes = [*analysis.modules.values(), *(routine.scope for routine in analysis.routines.values()),
+              *(routine.scope for routine in analysis.numerical_helpers.values())]
+    return sorted({binding.root + "%" + "%".join(access.path) for scope in scopes for binding in scope.bindings.values()
+                   if binding.rank and str(binding.dtype).replace(" ", "") == dtype
+                   and not hasattr(binding, "component_object")})
 
 
 def _whole_field(analysis: SourceEffects, routine: Routine, reference: Base) -> ComponentAccess | None:
@@ -1102,6 +1220,7 @@ class _HostRecord(TypedDict):
     calls: list[str]
     opaque: bool
     outside: dict[str, _Outside]
+    inside: list[str]
 
 
 def _host_procedures(analysis: SourceEffects, selected: Collection[str]
@@ -1117,7 +1236,9 @@ def _host_procedures(analysis: SourceEffects, selected: Collection[str]
     arrays it touches that are not its own dummies or locals, each with
     whether it is only ``passed`` whole to procedures, may be ``written`` or
     ``released``, and the ``host`` procedure it belongs to if it is no module
-    array (an internal procedure sees the variables of its host).
+    array (an internal procedure sees the variables of its host). Under
+    ``inside`` stand the fields it reaches in elements of arrays of derived
+    type that none of these arrays stands for (``_fields_inside``).
     """
     records: dict[str, _HostRecord] = {}
 
@@ -1148,8 +1269,12 @@ def _host_procedures(analysis: SourceEffects, selected: Collection[str]
                 else name.rsplit("::", 1)[0]
             outside[root] = {"binding": binding, "host": host, "passed": root not in elsewhere,
                              "written": root in written, "released": root in released}
+        try:
+            inside = _fields_inside(analysis, routine, tuple(children_of(routine.execution)), through=True)
+        except CompilationError:
+            inside, calls = [], calls | {"$opaque"}
         records[name] = {"used": sorted(elsewhere), "calls": sorted(calls - {"$opaque"}),
-                         "opaque": "$opaque" in calls, "outside": outside}
+                         "opaque": "$opaque" in calls, "outside": outside, "inside": inside}
         return records[name]
 
     return scan, records
@@ -1573,6 +1698,16 @@ class _ProcedureExport:
                                        cyclic_following=surroundings.cyclic_following, spans=self.spans)
             path = extracted.write(self.directory)
             public = extracted.public()
+            _lists_as_bound(self.analysis, self.routine, selected, public["written_resources"])
+            records = {item["resource"]: item for item in public["resources"]}
+            for resource, access in _structure_fields(self.analysis, self.routine.scope, selected).items():
+                typename = _TYPE.fullmatch(str(access.root_binding.dtype).lower())
+                if resource not in records or typename is None:
+                    continue
+                # What the field is a field of, for host code that reaches it in ways of its own.
+                records[resource]["of"] = typename[1] + "%" + "%".join(access.path)
+                if "list" in access.root_binding.attributes:
+                    records[resource]["may_be"] = _same_fields(self.analysis, access)
             imports = self.unnamed(public["resources"])
             # A constant evaluated at the call is a value like any other that is always there.
             evaluated = dict(extracted.evaluated)
@@ -1586,11 +1721,11 @@ class _ProcedureExport:
                 for node in nodes:
                     self.emit((node,), sequence, outer)
                 return
-            if len(nodes) == 1 and (_around_nests(nodes[0]) or _holds_entries(
+            if len(nodes) == 1 and (_around_nests(nodes[0]) or isinstance(error, _ListChosenInside) or _holds_entries(
                     self.analysis, self.routine, nodes[0], self.launching, True)):
                 # Not a nest but a loop around nests, or around calls that come to entries, such as an
-                # iteration, a time loop or a loop over the directions: the host runs it, and what stands
-                # in its body is looked at in its own right.
+                # iteration, a time loop, a loop over the directions or one from list to list: the host runs
+                # it, and what stands in its body is looked at in its own right.
                 self.within(nodes[0], outer)
                 return
             self.rejected.append({"procedure": self.procedure, "source": str(self.routine.scope.path),
@@ -1608,8 +1743,20 @@ class _ProcedureExport:
                 binding = self.analysis._binding(self.routine.scope, name)
                 if binding is not None and _spelled(binding, name) is not binding:
                     spelled[binding.root] = str(name)
-        for root in sorted(_structure_objects(self.analysis, self.routine.scope, nodes)):
-            structures.append({"name": spelled.get(root, root.rsplit("::", 1)[-1]), "resource": root})
+        objects = {access.root_binding.root: access.root_binding
+                   for access in _structure_fields(self.analysis, self.routine.scope, nodes).values()}
+        for root, binding in sorted(objects.items()):
+            table = root.split("(", 1)[0]
+            # A list is named through its table, as the nests write it.
+            name = spelled[table] + binding.name[binding.name.index("("):] if "list" in binding.attributes \
+                and table in spelled else spelled.get(root, binding.name if "list" in binding.attributes
+                                                      else root.rsplit("::", 1)[-1])
+            structures.append({"name": name, "resource": root,
+                               # A list is there when its pointer is associated or it is allocated, and can be
+                               # kept where its elements stand one after the other.
+                               **({"exists": next(_EXISTS[flag] for flag in ("pointer", "allocatable")
+                                                  if flag in binding.attributes)}
+                                  if "list" in binding.attributes else {})})
         runs = _runs(self.analysis, self.routine, nodes)
         self.entries.append({"procedure": self.procedure, "source": str(self.routine.scope.path),
                         "input_path": str(path.resolve()), **public,
@@ -1684,9 +1831,11 @@ class _ProcedureExport:
                 # A private array, or one a local name hides: it cannot be named here.
                 item["unnameable"] = True
             reached.append(item)
-        through, assigned = _through_tables(self.analysis, self.routine, nodes)
+        through, assigned, _references = _through_tables(self.analysis, self.routine, nodes)
+        inside = _fields_inside(self.analysis, self.routine, nodes, through=False)
         return {"arrays": _touched(arrays, written, released, elsewhere), "calls": sorted(calls - {"$opaque"}),
                 **({"reached": reached} if reached else {}), **({"through": through} if through else {}),
+                **({"inside": inside} if inside else {}),
                 **({"opaque": True} if "$opaque" in calls or assigned else {})}
 
     def unnamed(self, resources: Iterable[Mapping[str, Any]]) -> list[list[str]]:
@@ -1728,7 +1877,7 @@ class _ProcedureExport:
         if self.splitting is not None and not outer:
             return
         used = self.uses(nodes)
-        if used["arrays"] or used.get("reached") or used.get("opaque") or used.get("through"):
+        if used["arrays"] or used.get("reached") or used.get("opaque") or used.get("through") or used.get("inside"):
             first = min(statement_span(node)[0] for node in nodes)
             last = max(statement_span(node)[1] for node in nodes)
             text = " ".join(" ".join(str(node).split()) for node in nodes)
@@ -1753,15 +1902,16 @@ class _ProcedureExport:
                           if kind_of(item) == "Comment")
             if len(nodes) == 1 and kind_of(nodes[0]) in {"If_Construct", "Associate_Construct", "Block_Construct",
                                                          "Case_Construct"}:
-                # The construct's own statements (its conditions, selectors) are host code as well.
+                # The construct's own statements (its conditions, selectors) are host code as well. A
+                # directive inside the construct is about what stands there, not about them.
                 self.host(tuple(item for item in nodes[0].content if kind_of(item) in _CONSTRUCT_HEADERS),
-                     id(nodes[0]) in follows or carries, outer)
+                     id(nodes[0]) in follows, outer)
                 self.scan(tuple(children_of(nodes[0])), outer)
             elif any(kind_of(node) == "Block_Nonlabel_Do_Construct" for node in nodes) and not carries:
                 self.emit(nodes, sequence, outer)
             elif len(nodes) == 1 and kind_of(nodes[0]) == "Block_Nonlabel_Do_Construct" \
-                    and _around_nests(nodes[0]):
-                # A loop around nests, with directives between them: the host runs it.
+                    and _around_nests(nodes[0], conditional=True):
+                # A loop around nests, with directives between them or around them: the host runs it.
                 self.within(nodes[0], outer)
             elif len(nodes) == 1 and kind_of(nodes[0]) in _CONSTRUCT_HEADERS:
                 # A statement that opens a part of the construct being looked into: recorded with the others.

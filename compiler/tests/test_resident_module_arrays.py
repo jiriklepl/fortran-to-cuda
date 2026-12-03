@@ -194,7 +194,7 @@ end module
     # The device has the newest values of the field. A statement that reads them gets the field, which the
     # domain knows by where its first value stands; nothing else comes back.
     tail = text[text.index("n = n + 1"):]
-    asked = "if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points, 1))%flux))"
+    asked = "if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points, 1))%flux), size(points))"
     assert tail.count(asked) == 2
     assert tail.index("fort_host1 = allocated(points)") < tail.index(asked) < tail.index("total = points(1)%flux") \
         < tail.index("call show(total)") < tail.rindex(asked) < tail.index("total = total + points(2)%flux")

@@ -102,7 +102,7 @@ def test_observe_brings_one_field_of_an_array_of_derived_type_back():
                      "  if (resident%active .and. (ready)) then\n"
                      "    fort_observed(1) = resident%bind(u, lbound(u), .true., origin='unit::u')\n"
                      "    call resident%observe(fort_observed)\n"
-                     "    if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points,1))%seen))\n"
+                     "    if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points,1))%seen), size(points))\n"
                      "  endif\n"
                      "end block\n")
     assert records[0]["arrays"] == ["points(:)%seen", "u"]

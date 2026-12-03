@@ -137,8 +137,8 @@ procedures = ["*::bound_phi", "*::bound_pr"]
 assume = ["PrBtype(We) == BC_PERIODIC", "PrBtype(Ea) == BC_PERIODIC", "PrBtype(So) == BC_PERIODIC", "PrBtype(No) == BC_PERIODIC", "PrBtype(Bo) == BC_NEUMANN", "PrBtype(To) == BC_NEUMANN"]
 
 # What a step reads of the flow without changing it: the CFL number and the mean friction velocities. The
-# one over the velocity points reaches their lists through the pointers of a table, which no entry can bind:
-# its loops stay on the host, and the two fields they read come up to date for them.
+# one over the velocity points reaches their lists through the pointers of a table: its loops over the table
+# stay with the host, and the sum over each list runs on the device.
 [[selection]]
 label = "diagnostics"
 procedures = ["*::timesteplength::get_u_dx_max", "*::groundustar", "*::groundustaruvw"]

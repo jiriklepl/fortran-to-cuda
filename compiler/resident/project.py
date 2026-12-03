@@ -38,7 +38,7 @@ from compiler.scopes.resident_entries import (
     host_statement_id,
     pass_scalars_by_value,
 )
-from compiler.scopes.resident_splice import may_be_kept, splice_resident_entries
+from compiler.scopes.resident_splice import bound_fields, bound_resources, may_be_kept, splice_resident_entries
 
 # What ``ResidentProject.edit`` returns: the texts it changed, by original path, and the sources it adds, by
 # plain file name.
@@ -231,8 +231,9 @@ def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str,
     needs, the kind of access, and the records of those arrays for the block
     that ``resident_splice.host_access_block`` generates.
     """
-    bound = {resource["resource"] for package in packages for item in package["entries"]
-             for resource in item["region"]["resources"] if resource["rank"]}
+    bound = bound_resources(packages)
+    # Fields of elements that host code may reach in an array no item of it names (``inside``).
+    fields = bound_fields(packages)
     forwarders = extracted.get("forwarders", {})
 
     def covered(call: str, visiting: tuple[str, ...] = ()) -> bool:
@@ -281,7 +282,7 @@ def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str,
             seen.add(name)
             if record is None:
                 continue
-            opaque = opaque or record["opaque"]
+            opaque = opaque or record["opaque"] or not fields.isdisjoint(record.get("inside", ()))
             pending += record["calls"]
             handed_on = all(covered(call) for call in record["calls"])
             for root, item in record["outside"].items():
@@ -296,7 +297,8 @@ def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str,
         if code.get("acknowledged"):
             return None
         touched, opaque = reached(code["calls"])
-        opaque, forgets = opaque or code.get("opaque", False), False
+        opaque = opaque or code.get("opaque", False) or not fields.isdisjoint(code.get("inside", ()))
+        forgets = False
         for item in code.get("reached", ()):
             use = touched.get(item["resource"])
             if use is None or not may_be_kept(item["resource"], bound):
