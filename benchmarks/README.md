@@ -106,9 +106,7 @@ What the description contains:
   scalars (temperature, moisture, passive scalars) are selected as well, but
   a step that carries a scalar is not free of travel yet: the scalar arrays
   come back to the host a few times a stage, because some procedures bind
-  the arrays of all scalars and others one scalar's part of them, and the
-  flux loops of the scalar advection in y and z run most of their
-  iterations one after another on the device.
+  the arrays of all scalars and others one scalar's part of them.
 
   Each preparation writes what it made of them into its `prepared.json`
   (`yields`): how many loop nests of each procedure entries cover, how many

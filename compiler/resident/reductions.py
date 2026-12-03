@@ -42,6 +42,24 @@ rewritten only with the directive, whatever it accumulates: without it the
 outer loop may be a nest whose every iteration accumulates for itself. ``private`` names scalars the nest
 assigns that carry no value out of it; without it, such a scalar must be
 declared in the procedure and not be named again after the nest.
+
+A nest may also sum into elements of an array that its outer loops choose,
+beside whatever else it does:
+
+    !$fort reduction(+: profile)
+    do k = 1, nz
+      do j = 1, ny
+        do i = 1, nx
+          profile(k) = profile(k) + flux(i,j,k)
+          ...
+
+Each element is the sum of what one iteration of the loop over ``k`` adds, one
+term after another: as an entry, the nest would run the two inner loops inside
+each of ``nz`` device threads. Where the directive (or the OpenMP clause) says
+the order is free, ``lower_element_sums`` sums per iteration of all the loops
+but the innermost first, into an array the procedure keeps, and a nest after it
+adds those sums to the elements: the device runs one short loop in each of
+many threads, twice. The order is fixed, and it is the same on the host.
 """
 from __future__ import annotations
 
@@ -189,6 +207,36 @@ class RewrittenReduction(_ReductionPlace):
 ReductionRecord = KeptReduction | RewrittenReduction
 
 
+def _prefix(nest: Base, assigned: Collection[str]) -> tuple[list[tuple[str, ...]], Base]:
+    """The loops of the nest's rectangular prefix, as (variable, lower, upper, step) texts, and the innermost of them.
+
+    A loop with a bound that names something the nest assigns runs inside each
+    iteration of the ones around it: the prefix ends before it.
+    """
+    loops: list[tuple[str, ...]] = []
+    node, innermost, bound = nest, nest, set(assigned)
+    while True:
+        control = required_part(node, "Nonlabel_Do_Stmt").items[1]
+        if control is None or control.items[1] is None:
+            break
+        variable, limits = control.items[1]
+        variable = str(variable).lower()
+        if any(name in bound for limit in limits for name in names_in(limit)):
+            break
+        loops.append((variable, *(str(limit) for limit in limits), *(["1"] if len(limits) == 2 else [])))
+        innermost = node
+        bound.add(variable)
+        inner = [item for item in node.content if kind_of(item) not in {"Comment", "Nonlabel_Do_Stmt", "End_Do_Stmt"}]
+        if len(inner) != 1 or kind_of(inner[0]) != "Block_Nonlabel_Do_Construct":
+            break
+        node = inner[0]
+    return loops, innermost
+
+
+def _compact(node: Base | str) -> str:
+    return "".join(str(node).lower().split())
+
+
 def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private: Collection[str], lines: Sequence[str],
              last_line: int) -> _Nest | str | None:
     """Describe ``nest`` when it only accumulates scalars the rewrite can handle; otherwise say why not."""
@@ -247,27 +295,11 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
                     f"a reduction(+: {name}) directive or OpenMP clause says the order is free")
         described[name] = (operator, category, declaration[0])
 
-    loops: list[tuple[str, ...]] = []
-    node, bound = nest, set(assigned)
-    while True:
-        statement = required_part(node, "Nonlabel_Do_Stmt")
-        variable, limits = statement.items[1].items[1]
-        variable = str(variable).lower()
-        if any(name in bound for limit in limits for name in names_in(limit)):
-            break  # A bound that the nest computes: this loop runs inside each iteration.
-        loops.append((variable, *(str(limit) for limit in limits), *(["1"] if len(limits) == 2 else [])))
-        bound.add(variable)
-        inner = [item for item in node.content if kind_of(item) not in {"Comment", "Nonlabel_Do_Stmt", "End_Do_Stmt"}]
-        if len(inner) != 1 or kind_of(inner[0]) != "Block_Nonlabel_Do_Construct":
-            break
-        node = inner[0]
+    loops, innermost = _prefix(nest, assigned)
     if not loops:
         return "loop bounds that the nest computes"
     if any(variable in assigned for variable, *_ in loops):
         return "an assignment to a loop variable"
-    innermost = nest
-    for _ in loops[1:]:
-        innermost = next(item for item in innermost.content if kind_of(item) == "Block_Nonlabel_Do_Construct")
     body = (line_span(required_part(innermost, "Nonlabel_Do_Stmt"))[1] + 1,
             line_span(required_part(innermost, "End_Do_Stmt"))[0] - 1)
 
@@ -442,6 +474,212 @@ def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str]) -> _Low
     return {"setup": setup, "device": device, "host": host, "declarations": declarations,
             "infinity": needs_infinity, "on": f"{tag}on", "indent": indent,
             "folded": [f"{tag}q{index}" for index in range(1, len(reductions) + 1)]}
+
+
+class ElementSums(TypedDict):
+    """A nest that sums into elements of arrays, and the arrays whose sums it now takes one outer iteration at a time."""
+
+    procedure: str
+    line: int
+    arrays: list[str]
+
+
+def _adds_to(statement: Base, name: str) -> bool:
+    """``a(s) = a(s) + ...`` or ``a(s) = ... + a(s)``, with nothing else of the array ``a`` on the right."""
+    element, value = _compact(statement.items[0]), statement.items[2]
+    if kind_of(value) != "Level_2_Expr" or names_in(value).count(name) != 1:
+        return False
+    if value.items[1] == "+" and _compact(value.items[2]) == element:
+        return True
+    node = value
+    while kind_of(node) == "Level_2_Expr" and len(node.items) == 3:
+        node = node.items[0]
+    return _compact(node) == element
+
+
+def _element_sums(nest: Base, scope: Procedure, operators: Mapping[str, str], first_line: str
+                  ) -> tuple[list[tuple[str, ...]], dict[str, tuple[str, str]]]:
+    """The prefix loops of ``nest`` and, for each array it only sums into elements of, the element and its type text.
+
+    The arrays are those the directive names with ``+`` whose every mention in
+    the nest is one of ``a(s) = a(s) + ...``, with one ``s`` that names
+    nothing the nest assigns and not the variable of the innermost prefix
+    loop. No array when the nest holds what the rewrite does not take: fewer
+    than two prefix loops, a directive, a statement other than assignments,
+    IF and DO.
+    """
+    nothing: tuple[list[tuple[str, ...]], dict[str, tuple[str, str]]] = ([], {})
+    candidates = {name for name, operator in operators.items() if operator == "+"}
+    opening = line_span(nest)[0]
+    targets: set[str] = set()
+    sums: dict[str, list[Base]] = {}
+    for node in walk(nest):
+        kind = kind_of(node)
+        if kind == "Comment":
+            if re.match(r"\s*!\$", str(node)) and node.item is not None and node.item.span[0] > opening:
+                return nothing
+        elif (kind.endswith("_Stmt") and kind not in _STATEMENTS) or (
+                kind == "Nonlabel_Do_Stmt" and (node.items[1] is None or node.items[1].items[1] is None)):
+            return nothing
+        elif kind == "Nonlabel_Do_Stmt":
+            targets.add(str(node.items[1].items[1][0]).lower())
+        elif kind == "Assignment_Stmt":
+            target = node.items[0]
+            name = str(target.items[0] if kind_of(target) == "Part_Ref" else target).lower()
+            if kind_of(target) == "Part_Ref" and name in candidates:
+                sums.setdefault(name, []).append(node)
+            else:
+                targets.add(names_in(target)[0] if kind_of(target) not in {"Name", "Part_Ref"} else name)
+    loops, _ = _prefix(nest, targets)
+    if len(loops) < 2 or not re.match(r"(?i)\s*do\b", first_line):
+        return nothing
+    free = {loop[0] for loop in loops[:-1]}
+    counts: dict[str, int] = {}
+    for name in names_in(nest):
+        counts[name] = counts.get(name, 0) + 1
+    found: dict[str, tuple[str, str]] = {}
+    for name, statements in sums.items():
+        elements = {_compact(statement.items[0]) for statement in statements}
+        declaration = next((item for item in (_declaration(name, part) for part in (scope.node, *scope.hosts))
+                            if item is not None), None)
+        if len(elements) != 1 or declaration is None or not declaration[2] \
+                or _category(declaration[0]) not in {"real", "integer"} or "pointer" in declaration[1]:
+            continue
+        element = statements[0].items[0]
+        subscripts = set(names_in(element.items[1]))
+        if subscripts & (targets - free) or name in subscripts:
+            continue
+
+        # Every mention of the array is its own sum: the element, and itself once on the right.
+        if all(_adds_to(statement, name) for statement in statements) and counts[name] == 2 * len(statements):
+            found[name] = (str(element), declaration[0])
+    return loops, found
+
+
+def _replaced_element(lines: Sequence[str], name: str, element: str, new: str) -> tuple[list[str], int]:
+    """``lines`` with every ``name(...)`` that is ``element`` written as ``new``, and how many there were."""
+    pattern = re.compile(rf"(?i)(?<![\w%]){re.escape(name)}\s*\(")
+    count = 0
+    result: list[str] = []
+    for line in lines:
+        code, comment = strip_inline_comment(line.rstrip("\n"))
+        cursor, parts = 0, []
+        for match in pattern.finditer(code):
+            if match.start() < cursor:
+                continue
+            depth, end = 1, match.end()
+            while end < len(code) and depth:
+                depth += {"(": 1, ")": -1}.get(code[end], 0)
+                end += 1
+            if depth or _compact(code[match.start():end]) != _compact(element):
+                continue
+            parts += [code[cursor:match.start()], new]
+            cursor = end
+            count += 1
+        result.append("".join(parts) + code[cursor:] + comment + "\n")
+    return result, count
+
+
+def lower_element_sums(text: str, procedures: Iterable[str]) -> tuple[str, list[ElementSums]]:
+    """Let the nests of the selected procedures that sum into array elements sum one outer iteration at a time.
+
+    A nest under ``!$fort reduction(+: a)`` that mentions the array ``a`` only
+    as ``a(s) = a(s) + term``, where ``s`` is the same everywhere and names
+    nothing the nest's innermost loop changes, becomes
+
+        allocate the partial sums: one for each iteration of the loops but the innermost
+        a nest that sets them to zero
+        the nest, adding each term to the partial sum of its iteration
+        a nest that adds each partial sum to a(s)
+
+    so that only the innermost loop has to run its iterations one after
+    another. The partial sums are an allocatable array that the procedure
+    saves; it is allocated anew only when the loops leave its bounds. The
+    directive stays before the nest for what else it names. ``procedures``
+    are ``module::name`` values or globs, as in a selection. Returns the new
+    text and a record per rewritten nest.
+    """
+    lines = text.splitlines(keepends=True)
+    patterns = [pattern.lower() for pattern in procedures]
+    if not holds_selected(text, patterns) or not any(REDUCTION_LINE.match(line) for line in lines):
+        return text, []
+    edits: list[tuple[int, int, list[str]]] = []
+    records: list[ElementSums] = []
+    number = 0
+    for scope in procedures_of(parse_fortran(text)):
+        execution = part_of(scope.node, "Execution_Part")
+        if execution is None or not any(fnmatchcase(scope.qualified, pattern) for pattern in patterns):
+            continue
+        declarations: list[str] = []
+        for nest in walk(execution):
+            if kind_of(nest) != "Block_Nonlabel_Do_Construct":
+                continue
+            first, last = line_span(nest)
+            stated = first - 2
+            while stated >= 0 and not lines[stated].strip():
+                stated -= 1
+            marker = REDUCTION_LINE.match(lines[stated]) if stated >= 0 else None
+            if marker is None or any(start <= first <= end for start, end, _ in edits):
+                continue
+            loops, found = _element_sums(nest, scope, parse_license(marker.group(0))[0], lines[first - 1])
+            if not found:
+                continue
+            number += 1
+            outer = loops[:-1]
+            # The innermost of the outer loops runs along the first dimension.
+            position = ", ".join(loop[0] for loop in reversed(outer))
+            lower = [f"min({loop[1]}, {loop[2]})" for loop in reversed(outer)]
+            upper = [f"max({loop[1]}, {loop[2]})" for loop in reversed(outer)]
+            indent = lines[first - 1][:len(lines[first - 1]) - len(lines[first - 1].lstrip())]
+            body = lines[first - 1:last]
+            setup: list[str] = []
+            zero: list[str] = []
+            fold: list[str] = []
+            complete = True
+            for index, (name, (element, dtype)) in enumerate(sorted(found.items()), 1):
+                partial = f"fort_sum{number}_p{index}"
+                body, replaced = _replaced_element(body, name, element, f"{partial}({position})")
+                complete &= replaced == 2 * sum(
+                    1 for statement in walk(nest) if kind_of(statement) == "Assignment_Stmt"
+                    and _compact(statement.items[0]) == _compact(element))
+                declarations.append(f"{dtype}, allocatable, save :: {partial}({', '.join(':' * len(outer))})")
+                setup += [f"if (allocated({partial})) then",
+                          f"  if (any(lbound({partial}) > [{', '.join(lower)}]) .or. "
+                          f"any(ubound({partial}) < [{', '.join(upper)}])) then",
+                          f"    !$fort release({partial})",
+                          f"    deallocate({partial})",
+                          "  end if",
+                          "end if",
+                          f"if (.not. allocated({partial})) allocate({partial}("
+                          + ", ".join(f"{low}:{high}" for low, high in zip(lower, upper, strict=True)) + "))"]
+                zero.append(f"{partial}({position}) = 0")
+                fold.append(f"{element} = {element} + {partial}({position})")
+            if not complete:
+                # An element written over several lines: the nest stays as it is.
+                number -= 1
+                del declarations[-len(found):]
+                continue
+
+            def around(statements: Sequence[str], outer: Sequence[tuple[str, ...]] = outer, indent: str = indent
+                       ) -> list[str]:
+                """The outer loops around ``statements``."""
+                depth = len(outer)
+                return [*(f"{indent}{'  ' * level}do {loop[0]} = {loop[1]}, {loop[2]}, {loop[3]}\n"
+                          for level, loop in enumerate(outer)),
+                        *(f"{indent}{'  ' * depth}{statement}\n" for statement in statements),
+                        *(f"{indent}{'  ' * level}end do\n" for level in reversed(range(depth)))]
+
+            edits.append((stated + 1, last, [*(indent + line + "\n" for line in setup), *around(zero),
+                                             lines[stated], *body, *around(fold)]))
+            records.append({"procedure": scope.qualified, "line": first, "arrays": sorted(found)})
+        if declarations:
+            after = declarations_end(scope.node)
+            heading = line_span(heading_of(scope.node))[0]
+            indent = " " * (len(lines[heading - 1]) - len(lines[heading - 1].lstrip()) + 2)
+            edits.append((after + 1, after, [indent + item + "\n" for item in declarations]))
+    for first, last, replacement in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
+        lines[first - 1:last] = replacement
+    return "".join(lines), records
 
 
 def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[ReductionRecord]]:

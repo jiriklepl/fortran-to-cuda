@@ -389,6 +389,27 @@ Forms beyond plain array loops that are supported in selected procedures:
   stays on the host; in the last two cases the device values are published
   first, which costs a full download each time the nest is reached.
 
+- **Sums into array elements.** A nest may add to elements of an array that
+  its outer loops choose while it does other things, as a flux loop adds each
+  flux to its plane's element of a profile: `profile(k) = profile(k) + flux`
+  in loops over `k`, `j` and `i`. As an entry, such a nest runs the loops over
+  `j` and `i` inside each iteration of the one over `k`, since every term of
+  an element comes after the one before. Where the source says the order is
+  free (an OpenMP `reduction(+: profile)` clause or `!$fort reduction(+:
+  profile)`), the preparation (`lower_element_sums` in
+  `compiler.resident.reductions`) has the nest add each term to a partial sum
+  of its iteration of all the loops but the innermost; a nest before it sets
+  the partial sums to zero and one after it adds them to the elements. Only
+  the innermost loop then runs inside each parallel iteration. The partial
+  sums are an allocatable array that the procedure saves, allocated anew only
+  when the loops leave its bounds. The order of each sum is fixed and the
+  same on the host; it differs in rounding from the source's. Taken are the
+  arrays that the nest mentions only as `a(s) = a(s) + x`, `a(s) = x + a(s)`
+  or `a(s) = a(s) - x`, with one `s` that names nothing the nest assigns and
+  not the variable of the innermost loop, in a nest of at least two
+  rectangular loops with nothing but assignments, IF and DO. `prepared.json`
+  lists the nests under `element_sums`, each with its `arrays`.
+
 - **Array assignments.** An assignment to an array section inside a loop is
   part of the loop's nest: each section is a further loop dimension, and a
   section of a known small extent is assigned from a snapshot of the right-hand

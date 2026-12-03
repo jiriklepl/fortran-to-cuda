@@ -28,7 +28,7 @@ from compiler.resident.helpers import prepare_helpers
 from compiler.resident.inlining import InlineRecord, inline_calls
 from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import holds_selected, integer_variables, procedures_of
-from compiler.resident.reductions import LOWERED_NESTS, lower_reductions, switch
+from compiler.resident.reductions import LOWERED_NESTS, lower_element_sums, lower_reductions, switch
 from compiler.resident.specialize import integer_parameters, specialize
 from compiler.resident.storage import addressable_arrays, keep_automatic_arrays, lend_storage
 from compiler.scopes.resident_entries import (
@@ -97,6 +97,7 @@ class PreparedProject(TypedDict):
     helpers: list[dict[str, Any]]
     array_statements: list[dict[str, Any]]
     reductions: list[dict[str, Any]]
+    element_sums: list[dict[str, Any]]
     private_arrays: list[dict[str, Any]]
     strips: list[dict[str, Any]]
     automatic: list[dict[str, Any]]
@@ -584,6 +585,9 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     # Array assignments outside loops become the loop nests they stand for.
     array_statements = sources.each(lambda original, text: lower_array_statements(
         text, patterns, [other for source, other in sources.texts.items() if source != original]))
+    # A nest that sums into elements of an array, in an order the source left free, sums one iteration of its
+    # outer loops at a time first, so that only its innermost loop is left to run inside each parallel iteration.
+    element_sums = sources.each(lambda _original, text: lower_element_sums(text, patterns))
     # Nests that only accumulate scalars get a form whose partial results the device can store.
     reductions = sources.each(lambda _original, text: lower_reductions(text, patterns))
     lowered = [record for record in reductions if "tag" in record]
@@ -649,6 +653,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
               "helpers": _without(helpers, ()),
               "array_statements": _without(array_statements, {"tag", "arrays", "text"}),
               "reductions": _without(reductions, {"tag"}),
+              "element_sums": _without(element_sums, ()),
               "private_arrays": _without(private_arrays, ()), "strips": _without(strips, ()),
               "automatic": _without(automatic, ()),
               "followed": followed,
