@@ -583,8 +583,10 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
         for selection in project.selections]
     patterns = [name.lower() for selection in selections for name in selection.procedures]
     # Array assignments outside loops become the loop nests they stand for.
+    # One of the kept automatic arrays has the shape its declaration gives it.
+    shaped = {(record["procedure"], record["array"]) for record in automatic}
     array_statements = sources.each(lambda original, text: lower_array_statements(
-        text, patterns, [other for source, other in sources.texts.items() if source != original]))
+        text, patterns, [other for source, other in sources.texts.items() if source != original], shaped))
     # A nest that sums into elements of an array, in an order the source left free, sums one iteration of its
     # outer loops at a time first, so that only its innermost loop is left to run inside each parallel iteration.
     element_sums = sources.each(lambda _original, text: lower_element_sums(text, patterns))

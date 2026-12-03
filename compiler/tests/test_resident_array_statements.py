@@ -86,6 +86,17 @@ def test_a_statement_that_a_nest_would_not_repeat_exactly_stays(statement, reaso
     assert records == [{"procedure": "work::step", "line": 13, "reason": reason}]
 
 
+def test_an_allocatable_array_that_the_source_declares_with_its_bounds_keeps_its_shape():
+    # Such an array was an automatic one: what a statement assigns to it as a whole has its shape.
+    source = HEAD + "    total = other * w\n" + TAIL
+    assert "reason" in lower_array_statements(source, ["work::step"])[1][0]
+    assert "reason" in lower_array_statements(source, ["work::step"], shaped={("work::other", "total")})[1][0]
+    text, records = lower_array_statements(source, ["work::step"], shaped={("work::step", "total")})
+    assert records[0]["arrays"] == ["other", "total"]
+    assert ("        total(fort_arr1_1, fort_arr1_2) = other(fort_arr1_1 - (lbound(total,1)) + (lbound(other,1)), &\n"
+            "          fort_arr1_2 - (lbound(total,2)) + (lbound(other,2))) * w\n") in text
+
+
 def test_working_storage_of_the_procedure_is_not_looked_at():
     # A small local array belongs to the host statements around it.
     source = HEAD.replace("    integer :: j\n", "    integer :: j\n    real(8) :: flux(6)\n") + "    flux = 0\n" + TAIL

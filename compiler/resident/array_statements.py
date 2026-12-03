@@ -31,14 +31,16 @@ elements it also assigns, so a statement is rewritten only when
   elements by operators and by intrinsic functions that apply element by
   element;
 * an allocatable array that is assigned as a whole keeps its shape: it also
-  appears on the right as a whole, or the right-hand side is a scalar.
+  appears on the right as a whole, or the right-hand side is a scalar, or the
+  source declares it with its bounds and the preparation made it allocatable
+  (see ``storage.keep_automatic_arrays``).
 
 Anything else stays as it is, with the reason in the record.
 """
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from fnmatch import fnmatchcase
 from typing import TypedDict
 
@@ -173,10 +175,11 @@ def _position(variable: str, target: _Section, source: _Section) -> str:
 
 
 def loop_nest(statement: Base, names: Names, number: int, indent: str,
-          prefix: str = "fort_arr") -> tuple[list[str], list[str], list[str]] | None:
+          prefix: str = "fort_arr", shaped: Collection[str] = ()) -> tuple[list[str], list[str], list[str]] | None:
     """The loop nest for one array assignment, or None when the statement assigns no array of this file.
 
-    Its loop variables are ``<prefix><number>_<dimension>``.
+    Its loop variables are ``<prefix><number>_<dimension>``. ``shaped`` are the
+    allocatable arrays whose shape no assignment changes.
     """
     target, _, value = statement.items
     kind = kind_of(target)
@@ -208,7 +211,8 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str,
         own = str(operand if kind_of(operand) == "Name" else operand.items[0]).lower()
         if own == name and normalized(operand) != normalized(target):
             raise Unchanged(f"it reads other elements of {name} than it assigns")
-    if whole and names.allocatable(name) and operands and not any(normalized(item) == name for item in operands):
+    if whole and names.allocatable(name) and name not in shaped and operands \
+            and not any(normalized(item) == name for item in operands):
         raise Unchanged(f"it may give {name} a new shape")
     ranges = _sections(target, names)
     variables = [f"{prefix}{number}_{axis}" for axis in range(1, len(ranges) + 1)]
@@ -258,14 +262,16 @@ def _assignments(nodes: Iterable[Base]) -> Iterator[tuple[Base, Base | None, Bas
             yield node, None, node
 
 
-def lower_array_statements(text: str, procedures: Iterable[str],
-                           sources: Sequence[str] = ()) -> tuple[str, list[ArrayStatementRecord]]:
+def lower_array_statements(text: str, procedures: Iterable[str], sources: Sequence[str] = (),
+                           shaped: Collection[tuple[str, str]] = ()) -> tuple[str, list[ArrayStatementRecord]]:
     """Rewrite the array assignments outside loops in the selected procedures of one source.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources: a name that
     reaches the procedure through USE statements is looked up in the module
-    that declares it.
+    that declares it. ``shaped`` are the ``(procedure, array)`` pairs of the
+    allocatable arrays that the source declares with their bounds: a
+    statement that assigns one as a whole assigns values of its shape.
     Returns the new text and one record per array assignment found: its
     ``procedure`` and ``line``, and the ``reason`` it stays, or ``lowered``
     with ``tag``, the prefix of the nest's loop variables, the ``arrays`` it
@@ -288,6 +294,7 @@ def lower_array_statements(text: str, procedures: Iterable[str],
         if execution is None:
             continue
         names = Names(scope, modules)
+        own = {array for procedure, array in shaped if procedure == scope.qualified}
         added: list[str] = []
         for node, condition, statement in _assignments(execution.content):
             first, last = line_span(node)
@@ -296,10 +303,11 @@ def lower_array_statements(text: str, procedures: Iterable[str],
             try:
                 if getattr(node.item, "label", None) is not None or any(
                         ";" in strip_inline_comment(line.rstrip("\n"))[0] for line in lines[first - 1:last]):
-                    if loop_nest(statement, names, 0, indent) is None:
+                    if loop_nest(statement, names, 0, indent, shaped=own) is None:
                         continue
                     raise Unchanged("it is labelled or shares its line with another statement")
-                made = loop_nest(statement, names, number + 1, indent + ("  " if condition is not None else ""))
+                made = loop_nest(statement, names, number + 1, indent + ("  " if condition is not None else ""),
+                                 shaped=own)
             except Unchanged as reason:
                 records.append({**record, "reason": str(reason)})
                 continue

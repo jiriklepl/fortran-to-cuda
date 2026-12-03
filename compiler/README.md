@@ -419,7 +419,9 @@ Forms beyond plain array loops that are supported in selected procedures:
   nest repeats it exactly: every name is declared in the same file, no array
   is a pointer, the assigned array appears on the right only as the same
   elements, the right-hand side uses operators and elemental intrinsics, and
-  an allocatable array assigned as a whole keeps its shape. Working arrays of
+  an allocatable array assigned as a whole keeps its shape (an automatic
+  array that the preparation made allocatable always does, see below).
+  Working arrays of
   a procedure (its own arrays without `ALLOCATABLE`, `SAVE` or `TARGET`) are
   left alone. `prepared.json` lists the statements
   under `array_statements`, `lowered` or with the `reason` they stay. A nest

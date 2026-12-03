@@ -163,6 +163,8 @@ def test_a_step_with_an_automatic_array_a_shorter_reference_and_a_mask_becomes_e
     assert summary["rejected"] == []
     assert [(record["procedure"], record["array"]) for record in prepared["automatic"]] == [("transport::advect", "az")]
     assert [record["version"] for record in prepared["helpers"] if "version" in record] == ["limited_fort_1"]
+    # The statement that fills the kept array is a nest too: the array has the shape of its declaration.
+    assert [record.get("lowered") for record in prepared["array_statements"]] == [True]
     text = (tmp_path / "prepared/sources/transport.f90").read_text()
     # The kept array is released where the bounds of a call differ, as a statement of the domain.
     assert re.search(r"if \(any\(lbound\(az\) /= \[0\]\)[^\n]*\n\s*block\n(?:[^\n]*\n){2}\s*call resident%release_real\(az\)",

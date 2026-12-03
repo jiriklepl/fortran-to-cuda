@@ -87,6 +87,7 @@ procedures = [
     "*::assign_3d",
     "*::add_multiplied_3d",
     "*::set_3d",
+    "*::set_1d",
     "*::set_int_3d",
     "*::multiply_3d",
     "*::ibmomentum",
