@@ -361,6 +361,22 @@ contains
       return
     endif
     allocation_id = transfer(host,allocation_id)
+    if (.not. present(collision)) then
+      ! The usual case first: the array is kept as it is bound. Kept storage shares no memory, so
+      ! nothing else stands in the way then.
+      do i=1,size(self%storage)
+        if (self%storage(i)%identity /= allocation_id) cycle
+        if (self%storage(i)%element_type /= element_type .or. self%storage(i)%element_bytes /= element_bytes .or. &
+            (persistent .and. .not. self%storage(i)%persistent)) exit
+        if (size(self%storage(i)%extents) /= size(extents)) exit
+        if (any(self%storage(i)%extents /= extents)) exit
+        if (present(origin)) then
+          if (self%storage(i)%origin=='unknown') self%storage(i)%origin=origin
+        endif
+        handle = self%storage(i)%handle
+        return
+      enddo
+    endif
     if (present(declined)) call make_room(self,allocation_id,extents,element_type,element_bytes,origin)
     do i=1,size(self%storage)
       if (self%storage(i)%identity /= allocation_id) cycle
