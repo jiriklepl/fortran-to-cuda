@@ -11,6 +11,8 @@ module fort_resident_domain
 
   type :: registered_storage
     integer(c_int64_t) :: identity=0, handle=0
+    ! The domain's stamp when host code last got the array to change it.
+    integer(c_int64_t) :: touched=0
     integer(c_int) :: element_type=0
     integer(c_size_t) :: element_bytes=0
     integer(c_size_t), allocatable :: extents(:)
@@ -47,7 +49,7 @@ module fort_resident_domain
     integer(c_intptr_t) :: first=0
     integer(c_size_t) :: stride=0, count=0, bytes=0
     integer(c_int) :: element_type=0
-    integer(c_int64_t) :: handle=0
+    integer(c_int64_t) :: handle=0, touched=0
     logical :: written=.false.
     integer(c_int32_t), pointer :: integers(:)=>null()
     real(c_float), pointer :: singles(:)=>null()
@@ -63,8 +65,10 @@ module fort_resident_domain
     integer(c_int64_t) :: domain=0, context=0, generation=0
     ! Advances whenever host code may have changed bound values: at every
     ! publication and host access. A caller that checked something about index
-    ! values can keep its answer while generation and stamp are unchanged.
-    integer(c_int64_t) :: stamp=0
+    ! values can keep its answer while generation and stamp are unchanged, or
+    ! while generation and what changed says of the arrays it read are (the
+    ! stamp of the last publication or of their last host access).
+    integer(c_int64_t) :: stamp=0, published=0
     logical :: active=.false.
     ! The team size to give back when the epoch ends, if the epoch narrowed it.
     integer, private :: outer_threads=0
@@ -102,6 +106,7 @@ module fort_resident_domain
     procedure :: kept
     procedure :: observe
     procedure :: host_begin
+    procedure :: changed
     procedure :: host_end
     procedure :: host_modify
     procedure :: host_done
@@ -942,9 +947,53 @@ contains
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: handle
     type(fort_scope_access), intent(in) :: access
+    integer :: i
     self%stamp=self%stamp+1
+    if (allocated(self%storage)) then
+      do i=1,size(self%storage)
+        if (self%storage(i)%handle==handle) self%storage(i)%touched=self%stamp
+      enddo
+    endif
+    if (allocated(self%mirrors)) then
+      do i=1,size(self%mirrors)
+        if (self%mirrors(i)%handle==handle) self%mirrors(i)%touched=self%stamp
+      enddo
+    endif
     call resident_require(fort_scope_host_begin(self%context,handle,access))
   end subroutine
+
+  ! The stamp at which host code may last have changed the values of these
+  ! arrays: that of the last publication, or of the last host access to one of
+  ! them. An array the domain does not know may have changed at any time.
+  function changed(self, handles) result(latest)
+    class(resident_domain), intent(in) :: self
+    integer(c_int64_t), intent(in) :: handles(:)
+    integer(c_int64_t) :: latest
+    integer :: i, k
+    logical :: known
+    latest=self%published
+    do k=1,size(handles)
+      known=.false.
+      if (allocated(self%storage)) then
+        do i=1,size(self%storage)
+          if (self%storage(i)%handle/=handles(k)) cycle
+          latest=max(latest,self%storage(i)%touched)
+          known=.true.
+        enddo
+      endif
+      if (allocated(self%mirrors)) then
+        do i=1,size(self%mirrors)
+          if (self%mirrors(i)%handle/=handles(k)) cycle
+          latest=max(latest,self%mirrors(i)%touched)
+          known=.true.
+        enddo
+      endif
+      if (.not. known) then
+        latest=self%stamp
+        return
+      endif
+    enddo
+  end function
 
   subroutine host_end(self, handle)
     class(resident_domain), intent(inout) :: self
@@ -1232,6 +1281,7 @@ contains
     integer :: i
     if (.not. allocated(self%storage)) return
     self%stamp=self%stamp+1
+    self%published=self%stamp
     handles=pack(self%storage%handle,.not. self%storage%persistent)
     call self%observe(handles)
     do i=1,size(handles)

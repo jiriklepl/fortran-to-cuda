@@ -239,7 +239,7 @@ def test_the_call_block_binds_fields_and_checks_before_it_runs(exported, tmp_pat
     assert block.count("lbound(points,1), &") + block.count("lbound(points,1)))") == 3
     order = [block.index(text) for text in (
         "      fort_resident = resident%active .and. ((SIZE(points)) >= (1)) .and. size(points) > 0\n",
-        "resident%bind_field(", "if (any(fort_checked /= [resident%generation, resident%stamp",
+        "resident%bind_field(", "if (any(fort_checked /= [resident%generation, resident%changed([",
         "DO i = 1, SIZE(points)", "fort_resident = fort_distinct", "call resident_require(fort_device_run(",
         "if (resident%active .and. ((SIZE(points)) >= (1))) call resident%publish()", "@ORIGINAL@")]
     assert order == sorted(order)

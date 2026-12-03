@@ -644,8 +644,10 @@ Forms beyond plain array loops that are supported in selected procedures:
   `a(idx(i)) = a(idx(i)) + v(i)`, or the same with index fields of a list, is
   independent across iterations exactly when its subscripts name a different
   element each time. The compiler cannot know that, so the call block checks
-  it on the host, once per publication: it walks the nest's loops and marks
-  each addressed element. If an element is named twice, the device values are
+  it on the host: it walks the nest's loops and marks each addressed
+  element. The answer is kept until a publication, or until host code gets
+  one of the index arrays to change it; host code that changes other arrays
+  leaves it standing. If an element is named twice, the device values are
   published and the original loop runs. All subscript tuples an array is
   written through, in all nests of the entry, are marked in one mask, so the
   nests are also independent of each other and nests over the same iterations

@@ -232,7 +232,10 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
         code.append(f"        {resident} = resident%kept([" + ", ".join(plain) + "])")
     code.append("      endif")
     if checks:
-        check_key = ", ".join(["resident%generation", "resident%stamp", *indices])
+        # The answer holds until host code may have changed an index array: one that is bound says when
+        # that last was, and with none bound any host access may have been it.
+        since = "resident%changed([" + ", ".join(indices) + "])" if indices else "resident%stamp"
+        check_key = ", ".join(["resident%generation", since, *indices])
         code += [f"      if ({resident}) then",
                  f"        if (any(fort_checked /= [{check_key}])) then"]
         if indices:

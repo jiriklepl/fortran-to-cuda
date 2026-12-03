@@ -424,7 +424,7 @@ def test_a_write_through_indices_is_checked_once_per_publication_and_falls_back(
     directory, _prepared = box
     text = (directory / "sources/sources.f90").read_text()
     inject = text[text.index("subroutine inject(a)"):text.index("end subroutine inject")]
-    check = inject.index("if (any(fort_checked /= [resident%generation, resident%stamp")
+    check = inject.index("if (any(fort_checked /= [resident%generation, resident%changed([")
     # The index fields are made current on the host, then every source must name a cell of its own.
     observe = inject.index("call resident%observe([", check)
     loop = inject.index("DO q = 1, SIZE(points)", observe)
