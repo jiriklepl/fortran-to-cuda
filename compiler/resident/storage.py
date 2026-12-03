@@ -1,18 +1,126 @@
 """What the resident build changes in the declarations of an application's sources.
 
-``lend_storage`` lets the domain lend the storage of temporary arrays;
-``addressable_arrays`` gives the arrays a domain can bind the TARGET attribute.
+``keep_automatic_arrays`` gives the automatic arrays that loops use a life from
+call to call; ``lend_storage`` lets the domain lend the storage of temporary
+arrays; ``addressable_arrays`` gives the arrays a domain can bind the TARGET
+attribute.
 """
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
+from fnmatch import fnmatchcase
 from hashlib import sha256
+from typing import TypedDict
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import children_of, item_span, kind_of, parse_fortran
-from compiler.resident.procedures import line_span, procedures_of
+from compiler.frontend.syntax import children_of, item_span, kind_of, parse_fortran, part_of
+from compiler.resident.procedures import heading_of, holds_selected, line_span, optional_line_span, procedures_of
+from compiler.scopes.segments import private_names
+
+from .anchors import split_top_level_args
+
+
+class KeptArray(TypedDict):
+    """An automatic array of a selected procedure that now lives from call to call."""
+
+    procedure: str
+    array: str
+    line: int
+
+
+def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Collection[str] = ()
+                          ) -> tuple[str, list[KeptArray]]:
+    """Keep the automatic arrays that the loops of the selected procedures use from one call to the next.
+
+    An automatic array, a local array whose bounds are known only when the
+    procedure is called, lives on the stack for one call. An entry binds an
+    array by where it stands, and what it keeps of it on the device outlives
+    the call: the next call, or another procedure, has something else at
+    that place. Such an array becomes an allocatable array that the procedure
+    saves and allocates with the bounds of the call, anew where they differ
+    from those of the call before:
+
+        real :: az(0:n+1)        real, allocatable, save :: az(:)
+                           ->    if (allocated(az)) then ... deallocate(az) ... end if
+                                 if (.not. allocated(az)) allocate(az(0:n+1))
+
+    An automatic array has no values when a call begins, so keeping some
+    changes nothing a program may rely on. Changed are the REAL arrays that a
+    loop of the procedure names and that no OpenMP directive made private.
+    ``constants`` are the names of the integer constants of the sources: an
+    array whose bounds name nothing else is no automatic array. A RECURSIVE,
+    PURE or ELEMENTAL procedure keeps its arrays as they are, since each of
+    its calls needs its own. Returns the new text and a record per array.
+    """
+    patterns = [pattern.lower() for pattern in procedures]
+    if not holds_selected(text, patterns):
+        return text, []
+    known = {name.lower() for name in constants}
+    lines = text.splitlines(keepends=True)
+    changes: list[tuple[int, int, list[str]]] = []
+    records: list[KeptArray] = []
+    for scope in procedures_of(parse_fortran(text)):
+        if not any(fnmatchcase(scope.qualified, pattern) for pattern in patterns):
+            continue
+        heading = heading_of(scope.node)
+        specification, execution = part_of(scope.node, "Specification_Part"), part_of(scope.node, "Execution_Part")
+        if specification is None or execution is None or kind_of(heading) == "Program_Stmt" \
+                or re.search(r"(?i)\b(recursive|pure|elemental)\b", str(heading.items[0] or "")):
+            continue
+        dummies = {str(item).lower() for item in getattr(heading.items[2], "items", ())}
+        first, last = line_span(scope.node)
+        private = set().union(*(private_names(line) for line in lines[first - 1:last]))
+        in_loops = {str(name).lower() for loop in walk(execution) if kind_of(loop) == "Block_Nonlabel_Do_Construct"
+                    for name in walk(loop) if kind_of(name) == "Name"}
+        opening: list[str] = []
+        for statement in specification.content:
+            if kind_of(statement) != "Type_Declaration_Stmt" or optional_line_span(statement) is None:
+                continue
+            dtype, attributes, entities = statement.items
+            attrs = [str(item) for item in (attributes.items if attributes is not None else ())]
+            if not re.match(r"(?i)real\b", str(dtype)) or any(re.match(
+                    r"(?i)(allocatable|pointer|save|parameter|target|intent|optional|value|dimension)\b", item)
+                    for item in attrs):
+                continue
+            kept: list[str] = []
+            moved: list[tuple[str, list[str]]] = []
+            for entity in entities.items:
+                name = str(entity.items[0]).lower()
+                bounds = split_top_level_args(str(entity.items[1])) if entity.items[1] is not None else []
+                fixed = all(name_ in known for item in bounds for name_ in re.findall(r"(?i)(?<![\w.])[a-z]\w*", item))
+                if not bounds or fixed or entity.items[3] is not None or name in dummies or name in private \
+                        or name not in in_loops or any(":" not in item and "*" in item for item in bounds):
+                    kept.append(str(entity))
+                else:
+                    moved.append((str(entity.items[0]), [":".join(part.strip() for part in (
+                        item if ":" in item else "1:" + item).split(":", 1)) for item in bounds]))
+            if not moved:
+                continue
+            start, end = line_span(statement)
+            indent = lines[start - 1][:len(lines[start - 1]) - len(lines[start - 1].lstrip())]
+            prefix = indent + str(dtype) + "".join(", " + item for item in attrs)
+            declared = [prefix + " :: " + ", ".join(kept) + "\n"] if kept else []
+            for name, bounds in moved:
+                declared.append(f"{prefix}, allocatable, save :: {name}({', '.join(':' * len(bounds))})\n")
+                lower = ", ".join(item.split(":", 1)[0] for item in bounds)
+                upper = ", ".join(item.split(":", 1)[1] for item in bounds)
+                opening += [f"{indent}if (allocated({name})) then\n",
+                            f"{indent}  if (any(lbound({name}) /= [{lower}]) .or. any(ubound({name}) /= [{upper}])) then\n",
+                            f"{indent}    !$fort release({name})\n",
+                            f"{indent}    deallocate({name})\n",
+                            f"{indent}  end if\n",
+                            f"{indent}end if\n",
+                            f"{indent}if (.not. allocated({name})) allocate({name}({', '.join(bounds)}))\n"]
+                records.append({"procedure": scope.qualified, "array": name.lower(), "line": start})
+            changes.append((start, end, declared))
+        if opening:
+            begin = min(span[0] for item in execution.content if (span := optional_line_span(item)) is not None)
+            changes.append((begin, begin - 1, opening))
+    for start, end, new in sorted(changes, key=lambda change: (change[0], change[1]), reverse=True):
+        lines[start - 1:end] = new
+    return "".join(lines), records
 
 
 def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:

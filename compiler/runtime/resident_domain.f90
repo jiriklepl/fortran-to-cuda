@@ -94,10 +94,12 @@ module fort_resident_domain
     procedure :: bind_real64
     generic :: bind_real => bind_real32, bind_real64
     procedure :: bind_integer32
+    procedure :: bind_logical32
     generic :: bind => bind_real32, bind_real64, bind_integer32
     procedure :: bind_field
     procedure :: observe_field
     procedure :: held
+    procedure :: kept
     procedure :: observe
     procedure :: host_begin
     procedure :: host_end
@@ -328,10 +330,10 @@ contains
   ! so that the caller can take another block.
   !
   ! With declined present, storage that cannot be kept as it is asked for is
-  ! no error: an empty array, storage registered under another shape or type,
-  ! or storage that shares memory with other registered storage (a dummy that
-  ! is associated with part of a kept array). The function returns no handle
-  ! and sets declined; the caller leaves its statements to the host.
+  ! no error: an empty array, or storage that shares memory with storage the
+  ! domain lends (see make_room for other storage that stands in the way).
+  ! The function returns no handle and sets declined; the caller leaves its
+  ! statements to the host.
   function register_storage(self, host, extents, lower, element_type, element_bytes, initialized, persistent, origin, &
                             collision, declined) result(handle)
     class(resident_domain), intent(inout) :: self
@@ -359,6 +361,7 @@ contains
       return
     endif
     allocation_id = transfer(host,allocation_id)
+    if (present(declined)) call make_room(self,allocation_id,extents,element_type,element_bytes,origin)
     do i=1,size(self%storage)
       if (self%storage(i)%identity /= allocation_id) cycle
       if (present(collision)) then
@@ -431,6 +434,62 @@ contains
       call report_overlap(self,allocation_id,product(extents)*element_bytes,origin)
     end function
   end function
+
+  ! An array is kept as it is bound: by its first element, its extents and its
+  ! type. Where an entry binds storage of which the domain keeps something in
+  ! another way (a part of the array, the array that this is a part of, or the
+  ! same memory under another shape), what is kept comes up to date on the
+  ! host and is forgotten, and the array is kept as it is bound now. Two
+  ! places that bind one array in two ways so pay for its way to the host and
+  ! back each time one follows the other, and for nothing else; the first
+  ! time it happens at a place, the standard error says so. Storage that the
+  ! domain lends stays: a binding across it is declined.
+  subroutine make_room(self, address, extents, element_type, element_bytes, origin)
+    class(resident_domain), intent(inout) :: self
+    integer(c_int64_t), intent(in) :: address
+    integer(c_size_t), intent(in) :: extents(:)
+    integer(c_int), intent(in) :: element_type
+    integer(c_size_t), intent(in) :: element_bytes
+    character(*), optional, intent(in) :: origin
+    logical, allocatable :: other(:)
+    integer(c_int64_t), allocatable :: handles(:)
+    integer(c_int64_t) :: first, bytes
+    character(len=96) :: place
+    integer :: i
+    if (.not. allocated(self%storage)) return
+    bytes=int(product(extents)*element_bytes,c_int64_t)
+    allocate(other(size(self%storage)))
+    do i=1,size(self%storage)
+      first=self%storage(i)%identity
+      other(i)=address < first+int(product(self%storage(i)%extents)*self%storage(i)%element_bytes,c_int64_t) &
+               .and. first < address+bytes
+      if (.not. other(i) .or. first /= address) cycle
+      if (self%storage(i)%element_type /= element_type .or. self%storage(i)%element_bytes /= element_bytes) cycle
+      if (size(self%storage(i)%extents) /= size(extents)) cycle
+      ! The array as it is kept already.
+      if (all(self%storage(i)%extents == extents)) other(i)=.false.
+    enddo
+    if (.not. any(other)) return
+    if (any(other .and. self%storage%persistent)) return
+    place='unknown'
+    if (present(origin)) place=origin
+    if (.not. allocated(self%declined_origins)) allocate(self%declined_origins(0))
+    if (.not. any(self%declined_origins == place)) then
+      self%declined_origins=[self%declined_origins,place]
+      write(error_unit,'(a,a,a)') 'Resident array is kept on the device anew as it is bound at ',trim(place), &
+        '; what was kept of its memory in another way came back to the host:'
+      do i=1,size(self%storage)
+        if (other(i)) write(error_unit,'(a,a,a,i0,a,i0)') '  kept: origin=',trim(self%storage(i)%origin), &
+          ' address=',self%storage(i)%identity,' bytes=',product(self%storage(i)%extents)*self%storage(i)%element_bytes
+      enddo
+    endif
+    handles=pack(self%storage%handle,other)
+    call self%observe(handles)
+    do i=1,size(handles)
+      call resident_require(fort_scope_unregister(self%context,handles(i)))
+    enddo
+    self%storage=pack(self%storage,.not. other)
+  end subroutine
 
   ! Name the registered storage that overlaps count bytes at address. The
   ! runtime refuses two registrations that share host memory; without the
@@ -556,31 +615,93 @@ contains
     endif
   end function
 
-  ! The handle of the registered storage that holds the first of these values,
-  ! and 0 when none does. Host statements that are about to use an array ask
-  ! this way: only what entries keep on the device needs anything done, and
-  ! the question registers nothing. An empty array holds no values. A section,
-  ! or a dummy associated with part of an array, names the whole of that
-  ! array's storage, which is what its values are kept in.
-  function held(self, values) result(handle)
+  ! A default LOGICAL array is kept as the words it is stored in: an entry
+  ! reads one as whether it is not zero, and stores one or zero.
+  function bind_logical32(self, values, lower, initialized, persistent, origin, tolerant) result(handle)
+    class(resident_domain), intent(inout) :: self
+    logical(c_int), target, intent(in) :: values(..)
+    integer, intent(in) :: lower(:)
+    logical, intent(in) :: initialized
+    logical, optional, intent(in) :: persistent
+    character(*), optional, intent(in) :: origin
+    logical, optional, intent(in) :: tolerant
+    integer(c_int64_t) :: handle
+    logical :: saved, forgiving, declined
+    forgiving=.false.
+    if (present(tolerant)) forgiving=tolerant
+    handle=0
+    if (forgiving) then
+      if (size(values)==0) return
+      if (.not. is_contiguous(values)) return
+    endif
+    if (.not. is_contiguous(values)) error stop 'a strided array section cannot be kept on the device'
+    saved=.false.
+    if (present(persistent)) saved=persistent
+    if (forgiving) then
+      handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
+                                   FORT_SCOPE_INTEGER32,4_c_size_t,initialized,saved,origin,declined=declined)
+    else
+      handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
+                                   FORT_SCOPE_INTEGER32,4_c_size_t,initialized,saved,origin)
+    endif
+  end function
+
+  ! The handles of the kept storage that shares memory with these values:
+  ! none, one, or several where the array is kept part by part. Host
+  ! statements that are about to use an array ask this way: only what entries
+  ! keep on the device needs anything done, and the question registers
+  ! nothing. An empty array holds no values. A section, or a dummy associated
+  ! with part of an array, names the whole of the storage its values are
+  ! kept in.
+  function held(self, values) result(handles)
     class(resident_domain), intent(in) :: self
     type(*), target, intent(in) :: values(..)
-    integer(c_int64_t) :: handle, address, first
-    integer :: i
-    handle=0
+    integer(c_int64_t), allocatable :: handles(:)
+    allocate(handles(0))
     if (.not. self%active) return
     if (size(values)==0) return
-    address=transfer(c_loc(values),address)
+    if (.not. is_contiguous(values)) then
+      ! Where its elements stand cannot be told from its first: it may be of anything.
+      handles=self%storage%handle
+      return
+    endif
+    handles=pack(self%storage%handle,sharing(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t)))
+  end function
+
+  ! Which of the kept storage shares memory with count elements at address.
+  ! An array and what is kept of its memory hold elements of one size, so
+  ! the size of an element is taken from the kept storage.
+  pure function sharing(self, address, count) result(shares)
+    class(resident_domain), intent(in) :: self
+    integer(c_int64_t), intent(in) :: address, count
+    logical, allocatable :: shares(:)
+    integer(c_int64_t) :: first, bytes
+    integer :: i
+    allocate(shares(size(self%storage)))
     do i=1,size(self%storage)
       first=self%storage(i)%identity
-      if (address<first) cycle
-      if (address>=first+int(product(self%storage(i)%extents)*self%storage(i)%element_bytes,c_int64_t)) cycle
-      handle=self%storage(i)%handle
-      return
+      bytes=int(self%storage(i)%element_bytes,c_int64_t)
+      shares(i)=address < first+int(product(self%storage(i)%extents),c_int64_t)*bytes .and. first < address+count*bytes
     enddo
   end function
 
-  ! The handles that name storage, each once: held gives 0 for an array that
+  ! Whether each of the handles names storage that the domain keeps now. A
+  ! binding gives no handle for an array that cannot be kept, and binding one
+  ! array makes the domain forget another that shares its memory (make_room).
+  pure function kept(self, handles) result(all_kept)
+    class(resident_domain), intent(in) :: self
+    integer(c_int64_t), intent(in) :: handles(:)
+    logical :: all_kept
+    integer :: i
+    all_kept=.false.
+    if (any(handles == 0) .or. .not. allocated(self%storage)) return
+    do i=1,size(handles)
+      if (.not. any(self%storage%handle == handles(i))) return
+    enddo
+    all_kept=.true.
+  end function
+
+  ! The handles that name storage, each once: a binding gives 0 for an array that
   ! is not on the device, and two names may share one array.
   pure function distinct_handles(handles) result(found)
     integer(c_int64_t), intent(in) :: handles(:)
@@ -779,39 +900,35 @@ contains
   subroutine release_real32(self, values)
     class(resident_domain), intent(inout) :: self
     real(c_float), target, intent(in) :: values(..)
-    integer(c_int64_t) :: allocation_id
-    logical, allocatable :: keep(:)
+    logical, allocatable :: shares(:)
     integer :: i
     if (.not. self%active) return
-    allocation_id=transfer(c_loc(values),allocation_id)
-    do i=1,size(self%storage)
-      if (self%storage(i)%identity /= allocation_id) cycle
-      if (self%storage(i)%persistent) error stop 'persistent storage retired through a borrowed view'
-      call resident_require(fort_scope_retire_v1(self%context,self%storage(i)%handle))
-      allocate(keep(size(self%storage))); keep=.true.; keep(i)=.false.
-      self%storage=pack(self%storage,keep)
-      return
+    if (size(values)==0) return
+    ! The owner proves the values dead (temporary storage, not a publication): retire waits for queued
+    ! users without downloading the dead result. What is kept of parts of the array goes with it.
+    shares=sharing(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t))
+    if (any(shares .and. self%storage%persistent)) error stop 'persistent storage retired through a borrowed view'
+    do i=1,size(shares)
+      if (shares(i)) call resident_require(fort_scope_retire_v1(self%context,self%storage(i)%handle))
     enddo
+    self%storage=pack(self%storage,.not. shares)
   end subroutine
 
   subroutine release_real64(self, values)
     class(resident_domain), intent(inout) :: self
     real(c_double), target, intent(in) :: values(..)
-    integer(c_int64_t) :: allocation_id
-    logical, allocatable :: keep(:)
+    logical, allocatable :: shares(:)
     integer :: i
     if (.not. self%active) return
-    allocation_id=transfer(c_loc(values),allocation_id)
-    do i=1,size(self%storage)
-      if (self%storage(i)%identity /= allocation_id) cycle
-      if (self%storage(i)%persistent) error stop 'persistent storage retired through a borrowed view'
-      ! The owner proves the value dead (temporary storage, not a publication).
-      ! Retire waits for queued users without downloading the dead result.
-      call resident_require(fort_scope_retire_v1(self%context,self%storage(i)%handle))
-      allocate(keep(size(self%storage))); keep=.true.; keep(i)=.false.
-      self%storage=pack(self%storage,keep)
-      return
+    if (size(values)==0) return
+    ! The owner proves the values dead (temporary storage, not a publication): retire waits for queued
+    ! users without downloading the dead result. What is kept of parts of the array goes with it.
+    shares=sharing(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t))
+    if (any(shares .and. self%storage%persistent)) error stop 'persistent storage retired through a borrowed view'
+    do i=1,size(shares)
+      if (shares(i)) call resident_require(fort_scope_retire_v1(self%context,self%storage(i)%handle))
     enddo
+    self%storage=pack(self%storage,.not. shares)
   end subroutine
 
   subroutine acquire_work_real32_3(self,site,lower,upper,values)

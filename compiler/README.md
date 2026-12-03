@@ -425,6 +425,20 @@ Forms beyond plain array loops that are supported in selected procedures:
   private counts for the loops of its loop directives, where the name stands
   in those loops only.
 
+- **Automatic arrays.** A local array whose bounds are known only when the
+  procedure is called, such as `real :: az(0:nz+1)`, lives on the stack for
+  one call. An entry binds an array by where it stands and keeps values of it
+  on the device, and the next call has something else at that place. A REAL
+  automatic array that a loop of a selected procedure names therefore becomes
+  an allocatable array that the procedure saves (`compiler.resident.storage`):
+  it is allocated with the bounds of the call, anew where they differ from
+  those of the call before, after the domain has released the old one. An
+  automatic array has no values when a call begins, so keeping some changes
+  nothing a program may rely on. An array that an OpenMP directive makes
+  private, one whose bounds are named constants, and the arrays of a
+  RECURSIVE, PURE or ELEMENTAL procedure stay as they are; `prepared.json`
+  lists the arrays under `automatic`.
+
 - **Nests written for a cache.** A nest that works through its points strip
   by strip (a loop with a step over the strips, and inside it a loop from the
   strip's first point to `min(first + step - 1, last)`) keeps what a strip
@@ -447,15 +461,29 @@ Forms beyond plain array loops that are supported in selected procedures:
   bounds), allocatable dummies, and module arrays; the entry gets their
   bounds at each call. An assumed-size array (`a(*)`) has no extent the
   device copy could take, and a pointer array may share storage with another:
-  nests that use either stay on the host, with that reason. An array is bound
+  nests that use either stay on the host, with that reason. An optional
+  array is an entry's in a nest that stands in a branch taken only where
+  `present` of it holds (alone or joined to more conditions by `.and.`); a
+  nest that trusts its caller for that stays on the host. A default LOGICAL
+  array comes to an entry as the INTEGER words it is stored in
+  (`bind_logical32`): an element is read as whether its word is not zero and
+  stored as one or zero, which is how the host compiler stores and reads it;
+  a nest that names a section of one stays on the host. An array is bound
   by its first element and its extents, and what a dummy is associated with
   is known only when the entry is called. It may be something that cannot be
-  kept that way: a strided section of the caller's array, an empty array, or
-  a part of an array that is kept as a whole (a plane of a field, say). The
-  domain then gives no handle, and the original statements run after the
-  device values are published; the first time a part of a kept array is met
-  at a place, the standard error names the place and the array it is part of,
-  since the statements there run on the host from then on.
+  kept that way: a strided section of the caller's array or an empty array.
+  The domain then gives no handle, and the original statements run after the
+  device values are published. It may also be memory of which the domain
+  keeps something in another way: a part of an array that is kept as a whole
+  (a plane of a field, say), the array that a kept part is of, or the same
+  memory under another shape. What is kept then comes up to date on the host
+  and is forgotten, and the array is kept as it is bound now. Two places
+  that bind one array in two ways so pay for its way to the host and back
+  each time one follows the other; the first time that happens at a place,
+  the standard error names the place and what was kept. An allocatable
+  array that the nests only read may not be allocated when they run, in a
+  program that reads no element of it then: the block that calls the entry
+  binds one element of its own in its place.
 
 - **Loops around nests.** A loop is either the outer loop of a nest or a
   loop that runs around nests: an iteration, a time loop, a sweep. It may be
@@ -517,20 +545,32 @@ Forms beyond plain array loops that are supported in selected procedures:
   strided through the structures, so the domain keeps a contiguous copy
   (`bind_field`), gathered when the field is first bound and written back to
   the structures at the next publication or `!$fort observe(points(:)%field)`.
-  Nests over different lists get entries of their own.
+  Nests over different lists get entries of their own. A list of a type that
+  extends another has the components of both, and each is bound where it
+  stands in an element, whichever type declares it; a type with parameters
+  stays out.
 - **Procedures that a nest calls.** A nest that calls a procedure is an
   entry when the procedure's statements can be inlined into it (see the
-  supported subset below). These things in the procedures that the selected
+  supported subset below). A variable of the procedure's module that the
+  nest's own procedure does not see is taken from the module by the block
+  that calls the entry, under a name of the block's own; one that the module
+  keeps private cannot be handed over from there, and the nest stays on the
+  host. These things in the procedures that the selected
   procedures reach by calls or function references, in the same source, are
   rewritten first, in the prepared source: a pointer that the first
   statements of a loop's body point at the element the loop variable selects
   (`p => points(i)`), and that is used only for its fields, is that element
   (also in the selected procedures); a SELECT CASE on a variable is an IF
-  construct (also in the selected procedures); a call that leaves out optional arguments calls a
+  construct (also in the selected procedures); an ASSOCIATE construct that
+  only gives names to variables, their elements or their components, none of
+  which its statements point elsewhere or allocate, is written out, each name
+  as what it stands for (also in the selected procedures); a call or a
+  function reference that leaves out optional arguments names a
   copy of the procedure without them, in which `present` of each dummy is
   the constant it is at that call and the branches this decides are gone
   (the copy of a selected procedure is selected with it, so its nests
-  become entries as well); a
+  become entries as well; a statement that refers to one function both with
+  and without an argument keeps the function); a
   RETURN that leaves early becomes the end of an IF branch whose ELSE holds
   what follows, or, where what follows would be needed in two branches, sets
   a flag that guards it; and a loop without control that counts its
@@ -640,7 +680,7 @@ the hand-over around it:
 The generated block asks the domain which of the arrays it holds when the
 statement runs. An array that is empty, not allocated, or that no entry has
 used yet costs nothing, and a dummy that is part of a bound array stands for
-that array. A statement in a branch of an IF construct or in a case of a
+that array, as one that spans arrays kept part by part stands for each. A statement in a branch of an IF construct or in a case of a
 SELECT CASE construct takes its access there, so a branch that is not taken
 costs nothing. The access of a one-line IF is taken inside its condition, and
 that of a host loop, or of several loops next to each other, only when one
@@ -652,10 +692,15 @@ list of the table is asked, and the domain knows a field by where its first
 value stands, under whatever name an entry bound it. Where arrays cannot be
 handed over one by one (a statement that changes such a field or uses its
 array as a whole, or statements that control can leave before the arrays are
-handed back) all device values are published first. A call into host code that itself reaches selected
+handed back) all device values are published first, where the statements
+are a loop only if it runs at all. A call into host code that itself reaches selected
 procedures, and a loop statement that reads an array while entries run in the
 loop, end the stay on the device instead: the entries in there need the arrays
-where the host statement needs them too.
+where the host statement needs them too. A statement that changes a kept
+array, or hands a part of one to be changed, and calls a followed procedure
+cannot hold the array for the host across the call, since the procedure
+asks for its arrays where its own statements stand and may ask for every
+value: all device values are published before such a statement.
 
 The selected procedures are not all the code that is looked at. A procedure
 of the sources that a selected one calls is *followed*, and so is each that
@@ -699,13 +744,15 @@ precedes, or that only passes such arrays whole to procedures that are
 selected or followed. A wrapper that is neither and only passes its arrays
 on counts as what it calls. A part of an array that stands in memory as an
 array of its own (all of the leading dimensions and one index in each of the
-others, of a contiguous array) is handed on like the array; any other
+others, of a contiguous array) is handed on like the array, and so is all
+of every dimension of any array (`a(:,:,:)`); any other
 section, or an expression of an array, is a use. Asking for an array's bounds
 or allocation is not a read. A
 call through a type-bound procedure counts as a call of every procedure
 bound under that name in the declared type of the object, in the types it
-extends and in the types that extend it (in every type of the sources where
-the object is a component), and an array it passes is changed only if one of
+extends and in the types that extend it (the declared type of a component is
+that of its declaration, followed through the components before it; in every
+type of the sources where the sources do not say), and an array it passes is changed only if one of
 them may change it. A call through a dummy procedure counts as a call of
 each procedure that the calls of its own procedure give it: the sources are
 the whole application, so all those calls are in them. An array that no entry keeps does not count, however the
@@ -1001,7 +1048,9 @@ The following intrinsics support scalar expressions in both C++ and CUDA:
 
 Positional and standard keyword arguments are accepted. Numeric functions preserve
 supported argument kinds and arithmetic grouping; `MIN`/`MAX` require at least
-two arguments, and multi-argument numeric functions require matching types and
+two arguments (more are taken two at a time from the left; what gfortran gives
+for several arguments has the bits of that order, also with NaN and signed
+zeros among them), and multi-argument numeric functions require matching types and
 kinds. Transcendental functions require REAL arguments. `MOD` follows the dividend's
 sign and `MODULO` follows the divisor's sign. Numeric runtime helpers evaluate each
 argument once. Logical arrays, array-valued elemental calls, other result kinds,

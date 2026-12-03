@@ -196,6 +196,11 @@ def _logical_field(binding: Binding) -> bool:
     return "element_field" in binding.attributes and binding.dtype == "logical"
 
 
+def _logical_words(binding: Binding) -> bool:
+    """A default LOGICAL array, or such a field of a list: what an entry is given as INTEGER words."""
+    return _logical_field(binding) or (binding.dtype, binding.kind) == ("logical", 4) and bool(binding.rank)
+
+
 def _helper(analysis: SourceEffects, routine: Routine, name: Base) -> Routine | None:
     candidates = analysis._candidates(routine.scope, name)
     if len(candidates) != 1:
@@ -359,51 +364,19 @@ def _helper_closure(analysis: SourceEffects, routine: Routine, loops: Sequence[B
 
 
 def _validate_real_varargs(analysis: SourceEffects, routine: Routine, node: Base | None) -> None:
-    """The supported native contract proves unordered two-operand MIN/MAX.
+    """MIN and MAX of more than two operands need their operands by position.
 
-    Longer real expressions can be reassociated by the native compiler. Until
-    that ordering is characterized, new source closures retain native execution
-    unless every operand is an explicitly finite numeric literal.
+    The native compiler takes the operands one after another, each with the
+    result so far, exactly as it takes two (GNU Fortran does at every
+    optimization level, also for NaN and signed zero; the tests hold it to
+    that). The entry is given that form, ``MIN(MIN(a, b), c)``, which needs
+    the operands in their order.
     """
-    def dtype(value: Base) -> str | None:
-        kind = kind_of(value)
-        if kind == "Real_Literal_Constant":
-            return "real"
-        if kind == "Int_Literal_Constant":
-            return "integer"
-        if kind in {"Name", "Part_Ref"}:
-            binding = analysis._binding(routine.scope, value if kind == "Name" else value.items[0])
-            return binding.dtype if binding is not None else None
-        if kind == "Intrinsic_Function_Reference":
-            name = str(value.items[0]).lower()
-            if name in {"size", "lbound", "ubound", "int", "nint", "ceiling", "floor", "kind"}:
-                return "integer"
-            if name in {"real", "sqrt", "sin", "cos", "acos", "exp", "log"}:
-                return "real"
-            children = children_of(value.items[1])
-        else:
-            children = children_of(value)
-        types = {dtype(child) for child in children if not isinstance(child, (str, int))}
-        return "real" if "real" in types else "integer" if types == {"integer"} else None
-
-    def finite_literal(value: Base) -> bool:
-        kind = kind_of(value)
-        if kind in {"Real_Literal_Constant", "Int_Literal_Constant"}:
-            return math.isfinite(float(value.items[0].lower().replace("d", "e")))
-        items = getattr(value, "items", ())
-        if len(items) == 2 and str(items[0]) in {"+", "-"}:
-            return finite_literal(items[1])
-        if kind == "Parenthesis":
-            return finite_literal(items[1])
-        return False
-
     for item in walk(node):
-        if kind_of(item) != "Intrinsic_Function_Reference" or str(item.items[0]).lower() not in {"min", "max"}:
-            continue
-        arguments = tuple(value.items[1] if kind_of(value) == "Actual_Arg_Spec" else value
-                          for value in children_of(item.items[1]))
-        if len(arguments) > 2 and any(dtype(value) != "integer" for value in arguments) and not all(finite_literal(value) for value in arguments):
-            raise CompilationError("inline real MIN/MAX with more than two operands needs proven finite values or a supported native ordering contract")
+        if kind_of(item) == "Intrinsic_Function_Reference" and str(item.items[0]).lower() in {"min", "max"} \
+                and len(children_of(item.items[1])) > 2 \
+                and any(kind_of(value) == "Actual_Arg_Spec" for value in children_of(item.items[1])):
+            raise CompilationError("inline MIN/MAX with more than two operands needs them by position")
 
 
 def _intrinsic_shadowed(analysis: SourceEffects, routine: Routine, name: str) -> bool:
@@ -772,6 +745,40 @@ def _check_allocation(analysis: SourceEffects, routine: Routine, binding: Bindin
         raise CompilationError("inline local allocation lacks a preceding original allocation site: " + binding.root)
 
 
+def _present_at(node: Base) -> set[str]:
+    """The optional arguments that are there wherever a statement runs: those an IF around it asks for.
+
+    A branch that is taken only where ``present(name)`` holds, alone or with
+    more conditions joined by ``.and.``, runs with the argument there.
+    """
+    def terms(condition: Base) -> Iterator[Base]:
+        if kind_of(condition) == "Parenthesis":
+            yield from terms(condition.items[1])
+        elif kind_of(condition) == "Or_Operand" and str(condition.items[1]).upper() == ".AND.":
+            yield from terms(condition.items[0])
+            yield from terms(condition.items[2])
+        else:
+            yield condition
+
+    names: set[str] = set()
+    inner, outer = node, getattr(node, "parent", None)
+    while outer is not None:
+        if kind_of(outer) == "If_Construct":
+            header = None
+            for item in outer.content:
+                if kind_of(item) in {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt"}:
+                    header = item
+                if item is inner:
+                    break
+            if header is not None and kind_of(header) != "Else_Stmt":
+                for term in terms(header.items[0]):
+                    found = re.fullmatch(r"present\s*\(\s*(\w+)\s*\)", str(term).lower())
+                    if found:
+                        names.add(found[1])
+        inner, outer = outer, getattr(outer, "parent", None)
+    return names
+
+
 def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, ...], *, preceding: Sequence[Base] = (),
                    following: Sequence[Base] = (), cyclic_following: Sequence[Base] = (),
                    spans: Callable[[Base], tuple[int, int]] = statement_span) -> RegionExtraction:
@@ -1078,14 +1085,18 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
             captures[element.root] = element
             values.append(element)
         valued[root] = (binding, values)
+    present = _present_at(node[0])
     for binding in captures.values():
-        if binding.attributes & {"pointer", "optional", "volatile", "asynchronous", "value"}:
+        uncertain = binding.attributes & {"pointer", "optional", "volatile", "asynchronous", "value"}
+        if uncertain and (uncertain != {"optional"} or binding.name.lower() not in present):
             raise CompilationError("inline capture association is uncertain: " + binding.root)
         if _logical_field(binding):
             # Its values come to the entry as the INTEGER words they are stored in: read as whether a word is
             # not zero, and stored as one or zero.
             if binding.rank != 1:
                 raise CompilationError("a LOGICAL field of a list is a scalar in each element: " + binding.root)
+        elif _logical_words(binding):
+            pass  # So do those of a default LOGICAL array.
         elif (binding.dtype, binding.kind, binding.rank) == ("logical", 4, 0):
             # A default LOGICAL scalar comes to the entry converted to the entry's own kind, so it is only read.
             if binding.root in writes:
@@ -1177,6 +1188,13 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
 
     def stored_word(value: Base, owner: Routine) -> str | None:
         """The word a LOGICAL field of one element of a list is stored in, as the entry names it; None otherwise."""
+        if kind_of(value) == "Part_Ref" and kind_of(value.items[0]) == "Name":
+            # An element of a default LOGICAL array.
+            array = analysis._binding(owner.scope, value.items[0])
+            if array is None or array.root not in captures or not _logical_words(array) or _logical_field(array):
+                return None
+            return capture_names[array.root] + "(" + ",".join(
+                normalized_indices(capture_names[array.root], children_of(value.items[1]), owner)) + ")"
         if kind_of(value) != "Data_Ref":
             return None
         try:
@@ -1271,6 +1289,13 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
             intrinsic = str(value.items[0]).lower()
             if _intrinsic_shadowed(analysis, owner, intrinsic):
                 raise CompilationError("inline numerical intrinsic is shadowed: " + intrinsic)
+            if intrinsic in {"min", "max"} and len(children_of(value.items[1])) > 2:
+                # One operand after another with the result so far, as the native compiler takes them.
+                operands = [str(transformed(item, owner)) for item in children_of(value.items[1])]
+                folded = operands[0]
+                for operand in operands[1:]:
+                    folded = f"{intrinsic.upper()}({folded}, {operand})"
+                return F.Intrinsic_Function_Reference(folded)
         helper, _ = _helper_actuals(analysis, owner, value)
         if helper is not None:
             result = copy.copy(value)
@@ -1295,6 +1320,10 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
             name = capture_names[binding.root]
             indices = children_of(value.items[1])
             rendered = normalized_indices(name, indices, owner)
+            if _logical_words(binding):
+                if any(kind_of(index) == "Subscript_Triplet" for index in indices):
+                    raise CompilationError("a LOGICAL array is read by its elements: " + binding.root)
+                return F.Parenthesis("(" + name + "(" + ",".join(rendered) + ") /= 0)")
             return F.Part_Ref(name + "(" + ",".join(rendered) + ")")
         if kind == "Part_Ref" and binding is not None and id(binding) in helper_lowers:
             indices = children_of(value.items[1])
@@ -1383,7 +1412,7 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
         # The numerical ABI uses default INTEGER and its C-bool LOGICAL model.
         # Their original kinds were checked above. Real temporaries must retain
         # their precision as well as the array/scalar captures.
-        if _logical_field(binding):
+        if _logical_words(binding):
             return "integer"
         return binding.dtype if binding.dtype in {"integer", "logical"} else f"{binding.dtype}({binding.kind})"
 

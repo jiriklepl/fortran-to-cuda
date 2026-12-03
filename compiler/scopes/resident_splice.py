@@ -18,7 +18,12 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-_BIND = {("real", 8): "bind_real64", ("real", 4): "bind_real32", ("integer", 4): "bind_integer32"}
+_BIND = {("real", 8): "bind_real64", ("real", 4): "bind_real32", ("integer", 4): "bind_integer32",
+         # A default LOGICAL array is kept as the words it is stored in.
+         ("logical", 4): "bind_logical32"}
+# One element of each kind of array an entry binds, as the block that calls the entry declares it.
+_ELEMENT = {("real", 8): "real(c_double)", ("real", 4): "real(c_float)", ("integer", 4): "integer(c_int)",
+            ("logical", 4): "logical(c_int)"}
 
 
 def _identity(path: Path) -> dict[str, str]:
@@ -87,6 +92,15 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
     by_resource: dict[str, str] = {}
     kinds: set[str] = set()
     spelled = region.get("spelled", {})
+    # An allocatable array that the nests only read may not be allocated when they run: a program that is
+    # right reads no element of it then. One element stands for the array, so that the entry can be called.
+    stand_ins = {parameter["resource"]: parameter["name"] for parameter in region["parameters"]
+                 if parameter["rank"] and parameter["lower_bound_dimension"] is None
+                 and parameter["resource"] not in written
+                 and "allocatable" in bindings[parameter["resource"]].get("attributes", ())
+                 and "element_field" not in bindings[parameter["resource"]].get("attributes", ())
+                 and (bindings[parameter["resource"]]["type"], bindings[parameter["resource"]]["kind"]) in _ELEMENT}
+    declared_stand_ins: list[str] = []
     for parameter in region["parameters"]:
         binding = bindings[parameter["resource"]]
         declared = binding["name"]
@@ -100,6 +114,8 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
         if parameter["lower_bound_dimension"] is not None and vector:
             actual[parameter["name"]] = f"lbound({first},1)" if parameter["lower_bound_dimension"] == 1 \
                 else f"lbound({owner},1)"
+        elif parameter["lower_bound_dimension"] is not None and parameter["resource"] in stand_ins:
+            actual[parameter["name"]] = f"fort_low_{stand_ins[parameter['resource']]}({parameter['lower_bound_dimension']})"
         elif parameter["lower_bound_dimension"] is not None:
             actual[parameter["name"]] = f"lbound({owner},{parameter['lower_bound_dimension']})"
         elif parameter["rank"]:
@@ -122,8 +138,23 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
             method = _BIND.get((binding["type"], binding["kind"]))
             if method is None:
                 raise ValueError("Unsupported resident array ABI: " + str(binding))
-            registration.append(f"        {handle}=resident%{method}({name},lbound({name}),.true., &\n"
-                                f"          origin='{origin}',tolerant=.true.)")
+            bind = (f"{handle}=resident%{method}({name},lbound({name}),.true., &\n"
+                    f"          origin='{origin}',tolerant=.true.)")
+            if parameter["resource"] in stand_ins:
+                rank = binding["rank"]
+                none, low = f"fort_none_{parameter['name']}", f"fort_low_{parameter['name']}"
+                value = ".false." if binding["type"] == "logical" else "0"
+                declared_stand_ins += [
+                    f"      {_ELEMENT[binding['type'], binding['kind']]}, save, target :: "
+                    f"{none}({','.join('1' * rank)}) = {value}",
+                    f"      integer :: {low}({rank})"]
+                registration += [
+                    f"        if (allocated({name})) then", f"          {low} = lbound({name})", "  " + "        " + bind,
+                    "        else", f"          {low} = 1",
+                    f"          {handle}=resident%{method}({none},{low},.true., &\n"
+                    f"            origin='{origin}',tolerant=.true.)", "        endif"]
+            else:
+                registration.append("        " + bind)
             plain.append(handle)
         elif binding["type"] == "logical" and binding["kind"] != 1:
             # The entry takes LOGICAL values of the C kind.
@@ -155,7 +186,10 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
                 ["FORT_SCOPE_GPU", *(["FORT_SCOPE_DECLINED"] if conditional else []), *sorted(kinds)]),
             "      use fort_resident_application, only: resident, resident_require",
             "      use " + entry["fortran_module"] + f", only: {run} => run",
-            *(["      integer(c_int64_t) :: " + ",".join(handles)] if handles else [])]
+            # Variables of the modules of procedures that the nests call, which have no name here.
+            *(f"      use {module}, only: {alias} => {name}" for module, name, alias in region.get("imports", ())),
+            *(["      integer(c_int64_t) :: " + ",".join(handles)] if handles else []),
+            *declared_stand_ins]
     # Where no nest of the entry has an iteration, the original statements have nothing to do either.
     active = "resident%active" + (f" .and. ({region['runs']})" if region.get("runs") else "")
     code.append(f"      logical :: {resident}")
@@ -173,9 +207,10 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
     code.append(f"      {resident} = {active}" + "".join(f" .and. size({item['name']}) > 0" for item in structures))
     code += [f"      if ({resident}) then", *guards, *registration]
     if plain:
-        # An array that cannot be kept as it is bound here (it is empty, a strided section, or part of
-        # an array that is kept as a whole) has no handle: the statements stay with the host.
-        code.append(f"        {resident} = all([" + ", ".join(plain) + "] /= 0_c_int64_t)")
+        # An array that cannot be kept as it is bound here (it is empty, or a strided section) has no
+        # handle, and one that shares its memory with another of these arrays is no longer kept once the
+        # other is bound: the statements stay with the host.
+        code.append(f"        {resident} = resident%kept([" + ", ".join(plain) + "])")
     code.append("      endif")
     if checks:
         check_key = ", ".join(["resident%generation", "resident%stamp", *indices])
@@ -272,9 +307,11 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str]) -> str | 
         and all(item["type"] == "real" for item in modes["release"]) \
         and all(len(item.get("exists", ())) <= 1 for item in arrays)
     margin = "      " if inner else "    "
+    # A loop that has no iteration needs nothing.
+    active = "resident%active" + (f" .and. ({code['runs']})" if code.get("runs") else "")
     if not precise:
         body = [f"{margin}block", f"{margin}  use fort_resident_application, only: resident",
-                f"{margin}  if (resident%active) call resident%publish()", "@ORIGINAL@", f"{margin}end block"]
+                f"{margin}  if ({active}) call resident%publish()", "@ORIGINAL@", f"{margin}end block"]
         if opening:
             body = [*body[:3], body[4]]
     else:
@@ -289,7 +326,6 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str]) -> str | 
             return [f"{margin}  if ({when[id(group[0])] if group[0].get('exists') else when[None]}) "
                     f"call resident%{action}([ &\n{handles(group)}])" for group in groups if group]
 
-        active = "resident%active" + (f" .and. ({code['runs']})" if code.get("runs") else "")
         # An array that is not allocated, associated or present has nothing on the device and cannot be bound.
         # Whether it exists is asked once: the statements may allocate it.
         maybe = [item for item in arrays if item.get("exists") and item["access"] != "release"]

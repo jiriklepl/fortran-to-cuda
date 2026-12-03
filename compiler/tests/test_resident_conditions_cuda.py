@@ -96,8 +96,10 @@ def test_the_entry_runs_for_the_values_it_was_compiled_for_and_the_host_for_the_
     assert output == run("march-native")[0]
     launches = sum(line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")) for line in trace.splitlines())
     # Seven calls with two different levels run on the device; the one with equal levels runs on the host.
-    # So does the doubling of a strided section, which the entry could only take for adjacent elements,
-    # and that of a part of the array that is kept as a whole; of an empty section there is nothing to do.
-    assert launches == 7 + 2
-    # The part is named once, where it was first met.
-    assert trace.count("Resident array cannot be kept on the device as it is bound at levels::double::v") == 1
+    # So does the doubling of a strided section, which the entry could only take for adjacent elements, and
+    # every value comes back for it; of an empty section there is nothing to do. The array is doubled on the
+    # device as a whole, then a part of it, then as a whole again.
+    assert launches == 7 + 3
+    # The whole array was bound while the domain kept the part: the part came back, which is said once.
+    assert trace.count("Resident array is kept on the device anew as it is bound at levels::double::v") == 1
+    assert "cannot be kept" not in trace

@@ -52,7 +52,7 @@ def test_entries_are_called_while_resident_and_the_original_loops_run_otherwise(
     # Where the nest has no iteration, the original statements have nothing to do either.
     assert "fort_resident = resident%active .and. ((nz) >= (1))\n" in store
     # An array that cannot be kept as it is bound here leaves the nest to the host as well.
-    assert "fort_resident = all([fort_handle_a, fort_handle_b] /= 0_c_int64_t)\n" in store
+    assert "fort_resident = resident%kept([fort_handle_a, fort_handle_b])\n" in store
     assert "fort_handle_a=resident%bind_real64(a,lbound(a),.true., &\n          origin='stepper::store::a',tolerant=.true.)" in store
     assert "call resident_require(fort_device_run(" in store
     # store is one array assignment in the source; the nest it stands for is what the entry replaces.
@@ -793,7 +793,7 @@ end module
     # would be taken for the elements next to each other. The domain gives such a section no handle, and
     # the nest stays with the host.
     assert "fort_handle_u=resident%bind_real64(u,lbound(u),.true., &\n          origin='strides::add::u',tolerant=.true.)" in text
-    assert "fort_resident = all([fort_handle_u, fort_handle_w] /= 0_c_int64_t)\n" in text
+    assert "fort_resident = resident%kept([fort_handle_u, fort_handle_w])\n" in text
     call = text[text.index("fort_resident = resident%active"):]
     assert call.index("call resident_require(fort_device_run(") < call.index("      else\n") < call.index(
         "if (resident%active .and. ((n) >= (1))) call resident%publish()") < call.index("u(i) = u(i) + w(i)")
@@ -893,6 +893,60 @@ def test_a_call_through_a_type_bound_procedure_is_what_the_bound_procedures_are(
     # The loop over the frames only hands the array on, to a selected procedure: nothing happens there. That
     # it names the list of frames, an array no entry keeps, is no use of an array that needs anything.
     assert "resident" not in text[text.index("subroutine save_all"):text.index("subroutine frame_save")]
+
+
+def test_a_call_through_a_component_is_bound_in_the_type_the_component_is_declared_with(tmp_path):
+    source = tmp_path / "stores.f90"
+    source.write_text("""module stores
+type :: profile
+  real(8) :: mean = 0
+contains
+  procedure :: save => profile_save
+end type
+type :: frame
+contains
+  procedure :: save => frame_save
+end type
+type :: store
+  type(profile) :: profiles
+end type
+type :: output
+  type(store) :: kept
+end type
+contains
+subroutine step(self, a)
+class(output), intent(inout) :: self
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+do i = 1, size(a)
+a(i) = a(i) + 1
+enddo
+call self%kept%profiles%save(a)
+end subroutine
+subroutine profile_save(self, a)
+class(profile), intent(inout) :: self
+real(8), contiguous, intent(in) :: a(:)
+self%mean = sum(a) / size(a)
+end subroutine
+subroutine frame_save(self, a)
+class(frame), intent(inout) :: self
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+do i = 1, size(a)
+a(i) = 0
+enddo
+end subroutine
+end module
+""")
+    prepared = prepare(ResidentProject((source,), (Selection("all", ("stores::step", "stores::frame_save")),),
+                                       follow=False), tmp_path / "prepared", fortran=required_fortran())
+    # The object is two components deep in the dummy: its type is the one the declarations lead to, and the
+    # procedure another type binds under the same name, which is selected and would change the array, is not
+    # what the call may reach.
+    finding, = prepared["audit"]
+    assert (finding["text"], finding["calls"], finding["access"]) == (
+        "CALL self % kept % profiles % save(a)", ["stores::profile_save"], "arrays")
+    assert "host_modify" not in (tmp_path / "prepared/sources/stores.f90").read_text()
 
 
 def test_nests_left_to_the_host_together_get_their_arrays_only_where_one_of_them_runs(tmp_path):
@@ -1208,9 +1262,8 @@ def test_the_version_of_a_selected_procedure_without_its_optional_arguments_is_s
     assert "fort_device_run" in text[text.index("subroutine smooth_fort_1"):]
     assert "end_epoch" not in text
     summary, = result["selections"]
-    assert [region["procedure"] for region in summary["rejected"]] == ["sweeps::smooth"]
-    # The procedure itself keeps the nest that reads the weights on the host: they may not be there.
-    assert "uncertain: argument::w" in summary["rejected"][0]["reason"]
+    # The procedure itself reads the weights in a nest that runs only where they are there: an entry as well.
+    assert (summary["nests"], summary["rejected"]) == (3, [])
 
 
 FOLLOWED = """module sweeps
@@ -1361,8 +1414,10 @@ def test_a_procedure_that_a_loop_over_points_or_threads_call_is_not_followed(tmp
     assert "resident" not in weight
     found = {(finding["procedure"], finding["text"]): (finding["arrays"], finding["access"])
              for finding in result["audit"]}
-    # The section is the host's for the call, which reaches no entry: nothing ends the stay on the device.
-    assert found["sweeps::step", "CALL clear(a(1 : 2))"] == (["a"], "arrays")
+    # The section is the host's for the call, which reaches no entry: nothing ends the stay on the device. The
+    # procedure asks for what it is handed where its statements stand, so no array is held across the call:
+    # every value comes back before it.
+    assert found["sweeps::step", "CALL clear(a(1 : 2))"] == (["a"], "publish")
     assert "end_epoch" not in text
     # The statement of the followed procedure gets its array and the one that the function it calls reads.
     assert found["sweeps::edge", "a(1) = a(1) + weight(1)"] == (["a", "weights"], "arrays")
@@ -1706,3 +1761,46 @@ end module
     nest = mean[mean.index("any(lower%zk == 1)"):]
     assert nest.index("do fort_t1 = lbound(faces, 1), ubound(faces, 1)") < nest.index(f"if (associated({one})) then") \
         < nest.index("observe_field") < nest.index("do i = 1, 2") < nest.rindex("end block")
+
+
+# An optional array that a nest reads only where an IF asks that it is there.
+GHOSTS = """module ghosts
+implicit none
+integer :: kind_of_side = 1
+contains
+subroutine bound(a, side, inflow)
+real(8), contiguous, intent(inout) :: a(0:,0:)
+real(8), intent(in) :: side
+real(8), contiguous, intent(in), optional :: inflow(0:)
+integer :: j
+if (present(inflow) .and. kind_of_side == 2) then
+do j = 1, ubound(a, 2) - 1
+a(0, j) = 2 * inflow(j) - a(1, j)
+end do
+else
+do j = 1, ubound(a, 2) - 1
+a(0, j) = 2 * side - a(1, j)
+end do
+end if
+if (kind_of_side == 3) then
+do j = 1, ubound(a, 2) - 1
+a(0, j) = inflow(j)
+end do
+end if
+end subroutine
+end module
+"""
+
+
+def test_an_optional_array_is_an_entrys_where_an_if_around_the_nest_asks_that_it_is_present(tmp_path):
+    source = tmp_path / "ghosts.f90"
+    source.write_text(GHOSTS)
+    result = prepare(ResidentProject((source,), (Selection("all", ("ghosts::bound",)),)), tmp_path / "prepared",
+                     fortran=required_fortran())
+    summary, = result["selections"]
+    # The nest of the branch that asks is an entry that binds the array; the one that only trusts its caller stays.
+    assert summary["nests"] == 2
+    assert [item["reason"] for item in summary["rejected"]] == [
+        "inline capture association is uncertain: argument::inflow"]
+    text = (tmp_path / "prepared/sources/ghosts.f90").read_text()
+    assert text.count("resident%bind_real64(inflow,lbound(inflow),.true., &") == 1

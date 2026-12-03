@@ -497,3 +497,99 @@ def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
     entry = Path(prepared["sources"][0]["resident"]).read_text()
     assert "fort_seen_1((points(i)%xi))" in entry.replace(" ", "")
+
+
+FUNCTIONS = """module slopes
+implicit none
+contains
+subroutine limit(s, a)
+real(8), intent(out) :: s(:)
+real(8), intent(in) :: a(:)
+integer :: i
+do i = 2, size(a) - 1
+s(i) = limited(a(i) - a(i-1), a(i+1) - a(i)) + steep(a(i)) * limited(a(i), a(i+1), 1.5d0)
+end do
+end subroutine
+pure real(8) function limited(sl, sr, delta) result(res)
+real(8), intent(in) :: sl, sr
+real(8), intent(in), optional :: delta
+real(8) :: d
+d = 2
+if (present(delta)) d = delta
+res = min(d * abs(sl), abs(sr))
+end function
+pure real(8) function steep(x, factor)
+real(8), intent(in) :: x
+real(8), intent(in), optional :: factor
+steep = x
+if (present(factor)) steep = factor * x
+end function
+end module
+"""
+
+
+def test_a_function_that_a_statement_gives_fewer_arguments_gets_a_version_without_them():
+    text, records = prepare_helpers(FUNCTIONS, ["slopes::limit"])
+    # One statement names limited with and without its optional argument: a name stands for one of the two.
+    kept, = (record for record in records if "reason" in record)
+    assert (kept["callee"], kept["absent"], kept["reason"]) == (
+        "slopes::limited", ["delta"], "one statement leaves out different arguments of it")
+    assert "s(i) = limited(a(i) - a(i-1), a(i+1) - a(i)) + steep_fort_1(a(i)) * limited(a(i), a(i+1), 1.5d0)" in text
+    # The version's result goes by the version's name, and what the absent argument decided is folded away.
+    version = text[text.index("function steep_fort_1(x)"):text.index("end function", text.index("function steep_fort_1(x)"))]
+    assert "steep_fort_1 = x" in version
+    assert "factor" not in version
+    alone, records = prepare_helpers(FUNCTIONS.replace(" * limited(a(i), a(i+1), 1.5d0)", ""), ["slopes::limit"])
+    assert sorted(record["version"] for record in records if "version" in record) == ["limited_fort_1", "steep_fort_1"]
+    assert "s(i) = limited_fort_1(a(i) - a(i-1), a(i+1) - a(i)) + steep_fort_1(a(i))" in alone
+    assert "d = delta" not in alone[alone.index("function limited_fort_1"):]
+
+
+ASSOCIATED = """module sources
+implicit none
+type volume
+integer :: xi, zk
+real(8) :: flux
+end type
+type(volume), allocatable :: volumes(:)
+contains
+subroutine add(temperature, k)
+real(8), dimension(-2:,-2:), intent(inout) :: temperature
+integer, intent(inout) :: k
+integer :: i
+associate (x => temperature, src => volumes)
+do i = 1, size(src)
+associate (xi => src(i)%xi, zk => src(i)%zk)
+x(xi, zk) = x(xi, zk) + src(i) % flux
+end associate
+end do
+end associate
+associate (first => temperature(k, 1))
+k = k + 1
+first = 0
+end associate
+associate (part => temperature(1:2, 1))
+part = 1
+end associate
+associate (n => k, cell => temperature(k, 2))
+n = n + 1
+cell = 0
+end associate
+end subroutine
+end module
+"""
+
+
+def test_an_associate_construct_that_only_names_variables_is_written_out():
+    text, records = prepare_helpers(ASSOCIATED, ["sources::add"])
+    assert sorted(key for record in records for key in record if key not in {"procedure", "line"}) == [
+        "associate", "associate"]
+    # The inner construct first: its names stand for components that are called the same.
+    assert "temperature(volumes(i) % xi, volumes(i) % zk) = temperature(volumes(i) % xi, volumes(i) % zk) " \
+        "+ volumes(i) % flux" in " ".join(text.split()).replace("volumes(i) % xi,", "volumes(i) % xi,")
+    # A statement that changes what a selector reads would move the name, and a section is no variable with
+    # the bounds its name has: both constructs stay.
+    assert "associate (first => temperature(k, 1))" in text
+    assert "associate (part => temperature(1:2, 1))" in text
+    # So does one that changes it by another of its names.
+    assert "associate (n => k, cell => temperature(k, 2))" in text

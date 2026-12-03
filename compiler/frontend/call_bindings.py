@@ -210,6 +210,8 @@ class _OriginalTypes:
         return logical_rank
 
     def storage(self, scope: Scope, node: Base, depth: int) -> OriginalActualType | None:
+        from compiler.frontend.component_bindings import declaring
+
         parts = tuple(node.items) if kind_of(node) == "Data_Ref" else (node,)
         base = parts[0].items[0] if kind_of(parts[0]) == "Part_Ref" else parts[0]
         if kind_of(base) != "Name":
@@ -225,10 +227,10 @@ class _OriginalTypes:
             if schema is None:
                 raise CompilationError("original call component requires a declared source type")
             name = str(part.items[0] if kind_of(part) == "Part_Ref" else part).lower()
-            declaration = schema.members.get(name)
-            if declaration is None:
+            found = declaring(schema, name, self.resolve)
+            if found is None:
                 raise CompilationError("original call component declaration unavailable: " + name)
-            spec, attributes, entity = declaration
+            schema, (spec, attributes, entity) = found
             flags = {str(item).split("(")[0].lower() for item in attributes}
             if (schema.private or "private" in flags) and scope.module != schema.scope.module:
                 raise CompilationError("original call component is inaccessible: " + name)

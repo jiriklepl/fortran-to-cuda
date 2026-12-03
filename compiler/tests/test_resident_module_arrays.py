@@ -293,3 +293,56 @@ def test_the_values_of_a_module_array_are_set_where_all_the_loops_can_still_run_
         return  # A loop whose bound is an element that changes from one iteration to the next is not compiled.
     report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "entry")
     assert f"schedule fastest-first [{loops}]" in report["execution_plan"]
+
+
+# A procedure that the nest calls reads an array of its own module, which the calling module does not use.
+CELLS = """module cells
+implicit none
+private
+public :: solid{public}
+logical, allocatable :: mask(:)
+contains
+pure logical function solid(i)
+integer, intent(in) :: i
+solid = .not. mask(i)
+end function
+end module
+module fields
+use cells, only: solid
+implicit none
+contains
+subroutine clear(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+do i = 1, size(a)
+if (solid(i)) a(i) = 0
+end do
+end subroutine
+end module
+"""
+
+
+def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blocks_own(tmp_path):
+    def prepared(name, public):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "fields.f90").write_text(CELLS.format(public=public))
+        result = prepare(ResidentProject((directory / "fields.f90",), (Selection("all", ("fields::clear",)),)),
+                         directory / "prepared", fortran=required_fortran())
+        summary, = result["selections"]
+        return summary, (directory / "prepared/sources/fields.f90").read_text()
+
+    # The module lets others use the array: the block that calls the entry does, under a name no other has.
+    summary, text = prepared("public", ", mask")
+    assert (summary["nests"], summary["rejected"]) == (1, [])
+    assert "      use cells, only: fort_cells_mask => mask\n" in text
+    assert "fort_handle_mask=resident%bind_logical32(fort_cells_mask,lbound(fort_cells_mask),.true., &\n" in text
+    # An allocatable array that the nest only reads may not be there when the nest reads none of it: its
+    # bounds are asked where it is known to exist.
+    assert "          fort_low_mask = lbound(fort_cells_mask)\n" in text
+    assert "fort_low_mask(1)))" in text
+    # The module keeps it to itself: nothing outside can hand it to an entry, and the nest stays with the host.
+    summary, text = prepared("private", "")
+    assert [item["reason"] for item in summary["rejected"]] == [
+        "a variable of a procedure the nest calls has no name here: cells::mask"]
+    assert "fort_device_run" not in text

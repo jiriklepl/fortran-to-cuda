@@ -9,7 +9,7 @@ and expression selectors deliberately retain an explicit source boundary.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from copy import copy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypedDict, overload
@@ -44,6 +44,8 @@ class ComponentSchema:
     members: dict[str, _Member] = field(compare=False, repr=False)
     private: bool = False
     reason: str | None = None
+    # The type this one extends: its components come first in an object, and are named like the type's own.
+    parent: str | None = None
 
 
 class ComponentAccessRecord(TypedDict):
@@ -86,8 +88,9 @@ def register_types(analysis: SourceEffects, scope: Scope, spec: Base | None) -> 
         flags = tuple(str(item).lower() for item in children_of(attributes))
         if "public" in flags or "private" in flags:
             scope.access.setdefault(name, "public" in flags)
-        reason = ("parameterized or extended derived types require a complete field-layout proof"
-                  if parameters is not None or any(flag.startswith("extends") for flag in flags) else None)
+        reason = "parameterized derived types require a complete field-layout proof" if parameters is not None else None
+        extended = next((re.fullmatch(r"extends\s*\(\s*(\w+)\s*\)", flag) for flag in flags
+                         if flag.startswith("extends")), None)
         members: dict[str, _Member]
         members, private = {}, False
         for part in children_of(node):
@@ -105,7 +108,8 @@ def register_types(analysis: SourceEffects, scope: Scope, spec: Base | None) -> 
                         if member in members:
                             reason = "duplicate derived component declaration: " + member
                         members[member] = (dtype, tuple(children_of(attrs)), entity)
-        schemas[name] = ComponentSchema(name, scope, node, members, private, reason)
+        schemas[name] = ComponentSchema(name, scope, node, members, private, reason,
+                                        extended.group(1) if extended else None)
     scope.component_types = schemas
 
 
@@ -139,6 +143,23 @@ def _schema(analysis: SourceEffects, scope: Scope, name: str,
     return _schema(analysis, scope.parent, name, visited | {key}) if scope.parent else None
 
 
+def declaring(schema: ComponentSchema, member: str, resolve: Callable[[Scope, str], ComponentSchema | None]
+              ) -> tuple[ComponentSchema, _Member] | None:
+    """The type that declares a component of a type, the type itself or one it extends, and the declaration.
+
+    ``resolve`` gives the type a name means in a scope. None where no type of
+    the line declares the component, or where one of them is not known whole.
+    """
+    seen: set[int] = set()
+    current: ComponentSchema | None = schema
+    while current is not None and not current.reason and id(current.node) not in seen:
+        seen.add(id(current.node))
+        if member in current.members:
+            return current, current.members[member]
+        current = resolve(current.scope, current.parent) if current.parent else None
+    return None
+
+
 def _typename(dtype: Base | str) -> str | None:
     match = re.fullmatch(r"type\s*\(\s*([a-z][a-z0-9_]*)\s*\)", str(dtype).lower())
     return match.group(1) if match else None
@@ -153,10 +174,10 @@ def member_of(analysis: SourceEffects, scope: Scope, dtype: Base | str, member: 
     """
     typename = _typename(dtype)
     schema = _schema(analysis, scope, typename) if typename else None
-    declaration = schema.members.get(member) if schema is not None and not schema.reason else None
-    if schema is None or declaration is None:
+    found = declaring(schema, member, lambda owner, name: _schema(analysis, owner, name)) if schema is not None else None
+    if found is None:
         return None
-    declared, attributes, entity = declaration
+    schema, (declared, attributes, entity) = found
     flags = frozenset(str(item).split("(")[0].strip().lower() for item in attributes)
     shape = entity.items[1] if entity.items[1] is not None else next(
         (item for item in attributes if str(item).lower().startswith("dimension")), None)
@@ -173,10 +194,10 @@ def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, membe
         raise CompilationError("source component type is unavailable or ambiguous: " + str(parent.dtype))
     if schema.reason:
         raise CompilationError(schema.reason)
-    declaration = schema.members.get(member)
-    if declaration is None:
+    found = declaring(schema, member, lambda owner, name: _schema(analysis, owner, name))
+    if found is None:
         raise CompilationError("source component declaration is unavailable: " + member)
-    dtype, attributes, entity = declaration
+    schema, (dtype, attributes, entity) = found
     flags = frozenset(str(item).split("(")[0].lower() for item in attributes)
     if (schema.private or "private" in flags) and consumer_scope.module != schema.scope.module:
         raise CompilationError("source component is private in its defining module: " + member)

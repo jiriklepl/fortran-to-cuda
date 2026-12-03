@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from compiler.ir import CompilationError
+from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
     compile_resident_entry,
@@ -11,6 +12,7 @@ from compiler.scopes.resident_entries import (
     pass_scalars_by_value,
 )
 from compiler.scopes.resident_splice import entry_call_block
+from compiler.tests.resident_application_support import required_fortran
 
 SOURCE = """module walls
 implicit none
@@ -255,3 +257,47 @@ def test_all_tuples_of_an_array_are_checked_in_one_mask(exported, tmp_path):
     first = block.index("else if (fort_seen_1(cell(i))) then")
     second = block.index("else if (fort_seen_1(cell(i) + 1)) then")
     assert block.index("allocate(fort_seen_1(") < first < second < block.index("deallocate(fort_seen_1)")
+
+
+# A list of a type that extends another: its elements have the components of both.
+EXTENDED = """module sources
+implicit none
+type :: grid_volume
+  integer :: xi, yj
+end type
+type, extends(grid_volume) :: flux_volume
+  real(8) :: flux
+end type
+type, extends(flux_volume) :: heat_volume
+end type
+type(heat_volume), allocatable :: heat(:)
+contains
+subroutine add_sources(t)
+real(8), contiguous, intent(inout) :: t(:,:)
+integer :: i
+associate (x => t, src => heat)
+do i = 1, size(src)
+associate (xi => src(i)%xi, yj => src(i)%yj)
+x(xi, yj) = x(xi, yj) + src(i)%flux
+end associate
+end do
+end associate
+end subroutine
+end module
+"""
+
+
+def test_a_component_of_a_type_that_another_extends_is_a_field_of_the_extending_type_too(tmp_path):
+    source = tmp_path / "sources.f90"
+    source.write_text(EXTENDED)
+    result = prepare(ResidentProject((source,), (Selection("all", ("sources::add_sources",)),)), tmp_path / "prepared",
+                     fortran=required_fortran())
+    summary, = result["selections"]
+    assert (summary["nests"], summary["rejected"]) == (1, [])
+    text = (tmp_path / "prepared/sources/sources.f90").read_text()
+    # The names the constructs gave the list and its components are written out, and each component is bound
+    # where it stands in an element, whichever type of the line declares it.
+    for member, kind in (("flux", "REAL64"), ("xi", "INTEGER32"), ("yj", "INTEGER32")):
+        assert (f"resident%bind_field(c_loc(heat(lbound(heat,1))%{member}), &\n"
+                f"          int(storage_size(heat)/8,c_size_t),size(heat,kind=c_size_t),FORT_SCOPE_{kind}, &\n") in text
+    assert "t(heat(i) % xi, heat(i) % yj) = t(heat(i) % xi, heat(i) % yj) + heat(i)%flux\n" in text

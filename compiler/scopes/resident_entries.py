@@ -591,12 +591,8 @@ def _array_uses(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
             whole_arguments(call.items[1])
             if kind_of(call.items[0]) == "Procedure_Designator":
                 # Through a type-bound procedure: every procedure bound under the name, if they are known.
-                base = call.items[0].items[0]
-                base = base.items[0] if kind_of(base) == "Part_Ref" else base
-                declared = analysis._binding(routine.scope, base) if kind_of(base) == "Name" else None
-                declared = re.fullmatch(r"(?:type|class)\((\w+)\)", (declared.dtype or "").replace(" ", "")) \
-                    if declared is not None else None
-                targets = _reached(analysis, declared[1] if declared else None, str(call.items[0].items[2]).lower())
+                targets = _reached(analysis, _object_type(analysis, routine, call.items[0].items[0]),
+                                   str(call.items[0].items[2]).lower())
                 if not targets:
                     calls.update(("$unresolved", "$opaque"))
                     may_write(None, call.items[1])
@@ -731,16 +727,19 @@ def _whole_part(binding: Binding | None, reference: Base) -> bool:
     All of the leading dimensions and one index in each of the others, of an
     array that is contiguous itself: one field of several, or one plane. A
     procedure is handed such a part as it is handed an array, with no copy
-    made where the call stands.
+    made where the call stands. All of every dimension (``a(:,:,:)``) is the
+    array, contiguous or not.
     """
     if binding is None or not binding.rank:
-        return False
-    if not binding.attributes & {"allocatable", "contiguous"} and any(
-            kind_of(axis) != "Explicit_Shape_Spec" for axis in binding.shape_nodes):
         return False
     subscripts = reference.items[1].items if kind_of(reference.items[1]) == "Section_Subscript_List" \
         else (reference.items[1],)
     whole = [kind_of(item) == "Subscript_Triplet" and all(part is None for part in item.items) for item in subscripts]
+    if all(whole):
+        return True
+    if not binding.attributes & {"allocatable", "contiguous"} and any(
+            kind_of(axis) != "Explicit_Shape_Spec" for axis in binding.shape_nodes):
+        return False
     leading = whole.index(False) if False in whole else len(whole)
     return leading > 0 and not any(whole[leading:]) and not any(
         kind_of(item) == "Subscript_Triplet" for item in subscripts[leading:])
@@ -857,16 +856,36 @@ def _over_points(analysis: SourceEffects, routine: Routine, loop: Base) -> bool:
     return False
 
 
+def _object_type(analysis: SourceEffects, routine: Routine, designator: Base) -> str | None:
+    """The declared type of the object a type-bound procedure is called through, or None where it is not known.
+
+    The object is a variable, an element of one, or a component of either,
+    to any depth: ``self%profiles%save`` is called through ``profiles``,
+    whose type the type of ``self`` declares.
+    """
+    parts = list(designator.items) if kind_of(designator) == "Data_Ref" else [designator]
+    parts = [part.items[0] if kind_of(part) == "Part_Ref" else part for part in parts]
+    if any(kind_of(part) != "Name" for part in parts):
+        return None
+    declared = analysis._binding(routine.scope, parts[0])
+    if declared is None:
+        return None
+    scope, dtype = declared.declaring_scope or routine.scope, (declared.dtype or "").replace(" ", "")
+    for part in parts[1:]:
+        found = re.fullmatch(r"(?:type|class)\((\w+)\)", dtype)
+        member = member_of(analysis, scope, f"type({found[1]})", str(part).lower()) if found else None
+        if member is None:
+            return None
+        dtype, scope = member[0].replace(" ", ""), member[3]
+    found = re.fullmatch(r"(?:type|class)\((\w+)\)", dtype)
+    return found[1] if found else None
+
+
 def _called(analysis: SourceEffects, routine: Routine, call: Base) -> list[str]:
     """The procedures of the sources that a CALL statement or a function reference may reach, where known."""
     designator = call.items[0]
     if kind_of(designator) == "Procedure_Designator":
-        base = designator.items[0]
-        base = base.items[0] if kind_of(base) == "Part_Ref" else base
-        declared = analysis._binding(routine.scope, base) if kind_of(base) == "Name" else None
-        found = re.fullmatch(r"(?:type|class)\((\w+)\)", (declared.dtype or "").replace(" ", "")) \
-            if declared is not None else None
-        return sorted(name for name, _first in _reached(analysis, found[1] if found else None,
+        return sorted(name for name, _first in _reached(analysis, _object_type(analysis, routine, designator.items[0]),
                                                         str(designator.items[2]).lower()) or ())
     if kind_of(designator) != "Name":
         return []
@@ -1554,6 +1573,7 @@ class _ProcedureExport:
                                        cyclic_following=surroundings.cyclic_following, spans=self.spans)
             path = extracted.write(self.directory)
             public = extracted.public()
+            imports = self.unnamed(public["resources"])
             # A constant evaluated at the call is a value like any other that is always there.
             evaluated = dict(extracted.evaluated)
             readable = sorted(parameter.name for parameter in extracted.parameters
@@ -1582,7 +1602,7 @@ class _ProcedureExport:
         structures: list[dict[str, str]] = []
         # Variables that a USE renamed: the call names them as the nests do. An element passed as a
         # value is named as the nests write it.
-        spelled = {**values, **evaluated}
+        spelled = {**values, **evaluated, **{module + "::" + entity: alias for module, entity, alias in imports}}
         for node in nodes:
             for name in walk(node, Name):
                 binding = self.analysis._binding(self.routine.scope, name)
@@ -1600,6 +1620,7 @@ class _ProcedureExport:
                         # Where no nest has an iteration, there is nothing to bind and nothing to launch.
                         **({"runs": runs} if runs else {}),
                         **({"spelled": spelled} if spelled else {}),
+                        **({"imports": imports} if imports else {}),
                         # Arrays whose elements the call reads on the host: their values must be there.
                         **({"observed": sorted({*(arrays_named[root] for root in fixed), *extracted.valued})}
                            if fixed or extracted.valued else {}),
@@ -1667,6 +1688,32 @@ class _ProcedureExport:
         return {"arrays": _touched(arrays, written, released, elsewhere), "calls": sorted(calls - {"$opaque"}),
                 **({"reached": reached} if reached else {}), **({"through": through} if through else {}),
                 **({"opaque": True} if "$opaque" in calls or assigned else {})}
+
+    def unnamed(self, resources: Iterable[Mapping[str, Any]]) -> list[list[str]]:
+        """The module variables among an entry's resources that have no name in the procedure of its nests.
+
+        A procedure that the nests call names the variables of its own
+        module, which the calling procedure need not see. Each comes as
+        (module, name, a name for it here) for the USE of the block that
+        calls the entry; one that its module keeps private, or that another
+        name hides here, cannot be handed to an entry from here.
+        """
+        found: dict[str, list[str]] = {}
+        for resource in resources:
+            # An element that comes as a value, or a field of a list, is named through its array.
+            root = re.split(r"[%(]", resource["resource"], maxsplit=1)[0]
+            module, _, entity = root.partition("::")
+            if "::" in entity or module not in self.analysis.modules or root in found:
+                continue
+            here = self.analysis._binding(self.routine.scope, entity)
+            if here is not None and here.root == root or any(
+                    binding.root == root for binding in self.routine.scope.bindings.values()):
+                continue
+            if self.procedure.startswith(module + "::") or not self.analysis._exported(self.analysis.modules[module], entity):
+                raise CompilationError("a variable of a procedure the nest calls has no name here: " + root)
+            alias = f"fort_{module}_{entity}"
+            found[root] = [module, entity, alias if len(alias) <= 63 else "fort_" + sha256(root.encode()).hexdigest()[:16]]
+        return [found[root] for root in sorted(found)]
 
     def host_code(self, nodes: Sequence[Base]) -> dict[str, Any]:
         """How a nest that stays on the host touches arrays, for the access it then needs; {} if unknown."""

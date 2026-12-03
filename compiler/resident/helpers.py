@@ -27,6 +27,10 @@ prepared source and only there:
 * A SELECT CASE on a variable becomes an IF construct with one condition per
   CASE and the CASE DEFAULT as its ELSE, in these procedures and in the
   selected ones.
+* An ASSOCIATE construct that only names variables (an array, an element, a
+  component, none of which its statements can change the place of) is
+  written out: its statements name the variables themselves. That is done in
+  the selected procedures as well.
 * A counted loop that an EXIT or a CYCLE leaves becomes one that runs every
   iteration to its end: ``if (c) cycle`` becomes ``if (.not. (c)) then``
   around the statements that follow; an EXIT clears a flag that guards the
@@ -77,6 +81,7 @@ from compiler.resident.procedures import (
     heading_of,
     holds_selected,
     line_span,
+    names_in,
     optional_line_span,
     procedures_of,
 )
@@ -104,10 +109,11 @@ class VersionRecord(TypedDict):
 
 
 class RewriteRecord(TypedDict):
-    """A rewrite of a procedure (``pointer``, ``cases``, ``left``, ``elements``, ``returns`` or ``loop``), or the ``reason`` it has none."""
+    """A rewrite of a procedure (``pointer``, ``cases``, ``associate``, ``left``, ``elements``, ``returns`` or ``loop``), or the ``reason`` it has none."""
 
     procedure: str
     pointer: NotRequired[int]
+    associate: NotRequired[int]
     cases: NotRequired[int]
     left: NotRequired[int]
     elements: NotRequired[int]
@@ -175,7 +181,7 @@ def _given(call: Base, dummies: Sequence[str]) -> set[str] | None:
     given: set[str] = set()
     keywords = False
     for position, argument in enumerate(arguments):
-        if kind_of(argument) == "Actual_Arg_Spec":
+        if kind_of(argument) in {"Actual_Arg_Spec", "Component_Spec"}:
             keywords = True
             given.add(str(argument.items[0]).lower())
         elif keywords or position >= len(dummies):
@@ -243,6 +249,11 @@ def _copy(scope: Procedure, lines: list[str], name: str, absent: frozenset[str],
     rest[-1] = re.sub(r"(?i)(\bend\s*(?:subroutine|function)\s+)" + re.escape(original) + r"\b",
                       lambda found: found.group(1) + name, ending)
     output += rest
+    if kind_of(heading) == "Function_Stmt" and not re.search(r"(?i)\bresult\s*\(", header):
+        # The result goes by the function's name: in the copy, by the copy's.
+        own = re.compile(r"(?i)(?<![\w%])" + re.escape(original) + r"(?!\w)")
+        output[1:] = [own.sub(name, strip_inline_comment(line.rstrip("\n"))[0])
+                      + strip_inline_comment(line.rstrip("\n"))[1] + "\n" for line in output[1:]]
     used = re.compile(r"(?i)(?<![\w%])(" + "|".join(map(re.escape, sorted(absent))) + r")(?!\w)")
     if any(used.search(strip_inline_comment(line.rstrip("\n"))[0]) for line in output[1:]):
         return None
@@ -761,7 +772,8 @@ def _reached(text: str, patterns: Collection[str]) -> tuple[dict[str, Procedure]
         execution = part_of(scope.node, "Execution_Part")
         for call in walk(execution) if execution is not None else ():
             # Calls, and references to functions of the source.
-            if kind_of(call) in {"Call_Stmt", "Part_Ref", "Function_Reference"} and kind_of(call.items[0]) == "Name":
+            if kind_of(call) in {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"} \
+                    and kind_of(call.items[0]) in {"Name", "Type_Name"}:
                 callee = _resolve(scope, str(call.items[0]).lower(), scopes)
                 if callee is not None:
                     pending.append(callee)
@@ -778,7 +790,24 @@ def _optional_versions(text: str, patterns: Collection[str],
     for qualified in sorted(reached):
         scope = scopes[qualified]
         execution = part_of(scope.node, "Execution_Part")
+        # The references of each statement to functions that are given fewer arguments than they take.
+        references: dict[int, tuple[Base, list[tuple[Base, Procedure, frozenset[str], set[str]]]]] = {}
         for call in walk(execution) if execution is not None else ():
+            # A reference whose arguments are all plain values reads like the constructor of a structure.
+            if kind_of(call) in {"Part_Ref", "Function_Reference", "Structure_Constructor"} \
+                    and kind_of(call.items[0]) in {"Name", "Type_Name"}:
+                callee = _resolve(scope, str(call.items[0]).lower(), scopes)
+                if callee is None or kind_of(heading_of(callee.node)) != "Function_Stmt":
+                    continue
+                dummies, optional = _optional_dummies(callee)
+                given = _given(call, dummies)
+                if optional and given is not None:
+                    statement = call
+                    while getattr(statement, "item", None) is None:
+                        statement = statement.parent
+                    references.setdefault(id(statement), (statement, []))[1].append(
+                        (call, callee, frozenset(optional - given), optional))
+                continue
             if kind_of(call) != "Call_Stmt" or kind_of(call.items[0]) != "Name":
                 continue
             callee = _resolve(scope, str(call.items[0]).lower(), scopes)
@@ -813,6 +842,37 @@ def _optional_versions(text: str, patterns: Collection[str],
                              lambda found, version=versions[key]: found.group(1) + version, lines[first - 1], count=1)
             edits.append((first, first, [changed]))
             records.append({**record, "version": versions[key]})
+        # A function of the source that a statement refers to without some of its optional arguments: the
+        # reference names the version without them. One statement is rewritten once, for all its references.
+        for statement, found in references.values():
+            first, last = line_span(statement)
+            changed = lines[first - 1:last]
+            for callee, absent, optional in {(callee.qualified, absent): (callee, absent, optional)
+                                             for _call, callee, absent, optional in found if absent}.values():
+                name = callee.qualified.rsplit("::", 1)[-1]
+                record = {"caller": qualified, "callee": callee.qualified, "line": first, "absent": sorted(absent)}
+                if len({item[2] for item in found if item[1] is callee}) > 1:
+                    records.append({**record, "reason": "one statement leaves out different arguments of it"})
+                    continue
+                key = (callee.qualified, absent)
+                if key not in versions:
+                    base = name[:50]
+                    taken = {item.rsplit("::", 1)[-1] for item in scopes} | {value for value in versions.values()}
+                    number = 1
+                    while f"{base}_fort_{number}" in taken:
+                        number += 1
+                    copy = _copy(callee, lines, f"{base}_fort_{number}", absent, optional)
+                    if copy is None:
+                        records.append({**record, "reason": "the statements name an absent dummy"})
+                        continue
+                    versions[key] = f"{base}_fort_{number}"
+                    edits.append((line_span(callee.node)[1] + 1, line_span(callee.node)[1], ["\n", *copy]))
+                reference = re.compile(r"(?i)(?<![\w%])" + re.escape(name) + r"(?=\s*\()")
+                changed = [reference.sub(versions[key], strip_inline_comment(line.rstrip("\n"))[0])
+                           + strip_inline_comment(line.rstrip("\n"))[1] + "\n" for line in changed]
+                records.append({**record, "version": versions[key]})
+            if changed != lines[first - 1:last]:
+                edits.append((first, last, changed))
     for first, last, replacement in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
         lines[first - 1:last] = replacement
     return "".join(lines), records
@@ -887,6 +947,84 @@ def _element_pointer(scope: _Node | Procedure, lines: Sequence[str]) -> _Edit | 
 
         rewritten = [replace_outside_literals(line) for line in lines[last:stop]]
         return first, stop, rewritten
+    return None
+
+
+def _associate(scope: _Node | Procedure, lines: Sequence[str]) -> _Edit | None:
+    """An edit that writes out one ASSOCIATE construct of the procedure, or None.
+
+    Each associate name stands for a variable: a whole array, an element or
+    a component, with no section among its subscripts. The statements of the
+    construct give no selector's name another place and hand none to a
+    procedure, and store nothing in what a selector's subscripts read, by its
+    own name or by an associate name: the variable is the same at every
+    statement, and each statement can name it as the selector does. The
+    innermost construct is written out first. Returns (first, last, lines)
+    or None.
+    """
+    from .procedures import CHARACTER_LITERAL
+
+    execution = part_of(scope.node, "Execution_Part")
+    for construct in walk(execution) if execution is not None else ():
+        if kind_of(construct) != "Associate_Construct" or any(
+                kind_of(item) == "Associate_Construct" for item in walk(construct.content[1:])):
+            continue
+        opening, closing = construct.content[0], construct.content[-1]
+        if kind_of(opening) != "Associate_Stmt" or kind_of(closing) != "End_Associate_Stmt":
+            continue
+        associations = [(str(item.items[0]).lower(), item.items[2]) for item in children_of(opening.items[1])]
+        body = construct.content[1:-1]
+        # A component may be called like an associate name: it is none of the names a selector reads.
+        named = {name for _name, selector in associations for name in names_in(selector)}
+        # The names a selector reads to say which element it means.
+        indices = {name for _name, selector in associations for part in walk(selector)
+                   if kind_of(part) == "Part_Ref" for name in names_in(part.items[1])}
+        changed: set[str] = set()
+        stored: set[str] = set()
+        for item in walk(body):
+            kind = kind_of(item)
+            if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
+                target = item.items[0]
+                while kind_of(target) in {"Part_Ref", "Data_Ref"}:
+                    target = target.items[0]
+                stored.add(str(target).lower())
+                # An element or a component of what a selector names stays where it is; the name itself may not move.
+                if kind == "Pointer_Assignment_Stmt" or kind_of(item.items[0]) == "Name":
+                    changed.add(str(target).lower())
+            elif kind == "Loop_Control" and item.items[1]:
+                changed.add(str(item.items[1][0]).lower())
+            elif kind in {"Call_Stmt", "Allocate_Stmt", "Deallocate_Stmt", "Read_Stmt"}:
+                changed |= {str(name).lower() for name in walk(item, Fortran2003.Name)}
+        # What a statement stores through an associate name, it stores in what the selector names.
+        stored |= changed
+        stored |= {name for alias, selector in associations if alias in stored for name in names_in(selector)}
+        names = {name for name, _selector in associations}
+        if any(kind_of(selector) not in {"Name", "Part_Ref", "Data_Ref"} or any(
+                kind_of(part) in {"Subscript_Triplet", "Intrinsic_Function_Reference"} for part in walk(selector))
+               for _name, selector in associations) or named & (changed | names) or indices & stored:
+            continue
+        first, last = line_span(opening)[0], line_span(closing)[1]
+        start, stop = line_span(opening)[1], line_span(closing)[0]
+        code = strip_inline_comment(lines[first - 1].rstrip("\n"))[0]
+        if not re.match(r"(?i)\s*associate\b", code) or not re.match(r"(?i)\s*end\s*associate\b", lines[stop - 1]):
+            continue
+        written = {name: str(selector) for name, selector in associations}
+        # A name after ``%`` is a component, and one before ``=`` in a list of arguments a keyword.
+        pattern = re.compile(r"(?i)(%\s*)?(?<!\w)(" + "|".join(map(re.escape, sorted(written))) + r")(?!\w)(?!\s*=[^=])")
+
+        def write(found: re.Match[str], written: Mapping[str, str] = written) -> str:
+            return found.group(0) if found.group(1) else written[found.group(2).lower()]
+
+        def named_out(line: str, pattern: re.Pattern[str] = pattern) -> str:
+            text, comment = strip_inline_comment(line.rstrip("\n"))
+            parts: list[str] = []
+            cursor = 0
+            for literal in CHARACTER_LITERAL.finditer(text):
+                parts += [pattern.sub(write, text[cursor:literal.start()]), literal.group(0)]
+                cursor = literal.end()
+            return "".join(parts) + pattern.sub(write, text[cursor:]) + comment + "\n"
+
+        return first, last, [named_out(line) for line in lines[start:stop - 1]]
     return None
 
 
@@ -1001,7 +1139,7 @@ def _rewrite(node: Base, qualified: str, lines: list[str], text: str,
              selected: bool) -> tuple[list[_Edit], RewriteRecord | None]:
     """The next rewrite of a procedure: its edits and record; no edits and maybe a record where there is none.
 
-    A pointer to the element of a list, a SELECT CASE and a counted loop that
+    A pointer to the element of a list, a SELECT CASE, an ASSOCIATE construct and a counted loop that
     EXIT or CYCLE leave are rewritten in any procedure; the RETURN statements
     and capped loops only in those the selected ones call. A record without edits says why a rewrite cannot be
     made; the procedure gets no more of them then.
@@ -1013,6 +1151,9 @@ def _rewrite(node: Base, qualified: str, lines: list[str], text: str,
     found = _select_case(scope, lines)
     if found is not None:
         return [found], {"procedure": qualified, "cases": found[0]}
+    found = _associate(scope, lines)
+    if found is not None:
+        return [found], {"procedure": qualified, "associate": found[0]}
     execution = part_of(node, "Execution_Part")
     if execution is None:
         return [], None

@@ -30,7 +30,7 @@ from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import holds_selected, integer_variables, procedures_of
 from compiler.resident.reductions import LOWERED_NESTS, lower_reductions, switch
 from compiler.resident.specialize import integer_parameters, specialize
-from compiler.resident.storage import addressable_arrays, lend_storage
+from compiler.resident.storage import addressable_arrays, keep_automatic_arrays, lend_storage
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
     compiling_pool,
@@ -99,6 +99,7 @@ class PreparedProject(TypedDict):
     reductions: list[dict[str, Any]]
     private_arrays: list[dict[str, Any]]
     strips: list[dict[str, Any]]
+    automatic: list[dict[str, Any]]
     followed: list[str]
     temporaries: list[dict[str, str]]
 
@@ -244,7 +245,8 @@ def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str,
                     and all(covered(item, (*visiting, call)) for item in wrapper["calls"]))
 
     # Of the followed procedures, only those that reach a selected one may come to an entry.
-    aside = set(extracted.get("followed", ())) - set(extracted.get("reaching", ()))
+    followed = set(extracted.get("followed", ()))
+    aside = followed - set(extracted.get("reaching", ()))
 
     def reaches(call: str, visiting: tuple[str, ...] = ()) -> bool:
         if call in aside:
@@ -254,6 +256,13 @@ def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str,
         wrapper = forwarders.get(call)
         return bool(wrapper and call not in visiting
                     and any(reaches(item, (*visiting, call)) for item in wrapper["calls"]))
+
+    def asks(call: str, visiting: tuple[str, ...] = ()) -> bool:
+        """Whether a call may come to a followed procedure, whose statements ask for arrays where they stand."""
+        if call in followed:
+            return True
+        wrapper = forwarders.get(call)
+        return bool(wrapper and call not in visiting and any(asks(item, (*visiting, call)) for item in wrapper["calls"]))
 
     def reached(calls: Iterable[str]) -> tuple[dict[str, dict[str, bool]], bool]:
         """The arrays that the host procedures behind ``calls`` touch without being handed them, and a flag.
@@ -317,8 +326,14 @@ def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str,
         # A call into host code that itself reaches selected procedures cannot simply be given the
         # arrays: the entries in there need them on the device. Nor can a loop statement that reads an
         # array while entries run in its loop.
-        return arrays, "leave" if code["kind"] == "Nonlabel_Do_Stmt" or any(
-            reaches(call) for call in code["calls"]) else "arrays", kept
+        if code["kind"] == "Nonlabel_Do_Stmt" or any(reaches(call) for call in code["calls"]):
+            return arrays, "leave", kept
+        # A followed procedure asks for its arrays where its statements stand, and may ask for every
+        # value: no array can be held for the host across a call that comes to one. Every value comes
+        # back before, and the statement and the procedure find what they need.
+        if any(item["access"] != "read" for item in kept) and any(asks(call) for call in code["calls"]):
+            return arrays, "publish", kept
+        return arrays, "arrays", kept
 
     return needed
 
@@ -496,7 +511,9 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     ``compiler.resident.private_arrays``), ``forwarded`` to where it is read
     (see ``compiler.resident.cache_forms``) or with the ``reason`` it stays as
     it is; ``strips``, the nests whose loops over strips were joined with the
-    loops over a strip's points (ibid.); and ``temporaries``, the
+    loops over a strip's points (ibid.); ``automatic``, the automatic arrays
+    that now live from call to call (see ``storage.keep_automatic_arrays``);
+    and ``temporaries``, the
     arrays a selected procedure allocates and deallocates in each call, whose
     storage the domain lends instead (see ``storage.lend_storage``).
     The directory must not exist. The entries are compiled ``jobs`` at a time,
@@ -537,6 +554,9 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     for selection in project.selections:
         if selection.assume:
             _specialized(sources, selection, constants)
+    # An automatic array that a loop uses lives from call to call, so that an entry can bind it.
+    named = constants or integer_parameters(sources.texts.values())
+    automatic = sources.each(lambda _original, text: keep_automatic_arrays(text, patterns, named))
     # A private array of run-time size gets elements for each iteration of the loops it is private to.
     private_arrays = sources.each(lambda original, text: expand_private_arrays(
         text, patterns, [other for source, other in sources.texts.items() if source != original]))
@@ -628,6 +648,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
               "array_statements": _without(array_statements, {"tag", "arrays", "text"}),
               "reductions": _without(reductions, {"tag"}),
               "private_arrays": _without(private_arrays, ()), "strips": _without(strips, ()),
+              "automatic": _without(automatic, ()),
               "followed": followed,
               "temporaries": [{"procedure": item["procedure"], "name": item["name"]} for item in temporaries]}
     (directory / "prepared.json").write_text(json.dumps(result, indent=2) + "\n")
