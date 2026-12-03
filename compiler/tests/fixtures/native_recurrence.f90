@@ -9,10 +9,12 @@ contains
     integer, intent(in) :: nx, ny, nz
     integer :: i, j, k
 
+    ! An element takes from the one before along the first loop and the last: neither of them is
+    ! parallel, and with the first one inside the last would not be either.
     do k = 2, nz
       do j = 1, ny
-        do i = 1, nx
-          arr(i,j,k) = arr(i,j,k-1) + 1.0_knd
+        do i = 2, nx
+          arr(i,j,k) = arr(i-1,j,k-1) + 1.0_knd
         end do
       end do
     end do

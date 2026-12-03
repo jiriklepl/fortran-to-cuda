@@ -569,33 +569,45 @@ def marched(tmp_path, more=""):
     return prepared, (tmp_path / "prepared/sources/march.f90").read_text()
 
 
-def test_the_host_runs_a_loop_that_repeats_one_nest(tmp_path):
+def plans(prepared):
+    return [json.loads((Path(entry) / "compiler-report.json").read_text())["execution_plan"]
+            for entry in prepared["entries"]]
+
+
+def test_a_loop_that_repeats_one_nest_runs_inside_each_of_its_iterations(tmp_path):
     prepared, text = marched(tmp_path)
     summary, = prepared["selections"]
-    # The steps are no dimension of the nest: each one assigns the same elements. The host counts them
-    # and the nest in the body is the entry.
+    # The steps are no parallel dimension of the nest: each one assigns the same elements. But an element
+    # takes nothing from another one's steps, so the elements are parallel and each runs its steps: one
+    # entry, called once.
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
-    assert [(item["first_line"], item["last_line"]) for item in summary.get("descended", [])] == [(11, 17)]
-    loop = text[text.index("do step = 1, steps"):]
-    assert loop.index("do step = 1, steps") < loop.index("call resident_require(fort_device_run(") < loop.index(
-        "\nenddo\n\nend subroutine")
+    assert summary.get("descended", []) == []
+    plan, = plans(prepared)
+    assert "region 0: 2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1" in plan
+    call = text[:text.index("call resident_require(fort_device_run(")]
+    assert "do step = 1, steps" not in call
+    assert "fort_resident = resident%active .and. ((steps) >= (1))" in call
+
+
+SWEEP = """do step = 2, steps
+do j = 1, n
+do i = 2, n - 1
+c(i,j,step) = c(i-1,j,step-1) + c(i+1,j,step-1) + a(i,j)
+enddo
+enddo
+enddo"""
 
 
 def test_the_host_runs_a_sweep_through_planes_that_each_use_the_one_before(tmp_path):
-    prepared, text = marched(tmp_path, more="""do step = 2, steps
-do j = 1, n
-do i = 1, n
-c(i,j,step) = c(i,j,step-1) + a(i,j)
-enddo
-enddo
-enddo""")
+    prepared, text = marched(tmp_path, more=SWEEP)
     summary, = prepared["selections"]
-    # The planes cannot be computed side by side, but each plane can: the host walks through them.
+    # The planes cannot be computed side by side, and inside the sweep an element would wait for its
+    # neighbours' steps. Each plane on its own is parallel in both directions: the host walks through them.
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (2, 2, [])
     # Next to each other the two loops are one entry at first; it does not compile, and each is looked at
     # on its own.
-    assert [(item["first_line"], item["last_line"]) for item in summary.get("descended", [])] == [
-        (11, 24), (11, 17), (18, 24)]
+    assert [(item["first_line"], item["last_line"]) for item in summary.get("descended", [])] == [(11, 24), (18, 24)]
+    assert ["retained sequential loops: 1" in plan for plan in plans(prepared)] == [True, False]
     sweep = text[text.index("do step = 2, steps"):]
     assert sweep.index("call resident_require(fort_device_run(") < sweep.index("\nenddo\n")
 
@@ -616,7 +628,7 @@ enddo""")
     assert (whole["first_line"], whole["last_line"]) == (18, 24)
     assert len(whole["inside"]) >= 1
     assert all("Cannot parallelize" in reason for reason in whole["inside"])
-    assert [(item["first_line"], item["last_line"]) for item in summary.get("descended", [])] == [(11, 24), (11, 17)]
+    assert [(item["first_line"], item["last_line"]) for item in summary.get("descended", [])] == [(11, 24)]
     assert text.count("call resident_require(fort_device_run(") == 1
 
 
@@ -749,7 +761,7 @@ end module
 """
 
 
-def test_a_nest_whose_inner_loop_sums_into_an_element_runs_its_outer_loop_in_parallel(tmp_path):
+def test_a_nest_one_of_whose_loops_sums_into_an_element_runs_the_other_in_parallel(tmp_path):
     def prepared(name, text):
         source = tmp_path / name / "products.f90"
         source.parent.mkdir()
@@ -764,11 +776,11 @@ def test_a_nest_whose_inner_loop_sums_into_an_element_runs_its_outer_loop_in_par
     summary, (plan,) = prepared("rows", PRODUCTS)
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
     assert "region 0: 1 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1" in plan
-    # With the loops the other way round, every iteration of the outer loop adds to every element: only the
-    # inner loop is parallel, an entry the host calls once per iteration of the outer one.
+    # With the loops the other way round it is the same nest: the loop over i is the parallel one wherever it
+    # stands, and the host calls the entry once.
     summary, (plan,) = prepared("columns", PRODUCTS.replace("do i = 1, n\ndo j = 1, n", "do j = 1, n\ndo i = 1, n"))
-    assert (summary["entries"], summary["nests"], len(summary.get("descended", []))) == (1, 1, 1)
-    assert "region 0: 1 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 0" in plan
+    assert (summary["entries"], summary["nests"], len(summary.get("descended", []))) == (1, 1, 0)
+    assert "region 0: 1 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1" in plan
 
 
 def test_an_entry_takes_an_assumed_shape_array_only_when_it_is_contiguous(tmp_path):
@@ -1050,10 +1062,18 @@ do i = 1, 2
 call scale(a)
 enddo
 end subroutine
+subroutine both(a, b)
+real(8), contiguous, intent(inout) :: a(:), b(:)
+integer :: i
+do i = 1, 2
+call scale(a)
+call scale(b)
+enddo
+end subroutine
 end module
 """)
     project = ResidentProject(sources=(source,), selections=(
-        Selection("all", ("reach::scale", "reach::outer", "reach::twice")),))
+        Selection("all", ("reach::scale", "reach::outer", "reach::twice", "reach::both")),))
     prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = Path(prepared["sources"][0]["resident"]).read_text()
     # The loop calls a host procedure that changes the array and then reaches an entry. The host runs the
@@ -1067,10 +1087,14 @@ end module
     assert helper.index("call resident%host_modify([ &\n          resident%held(a)])") < helper.index("a(k) = 0") \
         < helper.index("call resident%host_done([ &\n          resident%held(a)])") < helper.index("call scale(a)")
     assert "end_epoch" not in text
-    # A loop that only hands the array to a selected procedure needs nothing: the entry sees to it.
-    twice = text[text.index("subroutine twice"):]
-    assert "resident" not in twice
-    assert "do i = 1, 2\ncall scale(a)\nenddo" in twice
+    # A loop that only hands arrays to a selected procedure needs nothing: the entries see to it.
+    both = text[text.index("subroutine both"):]
+    assert "resident" not in both
+    assert "do i = 1, 2\ncall scale(a)\ncall scale(b)\nenddo" in both
+    # One that repeats a single nest is that nest with one more loop, which runs inside each of its
+    # iterations: an entry of its own.
+    twice = text[text.index("subroutine twice"):text.index("subroutine both")]
+    assert twice.count("call resident_require(fort_device_run(") == 1
 
 
 STAGES = """module stages

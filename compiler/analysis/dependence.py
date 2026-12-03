@@ -843,6 +843,22 @@ def _mapping(
         return replace(region, assumptions=(expression,))
 
 
+def _interchanged(loops: Sequence[Loop], body: Block, outer: Sequence[int]) -> Loop | None:
+    """The nest with the loops at ``outer`` around the others, each group in its order, where it is the same nest.
+
+    The loops of a mapped prefix are perfectly nested and none of their
+    headers reads what the nest computes, so the nest runs the same iterations
+    whichever of them is outside. A first loop whose header reads a value the
+    body assigns reads it once, before the nest: it stays where it is.
+    """
+    order = (*outer, *(index for index in range(len(loops)) if index not in outer))
+    nest: Loop | None = None
+    for index in reversed(order):
+        nest = replace(loops[index], body=body)
+        body = Block((nest,))
+    return nest if nest is not None and len(_mapped_prefix(nest)[0]) == len(loops) else None
+
+
 def _region(
     region_id: int,
     loop: Loop,
@@ -854,21 +870,51 @@ def _region(
     """The region when its iterations are independent, if need be under a condition on its starting values.
 
     Its parallel iterations are those of the loops of the nest's perfect
-    prefix. Where they are not independent, those of fewer of them, the outer
-    ones, may be: the others then run inside each iteration, in their order,
-    as a loop that sums into an element does. Fewer loops are taken only where
-    they are independent whatever the scalars are: a condition would mostly
-    say that the inner loops are too short to conflict, which a condition on
-    the whole prefix already leaves out. What fails is reported for the whole
-    prefix.
+    prefix. Where they are not independent, those of some of the loops may
+    be: of every loop whose iterations are independent of each other with
+    the other loops inside it. The others then run inside each parallel
+    iteration, in their order, as a loop that sums into an element does, or
+    one that hands a value on to the next element. That is the source's order
+    for everything that depends on each other: what two different parallel
+    iterations do is independent, and what one of them does keeps the order
+    of the loops that are left.
+
+    The first loop goes inside only where every other loop is parallel then.
+    Otherwise the nest is no region: whoever asked may run that loop itself
+    and ask for its body, whose loops may be independent in more ways once
+    one iteration of the first is all there is.
+
+    Fewer loops are taken only where they are independent whatever the
+    scalars are: a condition would mostly say that the other loops are too
+    short to conflict, which a condition on the whole prefix already leaves
+    out. What fails is reported for the whole prefix.
     """
-    failure, full = None, len(_mapped_prefix(loop)[0])
-    for depth in range(full, 0, -1):
+    loops, body = _mapped_prefix(loop)
+    try:
+        return _mapping(region_id, loop, environment, defined, later, injective, len(loops), True)
+    except ParallelizationError as error:
+        failure = error
+    free: list[int] = []
+    for index in range(len(loops)):
+        alone = _interchanged(loops, body, (index,))
+        if alone is None:
+            continue
         try:
-            return _mapping(region_id, loop, environment, defined, later, injective, depth, depth == full)
-        except ParallelizationError as error:
-            failure = failure or error
-    raise failure
+            _mapping(region_id, alone, environment, defined, later, injective, 1, False)
+        except ParallelizationError:
+            continue
+        free.append(index)
+    if not free or (free[0] and len(free) < len(loops) - 1):
+        raise failure
+    # Loops that are each independent with the others inside are independent together: no two
+    # iterations that depend on each other differ in any of them.
+    nest = loop if free == list(range(len(free))) else _interchanged(loops, body, free)
+    if nest is None:
+        raise failure
+    try:
+        return _mapping(region_id, nest, environment, defined, later, injective, len(free), False)
+    except ParallelizationError:
+        raise failure from None
 
 
 def prove_region(

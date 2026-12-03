@@ -496,9 +496,15 @@ Forms beyond plain array loops that are supported in selected procedures:
   they assign: every iteration assigns the same elements, or the body also
   names the array at another position along the loop, as a plane that uses
   the plane before. Such a loop
-  is first taken as a nest. When it cannot be
+  is first taken as a nest. It is one where its iterations depend on each
+  other but nothing else in the nest does: an element that takes only from
+  its own earlier values, or from the same element of the plane before. The
+  loop then runs inside each parallel iteration (see
+  [Legality](#legality-and-caller-contract)), and one launch does all its
+  iterations. When it cannot be
   one (it calls a procedure, carries a directive, or its iterations depend on
-  each other), the nests in its body are tried in its place. Where one of
+  each other across the other loops as well), the nests in its body are tried
+  in its place. Where one of
   them compiles, the host runs the loop and they are entries, called once
   per iteration, and `prepared.json` lists the loop under the selection's
   `descended`; a loop with many short iterations then costs a launch for
@@ -911,9 +917,11 @@ end module example
 - Counted `do` loops with positive or negative integer strides, including
   invariant runtime stride expressions. Constant zero strides reject; a runtime
   zero stride diagnoses at loop entry. Empty domains do not launch.
-- Perfect and imperfect nests. The analyzer maps a rectangular perfect prefix;
-  assignments and remaining inner loops execute in their original order within
-  each parallel iteration. Bounds may depend on outer indices in retained loops.
+- Perfect and imperfect nests. The analyzer maps the loops of a rectangular
+  perfect prefix whose iterations are independent, wherever they stand in it:
+  all of them in most nests. Assignments, the other loops of the prefix and
+  remaining inner loops execute in their original order within each parallel
+  iteration. Bounds may depend on outer indices in retained loops.
   Fusion retains the ordered body of each original mapped iteration.
 - Host scalar and array element assignments before, between, or after nests.
   Private temporaries must be defined before each read in the mapped iteration
@@ -1104,8 +1112,21 @@ composes access maps to find ordered read-after-write (RAW), write-after-read
 identical **mapped iteration coordinates**, including every dimension assigned
 to CUDA threads. Ordered same-cell updates and recurrences inside retained
 sequential loops are accepted within one mapped iteration. Conflicts between
-mapped iterations are rejected. A perfect rectangular nest maps all its
-dimensions; an inner recurrence in such a mapped nest is rejected.
+mapped iterations are rejected.
+
+A perfect rectangular prefix maps all its loops where that leaves no conflict
+between mapped iterations. Otherwise it maps every loop whose iterations are
+independent with the other loops inside it, whether that is an outer loop, a
+middle one or the innermost: none of the headers of such a prefix reads what
+the nest computes, so its loops can stand in any order. A flux loop that takes
+from an element and gives to its neighbour along one direction is parallel in
+the other two; a loop that sums into an element chosen by another loop is
+parallel in that one. The loops that are left run inside each mapped
+iteration, in their order: everything that depends on each other keeps the
+order of the source. The first loop goes inside only where all the others are
+mapped then. Otherwise the nest is rejected, and a resident build tries its
+body in its place (see *Loops around nests*), where the loops may be
+independent in more ways.
 
 A dependence error includes source/call provenance, affected accesses, the
 symbolic conflict relation, and a conflicting-iteration witness. Embedded

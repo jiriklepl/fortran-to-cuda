@@ -26,7 +26,7 @@ _SPEC.loader.exec_module(describe)
 COVERAGE = {
     "2mm": (1, 2, 0),
     "3mm": (1, 3, 0),
-    "adi": (0, 0, 1),
+    "adi": (1, 6, 0),
     "atax": (1, 1, 1),
     "bicg": (1, 1, 1),
     "cholesky": (1, 1, 1),
@@ -56,7 +56,7 @@ COVERAGE = {
     "trmm": (0, 0, 1),
 }
 # The benchmarks whose GPU build launches kernels at the size the tests run.
-ON_DEVICE = {"2mm", "3mm", "atax", "bicg", "cholesky", "correlation", "covariance", "doitgen", "durbin", "fdtd-2d",
+ON_DEVICE = {"2mm", "3mm", "adi", "atax", "bicg", "cholesky", "correlation", "covariance", "doitgen", "durbin", "fdtd-2d",
              "fdtd-apml", "gemm", "gemver", "gesummv", "gramschmidt", "jacobi-1d-imper", "jacobi-2d-imper", "lu",
              "ludcmp", "mvt", "symm", "syr2k", "syrk"}
 SIZE = "mini"

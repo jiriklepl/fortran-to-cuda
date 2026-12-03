@@ -73,6 +73,8 @@ CASES = [
         keyword_arguments=(LONG_ARRAY, LONG_VALUE, "nx", "ny", "nz"),
     ),
     Case("imperfect", "native_imperfect", FIXTURES / "native_imperfect.f90", "native_imperfect_module"),
+    Case("carried", "native_carried", FIXTURES / "native_carried.f90", "native_carried_module"),
+    Case("carried_short", "native_carried", FIXTURES / "native_carried.f90", "native_carried_module", (5, 1, 1)),
     Case("host_coherence", "native_host_coherence", FIXTURES / "native_host_coherence.f90", "native_host_module"),
     *[
         Case(
