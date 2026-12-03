@@ -104,11 +104,10 @@ What the description contains:
   Another configuration pays for what its host code moves; the audit of the
   preparation says which statements to select for it. The procedures of the
   scalars (temperature, moisture, passive scalars) are selected as well. A
-  step that carries passive scalars is not quite free of travel: the
-  procedures of a stage keep each scalar's part of the scalar arrays, and
-  the running averages, which loop over all scalars, bind the arrays whole,
-  so the arrays come to the host and go back once a step while averages are
-  taken.
+  step that carries passive scalars keeps each scalar's part of the scalar
+  arrays: the procedures of a stage are handed the parts, and what goes
+  from scalar to scalar (the running averages, the total of each scalar)
+  does so on the host and binds the part of each.
 
   Each preparation writes what it made of them into its `prepared.json`
   (`yields`): how many loop nests of each procedure entries cover, how many

@@ -32,11 +32,12 @@ def test_tracers_kept_by_their_parts_are_the_native_ones(tmp_path):
         return result.stdout, result.stderr
 
     values, trace = run("tracing", FORT_RUNTIME_TRACE="1")
-    assert len(values.splitlines()) == 3
+    assert len(values.splitlines()) == 5
     assert values == run("tracing-native")[0]
     assert sum(line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")) for line in trace.splitlines()) > 0
-    # The internal procedure binds the parts the step's procedures keep: only the mean, taken of the whole
-    # array once a step, has the domain keep the tracers anew, and the next step their parts.
+    # The internal procedure binds the parts the step's procedures keep, and so does what the step records,
+    # which goes from tracer to tracer on the host: only the mean, taken of the whole array once a step, has
+    # the domain keep the tracers anew, and the next step their parts.
     anew = [line.split(" as it is bound at ")[1].split(";")[0] for line in trace.splitlines()
             if "is kept on the device anew" in line]
     assert sorted(anew) == ["tracers::average::tracer", "tracers::tendency::t"]

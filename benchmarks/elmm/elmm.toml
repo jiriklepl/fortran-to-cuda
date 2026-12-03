@@ -139,12 +139,13 @@ label = "pressure_halo"
 procedures = ["*::bound_phi", "*::bound_pr"]
 assume = ["PrBtype(We) == BC_PERIODIC", "PrBtype(Ea) == BC_PERIODIC", "PrBtype(So) == BC_PERIODIC", "PrBtype(No) == BC_PERIODIC", "PrBtype(Bo) == BC_NEUMANN", "PrBtype(To) == BC_NEUMANN"]
 
-# What a step reads of the flow without changing it: the CFL number and the mean friction velocities. The
-# one over the velocity points reaches their lists through the pointers of a table: its loops over the table
-# stay with the host, and the sum over each list runs on the device.
+# What a step reads of the flow without changing it: the CFL number, the mean friction velocities and the
+# total of each scalar. The friction velocity over the velocity points reaches their lists through the
+# pointers of a table: its loops over the table stay with the host, and the sum over each list runs on the
+# device.
 [[selection]]
 label = "diagnostics"
-procedures = ["*::timesteplength::get_u_dx_max", "*::groundustar", "*::groundustaruvw"]
+procedures = ["*::timesteplength::get_u_dx_max", "*::groundustar", "*::groundustaruvw", "*::scalarvolumesum"]
 
 # What a step adds to the running averages, and the frame writers, which hand the fields to the code
 # that fills a frame where one is due.

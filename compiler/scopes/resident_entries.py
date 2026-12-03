@@ -957,22 +957,83 @@ def _over_points(analysis: SourceEffects, routine: Routine, loop: Base) -> bool:
     one whose variable only picks from tables (see ``_table``): the stages of
     a time step, each with its coefficients. And so is one whose variable
     picks the section of an array that a procedure is handed, such as one of
-    several fields: the points are the called procedure's.
+    several fields: the points are the called procedure's. A loop that goes
+    from part to part of an array (see ``_over_parts``) is the host's
+    whatever else its variable picks: a value kept for each part is no point.
     """
     variable = _counted(loop)[0]
+    if _over_parts(analysis, routine, loop):
+        return False
     for reference in walk(loop, Part_Ref):
         binding = analysis._binding(routine.scope, reference.items[0]) if kind_of(reference.items[0]) == "Name" else None
         if binding is None or not binding.rank:
             continue
         subscripts = reference.items[1].items if kind_of(reference.items[1]) == "Section_Subscript_List" \
             else (reference.items[1],)
-        if any(kind_of(item) == "Subscript_Triplet" for item in subscripts) and kind_of(reference.parent) in {
-                "Actual_Arg_Spec_List", "Actual_Arg_Spec", "Call_Stmt"}:
+        if any(kind_of(item) == "Subscript_Triplet" for item in subscripts) and _handed(analysis, routine, reference):
             continue
         if any(str(name).lower() == variable and not _table(binding, dimension)
                for dimension, subscript in enumerate(subscripts) for name in walk(subscript, Name)):
             return True
     return False
+
+
+def _handed(analysis: SourceEffects, routine: Routine, reference: Base) -> bool:
+    """Whether a reference stands as an actual argument of a CALL statement or of a function."""
+    above = reference.parent
+    if kind_of(above) == "Actual_Arg_Spec":
+        above = above.parent
+    if kind_of(above) in {"Actual_Arg_Spec_List", "Call_Stmt"}:
+        return True
+    if kind_of(above) == "Section_Subscript_List":
+        above = above.parent
+    # A function of the sources is written like an element of an array.
+    return kind_of(above) == "Part_Ref" and above.items[0] is not reference and kind_of(above.items[0]) == "Name" \
+        and analysis._binding(routine.scope, above.items[0]) is None
+
+
+def _over_parts(analysis: SourceEffects, routine: Routine, loop: Base) -> bool:
+    """Whether a loop goes from part to part of an array that the program hands on part by part.
+
+    ``do s = 1, count`` around ``call advance(tracer(:, :, s))`` does, and so
+    does one around nests that name ``tracer(i, j, s)`` and no other element
+    of ``tracer``, in a procedure that hands parts of ``tracer`` on (see
+    ``_fixed_sections``). The procedures that are handed a part keep it on
+    the device as the array they are given. So the host runs such a loop, and
+    what stands in it binds the part of each iteration: a nest that took the
+    loop in would bind the whole array, and the domain would forget the
+    parts.
+    """
+    variable = _counted(loop)[0]
+    if variable is None:
+        return False
+    known = getattr(analysis, "loops_over_parts", None)
+    if known is None:
+        known = analysis.loops_over_parts = {}
+    if id(loop) in known:
+        return known[id(loop)][1]
+
+    def named(node: Base) -> bool:
+        return any(str(name).lower() == variable for name in walk(node, Name))
+
+    found = False
+    for reference in walk(loop, Part_Ref):
+        binding = analysis._binding(routine.scope, reference.items[0]) if kind_of(reference.items[0]) == "Name" else None
+        if binding is None or binding.rank < 2 or kind_of(reference.items[1]) != "Section_Subscript_List":
+            continue
+        subscripts = children_of(reference.items[1])
+        if kind_of(subscripts[0]) == "Subscript_Triplet" and kind_of(subscripts[-1]) != "Subscript_Triplet" \
+                and named(subscripts[-1]) and _whole_part(binding, reference) and _handed(analysis, routine, reference):
+            found = True
+            break
+    if not found:
+        body = tuple(item for item in children_of(loop) if kind_of(item) not in {"Nonlabel_Do_Stmt", "End_Do_Stmt"})
+        if any(kind_of(item) == "Block_Nonlabel_Do_Construct" for node in body for item in walk(node)):
+            sections = _fixed_sections(analysis, routine, body, _handed_parts(analysis, routine))
+            found = any(named(children_of(references[0].items[1])[-1]) for references in sections.values())
+    # The loop is kept with the answer: an identity is only its own while the object lives.
+    known[id(loop)] = (loop, found)
+    return found
 
 
 def _object_type(analysis: SourceEffects, routine: Routine, designator: Base) -> str | None:
@@ -1081,8 +1142,14 @@ def _holds_entries(analysis: SourceEffects, routine: Routine, loop: Base, launch
     """
     if _over_points(analysis, routine, loop):
         return False
-    return nests and _around_nests(loop) or any(
+    return nests and (_around_nests(loop) or _parts_of_nests(analysis, routine, loop)) or any(
         name in launching for call in walk(loop, (Call_Stmt, Part_Ref)) for name in _called(analysis, routine, call))
+
+
+def _parts_of_nests(analysis: SourceEffects, routine: Routine, loop: Base) -> bool:
+    """Whether a loop goes from part to part of an array (see ``_over_parts``) around loops."""
+    return _over_parts(analysis, routine, loop) and any(
+        kind_of(item) == "Block_Nonlabel_Do_Construct" for item in walk(loop) if item is not loop)
 
 
 def _threaded(execution: Base) -> tuple[set[int], bool]:
@@ -1414,49 +1481,93 @@ def _as_values(analysis: SourceEffects, routine: Routine, elements: Mapping[str,
     return undo, values
 
 
-def _handed_parts(analysis: SourceEffects, routine: Routine) -> set[tuple[str, str]]:
-    """The parts of arrays that a procedure, or one that contains it, passes to procedures as arrays.
+def _handed_parts(analysis: SourceEffects, routine: Routine) -> set[str]:
+    """The arrays of which a procedure, or one that contains it or that it contains, hands parts on as arrays.
 
     ``call advance(scalar(:, :, :, sc))`` hands one field of several on as an
     array of its own: all of every dimension but the last, and one index
-    there. Each comes as the array's resource and the index as it is written,
-    without blanks and in lower case.
+    there. So does a function that is given such a part. Each array comes as
+    its resource. Looked at are all the procedures that can name the same
+    arrays as ``routine`` does: the module procedure it belongs to and what
+    that contains.
     """
-    found: set[tuple[str, str]] = set()
-    name = routine.qualified
-    while name in analysis.routines:
-        owner = analysis.routines[name]
-        for call in walk(owner.execution, Call_Stmt):
-            for argument in (children_of(call.items[1]) if call.items[1] is not None else ()):
-                value = argument.items[1] if kind_of(argument) == "Actual_Arg_Spec" else argument
-                if kind_of(value) != "Part_Ref" or kind_of(value.items[0]) != "Name":
-                    continue
-                binding = analysis._binding(owner.scope, value.items[0])
-                parts = children_of(value.items[1]) if kind_of(value.items[1]) == "Section_Subscript_List" else ()
-                if binding is not None and len(parts) == binding.rank and _whole_part(binding, value) and all(
-                        kind_of(part) == "Subscript_Triplet" for part in parts[:-1]) \
-                        and kind_of(parts[-1]) != "Subscript_Triplet":
-                    found.add((binding.root, _text(parts[-1]).lower().replace(" ", "")))
-        name = name.rsplit("::", 1)[0]
+    top = routine.qualified
+    while top.rsplit("::", 1)[0] in analysis.routines or top.rsplit("::", 1)[0] in analysis.numerical_helpers:
+        top = top.rsplit("::", 1)[0]
+    known = getattr(analysis, "handed_parts", None)
+    if known is None:
+        known = analysis.handed_parts = {}
+    if top in known:
+        return known[top]
+    found: set[str] = set()
+    for name, owner in {**analysis.numerical_helpers, **analysis.routines}.items():
+        if (name != top and not name.startswith(top + "::")) or owner.execution is None:
+            continue
+        for value in walk(owner.execution, Part_Ref):
+            if kind_of(value.items[0]) != "Name" or kind_of(value.items[1]) != "Section_Subscript_List":
+                continue
+            parts = children_of(value.items[1])
+            if kind_of(parts[-1]) == "Subscript_Triplet" or not all(
+                    kind_of(part) == "Subscript_Triplet" for part in parts[:-1]):
+                continue
+            binding = analysis._binding(owner.scope, value.items[0])
+            if binding is not None and len(parts) == binding.rank and _whole_part(binding, value) \
+                    and _handed(analysis, owner, value):
+                found.add(binding.root)
+    known[top] = found
     return found
 
 
+def _stays(analysis: SourceEffects, routine: Routine, node: object, assigned: Collection[str | None]) -> bool:
+    """Whether an integer expression has one value for as long as nests run.
+
+    It is made of integer constants, of integer scalars that are none of
+    ``assigned``, and of the bounds and sizes of arrays in one dimension.
+    """
+    kind = kind_of(node)
+    if kind == "Name":
+        scalar = analysis._binding(routine.scope, node)
+        return str(node).lower() not in assigned and scalar is not None and not scalar.rank and scalar.dtype == "integer"
+    if kind == "Intrinsic_Function_Reference":
+        return _inquired(analysis, routine, node) is not None
+    if kind not in _PLAIN:
+        return False
+    return all(_stays(analysis, routine, item, assigned) for item in getattr(node, "items", ()))
+
+
+def _inquired(analysis: SourceEffects, routine: Routine, node: Base) -> tuple[Base, int] | None:
+    """The array and the dimension of ``lbound(a, n)``, ``ubound(a, n)`` or ``size(a, n)``; None for anything else."""
+    arguments = children_of(node.items[1]) if kind_of(node.items[1]) == "Actual_Arg_Spec_List" else ()
+    if str(node.items[0]).lower() not in {"lbound", "ubound", "size"} or len(arguments) != 2 \
+            or kind_of(arguments[0]) != "Name" or kind_of(arguments[1]) != "Int_Literal_Constant":
+        return None
+    binding = analysis._binding(routine.scope, arguments[0])
+    dimension = int(str(arguments[1].items[0]))
+    if binding is None or not 1 <= dimension <= binding.rank:
+        return None
+    return arguments[0], dimension
+
+
 def _fixed_sections(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base],
-                    handed: Collection[tuple[str, str]], taken: Collection[str] = ()) -> dict[str, list[Base]]:
-    """References to the arrays of which nests use one part only, which the program hands on as an array.
+                    handed: Collection[str], taken: Collection[str] = ()) -> dict[str, list[Base]]:
+    """References to the arrays of which nests use one part only, where the program hands their parts on as arrays.
 
     ``scalar_adv(i, j, k, sc)``, in nests that do not change ``sc``, names
     elements of ``scalar_adv(:, :, :, sc)``. Where the procedure, or one that
-    contains it, passes that very part to procedures (``handed``), they keep
-    it on the device as the array they are given, and an entry that bound all
-    of ``scalar_adv`` would have the domain forget what they keep. So the
-    entry binds the part, where every mention of the array in ``nodes`` is
-    an element of it: the last subscript is the one the part is handed on
-    with, made of integer constants and of scalars that the nests neither
-    assign nor pass to a subroutine. The array is one whose parts stand in
-    memory as arrays (allocatable, contiguous or of explicit shape), numeric,
-    always there when it is named, and none of ``taken``. Returns the
-    references by array resource.
+    contains it or that it contains, passes parts of that form to procedures
+    (``handed``), they keep each on the device as the array they are given,
+    and an entry that bound all of ``scalar_adv`` would have the domain
+    forget what they keep. So the entry binds the part, where every mention
+    of the array in ``nodes`` is an element of it: all end in the same last
+    subscript, which has one value while the nests run (see ``_stays``,
+    without the scalars that the nests assign or pass to a subroutine). The
+    nests may also ask for the array's bounds and sizes: those of the part's
+    dimensions are the part's, and those of the last dimension only say
+    which part it is. The array is one whose parts stand in memory as arrays
+    (allocatable, contiguous or of explicit shape), numeric, always there
+    when it is named, and none of ``taken``. Returns by array resource the
+    references, the elements first and then the names under which the
+    bounds of the part are asked for.
     """
     if not handed:
         return {}
@@ -1471,6 +1582,9 @@ def _fixed_sections(analysis: SourceEffects, routine: Routine, nodes: Sequence[B
         for call in walk(node, Call_Stmt):
             assigned.update(str(name).lower() for name in walk(call.items[1], Name))
     found: dict[str, list[Base]] = {}
+    # The names in questions about a dimension of the part, and about the last dimension.
+    asked: dict[str, list[Base]] = {}
+    which: dict[str, list[Base]] = {}
     refused: set[str] = set(taken)
     own = routine.qualified + "::"
     for node in nodes:
@@ -1480,32 +1594,53 @@ def _fixed_sections(analysis: SourceEffects, routine: Routine, nodes: Sequence[B
             if binding is None or not binding.rank:
                 continue
             root, reference = binding.root, name.parent
-            subscripts = reference.items[1] if kind_of(reference) == "Part_Ref" and reference.items[0] is name else None
-            parts = children_of(subscripts) if kind_of(subscripts) == "Section_Subscript_List" else ()
-            if (binding.rank < 2 or len(parts) != binding.rank or len(binding.shape_nodes) != binding.rank
-                    or (root, _text(parts[-1]).lower().replace(" ", "")) not in handed
+            if (root not in handed or binding.rank < 2 or len(binding.shape_nodes) != binding.rank
                     or (binding.dtype, binding.kind) not in NUMERIC_TYPES or hasattr(binding, "component_object")
                     or binding.attributes & {"pointer", "optional", "parameter", "volatile", "asynchronous", "value"}
                     or (not binding.attributes & {"allocatable", "contiguous"}
                         and any(kind_of(axis) != "Explicit_Shape_Spec" for axis in binding.shape_nodes))
                     # Working storage of the procedure itself is each call's own.
-                    or (root.startswith(own) and not binding.attributes & {"save", "allocatable", "target"})
-                    or not all(kind_of(item) in _PLAIN and (kind_of(item) != "Name" or (
-                        str(item).lower() not in assigned
-                        and (scalar := analysis._binding(routine.scope, item)) is not None
-                        and not scalar.rank and scalar.dtype == "integer")) for item in walk(parts[-1]))):
+                    or (root.startswith(own) and not binding.attributes & {"save", "allocatable", "target"})):
+                refused.add(root)
+                continue
+            question = getattr(reference, "parent", None)
+            inquired = _inquired(analysis, routine, question) \
+                if kind_of(question) == "Intrinsic_Function_Reference" else None
+            if inquired is not None and inquired[0] is name:
+                (which if inquired[1] == binding.rank else asked).setdefault(root, []).append(name)
+                continue
+            subscripts = reference.items[1] if kind_of(reference) == "Part_Ref" and reference.items[0] is name else None
+            parts = children_of(subscripts) if kind_of(subscripts) == "Section_Subscript_List" else ()
+            if len(parts) != binding.rank or not _stays(analysis, routine, parts[-1], assigned):
                 refused.add(root)
                 continue
             found.setdefault(root, []).append(reference)
-    # One part of each array: all its references end in the same subscript.
-    return {root: references for root, references in found.items() if root not in refused and len({
-        _text(children_of(reference.items[1])[-1]).lower().replace(" ", "") for reference in references}) == 1}
+    sections: dict[str, list[Base]] = {}
+    for root, references in found.items():
+        tails = [children_of(reference.items[1])[-1] for reference in references]
+        # One part of each array: all its references end in the same subscript, and what the nests ask
+        # about the last dimension, they ask there.
+        if root in refused or len({_text(tail).lower().replace(" ", "") for tail in tails}) != 1 or not all(
+                any(above is tail for tail in tails for above in _above(name)) for name in which.get(root, ())):
+            continue
+        sections[root] = references + asked.get(root, [])
+    return sections
+
+
+def _above(node: Base) -> Iterator[Base]:
+    """The nodes that a node stands in, from the nearest."""
+    above = getattr(node, "parent", None)
+    while above is not None:
+        yield above
+        above = getattr(above, "parent", None)
 
 
 def _as_sections(analysis: SourceEffects, routine: Routine, parts: Mapping[str, Sequence[Base]]
                  ) -> tuple[Callable[[], None], dict[str, PartRecord]]:
     """Name an array of one dimension less in place of each of the ``parts`` in the parse tree.
 
+    ``parts`` holds, by array, the elements and then the names under which
+    the nests ask for the bounds of the part (see ``_fixed_sections``).
     Returns how to undo it, and by the resource of each such array what it
     stands for: the ``array`` as the nests name it and its ``resource``, the
     ``subscript`` of the part, and whether the array is ``allocatable``. The
@@ -1515,6 +1650,8 @@ def _as_sections(analysis: SourceEffects, routine: Routine, parts: Mapping[str, 
     changes: list[tuple[Base, Any]] = []
     names: list[str] = []
     sections: dict[str, PartRecord] = {}
+    # A subscript may ask for the bounds of another of the arrays: each is read as the source writes it.
+    subscripts_written = {root: _text(children_of(references[0].items[1])[-1]) for root, references in parts.items()}
     for root, references in sorted(parts.items()):
         name = f"fort_part_{len(names) + 1}"
         names.append(name)
@@ -1525,8 +1662,15 @@ def _as_sections(analysis: SourceEffects, routine: Routine, parts: Mapping[str, 
             binding.declaring_scope)
         sections[routine.qualified + "::" + name] = {
             "array": str(references[0].items[0]), "resource": root, "allocatable": "allocatable" in binding.attributes,
-            "subscript": _text(children_of(references[0].items[1])[-1])}
+            "subscript": subscripts_written[root]}
         for reference in references:
+            if kind_of(reference) == "Name":
+                # The array in a question about a dimension of the part.
+                asking, new = reference.parent, Name(name)
+                new.parent = asking
+                changes.append((asking, asking.items))
+                asking.items = _with(asking.items, reference, new)
+                continue
             subscripts = reference.items[1]
             if binding.rank == 2:
                 rest = children_of(subscripts)[0]
@@ -1810,6 +1954,17 @@ class _ProcedureExport:
                         self.emit(nodes[start:index], sequence, outer)
                         start = index
                 return
+            # A loop from part to part of an array is the host's (below): the nests beside it are entries
+            # without it.
+            apart = [kind_of(node) == "Block_Nonlabel_Do_Construct" and _parts_of_nests(self.analysis, self.routine, node)
+                     for node in nodes]
+            if any(apart):
+                start = 0
+                for index in range(1, len(nodes) + 1):
+                    if index == len(nodes) or apart[index] or apart[start]:
+                        self.emit(nodes[start:index], sequence, outer)
+                        start = index
+                return
         first = min(self.spans(node)[0] for node in nodes)
         last = max(self.spans(node)[1] for node in nodes)
         # Grouping can peel directive prefixes. Recover the actual
@@ -1824,6 +1979,10 @@ class _ProcedureExport:
                 return
             if not outer:
                 return
+        if len(nodes) == 1 and len(loops) == 1 and _parts_of_nests(self.analysis, self.routine, nodes[0]):
+            # The host goes from part to part, and what stands in the loop binds the part of each iteration.
+            self.within(nodes[0], outer)
+            return
         # Elements that are one value for the whole entry are read at the call and passed as scalars.
         fixed = _fixed_elements(self.analysis, self.routine, selected) if len(loops) == len(nodes) else {}
         # A part of an array that the program hands on as an array is bound as that array.

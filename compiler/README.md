@@ -514,19 +514,27 @@ Forms beyond plain array loops that are supported in selected procedures:
 
 - **Parts handed on as arrays.** A program may keep several fields in one
   array and hand each to procedures as an array of its own,
-  `call advance(scalar(:,:,:,sc))`: their entries keep that part. Nests of the
-  procedure that hands it on, or of a procedure it contains, may name
-  elements of the same part in the array itself, `scalar(i,j,k,sc)`. Their
-  entry binds the part too, as an array of one dimension less with the
-  array's own lower bounds, so that the domain keeps it one way. That is
-  done where every mention of the array in the nests is such an element, with
-  the subscript the part is handed on with, which the nests neither assign
-  nor pass to a subroutine, and for an array whose parts stand in memory as
-  arrays (allocatable, `CONTIGUOUS` or of explicit shape). The block that
-  calls the entry asks whether the array is allocated and has the part;
-  where it does not, the original statements run. A nest that names more
-  of the array (another part, its size, a loop over the parts) binds the
-  array, and pays for the change of binding as above.
+  `call advance(scalar(:,:,:,sc))`: their entries keep that part. Nests of a
+  procedure that hands parts on, of the procedure that contains it or of one
+  it contains, may name elements of one part in the array itself,
+  `scalar(i,j,k,sc)`. Their entry binds the part too, as an array of one
+  dimension less with the array's own lower bounds, so that the domain keeps
+  it one way. That is done where every mention of the array in the nests is
+  such an element, all with the same last subscript, which the nests neither
+  assign nor pass to a subroutine; the nests may ask for the array's bounds
+  and sizes besides. The array is one whose parts stand in memory as arrays
+  (allocatable, `CONTIGUOUS` or of explicit shape). The block that calls the
+  entry asks whether the array is allocated and has the part; where it does
+  not, the original statements run.
+
+  A loop that goes from part to part is the host's: one around a call or a
+  function that is handed `scalar(:,:,:,sc)`, and one around nests that name
+  elements of `scalar(:,:,:,sc)` only, such as the last loop of
+  `average = average + scalar * weight` written as a nest. What stands in it
+  binds the part of each iteration, at one launch a part. A nest that names
+  more of the array (another part, its size in the last dimension), and any
+  nest of a procedure that hands no part on, binds the array, and pays for
+  the change of binding as above.
 
 - **Loops around nests.** A loop is either the outer loop of a nest or a
   loop that runs around nests: an iteration, a time loop, a sweep. It may be
