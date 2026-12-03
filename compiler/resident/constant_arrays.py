@@ -51,7 +51,14 @@ from typing import NotRequired, TypedDict
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import ancestors, kind_of, part_of, statement_of
-from compiler.resident.editing import Code, Edit, indent_of, name_pattern, shares_lines, wrapped
+from compiler.resident.editing import (
+    Code,
+    Edit,
+    indent_of,
+    name_pattern,
+    shares_lines,
+    wrapped,
+)
 from compiler.resident.procedures import (
     LOOP,
     Loop,
@@ -75,7 +82,15 @@ _LOGICAL = re.compile(r"\.(?:true|false)\.")
 _CHOICE = re.compile(r"merge\(([^,()]+),([^,()]+),\.(true|false)\.\)")
 # The statements that may read an element: none of them gives its arguments a value.
 _READING = frozenset(
-    {"Assignment_Stmt", "If_Stmt", "If_Then_Stmt", "Else_If_Stmt", "Nonlabel_Do_Stmt", "Select_Case_Stmt", "Case_Stmt"}
+    {
+        "Assignment_Stmt",
+        "If_Stmt",
+        "If_Then_Stmt",
+        "Else_If_Stmt",
+        "Nonlabel_Do_Stmt",
+        "Select_Case_Stmt",
+        "Case_Stmt",
+    }
 )
 
 
@@ -113,7 +128,8 @@ def _calls(node: Base, names: Names) -> bool:
         if kind_of(item) in {"Part_Ref", "Intrinsic_Function_Reference"}:
             name = str(item.items[0]).lower()
             if not names.array(name) and (
-                name not in ELEMENTAL | {"lbound", "ubound", "size"} or names.find(name) is not None
+                name not in ELEMENTAL | {"lbound", "ubound", "size"}
+                or names.find(name) is not None
             ):
                 return True
     return False
@@ -121,7 +137,13 @@ def _calls(node: Base, names: Names) -> bool:
 
 def _content(node: Base) -> list[Base]:
     """The statements and constructs a construct holds, without its own statements and without comments."""
-    own = {"Nonlabel_Do_Stmt", "End_Do_Stmt", "If_Then_Stmt", "End_If_Stmt", "Comment"}
+    own = {
+        "Nonlabel_Do_Stmt",
+        "End_Do_Stmt",
+        "If_Then_Stmt",
+        "End_If_Stmt",
+        "Comment",
+    }
     return [item for item in node.content if kind_of(item) not in own]
 
 
@@ -134,11 +156,16 @@ def _whole(node: Base, gone: dict[int, Base], lines: Sequence[str]) -> None:
     first, last = line_span(node)
     item = getattr(node, "item", None)
     if (
-        (kind_of(node) not in {LOOP, "If_Construct"} and shares_lines(lines[first - 1 : last]))
+        (
+            kind_of(node) not in {LOOP, "If_Construct"}
+            and shares_lines(lines[first - 1 : last])
+        )
         or getattr(item, "label", None) is not None
         or getattr(item, "name", None)
     ):
-        raise Unchanged("a statement that names it shares its lines, or has a label")
+        raise Unchanged(
+            "a statement that names it shares its lines, or has a label"
+        )
     gone[id(node)] = node
 
 
@@ -150,12 +177,15 @@ def _emptied(gone: dict[int, Base], lines: Sequence[str], names: Names) -> None:
             if kind_of(parent) == LOOP:
                 statement = Loop(parent).statement
             elif kind_of(parent) == "If_Construct" and not any(
-                kind_of(item) in {"Else_If_Stmt", "Else_Stmt"} for item in parent.content
+                kind_of(item) in {"Else_If_Stmt", "Else_Stmt"}
+                for item in parent.content
             ):
                 statement = parent.content[0]
             else:
                 break
-            if any(id(item) not in gone for item in _content(parent)) or _calls(statement, names):
+            if any(id(item) not in gone for item in _content(parent)) or _calls(
+                statement, names
+            ):
                 break
             _whole(parent, gone, lines)
             node = parent
@@ -168,10 +198,15 @@ def _left(gone: Mapping[int, Base], execution: Base) -> None:
         for node in gone.values()
         if kind_of(node) == LOOP
         for loop in walk(node)
-        if kind_of(loop) == LOOP and (variable := Loop(loop).variable) is not None
+        if kind_of(loop) == LOOP
+        and (variable := Loop(loop).variable) is not None
     }
     for item in walk(execution):
-        if kind_of(item) != "Name" or str(item).lower() not in counted or _goes(item, gone):
+        if (
+            kind_of(item) != "Name"
+            or str(item).lower() not in counted
+            or _goes(item, gone)
+        ):
             continue
         name = str(item).lower()
         statement = statement_of(item)
@@ -179,20 +214,44 @@ def _left(gone: Mapping[int, Base], execution: Base) -> None:
         counts = (
             kind_of(statement) == "Nonlabel_Do_Stmt"
             and Loop(statement.parent).variable == name
-            and not any(part is item for bound in Loop(statement.parent).limits for part in walk(bound))
+            and not any(
+                part is item
+                for bound in Loop(statement.parent).limits
+                for part in walk(bound)
+            )
         )
         inside = any(
             kind_of(part) == LOOP and Loop(part).variable == name
-            for part in ancestors(statement.parent if kind_of(statement) == "Nonlabel_Do_Stmt" else statement)
+            for part in ancestors(
+                statement.parent
+                if kind_of(statement) == "Nonlabel_Do_Stmt"
+                else statement
+            )
         )
-        if not (counts or inside or (kind_of(statement) == "Assignment_Stmt" and statement.items[0] is item)):
-            raise Unchanged(f"a loop that would go leaves {name} to a later statement")
+        if not (
+            counts
+            or inside
+            or (
+                kind_of(statement) == "Assignment_Stmt"
+                and statement.items[0] is item
+            )
+        ):
+            raise Unchanged(
+                f"a loop that would go leaves {name} to a later statement"
+            )
 
 
 class _Array:
     """One array of a procedure that may hold one constant: what goes, and what its reads become."""
 
-    def __init__(self, name: str, logical: bool, execution: Base, lines: Sequence[str], names: Names) -> None:
+    def __init__(
+        self,
+        name: str,
+        logical: bool,
+        execution: Base,
+        lines: Sequence[str],
+        names: Names,
+    ) -> None:
         self.name, self.lines, self.names = name, lines, names
         self.constant: str | None = None
         # The statements and constructs that go, by id.
@@ -209,10 +268,16 @@ class _Array:
             elif (
                 kind == "Assignment_Stmt"
                 and names_in(statement.items[0])[:1] == [name]
-                and (item is statement.items[0] or item.parent is statement.items[0])
+                and (
+                    item is statement.items[0]
+                    or item.parent is statement.items[0]
+                )
             ):
                 self._assignment(statement, logical)
-            elif kind_of(item.parent) == "Part_Ref" and item.parent.items[0] is item:
+            elif (
+                kind_of(item.parent) == "Part_Ref"
+                and item.parent.items[0] is item
+            ):
                 reads.append(item.parent)
             else:
                 others.append(item)
@@ -227,9 +292,19 @@ class _Array:
         _left(self.gone, execution)
 
     def _allocation(self, statement: Base) -> None:
-        typed, listed, options = statement.items if kind_of(statement) == "Allocate_Stmt" else (None, *statement.items)
-        if typed is not None or options is not None or len(getattr(listed, "items", ())) != 1:
-            raise Unchanged("a statement allocates it with other arrays, or with options")
+        typed, listed, options = (
+            statement.items
+            if kind_of(statement) == "Allocate_Stmt"
+            else (None, *statement.items)
+        )
+        if (
+            typed is not None
+            or options is not None
+            or len(getattr(listed, "items", ())) != 1
+        ):
+            raise Unchanged(
+                "a statement allocates it with other arrays, or with options"
+            )
         if _calls(statement, self.names):
             raise Unchanged("its bounds call a function")
         _whole(statement, self.gone, self.lines)
@@ -237,21 +312,29 @@ class _Array:
     def _assignment(self, statement: Base, logical: bool) -> None:
         target = statement.items[0]
         if kind_of(target) == "Part_Ref" and any(
-            kind_of(item) == "Subscript_Triplet" for item in subscripts_of(target)
+            kind_of(item) == "Subscript_Triplet"
+            for item in subscripts_of(target)
         ):
             raise _Varied("it is assigned by sections")
         constant = _constant(statement.items[2], logical)
         if self.constant not in {None, constant}:
             raise _Varied("it is assigned more than one constant")
         self.constant = constant
-        whole = statement.parent if kind_of(statement.parent) == "If_Stmt" else statement
+        whole = (
+            statement.parent
+            if kind_of(statement.parent) == "If_Stmt"
+            else statement
+        )
         if _calls(whole, self.names):
             raise Unchanged("a statement that assigns it calls a function")
         _whole(whole, self.gone, self.lines)
 
     def _read(self, reference: Base) -> None:
         """Refuse a read that is no plain read of one element."""
-        if any(kind_of(item) == "Subscript_Triplet" for item in subscripts_of(reference)):
+        if any(
+            kind_of(item) == "Subscript_Triplet"
+            for item in subscripts_of(reference)
+        ):
             raise Unchanged("it is read by sections")
         statement = statement_of(reference)
         if kind_of(statement) not in _READING:
@@ -263,7 +346,9 @@ class _Array:
                 raise Unchanged("it is an argument of a function")
             if kind_of(part) in {"Part_Ref", "Intrinsic_Function_Reference"}:
                 name = str(part.items[0]).lower()
-                if not self.names.array(name) and (name not in ELEMENTAL or self.names.find(name) is not None):
+                if not self.names.array(name) and (
+                    name not in ELEMENTAL or self.names.find(name) is not None
+                ):
                     raise Unchanged("it is an argument of a function")
 
 
@@ -277,7 +362,11 @@ def _fold(
     inner: set[str] = set()
     for item in internal.content if internal is not None else ():
         if kind_of(item) in {"Subroutine_Subprogram", "Function_Subprogram"}:
-            inner |= {str(part).lower() for part in walk(item) if kind_of(part) == "Name"} - set(declarations_of(item))
+            inner |= {
+                str(part).lower()
+                for part in walk(item)
+                if kind_of(part) == "Name"
+            } - set(declarations_of(item))
     assigned = {
         names_in(item.items[0])[0]
         for item in walk(execution)
@@ -303,7 +392,13 @@ def _fold(
         except _Varied:
             continue
         except Unchanged as kept:
-            records.append({"procedure": scope.qualified, "array": name, "reason": str(kept)})
+            records.append(
+                {
+                    "procedure": scope.qualified,
+                    "array": name,
+                    "reason": str(kept),
+                }
+            )
             continue
         arrays.append(array)
     if not arrays:
@@ -315,7 +410,9 @@ def _fold(
     for line in code.masked.split("\n"):
         starts.append(starts[-1] + len(line) + 1)
     # What goes of all of them, and the constructs that only together they leave empty.
-    gone: dict[int, Base] = {key: node for array in arrays for key, node in array.gone.items()}
+    gone: dict[int, Base] = {
+        key: node for array in arrays for key, node in array.gone.items()
+    }
     together = dict(gone)
     try:
         _emptied(together, lines, names)
@@ -323,26 +420,60 @@ def _fold(
         gone = together
     except Unchanged:
         pass  # Such a construct stays, empty.
-    removed = {number for node in gone.values() for number in range(line_span(node)[0], line_span(node)[1] + 1)}
+    removed = {
+        number
+        for node in gone.values()
+        for number in range(line_span(node)[0], line_span(node)[1] + 1)
+    }
     for array in arrays:
         assert array.constant is not None
-        written = array.constant if not array.constant.startswith("-") else "(" + array.constant + ")"
+        written = (
+            array.constant
+            if not array.constant.startswith("-")
+            else "(" + array.constant + ")"
+        )
         for match in name_pattern(array.name).finditer(code.masked):
             if first + bisect_right(starts, match.start()) - 1 in removed:
                 continue
             opening = code.after(match.end())
             if code.masked[opening : opening + 1] != "(":
-                raise ValueError(f"{scope.qualified}: {array.name} is used by more than its elements")
+                raise ValueError(
+                    f"{scope.qualified}: {array.name} is used by more than its elements"
+                )
             code.change(match.start(), code.closing(opening) + 1, written)
-        records.append({"procedure": scope.qualified, "array": array.name, "constant": array.constant})
-    edits = [Edit(first, last, [line for number, line in enumerate(code.lines(), first) if number not in removed])]
+        records.append(
+            {
+                "procedure": scope.qualified,
+                "array": array.name,
+                "constant": array.constant,
+            }
+        )
+    edits = [
+        Edit(
+            first,
+            last,
+            [
+                line
+                for number, line in enumerate(code.lines(), first)
+                if number not in removed
+            ],
+        )
+    ]
     folded = {array.name for array in arrays}
     for declaration in type_declarations(scope.node):
         others, mine = declaration.split(folded)
         if mine:
             start, end = line_span(declaration.statement)
             edits.append(
-                Edit(start, end, wrapped(declaration.text(others), indent_of(lines[start - 1])) if others else [])
+                Edit(
+                    start,
+                    end,
+                    wrapped(
+                        declaration.text(others), indent_of(lines[start - 1])
+                    )
+                    if others
+                    else [],
+                )
             )
     return edits, records
 
@@ -363,7 +494,9 @@ def fold_constant_arrays(
     modules = Modules(text, sources)
     records: list[ConstantArrayRecord] = []
     for scope, execution in rewrite.procedures():
-        edits, noted = _fold(scope, execution, rewrite.lines, Names(scope, modules))
+        edits, noted = _fold(
+            scope, execution, rewrite.lines, Names(scope, modules)
+        )
         rewrite.edits += edits
         records += noted
     return (rewrite.result() if rewrite.edits else text), records
