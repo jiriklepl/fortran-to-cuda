@@ -512,6 +512,22 @@ Forms beyond plain array loops that are supported in selected procedures:
   program that reads no element of it then: the block that calls the entry
   binds one element of its own in its place.
 
+- **Parts handed on as arrays.** A program may keep several fields in one
+  array and hand each to procedures as an array of its own,
+  `call advance(scalar(:,:,:,sc))`: their entries keep that part. Nests of the
+  procedure that hands it on, or of a procedure it contains, may name
+  elements of the same part in the array itself, `scalar(i,j,k,sc)`. Their
+  entry binds the part too, as an array of one dimension less with the
+  array's own lower bounds, so that the domain keeps it one way. That is
+  done where every mention of the array in the nests is such an element, with
+  the subscript the part is handed on with, which the nests neither assign
+  nor pass to a subroutine, and for an array whose parts stand in memory as
+  arrays (allocatable, `CONTIGUOUS` or of explicit shape). The block that
+  calls the entry asks whether the array is allocated and has the part;
+  where it does not, the original statements run. A nest that names more
+  of the array (another part, its size, a loop over the parts) binds the
+  array, and pays for the change of binding as above.
+
 - **Loops around nests.** A loop is either the outer loop of a nest or a
   loop that runs around nests: an iteration, a time loop, a sweep. It may be
   the second kind when its body holds a loop nest beside other statements, or

@@ -76,7 +76,10 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
     an array cannot be kept as it is bound here: an array is bound by the
     address of its first element and its extents, so an empty array, a
     strided section and a part of an array that is kept as a whole get no
-    handle.
+    handle. A resource that stands for a part of an array (its ``part``) is
+    bound as ``array(:, :, subscript)`` with the array's own lower bounds,
+    where the array is allocated and has that part; where it does not, the
+    original statements run.
     """
     bindings = {binding["resource"]: binding for binding in region["resources"]}
     written = set(region.get("written_resources", ()))
@@ -101,9 +104,32 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
                  and "element_field" not in bindings[parameter["resource"]].get("attributes", ())
                  and (bindings[parameter["resource"]]["type"], bindings[parameter["resource"]]["kind"]) in _ELEMENT}
     declared_stand_ins: list[str] = []
+    # What must hold of the arrays whose parts are bound, each asked only when the one before it holds.
+    parts_there: list[str] = []
     for parameter in region["parameters"]:
         binding = bindings[parameter["resource"]]
         declared = binding["name"]
+        if "part" in binding:
+            array, subscript, rank = binding["part"]["array"], binding["part"]["subscript"], binding["rank"]
+            if parameter["lower_bound_dimension"] is not None:
+                actual[parameter["name"]] = f"lbound({array},{parameter['lower_bound_dimension']})"
+                continue
+            method = _BIND.get((binding["type"], binding["kind"]))
+            if method is None:
+                raise ValueError("Unsupported resident array ABI: " + str(binding))
+            handle = f"fort_handle_{parameter['name']}"
+            actual[parameter["name"]] = handle
+            by_resource[parameter["resource"]] = handle
+            handles.append(handle)
+            plain.append(handle)
+            section = f"{array}({':,' * rank}{subscript})"
+            registration.append(
+                f"        {handle}=resident%{method}({section}, &\n"
+                f"          [{', '.join(f'lbound({array},{axis})' for axis in range(1, rank + 1))}],.true., &\n"
+                f"          origin='{region['procedure']}::{section.lower().replace(' ', '')}',tolerant=.true.)")
+            parts_there += ([f"allocated({array})"] if binding["part"]["allocatable"] else []) + [
+                f"({subscript}) >= lbound({array},{rank + 1}) .and. ({subscript}) <= ubound({array},{rank + 1})"]
+            continue
         element = "element_field" in binding.get("attributes", ())
         # The array as the nests name it: a USE may have renamed it, and its own name may be another's here.
         # A field's array of derived type is all that stands before the field: an array, or the list of one
@@ -224,6 +250,7 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
             code += [f"      if ({resident}) {resident} = {item['exists']}({item['name']})",
                      f"      if ({resident}) {resident} = size({item['name']}) > 0",
                      f"      if ({resident}) {resident} = is_contiguous({item['name']})"]
+    code += [f"      if ({resident}) {resident} = {condition}" for condition in parts_there]
     code += [f"      if ({resident}) then", *guards, *registration]
     if plain:
         # An array that cannot be kept as it is bound here (it is empty, or a strided section) has no
@@ -267,7 +294,8 @@ def bound_resources(packages: Iterable[Mapping[str, Any]]) -> set[str]:
 
     The field of a list (``table(i, j)%points%flux``) is bound as the array
     that the list is when the entry is called, which host code may know by a
-    name of its own: the export lists them (``may_be``).
+    name of its own: the export lists them (``may_be``). A part of an array
+    that an entry binds is known to host code as the array.
     """
     found: set[str] = set()
     for package in packages:
@@ -276,6 +304,8 @@ def bound_resources(packages: Iterable[Mapping[str, Any]]) -> set[str]:
                 if resource.get("rank", 1):
                     found.add(resource["resource"])
                     found.update(resource.get("may_be", ()))
+                    if "part" in resource:
+                        found.add(resource["part"]["resource"])
     return found
 
 

@@ -90,6 +90,15 @@ class _AxisRecord(TypedDict):
     bounds: list[str | None]
 
 
+class PartRecord(TypedDict):
+    """The part ``array(:, :, subscript)`` of an array: the array as the nests name it, and its resource."""
+
+    array: str
+    resource: str
+    subscript: str
+    allocatable: bool
+
+
 class BindingRecord(TypedDict):
     """What ``Binding.public`` reports of a binding."""
 
@@ -106,6 +115,8 @@ class BindingRecord(TypedDict):
     # the field of a list the resources of the arrays that the list may be.
     of: NotRequired[str]
     may_be: NotRequired[list[str]]
+    # Of an array that stands for a part of another.
+    part: NotRequired[PartRecord]
 
 
 @dataclass

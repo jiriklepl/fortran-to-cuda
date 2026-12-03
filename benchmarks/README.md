@@ -103,10 +103,12 @@ What the description contains:
   and the fourth-order advection; there nothing travels within a step.
   Another configuration pays for what its host code moves; the audit of the
   preparation says which statements to select for it. The procedures of the
-  scalars (temperature, moisture, passive scalars) are selected as well, but
-  a step that carries a scalar is not free of travel yet: the scalar arrays
-  come back to the host a few times a stage, because some procedures bind
-  the arrays of all scalars and others one scalar's part of them.
+  scalars (temperature, moisture, passive scalars) are selected as well. A
+  step that carries passive scalars is not quite free of travel: the
+  procedures of a stage keep each scalar's part of the scalar arrays, and
+  the running averages, which loop over all scalars, bind the arrays whole,
+  so the arrays come to the host and go back once a step while averages are
+  taken.
 
   Each preparation writes what it made of them into its `prepared.json`
   (`yields`): how many loop nests of each procedure entries cover, how many

@@ -688,7 +688,9 @@ def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]
                 need = needed(region)
                 region.update(arrays=need[2] if need else [], leave=bool(need and need[1] == "leave"),
                               publish=bool(need and need[1] == "publish"))
-    bound = {resource["name"].lower().split("%")[0] for package in packages for item in package["entries"]
+    # By the names the procedures give them; a part of an array that an entry binds, by the array's.
+    bound = {(resource["part"]["array"] if "part" in resource else resource["name"]).lower().split("%")[0]
+             for package in packages for item in package["entries"]
              for resource in item["region"]["resources"] if resource["rank"]}
     # Each of them gets the access it needs generated around it.
     accessed = [{**finding.pop("statement"), "leave": finding["access"] == "leave",

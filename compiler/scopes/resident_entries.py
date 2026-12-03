@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from copy import copy
 from dataclasses import replace
 from fnmatch import fnmatchcase
 from hashlib import sha256
@@ -34,7 +35,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.component_bindings import ComponentAccess, component_access, member_of
-from compiler.frontend.source_effects import Binding, Routine, Scope, SourceEffects
+from compiler.frontend.source_effects import Binding, PartRecord, Routine, Scope, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import NUMERIC_TYPES, Parameter, resource_binding
@@ -1413,6 +1414,139 @@ def _as_values(analysis: SourceEffects, routine: Routine, elements: Mapping[str,
     return undo, values
 
 
+def _handed_parts(analysis: SourceEffects, routine: Routine) -> set[tuple[str, str]]:
+    """The parts of arrays that a procedure, or one that contains it, passes to procedures as arrays.
+
+    ``call advance(scalar(:, :, :, sc))`` hands one field of several on as an
+    array of its own: all of every dimension but the last, and one index
+    there. Each comes as the array's resource and the index as it is written,
+    without blanks and in lower case.
+    """
+    found: set[tuple[str, str]] = set()
+    name = routine.qualified
+    while name in analysis.routines:
+        owner = analysis.routines[name]
+        for call in walk(owner.execution, Call_Stmt):
+            for argument in (children_of(call.items[1]) if call.items[1] is not None else ()):
+                value = argument.items[1] if kind_of(argument) == "Actual_Arg_Spec" else argument
+                if kind_of(value) != "Part_Ref" or kind_of(value.items[0]) != "Name":
+                    continue
+                binding = analysis._binding(owner.scope, value.items[0])
+                parts = children_of(value.items[1]) if kind_of(value.items[1]) == "Section_Subscript_List" else ()
+                if binding is not None and len(parts) == binding.rank and _whole_part(binding, value) and all(
+                        kind_of(part) == "Subscript_Triplet" for part in parts[:-1]) \
+                        and kind_of(parts[-1]) != "Subscript_Triplet":
+                    found.add((binding.root, _text(parts[-1]).lower().replace(" ", "")))
+        name = name.rsplit("::", 1)[0]
+    return found
+
+
+def _fixed_sections(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base],
+                    handed: Collection[tuple[str, str]], taken: Collection[str] = ()) -> dict[str, list[Base]]:
+    """References to the arrays of which nests use one part only, which the program hands on as an array.
+
+    ``scalar_adv(i, j, k, sc)``, in nests that do not change ``sc``, names
+    elements of ``scalar_adv(:, :, :, sc)``. Where the procedure, or one that
+    contains it, passes that very part to procedures (``handed``), they keep
+    it on the device as the array they are given, and an entry that bound all
+    of ``scalar_adv`` would have the domain forget what they keep. So the
+    entry binds the part, where every mention of the array in ``nodes`` is
+    an element of it: the last subscript is the one the part is handed on
+    with, made of integer constants and of scalars that the nests neither
+    assign nor pass to a subroutine. The array is one whose parts stand in
+    memory as arrays (allocatable, contiguous or of explicit shape), numeric,
+    always there when it is named, and none of ``taken``. Returns the
+    references by array resource.
+    """
+    if not handed:
+        return {}
+    assigned: set[str | None] = set()
+    for node in nodes:
+        for statement in walk(node, Assignment_Stmt):
+            if kind_of(statement.items[0]) == "Name":
+                assigned.add(str(statement.items[0]).lower())
+        for loop in walk(node):
+            if kind_of(loop) == "Block_Nonlabel_Do_Construct":
+                assigned.add(_counted(loop)[0])
+        for call in walk(node, Call_Stmt):
+            assigned.update(str(name).lower() for name in walk(call.items[1], Name))
+    found: dict[str, list[Base]] = {}
+    refused: set[str] = set(taken)
+    own = routine.qualified + "::"
+    for node in nodes:
+        others = _other_names(node)
+        for name in walk(node, Name):
+            binding = analysis._binding(routine.scope, name) if id(name) not in others else None
+            if binding is None or not binding.rank:
+                continue
+            root, reference = binding.root, name.parent
+            subscripts = reference.items[1] if kind_of(reference) == "Part_Ref" and reference.items[0] is name else None
+            parts = children_of(subscripts) if kind_of(subscripts) == "Section_Subscript_List" else ()
+            if (binding.rank < 2 or len(parts) != binding.rank or len(binding.shape_nodes) != binding.rank
+                    or (root, _text(parts[-1]).lower().replace(" ", "")) not in handed
+                    or (binding.dtype, binding.kind) not in NUMERIC_TYPES or hasattr(binding, "component_object")
+                    or binding.attributes & {"pointer", "optional", "parameter", "volatile", "asynchronous", "value"}
+                    or (not binding.attributes & {"allocatable", "contiguous"}
+                        and any(kind_of(axis) != "Explicit_Shape_Spec" for axis in binding.shape_nodes))
+                    # Working storage of the procedure itself is each call's own.
+                    or (root.startswith(own) and not binding.attributes & {"save", "allocatable", "target"})
+                    or not all(kind_of(item) in _PLAIN and (kind_of(item) != "Name" or (
+                        str(item).lower() not in assigned
+                        and (scalar := analysis._binding(routine.scope, item)) is not None
+                        and not scalar.rank and scalar.dtype == "integer")) for item in walk(parts[-1]))):
+                refused.add(root)
+                continue
+            found.setdefault(root, []).append(reference)
+    # One part of each array: all its references end in the same subscript.
+    return {root: references for root, references in found.items() if root not in refused and len({
+        _text(children_of(reference.items[1])[-1]).lower().replace(" ", "") for reference in references}) == 1}
+
+
+def _as_sections(analysis: SourceEffects, routine: Routine, parts: Mapping[str, Sequence[Base]]
+                 ) -> tuple[Callable[[], None], dict[str, PartRecord]]:
+    """Name an array of one dimension less in place of each of the ``parts`` in the parse tree.
+
+    Returns how to undo it, and by the resource of each such array what it
+    stands for: the ``array`` as the nests name it and its ``resource``, the
+    ``subscript`` of the part, and whether the array is ``allocatable``. The
+    arrays are the procedure's for as long as they stand in the tree: an
+    entry exported meanwhile binds them like any array that outlives a call.
+    """
+    changes: list[tuple[Base, Any]] = []
+    names: list[str] = []
+    sections: dict[str, PartRecord] = {}
+    for root, references in sorted(parts.items()):
+        name = f"fort_part_{len(names) + 1}"
+        names.append(name)
+        binding = analysis._binding(routine.scope, references[0].items[0])
+        routine.scope.bindings[name] = Binding(
+            name, routine.qualified + "::" + name, binding.dtype, binding.kind, binding.rank - 1, binding.intent,
+            frozenset({"save"}), binding.lower_bounds[:-1], binding.lower_bound_nodes[:-1], binding.shape_nodes[:-1],
+            binding.declaring_scope)
+        sections[routine.qualified + "::" + name] = {
+            "array": str(references[0].items[0]), "resource": root, "allocatable": "allocatable" in binding.attributes,
+            "subscript": _text(children_of(references[0].items[1])[-1])}
+        for reference in references:
+            subscripts = reference.items[1]
+            if binding.rank == 2:
+                rest = children_of(subscripts)[0]
+            else:
+                rest = copy(subscripts)
+                rest.items = tuple(children_of(subscripts)[:-1])
+            new = Name(name)
+            new.parent = reference
+            changes.append((reference, reference.items))
+            reference.items = (new, rest)
+
+    def undo() -> None:
+        for reference, items in reversed(changes):
+            reference.items = items
+        for name in names:
+            routine.scope.bindings.pop(name, None)
+
+    return undo, sections
+
+
 def _readable(analysis: SourceEffects, routine: Routine, parameter: Parameter) -> bool:
     """Whether a scalar input can be read wherever its nest is reached, whatever the nest then does with it.
 
@@ -1649,11 +1783,13 @@ class _ProcedureExport:
         # The procedures in whose calls an entry may run (see ``_launching``).
         self.launching = launching
         self.entries, self.rejected, self.host_statements = [], [], []
-        # The procedure's tree changes only for the while that _as_values passes elements as values.
+        # The procedure's tree changes only for the while that _as_values passes elements as values and
+        # _as_sections names parts of arrays.
         self.spans, self.context = Spans(), {}
+        self.handed = _handed_parts(analysis, self.routine)
         self.scan(tuple(children_of(self.routine.execution)))
 
-    def emit(self, nodes: Sequence[Base], sequence: Sequence[Base], outer: _Outer = ()) -> None:
+    def emit(self, nodes: Sequence[Base], sequence: Sequence[Base], outer: _Outer = (), parts: bool = True) -> None:
         if self.follow:
             # Its nests are host code. Nests next to each other count one by one; an OpenMP construct, with
             # its directives, as a whole. Only a loop in which entries run is entered.
@@ -1690,16 +1826,33 @@ class _ProcedureExport:
                 return
         # Elements that are one value for the whole entry are read at the call and passed as scalars.
         fixed = _fixed_elements(self.analysis, self.routine, selected) if len(loops) == len(nodes) else {}
-        undo, values = _as_values(self.analysis, self.routine, fixed)
+        # A part of an array that the program hands on as an array is bound as that array.
+        sectioned = _fixed_sections(self.analysis, self.routine, selected, self.handed, fixed) \
+            if parts and len(loops) == len(nodes) else {}
+        undo_values, values = _as_values(self.analysis, self.routine, fixed)
+        undo_sections, sections = _as_sections(self.analysis, self.routine, sectioned)
+
+        def undo() -> None:
+            undo_sections()
+            undo_values()
+
         try:
             surroundings = original_region_context(self.routine, selected, self.context)
             extracted = extract_region(self.analysis, self.routine, selected,
                                        preceding=surroundings.preceding, following=surroundings.following,
                                        cyclic_following=surroundings.cyclic_following, spans=self.spans)
+            if any(binding.root in sectioned for binding in extracted.bindings):
+                # A procedure that the nests call names the whole array: the entry binds it once, as that.
+                undo()
+                self.emit(nodes, sequence, outer, False)
+                return
             path = extracted.write(self.directory)
             public = extracted.public()
             _lists_as_bound(self.analysis, self.routine, selected, public["written_resources"])
             records = {item["resource"]: item for item in public["resources"]}
+            for resource, section in sections.items():
+                if resource in records:
+                    records[resource]["part"] = section
             for resource, access in _structure_fields(self.analysis, self.routine.scope, selected).items():
                 typename = _TYPE.fullmatch(str(access.root_binding.dtype).lower())
                 if resource not in records or typename is None:
@@ -1715,6 +1868,10 @@ class _ProcedureExport:
                               if parameter.resource in evaluated or _readable(self.analysis, self.routine, parameter))
         except CompilationError as error:
             undo()
+            if sectioned:
+                # The nests may be an entry with the arrays whole.
+                self.emit(nodes, sequence, outer, False)
+                return
             # A larger interface can expose an unsupported association
             # even when its individual source nests remain exportable.
             if len(nodes) > 1 and len(loops) == len(nodes):
@@ -1758,10 +1915,14 @@ class _ProcedureExport:
                                                   if flag in binding.attributes)}
                                   if "list" in binding.attributes else {})})
         runs = _runs(self.analysis, self.routine, nodes)
+        # A check of index values names the array and all its subscripts, and stands for the part the entry binds.
+        standing = {section["resource"]: resource for resource, section in sections.items()}
+        injective = [{**requirement, "resource": standing.get(requirement["resource"], requirement["resource"])}
+                     for requirement in _indirect_writes(self.analysis, self.routine, loops)]
         self.entries.append({"procedure": self.procedure, "source": str(self.routine.scope.path),
                         "input_path": str(path.resolve()), **public,
                         "source_loop_spans": [list(statement_span(node)) for node in loops],
-                        "structures": structures, "injective": _indirect_writes(self.analysis, self.routine, loops),
+                        "structures": structures, "injective": injective,
                         # For the case that the entry does not compile and the nests stay host code.
                         "host_code": self.host_code(nodes),
                         # Where no nest has an iteration, there is nothing to bind and nothing to launch.
