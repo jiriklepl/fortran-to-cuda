@@ -1476,7 +1476,7 @@ def _fixed_elements(analysis: SourceEffects, routine: Routine, nodes: Sequence[B
         else:
             refused.add(root)
     return {root: references for root, references in found.items()
-            if root not in refused and root not in written and root not in released
+            if root not in refused and root not in written and root not in released and root in arrays
             and (arrays[root].dtype, arrays[root].kind) in NUMERIC_TYPES
             and not hasattr(arrays[root], "component_object")
             and not arrays[root].attributes & {"allocatable", "pointer", "optional"}

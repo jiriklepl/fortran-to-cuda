@@ -301,3 +301,34 @@ def test_a_component_of_a_type_that_another_extends_is_a_field_of_the_extending_
         assert (f"resident%bind_field(c_loc(heat(lbound(heat,1))%{member}), &\n"
                 f"          int(storage_size(heat)/8,c_size_t),size(heat,kind=c_size_t),FORT_SCOPE_{kind}, &\n") in text
     assert "t(heat(i) % xi, heat(i) % yj) = t(heat(i) % xi, heat(i) % yj) + heat(i)%flux\n" in text
+
+
+LEVELS = """module grids
+implicit none
+type level_t
+  integer :: nx
+  real(8) :: weight
+end type
+type(level_t), allocatable :: levels(:)
+contains
+subroutine smooth(level, a)
+integer, intent(in) :: level
+real(8), intent(inout) :: a(:)
+integer :: i
+do i = 1, levels(level)%nx
+  a(i) = a(i) * levels(level)%weight
+end do
+end subroutine
+end module
+"""
+
+
+def test_a_nest_may_read_the_fields_of_one_element_that_its_loops_do_not_choose(tmp_path):
+    # The element's subscript stays the same while the nest runs, as that of a plain array's element may; an
+    # array of objects is none whose element is one value, and its fields are bound.
+    source = tmp_path / "grids.f90"
+    source.write_text(LEVELS)
+    exported = export_resident_entries([source], ["grids::smooth"], tmp_path / "exported")
+    assert exported["rejected"] == []
+    entry, = exported["entries"]
+    assert {resource["name"] for resource in entry["resources"]} >= {"a"}
