@@ -28,9 +28,8 @@ defines = ["LARGE_DATASET", "POLYBENCH_TIME"]
 [variants.extralarge]
 defines = ["EXTRALARGE_DATASET", "POLYBENCH_TIME"]
 
-[[selection]]
-label = "kernel"
-procedures = ["$program::{program}::{kernel}"]
+[selection]
+procedures = ["{kernel}"]
 
 # What the program would print, as checksums.
 [[patch]]
@@ -38,27 +37,26 @@ file = "{name}.F90"
 at = '''
 {printed}'''
 action = "after"
-text = '''
-{checksums}'''
+checksum = [{printed_arrays}]
 
 # The kernel's arrays are on the device from its call to its return.
 [[edit]]
 file = "{name}.F90"
 call = "{kernel}"
 action = "before"
-text = "      !$fort enter\n"
+directive = "enter"
 
 [[edit]]
 file = "{name}.F90"
 call = "{kernel}"
 action = "after"
-text = "\n      !$fort leave"
+directive = "leave"
 
 [[edit]]
 file = "{name}.F90"
 at = "deallocate({first})"
 action = "before"
-text = "      !$fort close\n"
+directive = "close"
 
 [build]
 fortran_options = ["-O3", "-ffree-line-length-none"]

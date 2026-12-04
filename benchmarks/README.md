@@ -86,11 +86,15 @@ What the description contains:
 
 - **Sources and selections.** The sources are the Fortran files of ELMM's
   source directory, without those of its MPI and CGAL builds and the files
-  other sources include, followed by PoisFFT's. Ten selections name ELMM's
-  time step, each procedure without its module:
-  - the procedure of the time step with its Runge-Kutta stages, the
-    boundaries, advection, the filter and the pressure step;
-  - the diagnostics, the outputs, the forces and the wall model.
+  other sources include, followed by PoisFFT's. One list names the
+  procedures of ELMM's time step, each by its name alone:
+  - the procedure of the time step with its Runge-Kutta stages, advection,
+    the filter and the pressure step;
+  - the diagnostics, the outputs, the forces and the scalars.
+
+  Three `[[assume]]` tables add the boundaries, the halos of the pressure
+  and the wall model, each with the conditions of a channel that decide
+  their branches.
 
   The procedures that these call, such as the one that filters the
   intermediate velocity, are not named: the compiler follows the calls of
@@ -131,15 +135,20 @@ What the description contains:
   call for device code that is not an entry, and retires it when the domain
   closes. The only source the description adds is the stand-in for the
   module ELMM's build generates.
-- **Edits.** They are anchored on ELMM's text and use Fortran files in
-  `templates/`:
-  - one `[[patch]]` sums the pressure reference plane serially, for both
-    builds, so that a native run repeats itself;
-  - the `[[edit]]` entries call the device solver in place of PoisFFT where
-    it can stand in for it (`templates/device-poisson-supported.f90`), and
-    say with residency directives where values stay on the device: for the
-    time step, and for a pressure correction outside of it.
-- **The build.** A CMake prologue adds the solver, with VkFFT, to the
+- **Edits.** The description holds no Fortran. Its edits name their places
+  by ELMM's procedures and calls, and what the compiler writes there:
+  - one `[[patch]]` has one thread sum the reference of the pressure
+    (`serial_reductions`), for both builds, so that a native run repeats
+    itself;
+  - the `[[edit]]` entries say with residency directives where values stay
+    on the device: for the time step, and for a pressure correction outside
+    of it. Two of them use the Fortran files in `templates/`: the call of
+    the device solver in place of PoisFFT's, and the function that says
+    where it can stand in for it;
+  - the edits of the main program name the phases whose wall clock time the
+    executables print (initialization, the loop of time steps,
+    finalization) and the fields the `-full20` executables write out.
+- **The build.** `solver.cmake` adds the solver, with VkFFT, to the
   build. Besides it come the system libraries both executables link and the
   one per-file option of ELMM's own build.
 
@@ -168,11 +177,11 @@ names filled in:
 - **Input.** The archive, checked against its sha256 and unpacked; the
   build copies the benchmark's directory and `utilities/`, whose header every
   program includes and whose C file times the kernel.
-- **Selection.** The kernel alone, `$program::<program>::<kernel>`.
-- **Edits.** `!$fort enter` before the kernel's call and `!$fort leave` after
-  it keep its arrays on the device for the call; `!$fort close` comes before
-  the first deallocation. A `[[patch]]` makes both executables print a
-  checksum of each array the program would print.
+- **Selection.** The kernel alone, by its name.
+- **Edits.** The directive `enter` before the kernel's call and `leave` after
+  it keep its arrays on the device for the call; `close` comes before the
+  first deallocation. A `[[patch]]` makes both executables print a checksum
+  of each array the program would print.
 - **Variants.** The suite's sizes: `standard` (its default), `mini`, `small`,
   `large` and `extralarge`. Each also defines `POLYBENCH_TIME`, so both
   executables print the time of the kernel's call. For the resident one, that

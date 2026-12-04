@@ -31,13 +31,24 @@ of an input tree)::
     addressable = ["elmm:src/a.f90", ...]  # the only sources whose own arrays get the TARGET a binding needs;
                                            # without the key, those of every source
 
-    [[selection]]                          # see Selection
-    label = "rk"; procedures = [...]; minimum_nests = 131
-    assume = [...]; inline = [...]; native_rejections = true
+    [selection]
+    procedures = ["Step", "Walls::*"]      # the procedures whose loop nests become entries
+    inline = ["Halo"]                      # those whose statements take the place of their calls from them
+    minimum_nests = 131                    # the number of source loop nests that entries must cover
+
+    [[assume]]                             # procedures, selected as well, and what usually holds when they run
+    procedures = ["Faces"]
+    conditions = ["kind(west) == PERIODIC"]
 
     [[patch]]    # edits of the snapshot itself: the native and the resident build see them
     [[rewrite]]  # edits of the preprocessed sources, before the compiler's passes
-    [[edit]]     # edits after the entry calls are in place; may add residency directives
+    [[edit]]     # edits after the entry calls are in place
+
+A procedure is named by its name alone (``Step``: the procedure of that name
+in whichever module it stands, or in the main program), an internal procedure
+after its host (``Step::inner``), and several by a pattern (``Walls::*``: the
+procedures of that module); see ``Selection`` for the qualified names these
+stand for, and for ``inline`` and the assumed conditions.
 
 A pattern among the ``sources`` (``*``, ``?``, ``[...]`` in the file name)
 stands for the files of its directory that match it and that ``exclude``
@@ -45,19 +56,48 @@ does not name, in the order of their names; a file that is also listed by
 name keeps the place of its name. An application whose sources come and go
 needs no list of them that way.
 
-An edit names a ``file`` (a source's file name) and, optionally, the
-``procedure`` it is confined to (``function = true`` for a function). It
-locates a place by one of ``at`` (a piece of text, found once, tolerant of
-layout), ``between`` (two pieces of text: from the start of the first to the
-end of the second), ``call`` (the CALL statement of that procedure) or
-``module_end`` (before ``END MODULE`` of that module), or, with none of
-them, the whole procedure. ``action`` is ``before``, ``after`` or
-``replace``; ``text`` or ``template`` (a file) is what is inserted, where a
-replacement's ``{original}`` stands for what it replaces. ``dump`` in their
-place lists allocatable arrays, each a name its place sees or
-``Module::name``: what is inserted writes each one that is allocated out
-whole, as ``fields-<name>.bin`` beside ``fields-<name>.shape`` (storage size,
-shape and bounds), for comparing two builds field by field.
+A description holds no code. An edit names a place in a source and what goes
+there: a file of code that belongs to the description, or something the
+compiler writes.
+
+The place is in a ``file`` (a source's file name) and, optionally, in the
+``procedure`` it is confined to (``function = true`` for a function). It is
+one of ``at`` (a piece of text, found once, tolerant of layout), ``between``
+(two pieces of text: from the start of the first to the end of the second),
+``call`` (the CALL statement of that procedure), ``module_end`` (before
+``END MODULE`` of that module), ``procedure_end`` (the END statement of that
+procedure) or, with none of them, the whole procedure. ``action`` is
+``before``, ``after`` or ``replace``.
+
+What goes there is one of:
+
+``template``
+    The text of a file, put exactly where the place is. In a replacement,
+    ``{original}`` stands for what it replaces.
+``directive``
+    A residency directive (``compiler.resident.directives``): ``enter``,
+    ``stay if(ready)``, ``close``.
+``phase``
+    The phase of that name begins there: the program measures the wall clock
+    time until the next phase begins. A phase that begins again adds to its
+    time.
+``report = "phases"``
+    The last phase ends there, and the program prints
+    ``Wall clock time for <phase>: <seconds>`` for each.
+``dump``
+    A list of allocatable arrays, each a name its place sees or
+    ``Module::name``: each one that is allocated is written out whole, as
+    ``fields-<name>.bin`` beside ``fields-<name>.shape`` (storage size, shape
+    and bounds), for comparing two builds field by field.
+``checksum``
+    A list of arrays: the program prints ``checksum <name>: <sum>`` for each.
+
+What the compiler writes stands on lines of its own, before the first line of
+the place or after its last, indented like it; it replaces nothing.
+
+``serial_reductions``, in place of all this, lists scalars: in the file, or
+in the ``procedure`` of it, one thread runs each OpenMP loop that sums one of
+them (see ``serial_reductions``), so that two runs add in one order.
 
 A preparation writes down what it made of the selected procedures, as
 ``yields`` in its ``prepared.json``: the loop nests of each that entries cover
@@ -79,13 +119,14 @@ The build::
     libraries = ["fftw3", "blas"]          # system libraries both libraries link
     link = ["OpenMP::OpenMP_Fortran"]      # targets both libraries link
     resident_link = ["CUDA::cudart"]       # targets the resident library links besides
-    cmake = '''add_subdirectory({input:solver} solver)'''   # CMake lines before the libraries
+    cmake = "solver.cmake"                 # a file of CMake lines that stand before the libraries, where
+                                           # {input:NAME} is the path of an input
     [build.source_options]
     "elmm:src/x.f90" = ["-O0"]
 
     [[executable]]                         # one per program to build
     name = "app"; library = "resident"; edits = ["timing"]
-    [[program_edit.timing]]                # edits of the main program, by name
+    [[program_edit.timing]]                # edits of the main program, by name; they need no ``file``
 """
 
 from __future__ import annotations
@@ -105,29 +146,47 @@ from typing import Any, TypedDict
 
 import tomllib
 
-from compiler.resident.anchors import find_call_span, find_routine_span, find_unique_span
+from compiler.resident.anchors import find_call_span, find_routine_span, find_unique_span, strip_inline_comment
 from compiler.resident.configure import Identity
+from compiler.resident.directives import DIRECTIVES
 from compiler.resident.project import PreparedProject, ResidentProject, ResidentSource, Selection
 from compiler.resident.project import prepare as prepare_project
 from compiler.resident.yields import Yield, compare, reasons_of, statements_of, yield_of
 
 _ACTIONS = {"before", "after", "replace"}
-_LOCATORS = ("at", "between", "call", "module_end")
+# The runtime's source that the ``phase`` and ``report`` edits call.
+PHASE_CLOCK = "phase_clock.f90"
+_LOCATORS = ("at", "between", "call", "module_end", "procedure_end")
+# What an edit puts at its place: a file's text, or what the compiler writes for one of these.
+_WRITTEN = ("directive", "phase", "report", "dump", "checksum")
+_CONTENTS = ("template", *_WRITTEN, "serial_reductions")
+_PHASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}\Z")
+_OMP_DO = re.compile(r"(?i)([ \t]*)!\$omp[ \t]+do\b(.*?)[ \t]*\Z")
+_OMP_END_DO = re.compile(r"(?i)[ \t]*!\$omp[ \t]+end[ \t]*do\b")
+_REDUCTION = re.compile(r"(?i)\breduction[ \t]*\(([^:()]+):([^()]*)\)")
 
 
 @dataclass(frozen=True)
 class Edit:
-    """One anchored change of a source (see the module's description)."""
+    """One change of a source at a place in it (see the module's description)."""
 
     file: str
     action: str
-    text: str
+    # A template's text, put exactly where the place is.
+    text: str = ""
     procedure: str | None = None
     function: bool = False
     at: str | None = None
     between: tuple[str, str] | None = None
     call: str | None = None
     module_end: str | None = None
+    procedure_end: str | None = None
+    # What the compiler wrote: lines of their own before or after the lines of the place, indented like them.
+    lines: tuple[str, ...] = ()
+    # The scalars whose OpenMP reductions one thread sums (see ``serial_reductions``).
+    serial: tuple[str, ...] = ()
+    # Whether the lines call the phase clock, which the build then compiles with the application.
+    clock: bool = False
 
 
 @dataclass(frozen=True)
@@ -185,6 +244,14 @@ class Application:
     program_edits: dict[str, tuple[Edit, ...]]
     # Patterns of files that the patterns among the sources do not stand for.
     exclude: tuple[str, ...] = ()
+    # The number of source loop nests that entries must cover.
+    minimum_nests: int = 0
+
+    @property
+    def clocked(self) -> bool:
+        """Whether an edit calls the phase clock."""
+        return any(edit.clock for edit in (*self.patches, *self.source_rewrites, *self.edits,
+                                           *(edit for edits in self.program_edits.values() for edit in edits)))
 
     def inputs_of(self, names: Iterable[str]) -> set[str]:
         """The inputs that the ``input:path`` names refer to."""
@@ -227,7 +294,7 @@ def _keys(table: Mapping[str, object], allowed: Iterable[str], where: str) -> No
         raise ValueError(f"Unknown keys in {where}: " + ", ".join(sorted(unknown)))
 
 
-def _dump(names: Sequence[str]) -> str:
+def _dump(names: Sequence[str]) -> tuple[str, ...]:
     """The statements that write allocatable arrays out whole, where they are allocated.
 
     Each array goes to ``fields-<name>.bin`` as its bytes, beside
@@ -240,37 +307,73 @@ def _dump(names: Sequence[str]) -> str:
         module, _, name = item.rpartition("::")
         local = f"fort_dump_{name}" if module else name
         if module:
-            uses.append(f"    use {module}, only: {local} => {name}\n")
-        writes += [f"    if (allocated({local})) then\n",
-                   f"      open(newunit=fort_dump_unit, file='fields-{name}.bin', access='stream', form='unformatted', &\n",
-                   "           status='new')\n",
-                   f"      write(fort_dump_unit) {local}\n",
-                   "      close(fort_dump_unit)\n",
-                   f"      open(newunit=fort_dump_unit, file='fields-{name}.shape', status='new')\n",
-                   f"      write(fort_dump_unit, *) storage_size({local}), shape({local}), lbound({local}), "
-                   f"ubound({local})\n",
-                   "      close(fort_dump_unit)\n",
-                   "    end if\n"]
-    return "".join(["  block\n", *uses, "    integer :: fort_dump_unit\n", *writes, "  end block\n"])
+            uses.append(f"  use {module}, only: {local} => {name}")
+        writes += [f"  if (allocated({local})) then",
+                   f"    open(newunit=fort_dump_unit, file='fields-{name}.bin', access='stream', form='unformatted', &",
+                   "         status='new')",
+                   f"    write(fort_dump_unit) {local}",
+                   "    close(fort_dump_unit)",
+                   f"    open(newunit=fort_dump_unit, file='fields-{name}.shape', status='new')",
+                   f"    write(fort_dump_unit, *) storage_size({local}), shape({local}), lbound({local}), "
+                   f"ubound({local})",
+                   "    close(fort_dump_unit)",
+                   "  end if"]
+    return ("block", *uses, "  integer :: fort_dump_unit", *writes, "end block")
 
 
-def _edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
-    _keys(table, {"file", "procedure", "function", "action", "text", "template", "dump", *_LOCATORS}, where)
-    if table.get("action") not in _ACTIONS:
-        raise ValueError(f"{where} needs an action: before, after or replace")
+def _clock(call: str) -> tuple[str, ...]:
+    """The statements that call a procedure of the phase clock (``compiler/runtime/phase_clock.f90``)."""
+    return ("block", f"  use fort_phase_clock, only: {call.split('(')[0]}", f"  call {call}", "end block")
+
+
+def _written(table: Mapping[str, Any], where: str) -> tuple[str, ...]:
+    """The lines the compiler writes for the one of ``_WRITTEN`` that an edit names."""
+    if "directive" in table:
+        directive = " ".join(table["directive"].split())
+        name = re.match(r"(?i)end stay\b|[a-z]*", directive)
+        if name is None or name.group().lower() not in DIRECTIVES:
+            raise ValueError(f"{where}: no residency directive: {table['directive']!r}")
+        return ("!$fort " + directive,)
+    if "phase" in table:
+        if not _PHASE.match(table["phase"]):
+            raise ValueError(f"{where}: a phase has a name of letters, digits and spaces: {table['phase']!r}")
+        return _clock(f'fort_phase_begin("{table["phase"]}")')
+    if "report" in table:
+        if table["report"] != "phases":
+            raise ValueError(f"{where}: what is reported is the phases")
+        return _clock("fort_phase_report()")
+    if "dump" in table:
+        return _dump(table["dump"])
+    return tuple(f"write(*, '(a, es24.16)') 'checksum {name.lower()}: ', sum([real({name}, kind=8)])"
+                 for name in table["checksum"])
+
+
+def _edit(table: Mapping[str, Any], root: Path, where: str, *, program: bool = False) -> Edit:
+    _keys(table, {"file", "procedure", "function", "action", *_CONTENTS, *_LOCATORS}, where)
+    if "file" not in table and not program:
+        raise ValueError(f"{where} names no file")
+    if sum(key in table for key in _CONTENTS) != 1:
+        raise ValueError(f"{where} needs one of " + ", ".join(_CONTENTS))
     if sum(key in table for key in _LOCATORS) > 1:
         raise ValueError(f"{where} locates its place in more than one way")
+    located = {key: table.get(key) for key in ("procedure", "at", "call", "module_end", "procedure_end")}
+    if "serial_reductions" in table:
+        if "action" in table or any(key in table for key in _LOCATORS):
+            raise ValueError(f"{where}: reductions are made serial in a file or in a procedure of it")
+        return Edit(table.get("file", ""), "replace", function=table.get("function", False), **located,
+                    serial=tuple(table["serial_reductions"]))
+    written = any(key in table for key in _WRITTEN)
+    if table.get("action") not in (_ACTIONS - {"replace"} if written else _ACTIONS):
+        raise ValueError(f"{where} needs an action: before" + (" or after" if written else ", after or replace"))
     if not any(key in table for key in _LOCATORS) and "procedure" not in table:
         raise ValueError(f"{where} locates no place")
-    if sum(key in table for key in ("text", "template", "dump")) != 1:
-        raise ValueError(f"{where} needs one of a text, a template and arrays to dump")
-    text = table["text"] if "text" in table else _dump(table["dump"]) if "dump" in table \
-        else (root / table["template"]).read_text()
     between = tuple(table["between"]) if "between" in table else None
     if between is not None and len(between) != 2:
         raise ValueError(f"{where}: between names two pieces of text")
-    return Edit(table["file"], table["action"], text, table.get("procedure"), table.get("function", False),
-                table.get("at"), between, table.get("call"), table.get("module_end"))
+    return Edit(table.get("file", ""), table["action"], "" if written else (root / table["template"]).read_text(),
+                function=table.get("function", False), between=between, **located,
+                lines=_written(table, where) if written else (),
+                clock="phase" in table or "report" in table)
 
 
 def load(path: Path) -> Application:
@@ -278,7 +381,7 @@ def load(path: Path) -> Application:
     path = path.resolve(strict=True)
     root = path.parent
     value = tomllib.loads(path.read_text(encoding="utf-8"))
-    _keys(value, {"name", "inputs", "variants", "sources", "program", "addressable", "selection",
+    _keys(value, {"name", "inputs", "variants", "sources", "program", "addressable", "selection", "assume",
                   "patch", "rewrite", "edit", "build", "executable", "program_edit", "exclude"}, path.name)
     inputs: dict[str, Input] = {}
     for name, table in value.get("inputs", {}).items():
@@ -289,16 +392,24 @@ def load(path: Path) -> Application:
                              tuple(table["copy"]) if "copy" in table else None, tuple(table.get("suffixes", ())),
                              tuple(table.get("names", ())), table.get("clean", False), table.get("sha256"))
     variants = {name: tuple(table.get("defines", ())) for name, table in value.get("variants", {}).items()}
-    selections: list[Selection] = []
-    for table in value.get("selection", ()):
-        _keys(table, {"label", "procedures", "minimum_nests", "native_rejections", "assume", "inline"}, "selection")
-        selections.append(Selection(table["label"], tuple(table["procedures"]), table.get("minimum_nests", 0),
-                                    table.get("native_rejections", True), tuple(table.get("assume", ())),
-                                    tuple(table.get("inline", ()))))
+    selected = value.get("selection", {})
+    _keys(selected, {"procedures", "inline", "minimum_nests"}, "selection")
+    inline = tuple(selected.get("inline", ()))
+    # The compiler's selections: the procedures that are only named, and those of each set of assumed conditions.
+    selections = [Selection("selected", tuple(selected["procedures"]), inline=inline)] \
+        if selected.get("procedures") else []
+    for number, table in enumerate(value.get("assume", ()), 1):
+        _keys(table, {"procedures", "conditions"}, "assume")
+        if not table.get("procedures") or not table.get("conditions"):
+            raise ValueError("assume names procedures and the conditions that usually hold when they run")
+        selections.append(Selection(f"assumed-{number}", tuple(table["procedures"]),
+                                    assume=tuple(table["conditions"]), inline=inline))
     build = value.get("build", {})
     _keys(build, {"fortran_options", "include", "extra", "resident", "libraries", "link", "resident_link", "cmake",
                   "source_options"}, "build")
     fields: dict[str, Any] = {key: tuple(item) if isinstance(item, list) else item for key, item in build.items()}
+    if "cmake" in fields:
+        fields["cmake"] = (root / fields["cmake"]).read_text(encoding="utf-8")
     build = Build(**fields)
     executables: list[Executable] = []
     for table in value.get("executable", ()):
@@ -306,7 +417,7 @@ def load(path: Path) -> Application:
         if table["library"] not in {"native", "resident"}:
             raise ValueError(f"Executable {table['name']} needs the native or the resident library")
         executables.append(Executable(table["name"], table["library"], tuple(table.get("edits", ()))))
-    program_edits = {name: tuple(_edit(table, root, f"program_edit.{name}") for table in tables)
+    program_edits = {name: tuple(_edit(table, root, f"program_edit.{name}", program=True) for table in tables)
                      for name, tables in value.get("program_edit", {}).items()}
     unknown = {name for executable in executables for name in executable.edits} - set(program_edits)
     if unknown:
@@ -317,7 +428,7 @@ def load(path: Path) -> Application:
         tuple(_edit(table, root, "patch") for table in value.get("patch", ())),
         tuple(_edit(table, root, "rewrite") for table in value.get("rewrite", ())),
         tuple(_edit(table, root, "edit") for table in value.get("edit", ())), build, tuple(executables), program_edits,
-        tuple(value.get("exclude", ())))
+        tuple(value.get("exclude", ())), selected.get("minimum_nests", 0))
     # Where patterns stand for sources, the files they stand for are known when the inputs are.
     if application.program not in application.sources and not any(map(_is_pattern, application.sources)):
         raise ValueError("The program is one of the sources: " + application.program)
@@ -355,12 +466,67 @@ def _sources(application: Application, paths: Mapping[str, Path]) -> list[Path]:
     return sources
 
 
+def serial_reductions(text: str, names: Sequence[str], where: str) -> str:
+    """The text with the OpenMP loops that sum the scalars ``names`` run by one thread.
+
+    A loop under ``!$omp do reduction(+: s)`` adds its terms to ``s`` in an
+    order the threads decide: two runs of one executable differ in rounding.
+    Under ``!$omp master``, with a barrier after it, the terms are added in
+    the order of the source. The ``!$fort reduction`` line that takes the
+    place of the clause says the order is free where the device sums them.
+    """
+    lines = text.splitlines(keepends=True)
+    wanted = {name.lower() for name in names}
+    found: set[str] = set()
+    index = 0
+    while index < len(lines):
+        opening = _OMP_DO.match(lines[index].rstrip("\r\n"))
+        clause = _REDUCTION.search(opening.group(2)) if opening else None
+        summed = {name.strip().lower() for name in clause.group(2).split(",")} if clause else set()
+        if opening is None or clause is None or not summed & wanted:
+            index += 1
+            continue
+        if (opening.group(2)[:clause.start()] + opening.group(2)[clause.end():]).strip():
+            raise ValueError(f"{where}: a loop with more clauses than its reduction is not made serial: "
+                             + lines[index].strip())
+        end = next((later for later in range(index + 1, len(lines))
+                    if _OMP_END_DO.match(lines[later]) or _OMP_DO.match(lines[later].rstrip("\r\n"))), None)
+        if end is None or not _OMP_END_DO.match(lines[end]):
+            raise ValueError(f"{where}: no END DO directive ends the loop of " + lines[index].strip())
+        indent = opening.group(1)
+        operator, scalars = clause.group(1).strip(), ", ".join(name.strip() for name in clause.group(2).split(","))
+        lines[index] = f"{indent}!$omp master\n{indent}!$fort reduction({operator}: {scalars})\n"
+        lines[end] = f"{indent}!$omp end master\n{indent}!$omp barrier\n"
+        found |= summed & wanted
+        index = end + 1
+    if wanted - found:
+        raise ValueError(f"{where}: no OpenMP loop sums " + ", ".join(sorted(wanted - found)))
+    return "".join(lines)
+
+
+def _beside(text: str, start: int, end: int, edit: Edit) -> str:
+    """The text with an edit's lines before the lines of ``text[start:end]`` or after them, indented like them."""
+    first = text.rfind("\n", 0, start) + 1
+    indent = re.match(r"[ \t]*", text[first:]).group()
+    block = "".join(f"{indent}{line}\n" for line in edit.lines)
+    if edit.action == "before":
+        return text[:first] + block + text[first:]
+    last = end if end > start and text[end - 1] == "\n" else text.find("\n", end) + 1
+    if not last:
+        text, last = text + "\n", len(text) + 1
+    if strip_inline_comment(text[text.rfind("\n", 0, last - 1) + 1:last - 1])[0].rstrip().endswith("&"):
+        raise ValueError(f"{edit.file or 'The program'}: the place of an edit ends in a statement that goes on")
+    return text[:last] + block + text[last:]
+
+
 def apply_edit(text: str, edit: Edit) -> str:
     """The text with one edit made; raises ValueError where its place is not found exactly once."""
     low, high = 0, len(text)
     if edit.procedure is not None:
         low, high = find_routine_span(text, edit.procedure, kind="function" if edit.function else "subroutine")
     region = text[low:high]
+    if edit.serial:
+        return text[:low] + serial_reductions(region, edit.serial, edit.file or "The program") + text[high:]
     if edit.at is not None:
         start, end = find_unique_span(region, edit.at, message=f"{edit.file}: expected one {edit.at!r}")
         start, end = low + start, low + end
@@ -376,13 +542,22 @@ def apply_edit(text: str, edit: Edit) -> str:
         if match is None:
             raise ValueError(f"{edit.file}: no END MODULE {edit.module_end}")
         start = end = match.start()
+    elif edit.procedure_end is not None:
+        end = find_routine_span(text, edit.procedure_end, kind="function" if edit.function else "subroutine")[1]
+        start = text.rfind("\n", 0, end) + 1
     else:
         start, end = low, high
+    if edit.lines:
+        return _beside(text, start, end, edit)
     if edit.action == "before":
         return text[:start] + edit.text + text[start:]
     if edit.action == "after":
         return text[:end] + edit.text + text[end:]
-    return text[:start] + edit.text.replace("{original}", text[start:end]) + text[end:]
+    replacement = edit.text.replace("{original}", text[start:end])
+    # A file's text ends its last line; what it replaces may end in the middle of one.
+    if replacement.endswith("\n") and not text[start:end].endswith("\n"):
+        replacement = replacement[:-1]
+    return text[:start] + replacement + text[end:]
 
 
 def _edited(texts: Mapping[Path, str], edits: Iterable[Edit], locate: Callable[[str], Path]) -> dict[Path, str]:
@@ -585,8 +760,9 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
         addressable=None if application.addressable is None else tuple(
             _resolve(name, paths, application.root) for name in application.addressable))
     prepared = prepare_project(project, directory / "resident", fortran=fortran, jobs=jobs)
-    for row in prepared["selections"]:
-        print("Generated", row["label"], row["entries"], "entries covering", row["nests"], "source nests", flush=True)
+    nests = sum(row["nests"] for row in prepared["selections"])
+    if nests < application.minimum_nests:
+        raise ValueError(f"Entries cover {nests} loop nests; at least {application.minimum_nests} are required")
     labels = [selection.label for selection in application.selections]
     packages = [json.loads((directory / "resident" / (label + "-entries") / "device-entries.json").read_text())
                 for label in labels]
@@ -603,7 +779,7 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
               "packages": str(directory / "packages.json"),
               "yields": yield_of(packages, prepared["selections"], prepared["audit"])}
     (directory / "prepared.json").write_text(json.dumps(result, indent=2) + "\n")
-    print("Prepared", len(result["entry_directories"]), "GPU entries", flush=True)
+    print("Prepared", len(result["entry_directories"]), "GPU entries covering", nests, "source loop nests", flush=True)
     if earlier is not None:
         _compare_yield(result["yields"], earlier, reasons_of(prepared["selections"]), statements_of(prepared["audit"]))
     return result
@@ -645,6 +821,8 @@ def build(application: Application, prepared: PreparedApplication, given: Mappin
     program = Path(prepared["program"])
     resident_program = next(Path(row["resident"]) for row in prepared["sources"] if row["original"] == str(program))
     extra = [path for path in (_resolve(name, paths, own) for name in application.build.extra) if path.is_file()]
+    if application.clocked:
+        extra.append(runtime / PHASE_CLOCK)
     native = [Path(row["original"]) for row in prepared["sources"]
               if row["original"] is not None and Path(row["original"]) != program] + extra
     compiled: PreparedProject = json.loads((directory / "resident" / "prepared.json").read_text())

@@ -53,6 +53,8 @@ _CLAUSES: dict[str, set[str]] = {"enter": {"budget", "if", "device"}, "leave": s
                                  "stay": {"budget", "if", "device"}, "end stay": set(),
                                  "observe": {"if"}, "release": set(), "active": set()}
 _ARGUMENTS = {"observe", "release", "active"}
+# Every directive by its name.
+DIRECTIVES = frozenset({*_CLAUSES, "host", "reduction"})
 
 
 class DirectiveRecord(TypedDict):

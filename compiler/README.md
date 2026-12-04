@@ -330,17 +330,37 @@ The same project can be described in TOML, together with what surrounds it:
 
 `python -m compiler.resident` reads such a description. The format is
 documented in `compiler/resident/application.py`, and
-[`benchmarks/`](../benchmarks/README.md) holds examples. An edit names a source and,
-optionally, the procedure it is confined to. It names one place:
+[`benchmarks/`](../benchmarks/README.md) holds examples. The selections are
+one list of procedures (`[selection]`), and one `[[assume]]` table for each
+set of assumed conditions with the procedures they are for.
+
+A description holds no code. An edit names a source and, optionally, the
+procedure it is confined to. It names one place:
 
 - a piece of text found once, tolerant of layout and comments;
 - two such pieces and everything between them;
 - a CALL statement;
-- the end of a module;
+- the end of a module or of a procedure;
 - the whole procedure.
 
-It puts text, or a template file, before, after or in place of that place.
-There are three kinds of edit:
+Before, after or in place of that place it puts the text of a template file,
+which belongs to the description. Or it names what the compiler writes
+before or after the place, on lines of their own:
+
+| Key | What the compiler writes |
+| --- | --- |
+| `directive = "enter"` | That residency directive. |
+| `phase = "loop"` | The phase of that name begins: its wall clock time runs until the next phase begins. |
+| `report = "phases"` | The last phase ends, and the program prints the time of each (`Wall clock time for loop: 4.151`). |
+| `dump = ["U", "Outputs::U_avg"]` | Each of the arrays that is allocated is written to a file, with its shape beside it. |
+| `checksum = ["A"]` | The program prints the sum of each array (`checksum a: ...`). |
+
+The phases are kept by `runtime/phase_clock.f90`, which the build compiles
+with an application whose description names one. An edit with
+`serial_reductions = ["total"]`, of a source or of one procedure of it, has
+one thread run every OpenMP loop that sums `total`, so that two runs of the
+native executable add its terms in one order; the device may still sum them
+in parts. There are three kinds of edit:
 
 - `[[patch]]` edits change the snapshot that both executables are built from;
 - `[[rewrite]]` edits change the preprocessed sources before export;

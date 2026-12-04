@@ -208,9 +208,9 @@ A capped smoke run is not evidence of full-workload performance.
 Both executables are built from the same upstream ELMM and PoisFFT sources:
 by default the revisions the description names (ELMM
 `fb4342db601dd8c7fe56718aeacf29e651149a14`, of its branch `compact-filters`). ELMM's
-description changes one loop (its `[[patch]]`) in the copy it builds from: the sum of the pressure
-reference plane, which ELMM does with an OpenMP reduction whose result differs
-in rounding from run to run, is done by one thread, so that a native run
+description changes the loops of one procedure (its `[[patch]]`) in the copy it builds from: the sums
+of the pressure's reference, which ELMM does with OpenMP reductions whose result differs
+in rounding from run to run, are done by one thread, so that a native run
 repeats itself (the `native-repeat` diagnostic checks that). The resident
 executable computes the same sum on the device in a fixed order of its own.
 The fields of the two executables are compared with the tolerances described

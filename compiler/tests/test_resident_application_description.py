@@ -12,7 +12,7 @@ import pytest
 
 from compiler.resident import build as resident_build
 from compiler.resident.__main__ import main
-from compiler.resident.application import Edit, _sources, apply_edit, load, prepare, snapshot_inputs
+from compiler.resident.application import PHASE_CLOCK, Edit, _sources, apply_edit, load, prepare, snapshot_inputs
 from compiler.resident.build import compiler_path, configure_and_compile
 from compiler.resident.project import _qualified
 from compiler.tests.resident_application_support import fortran_compiler, required_fortran
@@ -62,6 +62,107 @@ def test_an_edit_can_add_a_procedure_before_another_or_at_the_end_of_a_module():
     assert text.endswith("  end subroutine second\n\n  ! last\nend module m\n")
 
 
+def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_and_indented_like_it():
+    # Before the first line of the place, also where the place starts inside that line.
+    text = edited(procedure="first", at="a + 1", action="before", lines=("!$fort enter",))
+    assert "    call helper(a)\n    !$fort enter\n    a = a + 1\n  end subroutine first" in text
+    # After its last line.
+    text = edited(procedure="first", call="helper", action="after", lines=("x = 1", "y = 2"))
+    assert "    call helper(a)\n    x = 1\n    y = 2\n    a = a + 1\n" in text
+    # The END statement of a procedure is a place.
+    text = edited(procedure_end="first", action="before", lines=("!$fort end stay",))
+    assert "    a = a + 1\n  !$fort end stay\n  end subroutine first" in text
+    # No line goes into a statement that goes on.
+    with pytest.raises(ValueError, match="a statement that goes on"):
+        apply_edit("a = b + &\n    c\n", Edit(file="m.f90", action="after", at="a = b", lines=("x = 1",)))
+
+
+def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
+    def edits(text):
+        (tmp_path / "app.toml").write_text('name = "a"\nsources = ["m.f90"]\nprogram = "m.f90"\n[variants.default]\n'
+                                           + text)
+        return load(tmp_path / "app.toml")
+
+    place = '[[edit]]\nfile = "m.f90"\ncall = "helper"\naction = "before"\n'
+    assert [edit.lines for edit in edits(place + 'directive = "stay  if(on)"\n').edits] == [("!$fort stay if(on)",)]
+    assert edits(place + 'checksum = ["A", "b"]\n').edits[0].lines == (
+        "write(*, '(a, es24.16)') 'checksum a: ', sum([real(A, kind=8)])",
+        "write(*, '(a, es24.16)') 'checksum b: ', sum([real(b, kind=8)])")
+    assert not edits(place + 'directive = "enter"\n').clocked
+    assert edits(place + 'phase = "loop"\n').clocked
+    # A piece of code is a file of its own.
+    (tmp_path / "piece.f90").write_text("    a = 2 * a\n")
+    assert edits(place + 'template = "piece.f90"\n').edits[0].text == "    a = 2 * a\n"
+    for wrong, message in (('text = "a = 2 * a"\n', "Unknown keys in edit: text"),
+                           ('directive = "entre"\n', "no residency directive"),
+                           ('phase = "a \\"quoted\\" one"\n', "a phase has a name"),
+                           ('report = "times"\n', "what is reported is the phases"),
+                           ('directive = "enter"\ndump = ["a"]\n', "needs one of"),
+                           ("", "needs one of")):
+        with pytest.raises(ValueError, match=message):
+            edits(place + wrong)
+    with pytest.raises(ValueError, match="needs an action: before or after"):
+        edits('[[edit]]\nfile = "m.f90"\ncall = "helper"\naction = "replace"\ndirective = "enter"\n')
+    with pytest.raises(ValueError, match="names no file"):
+        edits('[[edit]]\ncall = "helper"\naction = "before"\ndirective = "enter"\n')
+    # An edit of the main program is one of the program, whatever its file.
+    assert edits('[[program_edit.timing]]\ncall = "helper"\naction = "after"\nreport = "phases"\n').clocked
+
+
+def test_the_openmp_loops_that_sum_a_scalar_are_run_by_one_thread_on_request(tmp_path):
+    source = """subroutine mean(a, n, s, t)
+  !$omp parallel
+  !$omp do reduction(+:s)
+  do i = 1, n
+    s = s + a(i)
+  end do
+  !$omp end do
+  !$omp do reduction(max: t)
+  do i = 1, n
+    t = max(t, a(i))
+  end do
+  !$omp end do
+  !$omp end parallel
+end subroutine mean
+"""
+    text = apply_edit(source, Edit(file="m.f90", action="replace", procedure="mean", serial=("S",)))
+    assert text == source.replace(
+        "  !$omp do reduction(+:s)\n", "  !$omp master\n  !$fort reduction(+: s)\n").replace(
+        "  !$omp end do\n  !$omp do", "  !$omp end master\n  !$omp barrier\n  !$omp do")
+    with pytest.raises(ValueError, match="no OpenMP loop sums u"):
+        apply_edit(source, Edit(file="m.f90", action="replace", serial=("u",)))
+    with pytest.raises(ValueError, match="more clauses than its reduction"):
+        apply_edit(source.replace("reduction(+:s)", "reduction(+:s) schedule(static)"),
+                   Edit(file="m.f90", action="replace", serial=("s",)))
+    (tmp_path / "app.toml").write_text('name = "a"\nsources = ["m.f90"]\nprogram = "m.f90"\n[variants.default]\n'
+                                       '[[patch]]\nfile = "m.f90"\nprocedure = "mean"\nserial_reductions = ["s"]\n')
+    assert load(tmp_path / "app.toml").patches[0].serial == ("s",)
+
+
+@pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required to run the program")
+def test_a_program_prints_the_time_of_the_phases_that_its_description_names(tmp_path):
+    (tmp_path / "main.f90").write_text("program p\ninteger :: step\nprint *, 'start'\ndo step = 1, 3\n"
+                                       "  print *, 'work'\n  print *, 'rest'\nend do\nprint *, 'done'\nend program\n")
+    (tmp_path / "app.toml").write_text(
+        'name = "a"\nsources = ["main.f90"]\nprogram = "main.f90"\n[variants.default]\n'
+        '[[executable]]\nname = "a"\nlibrary = "native"\nedits = ["timing"]\n'
+        + "".join(f'[[program_edit.timing]]\nat = "print *, \'{place}\'"\naction = "{action}"\n{what}\n'
+                  for place, action, what in (("start", "before", 'phase = "setup"'), ("work", "before", 'phase = "work"'),
+                                              ("rest", "before", 'phase = "rest"'), ("done", "after", 'report = "phases"'))))
+    text = (tmp_path / "main.f90").read_text()
+    for edit in load(tmp_path / "app.toml").program_edits["timing"]:
+        text = apply_edit(text, edit)
+    (tmp_path / "timed.f90").write_text(text)
+    clock = ROOT / "compiler/runtime" / PHASE_CLOCK
+    subprocess.run([required_fortran(), str(clock), "timed.f90", "-o", "timed"], cwd=tmp_path, check=True)
+    printed = subprocess.run(["./timed"], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.splitlines()
+    # Each phase once, in the order they first began, after everything the program prints itself.
+    assert [line.split(":")[0].strip() for line in printed[-3:]] == [
+        "Wall clock time for setup", "Wall clock time for work", "Wall clock time for rest"]
+    assert all(float(line.split(":")[1]) >= 0 for line in printed[-3:])
+    assert printed[-4].strip() == "done"
+
+
 @pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required to run the program")
 def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(tmp_path):
     (tmp_path / "fields.f90").write_text("module fields\nreal(8), allocatable :: average(:,:)\nend module\n")
@@ -75,7 +176,7 @@ def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(tmp
         'dump = ["u", "unused", "fields::average"]\n')
     edit, = load(tmp_path / "app.toml").program_edits["fields"]
     text = apply_edit((tmp_path / "main.f90").read_text(), edit)
-    assert "    use fields, only: fort_dump_average => average\n" in text
+    assert "  use fields, only: fort_dump_average => average\n" in text
     assert text.index("end block") < text.index("print *, 'done'")
     (tmp_path / "dumping.f90").write_text(text)
     subprocess.run([required_fortran(), "fields.f90", "dumping.f90", "-o", "dumping"], cwd=tmp_path, check=True)
@@ -87,8 +188,8 @@ def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(tmp
     assert (tmp_path / "fields-average.shape").read_text().split() == ["64", "2", "3", "1", "1", "2", "3"]
     assert (tmp_path / "fields-average.bin").stat().st_size == 6 * 8
     # An edit says what it inserts in one way.
-    (tmp_path / "app.toml").write_text((tmp_path / "app.toml").read_text() + 'text = "x"\n')
-    with pytest.raises(ValueError, match="one of a text, a template and arrays to dump"):
+    (tmp_path / "app.toml").write_text((tmp_path / "app.toml").read_text() + 'directive = "close"\n')
+    with pytest.raises(ValueError, match="needs one of template, directive"):
         load(tmp_path / "app.toml")
 
 
@@ -99,9 +200,16 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
         return path
     assert load(write("[variants.default]\n")).sources == ("a.f90",)
     with pytest.raises(ValueError, match="Unknown keys in selection"):
-        load(write('[[selection]]\nlabel = "x"\nprocedures = []\nfloor = 3\n'))
+        load(write('[selection]\nprocedures = []\nfloor = 3\n'))
+    with pytest.raises(ValueError, match="assume names procedures and the conditions"):
+        load(write('[[assume]]\nprocedures = ["step"]\n'))
     with pytest.raises(ValueError, match="locates no place"):
-        load(write('[[edit]]\nfile = "a.f90"\naction = "after"\ntext = ""\n'))
+        load(write('[[edit]]\nfile = "a.f90"\naction = "after"\ndirective = "enter"\n'))
+    # The procedures of assumed conditions are selected like those that are only named.
+    described = load(write('[selection]\nprocedures = ["step", "grid::*"]\ninline = ["halo"]\n'
+                           '[[assume]]\nprocedures = ["walls"]\nconditions = ["kind == 1"]\n'))
+    assert [(selection.procedures, selection.assume, selection.inline) for selection in described.selections] == [
+        (("step", "grid::*"), (), ("halo",)), (("walls",), ("kind == 1",), ("halo",))]
     with pytest.raises(ValueError, match="not described"):
         load(write('[build]\ninclude = ["solver:include"]\n'))
     with pytest.raises(ValueError, match="a digest, not a revision"):
@@ -171,12 +279,17 @@ end program scale
     def describe(procedure, include='include = ["include"]\n'):
         path = tmp_path / "scale.toml"
         path.write_text(f'name = "scale"\nsources = ["main.F90"]\nprogram = "main.F90"\n[variants.default]\n'
-                        f'[[selection]]\nlabel = "all"\nprocedures = ["{procedure}"]\nminimum_nests = 1\n'
+                        f'[selection]\nprocedures = ["{procedure}"]\nminimum_nests = 1\n'
                         f'[build]\n{include}')
         return path
 
     prepare(load(describe("$program::scale::twice")), {}, tmp_path / "prepared", variant="default",
             fortran=required_fortran())
+    # A procedure is also named by its name alone, or after the procedure it stands in.
+    for number, name in enumerate(("twice", "scale::twice")):
+        prepared = prepare(load(describe(name)), {}, tmp_path / f"named-{number}", variant="default",
+                           fortran=required_fortran())
+        assert prepared["yields"]["compiled"] == {"scale::twice": 1}
     with pytest.raises(RuntimeError, match="Preprocessing failed"):
         prepare(load(describe("$program::scale::twice", include="")), {}, tmp_path / "unfound", variant="default",
                 fortran=required_fortran())

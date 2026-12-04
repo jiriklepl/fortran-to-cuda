@@ -44,18 +44,15 @@ def description(path: PurePosixPath, text: str, header: str) -> str:
             raise ValueError(f"{path}: expected one match of {pattern}, found {len(matches)}")
         return matches[0]
 
-    program = one(r"^[ \t]*program\s+(\w+)")
     kernel = one(r"^[ \t]*subroutine\s+(kernel_\w+)")
     printed, arguments = one(r"^([ \t]*polybench_prevent_dce\(print_array\((.*)\)\);?[ \t]*)$")
     # The arguments that are not sizes, which the header defines, are what the program prints.
     sizes = set(re.findall(r"#\s*define\s+(\w+)", header))
     names = [name.strip() for name in arguments.split(",") if name.strip() not in sizes]
     first = re.search(r"POLYBENCH_DEALLOC_ARRAY\((\w+)\)", text).group(1)
-    checksums = "".join(f"      write(*, '(a, es24.16)') 'checksum {name.lower()}: ', sum([real({name}, kind=8)])\n"
-                        for name in names)
     return TEMPLATE.read_text(encoding="utf-8").format(
-        name=path.stem, path=path.as_posix(), directory=path.parent.as_posix(), program=program.lower(),
-        kernel=kernel.lower(), printed=printed.rstrip("\n") + "\n", checksums=checksums, first=first,
+        name=path.stem, path=path.as_posix(), directory=path.parent.as_posix(), kernel=kernel,
+        printed=printed.rstrip("\n") + "\n", printed_arrays=", ".join(f'"{name}"' for name in names), first=first,
         url=URL, sha256=SHA256)
 
 

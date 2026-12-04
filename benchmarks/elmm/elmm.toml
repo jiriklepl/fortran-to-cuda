@@ -66,234 +66,175 @@ defines = ["DPREC"]
 [variants.sp]
 defines = []
 
-# The procedures whose loop nests become entries. Each is named without its module (``*::name``): ELMM moves
-# procedures between modules, and no two of these share a name. What they call on the way to each other is
-# not named: the compiler follows their calls, and host statements in there take the arrays they use.
-# What a step computes: the subgrid model, the terms of the momentum equations and their array utilities.
-# The immersed-boundary procedures loop over point lists; selected, their loops take the fields to the
-# host where there are points, and cost nothing where there are none.
-[[selection]]
-label = "rk"
+# The procedures whose loop nests become entries, each by its name: ELMM moves procedures between modules, and
+# no two of these share a name. An internal procedure is named after its host, a module's procedures by a
+# pattern. What they call on the way to each other is not named: the compiler follows their calls, and host
+# statements in there take the arrays they use.
+[selection]
 procedures = [
-    "*::tmarchrk3",
-    "*::sgs_sigma_uniform",
-    "*::sgs_vreman",
-    "*::convection",
-    "*::maskedpressuregradient",
-    "*::pressuregrad",
-    "*::momentumdiffusion_nobranch_2ord",
-    "*::momentumdiffusion_4ord_5point",
-    "*::boundviscosity",
-    "*::add_3d",
-    "*::assign_3d",
-    "*::add_multiplied_3d",
-    "*::set_3d",
-    "*::set_1d",
-    "*::set_int_3d",
-    "*::multiply_3d",
-    "*::ibmomentum",
-    "*::ibmasssources",
-    "*::nullinterior",
-    "*::divergencewm",
+    # What a step computes: the subgrid model, the terms of the momentum equations and their array utilities.
+    # The immersed-boundary procedures loop over point lists: their loops take the fields to the host where
+    # there are points, and cost nothing where there are none.
+    "TMarchRK3",
+    "SGS_Sigma_uniform",
+    "SGS_Vreman",
+    "Convection",
+    "MaskedPressureGradient",
+    "PressureGrad",
+    "MomentumDiffusion_nobranch_2ord",
+    "MomentumDiffusion_4ord_5point",
+    "BoundViscosity",
+    "add_3D",
+    "assign_3D",
+    "add_multiplied_3D",
+    "set_3D",
+    "set_1D",
+    "set_int_3D",
+    "multiply_3D",
+    "IBMomentum",
+    "IBMassSources",
+    "NullInterior",
+    "DivergenceWM",
+    "MomentumAdvection::*",
+    # The filter works on one line of a field at a time, in an internal procedure, which is inlined below: its
+    # statements stand in the loops over the lines. With near_walls=full_stencil it reads an optional array of
+    # the points with a whole stencil; the three nests that do stay on the host, and FilterVelocity's branch
+    # for that option is host code.
+    "Filter3ord",
+    # The pressure step: the Poisson right-hand side, the halo of the solution, the correction, and the
+    # reference of the pressure. The faces of solid boundaries are set to zero for the right-hand side and
+    # with the velocity boundaries. PressureCorrection holds the calls of the solvers: a solver of the host
+    # takes the solution and the right-hand side where it runs.
+    "PressureCorrection",
+    "PrePoisson",
+    "PostPoisson",
+    "FixPressureToReference",
+    "NullSolidBoundaryFaces",
+    # What a step reads of the flow without changing it: the CFL number, the mean friction velocities and
+    # the total of each scalar. The friction velocity over the velocity points reaches their lists through
+    # the pointers of a table: its loops over the table stay with the host, and the sum over each list runs
+    # on the device.
+    "TimeStepLength::get_U_dx_max",
+    "GroundUstar",
+    "GroundUstarUVW",
+    "ScalarVolumeSum",
+    # What a step adds to the running averages, and the frame writers, which hand the fields to the code
+    # that fills a frame where one is due.
+    "OutTStep",
+    "StressProfiles",
+    "FluxSGSProfiles",
+    "TemperatureFluxSGSProfile",
+    "MoistureFluxSGSProfile",
+    "ScalarFluxSGSProfile",
+    "BLProfiles",
+    "SaveVTKFrames",
+    "SaveSurfaceFrames",
+    "SaveStaggeredFrames",
+    "TFrameBase_Save",
+    # Forces that every step calls, each of which acts in some configurations only.
+    "CoriolisForce",
+    "BuoyancyForce",
+    "BuoyancyForce::apply_*",
+    "StressBoundaryFlux",
+    "linear_forcing",
+    "ResistanceForce",
+    "ResistanceForce::apply",
+    "rayleigh_damping_uvw",
+    # What a step does with the scalars it carries (temperature, moisture, passive scalars): their
+    # Runge-Kutta stages, advection, diffusion and volume sources. A configuration without scalars runs none
+    # of it.
+    "ScalarRK3",
+    "ScalarRK3::ScalarExtra",
+    "ScalarRK3::TemperatureExtra",
+    "ScalarRK3::MoistureExtra",
+    "ScalarRKStage",
+    "AdvScalar",
+    "KappaScalar",
+    "KappaScalar_4ord",
+    "ScalarDiffusion_nobranch",
+    "ScalarDiffusion_4ord_5point",
+    "ComputeTDiff",
+    "CommonBase",
+    "ScalarVolumeSources",
+    "FluxKernel",
+    "VariableFluxKernel",
+    "TemperatureVolumeSources",
+    "MoistureVolumeSources",
 ]
+# Procedures whose statements take the place of their calls: the corner and edge copies of a boundary
+# application then stand next to its faces, and the filter of a line in the loops over the lines.
+inline = ["periodic_corners_edges", "Filter3ord::FilterLine"]
 
-# The boundaries of the velocity components, and of the mass sources of the pressure equation. The
-# boundary types of a channel with periodic sides decide the faces' branches where they are those: the
-# six faces of a boundary application are then one entry, and the corner and edge copies of the three
-# components stand next to them.
-[[selection]]
-label = "boundary"
-procedures = ["*::bounduvw_do_bc", "*::bound_q"]
-inline = ["*::periodic_corners_edges"]
-assume = ["Btype(We) == BC_PERIODIC", "Btype(Ea) == BC_PERIODIC", "Btype(So) == BC_PERIODIC", "Btype(No) == BC_PERIODIC", "Btype(Bo) == BC_NOSLIP", "Btype(To) == BC_NOSLIP"]
+# Conditions that usually hold when procedures run: each of these also gets a version of its body without the
+# branches the conditions decide, which runs while they hold.
+# The boundaries of the velocity components, and of the mass sources of the pressure equation, with the
+# boundary types of a channel with periodic sides: the six faces of a boundary application are then one entry.
+[[assume]]
+procedures = ["BoundUVW_do_BC", "Bound_Q"]
+conditions = ["Btype(We) == BC_PERIODIC", "Btype(Ea) == BC_PERIODIC", "Btype(So) == BC_PERIODIC", "Btype(No) == BC_PERIODIC", "Btype(Bo) == BC_NOSLIP", "Btype(To) == BC_NOSLIP"]
 
-[[selection]]
-label = "advection"
-procedures = ["momentumadvection::*"]
+# The halos of the solution and the pressure, with a channel's pressure boundary types.
+[[assume]]
+procedures = ["Bound_Phi", "Bound_Pr"]
+conditions = ["PrBtype(We) == BC_PERIODIC", "PrBtype(Ea) == BC_PERIODIC", "PrBtype(So) == BC_PERIODIC", "PrBtype(No) == BC_PERIODIC", "PrBtype(Bo) == BC_NEUMANN", "PrBtype(To) == BC_NEUMANN"]
 
-# The filter works on one line of a field at a time, in an internal procedure: its statements stand in the
-# loops over the lines. With near_walls=full_stencil it reads an optional array of the points with a whole
-# stencil; the three nests that do stay on the host, and FilterVelocity's branch for that option is host code.
-[[selection]]
-label = "filter"
-procedures = ["*::filter3ord"]
-inline = ["*::filter3ord::filterline"]
+# The wall model: the eddy viscosity and friction velocity at the wall points, and the wall fluxes of each
+# list of velocity points. It stops the run where the viscosity is not positive, and its default is the one
+# the step's configuration selects.
+[[assume]]
+procedures = ["ComputeViscsWM", "ComputeUVWFluxesWM::fluxes"]
+conditions = ["molecular_viscosity > 0", "wallmodeltype == 1", ".not. enable_buoyancy", ".not. enable_moisture"]
 
-# The pressure step: the Poisson right-hand side, the halo of the solution, the correction, and the
-# reference of the pressure. The faces of solid boundaries are set to zero for the right-hand side and
-# with the velocity boundaries. PressureCorrection holds the calls of the solvers: selected, a solver
-# of the host takes the solution and the right-hand side where it runs.
-[[selection]]
-label = "pressure"
-procedures = [
-    "*::pressurecorrection",
-    "*::prepoisson",
-    "*::postpoisson",
-    "*::fixpressuretoreference",
-    "*::nullsolidboundaryfaces",
-]
-
-# The halos of the solution and the pressure, with the branches of a channel's pressure boundary types
-# decided where they are those.
-[[selection]]
-label = "pressure_halo"
-procedures = ["*::bound_phi", "*::bound_pr"]
-assume = ["PrBtype(We) == BC_PERIODIC", "PrBtype(Ea) == BC_PERIODIC", "PrBtype(So) == BC_PERIODIC", "PrBtype(No) == BC_PERIODIC", "PrBtype(Bo) == BC_NEUMANN", "PrBtype(To) == BC_NEUMANN"]
-
-# What a step reads of the flow without changing it: the CFL number, the mean friction velocities and the
-# total of each scalar. The friction velocity over the velocity points reaches their lists through the
-# pointers of a table: its loops over the table stay with the host, and the sum over each list runs on the
-# device.
-[[selection]]
-label = "diagnostics"
-procedures = ["*::timesteplength::get_u_dx_max", "*::groundustar", "*::groundustaruvw", "*::scalarvolumesum"]
-
-# What a step adds to the running averages, and the frame writers, which hand the fields to the code
-# that fills a frame where one is due.
-[[selection]]
-label = "outputs"
-procedures = [
-    "*::outtstep",
-    "*::stressprofiles",
-    "*::fluxsgsprofiles",
-    "*::temperaturefluxsgsprofile",
-    "*::moisturefluxsgsprofile",
-    "*::scalarfluxsgsprofile",
-    "*::blprofiles",
-    "*::savevtkframes",
-    "*::savesurfaceframes",
-    "*::savestaggeredframes",
-    "*::tframebase_save",
-]
-
-# Forces that every step calls, each of which acts in some configurations only.
-[[selection]]
-label = "forces"
-procedures = [
-    "*::coriolisforce",
-    "*::buoyancyforce",
-    "*::buoyancyforce::apply_*",
-    "*::stressboundaryflux",
-    "*::linear_forcing",
-    "*::resistanceforce",
-    "*::resistanceforce::apply",
-    "*::rayleigh_damping_uvw",
-]
-
-# What a step does with the scalars it carries (temperature, moisture, passive scalars): their Runge-Kutta
-# stages, advection, diffusion and volume sources. A configuration without scalars runs none of it.
-[[selection]]
-label = "scalars"
-procedures = [
-    "*::scalarrk3",
-    "*::scalarrk3::scalarextra",
-    "*::scalarrk3::temperatureextra",
-    "*::scalarrk3::moistureextra",
-    "*::scalarrkstage",
-    "*::advscalar",
-    "*::kappascalar",
-    "*::kappascalar_4ord",
-    "*::scalardiffusion_nobranch",
-    "*::scalardiffusion_4ord_5point",
-    "*::computetdiff",
-    "*::commonbase",
-    "*::scalarvolumesources",
-    "*::fluxkernel",
-    "*::variablefluxkernel",
-    "*::temperaturevolumesources",
-    "*::moisturevolumesources",
-]
-
-# The wall model: the eddy viscosity and friction velocity at the wall points, and the wall fluxes of
-# each list of velocity points. It stops the run where the viscosity is not positive, and its default
-# is the one the step's configuration selects.
-[[selection]]
-label = "walls"
-procedures = ["*::computeviscswm", "*::computeuvwfluxeswm::fluxes"]
-assume = ["molecular_viscosity > 0", "wallmodeltype == 1", ".not. enable_buoyancy", ".not. enable_moisture"]
-
-# ELMM sums the pressure of its reference plane with an OpenMP reduction, whose partial sums combine in the order
-# the threads finish: two runs of one executable differ in rounding, and over thousands of steps in their step
-# count. The master thread sums the plane; the directive says the order is free where the fields are on the device.
+# ELMM sums the reference of its pressure with OpenMP reductions, whose partial sums combine in the order the
+# threads finish: two runs of one executable differ in rounding, and over thousands of steps in their step
+# count. One thread sums them instead, in both builds; where the fields are on the device the order is free.
 [[patch]]
 file = "pressure.f90"
-action = "replace"
-at = '''
-        !$omp do reduction(+:Phi_ref)
-        do j = 1, Prny
-          do i = 1, Prnx
-            Phi_ref = Phi_ref + Pr(i,j,k_ref)
-          end do
-        end do
-        !$omp end do
-
-        !$omp single
-        Phi_ref = Phi_ref / (Prnx*Prny)
-        !$omp end single
-'''
-template = "templates/serial-pressure-reference.f90"
+procedure = "FixPressureToReference"
+serial_reductions = ["Phi_ref"]
 
 # The pressure step: the device solver in place of PoisFFT where it can stand in for it. A pressure correction
 # outside the time step's stay on the device is a stay of its own.
 [[edit]]
 file = "pressure.f90"
-procedure = 'PressureCorrection'
-call = 'PrePoisson'
+procedure = "PressureCorrection"
+call = "PrePoisson"
 action = "before"
-text = '''
-    !$fort stay if(DevicePoissonSupported())
-'''
+directive = "stay if(DevicePoissonSupported())"
 
 [[edit]]
 file = "pressure.f90"
-procedure = 'PressureCorrection'
-call = 'Poiss_PoisFFT'
+procedure = "PressureCorrection"
+call = "Poiss_PoisFFT"
 action = "replace"
-text = '''
-          block
-            use fort_resident_application, only: resident
-            use poisson_solver_resident, only: poisson_solver_resident_solve
-            if (resident%active .and. DevicePoissonSupported()) then
-              call poisson_solver_resident_solve(resident, Phi, RHS, &
-                  real([gxmax-gxmin, gymax-gymin, gzmax-gzmin], kind(1.d0)), PoissonBtype, discretization_order)
-            else
-{original}
-            end if
-          end block'''
+template = "templates/device-poisson-call.f90"
 
 [[edit]]
 file = "pressure.f90"
-at = '  end subroutine PressureCorrection'
+procedure_end = "PressureCorrection"
 action = "before"
-text = '''
-    !$fort end stay
-'''
+directive = "end stay"
 
 [[edit]]
 file = "pressure.f90"
-module_end = 'Pressure'
+module_end = "Pressure"
 action = "before"
 template = "templates/device-poisson-supported.f90"
 
 # Every value comes back while all fields still exist.
 [[edit]]
 file = "elmm:src/main.f90"
-at = '  call Dynamics_Deallocate'
+call = "Dynamics_Deallocate"
 action = "before"
-text = '''
-  !$fort close
-'''
+directive = "close"
 
 # The time step's stages stay on the device.
 [[edit]]
 file = "tsteps.f90"
-procedure = 'TMarchRK3'
-call = 'SubgridStresses'
+procedure = "TMarchRK3"
+call = "SubgridStresses"
 action = "before"
-text = '''
-      !$fort enter
-
-'''
+directive = "enter"
 
 [build]
 fortran_options = ["-O3", "-fopenmp", "-ffree-line-length-none", "-fbacktrace", "-g"]
@@ -303,18 +244,7 @@ resident = ["solver:src/resident_binding.f90"]
 libraries = ["fftw3_omp", "fftw3f_omp", "fftw3", "fftw3f", "blas", "lapack"]
 link = ["OpenMP::OpenMP_Fortran", "pthread"]
 resident_link = ["poisson-solver", "CUDA::cudart"]
-cmake = '''
-set(POISSON_SOLVER_BUILD_FORTRAN ON CACHE BOOL "" FORCE)
-set(POISSON_SOLVER_USE_MPI OFF CACHE BOOL "" FORCE)
-set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
-set(POISSON_SOLVER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(POISSON_SOLVER_BUILD_API_TESTS OFF CACHE BOOL "" FORCE)
-set(POISSON_SOLVER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(POISSON_SOLVER_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(POISSON_SOLVER_ENABLE_BENCHMARKS OFF CACHE BOOL "" FORCE)
-set(FETCHCONTENT_SOURCE_DIR_VKFFT {input:VkFFT} CACHE PATH "" FORCE)
-add_subdirectory({input:solver} provider)
-'''
+cmake = "solver.cmake"
 
 [build.source_options]
 "elmm:src/alternate_ieee_isnan.f90" = ["-O0"]
@@ -340,71 +270,31 @@ name = "ELMM-native-full20"
 library = "native"
 edits = ["timing", "fields"]
 
-# Wall clock time of initialization, the time-stepping loop and finalization.
+# Wall clock time of initialization, the time-stepping loop and finalization: ELMM prints that of its time
+# steps alone, to two decimals.
 [[program_edit.timing]]
-file = "elmm:src/main.f90"
-at = '''
-  logical :: error_exit = .false.
-'''
+call = "par_init"
+action = "before"
+phase = "initialization"
+
+[[program_edit.timing]]
+at = "if (time_stepping%end_time > time_stepping%start_time) then"
+action = "before"
+phase = "loop"
+
+[[program_edit.timing]]
+at = "if (master .and. time_steps_time>0) &"
+action = "before"
+phase = "finalization"
+
+[[program_edit.timing]]
+call = "DeallocateGlobals"
 action = "after"
-text = '''
-  integer(dbl) :: phase_timer_start = 0, phase_timer_loop_start = 0, &
-                  phase_timer_loop_end = 0, phase_timer_end = 0
-'''
-
-[[program_edit.timing]]
-file = "elmm:src/main.f90"
-at = '''
-  call par_init
-'''
-action = "before"
-text = '''
-  call system_clock(count = phase_timer_start)
-'''
-
-[[program_edit.timing]]
-file = "elmm:src/main.f90"
-at = '''
-  if (time_stepping%end_time > time_stepping%start_time) then
-'''
-action = "before"
-text = '''
-  call system_clock(count = phase_timer_loop_start)
-'''
-
-[[program_edit.timing]]
-file = "elmm:src/main.f90"
-at = '''
-  call par_sync_all
-  if (master .and. time_steps_time>0) &
-'''
-action = "before"
-text = '''
-  call system_clock(count = phase_timer_loop_end)
-'''
-
-[[program_edit.timing]]
-file = "elmm:src/main.f90"
-at = '''
-  call DeallocateGlobals
-'''
-action = "after"
-text = '''
-  call system_clock(count = phase_timer_end)
-  if (master .and. timer_rate > 0) then
-    write(*,'(1x,a,f0.6)') "Wall clock time for initialization: ", &
-      real(max(0_dbl, phase_timer_loop_start - phase_timer_start), dbl) / real(timer_rate, dbl)
-    write(*,'(1x,a,f0.6)') "Wall clock time for loop: ", &
-      real(max(0_dbl, phase_timer_loop_end - phase_timer_loop_start), dbl) / real(timer_rate, dbl)
-    write(*,'(1x,a,f0.6)') "Wall clock time for finalization: ", &
-      real(max(0_dbl, phase_timer_end - phase_timer_loop_end), dbl) / real(timer_rate, dbl)
-  end if
-'''
+report = "phases"
 
 # Every field and running average dumped in full, at its last observable point.
 [[program_edit.fields]]
-file = "elmm:src/main.f90"
-at = '  call Dynamics_Deallocate'
+call = "Dynamics_Deallocate"
 action = "before"
 dump = [
     "U", "V", "W", "Pr", "Viscosity", "Dynamics::U2", "Dynamics::V2", "Dynamics::W2", "Dynamics::Ustar",
@@ -412,7 +302,6 @@ dump = [
 ]
 
 [[program_edit.fields]]
-file = "elmm:src/main.f90"
-at = '  call DeallocateGlobals'
+call = "DeallocateGlobals"
 action = "before"
 dump = ["OutputData::U_avg", "OutputData::V_avg", "OutputData::W_avg", "OutputData::Pr_avg", "OutputData::Scalar_avg"]
