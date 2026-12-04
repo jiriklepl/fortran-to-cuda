@@ -34,7 +34,13 @@ from fparser.two.Fortran2003 import (
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.call_bindings import resolve_original_call
-from compiler.frontend.component_bindings import ComponentAccess, component_access, member_of
+from compiler.frontend.component_bindings import (
+    ComponentAccess,
+    array_components,
+    component_access,
+    declaring_type,
+    member_of,
+)
 from compiler.frontend.source_effects import Binding, PartRecord, Routine, Scope, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
@@ -588,9 +594,26 @@ def _array_uses(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
     others: set[int] = set()
     moved: set[int] = set()
 
+    def held_by(name: Base) -> list[Binding]:
+        """The arrays that an object of derived type holds, where ``name`` names the object as a whole.
+
+        ``call average%add(current, weight)`` hands every array of
+        ``current`` on, and ``current = other`` sets them all. A name that
+        only says whose component is meant, as in ``current%energy(k)``,
+        names that component.
+        """
+        binding = analysis._binding(routine.scope, name) if id(name) not in others else None
+        parent = getattr(name, "parent", None)
+        if binding is None or binding.rank or _TYPE.fullmatch(str(binding.dtype).lower()) is None \
+                or kind_of(parent) == "Data_Ref" and parent.items[0] is name \
+                or kind_of(parent) == "Procedure_Designator":
+            return []
+        return array_components(analysis, routine.scope, binding, routine.scope)
+
     def named(node: Base) -> set[str]:
         found = (analysis._binding(routine.scope, name) for name in walk(node, Name) if id(name) not in others)
-        return {binding.root for binding in found if binding is not None and binding.rank}
+        return {binding.root for binding in found if binding is not None and binding.rank} | {
+            binding.root for name in walk(node, Name) for binding in held_by(name)}
 
     def component(reference: Base) -> set[str]:
         """The component array that a reference such as ``flow%u(i)`` names, as a set of at most one root."""
@@ -723,6 +746,14 @@ def _array_uses(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
                 arrays[binding.root] = _spelled(binding, name)
                 if id(name) not in passed:
                     elsewhere.add(binding.root)
+            for held in held_by(name) if id(name) not in inquired | moved else ():
+                arrays.setdefault(held.root, held)
+                if id(name) not in passed:
+                    elsewhere.add(held.root)
+        for statement in walk(node, Assignment_Stmt):
+            if kind_of(statement.items[0]) == "Name":
+                # An object that is assigned whole gets its arrays anew, with whatever shapes the other has.
+                released.update(binding.root for binding in held_by(statement.items[0]))
     return arrays, calls, elsewhere, written & set(arrays), released & set(arrays)
 
 
@@ -798,20 +829,42 @@ def _fields_inside(analysis: SourceEffects, routine: Routine, nodes: Sequence[Ba
                     and "list" not in access.root_binding.attributes:
                 # An array item says it.
                 continue
-            parts = [part.items[0] if kind_of(part) == "Part_Ref" else part for part in reference.items]
-            owner = analysis._binding(routine.scope, parts[0]) if kind_of(parts[0]) == "Name" else None
-            if owner is None:
+            if access is not None and access.binding.rank and "element_field" not in access.binding.attributes \
+                    and "list" not in access.binding.attributes:
+                # So it does for an array that is a component of one object.
                 continue
-            dtype, rank, scope = str(owner.dtype), owner.rank, owner.declaring_scope or routine.scope
-            for part in parts[1:]:
-                member = member_of(analysis, scope, dtype, str(part).lower()) if kind_of(part) == "Name" else None
-                if member is None:
-                    break
-                typename = _TYPE.fullmatch(dtype.lower())
-                if rank and typename and re.match(r"(real|integer|logical|double|complex)", member[0]):
-                    found.add(f"{typename[1]}%{str(part).lower()}")
-                dtype, rank, scope = member[0], member[2], member[3]
+            found.update(name for name, _whole in _fields_reached(analysis, routine, reference))
     return sorted(found)
+
+
+def _fields_reached(analysis: SourceEffects, routine: Routine, reference: Base) -> list[tuple[str, bool]]:
+    """The numeric components that a reference goes through or ends in, each as ``type%component``.
+
+    With each comes whether it is an array that one object holds
+    (``flow%u``), and not a field of the elements of an array of objects
+    (``points(k)%flux``). The type of an array that one object holds is the
+    one that declares the component, so that a reference through an object
+    of a type that extends it says the same; a field of elements goes by the
+    type of the elements.
+    """
+    found: list[tuple[str, bool]] = []
+    parts = [part.items[0] if kind_of(part) == "Part_Ref" else part for part in reference.items]
+    owner = analysis._binding(routine.scope, parts[0]) if kind_of(parts[0]) == "Name" else None
+    if owner is None:
+        return found
+    dtype, rank, scope = str(owner.dtype), owner.rank, owner.declaring_scope or routine.scope
+    for part in parts[1:]:
+        member = member_of(analysis, scope, dtype, str(part).lower()) if kind_of(part) == "Name" else None
+        if member is None:
+            break
+        if (rank or member[2]) and re.match(r"(real|integer|logical|double|complex)", member[0]):
+            typename = _TYPE.fullmatch(dtype.lower())
+            # A field of elements goes by the type of the elements, as the entries that bind one say it.
+            declared = typename[1] if rank and typename else declaring_type(analysis, scope, dtype, str(part).lower())
+            if declared is not None and typename:
+                found.append((f"{declared}%{str(part).lower()}", not rank))
+        dtype, rank, scope = member[0], rank or member[2], member[3]
+    return found
 
 
 def _same_fields(analysis: SourceEffects, access: ComponentAccess) -> list[str]:
@@ -1331,7 +1384,8 @@ def _host_procedures(analysis: SourceEffects, selected: Collection[str]
             arrays, calls, elsewhere, written, released = {}, {"$opaque"}, set(), set(), set()
         outside: dict[str, _Outside] = {}
         for root, binding in arrays.items():
-            entity = root.rsplit("::", 1)[-1]
+            # An array of an object the procedure is handed is the object's: whoever hands it on names it.
+            entity = root.rsplit("::", 1)[-1].split("%", 1)[0]
             own = root.startswith(name + "::") or (root.startswith("argument::") and entity in routine.arguments)
             if own:
                 continue
@@ -2047,13 +2101,16 @@ def _alternative(outer: Sequence[tuple[int, int]]) -> dict[str, list[list[int]]]
 def _touched(arrays: Mapping[str, Binding], written: Collection[str], released: Collection[str],
              elsewhere: Collection[str]) -> list[dict[str, Any]]:
     return [{"name": binding.name, "resource": root, "type": binding.dtype, "kind": binding.kind,
-             "rank": binding.rank, "field": hasattr(binding, "component_object"),
+             # A field of the elements of an array of derived type stands strided through that array. An
+             # array that is a component of one object stands as any array does.
+             "rank": binding.rank, "field": "element_field" in binding.attributes,
              # All the code does with the array is pass it whole to procedures.
              "handed": root not in elsewhere,
              # What must hold for the array to exist when the statements start: for a field of the
              # elements of an array of derived type, of that array.
              **({"object": binding.component_object.name} if "element_field" in binding.attributes else {}),
-             "exists": sorted(_EXISTS[name] for name in getattr(binding, "component_object", binding).attributes
+             "exists": sorted(_EXISTS[name] for name in (
+                 binding.component_object if "element_field" in binding.attributes else binding).attributes
                               if name in _EXISTS),
              "access": "release" if root in released else "write" if root in written else "read"}
             for root, binding in sorted(arrays.items())]
@@ -2077,13 +2134,15 @@ class _ProcedureExport:
 
     def __init__(self, analysis: SourceEffects, directory: Path, host_procedure: Callable[[str], _HostRecord | None],
                  procedure: str, splitting: Collection[tuple[int, int]] | None = None, *, follow: bool = False,
-                 launching: Collection[str] = ()) -> None:
+                 launching: Collection[str] = (), asking: Collection[str] = ()) -> None:
         self.analysis, self.directory, self.host_procedure = analysis, directory, host_procedure
         self.procedure, self.routine, self.splitting = procedure, analysis.routines[procedure], splitting
         # A procedure that is followed, not selected: its nests are host code, no entries.
         self.follow = follow
         # The procedures in whose calls an entry may run (see ``_launching``).
         self.launching = launching
+        # The procedures whose statements ask the domain where they stand: the selected and the followed ones.
+        self.asking = asking
         self.entries, self.rejected, self.host_statements = [], [], []
         # The procedure's tree changes only for the while that _as_values passes elements as values and
         # _as_sections names parts of arrays.
@@ -2190,6 +2249,18 @@ class _ProcedureExport:
             for resource in _under_conditions(self.analysis, self.routine, selected) if len(loops) == len(nodes) else ():
                 if resource in records and "part" not in records[resource]:
                     records[resource]["conditional"] = True
+            # An array that one object holds as a component: host code may reach it through any object of
+            # the type, by whatever way.
+            for reference in (item for node in selected for item in walk(node, Data_Ref)):
+                try:
+                    access = component_access(self.analysis, self.routine.scope, reference)
+                except CompilationError:
+                    continue
+                if access is not None and access.binding.root in records and access.binding.rank \
+                        and "element_field" not in access.binding.attributes:
+                    for name, whole in _fields_reached(self.analysis, self.routine, reference):
+                        if whole:
+                            records[access.binding.root]["of"] = name
             for resource, access in _structure_fields(self.analysis, self.routine.scope, selected).items():
                 typename = _TYPE.fullmatch(str(access.root_binding.dtype).lower())
                 if resource not in records or typename is None:
@@ -2295,15 +2366,17 @@ class _ProcedureExport:
         """Look at what stands in a loop in its own right, where that is worth the host's running the loop.
 
         It is where a nest in the loop becomes an entry, or where the loop
-        calls procedures of the sources, whose statements are then looked at
-        where they stand. A loop with neither would only ask the domain for
-        its arrays in every iteration, down to every point: it is one piece
-        of host code. Returns False for it, with nothing recorded.
+        calls a procedure whose statements ask the domain where they stand
+        (a selected or a followed one). A loop with neither would only ask
+        the domain for its arrays in every iteration, down to every point:
+        it is one piece of host code. Returns False for it, with nothing
+        recorded.
         """
         marks = len(self.entries), len(self.rejected), len(self.host_statements)
         self.within(loop, outer)
         if len(self.entries) > marks[0] or any(
-                _called(self.analysis, self.routine, call) for call in walk(loop, (Call_Stmt, Part_Ref))):
+                name in self.asking for call in walk(loop, (Call_Stmt, Part_Ref))
+                for name in _called(self.analysis, self.routine, call)):
             return True
         del self.rejected[marks[1]:]
         del self.host_statements[marks[2]:]
@@ -2507,11 +2580,14 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
     followed, reaching, launching = followed_procedures(analysis, resolved_procedures) if follow else ([], [], set())
     temporaries: list[dict[str, Any]] = []
     host_procedure, host_procedures = _host_procedures(analysis, {*resolved_procedures, *followed})
+    asking = {*resolved_procedures, *followed}
     exports: list[_ProcedureExport] = []
     for procedure in resolved_procedures:
-        exports.append(_ProcedureExport(analysis, directory, host_procedure, procedure, launching=launching))
+        exports.append(_ProcedureExport(analysis, directory, host_procedure, procedure, launching=launching,
+                                        asking=asking))
         temporaries += _temporaries(analysis, analysis.routines[procedure], procedure)
-    exports += [_ProcedureExport(analysis, directory, host_procedure, procedure, follow=True, launching=launching)
+    exports += [_ProcedureExport(analysis, directory, host_procedure, procedure, follow=True, launching=launching,
+                                 asking=asking)
                 for procedure in followed]
     entries = [item for export in exports for item in export.entries]
     rejected = [item for export in exports for item in export.rejected]
@@ -2520,7 +2596,7 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
     def retry(procedure: str, first: int, last: int) -> dict[str, Any]:
         """The nests of a span that was exported as one entry, each as an entry of its own."""
         export = _ProcedureExport(analysis, directory, host_procedure, procedure, splitting={(first, last)},
-                                  launching=launching)
+                                  launching=launching, asking=asking)
         return {"source_inputs": analysis.sources, "entries": export.entries, "rejected": export.rejected,
                 "host_statements": export.host_statements}
 

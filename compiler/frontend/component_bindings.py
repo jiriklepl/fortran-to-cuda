@@ -165,6 +165,53 @@ def _typename(dtype: Base | str) -> str | None:
     return match.group(1) if match else None
 
 
+def _classname(dtype: Base | str) -> str | None:
+    match = re.fullmatch(r"class\s*\(\s*([a-z][a-z0-9_]*)\s*\)", str(dtype).lower())
+    return match.group(1) if match else None
+
+
+def array_components(analysis: SourceEffects, scope: Scope, owner: Binding, consumer_scope: Scope) -> list[Binding]:
+    """The arrays of numbers that a scalar object of derived type holds as components, to any depth.
+
+    Whoever is handed the object, or assigns it, may reach each of them: an
+    allocatable array of its own, or one of fixed size inside the object or
+    inside an object that is a component. Those behind a pointer or inside an
+    allocatable or array-valued component are not found this way.
+    """
+    found: list[Binding] = []
+
+    def visit(parent: Binding, defining: Scope, name: str, depth: int) -> None:
+        typename = _typename(parent.dtype) or (_classname(parent.dtype) if not depth else None)
+        schema = _schema(analysis, defining, typename) if typename else None
+        seen: set[int] = set()
+        while schema is not None and not schema.reason and id(schema.node) not in seen and depth < 4:
+            seen.add(id(schema.node))
+            for member in schema.members:
+                try:
+                    binding, inner = _field_binding(analysis, defining, parent, member, Fortran2003.Name(member),
+                                                    consumer_scope=consumer_scope, allocated=True)
+                except CompilationError:
+                    continue
+                binding.name = name + "%" + member
+                if binding.rank and binding.dtype in {"real", "integer", "logical"}:
+                    found.append(binding)
+                elif not binding.rank and _typename(binding.dtype):
+                    visit(binding, inner, binding.name, depth + 1)
+            schema = _schema(analysis, schema.scope, schema.parent) if schema.parent else None
+
+    if not owner.rank and not owner.attributes & {"pointer", "allocatable", "optional"}:
+        visit(owner, owner.declaring_scope or scope, owner.name, 0)
+    return found
+
+
+def declaring_type(analysis: SourceEffects, scope: Scope, dtype: Base | str, member: str) -> str | None:
+    """The name of the type that declares a component of a derived type: the type itself or one it extends."""
+    typename = _typename(dtype) or _classname(dtype)
+    schema = _schema(analysis, scope, typename) if typename else None
+    found = declaring(schema, member, lambda owner, name: _schema(analysis, owner, name)) if schema is not None else None
+    return found[0].name if found is not None else None
+
+
 def member_of(analysis: SourceEffects, scope: Scope, dtype: Base | str, member: str
               ) -> tuple[str, frozenset[str], int, Scope] | None:
     """A component of a derived type: its type, attributes and rank, and the scope that defines the type.
@@ -172,7 +219,7 @@ def member_of(analysis: SourceEffects, scope: Scope, dtype: Base | str, member: 
     None where the sources do not say. Unlike a binding, this is also there
     for a pointer or an allocatable component.
     """
-    typename = _typename(dtype)
+    typename = _typename(dtype) or _classname(dtype)
     schema = _schema(analysis, scope, typename) if typename else None
     found = declaring(schema, member, lambda owner, name: _schema(analysis, owner, name)) if schema is not None else None
     if found is None:
@@ -185,10 +232,21 @@ def member_of(analysis: SourceEffects, scope: Scope, dtype: Base | str, member: 
 
 
 def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, member: str, node: Base, *,
-                   consumer_scope: Scope) -> tuple[Binding, Scope]:
+                   consumer_scope: Scope, allocated: bool = False) -> tuple[Binding, Scope]:
+    """The binding of a component of ``parent``, and the scope that defines its type.
+
+    With ``allocated``, the component may be an allocatable array of numbers:
+    an array of its own, with a descriptor in the object, that is there or
+    not and has the bounds it was allocated with. Its binding says so like
+    that of any allocatable array.
+    """
     from compiler.frontend.source_effects import Binding
 
     typename = _typename(parent.dtype)
+    if typename is None and getattr(analysis, "element_fields", False) and not parent.rank \
+            and not hasattr(parent, "component_object"):
+        # A polymorphic dummy has the components of its declared type, whatever else its object holds.
+        typename = _classname(parent.dtype)
     schema = _schema(analysis, scope, typename) if typename else None
     if schema is None:
         raise CompilationError("source component type is unavailable or ambiguous: " + str(parent.dtype))
@@ -201,7 +259,8 @@ def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, membe
     flags = frozenset(str(item).split("(")[0].lower() for item in attributes)
     if (schema.private or "private" in flags) and consumer_scope.module != schema.scope.module:
         raise CompilationError("source component is private in its defining module: " + member)
-    if flags & {"pointer", "allocatable", "volatile", "asynchronous"}:
+    deferred = allocated and "allocatable" in flags and kind_of(dtype) == "Intrinsic_Type_Spec"
+    if flags & {"pointer", "volatile", "asynchronous"} or "allocatable" in flags and not deferred:
         raise ComponentStorageUnsupported("source component association or lifetime is uncertain: " + member)
     if kind_of(dtype) == "Intrinsic_Type_Spec":
         if str(dtype.items[0]).lower() not in {"real", "integer", "logical", "double precision"}:
@@ -222,6 +281,9 @@ def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, membe
     axes = tuple(children_of(shape))
     lowers: list[str] = []
     for axis in axes:
+        if deferred and kind_of(axis) == "Deferred_Shape_Spec":
+            lowers.append("1")
+            continue
         if kind_of(axis) != "Explicit_Shape_Spec":
             raise CompilationError("source component requires fixed explicit extents: " + member)
         lower, upper = axis.items
@@ -233,7 +295,7 @@ def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, membe
         if not fits_integer(lo) or not fits_integer(hi):
             raise CompilationError("source component bounds exceed supported INTEGER ABI: " + member)
         lowers.append(str(lo))
-    if len(axes) > 4:
+    if len(axes) > 4 or deferred and not axes:
         raise CompilationError("source component rank exceeds supported layout: " + member)
     inherited = parent.attributes & {"save", "target", "contiguous", "intent"}
     binding = Binding(str(node).lower(), parent.root + "%" + member, base, width, len(axes), parent.intent,
@@ -385,8 +447,10 @@ def _component_access(analysis: SourceEffects, scope: Scope, node: Base) -> Comp
             indices = tuple(children_of(part.items[1]))
         else:
             raise CompilationError("source component selector needs a fixed field path: " + str(node))
-        current, defining_scope = _field_binding(analysis, defining_scope, current, member, node,
-                                                consumer_scope=scope)
+        # The last component may be an allocatable array, where entries bind arrays by where they stand.
+        current, defining_scope = _field_binding(
+            analysis, defining_scope, current, member, node, consumer_scope=scope,
+            allocated=index == len(parts) - 1 and getattr(analysis, "element_fields", False))
         path.append(member)
     if indices and (not current.rank or len(indices) != current.rank):
         raise CompilationError("source component subscript rank differs from its declaration")

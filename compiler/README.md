@@ -563,9 +563,11 @@ Forms beyond plain array loops that are supported in selected procedures:
   each. Where none compiles, the loop is rejected as a whole, with the
   reasons of what it holds under `inside`, and its arrays go to the host
   once. The same holds of a loop in which no nest can be an entry to begin
-  with and that calls no procedure of the sources, such as loops over the
-  grid around a nest over a table of nine numbers: it is one piece of host
-  code, where the host running it would ask for its arrays at every point.
+  with and that calls no procedure whose statements ask for arrays
+  themselves (a selected or a followed one), such as loops over the grid
+  around a nest over a table of nine numbers, or around a function that is
+  called at every point: it is one piece of host code, where the host
+  running it would ask for its arrays at every point.
   Nests that share an entry are tried one by one in the same way when
   the entry does not compile: one of them may be all that stands in the way
   of the others. An array
@@ -645,6 +647,14 @@ Forms beyond plain array loops that are supported in selected procedures:
   however it is bound: a field bound as a part of what is kept, or across
   it, brings the kept copy back first and is kept as it is bound now, which
   the standard error says once per place.
+- **Arrays that one object holds.** `current%energy(k)`, for a scalar
+  variable of derived type and an array of numbers that is its component,
+  names an array of its own: one of fixed size inside the object, or an
+  allocatable one, which is there or not and has the bounds it was
+  allocated with. An entry binds it under the object's name, like any
+  array, also through a dummy of the type or a polymorphic dummy, whose
+  declared type has the component. A component behind a pointer, or in an
+  object that is an element of an array, is not bound this way.
 - **Procedures that a nest calls.** A nest that calls a procedure is an
   entry when the procedure's statements can be inlined into it (see the
   supported subset below). A variable of the procedure's module that the
@@ -869,6 +879,15 @@ is called, since the array it is associated with may be kept on the device
 under another name; the generated block asks the domain when it runs.
 A field of the elements of an array of derived type counts when an entry
 keeps it, and the array as a whole when entries keep one of its fields.
+An array that one object holds counts like any array, under the object's
+name: the statement asks for `current%energy`, or for the same array
+through the dummy it is handed. A statement that names the object as a
+whole (hands it to a procedure that is not looked into, reads it into
+another) takes every array the object holds, and one that assigns the
+object whole has the domain let go of them first, since the assignment may
+allocate them anew. An array of an object that is reached in a way no
+single array covers, such as `runs(i)%profiles%energy`, brings every value
+back where entries keep an array of that type and name.
 
 A host procedure that is called without being followed may use arrays it is
 not handed: module arrays, or variables of the calling procedure where it is

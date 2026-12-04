@@ -166,7 +166,8 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
         elif parameter["lower_bound_dimension"] is not None and parameter["resource"] in stand_ins:
             actual[parameter["name"]] = f"fort_low_{stand_ins[parameter['resource']]}({parameter['lower_bound_dimension']})"
         elif parameter["lower_bound_dimension"] is not None:
-            actual[parameter["name"]] = f"lbound({owner},{parameter['lower_bound_dimension']})"
+            # A field of the elements has the bounds of their array; an array that is a component, its own.
+            actual[parameter["name"]] = f"lbound({owner if element else name},{parameter['lower_bound_dimension']})"
         elif parameter["rank"]:
             handle = f"fort_handle_{parameter['name']}"
             actual[parameter["name"]] = handle
