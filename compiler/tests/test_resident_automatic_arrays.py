@@ -167,7 +167,7 @@ def test_a_step_with_an_automatic_array_a_shorter_reference_and_a_mask_becomes_e
     assert [record.get("lowered") for record in prepared["array_statements"]] == [True]
     text = (tmp_path / "prepared/sources/transport.f90").read_text()
     # The kept array is released where the bounds of a call differ, as a statement of the domain.
-    assert re.search(r"if \(any\(lbound\(az\) /= \[0\]\)[^\n]*\n\s*block\n(?:[^\n]*\n){2}\s*call resident%release_real\(az\)",
+    assert re.search(r"if \(any\(lbound\(az\) /= \[0\]\)[^\n]*\n\s*block\n(?:[^\n]*\n){2}\s*call resident%release\(az\)",
                      text)
     # The mask is bound as the words a default LOGICAL is stored in, and an entry reads a word for what it says.
     assert re.search(r"resident%bind_logical32\(open_face\b", text)

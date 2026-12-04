@@ -25,8 +25,11 @@ by nests that can, and a few host statements:
 A nest of at most ``DIRECT`` iterations skips the middle step: ``FINAL``
 threads take every ``FINAL``-th iteration. Nests that directly follow each
 other bring their values back in one trip, unless a later one reads what an
-earlier one accumulates. The original nest stays in place for the time the
-values are not on the device.
+earlier one accumulates. So do the nests over the arrays that loops around a
+nest choose (``do j``, ``do i``, ``do k = 1, size(faces(i, j)%points)``): the
+loops are written again, to start every array's nests before the one trip and
+to fold every array's values after it. The original nest stays in place for
+the time the values are not on the device.
 
 Maximum, minimum, integer sums and logical accumulation give the same result in
 any order, so such nests are rewritten wherever they are found. A sum of reals
@@ -67,7 +70,7 @@ import re
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
 
@@ -177,6 +180,7 @@ class _Lowered(TypedDict):
     setup: list[str]
     device: list[str]
     host: list[str]
+    bounds: list[str]
     declarations: list[str]
     infinity: bool
     on: str
@@ -202,6 +206,8 @@ class RewrittenReduction(_ReductionPlace):
 
     tag: str
     variables: list[str]
+    # The nest stands in loops that go from array to array, and the values of all the arrays come back at once.
+    listed: NotRequired[bool]
 
 
 ReductionRecord = KeptReduction | RewrittenReduction
@@ -354,8 +360,13 @@ def _over_one_array(nest: Base) -> Base:
         node = inner[0]
 
 
-def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str]) -> _Lowered:
-    """Text that replaces the nest, and the declarations it needs."""
+def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str], listed: bool = False) -> _Lowered:
+    """Text that replaces the nest, and the declarations it needs.
+
+    ``listed`` is for a nest that loops go around from array to array: its
+    final values go behind those of the arrays before it (``base``), into an
+    array that holds them for all the arrays.
+    """
     first, last = line_span(nest)
     original = lines[first - 1:last]
     indent = original[0][:len(original[0]) - len(original[0].lstrip())]
@@ -373,6 +384,11 @@ def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str]) -> _Low
         *(f"integer :: {tag}l{axis}, {tag}s{axis}, {tag}n{axis}, {copies[loop[0]]}"
           for axis, loop in enumerate(info.loops, 1)),
         *(f"{dtype} :: {copies[name]}" for name, dtype in info.temporaries.items())]
+    if listed:
+        declarations += [f"integer :: {tag}list, {tag}lists, {tag}base",
+                         f"integer(selected_int_kind(18)), allocatable, save :: {tag}wides(:)"]
+    # Where a final value stands in its array.
+    place = f"{tag}base + {tag}slot" if listed else f"{tag}slot"
     start: list[str] = []
     fold: list[str] = []
     merge: list[str] = []
@@ -383,8 +399,12 @@ def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str]) -> _Low
         accumulator, partial, final, identity = accumulators[name], f"{tag}p{index}", f"{tag}q{index}", f"{tag}i{index}"
         stored = "integer" if category == "logical" else dtype
         # A scalar that lives only inside a compiled nest is a one-byte logical there.
-        declarations += [f"{'logical(1)' if category == 'logical' else dtype} :: {accumulator}",
-                         f"{stored}, save, target :: {partial}({SLOTS}), {final}({FINAL})"]
+        declarations.append(f"{'logical(1)' if category == 'logical' else dtype} :: {accumulator}")
+        if listed:
+            declarations += [f"{stored}, save, target :: {partial}({SLOTS})",
+                             f"{stored}, allocatable, save :: {final}(:)"]
+        else:
+            declarations.append(f"{stored}, save, target :: {partial}({SLOTS}), {final}({FINAL})")
         if operator in {"max", "min"}:
             declarations.append(f"{dtype} :: {identity}")
             if category == "real":
@@ -395,24 +415,24 @@ def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str]) -> _Low
                 initial.append(f"{identity} = " + (f"-huge({name}) - 1" if operator == "max" else f"huge({name})"))
             start.append(f"{accumulator} = {identity}")
             fold.append(f"{accumulator} = {operator}({accumulator}, {partial}({tag}t))")
-            merge.append(f"{name} = {operator}({name}, {final}({tag}slot))")
+            merge.append(f"{name} = {operator}({name}, {final}({place}))")
         elif operator == "+":
             start.append(f"{accumulator} = 0")
             fold.append(f"{accumulator} = {accumulator} + {partial}({tag}t)")
-            merge.append(f"{name} = {name} + {final}({tag}slot)")
+            merge.append(f"{name} = {name} + {final}({place})")
         else:
             # A logical accumulates one way only: .or. can turn true, .and. can turn false.
             turned, rest = (".true.", ".false.") if operator == ".or." else (".false.", ".true.")
             test = "/= 0" if operator == ".or." else "== 0"
             start.append(f"{accumulator} = {rest}")
             fold.append(f"if ({partial}({tag}t) {test}) {accumulator} = {turned}")
-            merge.append(f"if ({final}({tag}slot) {test}) {name} = {turned}")
-        for target in (partial, final):
+            merge.append(f"if ({final}({place}) {test}) {name} = {turned}")
+        for target, element in ((partial, f"{tag}slot"), (final, place)):
             if category == "logical":
-                store.append((target, [f"if ({accumulator}) then", f"  {target}({tag}slot) = 1", "else",
-                                       f"  {target}({tag}slot) = 0", "end if"]))
+                store.append((target, [f"if ({accumulator}) then", f"  {target}({element}) = 1", "else",
+                                       f"  {target}({element}) = 0", "end if"]))
             else:
-                store.append((target, [f"{target}({tag}slot) = {accumulator}"]))
+                store.append((target, [f"{target}({element}) = {accumulator}"]))
 
     def put(depth: int, items: Iterable[str]) -> list[str]:
         return [indent + "  " * depth + item + "\n" for item in items]
@@ -440,9 +460,10 @@ def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str]) -> _Low
     # The directive is all this text says about the domain, so the nests read as plain Fortran.
     setup = put(0, [f"{tag}wide = -1", f"{tag}now = .false.", f"!$fort active({tag}now)",
                     f"if ({tag}compiled) then", f"  if ({tag}now) then"])
-    for axis, (_, lower, upper, step) in enumerate(info.loops, 1):
-        setup += put(2, [f"{tag}l{axis} = {lower}", f"{tag}s{axis} = {step}",
-                         f"{tag}n{axis} = max(0, (({upper}) - {tag}l{axis} + {tag}s{axis}) / {tag}s{axis})"])
+    bounds = [item for axis, (_, lower, upper, step) in enumerate(info.loops, 1) for item in (
+        f"{tag}l{axis} = {lower}", f"{tag}s{axis} = {step}",
+        f"{tag}n{axis} = max(0, (({upper}) - {tag}l{axis} + {tag}s{axis}) / {tag}s{axis})")]
+    setup += put(2, bounds)
     setup += put(2, [f"{tag}wide = " + " * ".join(
         [f"int({tag}n1, kind({tag}wide))", *(f"{tag}n{axis}" for axis in range(2, count + 1))])])
     setup += put(0, ["  end if", "end if",
@@ -471,7 +492,7 @@ def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str]) -> _Low
     header = line_span(required_part(nest, "Nonlabel_Do_Stmt"))[1] - first + 1
     host += [*original[:header], indent + "  !$fort host\n", *original[header:]]
     host += put(0, ["end if"])
-    return {"setup": setup, "device": device, "host": host, "declarations": declarations,
+    return {"setup": setup, "device": device, "host": host, "bounds": bounds, "declarations": declarations,
             "infinity": needs_infinity, "on": f"{tag}on", "indent": indent,
             "folded": [f"{tag}q{index}" for index in range(1, len(reductions) + 1)]}
 
@@ -942,6 +963,69 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
                 previous = line_span(nest)[1] + 1
             edits.append((first, last, replacement))
 
+        def around(outer: Base, nest: Base, info: _Nest) -> tuple[list[str], list[str]] | None:
+            """The DO and END DO lines of the loops that go from array to array around ``nest``, if they can be repeated.
+
+            They are written three times: to count the arrays, to run the
+            nest for each, and to take each array's values on the host.
+            """
+            (first, last), (inner_first, inner_last) = line_span(outer), line_span(nest)
+            head = [strip_inline_comment(line.rstrip("\n"))[0].rstrip() + "\n" for line in lines[first - 1:inner_first - 1]]
+            tail = [strip_inline_comment(line.rstrip("\n"))[0].rstrip() + "\n" for line in lines[inner_last:last]]
+            head, tail = [line for line in head if line.strip()], [line for line in tail if line.strip()]
+            if not head or len(head) != len(tail) or any(line.rstrip().endswith("&") for line in head) \
+                    or not all(re.match(r"(?i)\s*do\s+\w+\s*=", line) for line in head) \
+                    or not all(re.match(r"(?i)\s*end\s*do\s*$", line) for line in tail):
+                return None
+            # What the nest assigns must not decide which arrays the loops go to.
+            assigned = {*info.reductions, *info.temporaries}
+            if any(assigned & set(re.findall(r"\w+", line.lower())) for line in head):
+                return None
+            return head, tail
+
+        def emit_listed(outer: Base, part: _Lowered, tag: str, head: Sequence[str], tail: Sequence[str]) -> None:
+            """The replacement of loops around a nest: every array's nests first, then one trip for all their values."""
+            first, last = line_span(outer)
+            indent = part["indent"]
+            margin = lines[first - 1][:len(lines[first - 1]) - len(lines[first - 1].lstrip())]
+
+            def put(items: Iterable[str], nested: bool = True) -> list[str]:
+                return [(indent if nested else margin) + item + "\n" for item in items]
+
+            def loops(body: Sequence[str], first: Sequence[str] = ()) -> list[str]:
+                return [*head, *put([*first, f"{tag}list = {tag}list + 1"]), *body, *tail]
+
+            # Counting the arrays is the host's: no nest to try.
+            replacement = put([f"{tag}lists = 0", f"{tag}list = 0"], False) \
+                + loops(put([f"{tag}lists = {tag}list"]), ["!$fort host"])
+            for final in part["folded"]:
+                replacement += put([f"if (allocated({final})) then",
+                                    f"  if (size({final}) < {FINAL} * {tag}lists) then",
+                                    f"    !$fort release({final})",
+                                    f"    deallocate({final})",
+                                    "  end if",
+                                    "end if",
+                                    f"if (.not. allocated({final})) allocate({final}(max(1, {FINAL} * {tag}lists)))"],
+                                   False)
+            replacement += put([f"if (allocated({tag}wides)) then",
+                                f"  if (size({tag}wides) < {tag}lists) deallocate({tag}wides)",
+                                "end if",
+                                f"if (.not. allocated({tag}wides)) allocate({tag}wides(max(1, {tag}lists)))",
+                                f"{tag}list = 0", f"{tag}base = 0"], False)
+            # The values of one array stand behind those of the arrays before it, so that what the device wrote
+            # of the array of final values is one piece.
+            advance = put([f"if ({tag}on) {tag}base = {tag}base + {tag}last"])
+            replacement += loops([*part["setup"], *put([f"{tag}wides({tag}list) = {tag}wide"]), *part["device"], *advance])
+            replacement += put([f"!$fort observe({', '.join(part['folded'])}) if({tag}base > 0)",
+                                f"{tag}list = 0", f"{tag}base = 0"], False)
+            replacement += loops([*put([f"{tag}wide = {tag}wides({tag}list)",
+                                        f"{tag}on = {tag}wide > 0 .and. {tag}wide <= huge({tag}total)",
+                                        f"if ({tag}on) then", *("  " + item for item in part["bounds"]),
+                                        f"  {tag}total = int({tag}wide)", f"  {tag}last = min({FINAL}, {tag}total)",
+                                        "end if"]),
+                                  *part["host"], *advance])
+            edits.append((first, last, replacement))
+
         for run, inside in runs(execution):
             group: list[tuple[Base, _Nest, _Lowered]] = []
             accumulated: set[str] = set()
@@ -976,13 +1060,25 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
                     emit(group)
                     group, accumulated = [], set()
                 number += 1
-                part = _lowered(nest, info, number, lines)
-                group.append((nest, info, part))
-                accumulated |= set(info.reductions)
+                repeated = around(outer, nest, info) if nest is not outer else None
+                part = _lowered(nest, info, number, lines, listed=repeated is not None)
                 declarations += part["declarations"]
                 uses_infinity |= part["infinity"]
                 lowered = True
-                records.append({**record, "tag": f"fort_red{number}_", "variables": sorted(info.reductions)})
+                rewritten: RewrittenReduction = {**record, "tag": f"fort_red{number}_",
+                                                 "variables": sorted(info.reductions)}
+                records.append(rewritten)
+                if repeated is not None:
+                    # The loops around the nest are rewritten with it: the nest of each array runs before any
+                    # value is asked for.
+                    if group:
+                        emit(group)
+                    group, accumulated = [], set()
+                    emit_listed(outer, part, f"fort_red{number}_", *repeated)
+                    rewritten["listed"] = True
+                    continue
+                group.append((nest, info, part))
+                accumulated |= set(info.reductions)
             if group:
                 emit(group)
         if lowered:

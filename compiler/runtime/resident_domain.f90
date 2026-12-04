@@ -112,7 +112,9 @@ module fort_resident_domain
     procedure :: host_done
     procedure :: release_real32
     procedure :: release_real64
+    procedure :: release_integer32
     generic :: release_real => release_real32, release_real64
+    generic :: release => release_real32, release_real64, release_integer32
     procedure :: acquire_work_real32_3
     procedure :: acquire_work_real64_3
     generic :: acquire_work_real_3 => acquire_work_real32_3, acquire_work_real64_3
@@ -1031,30 +1033,35 @@ contains
   subroutine release_real32(self, values)
     class(resident_domain), intent(inout) :: self
     real(c_float), target, intent(in) :: values(..)
-    logical, allocatable :: shares(:)
-    integer :: i
     if (.not. self%active) return
     if (size(values)==0) return
-    ! The owner proves the values dead (temporary storage, not a publication): retire waits for queued
-    ! users without downloading the dead result. What is kept of parts of the array goes with it.
-    shares=sharing(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t))
-    if (any(shares .and. self%storage%persistent)) error stop 'persistent storage retired through a borrowed view'
-    do i=1,size(shares)
-      if (shares(i)) call resident_require(fort_scope_retire_v1(self%context,self%storage(i)%handle))
-    enddo
-    self%storage=pack(self%storage,.not. shares)
+    call retire_storage(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t))
   end subroutine
 
   subroutine release_real64(self, values)
     class(resident_domain), intent(inout) :: self
     real(c_double), target, intent(in) :: values(..)
-    logical, allocatable :: shares(:)
-    integer :: i
     if (.not. self%active) return
     if (size(values)==0) return
+    call retire_storage(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t))
+  end subroutine
+
+  subroutine release_integer32(self, values)
+    class(resident_domain), intent(inout) :: self
+    integer(c_int32_t), target, intent(in) :: values(..)
+    if (.not. self%active) return
+    if (size(values)==0) return
+    call retire_storage(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t))
+  end subroutine
+
+  subroutine retire_storage(self, address, count)
+    class(resident_domain), intent(inout) :: self
+    integer(c_int64_t), intent(in) :: address, count
+    logical, allocatable :: shares(:)
+    integer :: i
     ! The owner proves the values dead (temporary storage, not a publication): retire waits for queued
     ! users without downloading the dead result. What is kept of parts of the array goes with it.
-    shares=sharing(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t))
+    shares=sharing(self,address,count)
     if (any(shares .and. self%storage%persistent)) error stop 'persistent storage retired through a borrowed view'
     do i=1,size(shares)
       if (shares(i)) call resident_require(fort_scope_retire_v1(self%context,self%storage(i)%handle))

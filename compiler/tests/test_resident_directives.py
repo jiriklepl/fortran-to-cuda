@@ -114,7 +114,7 @@ def test_observe_brings_one_field_of_an_array_of_derived_type_back():
 
 def test_release_retires_temporaries_without_bringing_them_back():
     block, _ = expand("!$fort release(tmp, work)")
-    assert "if (resident%active) then\n    call resident%release_real(tmp)\n    call resident%release_real(work)\n  endif" in block
+    assert "if (resident%active) then\n    call resident%release(tmp)\n    call resident%release(work)\n  endif" in block
 
 
 @pytest.mark.parametrize(("line", "message"), [

@@ -184,20 +184,41 @@ end module walls
 """
 
 
-def test_loops_that_only_choose_the_array_stay_around_the_sum_over_it():
+def test_loops_that_only_choose_the_array_run_every_sum_before_the_values_come_back():
     text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
-    assert [(record["procedure"], record["variables"]) for record in records] == [
-        ("walls::through", ["total"]), ("walls::whole", ["total"])]
+    assert [(record["procedure"], record["variables"], record.get("listed", False)) for record in records] == [
+        ("walls::through", ["total"], True), ("walls::whole", ["total"], False)]
     through = text[text.index("function through"):text.index("end function through")]
     # Each element of faces has a list of its own: the host goes from list to list, and the sum over one list
-    # is what the device takes, once for each.
-    order = ["do j = 1, 2\n", "do i = 1, 6\n", "fort_red1_wide = -1\n",
+    # is what the device takes, once for each. The loops are written three times: they count the lists, they
+    # start the sum of each, and after one trip for the values of all of them they add each list's values.
+    assert through.count("do j = 1, 2\n      do i = 1, 6\n") == 3
+    order = ["fort_red1_lists = fort_red1_list\n",
+             "if (.not. allocated(fort_red1_q1)) allocate(fort_red1_q1(max(1, 256 * fort_red1_lists)))\n",
+             "fort_red1_wide = -1\n",
              "fort_red1_n1 = max(0, ((SIZE(faces(i, j) % points)) - fort_red1_l1 + fort_red1_s1) / fort_red1_s1)\n",
+             "fort_red1_wides(fort_red1_list) = fort_red1_wide\n",
              "fort_red1_a1 = fort_red1_a1 + faces(i, j)%points(fort_red1_v_k)%flux\n",
-             "!$fort observe(fort_red1_q1) if(fort_red1_on)\n", "total = total + fort_red1_q1(fort_red1_slot)\n",
-             "      end do\n    end do\n"]
+             # The values of a list stand behind those of the lists before it.
+             "fort_red1_q1(fort_red1_base + fort_red1_slot) = fort_red1_a1\n",
+             "if (fort_red1_on) fort_red1_base = fort_red1_base + fort_red1_last\n",
+             "!$fort observe(fort_red1_q1) if(fort_red1_base > 0)\n",
+             "fort_red1_wide = fort_red1_wides(fort_red1_list)\n",
+             "total = total + fort_red1_q1(fort_red1_base + fort_red1_slot)\n",
+             "!$fort publish if(fort_red1_wide /= 0)\n"]
     assert [through.index(line) for line in order] == sorted(through.index(line) for line in order)
+    assert through.count("!$fort observe") == 1
+    assert "REAL(KIND = 8), allocatable, save :: fort_red1_q1(:)" in through
     assert "fort_red1_v_i" not in through
+    # A larger table gets a larger array; the old one is released first.
+    assert "        !$fort release(fort_red1_q1)\n        deallocate(fort_red1_q1)\n" in through
+    # Loops whose bounds the nest's own sum decides cannot be counted before it: they stay around the nest.
+    decided = LISTED.replace("do j = 1, 2\n      do i = 1, 6\n        do k = 1, size(faces(i, j)%points)",
+                             "do j = 1, 2\n      do i = 1, int(total) + 1\n        do k = 1, size(faces(i, j)%points)")
+    text, records = lower_reductions(decided, ["walls::through"])
+    assert "listed" not in records[0]
+    assert "!$fort observe(fort_red1_q1) if(fort_red1_on)\n" in text
+    text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
     # The loops over one array of two dimensions are one nest, as before.
     whole = text[text.index("function whole"):text.index("end function whole")]
     assert "do i = 1, size(plain, 2)" not in whole[:whole.index("!$fort publish")]

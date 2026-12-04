@@ -141,7 +141,7 @@ def _generate(name: str, names: Sequence[str], clauses: Mapping[str, str | None]
         return _block(indent, [f"{names[0]} = {this}%active"])
     if name == "release":
         return _block(indent, [f"if ({this}%active) then",
-                                       *(f"  call {this}%release_real({item})" for item in names), "endif"])
+                                       *(f"  call {this}%release({item})" for item in names), "endif"])
     handles = "fort_observed"
     arrays = [item for item in names if not _FIELD.match(item)]
     binds = [f"  {handles}({index}) = {this}%bind({item}, lbound({item}), .true., origin='{origin}::{item.lower()}')"

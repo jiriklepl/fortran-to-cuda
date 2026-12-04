@@ -381,9 +381,15 @@ Forms beyond plain array loops that are supported in selected procedures:
   `reduction` directive. `prepared.json` lists every such nest under
   `reductions`, with `compiled` or the `reason` it stays on the host. Where
   the outer loops of a nest only choose the array that the inner loop goes
-  over (`do j`, `do i`, `do k = 1, size(faces(i, j)%points)`), they stay as
-  they are and the sum is rewritten for each list, under the directive of
-  the whole nest. A nest
+  over (`do j`, `do i`, `do k = 1, size(faces(i, j)%points)`), they stay
+  the host's and the sum is rewritten for each list, under the directive of
+  the whole nest. The loops are then written three times: they count the
+  lists, they start the nests of every list, and, after one trip for the
+  values of all the lists (`listed` in the record), they fold each list's
+  values in the order of the source. The values of a list stand behind those
+  of the lists before it in one array that the procedure keeps. Loops whose
+  bounds name what the nest assigns stay once around it, with a trip for
+  each list. A nest
   that also writes array elements, calls a subroutine, has more iterations
   than a default integer counts, or whose rewritten form the compiler rejects,
   stays on the host; in the last two cases the device values are published
