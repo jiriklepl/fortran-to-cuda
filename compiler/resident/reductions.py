@@ -82,7 +82,7 @@ from compiler.resident.procedures import (
     procedures_of,
     renamed_lines,
 )
-from compiler.scopes.segments import REDUCTION_LINE, parse_license
+from compiler.scopes.segments import REDUCTION_LINE, collapsed_loops, parse_license
 
 from .anchors import strip_inline_comment
 
@@ -677,6 +677,187 @@ def lower_element_sums(text: str, procedures: Iterable[str]) -> tuple[str, list[
             heading = line_span(heading_of(scope.node))[0]
             indent = " " * (len(lines[heading - 1]) - len(lines[heading - 1].lstrip()) + 2)
             edits.append((after + 1, after, [indent + item + "\n" for item in declarations]))
+    for first, last, replacement in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
+        lines[first - 1:last] = replacement
+    return "".join(lines), records
+
+
+class IterationSums(TypedDict):
+    """A loop at ``line`` each of whose iterations sums into the scalars ``sums``, which the device now sums in parts."""
+
+    procedure: str
+    line: int
+    sums: list[str]
+
+
+def _iteration_sums(loop: Base, scope: Procedure, lines: Sequence[str]
+                    ) -> tuple[tuple[str, ...], Base, dict[str, tuple[Base, str]], list[Base]] | None:
+    """What makes a loop one whose iterations each sum a nest's terms into scalars; None for any other loop.
+
+    Returns the loop's variable and bounds, the nest that sums, by scalar the
+    statement that gives it its first value and its type, and the statements
+    after the nest.
+    """
+    control = required_part(loop, "Nonlabel_Do_Stmt").items[1]
+    if control is None or control.items[1] is None:
+        return None
+    variable, limits = control.items[1]
+    header = (str(variable).lower(), *(str(limit) for limit in limits), *(["1"] if len(limits) == 2 else []))
+    body = [item for item in loop.content if kind_of(item) not in {"Comment", "Nonlabel_Do_Stmt", "End_Do_Stmt"}]
+    nests = [index for index, item in enumerate(body) if kind_of(item) == "Block_Nonlabel_Do_Construct"]
+    if len(nests) != 1 or not nests[0] or collapsed_loops(strip_inline_comment(lines[line_span(loop)[0] - 1].rstrip("\n"))[1]) > 1:
+        return None
+    first, nest, after = body[:nests[0]], body[nests[0]], body[nests[0] + 1:]
+    # The nest holds loops, conditions and sums, and assigns nothing else.
+    sums: dict[str, list[Base]] = {}
+    opening = line_span(nest)[0]
+    for node in walk(nest):
+        kind = kind_of(node)
+        if kind == "Comment":
+            if re.match(r"\s*!\$", str(node)) and node.item is not None and node.item.span[0] > opening:
+                return None
+        elif (kind.endswith("_Stmt") and kind not in _STATEMENTS) or (
+                kind == "Nonlabel_Do_Stmt" and (node.items[1] is None or node.items[1].items[1] is None)):
+            return None
+        elif kind == "Assignment_Stmt":
+            if kind_of(node.items[0]) != "Name":
+                return None
+            sums.setdefault(str(node.items[0]).lower(), []).append(node)
+    counts: dict[str, int] = {}
+    for name in names_in(nest):
+        counts[name] = counts.get(name, 0) + 1
+    assigned = {header[0], *sums, *(str(item.items[1].items[1][0]).lower() for item in walk(nest)
+                                   if kind_of(item) == "Nonlabel_Do_Stmt")}
+    found: dict[str, tuple[Base, str]] = {}
+    for statement in first:
+        # Before the nest stands the first value of each sum, which is the same for every term's order.
+        name = str(statement.items[0]).lower() if kind_of(statement) == "Assignment_Stmt" \
+            and kind_of(statement.items[0]) == "Name" else None
+        declaration = next((item for item in (_declaration(name, part) for part in (scope.node, *scope.hosts))
+                            if item is not None), None) if name is not None else None
+        if name is None or name not in sums or name in found or declaration is None or declaration[2] \
+                or _category(declaration[0]) not in {"real", "integer"} or declaration[1] \
+                or set(names_in(statement.items[2])) & assigned:
+            return None
+        found[name] = (statement, declaration[0])
+    if set(found) != set(sums) or not found or any(name in header[1:] for name in assigned) or any(
+            set(names_in(limit)) & assigned for limit in limits):
+        return None
+    # The nest has a loop to spare: one that can run its iterations at once around the innermost.
+    if len(_prefix(nest, set(sums))[0]) < 2:
+        return None
+    for name, statements in sums.items():
+        if counts[name] != 2 * len(statements) or not all(_operator(statement, name) == "+" for statement in statements):
+            return None
+    return header, nest, found, after
+
+
+def lower_iteration_sums(text: str, procedures: Iterable[str]) -> tuple[str, list[IterationSums]]:
+    """Let the device sum in parts what each iteration of a loop sums into a scalar, in the selected procedures.
+
+    A profile of a field is a sum over each of its planes::
+
+        do k = 1, nz
+          s = 0
+          do j = 1, ny
+            do i = 1, nx
+              if (inside(i,j,k)) s = s + u(i,j,k)
+            end do
+          end do
+          profile(k) = s
+        end do
+
+    The source adds the terms of a plane in the order of its loops, which
+    one thread of the device would have to do for each plane. The loop
+    becomes three, with the sums of all iterations in an array that the
+    procedure saves::
+
+        do k = 1, nz
+          sums(k) = 0
+        end do
+        !$fort reduction(+: sums)
+        do k = 1, nz
+          do j = 1, ny
+            do i = 1, nx
+              if (inside(i,j,k)) sums(k) = sums(k) + u(i,j,k)
+            end do
+          end do
+        end do
+        do k = 1, nz
+          s = sums(k)
+          profile(k) = s
+        end do
+
+    and the second is then summed like any nest that sums into the elements
+    of an array (see ``lower_element_sums``): the terms of each innermost
+    loop first, then those sums. That is not the order of the source: the
+    last bits of a sum can differ from those of the host's, as they do
+    between two orders of any sum. It is done for a loop that holds, in this
+    order, the first values of the sums, one nest of at least two loops that
+    only adds to them (under conditions or not), and whatever uses them.
+    Returns the new text and a record per loop.
+    """
+    lines = text.splitlines(keepends=True)
+    patterns = [pattern.lower() for pattern in procedures]
+    if not holds_selected(text, patterns):
+        return text, []
+    edits: list[tuple[int, int, list[str]]] = []
+    records: list[IterationSums] = []
+    number = 0
+    for scope in procedures_of(parse_fortran(text)):
+        execution = part_of(scope.node, "Execution_Part")
+        if execution is None or not any(fnmatchcase(scope.qualified, pattern) for pattern in patterns):
+            continue
+        declarations: list[str] = []
+        for loop in walk(execution):
+            if kind_of(loop) != "Block_Nonlabel_Do_Construct":
+                continue
+            first, last = line_span(loop)
+            stated = first - 2
+            while stated >= 0 and not lines[stated].strip():
+                stated -= 1
+            if any(start <= first <= end for start, end, _ in edits) or (stated >= 0 and REDUCTION_LINE.match(lines[stated])) \
+                    or not re.match(r"(?i)\s*do\b", lines[first - 1]) or not re.match(r"(?i)\s*end\s*do\b", lines[last - 1]):
+                continue
+            found = _iteration_sums(loop, scope, lines)
+            if found is None:
+                continue
+            (variable, lower, upper, _step), nest, sums, after = found
+            indent = lines[first - 1][:len(lines[first - 1]) - len(lines[first - 1].lstrip())]
+            names = {name: f"fort_acc{number + index}" for index, name in enumerate(sorted(sums), 1)}
+            number += len(names)
+            start, end = line_span(nest)
+            body: list[str] = []
+            for line in lines[start - 1:end]:
+                code, comment = strip_inline_comment(line.rstrip("\n"))
+                for name, array in names.items():
+                    code = re.sub(rf"(?i)(?<![\w%]){re.escape(name)}(?!\w)", f"{array}({variable})", code)
+                body.append(code + comment + "\n")
+            setup: list[str] = []
+            for name, array in names.items():
+                declarations.append(f"{sums[name][1]}, allocatable, save :: {array}(:)")
+                setup += [f"if (allocated({array})) then",
+                          f"  if (lbound({array}, 1) > min({lower}, {upper}) .or. ubound({array}, 1) < max({lower}, {upper})) then",
+                          f"    !$fort release({array})",
+                          f"    deallocate({array})",
+                          "  end if",
+                          "end if",
+                          f"if (.not. allocated({array})) allocate({array}(min({lower}, {upper}):max({lower}, {upper})))"]
+            given = [f"{indent}  {array}({variable}) = {sums[name][0].items[2]}\n" for name, array in names.items()]
+            taken = [f"{indent}  {name} = {array}({variable})\n" for name, array in names.items()]
+            rest = lines[line_span(after[0])[0] - 1:line_span(after[-1])[1]] if after else []
+            edits.append((first, last, [
+                *(indent + line + "\n" for line in setup),
+                lines[first - 1], *given, lines[last - 1],
+                f"{indent}!$fort reduction(+: {', '.join(names.values())})\n",
+                lines[first - 1], *body, lines[last - 1],
+                lines[first - 1], *taken, *rest, lines[last - 1]]))
+            records.append({"procedure": scope.qualified, "line": first, "sums": sorted(sums)})
+        if declarations:
+            place = declarations_end(scope.node)
+            heading = line_span(heading_of(scope.node))[0]
+            margin = " " * (len(lines[heading - 1]) - len(lines[heading - 1].lstrip()) + 2)
+            edits.append((place + 1, place, [margin + item + "\n" for item in declarations]))
     for first, last, replacement in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
         lines[first - 1:last] = replacement
     return "".join(lines), records

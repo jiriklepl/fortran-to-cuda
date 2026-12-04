@@ -17,7 +17,7 @@ does.
 | Directory | Application | Source trees it needs |
 | --- | --- | --- |
 | `cdu/` | The zonal momentum advection kernel of ELMM (four OpenMP loop nests), with a driver that times it | none: its sources are here |
-| `elmm/` | ELMM, a large-eddy simulation of the atmospheric boundary layer: 69 sources, about 270 entries | pinned ELMM, PoisFFT and VkFFT checkouts, and the `poisson-solver` submodule |
+| `elmm/` | ELMM, a large-eddy simulation of the atmospheric boundary layer: 69 sources, about 420 entries | pinned ELMM, PoisFFT and VkFFT checkouts, and the `poisson-solver` submodule |
 | `polybench/` | PolyBench/Fortran 1.0: 30 programs, one kernel each, described by a generator | the suite's archive, pinned by its sha256 |
 
 Every build writes two executables, both compiled with the compiler's numerical
@@ -103,8 +103,10 @@ What the description contains:
   and the fourth-order advection; there nothing travels within a step. In
   ELMM's convective boundary layer example (temperature, moisture, the
   Vreman model, the wall model with buoyancy) the stages of a step stay on
-  the device too; its profile diagnostics and its frames read their fields
-  on the host once a step.
+  the device too, and so do the plane sums of its profile diagnostics. The
+  device takes each plane's sum in parts, so the last bits of a profile can
+  differ from the native run's. Its frames, and four loops of the stress
+  profiles over wall points, read their fields on the host once a step.
   Another configuration pays for what its host code moves; the audit of the
   preparation says which statements to select for it. The procedures of the
   scalars (temperature, moisture, passive scalars) are selected as well. A

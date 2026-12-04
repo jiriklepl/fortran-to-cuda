@@ -154,6 +154,12 @@ procedures = ["*::timesteplength::get_u_dx_max", "*::groundustar", "*::groundust
 label = "outputs"
 procedures = [
     "*::outtstep",
+    "*::stressprofiles",
+    "*::fluxsgsprofiles",
+    "*::temperaturefluxsgsprofile",
+    "*::moisturefluxsgsprofile",
+    "*::scalarfluxsgsprofile",
+    "*::blprofiles",
     "*::savevtkframes",
     "*::savesurfaceframes",
     "*::savestaggeredframes",

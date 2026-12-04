@@ -593,6 +593,23 @@ Forms beyond plain array loops that are supported in selected procedures:
   entry without the first that makes it one. A branch that calls what may
   come to an entry is never taken out: the host runs the loop around it.
 
+- **Sums that each iteration of a loop takes.** A profile of a field is a sum
+  over each of its planes: a loop over the levels that sets a scalar to
+  zero, adds the terms of a nest to it, and stores it. The source adds the
+  terms of a plane in the order of its loops, which one thread of the device
+  would have to do for each plane. Such a loop is written as three: one that
+  sets the sums of all its iterations, kept in an array, one nest that adds
+  the terms to them, and one that does what the loop does with each sum.
+  The nest is then summed like any nest that sums into the elements of an
+  array (`lower_element_sums`, above): the terms of each
+  innermost loop by a thread of its own, then those sums. That is another
+  order than the source's, here without the source having left it free: the
+  last bits of such a sum can differ from the native program's, as between
+  two orders of any sum. `prepared.json` lists the loops under
+  `iteration_sums`. A loop is taken that holds, in this order, the first
+  values of its sums, one nest of at least two loops that only adds to them,
+  and whatever uses them.
+
 - **Nests that are independent for some values of their scalars.** Whether two
   iterations of a nest touch the same element can depend on integer values
   the nest starts with: a halo copy whose two sides meet in a grid of one
