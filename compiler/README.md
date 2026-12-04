@@ -244,7 +244,11 @@ A selection names procedures as `module::name` or by a glob over such names.
 An internal procedure is `module::host::name`, an external procedure (one
 that stands in no module) is `$external::name`, and a main program is
 `$program::name`, given exactly; a procedure inside it is
-`$program::name::inner`. The arrays of a main program live as long as
+`$program::name::inner`. A name that begins with none of these stands for its
+procedure wherever that is: `diffuse` and `host::inner` are `*::diffuse` and
+`*::host::inner`, or the procedure of that name in the main program. An
+application that moves its procedures between modules keeps its selection
+that way. The arrays of a main program live as long as
 the run, like a module's. The array dummies of an external procedure are bound
 as they are passed: they get no `TARGET` attribute, which its callers could
 not learn without an interface.

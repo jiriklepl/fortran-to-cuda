@@ -10,6 +10,7 @@ to add; ``compiler.resident.build`` turns that into executables.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
@@ -27,7 +28,7 @@ from compiler.resident.directives import expand_directives
 from compiler.resident.helpers import prepare_helpers
 from compiler.resident.inlining import InlineRecord, inline_calls
 from compiler.resident.private_arrays import expand_private_arrays
-from compiler.resident.procedures import holds_selected, integer_variables, procedures_of
+from compiler.resident.procedures import holds_selected, integer_variables, procedures_of, unit_names
 from compiler.resident.reductions import (
     LOWERED_NESTS,
     lower_element_sums,
@@ -118,7 +119,9 @@ class Selection:
 
     ``procedures`` are ``module::name`` values or globs over them; an internal
     procedure is ``host::name`` after its host's name, an external procedure
-    ``$external::name``. ``minimum_nests`` is the number of source loop nests that
+    ``$external::name``. A pattern that begins with none of these, ``name`` or
+    ``host::name``, names its procedure in whichever module it stands, like
+    ``*::name``. ``minimum_nests`` is the number of source loop nests that
     must end up compiled; fewer is an error, so lost coverage is not silent.
     With ``native_rejections`` off, a nest the compiler rejects is left exactly
     as it is, for code the activation condition makes unreachable. ``assume``
@@ -379,6 +382,27 @@ class _Sources:
         return found
 
 
+def _qualified(name: str, units: Collection[str], programs: Mapping[str, str], elsewhere: str) -> str:
+    """A procedure's pattern over qualified names, of which ``units`` are the first parts (see ``unit_names``).
+
+    A pattern that does not begin with one of them names its procedure
+    wherever it stands: ``name`` and ``host::internal`` are ``*::name`` and
+    ``*::host::internal``. Where only a main program holds a procedure of
+    that name, they are what the program calls them (``programs``: the text
+    of each after its PROGRAM statement; ``elsewhere``: all other text).
+    """
+    first, separator, _ = name.lower().partition("::")
+    if separator and (first in units or any(mark in first for mark in "*?[")):
+        return name
+    declared = re.compile(rf"(?im)^[ \t]*(?:[a-z]+[ \t]+)*(?:subroutine|function)[ \t]+{re.escape(first)}\b")
+    for program, body in programs.items():
+        if first == program:
+            return "$program::" + name
+        if declared.search(body) and not declared.search(elsewhere):
+            return f"$program::{program}::{name}"
+    return "*::" + name
+
+
 def _specialized(sources: _Sources, selection: Selection, constants: Mapping[str, int]) -> None:
     """Give the selected procedures their versions for the selection's assumed conditions."""
     by_source: dict[Path, list[str]] = {}
@@ -535,6 +559,24 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     labels = [selection.label for selection in project.selections]
     if len(set(labels)) != len(labels):
         raise ValueError("Selections need distinct labels")
+    # The names of the selections, as the patterns over qualified names they stand for.
+    units: set[str] = set()
+    programs: dict[str, str] = {}
+    elsewhere: list[str] = []
+    for source in project.sources:
+        text = source.read_text(errors="replace")
+        units |= unit_names(text)
+        program = re.search(r"(?im)^[ \t]*program[ \t]+([a-z_]\w*)", text)
+        if program is not None:
+            programs[program.group(1).lower()] = text[program.end():]
+        elsewhere.append(text if program is None else text[:program.start()])
+
+    def qualified(names: Iterable[str]) -> tuple[str, ...]:
+        return tuple(_qualified(name, units, programs, "\n".join(elsewhere)) for name in names)
+
+    project = replace(project, selections=tuple(
+        replace(selection, procedures=qualified(selection.procedures), inline=qualified(selection.inline))
+        for selection in project.selections))
     patterns = [name.lower() for selection in project.selections for name in selection.procedures]
     configured = configure_sources(project.sources, patterns, directory / "configured", fortran=fortran,
                                    defines=project.defines, include=project.include)

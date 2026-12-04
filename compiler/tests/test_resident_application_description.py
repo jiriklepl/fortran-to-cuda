@@ -14,6 +14,7 @@ from compiler.resident import build as resident_build
 from compiler.resident.__main__ import main
 from compiler.resident.application import Edit, _sources, apply_edit, load, prepare, snapshot_inputs
 from compiler.resident.build import compiler_path, configure_and_compile
+from compiler.resident.project import _qualified
 from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -192,6 +193,24 @@ end program scale
         main([str(describe("$program::scale::twice")), "--output", str(tmp_path / "again"),
               "--fortran", required_fortran(), "--build-prepared", "--compare", str(tmp_path / "prepared")])
     assert capsys.readouterr().err == "error: Only a preparation is compared with an earlier one\n"
+
+
+def test_a_name_stands_for_the_qualified_names_of_its_procedure():
+    units = {"$program", "$external", "walls"}
+    programs = {"box": "contains\n  subroutine report(a)\n  pure function mean(a)\n"}
+    elsewhere = "module walls\ncontains\nsubroutine stress(a)\ncontains\nsubroutine face(a)\nsubroutine mean(a)\n"
+
+    def qualified(name):
+        return _qualified(name, units, programs, elsewhere)
+
+    # Whichever module holds it, and whichever procedure holds its host.
+    assert (qualified("Stress"), qualified("stress::face")) == ("*::Stress", "*::stress::face")
+    # A name that begins with a module, a pattern or what stands for no module is taken as it is.
+    for name in ("walls::stress", "walls::*", "*::face", "$external::solve", "$program::box::report"):
+        assert qualified(name) == name
+    # The main program itself, and a procedure that only the main program holds.
+    assert (qualified("box"), qualified("report")) == ("$program::box", "$program::box::report")
+    assert qualified("mean") == "*::mean"
 
 
 def test_a_compiler_is_a_path_or_a_name_looked_up_on_path_as_a_shell_would(tmp_path, monkeypatch):
