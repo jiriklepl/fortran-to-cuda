@@ -29,7 +29,15 @@ from compiler.ir import CompilationError
 from compiler.ir.integers import INTEGER_MAX, fits_integer, integer_text
 from compiler.scopes.constant_parameters import integer_constant, outline_constants
 from compiler.scopes.numerical import LOGICAL_TYPES, NUMERIC_TYPES, Parameter
-from compiler.scopes.segments import Group, directive, fortran_lines, grouped_nodes, private_names, statement_span
+from compiler.scopes.segments import (
+    Group,
+    collapsed_loops,
+    directive,
+    fortran_lines,
+    grouped_nodes,
+    private_names,
+    statement_span,
+)
 
 # The elements of a local array that comes to an entry as values, and the most variables an entry captures.
 _VALUED_ELEMENTS = 16
@@ -191,6 +199,14 @@ def _openmp_private(loop: Base) -> set[str]:
     return names
 
 
+def _openmp_collapsed(loop: Base) -> int:
+    """How many loops, one directly inside the other, the ``!$fort private`` comment of the loop speaks of."""
+    opening = next(item for item in loop.content if kind_of(item) == "Nonlabel_Do_Stmt")
+    return max([1, *(collapsed_loops(str(item)) for item in loop.content
+                     if kind_of(item) == "Comment" and getattr(item, "item", None) is not None
+                     and item_span(item)[0] == item_span(opening)[0])])
+
+
 def _logical_field(binding: Binding) -> bool:
     """A default LOGICAL field of the elements of a list: the entry reads the words it is stored in."""
     return "element_field" in binding.attributes and binding.dtype == "logical"
@@ -213,6 +229,28 @@ _IMPURE = frozenset({"Write_Stmt", "Print_Stmt", "Read_Stmt", "Open_Stmt", "Clos
                      "Backspace_Stmt", "Rewind_Stmt", "Endfile_Stmt", "Flush_Stmt", "Wait_Stmt", "Stop_Stmt",
                      "Error_Stop_Stmt", "Pointer_Assignment_Stmt", "Allocate_Stmt", "Deallocate_Stmt",
                      "Nullify_Stmt", "Entry_Stmt", "Data_Stmt", "Goto_Stmt", "Computed_Goto_Stmt"})
+
+
+def host_only(analysis: SourceEffects, routine: Routine, statement: Base) -> bool:
+    """Whether a statement of a nest is one that only the host can run.
+
+    It stops the program, writes, or calls a procedure that a nest cannot
+    take in: one the sources do not give as a numerical procedure, one that
+    is not pure, or one that calls itself.
+    """
+    kind = kind_of(statement)
+    if kind in {"Stop_Stmt", "Error_Stop_Stmt", "Write_Stmt", "Print_Stmt"}:
+        return True
+    if kind != "Call_Stmt" or kind_of(statement.items[0]) not in {"Name", "Procedure_Designator"}:
+        return False
+    try:
+        helper, _actuals = _helper_actuals(analysis, routine, statement)
+    except CompilationError:
+        return False
+    if helper is None or not _pure(analysis, helper):
+        return True
+    return any(kind_of(node) in {"Call_Stmt", "Part_Ref", "Function_Reference"} and kind_of(node.items[0]) == "Name"
+               and _helper(analysis, helper, node.items[0]) is helper for node in walk(helper.execution))
 
 
 def _declared_pure(helper: Routine) -> bool:
@@ -1467,6 +1505,18 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
 
             inner = opening
             lines[opening] = given_values(lines[opening])
+            if first:
+                # What the directive made private is each iteration's own, and with ``collapse`` an
+                # iteration is one of all the loops it names: the values are set in the innermost of them,
+                # so that no loop between has to wait for the iteration before.
+                fresh = re.compile("(?i)(?<![\\w%])(?:" + "|".join(
+                    re.escape(binding.name) for binding in undefined.get(id(original), ())) + ")(?!\\w)")
+                wanted = _openmp_collapsed(original) - 1
+                for index in range(opening + 1, len(lines)):
+                    if wanted and re.match(r"(?i)\s*do\b", lines[index]) and not fresh.search(lines[index]):
+                        inner, wanted = index, wanted - 1
+                    elif not wanted or lines[index].strip() and not lines[index].lstrip().startswith("!"):
+                        break
             named = re.compile("(?i)(?<![\\w%])(?:fort_helper_\\d+|" + "|".join(
                 re.escape(array.name) for array, _ in filled) + ")(?!\\w)") if filled else None
             if not first and named is not None:

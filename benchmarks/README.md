@@ -100,7 +100,11 @@ What the description contains:
   host code reached from the time step, which gets the arrays it uses where
   it stands. The selections cover what the step runs in a channel with
   periodic sides, with and without the explicit filter, the Coriolis force
-  and the fourth-order advection; there nothing travels within a step.
+  and the fourth-order advection; there nothing travels within a step. In
+  ELMM's convective boundary layer example (temperature, moisture, the
+  Vreman model, the wall model with buoyancy) the stages of a step stay on
+  the device too; its profile diagnostics and its frames read their fields
+  on the host once a step.
   Another configuration pays for what its host code moves; the audit of the
   preparation says which statements to select for it. The procedures of the
   scalars (temperature, moisture, passive scalars) are selected as well. A

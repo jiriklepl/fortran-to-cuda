@@ -40,7 +40,7 @@ from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import NUMERIC_TYPES, Parameter, resource_binding
 from compiler.scopes.region_context import Summary, original_region_context
-from compiler.scopes.regions import extract_region
+from compiler.scopes.regions import extract_region, host_only
 from compiler.scopes.segments import Group, Spans, directive, grouped_nodes, is_residency_directive, statement_span
 
 if TYPE_CHECKING:
@@ -195,10 +195,13 @@ def _runs(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]) -> s
     Each loop has no stated step. The condition is asked before the first of
     them: a later loop's bounds can only have changed where an earlier loop
     ran. Bounds that read an array's values are not asked that early, since
-    the values on the host may not be the newest.
+    the values on the host may not be the newest. The directives of an
+    OpenMP construct that holds nothing but such loops run no statement.
     """
     conditions: list[str] = []
     for loop in nodes:
+        if kind_of(loop) == "Comment" and directive(loop) is not None:
+            continue
         if kind_of(loop) != "Block_Nonlabel_Do_Construct":
             return None
         control = next(item for item in loop.content if kind_of(item) == "Nonlabel_Do_Stmt").items[1]
@@ -1481,6 +1484,161 @@ def _as_values(analysis: SourceEffects, routine: Routine, elements: Mapping[str,
     return undo, values
 
 
+_VARYING = {"Part_Ref", "Data_Ref", "Function_Reference", "Intrinsic_Function_Reference", "Structure_Constructor",
+            "Array_Constructor", "Procedure_Designator"}
+# How many branches of nests are tried one by one for being what keeps the nests from the device.
+_BRANCH_TRIALS = 8
+
+
+class _Decided:
+    """The branches of nests that scalars decide which the nests leave alone, and how to take them out."""
+
+    _HEADERS = frozenset({"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt", "End_If_Stmt"})
+
+    def __init__(self, analysis: SourceEffects, routine: Routine, nodes: Sequence[Base], launching: Collection[str]) -> None:
+        self.analysis, self.routine, self.nodes, self.launching = analysis, routine, nodes, launching
+        self.assigned: set[str | None] = set()
+        for node in nodes:
+            for statement in walk(node, Assignment_Stmt):
+                if kind_of(statement.items[0]) == "Name":
+                    self.assigned.add(str(statement.items[0]).lower())
+            for loop in walk(node):
+                if kind_of(loop) == "Block_Nonlabel_Do_Construct":
+                    self.assigned.add(_counted(loop)[0])
+            for call in walk(node, Call_Stmt):
+                self.assigned.update(str(name).lower() for name in walk(call.items[1], Name))
+
+    def fixed(self, condition: Base) -> bool:
+        if any(kind_of(item) in _VARYING for item in walk(condition)):
+            return False
+        return all(str(name).lower() not in self.assigned
+                   and (binding := self.analysis._binding(self.routine.scope, name)) is not None and not binding.rank
+                   for name in walk(condition, Name))
+
+    def branch(self, header: Base) -> tuple[Base, list[Base], str] | None:
+        """What a one-line IF, or the statement that opens a part of an IF construct, decides.
+
+        Returns the node that holds the statements, the statements, and the
+        condition under which they run: a later part of a construct by its
+        own condition alone, the last, without one, by none of the others
+        holding. None where the grid has a say in the condition.
+        """
+        if kind_of(header) == "If_Stmt":
+            return (header.parent, [header], _text(header.items[0])) if self.fixed(header.items[0]) else None
+        owner = header.parent
+        places = [index for index, item in enumerate(owner.content) if kind_of(item) in self._HEADERS]
+        start = next(index for index in places if owner.content[index] is header)
+        end = min(index for index in places if index > start)
+        statements = owner.content[start + 1:end]
+        if kind_of(header) != "Else_Stmt":
+            return (owner, statements, _text(header.items[0])) if self.fixed(header.items[0]) else None
+        earlier = [owner.content[index].items[0] for index in places if index < start]
+        if not all(self.fixed(condition) for condition in earlier):
+            return None
+        return owner, statements, ".not. (" + " .or. ".join("(" + _text(condition) + ")" for condition in earlier) + ")"
+
+    def around(self, statement: Base, top: Base) -> Base | None:
+        """The statement that opens the innermost branch around a statement which fixed scalars decide."""
+        below, above = statement, getattr(statement, "parent", None)
+        while above is not None and below is not top:
+            header = None
+            if kind_of(above) == "If_Stmt" and below is above.items[1]:
+                header = above
+            elif kind_of(above) == "If_Construct" and kind_of(below) not in self._HEADERS:
+                place = next(index for index, item in enumerate(above.content) if item is below)
+                header = next(item for item in reversed(above.content[:place]) if kind_of(item) in self._HEADERS)
+            if header is not None and self.branch(header) is not None:
+                return header
+            below, above = above, getattr(above, "parent", None)
+        return None
+
+    def comes_to_entries(self, statements: Iterable[Base]) -> bool:
+        return any(name in self.launching for statement in statements for call in walk(statement, (Call_Stmt, Part_Ref))
+                   for name in _called(self.analysis, self.routine, call))
+
+    def host_only(self) -> list[Base] | None:
+        """The branches around the statements that only the host can run; None where one of them has none."""
+        headers: list[Base] = []
+        for node in self.nodes:
+            for statement in walk(node):
+                if kind_of(statement) in {"Call_Stmt", "Stop_Stmt", "Error_Stop_Stmt", "Write_Stmt", "Print_Stmt"} \
+                        and host_only(self.analysis, self.routine, statement):
+                    header = self.around(statement, node)
+                    if header is None:
+                        return None
+                    if not any(header is one for one in headers):
+                        headers.append(header)
+        return headers
+
+    def all(self) -> list[Base]:
+        """Every branch that fixed scalars decide and that holds a statement, in the order of the source."""
+        found: list[Base] = []
+        for node in self.nodes:
+            for item in walk(node):
+                if kind_of(item) == "If_Stmt" or kind_of(item) in self._HEADERS - {"End_If_Stmt"}:
+                    taken = self.branch(item)
+                    if taken is not None and taken[1]:
+                        found.append(item)
+        return found
+
+    def take_out(self, headers: Iterable[Base]) -> tuple[Callable[[], None], list[str]]:
+        """Take the branches out of the tree; returns how to undo it, and their conditions.
+
+        A branch that calls what may come to an entry stays: the host runs
+        the loop around such a call, and the entries in there.
+        """
+        changes: list[tuple[Base, list[Base]]] = []
+        conditions: list[str] = []
+        for header in headers:
+            taken = self.branch(header)
+            if taken is None:
+                continue
+            owner, statements, condition = taken
+            content = getattr(owner, "content", None)
+            if not isinstance(content, list) or self.comes_to_entries(statements) or not all(
+                    any(item is one for item in content) for one in statements):
+                continue
+            changes.append((owner, list(content)))
+            content[:] = [item for item in content if not any(item is one for one in statements)]
+            if condition not in conditions:
+                conditions.append(condition)
+
+        def undo() -> None:
+            for owner, before in reversed(changes):
+                owner.content[:] = before
+
+        return undo, conditions
+
+
+def _under_conditions(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]) -> set[str]:
+    """The arrays that nests name only where a condition decides whether the statement runs.
+
+    ``if (buoyant) w(i) = w(i) + t(i)`` names ``t`` in a statement that an IF
+    guards, and so does any statement in a part of an IF construct; the
+    conditions themselves are evaluated either way. Such an array may be one
+    that the configuration at hand does not carry, with no element: the
+    nests can run without it (see ``entry_call_block``). Returns the
+    resources.
+    """
+    guarded: dict[str, bool] = {}
+    for node in nodes:
+        others = _other_names(node)
+        for name in walk(node, Name):
+            binding = analysis._binding(routine.scope, name) if id(name) not in others else None
+            if binding is None or not binding.rank:
+                continue
+            under, below, above = False, name, name.parent
+            while above is not None and below is not node:
+                kind = kind_of(above)
+                if kind == "If_Stmt":
+                    under = under or below is not above.items[0]
+                elif kind == "If_Construct":
+                    under = under or kind_of(below) not in {"If_Then_Stmt", "Else_If_Stmt"}
+                below, above = above, getattr(above, "parent", None)
+            guarded[binding.root] = guarded.get(binding.root, True) and under
+    return {root for root, under in guarded.items() if under}
+
+
 def _handed_parts(analysis: SourceEffects, routine: Routine) -> set[str]:
     """The arrays of which a procedure, or one that contains it or that it contains, hands parts on as arrays.
 
@@ -1933,7 +2091,20 @@ class _ProcedureExport:
         self.handed = _handed_parts(analysis, self.routine)
         self.scan(tuple(children_of(self.routine.execution)))
 
-    def emit(self, nodes: Sequence[Base], sequence: Sequence[Base], outer: _Outer = (), parts: bool = True) -> None:
+    def emit(self, nodes: Sequence[Base], sequence: Sequence[Base], outer: _Outer = (), parts: bool = True,
+             without: Sequence[Base] = ()) -> None:
+        """Export nests as an entry, or record why they stay with the host.
+
+        A branch of the nests that only the host can run, and that scalars
+        decide which the nests leave alone, is no part of the entry:
+        ``if (viscosity <= 0) call error_stop(...)`` keeps a nest from the
+        device for a case that a right run never meets. The entry is made of
+        the nests without the branch and called only where its condition
+        does not hold (the entry's ``unless``); where it holds, the original
+        statements run. ``without`` names further such branches, by the
+        statements that open them: where the nests cannot be exported, each
+        is tried, since what stands in the way may be in one of them.
+        """
         if self.follow:
             # Its nests are host code. Nests next to each other count one by one; an OpenMP construct, with
             # its directives, as a whole. Only a loop in which entries run is entered.
@@ -1979,9 +2150,9 @@ class _ProcedureExport:
                 return
             if not outer:
                 return
-        if len(nodes) == 1 and len(loops) == 1 and _parts_of_nests(self.analysis, self.routine, nodes[0]):
+        if len(nodes) == 1 and len(loops) == 1 and _parts_of_nests(self.analysis, self.routine, nodes[0]) \
+                and self.descend(nodes[0], outer):
             # The host goes from part to part, and what stands in the loop binds the part of each iteration.
-            self.within(nodes[0], outer)
             return
         # Elements that are one value for the whole entry are read at the call and passed as scalars.
         fixed = _fixed_elements(self.analysis, self.routine, selected) if len(loops) == len(nodes) else {}
@@ -1990,8 +2161,12 @@ class _ProcedureExport:
             if parts and len(loops) == len(nodes) else {}
         undo_values, values = _as_values(self.analysis, self.routine, fixed)
         undo_sections, sections = _as_sections(self.analysis, self.routine, sectioned)
+        decided = _Decided(self.analysis, self.routine, selected, self.launching)
+        undo_branches, unless = decided.take_out([*(decided.host_only() or ()), *without]) \
+            if len(loops) == len(nodes) else ((lambda: None), [])
 
         def undo() -> None:
+            undo_branches()
             undo_sections()
             undo_values()
 
@@ -2003,7 +2178,7 @@ class _ProcedureExport:
             if any(binding.root in sectioned for binding in extracted.bindings):
                 # A procedure that the nests call names the whole array: the entry binds it once, as that.
                 undo()
-                self.emit(nodes, sequence, outer, False)
+                self.emit(nodes, sequence, outer, False, without)
                 return
             path = extracted.write(self.directory)
             public = extracted.public()
@@ -2012,6 +2187,9 @@ class _ProcedureExport:
             for resource, section in sections.items():
                 if resource in records:
                     records[resource]["part"] = section
+            for resource in _under_conditions(self.analysis, self.routine, selected) if len(loops) == len(nodes) else ():
+                if resource in records and "part" not in records[resource]:
+                    records[resource]["conditional"] = True
             for resource, access in _structure_fields(self.analysis, self.routine.scope, selected).items():
                 typename = _TYPE.fullmatch(str(access.root_binding.dtype).lower())
                 if resource not in records or typename is None:
@@ -2029,8 +2207,19 @@ class _ProcedureExport:
             undo()
             if sectioned:
                 # The nests may be an entry with the arrays whole.
-                self.emit(nodes, sequence, outer, False)
+                self.emit(nodes, sequence, outer, False, without)
                 return
+            if without:
+                return
+            if len(loops) == len(nodes):
+                # What stands in the way may be in a branch that fixed scalars decide: the nests without it.
+                marks = len(self.entries), len(self.rejected), len(self.host_statements)
+                for header in decided.all()[:_BRANCH_TRIALS]:
+                    self.emit(nodes, sequence, outer, parts, (header,))
+                    if len(self.entries) > marks[0]:
+                        return
+                    del self.rejected[marks[1]:]
+                    del self.host_statements[marks[2]:]
             # A larger interface can expose an unsupported association
             # even when its individual source nests remain exportable.
             if len(nodes) > 1 and len(loops) == len(nodes):
@@ -2038,11 +2227,10 @@ class _ProcedureExport:
                     self.emit((node,), sequence, outer)
                 return
             if len(nodes) == 1 and (_around_nests(nodes[0]) or isinstance(error, _ListChosenInside) or _holds_entries(
-                    self.analysis, self.routine, nodes[0], self.launching, True)):
+                    self.analysis, self.routine, nodes[0], self.launching, True)) and self.descend(nodes[0], outer):
                 # Not a nest but a loop around nests, or around calls that come to entries, such as an
                 # iteration, a time loop, a loop over the directions or one from list to list: the host runs
                 # it, and what stands in its body is looked at in its own right.
-                self.within(nodes[0], outer)
                 return
             self.rejected.append({"procedure": self.procedure, "source": str(self.routine.scope.path),
                              "first_line": first, "last_line": last,
@@ -2086,6 +2274,8 @@ class _ProcedureExport:
                         "host_code": self.host_code(nodes),
                         # Where no nest has an iteration, there is nothing to bind and nothing to launch.
                         **({"runs": runs} if runs else {}),
+                        # The conditions of the branches that were left to the host: the entry is not for them.
+                        **({"unless": unless} if unless else {}),
                         **({"spelled": spelled} if spelled else {}),
                         **({"imports": imports} if imports else {}),
                         # Arrays whose elements the call reads on the host: their values must be there.
@@ -2096,8 +2286,28 @@ class _ProcedureExport:
         if len(nodes) == 1 and _around_nests(nodes[0]):
             # Whether the loop runs its iterations independently is decided when the entry is
             # compiled. In case it does not, its body is exported as well, to be used then.
-            self.entries[-1]["descends"] = True
-            self.within(nodes[0], (*outer, (first, last)))
+            entry = self.entries[-1]
+            entry["descends"] = True
+            if not self.descend(nodes[0], (*outer, (first, last))):
+                del entry["descends"]
+
+    def descend(self, loop: Base, outer: _Outer) -> bool:
+        """Look at what stands in a loop in its own right, where that is worth the host's running the loop.
+
+        It is where a nest in the loop becomes an entry, or where the loop
+        calls procedures of the sources, whose statements are then looked at
+        where they stand. A loop with neither would only ask the domain for
+        its arrays in every iteration, down to every point: it is one piece
+        of host code. Returns False for it, with nothing recorded.
+        """
+        marks = len(self.entries), len(self.rejected), len(self.host_statements)
+        self.within(loop, outer)
+        if len(self.entries) > marks[0] or any(
+                _called(self.analysis, self.routine, call) for call in walk(loop, (Call_Stmt, Part_Ref))):
+            return True
+        del self.rejected[marks[1]:]
+        del self.host_statements[marks[2]:]
+        return False
 
     def within(self, loop: Base, outer: _Outer) -> None:
         statement = next(item for item in loop.content if kind_of(item) == "Nonlabel_Do_Stmt")

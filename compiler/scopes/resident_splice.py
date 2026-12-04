@@ -76,7 +76,13 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
     an array cannot be kept as it is bound here: an array is bound by the
     address of its first element and its extents, so an empty array, a
     strided section and a part of an array that is kept as a whole get no
-    handle. A resource that stands for a part of an array (its ``part``) is
+    handle. The same happens where a condition of the region's ``unless``
+    holds: the nests have a branch for it that the entry was made without.
+    One element of the block's own stands for an array that the nests
+    only read and that is not there: one that is not allocated, or one
+    without an element that the nests name only under conditions
+    (``conditional``) and whose extents the entry makes no value of (the
+    entry's ``sized``). A resource that stands for a part of an array (its ``part``) is
     bound as ``array(:, :, subscript)`` with the array's own lower bounds,
     where the array is allocated and has that part; where it does not, the
     original statements run.
@@ -97,12 +103,22 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
     spelled = region.get("spelled", {})
     # An allocatable array that the nests only read may not be allocated when they run: a program that is
     # right reads no element of it then. One element stands for the array, so that the entry can be called.
-    stand_ins = {parameter["resource"]: parameter["name"] for parameter in region["parameters"]
-                 if parameter["rank"] and parameter["lower_bound_dimension"] is None
-                 and parameter["resource"] not in written
-                 and "allocatable" in bindings[parameter["resource"]].get("attributes", ())
-                 and "element_field" not in bindings[parameter["resource"]].get("attributes", ())
-                 and (bindings[parameter["resource"]]["type"], bindings[parameter["resource"]]["kind"]) in _ELEMENT}
+    # The same holds of an array without an element that the nests read only under conditions, such as a
+    # field that the configuration at hand does not carry, as long as the entry makes no value of its
+    # extents (its ``sized``): the stand-in has one element where the array has none.
+    readable = [parameter for parameter in region["parameters"]
+                if parameter["rank"] and parameter["lower_bound_dimension"] is None
+                and parameter["resource"] not in written and "part" not in bindings[parameter["resource"]]
+                and "element_field" not in bindings[parameter["resource"]].get("attributes", ())
+                and (bindings[parameter["resource"]]["type"], bindings[parameter["resource"]]["kind"]) in _ELEMENT]
+    sized = set(entry.get("sized", ()))
+    unallocated = {parameter["resource"] for parameter in readable
+                   if "allocatable" in bindings[parameter["resource"]].get("attributes", ())}
+    empty = {parameter["resource"] for parameter in readable
+             if bindings[parameter["resource"]].get("conditional") and parameter["name"].lower() not in sized
+             and not {"pointer", "optional"} & set(bindings[parameter["resource"]].get("attributes", ()))}
+    stand_ins = {parameter["resource"]: parameter["name"] for parameter in readable
+                 if parameter["resource"] in unallocated | empty}
     declared_stand_ins: list[str] = []
     # What must hold of the arrays whose parts are bound, each asked only when the one before it holds.
     parts_there: list[str] = []
@@ -185,8 +201,16 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
                     f"      {_ELEMENT[binding['type'], binding['kind']]}, save, target :: "
                     f"{none}({','.join('1' * rank)}) = {value}",
                     f"      integer :: {low}({rank})"]
+                if parameter["resource"] in unallocated and parameter["resource"] in empty:
+                    some = f"fort_some_{parameter['name']}"
+                    declared_stand_ins.append(f"      logical :: {some}")
+                    there = [f"        {some} = allocated({name})", f"        if ({some}) {some} = size({name}) > 0",
+                             f"        if ({some}) then"]
+                else:
+                    there = [f"        if (allocated({name})) then" if parameter["resource"] in unallocated
+                             else f"        if (size({name}) > 0) then"]
                 registration += [
-                    f"        if (allocated({name})) then", f"          {low} = lbound({name})", "  " + "        " + bind,
+                    *there, f"          {low} = lbound({name})", "  " + "        " + bind,
                     "        else", f"          {low} = 1",
                     f"          {handle}=resident%{method}({none},{low},.true., &\n"
                     f"            origin='{origin}',tolerant=.true.)", "        endif"]
@@ -251,6 +275,9 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
                      f"      if ({resident}) {resident} = size({item['name']}) > 0",
                      f"      if ({resident}) {resident} = is_contiguous({item['name']})"]
     code += [f"      if ({resident}) {resident} = {condition}" for condition in parts_there]
+    # The entry holds no branch that only the host can run: where the condition of one holds, the original
+    # statements run.
+    code += [f"      if ({resident}) {resident} = .not. ({condition})" for condition in region.get("unless", ())]
     code += [f"      if ({resident}) then", *guards, *registration]
     if plain:
         # An array that cannot be kept as it is bound here (it is empty, or a strided section) has no

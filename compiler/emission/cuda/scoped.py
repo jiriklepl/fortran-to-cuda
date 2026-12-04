@@ -42,6 +42,7 @@ from compiler.ir import (
     Reference,
     ScalarType,
     Symbol,
+    block_sized,
     block_writes,
     referenced_symbols,
     walk_expr,
@@ -113,6 +114,7 @@ class ScopedReport(TypedDict):
     runtime_provenance: dict[str, Any]
     host_threads: int
     definition_changes: list[str]
+    sized: list[str]
     parallel_regions: int
     source: str
     region_execution: list[RegionExecution]
@@ -630,6 +632,9 @@ def generate_scoped(
         "runtime_provenance": provenance.public(),
         "host_threads": config.host_threads,
         "definition_changes": [s.name for s in arrays if s.intent == "out"],
+        # The arrays of whose extents the entry makes a value. Any other array it only reaches into, so that
+        # a caller may hand it something else where a right program reads none of its elements.
+        "sized": sorted(s.name.lower() for s in block_sized(function.body) if s in arrays),
         "parallel_regions": len(plan.regions), "source": function.source,
         "region_execution": [{"region": r.id, "gpu_available": not protected[r.id],
                               "protected_scalars": [s.name for s in sorted(protected[r.id], key=lambda s: s.id)],

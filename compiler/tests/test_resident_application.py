@@ -1490,6 +1490,271 @@ end module
         < carry.index("do k = 2, size(a, 2)") < carry.index("enddo\nenddo") < carry.index("host_done")
 
 
+def test_a_construct_of_a_followed_procedure_whose_loops_do_not_run_takes_no_array(tmp_path):
+    source = tmp_path / "fills.f90"
+    source.write_text("""module fills
+implicit none
+integer, allocatable :: cells(:)
+contains
+subroutine step(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: i
+do i = 1, size(a)
+a(i) = 0.5d0 * a(i)
+enddo
+call fill(a)
+end subroutine
+subroutine fill(a)
+real(8), contiguous, intent(inout) :: a(:)
+integer :: l
+!$omp parallel do private(l)
+do l = 1, size(cells)
+a(cells(l)) = a(cells(l) - 1)
+enddo
+!$omp end parallel do
+!$omp parallel private(l)
+!$omp do
+do l = 1, size(cells)
+a(cells(l)) = a(cells(l)) + 1
+enddo
+!$omp end do
+!$omp single
+a(1) = 0
+!$omp end single
+!$omp end parallel
+end subroutine
+end module
+""")
+    project = ResidentProject((source,), (Selection("all", ("fills::step",)),))
+    result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
+    assert result["followed"] == ["fills::fill"]
+    text = (tmp_path / "prepared/sources/fills.f90").read_text()
+    fill = text[text.index("subroutine fill"):]
+    # The construct is its directives and one loop: where the list is empty, the array stays where it is.
+    first, second = fill.split("!$omp end parallel do")
+    assert first.index("fort_host = resident%active .and. ((SIZE(cells)) >= (1))\n") < first.index("host_modify") \
+        < first.index("!$omp parallel do private(l)")
+    # A construct with a statement besides its loops always runs it.
+    assert "fort_host = resident%active\n" in second
+    assert "SIZE(cells)) >=" not in second
+
+
+def test_a_loop_in_which_nothing_becomes_an_entry_is_host_code_as_a_whole(tmp_path):
+    source = tmp_path / "strain.f90"
+    source.write_text("""module strain
+implicit none
+contains
+subroutine norms(u, v)
+real(8), contiguous, intent(in) :: u(:,:)
+real(8), contiguous, intent(inout) :: v(:,:)
+real(8) :: a(2,2), s
+integer :: i, j, ii, jj
+do j = 2, size(u, 2) - 1
+do i = 2, size(u, 1) - 1
+a(1,1) = u(i+1,j) - u(i-1,j)
+a(2,1) = u(i,j+1) - u(i,j-1)
+a(1,2) = u(i+1,j+1) - u(i-1,j-1)
+a(2,2) = u(i-1,j+1) - u(i+1,j-1)
+s = 0
+do jj = 1, 2
+do ii = 1, 2
+s = s + a(ii,jj)**2
+end do
+end do
+if (s < 0) stop 'a negative norm'
+v(i,j) = s
+end do
+end do
+end subroutine
+end module
+""")
+    project = ResidentProject((source,), (Selection("all", ("strain::norms",), minimum_nests=0),))
+    prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
+    # The loops over the grid hold a nest of their own, over a table of four numbers. Were the host to run
+    # them around it, every statement would ask the domain for its arrays at every point.
+    summary, = prepared["selections"]
+    assert [(item["first_line"], item["last_line"], item["reason"]) for item in summary["rejected"]] == [
+        (11, 26, "unsupported inline numerical statement: Stop_Stmt")]
+    assert prepared["audit"] == []
+    text = (tmp_path / "prepared/sources/strain.f90").read_text()
+    assert text.count("call resident%") == 1
+    assert text.index("call resident%publish()") < text.index("do j = 2")
+
+
+def test_a_branch_that_only_the_host_can_run_is_left_out_of_the_entry_and_guards_its_call(tmp_path):
+    source = tmp_path / "walls.f90"
+    source.write_text("""module walls
+implicit none
+real(8) :: viscosity = 1
+integer :: model = 1
+contains
+subroutine fail(text)
+character(*), intent(in) :: text
+print *, text
+stop 1
+end subroutine
+pure recursive subroutine gradient(g, depth)
+real(8), intent(out) :: g
+integer, intent(in) :: depth
+g = depth
+if (depth > 0) call gradient(g, depth - 1)
+end subroutine
+subroutine stress(u, v, rough)
+real(8), contiguous, intent(in) :: u(:), rough(:)
+real(8), contiguous, intent(inout) :: v(:)
+real(8) :: g
+integer :: i
+do i = 1, size(u)
+if (rough(i) > 0) then
+v(i) = u(i) / rough(i)
+else
+if (viscosity <= 0) then
+call fail('The wall needs a viscosity or a roughness.')
+end if
+if (model == 2) then
+call gradient(g, 2)
+v(i) = u(i) * viscosity + g
+else if (model == 3) then
+print *, 'model three'
+v(i) = 0
+else
+v(i) = u(i) * viscosity
+end if
+end if
+if (model < 0) stop 'no such model'
+end do
+end subroutine
+subroutine checked(u, v)
+real(8), contiguous, intent(in) :: u(:)
+real(8), contiguous, intent(inout) :: v(:)
+integer :: i
+do i = 1, size(u)
+if (u(i) < 0) call fail('A negative value.')
+v(i) = sqrt(u(i))
+end do
+end subroutine
+end module
+""")
+    project = ResidentProject((source,), (Selection("all", ("walls::stress", "walls::checked"), minimum_nests=0),))
+    prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
+    summary, = prepared["selections"]
+    # A branch that the values of the grid decide stays where it is, and its nest with the host.
+    assert [(item["procedure"], item["reason"]) for item in summary["rejected"]] == [
+        ("walls::checked", "inline numerical helper changes or keeps more than its own arguments and locals")]
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    stress = text[text.index("subroutine stress"):text.index("subroutine checked")]
+    # The call that stops the program, the procedure that calls itself and the output each stand in a
+    # branch that scalars decide which the nest leaves alone: the entry is not called where one holds.
+    order = ["fort_resident = resident%active .and. ((SIZE(u)) >= (1))",
+             "if (fort_resident) fort_resident = .not. (viscosity <= 0)",
+             "if (fort_resident) fort_resident = .not. (model == 2)",
+             "if (fort_resident) fort_resident = .not. (model == 3)",
+             "if (fort_resident) fort_resident = .not. (model < 0)",
+             "fort_handle_rough=resident%bind_real64(", "call resident_require(fort_device_run(",
+             # The statements the host runs then are the source's.
+             "call resident%publish()", "call fail('The wall needs a viscosity or a roughness.')",
+             "call gradient(g, 2)", "print *, 'model three'", "if (model < 0) stop 'no such model'"]
+    assert [stress.index(item) for item in order] == sorted(stress.index(item) for item in order)
+
+
+def test_nests_that_cannot_be_exported_are_tried_without_each_branch_that_scalars_decide(tmp_path):
+    source = tmp_path / "laws.f90"
+    source.write_text("""module laws
+implicit none
+integer :: model = 1
+logical :: damped = .false.
+contains
+pure subroutine halved(v, u)
+real(8), intent(out) :: v
+real(8), intent(in) :: u
+v = u
+do while (v > 1)
+v = v / 2
+end do
+end subroutine
+subroutine apply(u, v)
+real(8), contiguous, intent(in) :: u(:)
+real(8), contiguous, intent(inout) :: v(:)
+integer :: i
+do i = 1, size(u)
+if (damped) v(i) = 0.5d0 * v(i)
+if (model == 2) then
+call halved(v(i), u(i))
+else
+v(i) = v(i) + 2 * u(i)
+end if
+end do
+end subroutine
+end module
+""")
+    project = ResidentProject((source,), (Selection("all", ("laws::apply",)),))
+    prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
+    assert prepared["selections"][0]["rejected"] == []
+    text = (tmp_path / "prepared/sources/laws.f90").read_text()
+    # The procedure that the second branch calls holds a loop no entry can take in, which nothing says
+    # before the nest is looked at as a whole. The nest is an entry without that branch, and without it only.
+    assert "      if (fort_resident) fort_resident = .not. (model == 2)\n" in text
+    assert ".not. (damped)" not in text
+    assert text.index("call resident_require(fort_device_run(") < text.index("call resident%publish()") \
+        < text.index("call halved(v(i), u(i))")
+
+
+def test_what_a_directive_makes_private_to_collapsed_loops_is_set_in_the_innermost_of_them(tmp_path):
+    source = tmp_path / "sgs.f90"
+    source.write_text("""module sgs
+implicit none
+integer :: tn = 8
+contains
+subroutine model(u, nu, n)
+integer, intent(in) :: n
+real(8), contiguous, intent(in) :: u(0:,0:)
+real(8), contiguous, intent(inout) :: nu(:,:)
+real(8) :: a(2,2), b(2,2), aa
+integer :: i, j, bi, bj, ii, jj
+!$omp parallel do private(a,b,aa,i,j,bi,bj,ii,jj) collapse(2)
+do bj = 1, n, tn
+do bi = 1, n, tn
+do j = bj, min(bj+tn-1, n)
+do i = bi, min(bi+tn-1, n)
+a(1,1) = u(i+1,j) - u(i-1,j)
+a(2,1) = u(i,j+1) - u(i,j-1)
+a(1,2) = u(i+1,j+1) - u(i,j)
+a(2,2) = u(i,j) - u(i-1,j-1)
+do jj = 1, 2
+  do ii = 1, 2
+    b(ii,jj) = a(1,ii) * a(1,jj) + a(2,ii) * a(2,jj)
+  end do
+end do
+aa = 0
+do jj = 1, 2
+  do ii = 1, 2
+    aa = aa + a(ii,jj)**2
+  end do
+end do
+nu(i,j) = sqrt(max(b(1,1) * b(2,2) - b(1,2)**2, 0d0) / max(aa, 1d-30))
+end do
+end do
+end do
+end do
+!$omp end parallel do
+end subroutine
+end module
+""")
+    result = prepare(ResidentProject((source,), (Selection("all", ("sgs::model",)),)), tmp_path / "prepared",
+                     fortran=required_fortran())
+    summary, = result["selections"]
+    assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
+    # The loops over the tensors count their subscripts, so nothing says that they set every element that
+    # the last statement reads, and the tensors are given values where an iteration starts. An iteration
+    # is one of both loops over the grid: set between them, the values would make the inner loop wait for
+    # the point before.
+    entry = next((tmp_path / "prepared/extracted").glob("*.f90")).read_text()
+    order = ["DO j = 1, n", "DO i = 1, n", "a(1,1) = 0", "b(2,2) = 0", "a(1, 1) = "]
+    assert [entry.index(item) for item in order] == sorted(entry.index(item) for item in order)
+    plan = json.loads((Path(result["entries"][0]) / "compiler-report.json").read_text())["execution_plan"]
+    assert "region 0: 2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 0\n" in plan
+
+
 def test_only_a_loop_in_which_entries_run_is_entered(tmp_path):
     source = tmp_path / "passes.f90"
     source.write_text("""module passes

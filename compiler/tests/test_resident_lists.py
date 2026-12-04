@@ -94,20 +94,23 @@ def test_what_one_binding_of_a_list_does_not_cover_stays_with_the_host(tmp_path)
     rules.write_text(RULES)
     prepared = prepare(ResidentProject((module, rules), (Selection("all", ("lists::relax", "rules::*"), minimum_nests=0),)),
                        tmp_path / "prepared", fortran="gfortran")
-    # The list may be the array that the nest writes under its name.
+    # The list may be the array that the nest writes under its name. A loop that picks a list in every
+    # iteration and holds no nest is one piece of host code.
     assert [(item["procedure"], item["reason"]) for item in prepared["selections"][0]["rejected"]] == [
         ("rules::both", "a field that the statements write may be one they use through a list: "
-                        "lower%ustar, table(2, 1)%points%ustar")]
+                        "lower%ustar, table(2, 1)%points%ustar"),
+        ("rules::firsts", "the statements change which list they use: table(i, 1)%points")]
     spliced = next((tmp_path / "prepared" / "spliced").glob("*_rules.f90")).read_text()
     both = _procedure(spliced, "subroutine both")
     assert "call resident%publish()\ndo k = 1, size(lower)" in both
     assert "fort_device_run" not in both
-    # A statement that chooses the list itself has every list of the table brought up to date.
+    # Statements that choose the list themselves have every list of the table brought up to date, once
+    # around the loop they stand in.
     firsts = _procedure(spliced, "subroutine firsts")
     one = "table(fort_t1, fort_t2)%points"
-    order = ["do i = 1, 3", "do fort_t2 = lbound(table, 2), ubound(table, 2)", f"if (associated({one})) then",
+    order = ["do fort_t2 = lbound(table, 2), ubound(table, 2)", f"if (associated({one})) then",
              f"if (size({one}) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%ustar), size({one}))",
-             "u(i) = table(i,1)%points(1)%ustar"]
+             "do i = 1, 3", "u(i) = table(i,1)%points(1)%ustar"]
     assert [firsts.index(text) for text in order] == sorted(firsts.index(text) for text in order)
     assert "fort_device_run" not in firsts
     # A vector field of the elements of a list is bound with its own axis, as that of a named array is.

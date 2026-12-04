@@ -219,6 +219,26 @@ def block_reads(block: Block) -> frozenset[Symbol]:
     return result
 
 
+def block_sized(block: Block) -> frozenset[Symbol]:
+    """The arrays of whose extents the statements make a value: a loop bound, a count, a condition."""
+    def expressions(statements: Block) -> Iterator[Expr]:
+        for statement in statements.statements:
+            if isinstance(statement, Assignment):
+                yield statement.value
+                if isinstance(statement.target, ArrayAccess):
+                    yield from statement.target.indices
+            elif isinstance(statement, If):
+                yield statement.condition
+                yield from expressions(statement.then_body)
+                yield from expressions(statement.else_body)
+            else:
+                yield from statement.header_expressions()
+                yield from expressions(statement.body)
+
+    return frozenset(node.symbol for expression in expressions(block) for node in walk_expr(expression)
+                     if isinstance(node, Size))
+
+
 def block_writes(block: Block) -> frozenset[Symbol]:
     result: frozenset[Symbol] = frozenset()
     for statement in block.statements:

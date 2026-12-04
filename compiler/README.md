@@ -510,7 +510,12 @@ Forms beyond plain array loops that are supported in selected procedures:
   the standard error names the place and what was kept. An allocatable
   array that the nests only read may not be allocated when they run, in a
   program that reads no element of it then: the block that calls the entry
-  binds one element of its own in its place.
+  binds one element of its own in its place. It does the same for an array
+  without an element that the nests read only in statements under an IF,
+  such as a field that the configuration at hand does not carry and that a
+  procedure is handed all the same. That needs an entry that makes no value
+  of the array's extents (a loop bound, a count): one element is not the
+  extent of none, and such an entry is given the array or not called.
 
 - **Parts handed on as arrays.** A program may keep several fields in one
   array and hand each to procedures as an array of its own,
@@ -557,7 +562,11 @@ Forms beyond plain array loops that are supported in selected procedures:
   `descended`; a loop with many short iterations then costs a launch for
   each. Where none compiles, the loop is rejected as a whole, with the
   reasons of what it holds under `inside`, and its arrays go to the host
-  once. Nests that share an entry are tried one by one in the same way when
+  once. The same holds of a loop in which no nest can be an entry to begin
+  with and that calls no procedure of the sources, such as loops over the
+  grid around a nest over a table of nine numbers: it is one piece of host
+  code, where the host running it would ask for its arrays at every point.
+  Nests that share an entry are tried one by one in the same way when
   the entry does not compile: one of them may be all that stands in the way
   of the others. An array
   assignment in such a body is written as its nest like one outside every
@@ -565,6 +574,22 @@ Forms beyond plain array loops that are supported in selected procedures:
   where an OpenMP `reduction` clause or `!$fort reduction` marks it, whatever
   it accumulates: unmarked, it may be the private accumulation of each
   iteration of a nest.
+
+- **Branches that only the host can run.** A nest may hold a statement that
+  no entry can take in: a `STOP`, output, a call of a procedure that is not
+  pure, that calls itself, or that the sources do not give. Where it stands
+  in a branch that scalars decide which the nest leaves alone, such as
+  `if (viscosity <= 0) call error_stop(...)` at every point of a wall, the
+  entry is made of the nest without that branch, and the block that calls it
+  asks the branch's condition first: where it holds, the original
+  statements run after the device values are published. A branch that the
+  values of the grid decide keeps its nest with the host. What keeps a nest
+  from the device may also be something that only shows when the nest is
+  looked at as a whole, such as a loop inside a procedure it calls. A nest
+  that cannot be exported is therefore tried without each of its branches
+  that scalars decide, one at a time and up to eight of them, and is an
+  entry without the first that makes it one. A branch that calls what may
+  come to an entry is never taken out: the host runs the loop around it.
 
 - **Nests that are independent for some values of their scalars.** Whether two
   iterations of a nest touch the same element can depend on integer values
@@ -655,7 +680,12 @@ Forms beyond plain array loops that are supported in selected procedures:
   end of the DO statement. Those variables have no value when an iteration
   starts or after the loop, as in OpenMP: where a branch reads one before
   setting it, the entry gives it a value at the start of each iteration, and
-  what follows the loop does not need the region's value.
+  what follows the loop does not need the region's value. With `collapse`,
+  an iteration is one of all the loops the directive names, and the value
+  is given in the innermost of them: given further out, it would make the
+  loops between run one iteration after another. That is the case of a
+  small tensor set by loops over its own subscripts at every point of a
+  grid, where nothing says that the loops set every element that is read.
 - **Short local arrays that a nest only reads.** A local array of at most 16
   elements that the procedure sets before the nest, such as a table of
   reciprocals, comes to the entry one value per element.
@@ -756,8 +786,8 @@ used yet costs nothing, and a dummy that is part of a bound array stands for
 that array, as one that spans arrays kept part by part stands for each. A statement in a branch of an IF construct or in a case of a
 SELECT CASE construct takes its access there, so a branch that is not taken
 costs nothing. The access of a one-line IF is taken inside its condition, and
-that of a host loop, or of several loops next to each other, only when one
-of them runs at all. A field of the elements of an array of derived type
+that of a host loop, of several loops next to each other, or of an OpenMP
+construct that holds nothing but loops, only when one of them runs at all. A field of the elements of an array of derived type
 that the statement only reads comes up to date by itself, also where the
 statement reaches it through the lists of a table (`faces(i, j)%points(k)%flux`,
 with a pointer or an allocatable `points` in each element of `faces`): every

@@ -77,6 +77,7 @@ label = "rk"
 procedures = [
     "*::tmarchrk3",
     "*::sgs_sigma_uniform",
+    "*::sgs_vreman",
     "*::convection",
     "*::maskedpressuregradient",
     "*::pressuregrad",
@@ -165,6 +166,7 @@ label = "forces"
 procedures = [
     "*::coriolisforce",
     "*::buoyancyforce",
+    "*::buoyancyforce::apply_*",
     "*::stressboundaryflux",
     "*::linear_forcing",
     "*::resistanceforce",
