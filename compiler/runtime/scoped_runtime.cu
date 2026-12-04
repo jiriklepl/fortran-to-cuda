@@ -81,6 +81,12 @@ struct QueuedBinding {
     std::shared_ptr<const Effects> effects;
 };
 struct BoundEffects { fort_buffer_t buffer; Effects effects; };
+// The bindings of the members of one launch, and what they come to for each buffer. The lists are kept, so
+// that a list at the same address is the same list.
+struct UnitedEffects {
+    std::vector<QueuedBinding> members;
+    std::vector<QueuedBinding> bindings;
+};
 struct QueuedTask {
     uint64_t key;
     fort_scope_kernel_v1 kernel;
@@ -224,6 +230,9 @@ struct Context {
     std::unordered_map<uint64_t,std::vector<ParsedAccess>> parsed_accesses;
     size_t parsed_access_count = 0;
     std::vector<size_t> parsed_access_key;
+    // What the members of a launch do to their buffers together, by the lists the members came with.
+    std::unordered_map<uint64_t,std::vector<UnitedEffects>> united_effects;
+    size_t united_effect_count = 0;
     std::unordered_map<fort_buffer_t,VirtualBuffer> virtual_buffers;
     uint64_t virtual_epoch = 1, virtual_checked = 0;
     std::vector<Buffer *> &unfenced_upload_buffers;
@@ -1338,6 +1347,9 @@ void enqueue_graph(Context &c,uint64_t key,const fort_scope_kernel_v1 &kernel,co
     }
     require(owned->values.capture(kernel,sizes),FORT_SCOPE_ARGUMENT,"queued argument padding overflows size_t");
     for (size_t i=0;i<kernel.argument_count;++i) owned->arguments.push_back(owned->values.argument(i));
+    std::vector<QueuedBinding> given;
+    bool repeated=false;
+    uint64_t united_hash=1469598103934665603ULL;
     for (size_t m=0; m<member_count; ++m) for (size_t i=0; i<members[m].binding_count; ++i) {
         const auto &binding=members[m].bindings[i]; auto &b=buffer(c,binding.buffer);
         for (size_t k=0; k<i; ++k)
@@ -1345,23 +1357,44 @@ void enqueue_graph(Context &c,uint64_t key,const fort_scope_kernel_v1 &kernel,co
         require(!b.prepared,FORT_SCOPE_STATE,"queued resource already prepared");
         require(!b.bytes || b.device,FORT_SCOPE_STATE,"reserve queued device storage before enqueue");
         auto parsed=parsed_effects(c,b,&binding.access);
-        const auto shared=std::find_if(owned->bindings.begin(),owned->bindings.end(),[&](const QueuedBinding &earlier) {
-            return earlier.buffer==binding.buffer;
+        repeated=repeated || (owned->buffers&buffer_bit(binding.buffer));
+        owned->buffers|=buffer_bit(binding.buffer);
+        united_hash=(united_hash^binding.buffer)*1099511628211ULL;
+        united_hash=(united_hash^reinterpret_cast<uintptr_t>(parsed.get()))*1099511628211ULL;
+        given.push_back({binding.buffer,std::move(parsed)});
+    }
+    const auto same=[](const std::vector<QueuedBinding> &a,const std::vector<QueuedBinding> &b) {
+        return a.size()==b.size() && std::equal(a.begin(),a.end(),b.begin(),[](const QueuedBinding &x,const QueuedBinding &y) {
+            return x.buffer==y.buffer && x.effects==y.effects;
         });
-        if (shared==owned->bindings.end()) {
-            owned->bindings.push_back({binding.buffer,std::move(parsed)});
-            owned->buffers|=buffer_bit(binding.buffer);
-            continue;
+    };
+    const std::vector<QueuedBinding> *united=nullptr;
+    // A launch is given the same lists call after call: what its members come to is worked out once.
+    if (repeated) for (const auto &known : c.united_effects[united_hash]) if (same(known.members,given)) {
+        united=&known.bindings; break;
+    }
+    if (united) owned->bindings=*united;
+    else {
+        for (auto &binding : given) {
+            const auto shared=std::find_if(owned->bindings.begin(),owned->bindings.end(),[&](const QueuedBinding &earlier) {
+                return earlier.buffer==binding.buffer;
+            });
+            if (shared==owned->bindings.end()) { owned->bindings.push_back(binding); continue; }
+            // The same buffer under two members, including one array passed for
+            // two arguments. The caller runs such members one after another.
+            if (conflicts(*shared->effects,*binding.effects))
+                throw Error(FORT_SCOPE_BOUNDARY,"members of a queued launch depend on each other");
+            Budget budget;
+            shared->effects=std::make_shared<const Effects>(Effects{
+                unite(shared->effects->reads,binding.effects->reads,budget),
+                unite(shared->effects->writes,binding.effects->writes,budget),
+                unite(shared->effects->overwrites,binding.effects->overwrites,budget)});
         }
-        // The same buffer under two members, including one array passed for
-        // two arguments. The caller runs such members one after another.
-        if (conflicts(*shared->effects,*parsed))
-            throw Error(FORT_SCOPE_BOUNDARY,"members of a queued launch depend on each other");
-        Budget budget;
-        shared->effects=std::make_shared<const Effects>(Effects{
-            unite(shared->effects->reads,parsed->reads,budget),
-            unite(shared->effects->writes,parsed->writes,budget),
-            unite(shared->effects->overwrites,parsed->overwrites,budget)});
+        if (repeated) {
+            if (c.united_effect_count>=1024) { c.united_effects.clear(); c.united_effect_count=0; }
+            c.united_effects[united_hash].push_back({std::move(given),owned->bindings});
+            ++c.united_effect_count;
+        }
     }
 #ifndef FORT_SCOPE_CPU_TEST
     initialize(c); // Device availability is checked before accepting work.

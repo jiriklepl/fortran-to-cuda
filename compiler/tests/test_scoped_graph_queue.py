@@ -115,6 +115,14 @@ def test_members_of_one_array_are_judged_on_their_actual_sections(queue):
     # A refused launch leaves no trace in the definitions later work sees.
     scope.check(enqueue_members(scope, 24, pack((a, access(read=[([0], [8])])))))
     assert stats(scope).pending_tasks == 2
+    # The same lists again are the same launch: what the members come to is remembered, and a list that
+    # differs in one member is judged anew.
+    scope.check(enqueue_members(scope, 21, pack((a, halves[0])), pack((a, halves[1]))))
+    scope.check(enqueue_members(scope, 21, pack((a, halves[0])), pack((a, halves[1]))))
+    assert stats(scope).pending_tasks == 4
+    assert enqueue_members(scope, 21, pack((a, halves[0])), pack((a, overlap))) == 5
+    assert enqueue_members(scope, 22, pack((a, halves[0])), pack((a, overlap))) == 5
+    assert stats(scope).pending_tasks == 4
     scope.check(queue.fort_scope_graph_queue_cancel_v1(scope.handle))
     scope.close()
 
