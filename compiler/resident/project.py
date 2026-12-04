@@ -414,7 +414,8 @@ def _settle_reductions(package: dict[str, Any], lowered: Sequence[dict[str, Any]
         if not any(fnmatchcase(record["procedure"], pattern) for pattern in chosen):
             continue
         own = [item for item in package["entries"] if _reduction(item["region"], lowered) is record]
-        record["compiled"] = sum(len(item["region"]["source_loop_spans"]) for item in own) == LOWERED_NESTS
+        record["compiled"] = sum(len(item["region"]["source_loop_spans"]) for item in own) \
+            == record.get("nests", LOWERED_NESTS)
         if record["compiled"]:
             continue
         mine = _rewritten_spans(sources, record, package["rejected"])

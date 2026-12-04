@@ -34,9 +34,9 @@ whether values are on the device now, for source that does something else in
 that case. Every other directive except ``enter``, ``stay`` and ``close`` does
 nothing while values are not on the device.
 
-The last two generate no code. ``host`` inside a loop nest says the nest is
-host code that takes care of its own access, so it is neither compiled nor
-reported. ``reduction`` before a nest says the named scalars only accumulate
+The last two generate no code. ``host`` among the statements of a loop says the
+loop is host code that takes care of its own access, so it is neither compiled,
+nor looked into for nests, nor reported. ``reduction`` before a nest says the named scalars only accumulate
 there and the order of their terms is free (see ``compiler.resident.reductions``).
 """
 from __future__ import annotations

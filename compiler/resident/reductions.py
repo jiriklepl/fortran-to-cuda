@@ -31,6 +31,11 @@ loops are written again, to start every array's nests before the one trip and
 to fold every array's values after it. The original nest stays in place for
 the time the values are not on the device.
 
+A variable that a later nest reads does not come back at all: it is kept as
+the one element of an array, the final values are folded into it by a nest,
+and the scalar statements and the conditions between the nests that only
+it decides are written for the device (``_keep_on_device``).
+
 Maximum, minimum, integer sums and logical accumulation give the same result in
 any order, so such nests are rewritten wherever they are found. A sum of reals
 depends on the order of its terms: it is rewritten only where the source says
@@ -185,7 +190,9 @@ class _Lowered(TypedDict):
     infinity: bool
     on: str
     indent: str
+    finals: list[str]
     folded: list[str]
+    nests: int
 
 
 class _ReductionPlace(TypedDict):
@@ -208,6 +215,9 @@ class RewrittenReduction(_ReductionPlace):
     variables: list[str]
     # The nest stands in loops that go from array to array, and the values of all the arrays come back at once.
     listed: NotRequired[bool]
+    # The variables whose values stay on the device, and the nests the rewrite wrote.
+    kept: NotRequired[list[str]]
+    nests: NotRequired[int]
 
 
 ReductionRecord = KeptReduction | RewrittenReduction
@@ -360,13 +370,18 @@ def _over_one_array(nest: Base) -> Base:
         node = inner[0]
 
 
-def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str], listed: bool = False) -> _Lowered:
+def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str], listed: bool = False,
+             kept: Mapping[str, str] | None = None) -> _Lowered:
     """Text that replaces the nest, and the declarations it needs.
 
     ``listed`` is for a nest that loops go around from array to array: its
     final values go behind those of the arrays before it (``base``), into an
-    array that holds them for all the arrays.
+    array that holds them for all the arrays. ``kept`` names, for the
+    variables whose value stays on the device, the array of one element that
+    holds it: a nest folds the final values into it, in the order the host
+    would.
     """
+    kept = kept or {}
     first, last = line_span(nest)
     original = lines[first - 1:last]
     indent = original[0][:len(original[0]) - len(original[0].lstrip())]
@@ -392,6 +407,7 @@ def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str], listed:
     start: list[str] = []
     fold: list[str] = []
     merge: list[str] = []
+    stay: list[str] = []
     store: list[tuple[str, list[str]]] = []
     initial: list[str] = []
     needs_infinity = False
@@ -415,11 +431,17 @@ def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str], listed:
                 initial.append(f"{identity} = " + (f"-huge({name}) - 1" if operator == "max" else f"huge({name})"))
             start.append(f"{accumulator} = {identity}")
             fold.append(f"{accumulator} = {operator}({accumulator}, {partial}({tag}t))")
-            merge.append(f"{name} = {operator}({name}, {final}({place}))")
+            if name in kept:
+                stay.append(f"{kept[name]}({tag}one) = {operator}({kept[name]}({tag}one), {final}({place}))")
+            else:
+                merge.append(f"{name} = {operator}({name}, {final}({place}))")
         elif operator == "+":
             start.append(f"{accumulator} = 0")
             fold.append(f"{accumulator} = {accumulator} + {partial}({tag}t)")
-            merge.append(f"{name} = {name} + {final}({place})")
+            if name in kept:
+                stay.append(f"{kept[name]}({tag}one) = {kept[name]}({tag}one) + {final}({place})")
+            else:
+                merge.append(f"{name} = {name} + {final}({place})")
         else:
             # A logical accumulates one way only: .or. can turn true, .and. can turn false.
             turned, rest = (".true.", ".false.") if operator == ".or." else (".false.", ".true.")
@@ -482,8 +504,12 @@ def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str], listed:
         if stored.startswith(f"{tag}q"):
             device += put(3, items)
     device += put(0, ["    end do", "  end if", "end if"])
-    host = put(0, [f"if ({tag}on) then", f"  do {tag}slot = 1, {tag}last", "    !$fort host",
-                   *("    " + item for item in merge), "  end do",
+    host = put(0, [f"if ({tag}on) then",
+                   # What stays on the device is folded there, by one thread: the order is the host's.
+                   *([f"  do {tag}one = 1, 1", f"    do {tag}slot = 1, {tag}last", *("      " + item for item in stay),
+                      "    end do", "  end do"] if stay else []),
+                   *([f"  do {tag}slot = 1, {tag}last", "    !$fort host", *("    " + item for item in merge),
+                      "  end do"] if merge else []),
                    # A completed DO leaves its variable one step past the last iteration.
                    *(f"  {variable} = {tag}l{axis} + {tag}n{axis} * {tag}s{axis}"
                      for axis, (variable, *_) in enumerate(info.loops, 1)),
@@ -492,9 +518,13 @@ def _lowered(nest: Base, info: _Nest, number: int, lines: Sequence[str], listed:
     header = line_span(required_part(nest, "Nonlabel_Do_Stmt"))[1] - first + 1
     host += [*original[:header], indent + "  !$fort host\n", *original[header:]]
     host += put(0, ["end if"])
+    if stay:
+        declarations.append(f"integer :: {tag}one")
     return {"setup": setup, "device": device, "host": host, "bounds": bounds, "declarations": declarations,
             "infinity": needs_infinity, "on": f"{tag}on", "indent": indent,
-            "folded": [f"{tag}q{index}" for index in range(1, len(reductions) + 1)]}
+            "finals": [f"{tag}q{index}" for index in range(1, len(reductions) + 1)],
+            "folded": [f"{tag}q{index}" for index, (name, _) in enumerate(reductions, 1) if name not in kept],
+            "nests": LOWERED_NESTS + bool(stay)}
 
 
 class ElementSums(TypedDict):
@@ -884,6 +914,219 @@ def lower_iteration_sums(text: str, procedures: Iterable[str]) -> tuple[str, lis
     return "".join(lines), records
 
 
+_PLAIN_INTRINSICS = {"abs", "max", "min", "real", "int", "dble", "nint", "sqrt", "sign", "mod", "modulo", "kind"}
+_CONSTRUCTS = {"Block_Nonlabel_Do_Construct"}
+
+
+def _plain(expression: Base | None) -> bool:
+    """Whether an expression names only scalars: no element, no section and no call but of a numeric intrinsic."""
+    for node in walk(expression):
+        kind = kind_of(node)
+        if kind in {"Part_Ref", "Function_Reference", "Array_Constructor", "Structure_Constructor", "Array_Section",
+                    "Section_Subscript_List", "Procedure_Designator"}:
+            return False
+        if kind == "Intrinsic_Function_Reference" and str(node.items[0]).lower() not in _PLAIN_INTRINSICS:
+            return False
+    return True
+
+
+def _inside(node: Base, kinds: Collection[str], top: Base) -> bool:
+    """Whether ``node`` stands in a construct of one of ``kinds`` below ``top``."""
+    above = node.parent
+    while above is not None and above is not top:
+        if kind_of(above) in kinds:
+            return True
+        above = above.parent
+    return False
+
+
+def _named(name: str, text: str) -> bool:
+    """Whether ``text`` names the variable ``name`` (not a field of that name)."""
+    return re.search(rf"(?<![\w%]){re.escape(name)}(?!\w)", text) is not None
+
+
+def _kept_values(scope: Procedure, lines: Sequence[str], nests: Sequence[tuple[Base, _Nest]], taken: int
+                 ) -> dict[str, tuple[str, str]]:
+    """The variables of a procedure whose accumulated value stays on the device: name -> (array of one element, type).
+
+    Such a variable is the procedure's own and plain: a scalar it declares
+    on one line with no attribute and no first value, that is no dummy, no
+    function result and no loop variable, and that no directive and no
+    internal procedure names. Kept as the one element of an array, it is to
+    host statements what any array is: they ask for it where they name it.
+    So the rewrite is right whatever uses the variable; it is made where a
+    nest reads it, which is where it saves the way to the host and back.
+    """
+    from .procedures import escaping_names
+
+    execution = required_part(scope.node, "Execution_Part")
+    internal = part_of(scope.node, "Internal_Subprogram_Part")
+    inner_names = set(names_in(internal)) if internal is not None else set()
+    loop_variables = {str(node.items[1].items[1][0]).lower() for node in walk(scope.node)
+                      if kind_of(node) == "Nonlabel_Do_Stmt" and node.items[1] is not None
+                      and node.items[1].items[1] is not None}
+    first, last = line_span(scope.node)
+    directives = " ".join(strip_inline_comment(line.rstrip("\n"))[1].lower() for line in lines[first - 1:last]
+                          if "!$" in line and not REDUCTION_LINE.match(line))
+    specification = part_of(scope.node, "Specification_Part")
+    accumulated = {name: dtype for _nest, info in nests
+                   for name, (_operator, category, dtype) in info.reductions.items() if category != "logical"}
+    own = {id(nest) for nest, _info in nests}
+    cells: dict[str, tuple[str, str]] = {}
+    for name, dtype in sorted(accumulated.items()):
+        declared = [(node, entity) for node in (specification.content if specification is not None else ())
+                    if kind_of(node) == "Type_Declaration_Stmt" for entity in node.items[2].items
+                    if str(entity.items[0]).lower() == name]
+        if len(declared) != 1 or name in escaping_names(scope.node) or name in loop_variables or name in inner_names \
+                or _named(name, directives):
+            continue
+        node, entity = declared[0]
+        span = line_span(node)
+        if node.items[1] is not None or any(item is not None for item in entity.items[1:]) or span[0] != span[1] \
+                or lines[span[0] - 1].rstrip().endswith("&"):
+            continue
+        # Its declaration is all the specifications say of it (no SAVE, COMMON, NAMELIST or EQUIVALENCE names it).
+        if specification is not None and sum(
+                _named(name, strip_inline_comment(line.rstrip("\n"))[0].lower())
+                for line in lines[line_span(specification)[0] - 1:line_span(specification)[1]]) != 1:
+            continue
+        # A nest that reads the value without accumulating it: what the device runs with it.
+        reads = any(kind_of(loop) == "Block_Nonlabel_Do_Construct" and id(loop) not in own
+                    and not _inside(loop, _CONSTRUCTS, execution) and name in names_in(loop)
+                    and not any(kind_of(item) == "Assignment_Stmt" and kind_of(item.items[0]) == "Name"
+                                and str(item.items[0]).lower() == name for item in walk(loop))
+                    for loop in walk(execution))
+        if reads:
+            cells[name] = (f"fort_kept{taken + len(cells) + 1}", dtype)
+    return cells
+
+
+def _decided_nests(construct: Base, cells: Collection[str], execution: Base, lines: Sequence[str], end: int
+                   ) -> tuple[str, list[Base], tuple[int, int]] | None:
+    """The condition, the nests and the lines of an IF construct that a kept value decides and whose nests can ask it.
+
+    The construct has one branch, a condition of kept values and constants
+    on one line, and nothing but loop nests in it. Its loops then run
+    whatever the value is: their bounds must be safe to ask for, nothing in
+    them may change the value, and nothing after the construct may ask
+    where a loop variable was left.
+    """
+    if kind_of(construct) != "If_Construct" or _inside(construct, _CONSTRUCTS, execution):
+        return None
+    # Comments before the IF statement belong to the construct.
+    opening = required_part(construct, "If_Then_Stmt")
+    body = [item for item in construct.content[construct.content.index(opening) + 1:-1] if kind_of(item) != "Comment"]
+    named = set(names_in(opening.items[0]))
+    if not named or not named <= set(cells) or not _plain(opening.items[0]) or not body \
+            or any(kind_of(item) != "Block_Nonlabel_Do_Construct" for item in body):
+        return None
+    statements = [item for nest in body for item in walk(nest)]
+    controls = [item.items[1] for item in statements if kind_of(item) == "Nonlabel_Do_Stmt"]
+    if any(control is None or control.items[1] is None or not all(_plain(limit) for limit in control.items[1][1])
+           for control in controls) \
+            or any(kind_of(item) in {"Call_Stmt", "Function_Reference"}
+                   or (kind_of(item) == "Assignment_Stmt" and set(names_in(item.items[0])) & named)
+                   for item in statements):
+        return None
+    span = (line_span(opening)[0], line_span(construct.content[-1])[1])
+    after = " ".join(strip_inline_comment(line.rstrip("\n"))[0].lower() for line in lines[span[1]:end])
+    if any(_named(str(control.items[1][0]).lower(), after) for control in controls):
+        return None
+    match = re.match(r"(?i)\s*if\s*\((.*)\)\s*then\s*$", strip_inline_comment(lines[span[0] - 1].rstrip("\n"))[0])
+    if match is None or line_span(opening)[0] != line_span(opening)[1]:
+        return None
+    return match.group(1).strip(), body, span
+
+
+def _keep_on_device(text: str, kept: Mapping[str, Mapping[str, tuple[str, str]]]) -> str:
+    """Write the variables ``kept`` names as the elements that hold them, and keep the host from asking for them.
+
+    Every mention becomes ``array(1)``. Three kinds of statement would have
+    the host ask for the value where only the device needs it, and are
+    written for the device:
+
+    * the nest that folds the final values of a rewritten nest (written by
+      the rewrite itself);
+    * an assignment to the variable from scalars, which becomes a loop of one
+      iteration: ``mean = mean / count``;
+    * an IF construct of one branch that the variable decides and that holds
+      nothing but loop nests: the condition goes into each nest.
+
+    Any other statement that names the variable is host code that names an
+    array, and gets its value where it stands.
+    """
+    lines = text.splitlines(keepends=True)
+    edits: list[tuple[int, int, list[str]]] = []
+    for scope in procedures_of(parse_fortran(text)):
+        cells = kept.get(scope.qualified)
+        execution = part_of(scope.node, "Execution_Part")
+        if not cells or execution is None:
+            continue
+        first, last = line_span(execution)
+        # The lines keep their numbers: what follows reads the tree of the text before.
+        lines[first - 1:last] = renamed_lines(lines[first - 1:last],
+                                              {name: f"{cell}(1)" for name, (cell, _) in cells.items()})
+        heading = line_span(heading_of(scope.node))[0]
+        margin = " " * (len(lines[heading - 1]) - len(lines[heading - 1].lstrip()) + 2)
+        for node in required_part(scope.node, "Specification_Part").content:
+            if kind_of(node) != "Type_Declaration_Stmt":
+                continue
+            rest = [entity for entity in node.items[2].items if str(entity.items[0]).lower() not in cells]
+            mine = [cells[str(entity.items[0]).lower()] for entity in node.items[2].items
+                    if str(entity.items[0]).lower() in cells]
+            if mine:
+                edits.append((*line_span(node), [
+                    *([f"{margin}{node.items[0]} :: {', '.join(str(entity) for entity in rest)}\n"] if rest else []),
+                    *(f"{margin}{dtype}, save, target :: {cell}(1)\n{margin}integer :: {cell}_one\n"
+                      for cell, dtype in mine)]))
+
+        def indent_of(line: int) -> str:
+            return lines[line - 1][:len(lines[line - 1]) - len(lines[line - 1].lstrip())]
+
+        decided: list[tuple[int, int]] = []
+        for construct in walk(execution):
+            found = _decided_nests(construct, cells, execution, lines, line_span(scope.node)[1])
+            if found is None:
+                continue
+            condition, body, span = found
+            replacement: list[str] = []
+            cursor = span[0] + 1
+            for nest in body:
+                innermost = nest
+                while True:
+                    inner = [item for item in innermost.content
+                             if kind_of(item) not in {"Comment", "Nonlabel_Do_Stmt", "End_Do_Stmt"}]
+                    if len(inner) != 1 or kind_of(inner[0]) != "Block_Nonlabel_Do_Construct":
+                        break
+                    innermost = inner[0]
+                opened = line_span(required_part(innermost, "Nonlabel_Do_Stmt"))[1]
+                closed = line_span(required_part(innermost, "End_Do_Stmt"))[0]
+                deep = indent_of(opened) + "  "
+                replacement += [*lines[cursor - 1:opened], f"{deep}if ({condition}) then\n",
+                                *lines[opened:closed - 1], f"{deep}end if\n", *lines[closed - 1:line_span(nest)[1]]]
+                cursor = line_span(nest)[1] + 1
+            replacement += lines[cursor - 1:span[1] - 1]
+            edits.append((span[0], span[1], replacement))
+            decided.append(span)
+        for statement in walk(execution):
+            if kind_of(statement) != "Assignment_Stmt" or kind_of(statement.items[0]) != "Name" \
+                    or str(statement.items[0]).lower() not in cells or not _plain(statement.items[2]) \
+                    or kind_of(statement.parent) == "If_Stmt" or _inside(statement, _CONSTRUCTS, execution):
+                continue
+            span = line_span(statement)
+            if span[0] != span[1] or any(low <= span[0] <= high for low, high in decided):
+                continue
+            cell = cells[str(statement.items[0]).lower()][0]
+            indent = indent_of(span[0])
+            edits.append((span[0], span[1], [
+                f"{indent}do {cell}_one = 1, 1\n",
+                "  " + lines[span[0] - 1].replace(f"{cell}(1)", f"{cell}({cell}_one)"),
+                f"{indent}end do\n"]))
+    for first, last, replacement in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
+        lines[first - 1:last] = replacement
+    return "".join(lines)
+
+
 def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[ReductionRecord]]:
     """Rewrite the accumulating loop nests of the selected procedures in one source.
 
@@ -901,6 +1144,7 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
     tree = parse_fortran(text)
     edits: list[tuple[int, int, list[str]]] = []
     records: list[ReductionRecord] = []
+    kept_values: dict[str, dict[str, tuple[str, str]]] = {}
     number = 0
     for scope in procedures_of(tree):
         if not any(fnmatchcase(scope.qualified, pattern) for pattern in patterns):
@@ -952,8 +1196,11 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
             replacement = [line for part in parts for line in part["setup"]]
             replacement += [line for part in parts for line in part["device"]]
             condition = " .or. ".join(part["on"] for part in parts)
-            replacement.append(f"{indent}!$fort observe({', '.join(name for part in parts for name in part['folded'])})"
-                               f" if({condition})\n")
+            # What stays on the device is not asked for.
+            if any(part["folded"] for part in parts):
+                replacement.append(
+                    f"{indent}!$fort observe({', '.join(name for part in parts for name in part['folded'])})"
+                    f" if({condition})\n")
             previous = first
             for (nest, _, part) in group:
                 # Comments between the nests stay with the nest they precede.
@@ -998,7 +1245,7 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
             # Counting the arrays is the host's: no nest to try.
             replacement = put([f"{tag}lists = 0", f"{tag}list = 0"], False) \
                 + loops(put([f"{tag}lists = {tag}list"]), ["!$fort host"])
-            for final in part["folded"]:
+            for final in part["finals"]:
                 replacement += put([f"if (allocated({final})) then",
                                     f"  if (size({final}) < {FINAL} * {tag}lists) then",
                                     f"    !$fort release({final})",
@@ -1016,7 +1263,8 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
             # of the array of final values is one piece.
             advance = put([f"if ({tag}on) {tag}base = {tag}base + {tag}last"])
             replacement += loops([*part["setup"], *put([f"{tag}wides({tag}list) = {tag}wide"]), *part["device"], *advance])
-            replacement += put([f"!$fort observe({', '.join(part['folded'])}) if({tag}base > 0)",
+            replacement += put([*([f"!$fort observe({', '.join(part['folded'])}) if({tag}base > 0)"]
+                                  if part["folded"] else []),
                                 f"{tag}list = 0", f"{tag}base = 0"], False)
             replacement += loops([*put([f"{tag}wide = {tag}wides({tag}list)",
                                         f"{tag}on = {tag}wide > 0 .and. {tag}wide <= huge({tag}total)",
@@ -1026,25 +1274,38 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
                                   *part["host"], *advance])
             edits.append((first, last, replacement))
 
+        def analysed(outer: Base, inside: bool, scope: Procedure = scope, last_line: int = last_line
+                     ) -> tuple[Base, _Nest | str | None]:
+            """The nest of ``outer`` that accumulates, and what it accumulates or why it stays as it is."""
+            first = line_span(outer)[0]
+            stated = first - 2
+            while stated >= 0 and not lines[stated].strip():
+                stated -= 1
+            marker = REDUCTION_LINE.match(lines[stated]) if stated >= 0 else None
+            operators: Mapping[str, str]
+            private: Collection[str]
+            operators, private = parse_license(marker.group(0)) if marker else ({}, set())
+            # What is said of the loops that choose an array is said of the nest over each array.
+            nest = _over_one_array(outer)
+            first, last = line_span(nest)
+            if (re.match(r"(?i)\s*do\b", lines[first - 1]) and re.match(r"(?i)\s*end\s*do\b", lines[last - 1])
+                    and (marker is not None or not inside)):
+                return nest, _analyse(nest, scope, operators, private, lines, last_line)
+            return nest, None
+
+        # A value that only nests use after the nest that accumulates it stays on the device.
+        accumulating = [analysed(outer, inside) for run, inside in runs(execution) for outer in run]
+        cells = _kept_values(scope, lines, [(nest, info) for nest, info in accumulating if isinstance(info, _Nest)],
+                             sum(len(item) for item in kept_values.values()))
+        if cells:
+            kept_values[scope.qualified] = cells
+
         for run, inside in runs(execution):
             group: list[tuple[Base, _Nest, _Lowered]] = []
             accumulated: set[str] = set()
             for outer in run:
-                first, last = line_span(outer)
-                stated = first - 2
-                while stated >= 0 and not lines[stated].strip():
-                    stated -= 1
-                marker = REDUCTION_LINE.match(lines[stated]) if stated >= 0 else None
-                operators: Mapping[str, str]
-                private: Collection[str]
-                operators, private = parse_license(marker.group(0)) if marker else ({}, set())
-                # What is said of the loops that choose an array is said of the nest over each array.
-                nest = _over_one_array(outer)
+                nest, info = analysed(outer, inside)
                 first, last = line_span(nest)
-                info = None
-                if (re.match(r"(?i)\s*do\b", lines[first - 1]) and re.match(r"(?i)\s*end\s*do\b", lines[last - 1])
-                        and (marker is not None or not inside)):
-                    info = _analyse(nest, scope, operators, private, lines, last_line)
                 record: _ReductionPlace = {"procedure": scope.qualified, "line": first}
                 if isinstance(info, str):
                     records.append({**record, "reason": info})
@@ -1061,12 +1322,15 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
                     group, accumulated = [], set()
                 number += 1
                 repeated = around(outer, nest, info) if nest is not outer else None
-                part = _lowered(nest, info, number, lines, listed=repeated is not None)
+                staying = {name: cells[name][0] for name in info.reductions if name in cells}
+                part = _lowered(nest, info, number, lines, listed=repeated is not None, kept=staying)
                 declarations += part["declarations"]
                 uses_infinity |= part["infinity"]
                 lowered = True
                 rewritten: RewrittenReduction = {**record, "tag": f"fort_red{number}_",
                                                  "variables": sorted(info.reductions)}
+                if staying:
+                    rewritten["kept"], rewritten["nests"] = sorted(staying), part["nests"]
                 records.append(rewritten)
                 if repeated is not None:
                     # The loops around the nest are rewritten with it: the nest of each array runs before any
@@ -1106,4 +1370,5 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
             # A marker line inside a replaced nest cannot occur: nests with directives are not rewritten.
             raise ValueError("Overlapping reduction rewrites")
         lines[first - 1:last] = replacement
-    return "".join(lines), records
+    text = "".join(lines)
+    return (_keep_on_device(text, kept_values) if kept_values else text), records

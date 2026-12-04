@@ -185,6 +185,11 @@ def _around_nests(loop: Base, conditional: bool = False) -> bool:
     return len(body) > 1 or _carries(loop)
 
 
+def _host_stated(loop: Base) -> bool:
+    """Whether the body of a loop says of itself that it is host code: ``!$fort host`` among its own statements."""
+    return any(kind_of(item) == "Comment" and str(item).split() == ["!$fort", "host"] for item in children_of(loop))
+
+
 def _text(node: Base) -> str:
     return " ".join(str(node).split())
 
@@ -2513,7 +2518,7 @@ class _ProcedureExport:
             elif any(kind_of(node) == "Block_Nonlabel_Do_Construct" for node in nodes) and not carries:
                 self.emit(nodes, sequence, outer)
             elif len(nodes) == 1 and kind_of(nodes[0]) == "Block_Nonlabel_Do_Construct" \
-                    and _around_nests(nodes[0], conditional=True):
+                    and _around_nests(nodes[0], conditional=True) and not _host_stated(nodes[0]):
                 # A loop around nests, with directives between them or around them: the host runs it.
                 self.within(nodes[0], outer)
             elif len(nodes) == 1 and kind_of(nodes[0]) in _CONSTRUCT_HEADERS:

@@ -277,7 +277,7 @@ directives. They are comments, so the same source still builds natively:
 | `!$fort observe(<arrays>) [if(<condition>)]` | Bring the named arrays back and keep their device copies, for host code that reads them |
 | `!$fort release(<arrays>)` | Retire a temporary's device copy before the temporary is deallocated |
 | `!$fort active(<logical>)` | Set the variable to whether values are on the device now |
-| `!$fort host` | Inside a loop nest: the nest is host code that takes care of its own access; it is neither compiled nor reported |
+| `!$fort host` | Among the statements of a loop: the loop is host code that takes care of its own access; it is neither compiled, nor looked into for nests, nor reported |
 | `!$fort reduction(<op>: <scalars>) [private(<scalars>)]` | Before a loop nest: the scalars only accumulate there, in any order (see below) |
 
 Without `budget` the domain may use what the device has free when the first
@@ -394,6 +394,27 @@ Forms beyond plain array loops that are supported in selected procedures:
   than a default integer counts, or whose rewritten form the compiler rejects,
   stays on the host; in the last two cases the device values are published
   first, which costs a full download each time the nest is reached.
+
+  A value that only the device needs does not come to the host at all. The
+  mean of a field that the next nest subtracts from it is such a value:
+  brought to the host, divided there and handed to that nest, it would have
+  the device wait for the trip. Where a nest reads what an earlier nest
+  accumulated, the variable is kept as the one element of an array of the
+  procedure's (`kept` in the record), and three kinds of statement are
+  written for the device: the fold of the final values (a nest of one
+  thread, in the host's order, so the value is the same); an assignment to
+  the variable from scalars, `mean = mean / count`, as a loop of one
+  iteration; and an IF construct of one branch that only the value decides
+  and that holds nothing but loop nests, whose condition goes into each
+  nest. Any other statement that names the variable is host code that
+  names an array and asks for it where it stands, so the rewrite is right
+  whatever uses the value. The variable must be the procedure's plain own:
+  a scalar it declares on one line without attributes or a first value,
+  no dummy, no function result, no loop variable, and named by no
+  directive and no internal procedure. A condition goes into its nests
+  only where the loops' bounds are plain scalars, nothing in the nests
+  calls or changes the value, and no loop variable is named after the
+  construct.
 
 - **Sums into array elements.** A nest may add to elements of an array that
   its outer loops choose while it does other things, as a flux loop adds each
