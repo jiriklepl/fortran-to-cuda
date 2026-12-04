@@ -1042,9 +1042,11 @@ end module example
   at its original expression evaluation point, including guarded `ELSEIF` paths.
   Recursion rejects; numerical inlining is bounded to depth eight and 128 calls.
   In exported resident entries a helper's array arguments may declare constant
-  lower bounds (`a(-2:,-2:,-2:)`, also in a DIMENSION attribute) when the helper uses them by element; the
-  copied helper addresses them from one, which is the same element of the
-  actual argument.
+  lower bounds (`a(-2:,-2:,-2:)`, also in a DIMENSION attribute) when the helper uses them by element or
+  hands them whole to another helper; the copied helper addresses them from one, by the bounds it
+  declares, which is the same element of the actual argument whatever the
+  array is called where the helper is called. A helper that asks for the bounds or the size of
+  such a dummy is taken in where every call hands it the array of that name.
 - Fixed-size private numerical arrays with constant explicit bounds, including
   negative bounds, scalarize to independently defined scalar storage. Each array
   has at most 256 elements. Constant indexing loops are unrolled with a shared

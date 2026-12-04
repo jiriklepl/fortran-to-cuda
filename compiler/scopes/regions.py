@@ -356,6 +356,52 @@ def _helper_actuals(analysis: SourceEffects, routine: Routine, node: Base, *,
     return helper, tuple(actuals[name] for name in helper.arguments)
 
 
+def _same_named(analysis: SourceEffects, routine: Routine, helper: Routine, dummy: str,
+                bodies: Sequence[tuple[Routine, Base | None]], visiting: tuple[str, ...] = ()) -> bool:
+    """Whether every call of a helper in the region hands its dummy the region's array of the same name.
+
+    The array comes whole and under that name at every call, in the nests
+    and in the helpers that hand it on in turn.
+    """
+    position = helper.arguments.index(dummy) if dummy in helper.arguments else None
+    if position is None or helper.qualified in visiting:
+        return False
+    for owner, body in bodies:
+        for node in walk(body):
+            if kind_of(node) not in {"Call_Stmt", "Part_Ref", "Function_Reference"} or kind_of(node.items[0]) != "Name" \
+                    or _helper(analysis, owner, node.items[0]) is not helper:
+                continue
+            try:
+                _called, actuals = _helper_actuals(analysis, owner, node)
+            except CompilationError:
+                return False
+            actual = actuals[position] if position < len(actuals) else None
+            if kind_of(actual) != "Name" or str(actual).lower() != dummy:
+                return False
+            if owner is not routine and not _same_named(analysis, routine, owner, dummy, bodies,
+                                                        (*visiting, helper.qualified)):
+                return False
+    return True
+
+
+def _handed_on(analysis: SourceEffects, helper: Routine, name: Base, helpers: Mapping[str, Routine]) -> bool:
+    """Whether a helper names an array only to hand it whole to another helper of the region.
+
+    The copy of each helper declares its array dummies from one and shifts
+    its own element references by the bounds it declared, so the array goes
+    on as it came, and the helper that is handed it addresses the same
+    elements as in the source.
+    """
+    above = name.parent
+    if kind_of(above) in {"Actual_Arg_Spec_List", "Section_Subscript_List"}:
+        above = above.parent
+    if kind_of(above) not in {"Call_Stmt", "Part_Ref", "Function_Reference"} or above.items[0] is name \
+            or kind_of(above.items[0]) != "Name":
+        return False
+    called = _helper(analysis, helper, above.items[0])
+    return called is not None and any(called is item for item in helpers.values())
+
+
 def _element_count(binding: Binding, reference: Base) -> bool:
     """Whether ``reference`` names an array of derived type only to ask for its SIZE."""
     parent = getattr(getattr(reference, "parent", None), "parent", None)
@@ -1187,7 +1233,8 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
                 raise CompilationError("inline helper array lower bounds must be constant") from error
             for name in walk(helper.execution, F.Name):
                 if (analysis._binding(helper.scope, name) is binding
-                        and not (kind_of(name.parent) == "Part_Ref" and name.parent.items[0] is name)):
+                        and not (kind_of(name.parent) == "Part_Ref" and name.parent.items[0] is name)
+                        and not _handed_on(analysis, helper, name, helpers)):
                     raise CompilationError("inline helper arrays with lower bounds require element references")
     occupied.update(helper_names.values())
     section_variables: list[str] = []
@@ -1341,7 +1388,9 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
             result.items = (F.Name(helper_names[helper.qualified]), transformed(value.items[1], owner), *value.items[2:])
             return result
         binding = analysis._binding(owner.scope, value.items[0]) if kind == "Part_Ref" else None
-        captured_array = (binding is not None and binding.root in captures and binding.rank)
+        # A dummy or a local of a helper is the helper's, whatever array of the region goes by the same name.
+        captured_array = (binding is not None and binding.root in captures and binding.rank
+                          and not (owner is not routine and binding is owner.scope.bindings.get(binding.name)))
         private_array = binding is not None and binding.rank and (binding.root in private
                         or binding.root in constants.names or binding is owner.scope.bindings.get(binding.name))
         if kind == "Part_Ref" and not captured_array and not private_array:
@@ -1391,6 +1440,10 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
                 return F.Intrinsic_Function_Reference(f"SIZE({name})" if rank == 1 else f"SIZE({name},{rank})")
             if original_array is None or original_array.root not in captures or not original_array.rank:
                 raise CompilationError("inline array inquiry requires an original array descriptor")
+            if owner is not routine and original_array is owner.scope.bindings.get(original_array.name) \
+                    and not _same_named(analysis, routine, owner, original_array.name, bodies):
+                # The dummy of a helper has the descriptor of whatever it is handed.
+                raise CompilationError("inline array inquiry of a helper's dummy needs the array of that name")
             name = capture_names[original_array.root]
             if intrinsic == "size":
                 # Full-layout shape is unchanged by coordinate rebasing.
@@ -1577,8 +1630,11 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
                     rebased.append(entity)
                 entities.items = tuple(rebased)
                 if shared is not None:
+                    # The other attributes stay as they were parsed: CONTIGUOUS is none the older standard knows.
                     kept = [item for item in children_of(attributes) if item is not shared]
-                    attributes = F.Attr_Spec_List(", ".join(str(item) for item in kept)) if kept else None
+                    attributes = copy.copy(attributes) if kept else None
+                    if attributes is not None:
+                        attributes.items = tuple(kept)
             if any(binding.attributes & {"save", "allocatable", "pointer", "optional", "target", "volatile", "asynchronous"} for binding in own):
                 raise CompilationError("inline numerical helper storage association is unsupported")
             # A helper's own variables are not passed to the entry: a LOGICAL of any kind is a flag in it.
