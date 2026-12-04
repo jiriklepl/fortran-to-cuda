@@ -163,6 +163,17 @@ class _AffineRegionModel:
     # Per event, the instances that the loops around it run, whatever the branches it is in decide.
     runs: tuple[isl.Set, ...] = ()
 
+    def apart(self, relation: isl.UnionMap) -> isl.UnionMap:
+        """The pairs of a conflict relation whose instances stand in different parallel iterations.
+
+        Only the statements that the relation names are paired by their
+        iteration: a body of many scalar statements (inlined procedures,
+        say) would otherwise pair every two of its statements, which takes
+        memory by the square of their number and says nothing.
+        """
+        involved = self.parallel.intersect_domain(relation.domain().union(relation.range()))
+        return relation.subtract(involved.apply_range(involved.reverse()))
+
     def independence_condition(self) -> tuple[str, Expr] | None:
         """A condition on the values the region starts with under which no iteration conflicts with another.
 
@@ -178,10 +189,9 @@ class _AffineRegionModel:
         nothing is left, or when the condition needs a value that is not known
         when the region starts.
         """
-        same_iteration = self.parallel.apply_range(self.parallel.reverse())
         conflicting, parties = None, set[int]()
         for _kind, relation in self.conflicts:
-            bad = relation.subtract(same_iteration)
+            bad = self.apart(relation)
             if not bad.is_empty():
                 conflicting = bad.params() if conflicting is None else conflicting.union(bad.params())
                 maps = bad.get_map_list()
@@ -242,9 +252,8 @@ class _AffineRegionModel:
         return "(" + " or ".join(texts) + ")", condition
 
     def require_unconditional(self) -> ParallelRegion:
-        same_iteration = self.parallel.apply_range(self.parallel.reverse())
         for kind, relation in self.conflicts:
-            bad = relation.subtract(same_iteration)
+            bad = self.apart(relation)
             if not bad.is_empty():
                 mapping = bad.get_map_list().get_at(0)
                 source = self.events[int(mapping.get_tuple_name(isl.dim_type.in_)[1:])]
