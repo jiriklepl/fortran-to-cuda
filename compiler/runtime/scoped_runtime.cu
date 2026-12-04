@@ -1527,18 +1527,21 @@ void reserve_devices(Context &c,const fort_buffer_t *handles,size_t count,void *
     c.residency_stats.requested_resources+=requested.size(); c.residency_stats.reuse_hits+=reused;
     if (devices) for (size_t i=0;i<count;++i) devices[i]=buffer(c,handles[i]).device;
 }
-template<class F> int protect(F &&f) noexcept {
-    fort_runtime::HostFloatingEnvironment floating_environment;
-    if (!floating_environment.valid()) {
-        diagnostic("cannot preserve the caller floating-point environment");
-        return FORT_SCOPE_RESOURCE;
-    }
+template<class F> int guarded(F &&f) noexcept {
     try { f(); return FORT_SCOPE_OK; }
     catch (const Error &error) { diagnostic(error.what()); return error.status; }
     catch (const Fragmented &) { diagnostic("section fragmentation requires a scope boundary"); return FORT_SCOPE_BOUNDARY; }
     catch (const std::bad_alloc &) { diagnostic("scope metadata allocation failed"); return FORT_SCOPE_RESOURCE; }
     catch (const std::exception &error) { diagnostic(error.what()); return FORT_SCOPE_STATE; }
     catch (...) { diagnostic("unknown scope runtime failure"); return FORT_SCOPE_STATE; }
+}
+template<class F> int protect(F &&f) noexcept {
+    fort_runtime::HostFloatingEnvironment floating_environment;
+    if (!floating_environment.valid()) {
+        diagnostic("cannot preserve the caller floating-point environment");
+        return FORT_SCOPE_RESOURCE;
+    }
+    return guarded(std::forward<F>(f));
 }
 void invalidate(Context &c, Change change) noexcept {
     // Queued tasks are simulated on virtual buffer states; a change of the real state makes them stale.
@@ -1552,6 +1555,17 @@ template<class F> int with(fort_scope_t handle, F &&f, Change change = Change::S
         require(!c->poisoned, FORT_SCOPE_EXECUTION, "scope has an execution failure; unsafe replay prohibited");
         // Invalidate before a possibly partial mutation, including operations that fail.
         invalidate(*c, change);
+        f(*c);
+    });
+}
+// A question that computes nothing in floating point and changes nothing: every entry asks several for each
+// of its arrays, so it does not pay for holding the caller's floating-point environment.
+template<class F> int inquire(fort_scope_t handle, F &&f) noexcept {
+    return guarded([&]() {
+        const auto c = lookup(handle);
+        std::lock_guard<std::mutex> lock(c->mutex);
+        require(!c->closed && !c->residency->retired, FORT_SCOPE_STALE, "invalid or stale scope handle");
+        require(!c->poisoned, FORT_SCOPE_EXECUTION, "scope has an execution failure; unsafe replay prohibited");
         f(*c);
     });
 }
@@ -1908,11 +1922,11 @@ extern "C" int fort_scope_forget_definition(fort_scope_t h, fort_buffer_t handle
     });
 }
 extern "C" int fort_scope_layout_get(fort_scope_t h, fort_buffer_t b, fort_scope_layout *out) {
-    return with(h, [&](Context &c) {
+    return inquire(h, [&](Context &c) {
         require(out, FORT_SCOPE_ARGUMENT, "missing layout output");
         auto &a = buffer(c,b);
         *out = {static_cast<uint32_t>(a.extents.size()), a.type, a.element_bytes, a.host, a.extents.data(), a.lower.data(), a.generation};
-    }, Change::None);
+    });
 }
 extern "C" int fort_scope_host_begin(fort_scope_t h, fort_buffer_t b, const fort_scope_access *a) {
     return with(h, [&](Context &c) {
