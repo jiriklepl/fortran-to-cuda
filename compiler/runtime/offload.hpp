@@ -7,7 +7,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <algorithm>
 #include <limits>
+#include <type_traits>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -60,6 +62,92 @@ inline int query_load(const int *array, std::initializer_list<std::size_t> dimen
     }
     return array[offset];
 }
+// Exact integer arithmetic for the bounds of sections. Their terms are sizes, lower bounds and loop limits of
+// the source; sums and products of them are taken twice as wide as the terms, and one that leaves that
+// width, or a division by zero, makes the value invalid. An entry computes a few hundred such bounds
+// before every launch, which is what this is fast for.
+#if defined(__SIZEOF_INT128__)
+class Wide {
+    __int128 value_ = 0;
+    bool valid_ = true;
+    constexpr Wide(__int128 value, bool valid) noexcept : value_(value), valid_(valid) {}
+public:
+    template<class T, class = std::enable_if_t<std::is_integral_v<T>>>
+    constexpr Wide(T value) noexcept : value_(value) {}
+    friend Wide operator+(Wide a, Wide b) noexcept {
+        __int128 result = 0;
+        const bool valid = !__builtin_add_overflow(a.value_, b.value_, &result) && a.valid_ && b.valid_;
+        return {result, valid};
+    }
+    friend Wide operator-(Wide a, Wide b) noexcept {
+        __int128 result = 0;
+        const bool valid = !__builtin_sub_overflow(a.value_, b.value_, &result) && a.valid_ && b.valid_;
+        return {result, valid};
+    }
+    friend Wide operator*(Wide a, Wide b) noexcept {
+        __int128 result = 0;
+        const bool valid = !__builtin_mul_overflow(a.value_, b.value_, &result) && a.valid_ && b.valid_;
+        return {result, valid};
+    }
+    Wide operator-() const noexcept { return Wide(0) - *this; }
+    Wide operator+() const noexcept { return *this; }
+    // The quotient without its fraction, as Fortran divides integers.
+    static Wide quotient(Wide a, Wide b) noexcept {
+        __int128 result = 0;
+        if (!a.valid_ || !b.valid_ || b.value_ == 0 || __builtin_sub_overflow(static_cast<__int128>(0), a.value_, &result)
+            || __builtin_sub_overflow(static_cast<__int128>(0), b.value_, &result)) return {0, false};
+        return {a.value_ / b.value_, true};
+    }
+    static Wide least(std::initializer_list<Wide> values) noexcept {
+        auto item = values.begin();
+        Wide result = *item++;
+        for (; item != values.end(); ++item)
+            result = {item->value_ < result.value_ ? item->value_ : result.value_, result.valid_ && item->valid_};
+        return result;
+    }
+    static Wide greatest(std::initializer_list<Wide> values) noexcept {
+        auto item = values.begin();
+        Wide result = *item++;
+        for (; item != values.end(); ++item)
+            result = {item->value_ > result.value_ ? item->value_ : result.value_, result.valid_ && item->valid_};
+        return result;
+    }
+    long long index(bool &valid) const noexcept {
+        if (!valid_ || value_ < std::numeric_limits<long long>::min() || value_ > std::numeric_limits<long long>::max()) {
+            valid = false; return 0;
+        }
+        return static_cast<long long>(value_);
+    }
+};
+#else
+// Without a 128-bit integer: the extended floating-point type, which holds every 64-bit integer.
+class Wide {
+    long double value_ = 0;
+public:
+    template<class T, class = std::enable_if_t<std::is_integral_v<T>>>
+    constexpr Wide(T value) noexcept : value_(static_cast<long double>(value)) {}
+    explicit Wide(long double value) noexcept : value_(value) {}
+    friend Wide operator+(Wide a, Wide b) noexcept { return Wide(a.value_ + b.value_); }
+    friend Wide operator-(Wide a, Wide b) noexcept { return Wide(a.value_ - b.value_); }
+    friend Wide operator*(Wide a, Wide b) noexcept { return Wide(a.value_ * b.value_); }
+    Wide operator-() const noexcept { return Wide(-value_); }
+    Wide operator+() const noexcept { return *this; }
+    static Wide quotient(Wide a, Wide b) noexcept { return Wide(std::trunc(a.value_ / b.value_)); }
+    static Wide least(std::initializer_list<Wide> values) noexcept {
+        auto item = values.begin();
+        long double result = (item++)->value_;
+        for (; item != values.end(); ++item) result = std::min(result, item->value_);
+        return Wide(result);
+    }
+    static Wide greatest(std::initializer_list<Wide> values) noexcept {
+        auto item = values.begin();
+        long double result = (item++)->value_;
+        for (; item != values.end(); ++item) result = std::max(result, item->value_);
+        return Wide(result);
+    }
+    long long index(bool &valid) const noexcept;
+};
+#endif
 inline long long index(long double value, bool &valid) {
     if (!std::isfinite(value) || value < static_cast<long double>(std::numeric_limits<long long>::min()) ||
         value > static_cast<long double>(std::numeric_limits<long long>::max())) {
@@ -79,6 +167,13 @@ inline long long index(long double value, bool &valid) {
     if (static_cast<long double>(result) != value) { valid = false; return 0; }
     return result;
 }
+#if !defined(__SIZEOF_INT128__)
+inline long long Wide::index(bool &valid) const noexcept { return generated_kernels::offload::index(value_, valid); }
+#endif
+inline long long index(Wide value, bool &valid) noexcept { return value.index(valid); }
+inline Wide quotient(Wide a, Wide b) noexcept { return Wide::quotient(a, b); }
+inline Wide least(std::initializer_list<Wide> values) noexcept { return Wide::least(values); }
+inline Wide greatest(std::initializer_list<Wide> values) noexcept { return Wide::greatest(values); }
 // Whether every checked operation of a section's bounds stayed in range.
 struct Data {
     bool valid = true;

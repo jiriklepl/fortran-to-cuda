@@ -882,7 +882,7 @@ end module
 """)
     entry = generate_scoped(fn, build_execution_plan(fn), OffloadConfig(), "common.cuh")
     # The region reads and writes elements 1 to n, not the element i = 3 the host left.
-    assert not re.search(r"offload::index\(static_cast<long double>\(fort_v\d+_i\)", entry.cuda)
+    assert not re.search(r"offload::index\(offload::Wide\(fort_v\d+_i\)", entry.cuda)
 
 
 def test_a_nest_inside_an_unsupported_associate_is_not_exported_as_the_dummy_it_shadows(tmp_path: Path):

@@ -8,18 +8,19 @@ from compiler.ir.integers import integer_literal
 
 
 def query_expression(expression: Expr) -> str:
-    """Wide, total arithmetic for analyzer-approved physical/bound expressions."""
+    """Exact integer arithmetic for analyzer-approved physical/bound expressions (``offload::Wide``)."""
     if isinstance(expression, Literal):
-        return f"({integer_literal(expression.value)}.0L)"
+        return f"offload::Wide({integer_literal(expression.value)}LL)"
     if isinstance(expression, Reference):
-        return f"static_cast<long double>({expression.symbol.cpp_name})"
+        return f"offload::Wide({expression.symbol.cpp_name})"
     if isinstance(expression, Size):
-        return f"static_cast<long double>({dimension_name(expression.symbol, expression.dimension)})"
+        return f"offload::Wide({dimension_name(expression.symbol, expression.dimension)})"
     if isinstance(expression, Unary):
         return f"({expression.operator}{query_expression(expression.operand)})"
     if isinstance(expression, Binary):
-        value = f"({query_expression(expression.left)} {expression.operator} {query_expression(expression.right)})"
-        return f"std::trunc({value})" if expression.operator == "/" else value
+        left, right = query_expression(expression.left), query_expression(expression.right)
+        return f"offload::quotient({left}, {right})" if expression.operator == "/" else f"({left} {expression.operator} {right})"
     if isinstance(expression, IntrinsicCall) and expression.name.lower() in {"min", "max"}:
-        return f"std::{expression.name.lower()}({{{', '.join(query_expression(v) for v in expression.arguments)}}})"
+        name = "offload::least" if expression.name.lower() == "min" else "offload::greatest"
+        return f"{name}({{{', '.join(query_expression(v) for v in expression.arguments)}}})"
     raise ValueError(f"Unsafe cost expression: {expression!r}")
