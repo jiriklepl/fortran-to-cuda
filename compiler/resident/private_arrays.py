@@ -75,10 +75,10 @@ from compiler.resident.editing import (
     Prefix,
     apply_edits,
     called_before,
-    code_of,
     comment_of,
     indent_of,
     name_pattern,
+    shares_lines,
     top_level_parts,
     wrapped,
 )
@@ -155,7 +155,7 @@ def _marked_loops(nodes: Iterable[Base], lines: Sequence[str]) -> Iterator[tuple
 def _own_line(lines: Sequence[str], node: Base) -> bool:
     """Whether a statement stands on a line of its own, without a label or a name."""
     first, last = line_span(node)
-    return first == last and ";" not in code_of(lines[first - 1]) \
+    return first == last and not shares_lines(lines[first - 1:first]) \
         and getattr(node.item, "label", None) is None and getattr(node.item, "name", None) is None
 
 
@@ -475,8 +475,7 @@ def _lowered(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
                 if not any(kind_of(item) == "Name" and str(item).lower() in plan.arrays for item in walk(statement)):
                     continue
                 first, last = line_span(node)
-                if getattr(node.item, "label", None) is not None or any(
-                        ";" in code_of(line) for line in lines[first - 1:last]):
+                if getattr(node.item, "label", None) is not None or shares_lines(lines[first - 1:last]):
                     continue
                 indent = indent_of(lines[first - 1])
                 try:

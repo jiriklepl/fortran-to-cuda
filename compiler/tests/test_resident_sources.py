@@ -136,6 +136,7 @@ contains
 #include "body.inc"
     end do
     !$omp end parallel do
+    a(1) = 0; a(2) = 0   ! ends
   end subroutine other
 end module numerics
 """
@@ -160,6 +161,8 @@ def test_sources_are_preprocessed_and_only_selected_procedures_lose_their_direct
     assert "a(i) = a(i) + 1.5d0" in text
     assert "a(i) = 2 * a(i)" in text
     assert source.read_text() == CONFIGURED
+    # Each statement stands on a line of its own, so that what a pass writes in place of one loses no other.
+    assert "    a(1) = 0\n    a(2) = 0   ! ends\n" in text
     # Line numbers of the selected procedure are kept: its directives become empty lines.
     selected, other = text.split("subroutine other", 1)
     assert "!$omp" not in selected

@@ -515,7 +515,7 @@ end module
     assert "if (fort_host1) call resident%observe([ &\n" in access
 
 
-def test_host_statements_on_one_line_share_their_access(tmp_path):
+def test_host_statements_that_shared_a_line_have_their_own_access(tmp_path):
     source = tmp_path / "pair.f90"
     source.write_text("""module pair
 integer :: n
@@ -534,12 +534,12 @@ end module
                        fortran=required_fortran())
     assert [item["text"] for item in prepared["audit"]] == ["a(1) = b(n)", "b(1) = a(n)"]
     text = (tmp_path / "prepared/sources/pair.f90").read_text()
-    # One block around the line: each array is read by one statement and changed by the other.
-    assert text.count("a(1) = b(n); b(1) = a(n)") == 1
-    line = text[text.index("fort_host = resident%active"):]
-    assert line.index("call resident%host_modify([ &\n          resident%held(a), &\n          resident%held(b)])") \
-        < line.index("a(1) = b(n); b(1) = a(n)") < line.index("call resident%host_done([ &")
-    assert "observe" not in line[:line.index("call resident%host_done([ &")]
+    # The statements stand on lines of their own once the source is prepared, and each has its own access.
+    assert text.count("a(1) = b(n)\n") == text.count("b(1) = a(n)\n") == 1
+    first, second = (text[:text.index(statement)].rsplit("fort_host = resident%active", 1)[1]
+                     for statement in ("a(1) = b(n)\n", "b(1) = a(n)\n"))
+    assert "call resident%host_modify([ &\n          resident%held(a)])" in first
+    assert "call resident%host_modify([ &\n          resident%held(b)])" in second
 
 
 MARCH = """module march

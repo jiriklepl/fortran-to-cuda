@@ -200,10 +200,10 @@ def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(tmp_
         assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize(("line", "kept"), [("if (n > 0) a(1) = 1; n = n + 1", "n = n + 1"),
-                                            ("10 if (n > 0) a(1) = 1", "10 if (n > 0) a(1) = 1")])
-def test_the_access_of_a_one_line_if_goes_around_lines_it_shares(tmp_path, line, kept):
-    # Inside the condition the access would write the IF anew, without the other statement or the label.
+@pytest.mark.parametrize("line", ["if (n > 0) a(1) = 1; n = n + 1", "10 if (n > 0) a(1) = 1"])
+def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labelled(tmp_path, line):
+    # Inside the condition the access writes the IF anew, which would lose its label. A statement that shared
+    # its line stands on a line of its own once the source is prepared, and is no part of the IF.
     from compiler.resident.project import ResidentProject, Selection, prepare
 
     source = tmp_path / "m.f90"
@@ -212,8 +212,11 @@ def test_the_access_of_a_one_line_if_goes_around_lines_it_shares(tmp_path, line,
     prepare(ResidentProject((source,), (Selection("all", ("m::s",)),)), tmp_path / "prepared",
             fortran=required_fortran())
     text = (tmp_path / "prepared/sources/m.f90").read_text()
-    assert kept in text
-    assert text.index("host_modify") < text.index(kept) < text.index("host_done")
+    if line.startswith("10"):
+        assert text.index("host_modify") < text.index(line) < text.index("host_done")
+    else:
+        assert text.index("if (n > 0) then") < text.index("host_modify") < text.index("a(1) = 1") \
+            < text.index("host_done") < text.index("end if\nn = n + 1\n")
 
 
 def test_statements_that_share_lines_bring_the_fields_of_both_their_tables_up_to_date():

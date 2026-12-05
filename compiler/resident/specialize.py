@@ -25,7 +25,13 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import item_span, kind_of, parse_fortran, parser, part_of
-from compiler.resident.editing import CHARACTER_LITERAL, INTEGER_LITERAL, Edit, apply_edits, code_of, indent_of
+from compiler.resident.editing import (
+    INTEGER_LITERAL,
+    Edit,
+    apply_edits,
+    indent_of,
+    shares_lines,
+)
 from compiler.resident.procedures import (
     LOOP,
     Declaration,
@@ -202,11 +208,6 @@ def _leading(comments: Iterable[Base], lines: Sequence[str]) -> list[str]:
     return found
 
 
-def _shares_a_line(first: int, last: int, lines: Sequence[str]) -> bool:
-    """Whether one of lines ``first`` to ``last`` holds another statement, after a semicolon."""
-    return any(";" in CHARACTER_LITERAL.sub("", code_of(line)) for line in lines[first - 1:last])
-
-
 class _Branch(NamedTuple):
     """A branch of an IF construct: the statement that opens it, its statements, and what the conditions say of it."""
 
@@ -262,7 +263,7 @@ class Folder:
         return lines
 
     def _alone(self, first: int, last: int) -> None:
-        if _shares_a_line(first, first, self.lines) or _shares_a_line(last, last, self.lines):
+        if shares_lines(self.lines[first - 1:first]) or shares_lines(self.lines[last - 1:last]):
             raise ValueError("A decided IF shares a line with another statement: " + self.lines[first - 1].strip())
 
     def _loop(self, node: Base) -> list[str]:

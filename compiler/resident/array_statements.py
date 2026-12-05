@@ -47,7 +47,16 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import kind_of, parse_fortran, part_of
-from compiler.resident.editing import INDENT, Edit, Numbered, Prefix, apply_edits, code_of, indent_of, wrapped
+from compiler.resident.editing import (
+    INDENT,
+    Edit,
+    Numbered,
+    Prefix,
+    apply_edits,
+    indent_of,
+    shares_lines,
+    wrapped,
+)
 from compiler.resident.procedures import (
     Loop,
     Selected,
@@ -309,8 +318,7 @@ def lower_array_statements(text: str, procedures: Iterable[str], sources: Sequen
             record: _ArrayStatementPlace = {"procedure": scope.qualified, "line": first}
             indent = indent_of(lines[first - 1])
             try:
-                if getattr(node.item, "label", None) is not None or any(
-                        ";" in code_of(line) for line in lines[first - 1:last]):
+                if getattr(node.item, "label", None) is not None or shares_lines(lines[first - 1:last]):
                     if loop_nest(statement, names, 0, indent, shaped=own) is None:
                         continue
                     raise Unchanged("it is labelled or shares its line with another statement")

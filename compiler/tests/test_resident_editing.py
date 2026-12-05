@@ -1,4 +1,5 @@
 """The helpers that the source-to-source passes share: edits of lines, text of a line, and the model of a loop."""
+import pytest
 from fparser.two.utils import walk
 
 from compiler.frontend.syntax import ancestors, index_of, inside, kind_of, parse_fortran_once, statement_of
@@ -15,6 +16,8 @@ from compiler.resident.editing import (
     margin_of,
     name_pattern,
     outside_literals,
+    separate_statements,
+    shares_lines,
     top_level_parts,
 )
 from compiler.resident.procedures import LOOP, Loop, called, declarations_of, declare, procedures_of
@@ -45,9 +48,41 @@ def test_edits_of_one_place_are_applied_in_the_order_they_were_made():
 
 
 def test_edits_of_one_span_can_be_ordered_by_their_text():
-    edits = [Edit(1, 1, ["x\n"]), Edit(1, 1, ["y\n"])]
-    assert apply_edits(["a\n"], edits) == ["y\n"]
-    assert apply_edits(["a\n"], edits, ties_by_text=True) == ["x\n"]
+    edits = [Edit.before(1, ["x\n"]), Edit.before(1, ["y\n"])]
+    assert apply_edits(["a\n"], edits) == ["y\n", "x\n", "a\n"]
+    assert apply_edits(["a\n"], edits, ties_by_text=True) == ["x\n", "y\n", "a\n"]
+
+
+def test_edits_that_would_lose_one_another_are_refused():
+    # Two edits of one line, or lines put in among those an edit replaces: the one applied first would be lost.
+    for edits in ([Edit(1, 1, ["x\n"]), Edit(1, 1, ["y\n"])], [Edit(1, 2, ["x\n"]), Edit(2, 3, ["y\n"])],
+                  [Edit(1, 3, ["x\n"]), Edit.before(2, ["y\n"])]):
+        with pytest.raises(ValueError, match="replace"):
+            apply_edits(["a\n", "b\n", "c\n"], edits)
+    # Before and after the lines an edit replaces is no place among them.
+    edits = [Edit(2, 2, ["B\n"]), Edit.before(2, ["before\n"]), Edit.after(2, ["after\n"])]
+    assert apply_edits(["a\n", "b\n", "c\n"], edits) == ["a\n", "before\n", "B\n", "after\n", "c\n"]
+
+
+def test_statements_that_share_a_line_are_put_on_lines_of_their_own():
+    text = ("  a = 1; b = 'x;y'   ! c; d\n"
+            "  s = 'ab&\n"
+            "  &c;d'; e = 1\n"
+            "10 f = 2;\n"
+            "  ! g = 1; h = 2\n"
+            "  t = 'don''t; stop'\n")
+    assert separate_statements(text) == ("  a = 1\n"
+                                         "  b = 'x;y'   ! c; d\n"
+                                         "  s = 'ab&\n"
+                                         "  &c;d'\n"
+                                         "  e = 1\n"
+                                         "10 f = 2\n"
+                                         "  ! g = 1; h = 2\n"
+                                         "  t = 'don''t; stop'\n")
+    assert [shares_lines([line]) for line in text.splitlines()] == [True, False, True, True, False, False]
+    # A character constant that goes on in the next line holds its semicolons there too.
+    assert not shares_lines(["  s = 'ab&\n", "  &c;d'\n"])
+    assert separate_statements(separate_statements(text)) == separate_statements(text)
 
 
 def test_a_line_is_code_and_comment_and_names_are_whole():

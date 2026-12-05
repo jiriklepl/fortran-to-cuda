@@ -9,6 +9,7 @@ Nothing here reads a tree.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import NamedTuple
 
@@ -110,13 +111,96 @@ def apply_edits(lines: list[str], edits: Iterable[Edit], *, ties_by_text: bool =
     Edits of one span are applied in the order they were made in, so that
     of two insertions before one line the later one comes to stand first.
     With ``ties_by_text`` they are applied in the falling order of their
-    lines instead.
+    lines instead. Two edits that replace a line each, or one that puts
+    lines in among those another replaces, raise ``ValueError``: the one
+    applied first would be lost.
     """
     ordered = sorted(edits, reverse=True) if ties_by_text else \
         sorted(edits, key=lambda edit: (edit.first, edit.last), reverse=True)
+    _check_apart(ordered)
     for first, last, replacement in ordered:
         lines[first - 1:last] = replacement
     return lines
+
+
+def _check_apart(edits: Sequence[Edit]) -> None:
+    """Raise ``ValueError`` where two edits replace a line each, or one puts lines in among those another replaces."""
+    replaced = sorted((edit.first, edit.last) for edit in edits if edit.last >= edit.first)
+    for (first, last), (after, _end) in zip(replaced, replaced[1:], strict=False):
+        if after <= last:
+            raise ValueError(f"Two edits replace line {after}, which lines {first} to {last} hold")
+    starts = [first for first, _last in replaced]
+    for edit in edits:
+        if edit.last < edit.first:
+            # The replaced span that begins last before the place, if the place falls inside it.
+            index = bisect_left(starts, edit.first) - 1
+            if index >= 0 and edit.first <= replaced[index][1]:
+                raise ValueError(f"Lines are put in before line {edit.first}, which an edit replaces")
+
+
+def shares_lines(lines: Sequence[str]) -> bool:
+    """Whether source lines hold more than one statement: another follows a semicolon."""
+    quote = ""
+    for line in lines:
+        places, quote, _comment = _scan(line, quote)
+        if places:
+            return True
+    return False
+
+
+def _scan(line: str, quote: str = "") -> tuple[list[int], str, int]:
+    """The separators of a line's code, the delimiter of a character constant it continues into the next line
+    (empty where none), and where its comment begins (its length where it has none)."""
+    places: list[int] = []
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quote:
+            if char == quote and line[index + 1:index + 2] == quote:
+                index += 1
+            elif char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == "!":
+            return places, "", index
+        elif char == ";":
+            places.append(index)
+        index += 1
+    # A constant that is still open goes on in the next line only where this one ends with an ampersand.
+    return places, quote if quote and line.rstrip().endswith("&") else "", len(line)
+
+
+def separate_statements(text: str) -> str:
+    """The text with every statement that follows a semicolon on a line of its own, at the line's indentation.
+
+    A comment at the end of a line stays at the end of its last statement;
+    an empty statement goes. Comment lines are left as they are.
+    """
+    output: list[str] = []
+    quote = ""
+    for line in text.splitlines(keepends=True):
+        if not quote and line.lstrip().startswith("!"):
+            output.append(line)
+            continue
+        places, continued, comment = _scan(line, quote)
+        quote = continued
+        if not places:
+            output.append(line)
+            continue
+        ending = line[len(line.rstrip("\r\n")):]
+        bounds = [-1, *places, comment]
+        pieces = [line[start + 1:end] for start, end in zip(bounds, bounds[1:], strict=False)]
+        indent = indent_of(line)
+        # The first statement keeps its place in the line, and the last one the blanks before the comment.
+        written = [piece.rstrip() if index == 0 else indent + piece.strip()
+                   for index, piece in enumerate(pieces) if piece.strip()] or [indent]
+        remark = line[comment:].rstrip("\r\n")
+        if remark:
+            written[-1] = (written[-1] + pieces[-1][len(pieces[-1].rstrip()):] if pieces[-1].strip()
+                           else written[-1] + " ") + remark
+        output += [item + "\n" for item in written[:-1]] + [written[-1] + ending]
+    return "".join(output)
 
 
 def indent_of(line: str) -> str:
