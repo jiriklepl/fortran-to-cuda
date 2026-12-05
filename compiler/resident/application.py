@@ -553,7 +553,8 @@ def apply_edit(text: str, edit: Edit) -> str:
                                 message=f"{edit.file}: expected one {edit.between[1]!r}")[1]
         start, end = low + start, low + start + tail
     elif edit.call is not None:
-        start, end, _raw, _arguments = find_call_span(text, edit.call, within_routine=edit.procedure)
+        call = find_call_span(text, edit.call, within_routine=edit.procedure)
+        start, end = call.start, call.end
     elif edit.module_end is not None:
         match = re.search(rf"(?im)^\s*end\s*module\s+{re.escape(edit.module_end)}\b", text)
         if match is None:

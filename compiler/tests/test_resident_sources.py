@@ -7,11 +7,9 @@ import pytest
 from compiler.resident.anchors import (
     find_all_calls,
     find_call_span,
-    find_once,
     find_routine_span,
     find_unique_span,
     parse_fortran,
-    replace_once,
 )
 from compiler.resident.configure import configure_sources
 from compiler.resident.procedures import Selected
@@ -47,7 +45,6 @@ def test_an_anchor_survives_reformatting_and_comments_but_must_be_unique():
     # Different spacing, case and a trailing comment still name the same statement.
     start, end = find_unique_span(STEP, "IF ( a>0 ) THEN   ! positive only\n")
     assert STEP[start:end].strip() == "if (a > 0) then"
-    assert find_once(STEP, "call finish(a)") == STEP.index("call finish(a)")
     with pytest.raises(ValueError, match="exactly one occurrence"):
         find_unique_span(STEP, "integer :: a")
     with pytest.raises(ValueError, match="exactly one occurrence"):
@@ -56,45 +53,42 @@ def test_an_anchor_survives_reformatting_and_comments_but_must_be_unique():
         find_unique_span(STEP, "call missing()", message="no flux call")
 
 
-def test_text_is_replaced_or_inserted_relative_to_an_anchor():
-    anchor = "      call finish(a)\n"
-    assert "      call finish(b)\n" in replace_once(STEP, anchor, "      call finish(b)\n")
-    before = replace_once(STEP, anchor, "      a = a + 1\n", insert=True)
-    assert "      a = a + 1\n      call finish(a)\n" in before
-    after = replace_once(STEP, anchor, "      a = a + 1\n", insert=True, after=True)
-    assert "      call finish(a)\n      a = a + 1\n" in after
-
-
 def test_procedures_and_calls_are_located_through_the_parse():
     start, end = find_routine_span(STEP, "run_step")
     assert STEP[start:end].lstrip().startswith("subroutine run_step(a, b, c)")
     assert STEP[start:end].endswith("end subroutine run_step")
-    first, last, text, arguments = find_call_span(STEP, "compute_flux", within_routine="run_step")
-    assert STEP[first:last] == text
-    assert arguments == ["a", "b", "c"]
+    call = find_call_span(STEP, "compute_flux", within_routine="run_step")
+    assert STEP[call.start:call.end] == call.text
+    assert call.arguments == ["a", "b", "c"]
     assert len(find_all_calls(STEP, "finish")) == 1
     with pytest.raises(ValueError, match="one complete original"):
         find_routine_span(STEP, "absent")
 
 
-def test_blocks_of_an_undefined_macro_are_dropped_before_parsing():
+def test_a_procedure_is_found_in_text_that_still_has_preprocessor_lines():
     source = """module exchange
 contains
   subroutine halo(a)
     real :: a(:)
 #ifdef DISTRIBUTED
-    call exchange_with_neighbours(a
+    call exchange_with_neighbours(a)
 #else
     a(1) = a(size(a))
 #endif
   end subroutine halo
 end module exchange
 """
-    tree = parse_fortran(source, undefined=("DISTRIBUTED",))
+    # The preprocessor's lines are blanked, and the statements of every branch stay.
+    tree = parse_fortran(source)
     assert "a(1) = a(SIZE(a))" in str(tree)
-    assert "exchange_with_neighbours" not in str(tree)
-    start, end = find_routine_span(source, "halo", undefined=("DISTRIBUTED",))
+    assert "exchange_with_neighbours" in str(tree)
+    start, end = find_routine_span(source, "halo")
     assert source[start:end].lstrip().startswith("subroutine halo(a)")
+    # Where the branches do not parse together, the procedure is found by its first and last lines.
+    unbalanced = source.replace("exchange_with_neighbours(a)", "exchange_with_neighbours(a")
+    start, end = find_routine_span(unbalanced, "halo")
+    assert unbalanced[start:end].lstrip().startswith("subroutine halo(a)")
+    assert unbalanced[start:end].endswith("end subroutine halo")
 
 
 def test_a_text_holds_a_selected_procedure_only_where_it_declares_one_of_its_name():

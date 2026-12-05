@@ -7,6 +7,7 @@ do not lose it. Every lookup must identify exactly one place.
 from __future__ import annotations
 
 import re
+from typing import NamedTuple
 
 from fparser.two.Fortran2003 import Program
 from fparser.two.utils import walk
@@ -15,49 +16,27 @@ from compiler.frontend import syntax
 from compiler.frontend.syntax import item_span
 
 
-def _sanitize_for_parse(text: str, undefined: tuple[str, ...] = ()) -> str:
-    """Blank preprocessor lines and the blocks of ``undefined`` macros, keeping line numbers."""
-    inactive = "|".join(re.escape(name.lower()) for name in undefined)
+def _sanitize_for_parse(text: str) -> str:
+    """Blank the preprocessor's lines and stand in for its macros, keeping line numbers."""
     lines: list[str] = []
-    skip_inactive = False
-    depth = 0
-    inactive_depth = None
     for line in text.splitlines(keepends=True):
-        stripped = line.lstrip()
-        if stripped.startswith("#"):
-            directive = stripped[1:].strip().lower()
-            if directive.startswith("if"):
-                depth += 1
-                if not skip_inactive and inactive and re.match(rf"ifdef\s+(?:{inactive})\b", directive):
-                    skip_inactive = True
-                    inactive_depth = depth
-            elif directive.startswith("else") and skip_inactive and depth == inactive_depth:
-                skip_inactive = False
-            elif directive.startswith("endif"):
-                if skip_inactive and depth == inactive_depth:
-                    skip_inactive = False
-                    inactive_depth = None
-                depth = max(0, depth - 1)
+        if line.lstrip().startswith("#"):
             lines.append("\n" if line.endswith("\n") else "")
-            continue
-        if skip_inactive:
-            lines.append("\n" if line.endswith("\n") else "")
-            continue
-        cleaned = line.replace("__FILE__", "'__FILE__'").replace("__LINE__", "0")
-        lines.append(cleaned)
+        else:
+            lines.append(line.replace("__FILE__", "'__FILE__'").replace("__LINE__", "0"))
     return "".join(lines)
 
 
-def parse_fortran(text: str, *, undefined: tuple[str, ...] = ()) -> Program:
+def parse_fortran(text: str) -> Program:
     """The tree of Fortran text that may not have been preprocessed (see ``syntax.parse_fortran``).
 
     Text that still carries preprocessor lines is retried with those lines
-    blanked; the ``#ifdef`` blocks of the ``undefined`` macros are dropped.
+    blanked.
     """
     try:
         return syntax.parse_fortran(text)
     except Exception:
-        return syntax.parse_fortran(_sanitize_for_parse(text, undefined))
+        return syntax.parse_fortran(_sanitize_for_parse(text))
 
 
 def strip_inline_comment(line: str) -> tuple[str, str]:
@@ -329,28 +308,6 @@ def find_unique_span(text: str, anchor: str, *, message: str | None = None) -> t
     raise ValueError(message or f"Expected exactly one occurrence of the anchor: {anchor!r}")
 
 
-def find_once(text: str, anchor: str, *, message: str | None = None) -> int:
-    """Return the starting character offset of a unique anchor in ``text``."""
-    return find_unique_span(text, anchor, message=message)[0]
-
-
-def replace_once(
-    text: str,
-    anchor: str,
-    replacement: str,
-    *,
-    after: bool = False,
-    insert: bool = False,
-    message: str | None = None,
-) -> str:
-    """Replace or insert relative to a unique anchor in ``text``."""
-    start, end = find_unique_span(text, anchor, message=message)
-    if insert:
-        pos = end if after else start
-        return text[:pos] + replacement + text[pos:]
-    return text[:start] + replacement + text[end:]
-
-
 def line_char_offsets(text: str) -> list[tuple[int, int]]:
     """Return 1-indexed line offsets ``[(line_start, line_end_no_nl), ...]``."""
     offsets: list[tuple[int, int]] = [(0, 0)]  # dummy index 0
@@ -362,8 +319,7 @@ def line_char_offsets(text: str) -> list[tuple[int, int]]:
     return offsets
 
 
-def find_routine_span(text: str, name: str, *, kind: str = "subroutine",
-                      undefined: tuple[str, ...] = ()) -> tuple[int, int]:
+def find_routine_span(text: str, name: str, *, kind: str = "subroutine") -> tuple[int, int]:
     """Return ``(start_char, end_char)`` for the named Fortran subroutine or function."""
     target = name.lower()
     sub_kind = "Subroutine_Subprogram" if kind == "subroutine" else "Function_Subprogram"
@@ -371,7 +327,7 @@ def find_routine_span(text: str, name: str, *, kind: str = "subroutine",
     end_kind = "End_Subroutine_Stmt" if kind == "subroutine" else "End_Function_Stmt"
 
     try:
-        tree = parse_fortran(text, undefined=undefined)
+        tree = parse_fortran(text)
     except Exception:
         tree = None
 
@@ -469,11 +425,20 @@ def split_top_level_args(arg_str: str) -> list[str]:
     return args
 
 
-def find_all_calls(text: str, callee_name: str) -> list[tuple[int, int, str, list[str]]]:
+class CallSpan(NamedTuple):
+    """A CALL statement in a text: where it starts and ends, its text, and its arguments."""
+
+    start: int
+    end: int
+    text: str
+    arguments: list[str]
+
+
+def find_all_calls(text: str, callee_name: str) -> list[CallSpan]:
     """Find all non-comment ``call <callee_name>(...)`` occurrences in ``text``."""
     mask = _comment_mask(text)
     pattern = re.compile(rf"(?im)(?:^[ \t]*|(?<=\))[ \t]*)call\s+{re.escape(callee_name)}\b")
-    results: list[tuple[int, int, str, list[str]]] = []
+    results: list[CallSpan] = []
     n = len(text)
     for m in pattern.finditer(text):
         call_start = m.start()
@@ -498,7 +463,7 @@ def find_all_calls(text: str, callee_name: str) -> list[tuple[int, int, str, lis
             # Argumentless CALL
             end_line = text.find("\n", m.end())
             stmt_end = n if end_line == -1 else end_line
-            results.append((call_start, stmt_end, text[call_start:stmt_end], []))
+            results.append(CallSpan(call_start, stmt_end, text[call_start:stmt_end], []))
             continue
         depth = 0
         in_single = False
@@ -540,7 +505,7 @@ def find_all_calls(text: str, callee_name: str) -> list[tuple[int, int, str, lis
         if end_pos is None:
             continue
         args = split_top_level_args(text[arg_start : end_pos - 1])
-        results.append((call_start, end_pos, text[call_start:end_pos], args))
+        results.append(CallSpan(call_start, end_pos, text[call_start:end_pos], args))
     return results
 
 
@@ -549,15 +514,15 @@ def find_call_span(
     callee_name: str,
     *,
     within_routine: str | None = None,
-) -> tuple[int, int, str, list[str]]:
+) -> CallSpan:
     """Locate a unique ``call <callee_name>(...)`` statement."""
     if within_routine is not None:
         r_lo, r_hi = find_routine_span(text, within_routine)
         sub = find_all_calls(text[r_lo:r_hi], callee_name)
         if len(sub) != 1:
             raise ValueError(f"Expected one call to {callee_name} in {within_routine}")
-        s, e, raw, args = sub[0]
-        return r_lo + s, r_lo + e, raw, args
+        found = sub[0]
+        return found._replace(start=r_lo + found.start, end=r_lo + found.end)
     matches = find_all_calls(text, callee_name)
     if len(matches) != 1:
         raise ValueError(f"Expected one call to {callee_name}")
