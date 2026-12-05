@@ -1,6 +1,7 @@
 """The procedures that selected code calls: which are looked at like it, and what the others do with arrays."""
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple, TypedDict
@@ -8,14 +9,14 @@ from typing import NamedTuple, TypedDict
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine
-from compiler.frontend.syntax import children_of, kind_of
+from compiler.frontend.syntax import children_of, item_span, kind_of, statement_of
 from compiler.ir import CompilationError
 from compiler.scopes.resident_calls import call_sites, followable
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_loops import holds_entries
 from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE, ancestors
 from compiler.scopes.resident_uses import ArrayUses, array_uses, fields_inside
-from compiler.scopes.segments import directive, grouped_nodes
+from compiler.scopes.segments import directive, grouped_nodes, statement_span
 
 
 def launching_procedures(facts: ExportFacts, selected: Collection[str]) -> set[str]:
@@ -224,6 +225,117 @@ def followed_procedures(facts: ExportFacts, selected: Collection[str]) -> Follow
                 grown = True
     followed = kept - chosen
     return Followed(sorted(followed), sorted(followed & launching), launching)
+
+
+@dataclass(frozen=True)
+class Stays:
+    """The procedures that open a stay on the device, by qualified name.
+
+    One that holds ``enter`` leaves the stay open when it returns, so the
+    stay goes on in its callers; one that holds ``stay`` closes it again with
+    ``end stay`` (see ``compiler.resident.directives``).
+    """
+
+    entering: frozenset[str] = frozenset()
+    staying: frozenset[str] = frozenset()
+
+
+def _callers(facts: ExportFacts) -> dict[str, set[str]]:
+    """The procedures that call each procedure, by whatever call; one whose calls are not understood calls none."""
+    callers: dict[str, set[str]] = {}
+    for name, routine in facts.analysis.routines.items():
+        if routine.execution is None:
+            continue
+        try:
+            sites = call_sites(facts, routine)
+        except CompilationError:
+            continue
+        for site in sites:
+            for called in site.names:
+                callers.setdefault(called, set()).add(name)
+    return callers
+
+
+# The residency directives that open a stay, and those that may end one (see ``compiler.resident.directives``).
+_OPENING = re.compile(r"^\s*!\$fort\s+(?:enter|stay)\b", re.IGNORECASE)
+_CLOSING = re.compile(r"^\s*!\$fort\s+(?:leave|close|end\s+stay)\b", re.IGNORECASE)
+
+
+def _own_nodes(routine: Routine) -> list[Base]:
+    """The nodes of a procedure's own statements and comments, without those of its internal procedures."""
+    assert routine.execution is not None
+    found: list[Base] = []
+    pending = [routine.execution.parent or routine.execution]
+    while pending:
+        node = pending.pop()
+        if kind_of(node) == "Internal_Subprogram_Part":
+            continue
+        found.append(node)
+        pending += [child for child in reversed(getattr(node, "content", None) or ()) if isinstance(child, Base)]
+    return found
+
+
+def stay_spans(facts: ExportFacts, procedure: str, opening: Collection[str]) -> list[tuple[int, int]] | None:
+    """The lines of a procedure whose statements may run while a stay is open; None where none can be told apart.
+
+    A stay opens at an ``enter`` or ``stay`` directive, and comes back from a
+    call of a procedure of ``opening``, which leave one open. It may be open
+    in a loop that holds such a place, and from the first place on, up to a
+    directive that may end it after the last place, outside every construct.
+    """
+    routine = facts.analysis.routines[procedure]
+    if routine.execution is None:
+        return None
+    nodes = _own_nodes(routine)
+    places = [item_span(node)[0] for node in nodes
+              if kind_of(node) == "Comment" and node.item is not None and _OPENING.match(str(node))]
+    places += [statement_span(statement_of(site.node))[0] for site in call_sites(facts, routine)
+               if not set(site.names).isdisjoint(opening)]
+    if not places:
+        return None
+    end = statement_span(routine.execution)[1]
+    closing = [item_span(node)[0] for node in routine.execution.content
+               if kind_of(node) == "Comment" and node.item is not None and _CLOSING.match(str(node))
+               and item_span(node)[0] > max(places)]
+    spans = [(min(places), min(closing, default=end))]
+    for node in nodes:
+        if kind_of(node) == DO_CONSTRUCT:
+            first, last = statement_span(node)
+            if any(first <= place <= last for place in places):
+                spans.append((first, last))
+    return spans
+
+
+def held_procedures(facts: ExportFacts, stays: Stays, launching: Collection[str], looked_at: Collection[str]
+                    ) -> tuple[list[str], list[str]]:
+    """The procedures whose statements may run while a stay is open, other than those ``looked_at`` already.
+
+    Those are the procedures that open a stay, and whatever calls one that
+    opens it with ``enter``, in turn: the stay goes on after the call. Their
+    statements are looked at like those of a followed procedure; what they
+    call is judged where it stands, by all it may do. Returns them, and those
+    of them in whose calls an entry may run: they reach a procedure of
+    ``launching`` or one of them that opens a stay.
+    """
+    if not stays.entering and not stays.staying:
+        return [], []
+    callers = _callers(facts)
+    held = {name for name in stays.entering | stays.staying if name in facts.analysis.routines}
+    pending = sorted(held & stays.entering)
+    while pending:
+        for caller in callers.get(pending.pop(), ()):
+            if caller not in held:
+                held.add(caller)
+                pending.append(caller)
+    reaching = set(launching) | (held & stays.entering)
+    pending = sorted(reaching)
+    while pending:
+        for caller in callers.get(pending.pop(), ()):
+            if caller in held and caller not in reaching:
+                reaching.add(caller)
+                pending.append(caller)
+    held -= set(looked_at)
+    return sorted(held), sorted(held & reaching)
 
 
 class OutsideArray(TypedDict):

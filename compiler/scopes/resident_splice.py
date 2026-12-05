@@ -757,15 +757,15 @@ def _has_statements(block: str) -> bool:
     return ORIGINAL in block or ACTION in block
 
 
-def _edits(packages: Sequence[Mapping[str, Any]], host: Iterable[Mapping[str, Any]], natives: bool
-           ) -> dict[str, list[_Edit]]:
+def _edits(packages: Sequence[Mapping[str, Any]], host: Iterable[Mapping[str, Any]], natives: bool,
+           kept: Collection[str]) -> dict[str, list[_Edit]]:
     """The edits of each source: around host statements, in place of compiled spans, and around rejected ones.
 
     With ``natives``, a rejected span is listed even where it needs nothing:
     the caller may have a text of its own for it.
     """
     edits: dict[str, list[_Edit]] = {}
-    bound = bound_resources(packages)
+    bound = bound_resources(packages) | set(kept)
     texts: dict[str, list[str]] = {}
     for statement in _on_shared_lines(host):
         if "action" in statement:
@@ -808,7 +808,7 @@ def _alone(lines: Sequence[str]) -> bool:
 
 def splice_resident_entries(packages: Sequence[Mapping[str, Any]], directory: Path, *,
                             native: Callable[[dict[str, Any], str], str | None] | None = None,
-                            host: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
+                            host: Iterable[Mapping[str, Any]] = (), kept: Collection[str] = ()) -> dict[str, Any]:
     """Write each source with its compiled spans replaced by entry calls.
 
     ``packages`` are records from ``compile_resident_entries``. A rejected span
@@ -818,13 +818,14 @@ def splice_resident_entries(packages: Sequence[Mapping[str, Any]], directory: Pa
     original)`` may return the complete replacement for a rejected span, or
     None for the default. ``host`` lists host statements, as
     the export records them, that get the same access around them; those that
-    share source lines get it together. Sources
-    are checked against the hashes the export recorded. Writes and returns
-    ``source-edits.json``.
+    share source lines get it together. ``kept`` names arrays that entries
+    may keep under other names than the ones they bind, besides dummies (see
+    ``may_be_kept``). Sources are checked against the hashes the export
+    recorded. Writes and returns ``source-edits.json``.
     """
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
-    edits = _edits(packages, host, native is not None)
+    edits = _edits(packages, host, native is not None, kept)
     expected: dict[str, str] = {}
     for package in packages:
         expected.update(package["source_inputs"])

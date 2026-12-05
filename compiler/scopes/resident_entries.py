@@ -32,7 +32,14 @@ from compiler.scopes.resident_export import (
 )
 from compiler.scopes.resident_facts import BoundProcedures as _BoundProcedures
 from compiler.scopes.resident_facts import ExportFacts
-from compiler.scopes.resident_followed import Followed, followed_procedures, host_procedure_records
+from compiler.scopes.resident_followed import (
+    Followed,
+    Stays,
+    followed_procedures,
+    held_procedures,
+    host_procedure_records,
+    stay_spans,
+)
 from compiler.scopes.resident_records import RetriedExport, Temporary
 from compiler.scopes.resident_temporaries import _paired, _temporaries
 
@@ -42,8 +49,15 @@ __all__ = ["_BoundProcedures", "_paired", "_temporaries", "compile_resident_entr
 
 # A main program, or a procedure inside one, as a selection names it: the program is the first group.
 _PROGRAM = re.compile(r"(\$program::[a-z][a-z0-9_]*)(?:::|$)")
+_PROGRAM_STATEMENT = re.compile(r"(?im)^[ \t]*program[ \t]+([a-z]\w*)")
 # The start of the issue by which the analysis keeps a main program from being exported.
 _PROGRAM_FRAME = "original program frame"
+
+
+def _program_names(paths: Iterable[Path]) -> set[str]:
+    """The main programs of the sources, by qualified name."""
+    return {"$program::" + match.group(1).lower() for path in paths
+            for match in _PROGRAM_STATEMENT.finditer(path.read_text(errors="replace"))}
 
 
 def _resolve_procedures(analysis: SourceEffects, procedures: Iterable[str] | None) -> list[str]:
@@ -72,14 +86,16 @@ def _resolve_procedures(analysis: SourceEffects, procedures: Iterable[str] | Non
 
 
 def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | None, directory: Path, *,
-                            follow: bool = True) -> dict[str, Any]:
+                            follow: bool = True, stays: Stays | None = None) -> dict[str, Any]:
     """Export resident numerical entries for explicit procedures or glob patterns.
 
     With ``follow``, the procedures that the selected ones reach by calls are
     looked at too (see ``followed_procedures``): the result names them under
     ``followed`` (and under ``reaching`` those that reach a selected
     procedure in turn) and lists their host statements with those of the
-    selected procedures, their loop nests among them.
+    selected procedures, their loop nests among them. So are the procedures
+    whose statements may run while a stay of ``stays`` is open (see
+    ``held_procedures``), main programs among them.
 
     Besides ``entries`` and ``rejected``, the result lists ``host_statements``:
     the statements of the selected procedures that stay host code and name
@@ -103,8 +119,13 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
     # A selected procedure can be long, the more so with calls replaced by their statements; the
     # default bound on statements per procedure is sized for proofs this export does not ask for.
     # A main program is analysed as a procedure only when it, or a procedure inside it, is asked for by name.
+    paths = tuple(paths)
+    stays = stays or Stays()
     programs = tuple(sorted({match.group(1) for name in procedures or ()
                              if (match := _PROGRAM.match(name.lower()))}))
+    if follow and (stays.entering or stays.staying):
+        # A stay that outlasts its procedure goes on in the callers, up to the main program, which may open one.
+        programs = tuple(sorted({*programs, *_program_names(paths)}))
     analysis = SourceEffects(paths, program_roots=programs)
     analysis.element_fields = True
     # The body of a module function holds loop nests like any subroutine's.
@@ -127,6 +148,10 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
     resolved_procedures = _resolve_procedures(analysis, procedures)
     followed, reaching, launching = followed_procedures(facts, resolved_procedures) if follow \
         else Followed([], [], set())
+    held, held_reaching = held_procedures(facts, stays, launching, {*resolved_procedures, *followed}) if follow \
+        else ([], [])
+    followed, reaching = sorted({*followed, *held}), sorted({*reaching, *held_reaching})
+    launching = {*launching, *held_reaching}
     temporaries: list[Temporary] = []
     host_procedure, host_procedures = host_procedure_records(facts, {*resolved_procedures, *followed})
     setting = ExportSetting(facts, directory, host_procedure, launching, {*resolved_procedures, *followed})
@@ -134,7 +159,17 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
     for procedure in resolved_procedures:
         exports.append(export_selected(setting, procedure))
         temporaries += _temporaries(analysis, analysis.routines[procedure], procedure)
-    exports += [export_followed(setting, procedure) for procedure in followed]
+    exports += [export_followed(setting, procedure) for procedure in followed if procedure not in held]
+    # Of a procedure whose statements may run in a stay, only those that may run while it is open are host code
+    # that needs anything.
+    opening = {*stays.entering, *held_reaching}
+    for procedure in held:
+        export = export_followed(setting, procedure)
+        spans = stay_spans(facts, procedure, opening)
+        if spans is not None:
+            export.host_statements[:] = [item for item in export.host_statements
+                                         if any(first <= item["first_line"] <= last for first, last in spans)]
+        exports.append(export)
 
     def retry(procedure: str, first: int, last: int) -> RetriedExport:
         """The nests of a span that was exported as one entry, each as an entry of its own."""

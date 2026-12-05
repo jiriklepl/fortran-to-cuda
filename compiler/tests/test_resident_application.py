@@ -33,8 +33,10 @@ def test_the_box_is_prepared_from_its_description(box):
     # The one array assignment outside a loop, in store, was written as its nest.
     assert [(Path(row["source"]).name, row["procedure"], row.get("lowered")) for row in prepared["array_statements"]] == [
         ("stepper.f90", "stepper::store", True)]
-    # Its selected procedures hold nothing but loop nests, so no host statement touches a bound array.
-    assert prepared["audit"] == []
+    # Its selected procedures hold nothing but loop nests. The main program runs in the stay it enters, and
+    # its time loop hands the field to a report that the host makes.
+    assert [(row["procedure"], row["text"], row["access"], row["arrays"]) for row in prepared["audit"]] == [
+        ("$program::box", "CALL report(step, u)", "arrays", ["u"])]
     sources = {Path(row["original"]).name: row for row in prepared["sources"]}
     assert list(sources) == [name + ".f90" for name in UNITS]
     # A source nothing touched is compiled from the original file; the others from prepared copies.

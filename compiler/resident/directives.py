@@ -45,6 +45,9 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TypedDict
 
+from compiler.frontend.syntax import parse_fortran
+from compiler.resident.procedures import line_span, procedures_of
+from compiler.scopes.resident_followed import Stays
 from compiler.scopes.segments import FORT_LINE, parse_license
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:%[A-Za-z][A-Za-z0-9_]*)*\Z")
@@ -183,3 +186,29 @@ def expand_directives(text: str, *, origin: str = "source") -> tuple[str, list[D
             raise ValueError(f"{error} (line {number})") from error
         records.append({"line": number, "directive": name, "arrays": names, "clauses": clauses})
     return "".join(output), records
+
+
+# The directives that open a stay: ``enter`` leaves it open when its procedure returns.
+_OPENING = re.compile(r"^[ \t]*!\$fort[ \t]+(enter|stay)\b", re.IGNORECASE | re.MULTILINE)
+
+
+def stay_holders(texts: Iterable[str]) -> Stays:
+    """The procedures of ``texts`` that hold a directive opening a stay, by qualified name.
+
+    A directive belongs to the innermost procedure (or main program) around
+    it; one outside every procedure belongs to none.
+    """
+    entering: set[str] = set()
+    staying: set[str] = set()
+    for text in texts:
+        openings = [(text.count("\n", 0, match.start()) + 1, match.group(1).lower())
+                    for match in _OPENING.finditer(text)]
+        if not openings:
+            continue
+        scopes = [(line_span(scope.node), scope.qualified) for scope in procedures_of(parse_fortran(text))]
+        for line, name in openings:
+            around = [(last - first, qualified) for (first, last), qualified in scopes if first <= line <= last]
+            if around:
+                (entering if name == "enter" else staying).add(min(around)[1])
+    return Stays(frozenset(entering), frozenset(staying))
+

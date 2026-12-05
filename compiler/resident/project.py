@@ -22,7 +22,7 @@ from compiler.frontend.syntax import parse_fortran
 from compiler.resident.array_statements import lower_array_statements
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
 from compiler.resident.configure import configure_sources
-from compiler.resident.directives import expand_directives
+from compiler.resident.directives import expand_directives, stay_holders
 from compiler.resident.files import distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers
 from compiler.resident.inlining import InlineRecord, inline_calls
@@ -219,6 +219,12 @@ class HostAudit:
         # Of the followed procedures, only those that reach a selected one may come to an entry.
         self.followed = set(extracted.get("followed", ()))
         self.aside = self.followed - set(extracted.get("reaching", ()))
+        # An array that host code hands to a call in which entries may run may stay on the device when the call
+        # returns, kept under the name the callee gives it: whether the domain holds it is asked where host code
+        # names it.
+        self.bound = self.bound | {item["resource"] for statement in extracted.get("host_statements", ())
+                                   if any(self.reaches(call) for call in statement["calls"])
+                                   for item in statement["arrays"] if item.get("handed")}
 
     def covered(self, call: str, visiting: tuple[str, ...] = ()) -> bool:
         """A selected procedure, or a wrapper around such procedures."""
@@ -679,16 +685,20 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     directory.mkdir(parents=True, exist_ok=False)
     project = _qualified_selections(project)
     sources = _configured(project, directory, fortran=fortran, jobs=jobs)
+    edited: dict[Path, str] = {}
+    added: dict[str, str] = {}
     if project.edit is not None:
         # An edit whose place is not in the sources fails here, not once every entry has been compiled. The
         # edit itself is made to the texts as they come out of the preparation.
-        _edited(project.edit, sources.texts)
+        edited, added = _edited(project.edit, sources.texts)
+    # Host code that runs while a stay is open is looked at, wherever the source or the edit opens it.
+    stays = stay_holders([*{**sources.texts, **edited}.values(), *added.values()])
     passes, selections = rewrite_sources(sources, project.selections)
     selected = _selected(selections)
     lowered = [record for record in passes.reductions if "tag" in record]
 
     extracted = export_resident_entries(list(sources.files.values()), selected.patterns, directory / EXTRACTED,
-                                        follow=project.follow)
+                                        follow=project.follow, stays=stays)
     followed: list[str] = extracted["followed"]
     settled: list[dict[str, Any]] = []
     # The nests of the array assignments that stay on the host, by the identity of the assignment's record.
@@ -710,7 +720,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
                                         for selection, package in zip(selections, settled, strict=True)],
                             selected.with_(followed), passes.array_statements, host_nests, sources)
         spliced = splice_resident_entries(host.packages, directory / SPLICED, native=project.native,
-                                          host=host.accessed)
+                                          host=host.accessed, kept=host.kept)
         texts, touched, added = _final_texts(project, sources, spliced, host.temporaries, lowered)
         records, directives = _write_sources(project, directory / SOURCES, texts, touched, added, pool)
 
@@ -844,6 +854,8 @@ class _HostAccess(NamedTuple):
     accessed: list[dict[str, Any]]
     # The packages, with what each nest that stays on the host needs.
     packages: list[dict[str, Any]]
+    # The arrays that entries may keep on the device (see ``HostAudit``).
+    kept: set[str]
 
 
 def _spelled(items: Iterable[Mapping[str, Any]]) -> list[str]:
@@ -906,7 +918,7 @@ def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]
                              "arrays": sorted({item["name"] for nest in needing for item in nest["arrays"]}),
                              "calls": [], "text": record["text"], "access": access})
             accessed += needing
-    return _HostAccess(temporaries, findings, accessed, judged)
+    return _HostAccess(temporaries, findings, accessed, judged, judge.bound)
 
 
 def _addressable(arguments: tuple[str, bool]) -> str:
