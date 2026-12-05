@@ -22,6 +22,7 @@ from fparser.two.Fortran2003 import (
     Nonlabel_Do_Stmt,
     Part_Ref,
     Read_Stmt,
+    Structure_Constructor,
 )
 from fparser.two.utils import Base, walk
 
@@ -44,6 +45,7 @@ from compiler.scopes.resident_syntax import (
     CONSTRUCT_HEADERS,
     DERIVED_TYPE,
     EXISTS,
+    FUNCTION_NAMES,
     LEAVING,
     OPAQUE,
     UNRESOLVED,
@@ -318,7 +320,10 @@ class _ArrayUses:
             if kind_of(reference.items[0]) == "Procedure_Designator":
                 self.whole_arguments(reference.items[1])
                 self._bound_call(reference.items[0], reference.items[1])
-        for reference in walk(node, Part_Ref):
+        # A reference with arguments reads as an element of an array, one without as the constructor of a type.
+        for reference in walk(node, (Part_Ref, Function_Reference, Structure_Constructor)):
+            if kind_of(reference.items[0]) not in FUNCTION_NAMES:
+                continue
             candidates = analysis._candidates(scope, reference.items[0]) or ()
             if len(candidates) == 1 and candidates[0] in analysis.functions \
                     and analysis._binding(scope, reference.items[0]) is None:

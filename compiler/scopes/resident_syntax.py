@@ -31,6 +31,8 @@ ABSENT = frozenset(EXISTS)
 LEAVING = frozenset({"Return_Stmt", "Goto_Stmt", "Computed_Goto_Stmt", "Stop_Stmt", "Error_Stop_Stmt", "Exit_Stmt",
                      "Cycle_Stmt"})
 # A declared derived type, with its name.
+# What names the procedure of a function reference: fparser reads one without arguments as a constructor of a type.
+FUNCTION_NAMES = frozenset({"Name", "Type_Name"})
 DERIVED_TYPE = re.compile(r"(?:type|class)\s*\(\s*(\w+)\s*\)")
 # The constructs and statements under which a statement runs only where a condition holds.
 CONDITIONAL = frozenset({"If_Construct", "If_Stmt", "Case_Construct", "Where_Construct", "Where_Stmt",

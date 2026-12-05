@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from fparser.two.Fortran2003 import Call_Stmt, Function_Reference, Part_Ref
+from fparser.two.Fortran2003 import Call_Stmt, Function_Reference, Part_Ref, Structure_Constructor
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.call_bindings import resolve_original_call
@@ -17,7 +17,7 @@ from compiler.frontend.source_effects import Routine, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
 from compiler.scopes.resident_facts import BoundProcedures, CallSite, ExportFacts
-from compiler.scopes.resident_syntax import DERIVED_TYPE
+from compiler.scopes.resident_syntax import DERIVED_TYPE, FUNCTION_NAMES
 
 
 def _bound(facts: ExportFacts) -> BoundProcedures:
@@ -218,9 +218,9 @@ def call_sites(facts: ExportFacts, routine: Routine) -> list[CallSite]:
     known = facts.call_sites.get(routine.qualified)
     if known is None:
         known = facts.call_sites[routine.qualified] = [
-            CallSite(call, callees(facts, routine, call)) for call in walk(routine.execution, (Call_Stmt, Part_Ref,
-                                                                                             Function_Reference))
-            if kind_of(call) != "Function_Reference" or kind_of(call.items[0]) == "Procedure_Designator"]
+            CallSite(call, callees(facts, routine, call))
+            for call in walk(routine.execution, (Call_Stmt, Part_Ref, Function_Reference, Structure_Constructor))
+            if kind_of(call) == "Call_Stmt" or kind_of(call.items[0]) in {"Procedure_Designator", *FUNCTION_NAMES}]
     return known
 
 
@@ -230,7 +230,7 @@ def _callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:
     if kind_of(designator) == "Procedure_Designator":
         return sorted(name for name, _first in bound_targets(facts, object_type(analysis, routine, designator.items[0]),
                                                              str(designator.items[2]).lower()) or ())
-    if kind_of(designator) != "Name":
+    if kind_of(designator) not in FUNCTION_NAMES:
         return []
     if kind_of(call) == "Call_Stmt":
         try:
