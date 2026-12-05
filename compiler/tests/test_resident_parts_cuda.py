@@ -17,9 +17,9 @@ def test_tracers_kept_by_their_parts_are_the_native_ones(tmp_path):
     module, source = tmp_path / "tracers.f90", tmp_path / "tracing.f90"
     module.write_text(TRACERS)
     source.write_text(MAIN)
-    prepared = prepare(ResidentProject((module, source), (Selection("all", PROCEDURES),)),
+    prepared = prepare(ResidentProject((module, source), Selection(PROCEDURES)),
                        tmp_path / "prepared", fortran=fortran)
-    assert not prepared["selections"][0]["rejected"]
+    assert not prepared["selection"]["rejected"]
     binaries = build(prepared, tmp_path / "built", name="tracing", programs={"tracing": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
 

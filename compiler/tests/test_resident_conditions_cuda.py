@@ -78,7 +78,7 @@ def test_the_entry_runs_for_the_values_it_was_compiled_for_and_the_host_for_the_
     module, source = tmp_path / "levels.f90", tmp_path / "march.f90"
     module.write_text(MODULE)
     source.write_text(MAIN)
-    project = ResidentProject((module, source), (Selection("all", ("levels::*",), minimum_nests=2),))
+    project = ResidentProject((module, source), Selection(("levels::*",), minimum_nests=2))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     binaries = build(prepared, tmp_path / "built", name="march", programs={"march": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture,

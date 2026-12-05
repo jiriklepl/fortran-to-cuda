@@ -45,7 +45,7 @@ def test_a_temporary_keeps_its_device_storage_from_call_to_call(tmp_path):
     module, source = tmp_path / "smooth.f90", tmp_path / "smoother.f90"
     module.write_text(SOURCE.format(use="", more=""))
     source.write_text(MAIN)
-    project = ResidentProject((module, source), (Selection("all", ("smooth::twice",), minimum_nests=2),))
+    project = ResidentProject((module, source), Selection(("smooth::twice",), minimum_nests=2))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     assert prepared["temporaries"] == [{"procedure": "smooth::twice", "name": "old"}]
     binaries = build(prepared, tmp_path / "built", name="smoother", programs={"smoother": source}, fortran=fortran,
@@ -81,7 +81,7 @@ def test_host_code_may_write_a_lent_temporary_before_any_entry_does(tmp_path):
     module.write_text(SOURCE.format(use="", more="").replace(
         "allocate(old(0:n+1, n, n))\n", "allocate(old(0:n+1, n, n))\nold(0,1,1) = 0\n"))
     source.write_text(MAIN)
-    project = ResidentProject((module, source), (Selection("all", ("smooth::twice",), minimum_nests=2),))
+    project = ResidentProject((module, source), Selection(("smooth::twice",), minimum_nests=2))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     assert prepared["temporaries"] == [{"procedure": "smooth::twice", "name": "old"}]
     assert [(finding["text"], finding["access"]) for finding in prepared["audit"]] == [("old(0, 1, 1) = 0", "arrays")]

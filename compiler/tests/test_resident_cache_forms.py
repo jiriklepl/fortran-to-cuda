@@ -182,9 +182,9 @@ def test_the_rewritten_nest_computes_what_the_original_did(tmp_path):
 def test_a_preparation_compiles_the_nests_and_records_what_it_took_back(tmp_path):
     source = tmp_path / "tiles.f90"
     source.write_text(STRIPS)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("tiles::diff",)),)), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection(("tiles::diff",))), tmp_path / "prepared",
                        fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["nests"], summary["rejected"]) == (2, [])
     assert [(record["array"], record.get("forwarded")) for record in prepared["private_arrays"]] == [
         ("line", True), ("wide", True)]

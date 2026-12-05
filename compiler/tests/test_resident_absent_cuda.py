@@ -17,9 +17,9 @@ def test_nests_run_on_the_device_without_the_arrays_their_conditions_leave_out(t
     module, source = tmp_path / "heat.f90", tmp_path / "heating.f90"
     module.write_text(HEAT)
     source.write_text(MAIN)
-    prepared = prepare(ResidentProject((module, source), (Selection("all", PROCEDURES),)),
+    prepared = prepare(ResidentProject((module, source), Selection(PROCEDURES)),
                        tmp_path / "prepared", fortran=fortran)
-    assert not prepared["selections"][0]["rejected"]
+    assert not prepared["selection"]["rejected"]
     binaries = build(prepared, tmp_path / "built", name="heating", programs={"heating": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
 

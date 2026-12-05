@@ -12,17 +12,15 @@ UNITS = ("params", "fields", "boundaries", "sources", "stepper", "diagnostics", 
 
 
 def box_project(sources=BOX, *, defines=("DOUBLE",)):
-    """The whole description the box needs: its sources, four selections and a precision."""
+    """The whole description the box needs: its sources, its selection and a precision."""
     return ResidentProject(
         sources=tuple(Path(sources) / (name + ".f90") for name in UNITS),
-        selections=(Selection("step", ("stepper::diffuse", "stepper::store"), minimum_nests=2),
-                    # The copies of a periodic direction do not meet from two cells on: the compiler finds
-                    # that condition and the entry checks it.
-                    Selection("halo", ("boundaries::*",), minimum_nests=3),
-                    # Each accumulating loop becomes three nests: partial results of a short loop, and
-                    # partial results and their fold for a long one.
-                    Selection("sources", ("sources::inject", "sources::sense", "sources::range"), minimum_nests=5),
-                    Selection("diagnostics", ("diagnostics::summary", "diagnostics::peak"), minimum_nests=6)),
+        # The copies of a periodic direction do not meet from two cells on: the compiler finds that condition
+        # and the entry checks it. Each accumulating loop of the sources becomes three nests: partial results of
+        # a short loop, and partial results and their fold for a long one.
+        selection=Selection(("stepper::diffuse", "stepper::store", "boundaries::*", "sources::inject",
+                             "sources::sense", "sources::range", "diagnostics::summary", "diagnostics::peak"),
+                            minimum_nests=16),
         defines=defines)
 
 
@@ -56,5 +54,5 @@ RELAX = Path(__file__).resolve().parent / "apps/relax/relax.f90"
 
 def relax_project():
     """A solver written as one main program and one external procedure, both selected."""
-    return ResidentProject(sources=(RELAX,), selections=(
-        Selection("all", ("$program::relax", "$external::damp"), minimum_nests=12),))
+    return ResidentProject(sources=(RELAX,), selection=Selection(("$program::relax", "$external::damp"),
+                                                                 minimum_nests=12))

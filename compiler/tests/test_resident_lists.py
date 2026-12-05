@@ -43,9 +43,9 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_the_lists_under_
     module.write_text(LISTS)
     source.write_text(MAIN)
     selected = ("lists::step", "lists::relax", "lists::shift", "lists::mean", "lists::gather")
-    prepared = prepare(ResidentProject((module, source), (Selection("all", selected, minimum_nests=0),)),
+    prepared = prepare(ResidentProject((module, source), Selection(selected, minimum_nests=0)),
                        tmp_path / "prepared", fortran="gfortran")
-    assert not prepared["selections"][0]["rejected"]
+    assert not prepared["selection"]["rejected"]
     # The sum over the lists is lowered for each list: the loops over the table only choose it.
     assert [(item["procedure"], item["variables"], item["compiled"]) for item in prepared["reductions"]] \
         == [("lists::mean", ["n", "res"], True)]
@@ -92,11 +92,11 @@ def test_what_one_binding_of_a_list_does_not_cover_stays_with_the_host(tmp_path)
     module, rules = tmp_path / "lists.f90", tmp_path / "rules.f90"
     module.write_text(LISTS)
     rules.write_text(RULES)
-    prepared = prepare(ResidentProject((module, rules), (Selection("all", ("lists::relax", "rules::*"), minimum_nests=0),)),
+    prepared = prepare(ResidentProject((module, rules), Selection(("lists::relax", "rules::*"), minimum_nests=0)),
                        tmp_path / "prepared", fortran="gfortran")
     # The list may be the array that the nest writes under its name. A loop that picks a list in every
     # iteration and holds no nest is one piece of host code.
-    assert [(item["procedure"], item["reason"]) for item in prepared["selections"][0]["rejected"]] == [
+    assert [(item["procedure"], item["reason"]) for item in prepared["selection"]["rejected"]] == [
         ("rules::both", "a field that the statements write may be one they use through a list: "
                         "lower%ustar, table(2, 1)%points%ustar"),
         ("rules::firsts", "the statements change which list they use: table(i, 1)%points")]

@@ -17,9 +17,9 @@ def test_a_profile_summed_through_partial_sums_is_the_native_one(tmp_path):
     module, source = tmp_path / "sums.f90", tmp_path / "summing.f90"
     module.write_text(SUMS)
     source.write_text(MAIN)
-    prepared = prepare(ResidentProject((module, source), (Selection("all", ("sums::exchange",)),)),
+    prepared = prepare(ResidentProject((module, source), Selection(("sums::exchange",))),
                        tmp_path / "prepared", fortran=fortran)
-    assert not prepared["selections"][0]["rejected"]
+    assert not prepared["selection"]["rejected"]
     binaries = build(prepared, tmp_path / "built", name="summing", programs={"summing": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
 

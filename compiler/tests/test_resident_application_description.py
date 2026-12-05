@@ -23,7 +23,7 @@ from compiler.resident.application import (
     snapshot_inputs,
 )
 from compiler.resident.build import compiler_path, configure_and_compile
-from compiler.resident.project import _qualified
+from compiler.resident.project import Assumption, Selection, _qualified
 from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -250,8 +250,8 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
     # The procedures of assumed conditions are selected like those that are only named.
     described = load(write('[selection]\nprocedures = ["step", "grid::*"]\ninline = ["halo"]\n'
                            '[[assume]]\nprocedures = ["walls"]\nconditions = ["kind == 1"]\n'))
-    assert [(selection.procedures, selection.assume, selection.inline) for selection in described.selections] == [
-        (("step", "grid::*"), (), ("halo",)), (("walls",), ("kind == 1",), ("halo",))]
+    assert described.selection == Selection(("step", "grid::*"), ("halo",), (Assumption(("walls",), ("kind == 1",)),))
+    assert "walls" in described.selection.selected
     with pytest.raises(ValueError, match="not described"):
         load(write('[build]\ninclude = ["solver:include"]\n'))
     with pytest.raises(ValueError, match="a digest, not a revision"):
@@ -514,7 +514,7 @@ def test_the_driver_refuses_to_build_inside_the_directory_of_the_description(tmp
 def test_the_kernel_example_prepares_its_entries_and_keeps_the_fields_on_the_device(tmp_path):
     application = load(ROOT / "benchmarks/cdu/cdu.toml")
     prepared = prepare(application, {}, tmp_path / "build", variant="default", fortran=required_fortran())
-    summary, = json.loads((tmp_path / "build/resident/prepared.json").read_text())["selections"]
+    summary = json.loads((tmp_path / "build/resident/prepared.json").read_text())["selection"]
     assert summary["nests"] >= 4
     assert not summary["rejected"]
     main = next(Path(row["resident"]) for row in prepared["sources"] if (row["original"] or "").endswith("main.f90"))

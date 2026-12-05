@@ -303,9 +303,9 @@ end module
 def test_a_component_of_a_type_that_another_extends_is_a_field_of_the_extending_type_too(tmp_path):
     source = tmp_path / "sources.f90"
     source.write_text(EXTENDED)
-    result = prepare(ResidentProject((source,), (Selection("all", ("sources::add_sources",)),)), tmp_path / "prepared",
+    result = prepare(ResidentProject((source,), Selection(("sources::add_sources",))), tmp_path / "prepared",
                      fortran=required_fortran())
-    summary, = result["selections"]
+    summary = result["selection"]
     assert (summary["nests"], summary["rejected"]) == (1, [])
     text = (tmp_path / "prepared/sources/sources.f90").read_text()
     # The names the constructs gave the list and its components are written out, and each component is bound

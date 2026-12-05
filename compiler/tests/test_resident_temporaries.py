@@ -40,7 +40,7 @@ def prepared(tmp_path, *, use="", more=""):
     tmp_path.mkdir(exist_ok=True)
     source = tmp_path / "smooth.f90"
     source.write_text(SOURCE.format(use=use, more=more))
-    result = prepare(ResidentProject((source,), (Selection("all", ("smooth::twice",)),)), tmp_path / "prepared",
+    result = prepare(ResidentProject((source,), Selection(("smooth::twice",))), tmp_path / "prepared",
                      fortran=required_fortran())
     return result, (tmp_path / "prepared/sources/smooth.f90").read_text()
 
@@ -84,7 +84,7 @@ def test_an_array_used_in_a_way_a_pointer_would_change_stays_an_allocation(tmp_p
         directory.mkdir()
         path = directory / "smooth.f90"
         path.write_text(source.format(use=use, more=more))
-        result = prepare(ResidentProject((path,), (Selection("all", ("smooth::twice",)),)), directory / "prepared",
+        result = prepare(ResidentProject((path,), Selection(("smooth::twice",))), directory / "prepared",
                          fortran=required_fortran())
         assert result["temporaries"] == [], use or more
         assert "allocate(old" in (directory / "prepared/sources/smooth.f90").read_text()

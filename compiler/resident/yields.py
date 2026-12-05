@@ -50,9 +50,9 @@ def _named(procedure: str) -> str:
     return procedure.split("::", 1)[-1]
 
 
-def yield_of(packages: Iterable[Mapping[str, Any]], selections: Iterable[Mapping[str, Any]],
+def yield_of(packages: Iterable[Mapping[str, Any]], summary: Mapping[str, Any],
              audit: Iterable[Mapping[str, Any]]) -> Yield:
-    """The yield of a preparation: of its packages of entries, its selection summaries and its audit."""
+    """The yield of a preparation: of its packages of entries, its selection's summary and its audit."""
     compiled: Counter[str] = Counter()
     host: Counter[str] = Counter()
     sequential: Counter[str] = Counter()
@@ -62,12 +62,11 @@ def yield_of(packages: Iterable[Mapping[str, Any]], selections: Iterable[Mapping
             compiled[_named(item["region"]["procedure"])] += len(item["region"]["source_loop_spans"])
             sequential[_named(item["region"]["procedure"])] += sum(
                 region["sequential_loops"] for region in item["entry"]["region_execution"])
-    for summary in selections:
-        for region in summary["rejected"]:
-            host[_named(region["procedure"])] += 1
-            for access in found:
-                if region.get(access):
-                    found[access].append(f"{_named(region['procedure'])}: {_NEST}")
+    for region in summary["rejected"]:
+        host[_named(region["procedure"])] += 1
+        for access in found:
+            if region.get(access):
+                found[access].append(f"{_named(region['procedure'])}: {_NEST}")
     accesses: Counter[str] = Counter()
     for finding in audit:
         if finding["access"] in found:
@@ -80,16 +79,15 @@ def yield_of(packages: Iterable[Mapping[str, Any]], selections: Iterable[Mapping
             "leaves": sorted(found["leave"]), "publishes": sorted(found["publish"])}
 
 
-def reasons_of(selections: Iterable[Mapping[str, Any]]) -> dict[str, list[str]]:
+def reasons_of(summary: Mapping[str, Any]) -> dict[str, list[str]]:
     """Why loop nests stay on the host, by procedure, without the files the reasons name."""
     reasons: dict[str, list[str]] = {}
-    for summary in selections:
-        for region in summary["rejected"]:
-            # A reason of the entry's compilation begins with the file and line it was compiled from.
-            reason = re.sub(r"^/\S+:\d+(?: \(inlined through [^)]*\))?: ", "", str(region["reason"]))
-            known = reasons.setdefault(_named(region["procedure"]), [])
-            if reason not in known:
-                known.append(reason)
+    for region in summary["rejected"]:
+        # A reason of the entry's compilation begins with the file and line it was compiled from.
+        reason = re.sub(r"^/\S+:\d+(?: \(inlined through [^)]*\))?: ", "", str(region["reason"]))
+        known = reasons.setdefault(_named(region["procedure"]), [])
+        if reason not in known:
+            known.append(reason)
     return reasons
 
 

@@ -17,9 +17,9 @@ def test_a_helper_reads_the_elements_of_the_array_it_is_handed(tmp_path):
     module, source = tmp_path / "grads.f90", tmp_path / "graded.f90"
     module.write_text(GRADS)
     source.write_text(MAIN)
-    prepared = prepare(ResidentProject((module, source), (Selection("all", ("grads::sums",)),)),
+    prepared = prepare(ResidentProject((module, source), Selection(("grads::sums",))),
                        tmp_path / "prepared", fortran=fortran)
-    assert not prepared["selections"][0]["rejected"]
+    assert not prepared["selection"]["rejected"]
     binaries = build(prepared, tmp_path / "built", name="graded", programs={"graded": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
 

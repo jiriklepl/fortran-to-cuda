@@ -9,9 +9,9 @@ from compiler.tests.resident_parts_support import PROCEDURES, TRACERS
 def prepared_text(directory, text, procedures=PROCEDURES):
     module = directory / "tracers.f90"
     module.write_text(text)
-    prepared = prepare(ResidentProject((module,), (Selection("all", procedures),)), directory / "prepared",
+    prepared = prepare(ResidentProject((module,), Selection(procedures)), directory / "prepared",
                        fortran=required_fortran())
-    assert prepared["selections"][0]["rejected"] == []
+    assert prepared["selection"]["rejected"] == []
     return prepared, (directory / "prepared/sources/tracers.f90").read_text()
 
 
@@ -21,7 +21,7 @@ def procedure(text, name):
 
 def test_nests_that_name_elements_of_a_part_handed_on_bind_that_part(tmp_path):
     prepared, text = prepared_text(tmp_path, TRACERS)
-    assert prepared["selections"][0]["nests"] == 9
+    assert prepared["selection"]["nests"] == 9
     sources = procedure(text, "sources")
     # The part, with the lower bounds of the array, where the array is there and has it.
     assert ("fort_handle_fort_part_1=resident%bind_real64(change(:,:,s), &\n"

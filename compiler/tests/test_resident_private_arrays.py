@@ -259,12 +259,12 @@ end module
 def test_a_filter_with_a_line_buffer_becomes_entries_whose_loops_all_run_at_once(tmp_path):
     source = tmp_path / "filters.f90"
     source.write_text(FILTER)
-    result = prepare(ResidentProject((source,), (Selection("all", ("filters::smooth",)),)), tmp_path / "prepared",
+    result = prepare(ResidentProject((source,), Selection(("filters::smooth",))), tmp_path / "prepared",
                      fortran=required_fortran())
     assert [(record["array"], record["expanded"], record["loops"]) for record in result["private_arrays"]] == [
         ("tmp", True, 2), ("tmp", True, 2)]
     # The copy of the lines and the filtering are nests of their own, and none stays on the host.
-    summary, = result["selections"]
+    summary = result["selection"]
     assert (summary["nests"], summary["rejected"]) == (4, [])
     plans = [json.loads((Path(entry) / "compiler-report.json").read_text())["execution_plan"]
              for entry in result["entries"]]
@@ -352,12 +352,12 @@ end module
 def test_a_line_handed_to_an_internal_procedure_is_filtered_by_entries_too(tmp_path):
     source = tmp_path / "exchange.f90"
     source.write_text(EXCHANGE)
-    selection = Selection("all", ("exchange::smooth",), inline=("*::smooth::line",))
-    result = prepare(ResidentProject((source,), (selection,)), tmp_path / "prepared", fortran=required_fortran())
+    selection = Selection(("exchange::smooth",), inline=("*::smooth::line",))
+    result = prepare(ResidentProject((source,), selection), tmp_path / "prepared", fortran=required_fortran())
     assert [record.get("inlined") for record in result["inlined"]] == [True, True]
     assert [(record["array"], record["loops"]) for record in result["private_arrays"]] == [
         ("act", 2), ("tmp", 2), ("act", 2), ("tmp", 2)]
-    summary, = result["selections"]
+    summary = result["selection"]
     assert (summary["nests"], summary["rejected"]) == (10, [])
     # Both buffers are lent, the LOGICAL one as the INTEGER array it is kept as.
     assert result["temporaries"] == [{"procedure": "exchange::smooth", "name": "act"},

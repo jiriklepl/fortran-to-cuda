@@ -153,13 +153,13 @@ end module
 def prepare_transport(directory, fortran):
     module = directory / "transport.f90"
     module.write_text(TRANSPORT)
-    selection = Selection("all", ("transport::advect", "transport::take"), minimum_nests=3)
-    return module, prepare(ResidentProject((module,), (selection,)), directory / "prepared", fortran=fortran)
+    selection = Selection(("transport::advect", "transport::take"), minimum_nests=3)
+    return module, prepare(ResidentProject((module,), selection), directory / "prepared", fortran=fortran)
 
 
 def test_a_step_with_an_automatic_array_a_shorter_reference_and_a_mask_becomes_entries(tmp_path):
     _module, prepared = prepare_transport(tmp_path, required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert summary["rejected"] == []
     assert [(record["procedure"], record["array"]) for record in prepared["automatic"]] == [("transport::advect", "az")]
     assert [record["version"] for record in prepared["helpers"] if "version" in record] == ["limited_fort_1"]

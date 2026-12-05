@@ -217,7 +217,7 @@ def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labe
     source = tmp_path / "m.f90"
     source.write_text("module m\nimplicit none\ncontains\nsubroutine s(a, n)\ninteger :: n, i\nreal :: a(10)\n"
                       f"do i = 1, 10\n  a(i) = a(i) + 1\nend do\n{line}\nend subroutine\nend module\n")
-    prepare(ResidentProject((source,), (Selection("all", ("m::s",)),)), tmp_path / "prepared",
+    prepare(ResidentProject((source,), Selection(("m::s",))), tmp_path / "prepared",
             fortran=required_fortran())
     text = (tmp_path / "prepared/sources/m.f90").read_text()
     if line.startswith("10"):

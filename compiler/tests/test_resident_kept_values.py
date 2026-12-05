@@ -53,9 +53,9 @@ def test_the_nests_of_a_kept_value_are_entries_and_the_host_asks_only_where_it_n
     module, source = tmp_path / "kept.f90", tmp_path / "keeping.f90"
     module.write_text(KEPT)
     source.write_text(MAIN)
-    prepared = prepare(ResidentProject((module, source), (Selection("all", ("kept::fix", "kept::grow")),)),
+    prepared = prepare(ResidentProject((module, source), Selection(("kept::fix", "kept::grow"))),
                        tmp_path / "prepared", fortran="gfortran")
-    assert not prepared["selections"][0]["rejected"]
+    assert not prepared["selection"]["rejected"]
     assert [(record["kept"], record["compiled"]) for record in prepared["reductions"]] == [(["mean"], True)]
     text = (tmp_path / "prepared/sources/kept.f90").read_text()
     fix = text[text.index("subroutine fix"):text.index("end subroutine")]

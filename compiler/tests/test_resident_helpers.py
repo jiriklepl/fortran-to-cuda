@@ -164,9 +164,9 @@ def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
 def test_a_point_loop_that_calls_them_is_an_entry(tmp_path):
     source = tmp_path / "walls.f90"
     source.write_text(WALLS)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("walls::viscs",), minimum_nests=1),)),
+    prepared = prepare(ResidentProject((source,), Selection(("walls::viscs",), minimum_nests=1)),
                        tmp_path / "prepared", fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
     assert sorted((item.get("procedure") or item["caller"], next(key for key in ("version", "returns", "loop")
                                                                   if key in item))
@@ -180,9 +180,9 @@ def test_a_procedure_that_changes_a_module_variable_is_not_inlined(tmp_path):
     source = tmp_path / "walls.f90"
     source.write_text(WALLS.replace("  call flat_visc(wall, points(i)%ustar, dist, vel)\n",
                                     "  call flat_visc(wall, points(i)%ustar, dist, vel)\n  call counted(wall)\n"))
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("walls::viscs",)),)),
+    prepared = prepare(ResidentProject((source,), Selection(("walls::viscs",))),
                        tmp_path / "prepared", fortran=required_fortran())
-    rejection, = prepared["selections"][0]["rejected"]
+    rejection, = prepared["selection"]["rejected"]
     assert rejection["reason"] == "inline numerical helper changes or keeps more than its own arguments and locals"
 
 
@@ -277,9 +277,9 @@ def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end
 def test_a_point_loop_that_skips_points_and_iterates_a_counted_loop_is_an_entry(tmp_path):
     source = tmp_path / "walls.f90"
     source.write_text(COUNTED)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("walls::viscs",), minimum_nests=1),)),
+    prepared = prepare(ResidentProject((source,), Selection(("walls::viscs",), minimum_nests=1)),
                        tmp_path / "prepared", fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
     assert sorted((item.get("procedure") or item["caller"], next(key for key in ("version", "returns", "left")
                                                                   if key in item))
@@ -320,9 +320,9 @@ assert (VECTORS.count("mean(3)"), VECTORS.count("points(i)%mean"), VECTORS.count
 def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_procedure_may_change(tmp_path):
     source = tmp_path / "walls.f90"
     source.write_text(VECTORS)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("walls::viscs",), minimum_nests=1),)),
+    prepared = prepare(ResidentProject((source,), Selection(("walls::viscs",), minimum_nests=1)),
                        tmp_path / "prepared", fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
     text = Path(prepared["sources"][0]["resident"]).read_text()
     # The field is bound with the number of values each point holds, and its own lower bound comes first.
@@ -331,7 +331,7 @@ def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_proc
             "          .true.,origin='walls::viscs::points%mean', &\n"
             "          extent=size(points(lbound(points,1))%mean,kind=c_size_t))") in text
     assert "lbound(points(lbound(points,1))%mean,1)" in text
-    entry = Path(prepared["entries"][0]).parent.parent / "all-values"
+    entry = Path(prepared["entries"][0]).parent.parent / "values"
     region = next(entry.glob("*.f90")).read_text()
     # The entry takes the field as an array of two axes, and the whole vector as a section along the first.
     assert region.count("(:,:)") == 1
@@ -348,11 +348,11 @@ def test_a_flag_stands_for_a_logical_field_that_a_call_hands_with_the_dummys_key
     source = tmp_path / "walls.f90"
     source.write_text(VECTORS.replace("call relax(points(i)%mean, points(i)%seen, vel)",
                                       "call relax(vel=vel, seen=points(i)%seen, mean=points(i)%mean)"))
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("walls::viscs",), minimum_nests=1),)),
+    prepared = prepare(ResidentProject((source,), Selection(("walls::viscs",), minimum_nests=1)),
                        tmp_path / "prepared", fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
-    entry = Path(prepared["entries"][0]).parent.parent / "all-values"
+    entry = Path(prepared["entries"][0]).parent.parent / "values"
     region = next(entry.glob("*.f90")).read_text()
     assert "seen=fort_region_flag_0" in region.replace("&", "").replace(" ", "").replace("\n", "")
 
@@ -416,9 +416,9 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
     # The nest that calls the procedure is an entry with the matrices as scalars.
     source = tmp_path / "sgs.f90"
     source.write_text(MATRICES.replace("gr = gr * gr(1,1)\ngr = matmul(gr, gr)\n", ""))
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("sgs::model",), minimum_nests=1),)),
+    prepared = prepare(ResidentProject((source,), Selection(("sgs::model",), minimum_nests=1)),
                        tmp_path / "prepared", fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
 
 
@@ -542,9 +542,9 @@ def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or
         < ustar.index("do fort_trip_1 = 2, 30")
     source = tmp_path / "rough.f90"
     source.write_text(ROUGH)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("rough::step",), minimum_nests=1),)),
+    prepared = prepare(ResidentProject((source,), Selection(("rough::step",), minimum_nests=1)),
                        tmp_path / "prepared", fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     # The visc write goes through xi, which the iteration sets from the list: it is checked like a write
     # through points(i)%xi. The CONTINUE does nothing.
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])

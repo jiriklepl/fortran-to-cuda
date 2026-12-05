@@ -232,15 +232,17 @@ from compiler.resident.build import build
 project = ResidentProject(
     sources=(src / "params.f90", src / "fields.f90", src / "boundaries.f90",
              src / "stepper.f90", src / "diagnostics.f90", src / "main.f90"),
-    selections=(Selection("step", ("stepper::diffuse", "stepper::store"), minimum_nests=2),
-                Selection("halo", ("boundaries::*",))),
+    selection=Selection(("stepper::diffuse", "stepper::store", "boundaries::*"), minimum_nests=2),
     defines=("DOUBLE",))
 prepared = prepare(project, out / "prepared", fortran="gfortran")
 build(prepared, out / "built", name="box", programs={"box": src / "main.f90"},
       fortran="gfortran", cxx="g++-14", nvcc="nvcc", architecture="86")
 ```
 
-A selection names procedures as `module::name` or by a glob over such names.
+The selection names procedures as `module::name` or by a glob over such names.
+Its `assumptions` add procedures with conditions that usually hold when they
+run (`Assumption(procedures, conditions)`), and its `inline` the procedures
+whose calls are replaced by their statements.
 An internal procedure is `module::host::name`, an external procedure (one
 that stands in no module) is `$external::name`, and a main program is
 `$program::name`, given exactly; a procedure inside it is

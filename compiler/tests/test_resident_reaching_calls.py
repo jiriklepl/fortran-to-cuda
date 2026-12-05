@@ -76,7 +76,7 @@ SELECTED = ("flow::axpy", "flow::grow", "flow::total", "flow::stage")
 def _audit(tmp_path, **options):
     source = tmp_path / "flow.f90"
     source.write_text(FLOW)
-    prepared = prepare(ResidentProject((source,), (Selection("all", SELECTED),), **options), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection(SELECTED), **options), tmp_path / "prepared",
                        fortran=required_fortran())
     return {(item["procedure"], item["text"]): (item["access"], item["arrays"]) for item in prepared["audit"]}
 
@@ -106,7 +106,7 @@ def test_the_values_a_statement_reads_before_its_calls_are_the_newest(tmp_path):
     module, source = tmp_path / "flow.f90", tmp_path / "main.f90"
     module.write_text(FLOW)
     source.write_text(MAIN)
-    project = ResidentProject((module, source), (Selection("all", SELECTED, minimum_nests=3),))
+    project = ResidentProject((module, source), Selection(SELECTED, minimum_nests=3))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     binaries = build(prepared, tmp_path / "built", name="main", programs={"main": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))

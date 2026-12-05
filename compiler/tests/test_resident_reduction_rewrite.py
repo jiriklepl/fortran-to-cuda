@@ -378,14 +378,14 @@ def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_wha
     assert text.count("!$omp") == 1
     assert [row["procedure"] for row in record["sources"][0]["serialized_directives"]] == ["sums::total"] * 3
 
-    project = ResidentProject(sources=(source,), selections=(Selection("sums", ("sums::*",)),))
+    project = ResidentProject(sources=(source,), selection=Selection(("sums::*",)))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     compiled, kept = prepared["reductions"]
     assert (compiled["procedure"], compiled["variables"], compiled["compiled"]) == ("sums::total", ["amount"], True)
     # ERF is not among the functions a compiled nest may call, so that loop runs on the host as before.
     assert (kept["procedure"], kept["compiled"]) == ("sums::odd", False)
     assert "erf" in kept["reason"].lower()
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (2, 3, [])
     # The record of the entries the sources call holds none of the reduction that stays on the host, though
     # one of its nests compiled.

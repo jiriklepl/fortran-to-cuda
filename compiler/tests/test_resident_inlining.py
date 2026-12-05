@@ -207,10 +207,9 @@ def test_the_nests_of_inlined_calls_share_the_callers_entry(tmp_path):
     source.write_text(SOURCE)
 
     def summary(name, **options):
-        project = ResidentProject(sources=(source,), selections=(
-            Selection("all", ("halos::both", "halos::edge"), **options),))
+        project = ResidentProject(sources=(source,), selection=Selection(("halos::both", "halos::edge"), **options))
         prepared = prepare(project, tmp_path / name, fortran=fortran)
-        row, = prepared["selections"]
+        row = prepared["selection"]
         return prepared, (row["entries"], row["nests"], row["rejected"])
 
     # As calls, the callee's nest and the caller's are entries of their own procedures.

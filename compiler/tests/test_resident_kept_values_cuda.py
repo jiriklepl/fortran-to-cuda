@@ -17,9 +17,9 @@ def test_a_kept_sum_comes_to_the_host_only_where_host_code_names_it(tmp_path):
     module, source = tmp_path / "kept.f90", tmp_path / "keeping.f90"
     module.write_text(KEPT)
     source.write_text(MAIN)
-    prepared = prepare(ResidentProject((module, source), (Selection("all", ("kept::fix", "kept::grow")),)),
+    prepared = prepare(ResidentProject((module, source), Selection(("kept::fix", "kept::grow"))),
                        tmp_path / "prepared", fortran=fortran)
-    assert not prepared["selections"][0]["rejected"]
+    assert not prepared["selection"]["rejected"]
     binaries = build(prepared, tmp_path / "built", name="keeping", programs={"keeping": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
 

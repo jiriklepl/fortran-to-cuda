@@ -154,6 +154,7 @@ from compiler.resident.files import Identity, identity, write_record
 from compiler.resident.project import (
     PACKAGES,
     PREPARED,
+    Assumption,
     PreparedProject,
     ResidentProject,
     ResidentSource,
@@ -252,7 +253,7 @@ class Application:
     program: str
     # None for every source.
     addressable: tuple[str, ...] | None
-    selections: tuple[Selection, ...]
+    selection: Selection
     patches: tuple[Edit, ...]
     source_rewrites: tuple[Edit, ...]
     edits: tuple[Edit, ...]
@@ -261,8 +262,6 @@ class Application:
     program_edits: dict[str, tuple[Edit, ...]]
     # Patterns of files that the patterns among the sources do not stand for.
     exclude: tuple[str, ...] = ()
-    # The number of source loop nests that entries must cover.
-    minimum_nests: int = 0
 
     @property
     def clocked(self) -> bool:
@@ -436,15 +435,14 @@ def load(path: Path) -> Application:
     selected = value.get("selection", {})
     _keys(selected, {"procedures", "inline", "minimum_nests"}, "selection")
     inline = _strings(selected, "inline", "selection")
-    # The compiler's selections: the procedures that are only named, and those of each set of assumed conditions.
-    procedures = _strings(selected, "procedures", "selection")
-    selections = [Selection("selected", procedures, inline=inline)] if procedures else []
-    for number, table in enumerate(value.get("assume", ()), 1):
+    assumptions: list[Assumption] = []
+    for table in value.get("assume", ()):
         _keys(table, {"procedures", "conditions"}, "assume")
         if not table.get("procedures") or not table.get("conditions"):
             raise ValueError("assume names procedures and the conditions that usually hold when they run")
-        selections.append(Selection(f"assumed-{number}", _strings(table, "procedures", "assume"),
-                                    assume=_strings(table, "conditions", "assume"), inline=inline))
+        assumptions.append(Assumption(_strings(table, "procedures", "assume"), _strings(table, "conditions", "assume")))
+    selection = Selection(_strings(selected, "procedures", "selection"), inline, tuple(assumptions),
+                          selected.get("minimum_nests", 0))
     build = value.get("build", {})
     _keys(build, {"fortran_options", "include", "extra", "resident", "libraries", "link", "resident_link", "cmake",
                   "source_options"}, "build")
@@ -473,11 +471,11 @@ def load(path: Path) -> Application:
     application = Application(
         root, _string(value, "name", path.name), inputs, variants, _strings(value, "sources", path.name),
         _string(value, "program", path.name),
-        _strings(value, "addressable", path.name) if "addressable" in value else None, tuple(selections),
+        _strings(value, "addressable", path.name) if "addressable" in value else None, selection,
         tuple(_edit(table, root, "patch") for table in value.get("patch", ())),
         tuple(_edit(table, root, "rewrite") for table in value.get("rewrite", ())),
         tuple(_edit(table, root, "edit") for table in value.get("edit", ())), build, tuple(executables), program_edits,
-        _strings(value, "exclude", path.name), selected.get("minimum_nests", 0))
+        _strings(value, "exclude", path.name))
     # Where patterns stand for sources, the files they stand for are known when the inputs are.
     if application.program not in application.sources and not any(map(_is_pattern, application.sources)):
         raise ValueError("The program is one of the sources: " + application.program)
@@ -814,9 +812,7 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
     write_record(directory / APPLICATION / SOURCE_INPUTS, {"inputs": records, "patches": patches})
 
     prepared = prepare_project(_project(application, names, variant), directory / RESIDENT, fortran=fortran, jobs=jobs)
-    nests = sum(row["nests"] for row in prepared["selections"])
-    if nests < application.minimum_nests:
-        raise ValueError(f"Entries cover {nests} loop nests; at least {application.minimum_nests} are required")
+    nests = prepared["selection"]["nests"]
     # The entries the sources call: without those of a reduction whose nests did not all compile.
     packages = json.loads((directory / RESIDENT / PACKAGES).read_text())
     write_record(directory / PACKAGES, packages)
@@ -829,11 +825,11 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
               "sources": [{**row, "sha256": identity(row["resident"])["sha256"]} for row in prepared["sources"]],
               "program": str(program), "entry_directories": prepared["entries"],
               "packages": str(directory / PACKAGES),
-              "yields": yield_of(packages, prepared["selections"], prepared["audit"])}
+              "yields": yield_of(packages, prepared["selection"], prepared["audit"])}
     write_record(directory / PREPARED, result)
     print("Prepared", len(result["entry_directories"]), "GPU entries covering", nests, "source loop nests", flush=True)
     if earlier is not None and before is not None:
-        _compare_yield(result["yields"], earlier, before, reasons_of(prepared["selections"]),
+        _compare_yield(result["yields"], earlier, before, reasons_of(prepared["selection"]),
                        statements_of(prepared["audit"]))
     return result
 
@@ -869,7 +865,7 @@ def _project(application: Application, names: _SourceNames, variant: str) -> Res
 
     places = names.places
     return ResidentProject(
-        sources=tuple(names.sources), selections=application.selections, defines=application.variants[variant],
+        sources=tuple(names.sources), selection=application.selection, defines=application.variants[variant],
         include=tuple(places.each(application.build.include)), rewrites=rewrites,
         edit=edit if application.edits else None,
         addressable=None if application.addressable is None else tuple(places.each(application.addressable)))

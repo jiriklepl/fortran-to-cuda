@@ -82,8 +82,8 @@ def prepared(tmp_path_factory):
     source = directory / "state.f90"
     source.write_text(SOURCE)
     # The calls are judged where they stand, as those of host procedures that cannot be followed.
-    project = ResidentProject((source,), (Selection("all", ("work::step", "work::finish", "work::maybe", "work::unless_empty",
-                                                            "state::relax")),), follow=False)
+    project = ResidentProject((source,), Selection(("work::step", "work::finish", "work::maybe", "work::unless_empty",
+                                                            "state::relax")), follow=False)
     record = prepare(project, directory / "prepared", fortran=required_fortran())
     text = Path(record["sources"][0]["resident"]).read_text()
     # The procedures of the second module, where the calls are.
@@ -183,7 +183,7 @@ total = total + points(2)%flux
 end subroutine
 end module
 """)
-    record = prepare(ResidentProject((source,), (Selection("all", ("walls::relax",)),)), tmp_path / "prepared",
+    record = prepare(ResidentProject((source,), Selection(("walls::relax",))), tmp_path / "prepared",
                      fortran=required_fortran())
     # The statement of the procedure itself, and the one of the procedure it calls, which is followed.
     assert [(item["procedure"], item["text"], item["arrays"]) for item in record["audit"]] == [
@@ -232,7 +232,7 @@ end module
 def test_a_short_module_array_that_nests_only_read_is_given_to_the_entry_as_its_values(tmp_path):
     source = tmp_path / "flow.f90"
     source.write_text(KINDS)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("flow::step",), minimum_nests=2),)),
+    prepared = prepare(ResidentProject((source,), Selection(("flow::step",), minimum_nests=2)),
                        tmp_path / "prepared", fortran=required_fortran())
     # The array has no place on the device, so the condition on it in host code needs nothing.
     assert prepared["audit"] == []
@@ -244,7 +244,7 @@ def test_a_short_module_array_that_nests_only_read_is_given_to_the_entry_as_its_
     # Should an entry elsewhere keep it, its values come back before the call reads them.
     assert "call resident%observe([resident%held(kinds)])" in first
     # In the entry it is an array of the entry's own that every iteration fills, also for what the nest calls.
-    region = next(text for text in map(Path.read_text, (tmp_path / "prepared/all-values").glob("*.f90"))
+    region = next(text for text in map(Path.read_text, (tmp_path / "prepared/values").glob("*.f90"))
                   if "kinds" in text)
     assert "integer :: kinds(1:2)\n" in region
     assert "kinds(1) = fort_region_value_1\nkinds(2) = fort_region_value_2\n" in region
@@ -327,9 +327,9 @@ def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blo
         directory = tmp_path / name
         directory.mkdir()
         (directory / "fields.f90").write_text(CELLS.format(public=public))
-        result = prepare(ResidentProject((directory / "fields.f90",), (Selection("all", ("fields::clear",)),)),
+        result = prepare(ResidentProject((directory / "fields.f90",), Selection(("fields::clear",))),
                          directory / "prepared", fortran=required_fortran())
-        summary, = result["selections"]
+        summary = result["selection"]
         return summary, (directory / "prepared/sources/fields.f90").read_text()
 
     # The module lets others use the array: the block that calls the entry does, under a name no other has.
@@ -393,7 +393,7 @@ def test_a_component_of_a_module_object_that_a_called_procedure_changes_is_hande
     # bump, of another module, changes state%total, which the entry of init keeps; step does not see state.
     source = tmp_path / "objects.f90"
     source.write_text(OBJECT)
-    prepare(ResidentProject((source,), (Selection("all", ("first::init", "second::step")),)), tmp_path / "prepared",
+    prepare(ResidentProject((source,), Selection(("first::init", "second::step"))), tmp_path / "prepared",
             fortran=required_fortran())
     text = (tmp_path / "prepared/sources/objects.f90").read_text()
     step = text[text.index("subroutine step"):]

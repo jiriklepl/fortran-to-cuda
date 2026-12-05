@@ -48,7 +48,7 @@ def test_the_wall_law_runs_on_the_device_with_the_host_bits(tmp_path):
     module, source = tmp_path / "law.f90", tmp_path / "run_law.f90"
     module.write_text(LAW)
     source.write_text(MAIN)
-    project = ResidentProject((module, source), (Selection("all", ("law::fluxes",), minimum_nests=1),))
+    project = ResidentProject((module, source), Selection(("law::fluxes",), minimum_nests=1))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     binaries = build(prepared, tmp_path / "built", name="law", programs={"law": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture,

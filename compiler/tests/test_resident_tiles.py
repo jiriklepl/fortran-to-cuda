@@ -59,9 +59,9 @@ end program
 def test_a_tiled_nest_without_a_directive_is_one_entry_that_runs_only_while_its_tiles_cover_the_points(tmp_path):
     source = tmp_path / "tiled.f90"
     source.write_text(TILED)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("tiled::differences",)),)), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection(("tiled::differences",))), tmp_path / "prepared",
                        fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
     text = (tmp_path / "prepared/sources/tiled.f90").read_text()
     # A step that is not positive, or a last tile whose end is no INTEGER, leaves the nest to its original
@@ -76,7 +76,7 @@ def test_a_tiled_nest_runs_on_the_device_and_its_original_statements_where_the_s
     module, source = tmp_path / "tiled.f90", tmp_path / "run.f90"
     module.write_text(TILED)
     source.write_text(MAIN)
-    project = ResidentProject((module, source), (Selection("all", ("tiled::differences",), minimum_nests=1),))
+    project = ResidentProject((module, source), Selection(("tiled::differences",), minimum_nests=1))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     binaries = build(prepared, tmp_path / "built", name="run", programs={"run": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))

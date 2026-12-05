@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.resident.project import Assumption, ResidentProject, Selection, prepare
 from compiler.resident.specialize import integer_parameters, specialize
 from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
@@ -202,7 +202,7 @@ def test_a_selection_with_assumed_conditions_names_its_procedure_whichever_modul
     kinds.write_text(PARAMETERS)
     faces.write_text(SOURCE)
     conditions = ("bc(west) == PERIODIC", "bc(east) == PERIODIC")
-    prepared = prepare(ResidentProject((kinds, faces), (Selection("faces", ("*::apply",), assume=conditions),)),
+    prepared = prepare(ResidentProject((kinds, faces), Selection(("*::apply",), assumptions=(Assumption(("*::apply",), conditions),))),
                        tmp_path / "prepared", fortran=required_fortran())
     text = Path(next(row["resident"] for row in prepared["sources"] if row["original"] == str(faces))).read_text()
     assert "if ((bc(west) == PERIODIC) .and. &\n        (bc(east) == PERIODIC)) then" in text
@@ -210,5 +210,5 @@ def test_a_selection_with_assumed_conditions_names_its_procedure_whichever_modul
     twice = tmp_path / "twice.f90"
     twice.write_text(SOURCE.replace("module faces", "module others"))
     with pytest.raises(ValueError, match=r"need the name of one procedure: \*::apply names 2"):
-        prepare(ResidentProject((kinds, faces, twice), (Selection("faces", ("*::apply",), assume=conditions),)),
+        prepare(ResidentProject((kinds, faces, twice), Selection(("*::apply",), assumptions=(Assumption(("*::apply",), conditions),))),
                 tmp_path / "ambiguous", fortran=required_fortran())

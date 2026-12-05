@@ -63,7 +63,7 @@ def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for
     module, source = tmp_path / "sweeps.f90", tmp_path / "sweeping.f90"
     module.write_text(SWEEPS)
     source.write_text(MAIN)
-    project = ResidentProject((module, source), (Selection("all", ("sweeps::step", "sweeps::relax")),))
+    project = ResidentProject((module, source), Selection(("sweeps::step", "sweeps::relax")))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     assert prepared["followed"] == ["sweeps::clear"]
     found = {finding["text"]: finding["access"] for finding in prepared["audit"] if finding["procedure"] == "sweeps::step"}
@@ -161,10 +161,10 @@ def test_an_array_that_is_bound_whole_and_part_by_part_is_kept_as_it_was_bound_l
     module, source = tmp_path / "components.f90", tmp_path / "fields.f90"
     module.write_text(COMPONENTS)
     source.write_text(FIELDS)
-    project = ResidentProject((module, source), (Selection("all", (
-        "components::step", "components::smooth", "components::scale")),))
+    project = ResidentProject((module, source), Selection((
+        "components::step", "components::smooth", "components::scale")))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert summary["rejected"] == []
     binaries = build(prepared, tmp_path / "built", name="fields", programs={"fields": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))

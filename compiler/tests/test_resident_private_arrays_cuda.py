@@ -40,8 +40,8 @@ end program
 
 
 @pytest.mark.parametrize(("module_text", "name", "selection", "buffers", "launches"), [
-    (FILTER, "filters", Selection("all", ("filters::smooth",), minimum_nests=4), ["tmp"], 2),
-    (EXCHANGE, "exchange", Selection("all", ("exchange::smooth",), minimum_nests=10, inline=("*::smooth::line",)),
+    (FILTER, "filters", Selection(("filters::smooth",), minimum_nests=4), ["tmp"], 2),
+    (EXCHANGE, "exchange", Selection(("exchange::smooth",), minimum_nests=10, inline=("*::smooth::line",)),
      ["act", "tmp"], 3),
 ])
 def test_the_filtered_field_is_the_native_one(tmp_path, module_text, name, selection, buffers, launches):
@@ -49,7 +49,7 @@ def test_the_filtered_field_is_the_native_one(tmp_path, module_text, name, selec
     module, source = tmp_path / f"{name}.f90", tmp_path / "filtering.f90"
     module.write_text(module_text)
     source.write_text(MAIN.replace("use filters", f"use {name}"))
-    project = ResidentProject((module, source), (selection,))
+    project = ResidentProject((module, source), selection)
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     assert prepared["temporaries"] == [{"procedure": f"{name}::smooth", "name": buffer} for buffer in buffers]
     binaries = build(prepared, tmp_path / "built", name="filtering", programs={"filtering": source}, fortran=fortran,

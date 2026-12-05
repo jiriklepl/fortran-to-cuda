@@ -69,9 +69,9 @@ def test_a_difference_and_a_sum_written_the_other_way_round_are_sums_too():
 def test_only_the_innermost_loop_is_left_to_run_inside_each_parallel_iteration(tmp_path):
     source = tmp_path / "sums.f90"
     source.write_text(SUMS)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("sums::exchange",)),)), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection(("sums::exchange",))), tmp_path / "prepared",
                        fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 3, [])
     # The line is that of the text the preparation had made of the source by then.
     assert prepared["element_sums"] == [

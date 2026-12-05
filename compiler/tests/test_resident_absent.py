@@ -7,9 +7,9 @@ from compiler.tests.resident_application_support import required_fortran
 def test_an_array_without_an_element_that_nests_read_under_conditions_gets_a_stand_in(tmp_path):
     module = tmp_path / "heat.f90"
     module.write_text(HEAT)
-    prepared = prepare(ResidentProject((module,), (Selection("all", PROCEDURES),)), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((module,), Selection(PROCEDURES)), tmp_path / "prepared",
                        fortran=required_fortran())
-    assert prepared["selections"][0]["rejected"] == []
+    assert prepared["selection"]["rejected"] == []
     text = (tmp_path / "prepared/sources/heat.f90").read_text()
     step, spread, add = (text[text.index("subroutine " + name):].split("end subroutine", 1)[0]
                          for name in ("step", "spread", "add"))

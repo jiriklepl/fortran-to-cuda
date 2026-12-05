@@ -54,9 +54,9 @@ def test_the_advected_field_is_the_native_one(tmp_path):
     module, source = tmp_path / "transport.f90", tmp_path / "advecting.f90"
     module.write_text(TRANSPORT)
     source.write_text(MAIN)
-    project = ResidentProject((module, source), (Selection("all", ("transport::advect", "transport::take"), minimum_nests=3),))
+    project = ResidentProject((module, source), Selection(("transport::advect", "transport::take"), minimum_nests=3))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert summary["rejected"] == []
     # The automatic array of the inverse heights lives from call to call, and the function without its
     # optional argument is a version of its own.

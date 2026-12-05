@@ -50,13 +50,13 @@ from compiler.scopes.resident_splice import bound_fields, bound_resources, may_b
 # plain file name.
 EditedTexts = Mapping[Path | str, str] | Mapping[Path, str] | Mapping[str, str]
 # What a preparation writes into its directory: the preprocessed sources, those a pass changed, the exported
-# regions, the sources with the entry calls, the resident sources, and its record. Each selection adds the
-# directories of its regions with scalars passed by value and of its compiled entries, named after its label.
+# regions, those regions with scalars passed by value (and those of each retry, numbered), the compiled
+# entries, the sources with the entry calls, the resident sources, and its record.
 CONFIGURED, REWRITTEN, EXTRACTED, SPLICED, SOURCES = "configured", "rewritten", "extracted", "spliced", "sources"
+VALUES, ENTRIES = "values", "entries"
 PREPARED = "prepared.json"
 # The packages of entries that the written sources call, as the preparation settled them.
 PACKAGES = "packages.json"
-VALUES_SUFFIX, ENTRIES_SUFFIX = "-values", "-entries"
 
 # The kinds of access the audit gives host code: to the arrays it touches, to every value (all come back
 # first), or none (the values stop being kept on the device).
@@ -83,9 +83,8 @@ class ResidentSource(TypedDict):
 
 
 class SelectionSummary(TypedDict):
-    """What a selection compiled (see ``_summary``)."""
+    """What the selection compiled (see ``_summary``)."""
 
-    label: str
     entries: int
     nests: int
     rejected: list[dict[str, Any]]
@@ -114,7 +113,7 @@ class PreparedProject(TypedDict):
     defines: list[str]
     sources: list[ResidentSource]
     entries: list[str]
-    selections: list[SelectionSummary]
+    selection: SelectionSummary
     directives: int
     audit: list[AuditFinding]
     inlined: list[InlineRecord]
@@ -131,36 +130,51 @@ class PreparedProject(TypedDict):
 
 
 @dataclass(frozen=True)
+class Assumption:
+    """Conditions that usually hold when some selected procedures run.
+
+    ``conditions`` are comparisons ``<expression> <relation> <integer
+    constant>``, or LOGICAL variables and their negations. Each of the
+    ``procedures`` (exact names) gets a second version of its body with the
+    branches they decide folded away, used while they hold, so that loop nests
+    the branches kept apart can share an entry and a launch (see
+    ``compiler.resident.specialize``). The procedures are selected with the
+    selection's own.
+    """
+
+    procedures: tuple[str, ...]
+    conditions: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Selection:
-    """Procedures whose loop nests become entries, and how their entries are compiled.
+    """The procedures whose loop nests become entries, and how their entries are compiled.
 
     ``procedures`` are ``module::name`` values or globs over them; an internal
     procedure is ``host::name`` after its host's name, an external procedure
     ``$external::name``. A pattern that begins with none of these, ``name`` or
     ``host::name``, names its procedure in whichever module it stands, like
-    ``*::name``. ``minimum_nests`` is the number of source loop nests that
-    must end up compiled; fewer is an error, so lost coverage is not silent.
-    With ``native_rejections`` off, a nest the compiler rejects is left exactly
-    as it is, for code the activation condition makes unreachable. ``assume``
-    lists comparisons ``<expression> <relation> <integer constant>``, or LOGICAL
-    variables and their negations, that usually hold
-    when the procedures run: each procedure gets a second version of its body
-    with the branches they decide folded away, used while they hold, so that
-    loop nests the branches kept apart can share an entry and a launch (see
-    ``compiler.resident.specialize``). The procedures are then exact names.
-    ``inline`` names procedures (``module::name``) whose calls from the
-    selection's procedures are replaced by their statements, so that the nests
-    of several calls in a row can share entries and launches (see
+    ``*::name``. ``inline`` names procedures (``module::name``) whose calls
+    from the selected procedures are replaced by their statements, so that the
+    nests of several calls in a row can share entries and launches (see
     ``compiler.resident.inlining``); a call that cannot be replaced exactly
-    stays a call.
+    stays a call. ``assumptions`` are selected too, with their conditions.
+    ``minimum_nests`` is the number of source loop nests that must end up
+    compiled; fewer is an error, so lost coverage is not silent. With
+    ``native_rejections`` off, a nest the compiler rejects is left exactly as
+    it is, for code the activation condition makes unreachable.
     """
 
-    label: str
     procedures: tuple[str, ...]
+    inline: tuple[str, ...] = ()
+    assumptions: tuple[Assumption, ...] = ()
     minimum_nests: int = 0
     native_rejections: bool = True
-    assume: tuple[str, ...] = ()
-    inline: tuple[str, ...] = ()
+
+    @property
+    def selected(self) -> Selected:
+        """The selected procedures, those of the assumptions among them."""
+        return Selected.of((*self.procedures, *(name for item in self.assumptions for name in item.procedures)))
 
 
 @dataclass(frozen=True)
@@ -191,7 +205,7 @@ class ResidentProject:
     """
 
     sources: tuple[Path, ...]
-    selections: tuple[Selection, ...]
+    selection: Selection
     defines: tuple[str, ...] = ()
     include: tuple[Path, ...] = ()
     rewrites: Mapping[Path, tuple[Callable[[str], str], ...]] = field(default_factory=lambda: {})
@@ -444,10 +458,10 @@ def _qualified(name: str, units: Collection[str], programs: Mapping[str, str], e
     return "*::" + name
 
 
-def _specialized(sources: _Sources, selection: Selection, constants: Mapping[str, int]) -> None:
-    """Give the selected procedures their versions for the selection's assumed conditions."""
+def _specialized(sources: _Sources, assumption: Assumption, constants: Mapping[str, int]) -> None:
+    """Give the procedures of an assumption their versions for its conditions."""
     by_source: dict[Path, list[str]] = {}
-    for name in selection.procedures:
+    for name in assumption.procedures:
         # A pattern may name the procedure, such as one for whichever module it stands in, if it names one.
         named = Selected.of([name])
         found = [(original, scope.qualified) for original, text in sources.texts.items() if named.may_hold(text)
@@ -456,7 +470,7 @@ def _specialized(sources: _Sources, selection: Selection, constants: Mapping[str
             raise ValueError(f"Assumed conditions need the name of one procedure: {name} names {len(found)}")
         by_source.setdefault(found[0][0], []).append(found[0][1])
     for original, names in by_source.items():
-        sources.update(original, specialize(sources.texts[original], names, selection.assume, constants))
+        sources.update(original, specialize(sources.texts[original], names, assumption.conditions, constants))
 
 
 def _rewritten_spans(sources: _Sources, record: Mapping[str, Any], items: Iterable[dict[str, Any]]
@@ -523,22 +537,20 @@ def _settle_array_statements(package: dict[str, Any], array_statements: Iterable
     return package
 
 
-def _compile_selection(selection: Selection, extracted: Mapping[str, Any], directory: Path, *, host_threads: int,
-                       pool: ProcessPoolExecutor | None) -> dict[str, Any]:
-    """Compile the entries of one selection's procedures (see ``compile_resident_entries``)."""
-    chosen = Selected.of(selection.procedures)
-    group = {**extracted, "entries": [item for item in extracted["entries"] if item["procedure"] in chosen],
-             "rejected": [item for item in extracted["rejected"] if item["procedure"] in chosen]}
-    group = pass_scalars_by_value(group, directory / (selection.label + VALUES_SUFFIX))
+def _compile(selected: Selected, extracted: Mapping[str, Any], directory: Path, *, host_threads: int,
+             pool: ProcessPoolExecutor | None) -> dict[str, Any]:
+    """Compile the entries of the selected procedures (see ``compile_resident_entries``)."""
+    group = {**extracted, "entries": [item for item in extracted["entries"] if item["procedure"] in selected],
+             "rejected": [item for item in extracted["rejected"] if item["procedure"] in selected]}
+    group = pass_scalars_by_value(group, directory / VALUES)
     retried = count(1)
 
     def expand(region: Mapping[str, Any]) -> dict[str, Any]:
         """The nests of an entry that did not compile, each exported as an entry of its own."""
         more = extracted["retry"](region["procedure"], region["first_line"], region["last_line"])
-        return pass_scalars_by_value(more, directory / f"{selection.label}{VALUES_SUFFIX}-{next(retried)}")
+        return pass_scalars_by_value(more, directory / f"{VALUES}-{next(retried)}")
 
-    return compile_resident_entries(group, directory / (selection.label + ENTRIES_SUFFIX),
-                                    host_threads=host_threads, expand=expand, pool=pool)
+    return compile_resident_entries(group, directory / ENTRIES, host_threads=host_threads, expand=expand, pool=pool)
 
 
 def _nests(package: Mapping[str, Any]) -> int:
@@ -546,10 +558,10 @@ def _nests(package: Mapping[str, Any]) -> int:
     return sum(len(item["region"]["source_loop_spans"]) for item in package["entries"])
 
 
-def _summary(selection: Selection, package: Mapping[str, Any]) -> SelectionSummary:
-    """What a selection compiled."""
+def _summary(package: Mapping[str, Any]) -> SelectionSummary:
+    """What the selection compiled."""
     summary: SelectionSummary
-    summary = {"label": selection.label, "entries": len(package["entries"]), "nests": _nests(package),
+    summary = {"entries": len(package["entries"]), "nests": _nests(package),
                "rejected": package["rejected"]}
     if package.get("descended"):
         # Loops the host runs around entries: each did not compile as a nest of its own.
@@ -572,34 +584,24 @@ class PassRecords:
     reductions: list[dict[str, Any]]
 
 
-def _selected(selections: Iterable[Selection]) -> Selected:
-    """The procedures of all selections."""
-    return Selected.of(name for selection in selections for name in selection.procedures)
-
-
-def rewrite_sources(sources: _Sources, selections: Sequence[Selection]) -> tuple[PassRecords, list[Selection]]:
+def rewrite_sources(sources: _Sources, selection: Selection) -> tuple[PassRecords, Selection]:
     """Run the passes that write the selected procedures in a form whose loop nests can be exported.
 
-    Returns their records, and the selections with the procedures the passes
-    added to them: the versions of selected procedures for calls that leave
+    Returns their records, and the selection with the procedures the passes
+    added to it: the versions of selected procedures for calls that leave
     out optional arguments.
     """
-    selected = _selected(selections)
-    constants = integer_parameters(sources.texts.values()) if any(
-        selection.assume or selection.inline for selection in selections) else {}
-    integers = integer_variables(sources.texts.values()) if any(
-        selection.inline for selection in selections) else {}
+    selected = selection.selected
+    constants = integer_parameters(sources.texts.values()) if selection.assumptions or selection.inline else {}
+    integers = integer_variables(sources.texts.values()) if selection.inline else {}
     # Calls are replaced first, so that assumed conditions also fold what the calls brought in.
     inlined: list[InlineRecord] = []
-    for selection in selections:
-        for original in list(sources.files) if selection.inline else ():
-            text, records = inline_calls(sources.texts[original], selection.procedures, selection.inline, constants,
-                                         integers)
-            sources.update(original, text)
-            inlined += records
-    for selection in selections:
-        if selection.assume:
-            _specialized(sources, selection, constants)
+    for original in list(sources.files) if selection.inline else ():
+        text, records = inline_calls(sources.texts[original], selected.patterns, selection.inline, constants, integers)
+        sources.update(original, text)
+        inlined += records
+    for assumption in selection.assumptions:
+        _specialized(sources, assumption, constants)
     # An automatic array that a loop uses lives from call to call, so that an entry can bind it.
     named = constants or integer_parameters(sources.texts.values())
     automatic = sources.each(lambda _original, text: keep_automatic_arrays(text, selected, named))
@@ -620,11 +622,10 @@ def rewrite_sources(sources: _Sources, selections: Sequence[Selection]) -> tuple
     helpers = sources.each(lambda _original, text: prepare_helpers(text, selected))
     # A call that leaves out optional arguments now calls a version of its procedure without them. The version
     # of a selected procedure is selected with it: its nests are those of the procedure, and become entries too.
-    selections = [replace(selection, procedures=(*selection.procedures, *sorted({
+    selection = replace(selection, procedures=(*selection.procedures, *sorted({
         record["callee"].rsplit("::", 1)[0] + "::" + record["version"] for record in helpers
-        if "version" in record and record["callee"] in Selected.of(selection.procedures)})))
-        for selection in selections]
-    selected = _selected(selections)
+        if "version" in record and record["callee"] in selected})))
+    selected = selection.selected
     # Array assignments outside loops become the loop nests they stand for.
     # One of the kept automatic arrays has the shape its declaration gives it.
     shaped = {(record["procedure"], record["array"]) for record in automatic}
@@ -639,7 +640,7 @@ def rewrite_sources(sources: _Sources, selections: Sequence[Selection]) -> tuple
     # Nests that only accumulate scalars get a form whose partial results the device can store.
     reductions = sources.each(lambda _original, text: lower_reductions(text, selected))
     return PassRecords(inlined, automatic, private_arrays, strips, helpers, array_statements, iteration_sums,
-                       element_sums, reductions), selections
+                       element_sums, reductions), selection
 
 
 def _without(records: Iterable[Mapping[str, Any]], keys: Collection[str]) -> list[dict[str, Any]]:
@@ -656,9 +657,9 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     project source with the ``original`` file and the ``resident`` file the
     resident build compiles in its place (the original itself when nothing
     changed), followed by the sources an edit added, whose ``original`` is
-    None; ``entries``, the directories of the compiled entries; and one
-    summary per selection; ``audit``, the host statements that touch bound
-    arrays (see ``audit``); ``inlined``, the calls a selection asked to replace
+    None; ``entries``, the directories of the compiled entries; ``selection``,
+    what the selection compiled; ``audit``, the host statements that touch bound
+    arrays (see ``audit``); ``inlined``, the calls the selection asked to replace
     by the callee's statements, each ``inlined`` or with the ``reason`` it
     stays a call; ``helpers``, the rewrites of the procedures the selected ones
     call (see ``compiler.resident.helpers``); ``array_statements``, the array
@@ -683,7 +684,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     """
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
-    project = _qualified_selections(project)
+    project = _qualified_selection(project)
     sources = _configured(project, directory, fortran=fortran, jobs=jobs)
     edited: dict[Path, str] = {}
     added: dict[str, str] = {}
@@ -693,44 +694,38 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
         edited, added = _edited(project.edit, sources.texts)
     # Host code that runs while a stay is open is looked at, wherever the source or the edit opens it.
     stays = stay_holders([*{**sources.texts, **edited}.values(), *added.values()])
-    passes, selections = rewrite_sources(sources, project.selections)
-    selected = _selected(selections)
+    passes, selection = rewrite_sources(sources, project.selection)
+    selected = selection.selected
     lowered = [record for record in passes.reductions if "tag" in record]
 
     extracted = export_resident_entries(list(sources.files.values()), selected.patterns, directory / EXTRACTED,
                                         follow=project.follow, stays=stays)
     followed: list[str] = extracted["followed"]
-    settled: list[dict[str, Any]] = []
     # The nests of the array assignments that stay on the host, by the identity of the assignment's record.
     host_nests: dict[int, list[dict[str, Any]]] = {}
     with compiling_pool(jobs) or nullcontext() as pool:
-        for selection in selections:
-            chosen = Selected.of(selection.procedures)
-            package = _compile_selection(selection, extracted, directory, host_threads=host_threads, pool=pool)
-            package = _settle_reductions(package, lowered, chosen, sources)
-            package = _settle_array_statements(package, passes.array_statements, chosen, sources, host_nests)
-            if _nests(package) < selection.minimum_nests:
-                raise ValueError(f"Selection {selection.label} compiled {_nests(package)} loop nests; "
-                                 f"at least {selection.minimum_nests} are required")
-            settled.append(package)
+        package = _compile(selected, extracted, directory, host_threads=host_threads, pool=pool)
+        package = _settle_reductions(package, lowered, selected, sources)
+        package = _settle_array_statements(package, passes.array_statements, selected, sources, host_nests)
+        if _nests(package) < selection.minimum_nests:
+            raise ValueError(f"Entries cover {_nests(package)} loop nests; at least {selection.minimum_nests} "
+                             "are required")
 
-        # What the selected procedures call is host code that is looked at where it stands. Where a selection
+        # What the selected procedures call is host code that is looked at where it stands. Where the selection
         # leaves its rejected nests exactly as they are, they are no host code that is judged.
-        host = _host_access(extracted, [package if selection.native_rejections else {**package, "rejected": []}
-                                        for selection, package in zip(selections, settled, strict=True)],
+        host = _host_access(extracted, [package if selection.native_rejections else {**package, "rejected": []}],
                             selected.with_(followed), passes.array_statements, host_nests, sources)
         spliced = splice_resident_entries(host.packages, directory / SPLICED, native=project.native,
                                           host=host.accessed, kept=host.kept)
         texts, touched, added = _final_texts(project, sources, spliced, host.temporaries, lowered)
         records, directives = _write_sources(project, directory / SOURCES, texts, touched, added, pool)
 
-    summaries = [_summary(selection, judged if selection.native_rejections else package)
-                 for selection, package, judged in zip(selections, settled, host.packages, strict=True)]
+    summary = _summary(host.packages[0] if selection.native_rejections else package)
     result: PreparedProject
     result = {"version": 1, "kind": "resident_application", "defines": list(project.defines),
               "sources": records,
               "entries": [item["directory"] for package in host.packages for item in package["entries"]],
-              "selections": summaries, "directives": directives, "audit": host.findings, "inlined": passes.inlined,
+              "selection": summary, "directives": directives, "audit": host.findings, "inlined": passes.inlined,
               "helpers": _without(passes.helpers, ()),
               "array_statements": _without(passes.array_statements, {"tag", "arrays", "text"}),
               "reductions": _without(passes.reductions, {"tag"}),
@@ -745,11 +740,8 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     return result
 
 
-def _qualified_selections(project: ResidentProject) -> ResidentProject:
-    """The project with the names of its selections as the patterns over qualified names they stand for."""
-    labels = [selection.label for selection in project.selections]
-    if len(set(labels)) != len(labels):
-        raise ValueError("Selections need distinct labels")
+def _qualified_selection(project: ResidentProject) -> ResidentProject:
+    """The project with the names of its selection as the patterns over qualified names they stand for."""
     units: set[str] = set()
     programs: dict[str, str] = {}
     elsewhere: list[str] = []
@@ -765,14 +757,15 @@ def _qualified_selections(project: ResidentProject) -> ResidentProject:
     def qualified(names: Iterable[str]) -> tuple[str, ...]:
         return tuple(_qualified(name, units, programs, outside) for name in names)
 
-    return replace(project, selections=tuple(
-        replace(selection, procedures=qualified(selection.procedures), inline=qualified(selection.inline))
-        for selection in project.selections))
+    selection = project.selection
+    return replace(project, selection=replace(
+        selection, procedures=qualified(selection.procedures), inline=qualified(selection.inline),
+        assumptions=tuple(replace(item, procedures=qualified(item.procedures)) for item in selection.assumptions)))
 
 
 def _configured(project: ResidentProject, directory: Path, *, fortran: str, jobs: int) -> _Sources:
     """The project's sources, preprocessed, with the rewrites the project names applied."""
-    configured = configure_sources(project.sources, _selected(project.selections), directory / CONFIGURED,
+    configured = configure_sources(project.sources, project.selection.selected, directory / CONFIGURED,
                                    fortran=fortran, defines=project.defines, include=project.include, jobs=jobs)
     originals = [Path(item["original"]["path"]) for item in configured["sources"]]
     rewrites = {path.resolve(): functions for path, functions in project.rewrites.items()}

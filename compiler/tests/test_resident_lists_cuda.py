@@ -18,9 +18,9 @@ def test_fields_of_lists_are_kept_as_the_arrays_they_are(tmp_path):
     module.write_text(LISTS)
     source.write_text(MAIN)
     selected = ("lists::step", "lists::relax", "lists::shift", "lists::mean", "lists::gather")
-    prepared = prepare(ResidentProject((module, source), (Selection("all", selected, minimum_nests=0),)),
+    prepared = prepare(ResidentProject((module, source), Selection(selected, minimum_nests=0)),
                        tmp_path / "prepared", fortran=fortran)
-    assert not prepared["selections"][0]["rejected"]
+    assert not prepared["selection"]["rejected"]
     binaries = build(prepared, tmp_path / "built", name="listing", programs={"listing": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
 

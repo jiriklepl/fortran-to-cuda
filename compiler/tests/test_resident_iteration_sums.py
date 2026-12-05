@@ -91,9 +91,9 @@ def test_a_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
 def test_the_planes_of_a_profile_are_summed_by_many_threads_each(tmp_path):
     source = tmp_path / "prof.f90"
     source.write_text(PROFILE)
-    result = prepare(ResidentProject((source,), (Selection("all", ("prof::planes",)),)), tmp_path / "prepared",
+    result = prepare(ResidentProject((source,), Selection(("prof::planes",))), tmp_path / "prepared",
                      fortran=required_fortran())
-    summary, = result["selections"]
+    summary = result["selection"]
     assert summary["rejected"] == []
     assert [record["sums"] for record in result["iteration_sums"]] == [["m", "s"]]
     assert [record["arrays"] for record in result["element_sums"]] == [["fort_acc1", "fort_acc2"]]

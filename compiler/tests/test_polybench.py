@@ -93,7 +93,7 @@ def test_the_suite_has_the_benchmarks_the_tests_expect(descriptions):
 def test_every_benchmark_prepares_what_the_compiler_takes_of_its_kernel(name, archive, descriptions, tmp_path):
     prepare(load(descriptions[name]), {"polybench": archive}, tmp_path / "build", variant=SIZE,
             fortran=required_fortran())
-    summary, = json.loads((tmp_path / "build/resident/prepared.json").read_text())["selections"]
+    summary = json.loads((tmp_path / "build/resident/prepared.json").read_text())["selection"]
     assert (summary["entries"], summary["nests"], len(summary["rejected"])) == COVERAGE[name]
 
 

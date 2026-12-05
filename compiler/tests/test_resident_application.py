@@ -24,8 +24,7 @@ def box(tmp_path_factory):
 def test_the_box_is_prepared_from_its_description(box):
     directory, prepared = box
     assert json.loads((directory / "prepared.json").read_text()) == prepared
-    assert [(row["label"], row["entries"], row["nests"], row["rejected"]) for row in prepared["selections"]] == [
-        ("step", 2, 2, []), ("halo", 1, 3, []), ("sources", 5, 5, []), ("diagnostics", 4, 6, [])]
+    assert prepared["selection"] == {"entries": 12, "nests": 16, "rejected": []}
     assert len(prepared["entries"]) == 12
     assert all((Path(entry) / name).is_file() for entry in prepared["entries"] for name in ENTRY_SOURCES)
     # Four in the sources, and five that each of the three rewritten accumulating loops brings.
@@ -160,7 +159,7 @@ def prepare_pair(tmp_path, *, between="", inside="", **selection):
     tmp_path.mkdir(exist_ok=True)
     source = tmp_path / "pair.f90"
     source.write_text(PAIR.format(between=between, inside=inside))
-    project = ResidentProject(sources=(source,), selections=(Selection("all", ("pair::both",), **selection),))
+    project = ResidentProject(sources=(source,), selection=Selection(("pair::both",), **selection))
     prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     return prepared, Path(prepared["sources"][0]["resident"]).read_text()
 
@@ -168,7 +167,7 @@ def prepare_pair(tmp_path, *, between="", inside="", **selection):
 def test_adjacent_nests_share_an_entry_and_a_rejected_nest_gets_its_arrays_first(tmp_path):
     # The assignment to n ends the group, so the loop-carried nest is compiled, and rejected, on its own.
     prepared, text = prepare_pair(tmp_path)
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["entries"], summary["nests"]) == (1, 2)
     rejection, = summary["rejected"]
     assert "Cannot parallelize" in rejection["reason"]
@@ -187,7 +186,7 @@ def test_adjacent_nests_share_an_entry_and_a_rejected_nest_gets_its_arrays_first
 
 def test_a_directive_between_two_nests_separates_their_entries_and_stays_in_place(tmp_path):
     prepared, text = prepare_pair(tmp_path, between="!$fort publish if(n > 100)")
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["entries"], summary["nests"]) == (2, 2)
     first = text.index("call resident_require(fort_device_run(")
     between = text.index("if (resident%active .and. (n > 100)) call resident%publish()")
@@ -196,7 +195,7 @@ def test_a_directive_between_two_nests_separates_their_entries_and_stays_in_plac
 
 def test_a_nest_with_a_directive_inside_is_left_to_the_host(tmp_path):
     prepared, text = prepare_pair(tmp_path, inside="!$fort observe(a)")
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     # It is neither exported nor counted as a rejection: its own directive keeps it coherent.
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 2, [])
     loop = text.index("do i = 2, n")
@@ -206,21 +205,19 @@ def test_a_nest_with_a_directive_inside_is_left_to_the_host(tmp_path):
 
 def test_rejected_nests_may_be_declared_unreachable_and_coverage_is_enforced(tmp_path):
     prepared, text = prepare_pair(tmp_path / "unreachable", native_rejections=False)
-    assert len(prepared["selections"][0]["rejected"]) == 1
+    assert len(prepared["selection"]["rejected"]) == 1
     # The rejected nest is the source it was.
     assert text.rstrip().endswith("n = size(a)\ndo i = 2, n\n\nb(i) = b(i-1) + a(i)\nenddo\nend subroutine\nend module")
-    with pytest.raises(ValueError, match="compiled 2 loop nests; at least 3 are required"):
+    with pytest.raises(ValueError, match="Entries cover 2 loop nests; at least 3 are required"):
         prepare_pair(tmp_path / "floor", minimum_nests=3)
 
 
 def test_a_description_that_cannot_be_followed_is_refused(tmp_path):
     source = tmp_path / "pair.f90"
     source.write_text(PAIR.format(between="", inside=""))
-    selection = Selection("all", ("pair::both",))
-    with pytest.raises(ValueError, match="distinct labels"):
-        prepare(ResidentProject((source,), (selection, selection)), tmp_path / "labels", fortran=required_fortran())
+    selection = Selection(("pair::both",))
     with pytest.raises(ValueError, match="not project sources: .*other.f90"):
-        prepare(ResidentProject((source,), (selection,), rewrites={tmp_path / "other.f90": (str.lower,)}),
+        prepare(ResidentProject((source,), selection, rewrites={tmp_path / "other.f90": (str.lower,)}),
                 tmp_path / "rewrite", fortran=required_fortran())
 
 
@@ -234,7 +231,7 @@ def test_an_edit_can_add_directives_to_sources_the_application_does_not_own(tmp_
         return {path: text.replace("do i = 2, n\n", "!$fort observe(a, b)\ndo i = 2, n\n"),
                 "extra.f90": "module extra\ncontains\nsubroutine stop_here()\n!$fort leave\nend subroutine\nend module\n"}
 
-    project = ResidentProject((source,), (Selection("all", ("pair::both",), native_rejections=False),), edit=edit)
+    project = ResidentProject((source,), Selection(("pair::both",), native_rejections=False), edit=edit)
     prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = Path(prepared["sources"][0]["resident"]).read_text()
     assert prepared["directives"] == 2
@@ -247,7 +244,7 @@ def test_an_edit_can_add_directives_to_sources_the_application_does_not_own(tmp_
     assert "call resident%end_epoch()" in Path(extra["resident"]).read_text()
     # What the edit cannot do is found before anything is exported.
     with pytest.raises(ValueError, match="plain file name"):
-        prepare(ResidentProject((source,), project.selections, edit=lambda texts: {"sub/extra.f90": ""}),
+        prepare(ResidentProject((source,), project.selection, edit=lambda texts: {"sub/extra.f90": ""}),
                 tmp_path / "nested", fortran=required_fortran())
     assert not (tmp_path / "nested/extracted").exists()
 
@@ -286,7 +283,7 @@ def audited(tmp_path, procedures, *, before="", **options):
     source = tmp_path / "audited.f90"
     source.write_text(AUDITED.format(before=before))
     # These are about calls that are judged where they stand, as those of a procedure that cannot be followed.
-    project = ResidentProject((source,), (Selection("all", procedures),), **{"follow": False, **options})
+    project = ResidentProject((source,), Selection(procedures), **{"follow": False, **options})
     return prepare(project, tmp_path / "prepared", fortran=required_fortran())["audit"]
 
 
@@ -328,7 +325,7 @@ subroutine untouched(c)""")
     def findings(directory, procedures, source):
         directory.mkdir()
         (directory / "audited.f90").write_text(source.format(before=""))
-        project = ResidentProject((directory / "audited.f90",), (Selection("all", procedures),), follow=False)
+        project = ResidentProject((directory / "audited.f90",), Selection(procedures), follow=False)
         return [item["text"] for item in prepare(project, directory / "prepared", fortran=required_fortran())["audit"]]
 
     # The wrapper is host code, but everything it does with the array is done by a selected procedure.
@@ -388,7 +385,7 @@ a = a * wide
 end subroutine
 end module
 """)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("sums::step",), minimum_nests=2),)),
+    prepared = prepare(ResidentProject((source,), Selection(("sums::step",), minimum_nests=2)),
                        tmp_path / "prepared", fortran=required_fortran())
     copy, scaled = prepared["array_statements"]
     # Lines are those of the preprocessed source, as in the audit.
@@ -399,7 +396,7 @@ end module
     assert "wide" in scaled["reason"]
     # It is not listed as a rejected nest but as the statement, for the audit too, and gets the statement's
     # access: its one array is read and changed.
-    assert prepared["selections"] == [{"label": "all", "entries": 2, "nests": 2, "rejected": []}]
+    assert prepared["selection"] == {"entries": 2, "nests": 2, "rejected": []}
     finding, = prepared["audit"]
     assert (finding["arrays"], finding["text"], finding["access"]) == (["a"], "a = a * wide", "arrays")
     text = (tmp_path / "prepared/sources/sums.f90").read_text()
@@ -431,7 +428,7 @@ end do
 end subroutine
 end module
 """)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("scale::run", "scale::p")),)),
+    prepared = prepare(ResidentProject((source,), Selection(("scale::run", "scale::p"))),
                        tmp_path / "prepared", fortran=required_fortran())
     statement, = prepared["array_statements"]
     assert statement["lowered"] is False
@@ -505,7 +502,7 @@ if (a(1) > 0) a(1) = 0
 end subroutine
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("mixed::step", "mixed::double")),), follow=False)
+    project = ResidentProject((source,), Selection(("mixed::step", "mixed::double")), follow=False)
     prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     # both is host code that touches the array itself and also calls a selected procedure with it: giving
     # it the array would take it from the entry inside. The values come home before the call instead.
@@ -542,7 +539,7 @@ n = n + int(total(1))
 end subroutine
 end module
 """)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("sums::step",)),)), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection(("sums::step",))), tmp_path / "prepared",
                        fortran=required_fortran())
     component, array = prepared["audit"]
     # ELMM has both: a module array and a component of a derived type with the same name.
@@ -571,7 +568,7 @@ a(1) = b(n); b(1) = a(n)
 end subroutine
 end module
 """)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("pair::both",)),)), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection(("pair::both",))), tmp_path / "prepared",
                        fortran=required_fortran())
     assert [item["text"] for item in prepared["audit"]] == ["a(1) = b(n)", "b(1) = a(n)"]
     text = (tmp_path / "prepared/sources/pair.f90").read_text()
@@ -608,7 +605,7 @@ def marched(tmp_path, more=""):
     tmp_path.mkdir(exist_ok=True)
     source = tmp_path / "march.f90"
     source.write_text(MARCH.format(more=more))
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("march::run",)),)), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection(("march::run",))), tmp_path / "prepared",
                        fortran=required_fortran())
     return prepared, (tmp_path / "prepared/sources/march.f90").read_text()
 
@@ -620,7 +617,7 @@ def plans(prepared):
 
 def test_a_loop_that_repeats_one_nest_runs_inside_each_of_its_iterations(tmp_path):
     prepared, text = marched(tmp_path)
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     # The steps are no parallel dimension of the nest: each one assigns the same elements. But an element
     # takes nothing from another one's steps, so the elements are parallel and each runs its steps: one
     # entry, called once.
@@ -644,7 +641,7 @@ enddo"""
 
 def test_the_host_runs_a_sweep_through_planes_that_each_use_the_one_before(tmp_path):
     prepared, text = marched(tmp_path, more=SWEEP)
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     # The planes cannot be computed side by side, and inside the sweep an element would wait for its
     # neighbours' steps. Each plane on its own is parallel in both directions: the host walks through them.
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (2, 2, [])
@@ -666,7 +663,7 @@ c(i,j,step) = c(i-1,j-1,step-1) + c(i-1,j,step) + c(i,j-1,step)
 enddo
 enddo
 enddo""")
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["entries"], summary["nests"]) == (1, 1)
     whole, = summary["rejected"]
     assert (whole["first_line"], whole["last_line"]) == (18, 24)
@@ -689,9 +686,9 @@ def test_a_scalar_only_a_branch_reads_is_read_at_the_call_when_it_is_always_ther
         directory.mkdir()
         source = directory / "march.f90"
         source.write_text(text)
-        prepared = prepare(ResidentProject((source,), (Selection("all", ("march::run",)),)), directory / "prepared",
+        prepared = prepare(ResidentProject((source,), Selection(("march::run",))), directory / "prepared",
                            fortran=required_fortran())
-        return [reason for item in prepared["selections"][0]["rejected"] for reason in item["inside"]]
+        return [reason for item in prepared["selection"]["rejected"] for reason in item["inside"]]
 
     assert rejected("local", plain) == []
     assert rejected("branch", plain.replace("rate = 0.1d0", "if (n > 3) rate = 0.1d0")) == []
@@ -726,9 +723,9 @@ end module
 def test_a_nest_that_is_independent_for_some_values_of_its_scalars_checks_them_when_it_is_called(tmp_path):
     source = tmp_path / "levels.f90"
     source.write_text(LEVELS)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("levels::run",)),)), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection(("levels::run",))), tmp_path / "prepared",
                        fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     # The nest reads one level of the array and writes another: independent unless the two are the same.
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
     entry, = prepared["entries"]
@@ -748,9 +745,9 @@ def test_a_nest_that_is_independent_for_some_values_of_its_scalars_checks_them_w
 def test_a_condition_that_only_says_a_loop_is_too_short_is_no_condition(tmp_path):
     source = tmp_path / "levels.f90"
     source.write_text(LEVELS.replace("u(i,j,new) = 0.25d0 * (u(i-1,j,old)", "u(i,j,old) = 0.25d0 * (u(i-1,j,old)"))
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("levels::run",)),)), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection(("levels::run",))), tmp_path / "prepared",
                        fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     # In place the nest conflicts with itself whenever it has two iterations: that stays a rejection.
     assert summary["entries"] == 0
     assert "Cannot parallelize" in "".join(item["reason"] + "".join(item.get("inside", ())) for item in summary["rejected"])
@@ -777,9 +774,9 @@ enddo
 end subroutine
 end module
 """)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("transposed::product",)),)), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection(("transposed::product",))), tmp_path / "prepared",
                        fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     # Every iteration over i adds to all of y: they are independent only where the loops over j have no
     # iteration, that is where none of what conflicts runs. That is no entry that checks a condition, but a
     # rejection: the nest is the host's. Of the loops over j that it runs, each tried on its own, the second is an
@@ -814,9 +811,9 @@ def test_a_nest_one_of_whose_loops_sums_into_an_element_runs_the_other_in_parall
         source = tmp_path / name / "products.f90"
         source.parent.mkdir()
         source.write_text(text)
-        result = prepare(ResidentProject((source,), (Selection("all", ("products::product",)),)),
+        result = prepare(ResidentProject((source,), Selection(("products::product",))),
                          tmp_path / name / "prepared", fortran=required_fortran())
-        summary, = result["selections"]
+        summary = result["selection"]
         return summary, [json.loads((Path(entry) / "compiler-report.json").read_text())["execution_plan"]
                          for entry in result["entries"]]
 
@@ -846,7 +843,7 @@ enddo
 end subroutine
 end module
 """)
-    prepare(ResidentProject((source,), (Selection("all", ("strides::add",), minimum_nests=1),)), tmp_path / "prepared",
+    prepare(ResidentProject((source,), Selection(("strides::add",), minimum_nests=1)), tmp_path / "prepared",
             fortran=required_fortran())
     text = (tmp_path / "prepared/sources/strides.f90").read_text()
     # u may be every second element of its caller's array: bound by its first element and its extent, it
@@ -935,8 +932,8 @@ end module
 def test_a_call_through_a_type_bound_procedure_is_what_the_bound_procedures_are(tmp_path):
     source = tmp_path / "frames.f90"
     source.write_text(FRAMES)
-    prepared = prepare(ResidentProject((source,), (Selection("all", (
-        "frames::step", "frames::save_all", "frames::frame_save")),), follow=False), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection((
+        "frames::step", "frames::save_all", "frames::frame_save")), follow=False), tmp_path / "prepared",
         fortran=required_fortran())
     # save is bound to a selected procedure: the calls through it hand nothing over, in every step. fill is
     # deferred; the one procedure an extending type binds under that name reads the array and is host code.
@@ -998,7 +995,7 @@ enddo
 end subroutine
 end module
 """)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("stores::step", "stores::frame_save")),),
+    prepared = prepare(ResidentProject((source,), Selection(("stores::step", "stores::frame_save")),
                                        follow=False), tmp_path / "prepared", fortran=required_fortran())
     # The object is two components deep in the dummy: its type is the one the declarations lead to, and the
     # procedure another type binds under the same name, which is selected and would change the array, is not
@@ -1035,10 +1032,10 @@ enddo
 end subroutine
 end module
 """)
-    project = ResidentProject(sources=(source,), selections=(Selection("all", ("lists::sweep",)),))
+    project = ResidentProject(sources=(source,), selection=Selection(("lists::sweep",)))
     prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = Path(prepared["sources"][0]["resident"]).read_text()
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert [(item["first_line"], item["last_line"]) for item in summary["rejected"]] == [(14, 19), (21, 23)]
     # Two nests that share a rejection share their access: nothing moves when neither has an iteration.
     assert "fort_host = resident%active .and. ((n) >= (2) .or. (m) >= (2))\n" in text
@@ -1068,7 +1065,7 @@ enddo
 end subroutine
 end module
 """)
-    project = ResidentProject(sources=(source,), selections=(Selection("all", ("apart::*",)),))
+    project = ResidentProject(sources=(source,), selection=Selection(("apart::*",)))
     prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = Path(prepared["sources"][0]["resident"]).read_text()
     # The array may be the one the other procedure's entry keeps on the device, whatever it is called here.
@@ -1120,8 +1117,8 @@ enddo
 end subroutine
 end module
 """)
-    project = ResidentProject(sources=(source,), selections=(
-        Selection("all", ("reach::scale", "reach::outer", "reach::twice", "reach::both")),))
+    project = ResidentProject(sources=(source,),
+                              selection=Selection(("reach::scale", "reach::outer", "reach::twice", "reach::both")))
     prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = Path(prepared["sources"][0]["resident"]).read_text()
     # The loop calls a host procedure that changes the array and then reaches an entry. The host runs the
@@ -1173,7 +1170,7 @@ end module
 def test_an_element_that_is_one_value_for_the_entry_is_read_at_the_call(tmp_path):
     source = tmp_path / "stages.f90"
     source.write_text(STAGES)
-    prepare(ResidentProject((source,), (Selection("all", ("stages::advance",), minimum_nests=3),)),
+    prepare(ResidentProject((source,), Selection(("stages::advance",), minimum_nests=3)),
             tmp_path / "prepared", fortran=required_fortran())
     text = (tmp_path / "prepared/sources/stages.f90").read_text()
     first, second, third = text.split("n = n + 0\n")
@@ -1210,9 +1207,9 @@ enddo
 end subroutine
 end module
 """)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("three::all",), minimum_nests=2),)),
+    prepared = prepare(ResidentProject((source,), Selection(("three::all",), minimum_nests=2)),
                        tmp_path / "prepared", fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     # Next to each other the three nests are one entry at first. The second carries a dependence from one
     # iteration to the next, so the entry does not compile; the first and the third do on their own.
     assert (summary["entries"], summary["nests"]) == (2, 2)
@@ -1275,8 +1272,8 @@ def test_a_call_through_a_dummy_procedure_is_what_the_calls_of_its_procedure_giv
         directory = tmp_path / name
         directory.mkdir()
         (directory / "sweeps.f90").write_text(GIVEN.format(more=more))
-        project = ResidentProject((directory / "sweeps.f90",), (Selection("all", (
-            "sweeps::step", "sweeps::smooth", "sweeps::relax", "sweeps::halo")),), follow=False)
+        project = ResidentProject((directory / "sweeps.f90",), Selection((
+            "sweeps::step", "sweeps::smooth", "sweeps::relax", "sweeps::halo")), follow=False)
         return [(item["text"], item["calls"], item["access"])
                 for item in prepare(project, directory / "prepared", fortran=required_fortran())["audit"]]
 
@@ -1320,7 +1317,7 @@ def test_the_version_of_a_selected_procedure_without_its_optional_arguments_is_s
         directory = tmp_path / name
         directory.mkdir()
         (directory / "sweeps.f90").write_text(WEIGHTED.format(more=more))
-        project = ResidentProject((directory / "sweeps.f90",), (Selection("all", ("sweeps::step", "sweeps::smooth")),))
+        project = ResidentProject((directory / "sweeps.f90",), Selection(("sweeps::step", "sweeps::smooth")))
         result = prepare(project, directory / "prepared", fortran=required_fortran())
         return result, (directory / "prepared/sources/sweeps.f90").read_text()
 
@@ -1333,7 +1330,7 @@ def test_the_version_of_a_selected_procedure_without_its_optional_arguments_is_s
     assert result["audit"] == []
     assert "fort_device_run" in text[text.index("subroutine smooth_fort_1"):]
     assert "end_epoch" not in text
-    summary, = result["selections"]
+    summary = result["selection"]
     # The procedure itself reads the weights in a nest that runs only where they are there: an entry as well.
     assert (summary["nests"], summary["rejected"]) == (3, [])
 
@@ -1396,7 +1393,7 @@ def test_what_selected_procedures_call_is_followed_and_given_access_where_it_sta
         directory = tmp_path / name
         directory.mkdir()
         (directory / "sweeps.f90").write_text(FOLLOWED)
-        project = ResidentProject((directory / "sweeps.f90",), (Selection("all", ("sweeps::step", "sweeps::relax")),),
+        project = ResidentProject((directory / "sweeps.f90",), Selection(("sweeps::step", "sweeps::relax")),
                                   **options)
         return prepare(project, directory / "prepared", fortran=required_fortran()), \
             (directory / "prepared/sources/sweeps.f90").read_text()
@@ -1475,7 +1472,7 @@ def test_a_procedure_that_a_loop_over_points_or_threads_call_is_not_followed(tmp
     source = tmp_path / "sweeps.f90"
     source.write_text(CALLED.replace("SERIAL", "!$omp parallel do" if threads else "")
                       .replace("END", "!$omp end parallel do" if threads else ""))
-    project = ResidentProject((source,), (Selection("all", ("sweeps::step", "sweeps::relax")),))
+    project = ResidentProject((source,), Selection(("sweeps::step", "sweeps::relax")))
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     # weight is called for each element of a, in the second case by several threads where the host runs the
     # nest: its statements must not ask the domain, though edge calls it once as well. clear touches
@@ -1526,7 +1523,7 @@ enddo
 end subroutine
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("planes::step", "planes::relax")),))
+    project = ResidentProject((source,), Selection(("planes::step", "planes::relax")))
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     assert result["followed"] == ["planes::carry"]
     text = (tmp_path / "prepared/sources/planes.f90").read_text()
@@ -1573,7 +1570,7 @@ a(1) = 0
 end subroutine
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("fills::step",)),))
+    project = ResidentProject((source,), Selection(("fills::step",)))
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     assert result["followed"] == ["fills::fill"]
     text = (tmp_path / "prepared/sources/fills.f90").read_text()
@@ -1616,11 +1613,11 @@ end do
 end subroutine
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("strain::norms",), minimum_nests=0),))
+    project = ResidentProject((source,), Selection(("strain::norms",), minimum_nests=0))
     prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     # The loops over the grid hold a nest of their own, over a table of four numbers. Were the host to run
     # them around it, every statement would ask the domain for its arrays at every point.
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert [(item["first_line"], item["last_line"], item["reason"]) for item in summary["rejected"]] == [
         (11, 26, "unsupported inline numerical statement: Stop_Stmt")]
     assert prepared["audit"] == []
@@ -1683,9 +1680,9 @@ end do
 end subroutine
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("walls::stress", "walls::checked"), minimum_nests=0),))
+    project = ResidentProject((source,), Selection(("walls::stress", "walls::checked"), minimum_nests=0))
     prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     # A branch that the values of the grid decide stays where it is, and its nest with the host.
     assert [(item["procedure"], item["reason"]) for item in summary["rejected"]] == [
         ("walls::checked", "inline numerical helper changes or keeps more than its own arguments and locals")]
@@ -1735,9 +1732,9 @@ end do
 end subroutine
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("laws::apply",)),))
+    project = ResidentProject((source,), Selection(("laws::apply",)))
     prepared = prepare(project, tmp_path / "prepared", fortran=required_fortran())
-    assert prepared["selections"][0]["rejected"] == []
+    assert prepared["selection"]["rejected"] == []
     text = (tmp_path / "prepared/sources/laws.f90").read_text()
     # The procedure that the second branch calls holds a loop no entry can take in, which nothing says
     # before the nest is looked at as a whole. The nest is an entry without that branch, and without it only.
@@ -1788,9 +1785,9 @@ end do
 end subroutine
 end module
 """)
-    result = prepare(ResidentProject((source,), (Selection("all", ("sgs::model",)),)), tmp_path / "prepared",
+    result = prepare(ResidentProject((source,), Selection(("sgs::model",))), tmp_path / "prepared",
                      fortran=required_fortran())
-    summary, = result["selections"]
+    summary = result["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
     # The loops over the tensors count their subscripts, so nothing says that they set every element that
     # the last statement reads, and the tensors are given values where an iteration starts. An iteration
@@ -1856,7 +1853,7 @@ enddo
 end subroutine
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("passes::step", "passes::relax")),))
+    project = ResidentProject((source,), Selection(("passes::step", "passes::relax")))
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = (tmp_path / "prepared/sources/passes.f90").read_text()
     # The function is called for each element, with nothing in the loop that says so but what it does with
@@ -1906,7 +1903,7 @@ call move_alloc(from=tmp, to=b)
 end subroutine
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("swaps::step",)),))
+    project = ResidentProject((source,), Selection(("swaps::step",)))
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = (tmp_path / "prepared/sources/swaps.f90").read_text()
     assert result["followed"] == ["swaps::exchange"]
@@ -1946,7 +1943,7 @@ end select
 end subroutine
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("kinds::step",)),))
+    project = ResidentProject((source,), Selection(("kinds::step",)))
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = (tmp_path / "prepared/sources/kinds.f90").read_text()
     edge = text[text.index("select case (mode + 1)"):]
@@ -1990,7 +1987,7 @@ enddo
 end subroutine
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("stages::march", "stages::relax")),))
+    project = ResidentProject((source,), Selection(("stages::march", "stages::relax")))
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = (tmp_path / "prepared/sources/stages.f90").read_text()
     # The stages pick their coefficient from a table of three, and the inner loop picks the field that the
@@ -2027,7 +2024,7 @@ end if
 end subroutine
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("sides::step",)),))
+    project = ResidentProject((source,), Selection(("sides::step",)))
     prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = (tmp_path / "prepared/sources/sides.f90").read_text()
     rest = text[text.index("end block", text.index("fort_device_run")):]
@@ -2078,10 +2075,10 @@ res = res / max(n, 1)
 end function
 end module
 """)
-    project = ResidentProject((source,), (Selection("all", ("walls::fluxes", "walls::mean")),))
+    project = ResidentProject((source,), Selection(("walls::fluxes", "walls::mean")))
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = (tmp_path / "prepared/sources/walls.f90").read_text()
-    summary, = result["selections"]
+    summary = result["selection"]
     # The entries keep the friction velocity of each array of points on the device. The mean reaches the
     # same arrays through the pointers of a table, which no entry can bind: its loops stay on the host.
     assert [region["procedure"] for region in summary["rejected"]] == ["walls::mean"]
@@ -2132,9 +2129,9 @@ end module
 def test_an_optional_array_is_an_entrys_where_an_if_around_the_nest_asks_that_it_is_present(tmp_path):
     source = tmp_path / "ghosts.f90"
     source.write_text(GHOSTS)
-    result = prepare(ResidentProject((source,), (Selection("all", ("ghosts::bound",)),)), tmp_path / "prepared",
+    result = prepare(ResidentProject((source,), Selection(("ghosts::bound",))), tmp_path / "prepared",
                      fortran=required_fortran())
-    summary, = result["selections"]
+    summary = result["selection"]
     # The nest of the branch that asks is an entry that binds the array; the one that only trusts its caller stays.
     assert summary["nests"] == 2
     assert [item["reason"] for item in summary["rejected"]] == [

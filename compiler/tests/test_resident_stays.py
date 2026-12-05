@@ -60,7 +60,7 @@ def _audited(tmp_path, work, main, **options):
     module, source = tmp_path / "work.f90", tmp_path / "main.f90"
     module.write_text(work)
     source.write_text(main)
-    prepared = prepare(ResidentProject((module, source), (Selection("all", ("work::scale",)),), **options),
+    prepared = prepare(ResidentProject((module, source), Selection(("work::scale",)), **options),
                        tmp_path / "prepared", fortran=required_fortran())
     return {item["text"].strip(): (item["procedure"], item["access"], item["arrays"]) for item in prepared["audit"]}
 
@@ -92,7 +92,7 @@ def test_host_code_in_a_stay_opened_by_a_callee_sees_and_leaves_the_newest_value
     module, source = tmp_path / "work.f90", tmp_path / "main.f90"
     module.write_text(WORK)
     source.write_text(MAIN)
-    project = ResidentProject((module, source), (Selection("all", ("work::scale",), minimum_nests=1),))
+    project = ResidentProject((module, source), Selection(("work::scale",), minimum_nests=1))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     binaries = build(prepared, tmp_path / "built", name="main", programs={"main": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))

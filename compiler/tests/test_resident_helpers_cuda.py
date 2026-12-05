@@ -51,7 +51,7 @@ def test_the_wall_law_runs_on_the_device_with_the_host_results(tmp_path, walls):
     # Where the points keep a mean velocity, what the three steps left of it is printed too.
     source.write_text(MAIN.replace("  !$fort close\n", "  print '(3es25.17)', points(7)%mean, points(64)%mean\n  print *, count(points%seen)\n"
                                    "  !$fort close\n") if walls is VECTORS else MAIN)
-    project = ResidentProject((module, source), (Selection("all", ("walls::viscs",), minimum_nests=1),))
+    project = ResidentProject((module, source), Selection(("walls::viscs",), minimum_nests=1))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     binaries = build(prepared, tmp_path / "built", name="law", programs={"law": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture,

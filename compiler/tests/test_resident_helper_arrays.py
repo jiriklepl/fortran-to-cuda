@@ -7,9 +7,9 @@ from compiler.tests.resident_helper_arrays_support import GRADS
 def test_a_helper_shifts_its_dummy_by_its_own_bounds_and_hands_it_on_as_it_came(tmp_path):
     source = tmp_path / "grads.f90"
     source.write_text(GRADS)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("grads::sums",)),)), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection(("grads::sums",))), tmp_path / "prepared",
                        fortran=required_fortran())
-    assert prepared["selections"][0]["rejected"] == []
+    assert prepared["selection"]["rejected"] == []
     entry = next((tmp_path / "prepared/extracted").glob("*.f90")).read_text()
     # The nest reads its own array by the bounds it has there, and hands the helpers another.
     assert "u((i + 3) - fort_region_lb_u_1 + 1, (j + 3) - fort_region_lb_u_2 + 1)" in entry

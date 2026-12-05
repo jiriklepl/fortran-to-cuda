@@ -10,7 +10,7 @@ from compiler.tests.resident_components_support import PROCEDURES, PROFILING
 def prepared_text(directory, text):
     module = directory / "profiling.f90"
     module.write_text(text)
-    prepared = prepare(ResidentProject((module,), (Selection("all", PROCEDURES),)), directory / "prepared",
+    prepared = prepare(ResidentProject((module,), Selection(PROCEDURES)), directory / "prepared",
                        fortran=required_fortran())
     return prepared, (directory / "prepared/sources/profiling.f90").read_text()
 
@@ -21,7 +21,7 @@ def procedure(text, name):
 
 def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where_they_stand(tmp_path):
     prepared, text = prepared_text(tmp_path, PROFILING)
-    assert prepared["selections"][0]["rejected"] == []
+    assert prepared["selection"]["rejected"] == []
     planes = procedure(text, "subroutine planes")
     # Each array is bound under the object's name, with its own bounds.
     for name in ("energy", "flux"):

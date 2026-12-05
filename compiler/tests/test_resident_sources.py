@@ -304,9 +304,9 @@ def test_a_form_feed_ends_no_line_of_a_prepared_source(tmp_path):
     source.write_text("module paged\n\x0c\ncontains\nsubroutine s(a, n)\ninteger, intent(in) :: n\n"
                       "real(8), intent(inout) :: a(:)\ninteger :: i\n\x0c\ndo i = 1, n\n  a(i) = 2 * a(i)\nend do\n"
                       "end subroutine\nend module\n")
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("paged::s",)),)), tmp_path / "prepared",
+    prepared = prepare(ResidentProject((source,), Selection(("paged::s",))), tmp_path / "prepared",
                        fortran=required_fortran())
-    assert prepared["selections"][0]["entries"] == 1
+    assert prepared["selection"]["entries"] == 1
     text = (tmp_path / "prepared/sources/paged.f90").read_text()
     assert "\x0c" not in text
     assert text.index("call resident_require(fort_device_run(") < text.index("do i = 1, n\n  a(i) = 2 * a(i)\nend do")

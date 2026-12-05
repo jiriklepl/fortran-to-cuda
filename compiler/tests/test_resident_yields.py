@@ -24,20 +24,20 @@ def rejected(procedure, reason, **flags):
 
 
 def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_the_device():
-    selections = [{"rejected": [rejected("m::step", "/tmp/build/fort_inline_1.f90:12: Cannot parallelize"),
-                                rejected("m::step", "unsupported inline numerical statement: Exit_Stmt", leave=True)]}]
+    summary = {"rejected": [rejected("m::step", "/tmp/build/fort_inline_1.f90:12: Cannot parallelize"),
+                            rejected("m::step", "unsupported inline numerical statement: Exit_Stmt", leave=True)]}
     audit = [{"procedure": "m::step", "text": "CALL  finish(a)", "access": "leave"},
              {"procedure": "m::step", "text": "CALL show(a)", "access": "arrays"},
              {"procedure": "m::walls", "text": "CALL peek", "access": "publish"}]
-    found = yield_of([package(("m::step", 2), ("m::step", 1), ("m::walls", 1))], selections, audit)
+    found = yield_of([package(("m::step", 2), ("m::step", 1), ("m::walls", 1))], summary, audit)
     assert found == {"compiled": {"step": 3, "walls": 1}, "host": {"step": 2}, "sequential": {"walls": 2},
                      "accesses": {"step": 1},
                      "leaves": ["step: (a loop nest)", "step: CALL finish(a)"], "publishes": ["walls: CALL peek"]}
     # A procedure goes by its name within its module, which it may leave for another.
-    assert yield_of([package(("other::step", 3), ("m::walls", 1))], [], [])["compiled"] == found["compiled"]
+    assert yield_of([package(("other::step", 3), ("m::walls", 1))], {"rejected": []}, [])["compiled"] == found["compiled"]
     assert statements_of(audit) == {"step": ["CALL show(a)"]}
     # The reasons go without the files they were found in.
-    assert reasons_of(selections) == {"step": ["Cannot parallelize", "unsupported inline numerical statement: Exit_Stmt"]}
+    assert reasons_of(summary) == {"step": ["Cannot parallelize", "unsupported inline numerical statement: Exit_Stmt"]}
 
 
 def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_is_better():

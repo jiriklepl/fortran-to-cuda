@@ -94,9 +94,9 @@ end module
 def test_the_flux_loop_of_a_wall_law_is_an_entry(tmp_path):
     source = tmp_path / "law.f90"
     source.write_text(LAW)
-    prepared = prepare(ResidentProject((source,), (Selection("all", ("law::fluxes",), minimum_nests=1),)),
+    prepared = prepare(ResidentProject((source,), Selection(("law::fluxes",), minimum_nests=1)),
                        tmp_path / "prepared", fortran=required_fortran())
-    summary, = prepared["selections"]
+    summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
     # The pointer to the element is the element, the optional result has a version without it.
     kinds = {next(key for key in ("pointer", "cases", "version", "returns", "loop") if key in item)
