@@ -34,9 +34,13 @@ By default, the job creates fresh, pinned ELMM, PoisFFT and VkFFT checkouts in
 its work directory on the worker. It clones them from a source cache that
 outlives the run (`--cache DIR` or `CACHE_ROOT`; `run_on_node.sh` uses
 `WORKSPACE/.cache` unless told otherwise), so only the first run of a revision
-downloads anything. The cache keeps a bare copy of each repository and fetches
-from upstream only when that copy lacks the pinned commit; a fetch that fails
-or stalls (below 1 KB/s for a minute) is tried again, five times in all.
+downloads anything. The cache keeps a bare copy of each repository. A pin that
+is a commit id is fetched from upstream only when the copy lacks it; a pin that
+names a branch or a tag can move, so it is fetched on every run, and the run
+takes the commit it names then (or, when upstream cannot be reached, the one
+the cache last fetched, with a warning). Every commit a run took stays in the
+copy, even after upstream rewrites or deletes its branch. A fetch that fails or
+stalls (below 1 KB/s for a minute) is tried again, five times in all.
 `run_on_node.sh` fills the cache on the submitting host before the job starts,
 when git and Python 3.11+ are available there, because workers reach the
 internet slowly and unreliably; the job fetches whatever is still missing. The

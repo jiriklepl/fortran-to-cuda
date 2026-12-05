@@ -280,17 +280,28 @@ def test_native_resident_keeps_its_tools_in_the_cache(sandbox):
     )
     python.chmod(0o755)
     cache = tmp / "cache"
+    requirements = Path(env["WORKSPACE_ROOT"]) / "requirements.txt"
+    requirements.write_text("fparser==0.2.5\n")
     env.update(PYTHON=str(python), CACHE_ROOT=str(cache))
-    for _run in range(2):
+
+    def installs():
         result = invoke("entrypoint.sh", "resident", "--steps", "2")
         assert result.returncode == 0, result.stderr
-    calls = [json.loads(line) for line in capture.read_text().splitlines()]
-    # Only the first run installs; the second takes the environment the first left.
-    assert [argv[:2] for argv, _ in calls].count(["-m", "pip"]) == 1
-    assert calls[0][1] == str(cache / "pip")
-    assert "Using the cached resident Python" in result.stdout
+        calls = [json.loads(line) for line in capture.read_text().splitlines()]
+        capture.unlink()
+        return [call for call in calls if call[0][:2] == ["-m", "pip"]], result.stdout
+
+    first, _ = installs()
+    assert len(first) == 1 and first[0][1] == str(cache / "pip")
+    # The second run takes the environment the first left.
+    again, output = installs()
+    assert again == [] and "Using the cached resident Python" in output
+    # Other requirements are another environment.
+    requirements.write_text("fparser==0.2.6\n")
+    updated, _ = installs()
+    assert len(updated) == 1
     environments = [path for path in (cache / "python").iterdir() if path.is_dir()]
-    assert len(environments) == 1 and (environments[0] / ".complete").exists()
+    assert len(environments) == 2 and all((path / ".complete").exists() for path in environments)
 
 
 def test_node_resident_apptainer_receives_checkout_paths(sandbox):

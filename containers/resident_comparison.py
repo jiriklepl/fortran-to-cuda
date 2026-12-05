@@ -196,10 +196,12 @@ def prepare_dependencies(directory: Path, *, application: bool, vkfft: bool, cac
         spec = pins[name]
         destination = directory / name
         print("Preparing pinned dependency:", name, spec["revision"], flush=True)
-        source_cache.checkout(spec["url"], spec["revision"], destination, cache)
+        commit = source_cache.checkout(spec["url"], spec["revision"], destination, cache)
+        if commit != spec["revision"]:
+            print("Pinned dependency", name, spec["revision"], "is commit", commit, flush=True)
         revision = subprocess.check_output(["git", "-C", str(destination), "rev-parse", "HEAD"], text=True).strip()
         status = subprocess.check_output(["git", "-C", str(destination), "status", "--porcelain"], text=True)
-        if revision != spec["revision"] or status:
+        if revision != commit or status:
             raise ValueError("Pinned dependency checkout is not clean: " + str(destination))
     return directory
 
