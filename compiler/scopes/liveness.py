@@ -127,6 +127,15 @@ def loop_control(analysis: SourceEffects, routine: Routine, loops: Sequence[Base
     return tuple(line for loop in loops for line in control(loop, frozenset(), 0))
 
 
+def _counted(loop: Base) -> bool:
+    """Whether a DO construct counts with a variable between bounds."""
+    try:
+        loop_iterator(loop)
+    except CompilationError:
+        return False
+    return True
+
+
 def upward_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> set[str]:
     """Conservative scalar liveness, including original DO final values."""
     return exposed_reads(analysis, routine, nodes)[0]
@@ -149,6 +158,10 @@ def exposed_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Bas
             binding = analysis._binding(routine.scope, target) if kind_of(target) == "Name" else None
             if binding and not binding.rank:
                 defined.add(binding.root)
+        elif kind == "Block_Nonlabel_Do_Construct" and not _counted(node):
+            # A loop that does not count may run any number of times: what it names counts as read, and it
+            # sets nothing for sure.
+            reads |= _scalar_reads(analysis, routine, node) - defined
         elif kind == "Block_Nonlabel_Do_Construct":
             name, bounds = loop_iterator(node)
             reads |= set[str]().union(*(_scalar_reads(analysis, routine, bound) for bound in bounds)) - defined
@@ -180,7 +193,8 @@ def exposed_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Bas
                                   if not value.rank} - defined
                     continue
                 target = analysis._binding(routine.scope, actual) if kind_of(actual) == "Name" else None
-                if binding.intent != "out":
+                if binding.intent != "out" or kind_of(actual) != "Name":
+                    # An element or a section that the call defines still reads its subscripts.
                     reads |= _scalar_reads(analysis, routine, actual) - defined
                 if binding.intent in {"out", "inout"} and target and not target.rank:
                     outputs.add(target.root)
@@ -241,7 +255,8 @@ def exposed_array_reads(analysis: SourceEffects, routine: Routine, nodes: Iterab
                     continue
                 parameter = helper.scope.bindings.get(formal)
                 binding = analysis._binding(routine.scope, actual) if kind_of(actual) == "Name" else None
-                if parameter is None or parameter.intent != "out":
+                if parameter is None or parameter.intent != "out" or kind_of(actual) != "Name":
+                    # An element or a section that the call defines still reads the arrays of its subscripts.
                     incoming |= reads(actual) - defined
                 if parameter and parameter.intent == "out" and binding and binding.rank:
                     outputs.add(binding.root)
@@ -253,6 +268,8 @@ def exposed_array_reads(analysis: SourceEffects, routine: Routine, nodes: Iterab
                 binding = analysis._binding(routine.scope, target)
                 if binding and binding.rank:
                     defined.add(binding.root)
+        elif kind == "Block_Nonlabel_Do_Construct" and not _counted(node):
+            incoming |= reads(node) - defined
         elif kind == "Block_Nonlabel_Do_Construct":
             _, bounds = loop_iterator(node)
             incoming |= set[str]().union(*(reads(bound) for bound in bounds)) - defined

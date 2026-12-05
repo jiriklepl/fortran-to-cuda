@@ -65,6 +65,40 @@ last = n
     assert entry["final_iterators"] == []
 
 
+def test_a_variable_that_names_the_element_a_call_defines_is_read(tmp_path):
+    # The call defines a(1, j, k) and reads j and k to find it.
+    _source, result = export(tmp_path, """do k = 1, m
+  do j = 1, n
+    a(0,j,k) = a(n,j,k)
+  end do
+end do
+call bottom(a(1,j,k))
+contains
+subroutine bottom(x)
+real(8), intent(out) :: x
+x = 0
+end subroutine
+""")
+    entry, = result["entries"]
+    assert entry["final_iterators"] == ["do k = 1, m", "  do j = 1, n", "  end do", "end do"]
+
+
+def test_a_loop_that_does_not_count_after_a_nest_reads_what_it_names(tmp_path):
+    _source, result = export(tmp_path, """do k = 1, m
+  do j = 1, n
+    a(0,j,k) = a(n,j,k)
+  end do
+end do
+last = 0
+do while (last < k)
+  last = last + 1
+end do
+""")
+    # The nest is an entry, and the loop after it, which reads k, gets it from the kept loops.
+    entry = next(item for item in result["entries"] if item["first_line"] == 9)
+    assert entry["final_iterators"] == ["do k = 1, m", "end do"]
+
+
 def test_a_value_the_statements_compute_cannot_be_recomputed(tmp_path):
     for number, body in enumerate((
             # The last iteration's value of an ordinary scalar.
