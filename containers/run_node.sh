@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 workspace="${WORKSPACE_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 node="" partition="" account="" config="" steps=""
 precision="" grid="" domain_size="" end_time="" cfl="" advection="" re_number="" timeout="" build_timeout=""
-deps="${DEPS_ROOT:-}" solver="${SOLVER_ROOT:-}"
+deps="${DEPS_ROOT:-}" solver="${SOLVER_ROOT:-}" cache="${CACHE_ROOT:-}"
 output="${OUTPUT_DIR:-}" work="${WORK_DIR:-}"
 case_name=channel-simple threads=4 gpu_threads=1 gpu_budget="" jobs="" repeats=7 warmups=1 arch=auto
 cpus=8 memory=32G time_limit="" gpus=1 runtime=auto
@@ -22,6 +22,7 @@ Submit a fresh resident comparison; no local fallback or headnode setup.
 
   --experiment resident           Optional; resident is the only experiment
   --deps DIR --solver DIR         Optional dependency and solver checkouts
+  --cache DIR                     Or CACHE_ROOT: downloads kept between runs (default: WORKSPACE/.cache)
   --case NAME                     channel-simple (default) or channel
   --config DIR                    Explicit application configuration
   --precision dp|sp               Floating-point precision (default: dp)
@@ -67,6 +68,7 @@ while [[ $# -gt 0 ]]; do
         --experiment) value "$@"; [[ "$2" == resident ]] || fail "experiment must be resident"; shift 2 ;;
         --deps) value "$@"; deps="$2"; shift 2 ;;
         --solver) value "$@"; solver="$2"; shift 2 ;;
+        --cache) value "$@"; cache="$2"; shift 2 ;;
         --config) value "$@"; config="$2"; shift 2 ;;
         --precision) value "$@"; precision="$2"; shift 2 ;;
         --fast-fp) fast_fp=1; shift ;;
@@ -109,7 +111,7 @@ while [[ $# -gt 0 ]]; do
 done
 for argument in "${extra[@]}"; do
     case "${argument%%=*}" in
-        --case|--config|--precision|--fast-fp|--nsys|--nsys-steps|--grid|--domain-size|--steps|--end-time|--cfl|--advection|--re|--timeout|--build-timeout|--threads|--gpu-threads|--gpu-budget|--jobs|--repeats|--warmups|--arch|--output-dir|--output|-o|--work-dir|--app-root|--vkfft|--solver)
+        --case|--config|--precision|--fast-fp|--nsys|--nsys-steps|--grid|--domain-size|--steps|--end-time|--cfl|--advection|--re|--timeout|--build-timeout|--threads|--gpu-threads|--gpu-budget|--jobs|--repeats|--warmups|--arch|--output-dir|--output|-o|--work-dir|--app-root|--vkfft|--solver|--cache)
             fail "use ${argument%%=*} before -- so resource and container paths can be checked" ;;
     esac
 done
@@ -166,6 +168,7 @@ mkdir -p -- "$output"
 output="$(cd -- "$output" && pwd -P)"
 work="$(realpath -m -- "${work:-$output/work}")"
 sif="$(realpath -m -- "$sif")"
+cache="$(realpath -m -- "${cache:-$workspace/.cache}")"
 job_script="$output/submit-$node.sh"
 [[ ! -e "$job_script" ]] || fail "existing job script must remain immutable: $job_script"
 workflow=(resident --case "$case_name" --threads "$threads")
@@ -220,7 +223,7 @@ slurm_directive() {
         printf '%s\n' 'set -euo pipefail'
         printf 'workspace=%q\noutput=%q\nwork=%q\nsif=%q\nruntime=%q\nconfig=%q\nconfig_index=%q\n' \
             "$workspace" "$output" "$work" "$sif" "$runtime" "$config" "$config_index"
-        printf 'deps=%q\nsolver=%q\nnsys=%q\n' "$deps" "$solver" "$nsys"
+        printf 'deps=%q\nsolver=%q\ncache=%q\nnsys=%q\n' "$deps" "$solver" "$cache" "$nsys"
         printf 'jobs_index=%q\njobs_explicit=%q\n' "$jobs_index" "$jobs_explicit"
         printf 'workflow=('; printf ' %q' "${workflow[@]}"; printf ' )\n'
         cat <<'EOF'
@@ -229,6 +232,9 @@ printf 'Worker: %s\nJob ID: %s\nOutput directory: %s\nWork directory: %s\n' \
 report_path="$output/resident/report.json"
 export SOLVER_ROOT="$solver"
 if [[ -n "$deps" ]]; then export DEPS_ROOT="$deps"; else unset DEPS_ROOT; fi
+# Downloads (source repositories, the native run's Python packages) stay here for later runs.
+mkdir -p -- "$cache"
+export CACHE_ROOT="$cache"
 trap 'printf "Job exit status: %s\nResults and logs: %s\nModule setup log: %s/modules.log\nReport: %s\n" "$?" "$output" "$output" "$report_path"' EXIT
 if [[ "$jobs_explicit" == 0 && "${SLURM_CPUS_PER_TASK:-}" =~ ^[1-9][0-9]*$ ]] && \
         (( SLURM_CPUS_PER_TASK < workflow[jobs_index] )); then
@@ -278,7 +284,7 @@ fi
 mkdir -p -- "$work"
 if [[ "$runtime" == apptainer ]]; then
     printf 'Running with Apptainer image: %s\n' "$sif"
-    case "$work$config$workspace$output" in
+    case "$work$config$workspace$output$cache" in
         *:*|*,*) echo 'ERROR: Apptainer bind paths cannot contain colon or comma.' >&2; exit 2 ;;
     esac
     case "$work" in
@@ -324,8 +330,10 @@ chmod +x "$job_script"
 printf 'Target node: %s\nPartition: %s\nAccount: %s\n' "$node" "$partition" "${account:-site default}"
 printf 'Experiment: resident\n'
 if [[ -z "$deps" ]]; then
-    printf 'Pinned ELMM, PoisFFT and VkFFT sources will be prepared in the work directory on the worker.\n'
+    printf 'Pinned ELMM, PoisFFT and VkFFT sources will be checked out in the work directory on the worker,\n'
+    printf 'from copies in the source cache that are fetched from upstream only when they lack the pinned commit.\n'
 fi
+printf 'Cache: %s\n' "$cache"
 printf 'Batch defaults: %s CPUs, %s memory, %s GPU(s), %s wall time\n' "$cpus" "$memory" "$gpus" "$time_limit"
 printf 'Output directory: %s\nWork directory: %s\nJob script: %s\n' "$output" "$work" "$job_script"
 printf 'Report: %s/resident/report.json\nFigures: %s/resident/figures\nBuild log: %s/resident/build.log\n' \
@@ -351,6 +359,23 @@ if (( dry_run )); then
     exit 0
 fi
 command -v "${submission[0]}" >/dev/null || fail "${submission[0]} is unavailable; use --dry-run or invoke entrypoint.sh locally"
+# Workers reach the internet slowly and unreliably: fetch the pinned sources into the cache from here first.
+# What this cannot fetch, the job fetches itself.
+if [[ -z "$deps" ]]; then
+    cacher=""
+    for candidate in python3.13 python3.12 python3.11 python3; do
+        if command -v "$candidate" >/dev/null && "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+            cacher="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$cacher" ]] || ! command -v git >/dev/null; then
+        echo 'Source cache not filled before submission (that needs git and Python 3.11+); the job fetches what it lacks.'
+    elif ! "$cacher" "$workspace/containers/source_cache.py" --cache "$cache" \
+            "$workspace/benchmarks/elmm/elmm.toml" elmm PoisFFT VkFFT; then
+        echo 'WARNING: filling the source cache failed here; the job fetches what it lacks.' >&2
+    fi
+fi
 if (( interactive )); then
     exec "${submission[@]}"
 fi

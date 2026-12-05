@@ -50,6 +50,11 @@ if [[ ${DEPS_ROOT+x} ]]; then
     flags+=(--bind "$(directory "$DEPS_ROOT"):/dependencies:ro"
             --env DEPS_ROOT=/dependencies)
 fi
+if [[ -n "${CACHE_ROOT:-}" ]]; then
+    # Writable and shared between runs: what a run downloads stays for the next.
+    mkdir -p -- "$CACHE_ROOT"
+    flags+=(--bind "$(directory "$CACHE_ROOT"):/cache" --env CACHE_ROOT=/cache)
+fi
 
 selection=
 requested=false

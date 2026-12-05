@@ -31,7 +31,26 @@ directories must be new for every run and must be retained together.
 ### Prepare dependencies
 
 By default, the job creates fresh, pinned ELMM, PoisFFT and VkFFT checkouts in
-its work directory on the worker; this requires network access. The solver is
+its work directory on the worker. It clones them from a source cache that
+outlives the run (`--cache DIR` or `CACHE_ROOT`; `run_on_node.sh` uses
+`WORKSPACE/.cache` unless told otherwise), so only the first run of a revision
+downloads anything. The cache keeps a bare copy of each repository and fetches
+from upstream only when that copy lacks the pinned commit; a fetch that fails
+or stalls (below 1 KB/s for a minute) is tried again, five times in all.
+`run_on_node.sh` fills the cache on the submitting host before the job starts,
+when git and Python 3.11+ are available there, because workers reach the
+internet slowly and unreliably; the job fetches whatever is still missing. The
+cache can be filled by hand on any host that sees it:
+
+```bash
+python3 containers/source_cache.py --cache .cache benchmarks/elmm/elmm.toml elmm PoisFFT VkFFT
+```
+
+A native run that has to install its Python packages keeps that environment in
+the cache too (`CACHE_ROOT/python`, one for each interpreter and package list,
+with pip's downloads in `CACHE_ROOT/pip`) and reuses it in later runs. Apptainer
+runs bind the cache writable at `/cache`. Jobs on several nodes may share one
+cache; they take turns through file locks. The solver is
 the separate `poisson-solver` submodule in this repository, and its Git history
 must be available: the build checks that it is based on the revision the
 description pins. No source checkout is modified. To reuse explicitly prepared dependencies instead, create independent,
@@ -61,8 +80,9 @@ repeat a particular comparison.
 Linux requires a visible NVIDIA GPU and compatible driver/toolkit, GNU Fortran
 15, a CUDA-compatible C++ compiler, FFTW (single, double and OpenMP), BLAS and
 LAPACK. The worker needs Python 3.12+ with `venv`/`pip`; missing Python, CMake 4+
-or Ninja packages are installed into a private work-directory environment. This
-also requires network access. Select another compatible toolchain with
+or Ninja packages are installed into a private environment, in the cache when
+there is one (see above) and otherwise in the work directory. Installing them
+requires network access. Select another compatible toolchain with
 `--fortran`, `--cuda-host`, and `--nvcc`.
 
 ```bash
@@ -306,7 +326,8 @@ the installed native toolchain on the **allocated worker**. Select
 `--runtime apptainer` to require the image. The command never builds an image
 implicitly.
 
-Results and generated work default to persistent output storage. On gpulab,
+Downloads stay in the cache (`--cache`, default `WORKSPACE/.cache`) between
+runs; it must be on storage the workers see. Results and generated work default to persistent output storage. On gpulab,
 `$TMPDIR` is local SSD; on Chimera it is RAM and counts against job memory. Use
 explicit `--work-dir` when moving large build artifacts to scratch. Keep the
 work directory while its report is needed: the report refers to generated

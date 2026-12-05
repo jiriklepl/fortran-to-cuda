@@ -25,7 +25,7 @@ def sandbox(tmp_path):
     (commands / "python3.12").symlink_to(sys.executable)
     capture = tmp_path / "capture.json"
     env = {key: value for key, value in os.environ.items()
-           if key not in {"WORKSPACE_ROOT", "COMPILER_ROOT", "SOLVER_ROOT", "DEPS_ROOT", "OUTPUT_DIR", "WORK_DIR",
+           if key not in {"WORKSPACE_ROOT", "COMPILER_ROOT", "SOLVER_ROOT", "DEPS_ROOT", "CACHE_ROOT", "OUTPUT_DIR", "WORK_DIR",
                           "SIF_FILE", "IMAGE_TAG", "GPU_DEVICES", "CUDA_VISIBLE_DEVICES"}
            and not key.startswith(("APPTAINER", "SINGULARITY", "SLURM_"))}
     env.update(PATH=str(commands), CAPTURE=str(capture), OUTPUT_DIR=str(tmp_path / "output"))
@@ -125,6 +125,25 @@ def test_node_default_submission_and_full_case(sandbox):
     assert values(argv, "--arch") == ["auto"]
     assert "--steps" not in argv
     assert values(argv, "--output-dir") == [env["OUTPUT_DIR"]]
+
+
+def test_node_keeps_downloads_in_a_cache_between_runs(sandbox):
+    tmp, env, capture, stub, invoke = sandbox
+    workspace = fake_workspace(sandbox)
+    stub("sbatch")
+    result = invoke("run_node.sh", "hopper01")
+    assert result.returncode == 0, result.stderr
+    # The sandbox has no git: the job fetches what the submission could not.
+    assert "Source cache not filled before submission" in result.stdout
+    assert execute_payload(sandbox).returncode == 0
+    assert json.loads(capture.read_text())["env"]["CACHE_ROOT"] == str(workspace / ".cache")
+    assert (workspace / ".cache").is_dir()
+
+    env["OUTPUT_DIR"] = str(tmp / "second")
+    result = invoke("run_node.sh", "hopper01", "--dry-run", "--cache", tmp / "shared cache")
+    assert result.returncode == 0, result.stderr
+    assert execute_payload(sandbox).returncode == 0
+    assert json.loads(capture.read_text())["env"]["CACHE_ROOT"] == str(tmp / "shared cache")
 
 
 @pytest.mark.parametrize(("options", "expected"), [
@@ -240,6 +259,38 @@ def test_native_resident_bootstraps_missing_tools_in_work_directory(sandbox):
     assert "numpy==2.5.3" in calls[0] and "cmake==4.0.3" in calls[0] and "ninja==1.13.0" in calls[0]
     assert calls[1][-3:] == [str(CONTAINERS / "resident_comparison.py"), "--steps", "2"]
     assert (tmp / "work/resident-python/bin/python").exists()
+
+
+def test_native_resident_keeps_its_tools_in_the_cache(sandbox):
+    tmp, env, capture, _, invoke = sandbox
+    fake_workspace(sandbox)
+    for name in ("flock", "rm", "sha256sum"):
+        (tmp / "commands" / name).symlink_to(shutil.which(name))
+    python = tmp / "python"
+    python.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, shutil, sys\nfrom pathlib import Path\n"
+        "if sys.argv[1:2] == ['-c']:\n    print('3.12.0', sys.argv[0])\n"
+        "    sys.exit(0 if 'sys.version' in sys.argv[2] else 1)\n"
+        "if sys.argv[1:3] == ['-m', 'venv']:\n"
+        "    target = Path(sys.argv[3]) / 'bin/python'\n"
+        "    target.parent.mkdir(parents=True)\n    shutil.copy2(sys.argv[0], target)\n    sys.exit(0)\n"
+        "with Path(os.environ['CAPTURE']).open('a') as output:\n"
+        "    output.write(json.dumps([sys.argv[1:], os.environ.get('PIP_CACHE_DIR')]) + '\\n')\n"
+    )
+    python.chmod(0o755)
+    cache = tmp / "cache"
+    env.update(PYTHON=str(python), CACHE_ROOT=str(cache))
+    for _run in range(2):
+        result = invoke("entrypoint.sh", "resident", "--steps", "2")
+        assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in capture.read_text().splitlines()]
+    # Only the first run installs; the second takes the environment the first left.
+    assert [argv[:2] for argv, _ in calls].count(["-m", "pip"]) == 1
+    assert calls[0][1] == str(cache / "pip")
+    assert "Using the cached resident Python" in result.stdout
+    environments = [path for path in (cache / "python").iterdir() if path.is_dir()]
+    assert len(environments) == 1 and (environments[0] / ".complete").exists()
 
 
 def test_node_resident_apptainer_receives_checkout_paths(sandbox):
@@ -841,6 +892,18 @@ def test_apptainer_resident_binds_dependencies_and_enables_gpu(sandbox, sif_env)
     assert f"{deps}:/dependencies:ro" in values(argv, "--bind")
     assert "DEPS_ROOT=/dependencies" in values(argv, "--env")
     assert "--nv" in argv
+
+
+def test_apptainer_binds_the_cache_writable(sandbox, sif_env):
+    tmp, _, capture, stub, invoke = sandbox
+    stub("apptainer")
+    cache = tmp / "download cache"
+    result = invoke("run-apptainer.sh", "resident", overrides={"CACHE_ROOT": str(cache)})
+    assert result.returncode == 0, result.stderr
+    argv = json.loads(capture.read_text())["argv"]
+    assert f"{cache}:/cache" in values(argv, "--bind")
+    assert "CACHE_ROOT=/cache" in values(argv, "--env")
+    assert cache.is_dir()
 
 
 @pytest.mark.parametrize("script,engine", [("run-docker.sh", "docker"), ("run-apptainer.sh", "apptainer")])

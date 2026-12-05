@@ -27,6 +27,7 @@ from elmm_cases import compare_outputs, read_outputs, select_configuration
 from workflow import COMPILER, WORKSPACE, doctor, plot_experiment, source_identity
 from configuration import parse_domain_size_spec, parse_grid_spec, prepare_config
 from fields import Field, compare_fields, fields
+import source_cache
 from validation import VTK, compare_vtk, read_vtk, validate_log
 
 # ELMM's resident build: its description, read by python -m compiler.resident, pins the source trees too.
@@ -186,7 +187,8 @@ def solver_identity(root: Path) -> dict[str, str | list[str]]:
     return {"root": str(root), "revision": revision, "source_status": status.splitlines()}
 
 
-def prepare_dependencies(directory: Path, *, application: bool, vkfft: bool) -> Path:
+def prepare_dependencies(directory: Path, *, application: bool, vkfft: bool, cache: Path | None = None) -> Path:
+    """Check the pinned inputs out under ``directory``, from the source cache ``cache`` if one is given."""
     directory.mkdir(parents=True, exist_ok=False)
     pins = tomllib.loads(DESCRIPTION.read_text())["inputs"]
     names = (["elmm", "PoisFFT"] if application else []) + (["VkFFT"] if vkfft else [])
@@ -194,8 +196,7 @@ def prepare_dependencies(directory: Path, *, application: bool, vkfft: bool) -> 
         spec = pins[name]
         destination = directory / name
         print("Preparing pinned dependency:", name, spec["revision"], flush=True)
-        subprocess.run(["git", "clone", "--no-checkout", "--", spec["url"], str(destination)], check=True)
-        subprocess.run(["git", "-C", str(destination), "checkout", "--detach", spec["revision"]], check=True)
+        source_cache.checkout(spec["url"], spec["revision"], destination, cache)
         revision = subprocess.check_output(["git", "-C", str(destination), "rev-parse", "HEAD"], text=True).strip()
         status = subprocess.check_output(["git", "-C", str(destination), "status", "--porcelain"], text=True)
         if revision != spec["revision"] or status:
@@ -565,7 +566,7 @@ def run(args: argparse.Namespace) -> None:
         dependencies = None
         if args.app_root is None or args.vkfft is None:
             dependencies = prepare_dependencies(work / "dependencies", application=args.app_root is None,
-                                                vkfft=args.vkfft is None)
+                                                vkfft=args.vkfft is None, cache=getattr(args, "cache", None))
         app_root = args.app_root if args.app_root is not None else dependencies
         vkfft = args.vkfft if args.vkfft is not None else dependencies / "VkFFT"
         basis = prepare_application_basis(app_root, work / "application-basis")
@@ -588,7 +589,8 @@ def run(args: argparse.Namespace) -> None:
         gpu_threads = min(getattr(args, "gpu_threads", 1), args.threads)
         report.update(hardware=hardware, configuration=configuration, case=args.case, precision=precision,
                       strict_fp=not fast_fp,
-                      dependencies={"application_root": str(app_root), "vkfft": str(vkfft)},
+                      dependencies={"application_root": str(app_root), "vkfft": str(vkfft),
+                                    "source_cache": str(args.cache) if getattr(args, "cache", None) else None},
                       source_identities={"compiler": source_identity(COMPILER / "compiler"),
                                          "application": source_identity(APPLICATION),
                                          "config": source_identity(work / "config"),
@@ -831,6 +833,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     deps = Path(os.environ["DEPS_ROOT"]) if os.environ.get("DEPS_ROOT") else None
     parser.add_argument("--app-root", type=Path, default=deps)
     parser.add_argument("--vkfft", type=Path, default=deps / "VkFFT" if deps is not None else None)
+    cache = Path(os.environ["CACHE_ROOT"]) if os.environ.get("CACHE_ROOT") else None
+    parser.add_argument("--cache", type=Path, default=cache,
+                        help="Source cache that outlives the run (CACHE_ROOT): the pinned inputs are cloned from "
+                             "its copies, which are fetched from upstream only when they lack the pinned commit")
     solver = Path(os.environ.get("SOLVER_ROOT", WORKSPACE / "poisson-solver"))
     parser.add_argument("--solver", type=Path, default=solver)
     parser.add_argument("--output-dir", type=Path, default=Path(os.environ.get("OUTPUT_DIR", "out")))

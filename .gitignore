@@ -12,3 +12,4 @@
 .ruff_cache/
 /benchmarks/results/
 /commands.jsonl
+/.cache/

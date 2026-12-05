@@ -19,13 +19,14 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 
+@pytest.mark.parametrize("cached", [False, True])
 @pytest.mark.parametrize(("application", "vkfft", "names"), [
     (True, True, ("elmm", "PoisFFT", "VkFFT")),
     (True, False, ("elmm", "PoisFFT")),
     (False, True, ("VkFFT",)),
 ])
 def test_prepare_dependencies_uses_exact_pins_without_replacing_existing_paths(
-        tmp_path, monkeypatch, application, vkfft, names):
+        tmp_path, monkeypatch, application, vkfft, names, cached):
     source = tmp_path / "source"
     source.mkdir()
     subprocess.run(["git", "init", "-q", str(source)], check=True)
@@ -39,14 +40,15 @@ def test_prepare_dependencies_uses_exact_pins_without_replacing_existing_paths(
                                    for name in ("elmm", "PoisFFT", "VkFFT")))
     monkeypatch.setattr(runner, "DESCRIPTION", description)
     destination = tmp_path / "dependencies"
-    runner.prepare_dependencies(destination, application=application, vkfft=vkfft)
+    cache = tmp_path / "cache" if cached else None
+    runner.prepare_dependencies(destination, application=application, vkfft=vkfft, cache=cache)
     assert {path.name for path in destination.iterdir()} == set(names)
     for name in names:
         assert (destination / name / "content").read_text() == "pinned\n"
         assert subprocess.check_output(["git", "-C", str(destination / name), "rev-parse", "HEAD"],
                                        text=True).strip() == revision
     with pytest.raises(FileExistsError):
-        runner.prepare_dependencies(destination, application=application, vkfft=vkfft)
+        runner.prepare_dependencies(destination, application=application, vkfft=vkfft, cache=cache)
 
 
 def test_application_environment_strips_external_controls(monkeypatch, tmp_path):
@@ -401,7 +403,7 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(tmp_path, mon
     monkeypatch.setattr(runner, "source_identity", lambda _root: {"files": {}})
     monkeypatch.setattr(runner, "solver_identity", lambda _root: {"revision": "test"})
     provisioned = []
-    def dependencies(directory, *, application, vkfft):
+    def dependencies(directory, *, application, vkfft, cache=None):
         provisioned.append((directory, application, vkfft))
         directory.mkdir()
         return directory

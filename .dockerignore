@@ -30,3 +30,6 @@ builds.json
 results/
 compiler/CODE_MAP.md
 compiler/MEMORY_MODEL_PLAN.md
+
+# Downloads kept between node runs
+.cache/
