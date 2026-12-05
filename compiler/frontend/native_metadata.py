@@ -12,17 +12,17 @@ from typing import TYPE_CHECKING
 
 from fparser.two.utils import Base
 
+from compiler.frontend.component_bindings import ComponentAccess, _field_binding
+from compiler.frontend.kinds import PLAIN_TYPES
+from compiler.frontend.source_scopes import Scope
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
 
 if TYPE_CHECKING:
-    from compiler.frontend.component_bindings import ComponentAccess
-    from compiler.frontend.source_effects import Scope, SourceEffects
+    from compiler.frontend.source_effects import SourceEffects
 
 
 def access(analysis: SourceEffects, scope: Scope, node: Base) -> ComponentAccess:
-    from compiler.frontend.component_bindings import ComponentAccess, _field_binding
-
     parts = tuple(node.items)
     if len(parts) != 2 or kind_of(parts[0]) != 'Part_Ref' or kind_of(parts[1]) != 'Name':
         raise CompilationError('native metadata requires an array element and one fixed scalar field')
@@ -42,7 +42,7 @@ def access(analysis: SourceEffects, scope: Scope, node: Base) -> ComponentAccess
     member = str(parts[1]).lower()
     binding, _ = _field_binding(analysis, root.declaring_scope or scope, element, member, node,
                                 consumer_scope=scope)
-    if binding.rank or binding.dtype not in {'integer', 'real', 'logical'}:
+    if binding.rank or binding.dtype not in PLAIN_TYPES:
         raise CompilationError('native metadata field requires fixed scalar numeric storage')
     binding.component_object = root
     binding.name = str(node).lower()

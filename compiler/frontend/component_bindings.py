@@ -11,21 +11,39 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterator
 from copy import copy
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, TypedDict, overload
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, overload
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base
 
+from compiler.frontend.kind_imports import KindImports
+from compiler.frontend.kinds import NUMERIC_TYPES, PLAIN_TYPES
+from compiler.frontend.source_scopes import Binding, Component, ComponentSchema, Routine, Scope, evaluate_kinds
 from compiler.frontend.syntax import children_of, declared_type, kind_of
 from compiler.ir import CompilationError, SourceLocation
 from compiler.ir.integers import fits_integer
+from compiler.ir.kinds import DEFAULT_KIND, DOUBLE_KIND
 
 if TYPE_CHECKING:
-    from compiler.frontend.source_effects import Binding, BindingRecord, Routine, Scope, SourceEffects
+    from compiler.frontend.source_effects import SourceEffects
 
-# A component declaration of a derived type: its type specification, its attributes and its entity.
-_Member = tuple[Base, tuple[Base, ...], Base]
+__all__ = ["ComponentAccess", "ComponentAccessUnsupported", "ComponentSchema", "ComponentStorageUnsupported",
+           "array_components", "component_access", "declaring", "declaring_type", "member_of", "references",
+           "register_associates", "register_types", "resolve_binding", "source_scope_for"]
+
+# The types and kinds of the components that have fixed storage in an object.
+_FIELD_TYPES = NUMERIC_TYPES | {("integer", DOUBLE_KIND), ("logical", 1), ("logical", DEFAULT_KIND)}
+# How deep the objects that are components of an object are looked into for arrays, and the highest rank of a
+# component.
+_NESTED_OBJECTS = 4
+_COMPONENT_RANK = 4
+# The attributes with which the storage of a variable may change behind the statements that name it, and those
+# with which an object is not one fixed place for the statements that name it.
+_UNSTEADY = frozenset({"volatile", "asynchronous"})
+_UNCERTAIN = _UNSTEADY | {"pointer", "allocatable", "optional"}
+# The declared type of an object of derived type, as a binding has it.
+_DERIVED = re.compile(r"(type|class)\s*\(\s*([a-z][a-z0-9_]*)\s*\)")
 
 
 class ComponentAccessUnsupported(CompilationError):
@@ -37,29 +55,6 @@ class ComponentStorageUnsupported(CompilationError):
 
 
 @dataclass(frozen=True)
-class ComponentSchema:
-    name: str
-    scope: Scope = field(compare=False, repr=False)
-    node: Base = field(compare=False, repr=False)
-    members: dict[str, _Member] = field(compare=False, repr=False)
-    private: bool = False
-    reason: str | None = None
-    # The type this one extends: its components come first in an object, and are named like the type's own.
-    parent: str | None = None
-
-
-class ComponentAccessRecord(TypedDict):
-    """What ``ComponentAccess.public`` reports of an access."""
-
-    resource: str
-    object_resource: str
-    component_path: list[str]
-    source_selector: str
-    descriptor: BindingRecord
-    evaluation: str
-
-
-@dataclass(frozen=True)
 class ComponentAccess:
     binding: Binding = field(compare=False, repr=False)
     root_binding: Binding = field(compare=False, repr=False)
@@ -67,14 +62,8 @@ class ComponentAccess:
     path: tuple[str, ...] = ()
     indices: tuple[Base, ...] = field(default=(), compare=False, repr=False)
 
-    def public(self) -> ComponentAccessRecord:
-        return {"resource": self.binding.root, "object_resource": self.root_binding.root,
-                "component_path": list(self.path), "source_selector": str(self.selector),
-                "descriptor": self.binding.public(),
-                "evaluation": "original reached source point; no selector evaluation during analysis"}
 
-
-def register_types(analysis: SourceEffects, scope: Scope, spec: Base | None) -> None:
+def register_types(scope: Scope, spec: Base | None) -> None:
     """Retain schemas, including unsupported fields, without global rejection."""
     schemas: dict[str, ComponentSchema] = {}
     for node in children_of(spec):
@@ -91,7 +80,7 @@ def register_types(analysis: SourceEffects, scope: Scope, spec: Base | None) -> 
         reason = "parameterized derived types require a complete field-layout proof" if parameters is not None else None
         extended = next((re.fullmatch(r"extends\s*\(\s*(\w+)\s*\)", flag) for flag in flags
                          if flag.startswith("extends")), None)
-        members: dict[str, _Member]
+        members: dict[str, Component]
         members, private = {}, False
         for part in children_of(node):
             if kind_of(part) in {"Private_Components_Stmt", "Private_Stmt"}:
@@ -107,44 +96,14 @@ def register_types(analysis: SourceEffects, scope: Scope, spec: Base | None) -> 
                         member = str(entity.items[0]).lower()
                         if member in members:
                             reason = "duplicate derived component declaration: " + member
-                        members[member] = (dtype, tuple(children_of(attrs)), entity)
+                        members[member] = Component(dtype, tuple(children_of(attrs)), entity)
         schemas[name] = ComponentSchema(name, scope, node, members, private, reason,
                                         extended.group(1) if extended else None)
     scope.component_types = schemas
 
 
-def _schema(analysis: SourceEffects, scope: Scope, name: str,
-            visited: frozenset[tuple[int, str]] = frozenset()) -> ComponentSchema | None:
-    name = name.lower()
-    key = id(scope), name
-    if key in visited:
-        return None
-    local = getattr(scope, "component_types", {}).get(name)
-    if local is not None:
-        return local
-    found: list[ComponentSchema] = []
-    sources = analysis.use_sources(scope, name)
-    if sources is None:
-        return None
-    for module, remote in sources:
-        owner = analysis.modules.get(module)
-        if owner is None:
-            return None
-        if not analysis._exported(owner, remote):
-            if name in scope.imports and scope.imports[name] == (module, remote):
-                return None
-            continue
-        result = _schema(analysis, owner, remote, visited | {key})
-        if result is not None:
-            found.append(result)
-    choices = {id(item.node): item for item in found}
-    if choices:
-        return next(iter(choices.values())) if len(choices) == 1 else None
-    return _schema(analysis, scope.parent, name, visited | {key}) if scope.parent else None
-
-
 def declaring(schema: ComponentSchema, member: str, resolve: Callable[[Scope, str], ComponentSchema | None]
-              ) -> tuple[ComponentSchema, _Member] | None:
+              ) -> tuple[ComponentSchema, Component] | None:
     """The type that declares a component of a type, the type itself or one it extends, and the declaration.
 
     ``resolve`` gives the type a name means in a scope. None where no type of
@@ -160,14 +119,18 @@ def declaring(schema: ComponentSchema, member: str, resolve: Callable[[Scope, st
     return None
 
 
+def _derived(keyword: str, dtype: Base | str) -> str | None:
+    """The name of the derived type that ``type(name)`` or ``class(name)`` declares, for the keyword asked for."""
+    match = _DERIVED.fullmatch(str(dtype).lower())
+    return match.group(2) if match and match.group(1) == keyword else None
+
+
 def _typename(dtype: Base | str) -> str | None:
-    match = re.fullmatch(r"type\s*\(\s*([a-z][a-z0-9_]*)\s*\)", str(dtype).lower())
-    return match.group(1) if match else None
+    return _derived("type", dtype)
 
 
 def _classname(dtype: Base | str) -> str | None:
-    match = re.fullmatch(r"class\s*\(\s*([a-z][a-z0-9_]*)\s*\)", str(dtype).lower())
-    return match.group(1) if match else None
+    return _derived("class", dtype)
 
 
 def array_components(analysis: SourceEffects, scope: Scope, owner: Binding, consumer_scope: Scope) -> list[Binding]:
@@ -182,9 +145,9 @@ def array_components(analysis: SourceEffects, scope: Scope, owner: Binding, cons
 
     def visit(parent: Binding, defining: Scope, name: str, depth: int) -> None:
         typename = _typename(parent.dtype) or (_classname(parent.dtype) if not depth else None)
-        schema = _schema(analysis, defining, typename) if typename else None
+        schema = analysis.derived_types.resolve(defining, typename) if typename else None
         seen: set[int] = set()
-        while schema is not None and not schema.reason and id(schema.node) not in seen and depth < 4:
+        while schema is not None and not schema.reason and id(schema.node) not in seen and depth < _NESTED_OBJECTS:
             seen.add(id(schema.node))
             for member in schema.members:
                 try:
@@ -193,22 +156,27 @@ def array_components(analysis: SourceEffects, scope: Scope, owner: Binding, cons
                 except CompilationError:
                     continue
                 binding.name = name + "%" + member
-                if binding.rank and binding.dtype in {"real", "integer", "logical"}:
+                if binding.rank and binding.dtype in PLAIN_TYPES:
                     found.append(binding)
                 elif not binding.rank and _typename(binding.dtype):
                     visit(binding, inner, binding.name, depth + 1)
-            schema = _schema(analysis, schema.scope, schema.parent) if schema.parent else None
+            schema = analysis.derived_types.resolve(schema.scope, schema.parent) if schema.parent else None
 
     if not owner.rank and not owner.attributes & {"pointer", "allocatable", "optional"}:
         visit(owner, owner.declaring_scope or scope, owner.name, 0)
     return found
 
 
+def _declaration(analysis: SourceEffects, scope: Scope, typename: str | None, member: str
+                 ) -> tuple[ComponentSchema, Component] | None:
+    """The type that declares a component of the type a name means in a scope, and the declaration; None if unknown."""
+    schema = analysis.derived_types.resolve(scope, typename) if typename else None
+    return declaring(schema, member, analysis.derived_types.resolve) if schema is not None else None
+
+
 def declaring_type(analysis: SourceEffects, scope: Scope, dtype: Base | str, member: str) -> str | None:
     """The name of the type that declares a component of a derived type: the type itself or one it extends."""
-    typename = _typename(dtype) or _classname(dtype)
-    schema = _schema(analysis, scope, typename) if typename else None
-    found = declaring(schema, member, lambda owner, name: _schema(analysis, owner, name)) if schema is not None else None
+    found = _declaration(analysis, scope, _typename(dtype) or _classname(dtype), member)
     return found[0].name if found is not None else None
 
 
@@ -217,18 +185,17 @@ def member_of(analysis: SourceEffects, scope: Scope, dtype: Base | str, member: 
     """A component of a derived type: its type, attributes and rank, and the scope that defines the type.
 
     None where the sources do not say. Unlike a binding, this is also there
-    for a pointer or an allocatable component.
+    for a pointer or an allocatable component. The rank is one more than the
+    commas of the shape as it is written.
     """
-    typename = _typename(dtype) or _classname(dtype)
-    schema = _schema(analysis, scope, typename) if typename else None
-    found = declaring(schema, member, lambda owner, name: _schema(analysis, owner, name)) if schema is not None else None
+    found = _declaration(analysis, scope, _typename(dtype) or _classname(dtype), member)
     if found is None:
         return None
-    schema, (declared, attributes, entity) = found
-    flags = frozenset(str(item).split("(")[0].strip().lower() for item in attributes)
-    shape = entity.items[1] if entity.items[1] is not None else next(
-        (item for item in attributes if str(item).lower().startswith("dimension")), None)
-    return str(declared).lower(), flags, 0 if shape is None else str(shape).count(",") + 1, schema.scope
+    schema, component = found
+    shape = component.entity.items[1] if component.entity.items[1] is not None else next(
+        (item for item in component.attributes if str(item).lower().startswith("dimension")), None)
+    return (str(component.dtype).lower(), component.flags, 0 if shape is None else str(shape).count(",") + 1,
+            schema.scope)
 
 
 def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, member: str, node: Base, *,
@@ -240,45 +207,57 @@ def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, membe
     not and has the bounds it was allocated with. Its binding says so like
     that of any allocatable array.
     """
-    from compiler.frontend.source_effects import Binding
-
     typename = _typename(parent.dtype)
     if typename is None and getattr(analysis, "element_fields", False) and not parent.rank \
             and not hasattr(parent, "component_object"):
         # A polymorphic dummy has the components of its declared type, whatever else its object holds.
         typename = _classname(parent.dtype)
-    schema = _schema(analysis, scope, typename) if typename else None
+    schema = analysis.derived_types.resolve(scope, typename) if typename else None
     if schema is None:
         raise CompilationError("source component type is unavailable or ambiguous: " + str(parent.dtype))
     if schema.reason:
         raise CompilationError(schema.reason)
-    found = declaring(schema, member, lambda owner, name: _schema(analysis, owner, name))
+    found = declaring(schema, member, analysis.derived_types.resolve)
     if found is None:
         raise CompilationError("source component declaration is unavailable: " + member)
-    schema, (dtype, attributes, entity) = found
-    flags = frozenset(str(item).split("(")[0].lower() for item in attributes)
-    if (schema.private or "private" in flags) and consumer_scope.module != schema.scope.module:
+    schema, component = found
+    flags = component.flags
+    if schema.hides(component, consumer_scope):
         raise CompilationError("source component is private in its defining module: " + member)
-    deferred = allocated and "allocatable" in flags and kind_of(dtype) == "Intrinsic_Type_Spec"
-    if flags & {"pointer", "volatile", "asynchronous"} or "allocatable" in flags and not deferred:
+    deferred = allocated and "allocatable" in flags and kind_of(component.dtype) == "Intrinsic_Type_Spec"
+    if flags & (_UNSTEADY | {"pointer"}) or "allocatable" in flags and not deferred:
         raise ComponentStorageUnsupported("source component association or lifetime is uncertain: " + member)
+    base, width = _field_type(component.dtype, schema.scope, scope, member)
+    axes = component.axes
+    lowers = _fixed_lower_bounds(axes, schema.scope, deferred, member)
+    if len(axes) > _COMPONENT_RANK or deferred and not axes:
+        raise CompilationError("source component rank exceeds supported layout: " + member)
+    inherited = parent.attributes & {"save", "target", "contiguous", "intent"}
+    binding = Binding(str(node).lower(), parent.root + "%" + member, base, width, len(axes), parent.intent,
+                      frozenset(flags | inherited), tuple(lowers), tuple(axis.items[0] for axis in axes), axes)
+    binding.component_object = getattr(parent, "component_object", parent)
+    return binding, schema.scope
+
+
+def _field_type(dtype: Base, defining: Scope, scope: Scope, member: str) -> tuple[str, int | None]:
+    """The type and kind of a component of fixed storage: a number or truth value, or an object without a kind."""
     if kind_of(dtype) == "Intrinsic_Type_Spec":
-        if str(dtype.items[0]).lower() not in {"real", "integer", "logical", "double precision"}:
+        if str(dtype.items[0]).lower() not in PLAIN_TYPES | {"double precision"}:
             raise CompilationError("source component requires fixed numeric storage: " + member)
         try:
-            base, width = declared_type(dtype, schema.scope.kinds, SourceLocation(str(scope.path)))
+            base, width = declared_type(dtype, defining.kinds, SourceLocation(str(scope.path)))
         except CompilationError as error:
             raise CompilationError("source component kind is not fixed: " + member) from error
-        if (base, width) not in {("real", 4), ("real", 8), ("integer", 4), ("integer", 8),
-                                 ("logical", 1), ("logical", 4)}:
+        if (base, width) not in _FIELD_TYPES:
             raise CompilationError("unsupported source component numeric kind: " + member)
-    elif _typename(dtype):
-        base, width = str(dtype).lower(), None
-    else:
-        raise CompilationError("source component requires nonpolymorphic fixed storage: " + member)
-    dimension = next((item.items[1] for item in attributes if kind_of(item) == "Dimension_Component_Attr_Spec"), None)
-    shape = entity.items[1] if entity.items[1] is not None else dimension
-    axes = tuple(children_of(shape))
+        return base, width
+    if _typename(dtype):
+        return str(dtype).lower(), None
+    raise CompilationError("source component requires nonpolymorphic fixed storage: " + member)
+
+
+def _fixed_lower_bounds(axes: tuple[Base, ...], defining: Scope, deferred: bool, member: str) -> list[str]:
+    """The lower bounds of a component whose extents are constants, or with ``deferred`` come with its allocation."""
     lowers: list[str] = []
     for axis in axes:
         if deferred and kind_of(axis) == "Deferred_Shape_Spec":
@@ -288,20 +267,14 @@ def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, membe
             raise CompilationError("source component requires fixed explicit extents: " + member)
         lower, upper = axis.items
         try:
-            lo = 1 if lower is None else schema.scope.constant(lower)
-            hi = schema.scope.constant(upper)
+            lo = 1 if lower is None else defining.constant(lower)
+            hi = defining.constant(upper)
         except CompilationError as error:
             raise CompilationError("source component extents are not fixed: " + member) from error
         if not fits_integer(lo) or not fits_integer(hi):
             raise CompilationError("source component bounds exceed supported INTEGER ABI: " + member)
         lowers.append(str(lo))
-    if len(axes) > 4 or deferred and not axes:
-        raise CompilationError("source component rank exceeds supported layout: " + member)
-    inherited = parent.attributes & {"save", "target", "contiguous", "intent"}
-    binding = Binding(str(node).lower(), parent.root + "%" + member, base, width, len(axes), parent.intent,
-                      frozenset(flags | inherited), tuple(lowers), tuple(axis.items[0] for axis in axes), axes)
-    binding.component_object = getattr(parent, "component_object", parent)
-    return binding, schema.scope
+    return lowers
 
 
 def _list(analysis: SourceEffects, scope: Scope, element: Base, member: str) -> Binding:
@@ -315,8 +288,6 @@ def _list(analysis: SourceEffects, scope: Scope, element: Base, member: str) -> 
     stay as they are while the list is used, and that nothing is written
     where another name may reach.
     """
-    from compiler.frontend.source_effects import Binding
-
     table = analysis._binding(scope, element.items[0])
     subscripts = tuple(children_of(element.items[1]))
     unsupported = ComponentAccessUnsupported(
@@ -324,24 +295,20 @@ def _list(analysis: SourceEffects, scope: Scope, element: Base, member: str) -> 
     if table is None or table.rank != len(subscripts) or hasattr(table, "component_object") \
             or any(kind_of(item) not in {"Name", "Int_Literal_Constant"} for item in subscripts):
         raise unsupported
-    if table.attributes & {"pointer", "optional", "volatile", "asynchronous"}:
+    if table.attributes & (_UNSTEADY | {"pointer", "optional"}):
         raise CompilationError("source component object association or lifetime is uncertain: " + table.root)
-    typename = _typename(table.dtype)
-    schema = _schema(analysis, table.declaring_scope or scope, typename) if typename else None
-    found = declaring(schema, member, lambda owner, name: _schema(analysis, owner, name)) if schema is not None else None
+    found = _declaration(analysis, table.declaring_scope or scope, _typename(table.dtype), member)
     if found is None:
         raise unsupported
-    schema, (dtype, attributes, entity) = found
-    flags = frozenset(str(item).split("(")[0].strip().lower() for item in attributes)
-    dimension = next((item.items[1] for item in attributes if kind_of(item) == "Dimension_Component_Attr_Spec"), None)
-    axes = tuple(children_of(entity.items[1] if entity.items[1] is not None else dimension))
-    if len(axes) != 1 or not flags & {"pointer", "allocatable"} or flags & {"volatile", "asynchronous"} \
-            or _typename(dtype) is None:
+    schema, component = found
+    flags, axes = component.flags, component.axes
+    if len(axes) != 1 or not flags & {"pointer", "allocatable"} or flags & _UNSTEADY \
+            or _typename(component.dtype) is None:
         raise unsupported
-    if (schema.private or "private" in flags) and scope.module != schema.scope.module:
+    if schema.hides(component, scope):
         raise CompilationError("source component is private in its defining module: " + member)
     selected = "(" + ", ".join(str(item).lower() for item in subscripts) + ")%" + member
-    return Binding(table.name + selected, table.root + selected, str(dtype).lower(), None, 1, table.intent,
+    return Binding(table.name + selected, table.root + selected, str(component.dtype).lower(), None, 1, table.intent,
                    frozenset((flags & {"pointer", "allocatable"}) | {"list"} | (table.attributes & {"save", "target"})),
                    ("1",), (None,), axes, declaring_scope=schema.scope)
 
@@ -357,8 +324,6 @@ def _element_field(analysis: SourceEffects, scope: Scope, node: Base) -> Compone
     first, then that of ``objects``. The array of derived type may be the list
     of one element of a table, ``table(i, j)%objects`` (see ``_list``).
     """
-    from dataclasses import replace
-
     *selector, reference, member = node.items
     # The element of a vector field that the reference selects, where it selects one.
     selected: tuple[Base, ...] = ()
@@ -372,15 +337,14 @@ def _element_field(analysis: SourceEffects, scope: Scope, node: Base) -> Compone
     if root.rank != 1 or len(indices) != 1 or kind_of(indices[0]) == "Subscript_Triplet":
         raise ComponentAccessUnsupported("source component needs one element of a rank-one array of derived type: "
                                          + str(node))
-    if root.attributes & {"optional", "volatile", "asynchronous"} or "pointer" in root.attributes and not selector:
+    if root.attributes & (_UNSTEADY | {"optional"}) or "pointer" in root.attributes and not selector:
         raise CompilationError("source component object association or lifetime is uncertain: " + root.root)
     field_binding, field_scope = _field_binding(analysis, root.declaring_scope or scope, root, str(member).lower(),
                                                 node, consumer_scope=scope)
     numeric = (field_binding.dtype, field_binding.kind)
-    vector = field_binding.rank == 1 and numeric in {("real", 4), ("real", 8), ("integer", 4)} \
+    vector = field_binding.rank == 1 and numeric in NUMERIC_TYPES \
         and len(selected) <= 1 and not any(kind_of(item) == "Subscript_Triplet" for item in selected)
-    if not vector and (field_binding.rank or selected or numeric not in {("real", 4), ("real", 8), ("integer", 4),
-                                                                         ("logical", 4)}):
+    if not vector and (field_binding.rank or selected or numeric not in NUMERIC_TYPES | {("logical", DEFAULT_KIND)}):
         raise ComponentStorageUnsupported("an element field needs a REAL, default INTEGER or default LOGICAL "
                                           "component that is a scalar or, but for LOGICAL, a vector: " + str(node))
     # A vector field has its own axis ahead of the objects': every element of it, or the one selected.
@@ -428,7 +392,7 @@ def _component_access(analysis: SourceEffects, scope: Scope, node: Base) -> Comp
     root = analysis._binding(scope, parts[0])
     if root is None:
         raise CompilationError("source component object is unresolved: " + str(parts[0]))
-    if root.rank or root.attributes & {"pointer", "allocatable", "optional", "volatile", "asynchronous"}:
+    if root.rank or root.attributes & _UNCERTAIN:
         raise CompilationError("source component object association or lifetime is uncertain: " + root.root)
     # USE may import only the object, with several renamed re-exports. Its
     # declared type need not be visible (and can be shadowed) at the use site.
@@ -473,82 +437,94 @@ def source_scope_for(analysis: SourceEffects, node: Base, default: Scope | None 
     return registered if registered is not None else default
 
 
-def register_associates(analysis: SourceEffects, routine: Routine) -> None:
-    """Index lexical scopes; an ASSOCIATE with a selector that is not a plain scalar variable gets none."""
-    from compiler.frontend.source_effects import Scope
+class _ConstructScopes:
+    """Gives the statements of a routine the scopes of the BLOCK and ASSOCIATE constructs they stand in."""
 
-    def visit(node: Base, scope: Scope, path: tuple[int, ...]) -> None:
-        analysis._source_scopes[id(node)] = scope
+    def __init__(self, analysis: SourceEffects, routine: Routine):
+        self.analysis, self.routine = analysis, routine
+
+    def visit(self, node: Base, scope: Scope, path: tuple[int, ...]) -> None:
+        """Index a tree that stands in a scope; ``path`` is where the tree is in the routine's execution part."""
+        self.analysis._source_scopes[id(node)] = scope
         if kind_of(node) == "Block_Construct":
-            child = Scope(scope.module, scope.path, node, scope)
-            child.qualified = routine.qualified + "$block:" + ".".join(map(str, path))
-            start = len(analysis.kind_expressions)
-            child.issues = analysis._specification(child, qualified=child.qualified)
-            analysis._import_kinds(child)
-            for binding, owner, selector in analysis.kind_expressions[start:]:
-                try:
-                    binding.kind = owner.constant(selector)
-                except CompilationError:
-                    binding.kind = None
+            child = self.block(node, scope, path)
             entered = False
             for index, item in enumerate(children_of(node)):
                 if kind_of(item) == "Block_Stmt":
-                    visit(item, scope, (*path, index))
+                    self.visit(item, scope, (*path, index))
                     entered = True
                 else:
-                    visit(item, child if entered else scope, (*path, index))
-            return
-        if kind_of(node) == "Associate_Construct":
+                    self.visit(item, child if entered else scope, (*path, index))
+        elif kind_of(node) == "Associate_Construct":
             header = next((item for item in children_of(node) if kind_of(item) == "Associate_Stmt"), None)
-            child = Scope(scope.module, scope.path, node, scope, kinds=scope.kinds)
-            child.qualified = routine.qualified + "$associate:" + ".".join(map(str, path))
-            child.component_types = {}
-            try:
-                if header is None:
-                    raise CompilationError("source ASSOCIATE has no original selector list")
-                for association in children_of(header.items[1]):
-                    alias, _, selector = association.items
-                    alias = str(alias).lower()
-                    if kind_of(selector) == "Name":
-                        binding = analysis._binding(scope, selector)
-                        if binding is None:
-                            raise CompilationError("source ASSOCIATE selector is unresolved")
-                        access = ComponentAccess(binding, getattr(binding, "component_object", binding), selector)
-                    elif kind_of(selector) == "Data_Ref":
-                        access = _component_access(analysis, scope, selector)
-                    else:
-                        raise CompilationError("source ASSOCIATE requires an original scalar variable selector")
-                    binding = access.binding
-                    if access.indices or binding.rank or binding.attributes & {
-                            "pointer", "allocatable", "optional", "volatile", "asynchronous"}:
-                        raise CompilationError("source ASSOCIATE selector association or bounds are unsupported")
-                    if alias in child.bindings:
-                        raise CompilationError("duplicate source ASSOCIATE alias: " + alias)
-                    projected = copy(binding)
-                    projected.name = alias
-                    child.bindings[alias] = projected
-                available = True
-            except CompilationError:
-                available = False
-            if available:
-                for index, item in enumerate(children_of(node)):
-                    # Selector expressions execute in the enclosing scope.
-                    visit(item, scope if item is header else child, (*path, index))
+            if header is None:
                 return
-            if header is not None:
-                # What an alias stands for is not followed here. Inside the construct it resolves to nothing,
-                # so a statement that names it is not taken to name what the enclosing scope calls so.
-                child.bindings = {}
-                child.hidden = {str(association.items[0]).lower() for association in children_of(header.items[1])}
-                for index, item in enumerate(children_of(node)):
-                    visit(item, scope if item is header else child, (*path, index))
-            return
-        for index, child in enumerate(children_of(node)):
-            if isinstance(child, (Base, tuple, list)) or hasattr(child, "content"):
-                visit(child, scope, (*path, index))
+            child = self.association(node, header, scope, path)
+            for index, item in enumerate(children_of(node)):
+                # Selector expressions execute in the enclosing scope.
+                self.visit(item, scope if item is header else child, (*path, index))
+        else:
+            for index, child in enumerate(children_of(node)):
+                if isinstance(child, (Base, tuple, list)) or hasattr(child, "content"):
+                    self.visit(child, scope, (*path, index))
 
+    def block(self, node: Base, scope: Scope, path: tuple[int, ...]) -> Scope:
+        """The scope of a BLOCK construct, with what its specification part declares."""
+        child = Scope(scope.module, scope.path, node, scope)
+        child.qualified = self.routine.qualified + "$block:" + ".".join(map(str, path))
+        start = len(self.analysis.kind_expressions)
+        child.issues = self.analysis._specification(child, qualified=child.qualified)
+        KindImports(self.analysis).into(child)
+        evaluate_kinds(self.analysis.kind_expressions[start:])
+        return child
+
+    def association(self, node: Base, header: Base, scope: Scope, path: tuple[int, ...]) -> Scope:
+        """The scope of an ASSOCIATE construct, whose aliases are bound to what they stand for.
+
+        Where a selector is not a scalar variable that can be followed, no
+        alias is bound. Inside the construct each then resolves to nothing, so
+        a statement that names it is not taken to name what the enclosing
+        scope calls so.
+        """
+        child = Scope(scope.module, scope.path, node, scope, kinds=scope.kinds)
+        child.qualified = self.routine.qualified + "$associate:" + ".".join(map(str, path))
+        child.component_types = {}
+        try:
+            for association in children_of(header.items[1]):
+                alias, _, selector = association.items
+                alias = str(alias).lower()
+                binding = self.selected(scope, selector)
+                if alias in child.bindings:
+                    raise CompilationError("duplicate source ASSOCIATE alias: " + alias)
+                projected = copy(binding)
+                projected.name = alias
+                child.bindings[alias] = projected
+        except CompilationError:
+            child.bindings = {}
+            child.hidden = {str(association.items[0]).lower() for association in children_of(header.items[1])}
+        return child
+
+    def selected(self, scope: Scope, selector: Base) -> Binding:
+        """The scalar variable that the selector of an association is."""
+        if kind_of(selector) == "Name":
+            binding = self.analysis._binding(scope, selector)
+            if binding is None:
+                raise CompilationError("source ASSOCIATE selector is unresolved")
+            access = ComponentAccess(binding, getattr(binding, "component_object", binding), selector)
+        elif kind_of(selector) == "Data_Ref":
+            access = _component_access(self.analysis, scope, selector)
+        else:
+            raise CompilationError("source ASSOCIATE requires an original scalar variable selector")
+        binding = access.binding
+        if access.indices or binding.rank or binding.attributes & _UNCERTAIN:
+            raise CompilationError("source ASSOCIATE selector association or bounds are unsupported")
+        return binding
+
+
+def register_associates(analysis: SourceEffects, routine: Routine) -> None:
+    """Index lexical scopes; an ASSOCIATE with a selector that is not a plain scalar variable gets none."""
     if routine.execution is not None:
-        visit(routine.execution, routine.scope, ())
+        _ConstructScopes(analysis, routine).visit(routine.execution, routine.scope, ())
 
 
 def references(analysis: SourceEffects, scope: Scope, node: Base | None) -> Iterator[tuple[Binding, Base]]:

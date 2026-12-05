@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .integers import INTEGER_MAX, constant_integer
+from .kinds import DEFAULT_KIND, KIND_OF, REAL_OF_KIND, REAL_TYPES
 from .nodes import CompilationError, Expr, Literal, ScalarType, SourceLocation
 
 
@@ -17,7 +18,6 @@ class IntrinsicSignature:
 
 
 _NUMERIC = frozenset((ScalarType.INTEGER, ScalarType.REAL32, ScalarType.REAL))
-_REAL = frozenset((ScalarType.REAL32, ScalarType.REAL))
 REAL_MATH = frozenset(
     ("sqrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh")
 )
@@ -28,13 +28,13 @@ INTRINSICS = {
     "abs": IntrinsicSignature(1, 1, _NUMERIC),
     "min": IntrinsicSignature(2, None, _NUMERIC),
     "max": IntrinsicSignature(2, None, _NUMERIC),
-    **{name: IntrinsicSignature(1, 1, _REAL) for name in REAL_MATH},
-    "atan2": IntrinsicSignature(2, 2, _REAL),
+    **{name: IntrinsicSignature(1, 1, REAL_TYPES) for name in REAL_MATH},
+    "atan2": IntrinsicSignature(2, 2, REAL_TYPES),
     # Not a Fortran intrinsic: the form a REAL power of a REAL takes.
-    "pow": IntrinsicSignature(2, 2, _REAL),
+    "pow": IntrinsicSignature(2, 2, REAL_TYPES),
     **{name: IntrinsicSignature(2, 2, _NUMERIC) for name in ("mod", "modulo", "sign", "dim")},
     **{name: IntrinsicSignature(1, 2, _NUMERIC) for name in ("real", "int")},
-    **{name: IntrinsicSignature(1, 2, _REAL) for name in ("nint", "floor", "ceiling")},
+    **{name: IntrinsicSignature(1, 2, REAL_TYPES) for name in ("nint", "floor", "ceiling")},
     "dble": IntrinsicSignature(1, 1, _NUMERIC),
     "merge": IntrinsicSignature(3, 3, frozenset(ScalarType)),
 }
@@ -87,13 +87,11 @@ def intrinsic_type(
     if name in KIND_ARGUMENT:
         if len(types) == 2 and kind is None:
             raise CompilationError(f"{name.upper()} KIND must be a constant INTEGER expression", location)
-        kind = 4 if kind is None else kind
-        supported = {4, 8} if name == "real" else {4}
+        kind = DEFAULT_KIND if kind is None else kind
+        supported = set(REAL_OF_KIND) if name == "real" else {DEFAULT_KIND}
         if kind not in supported:
             raise CompilationError(f"unsupported {name.upper()} result kind {kind}", location)
-        if name == "real":
-            return ScalarType.REAL32 if kind == 4 else ScalarType.REAL
-        return ScalarType.INTEGER
+        return REAL_OF_KIND[kind] if name == "real" else ScalarType.INTEGER
     if name == "dble":
         return ScalarType.REAL
     return types[0]
@@ -102,10 +100,10 @@ def intrinsic_type(
 def model_inquiry(name: str, dtype: ScalarType, location: SourceLocation) -> Literal:
     """Inquiries depend on the declared type, never on the argument's value."""
     if name == "kind":
-        return Literal("8" if dtype is ScalarType.REAL else "4", ScalarType.INTEGER)
+        return Literal(str(KIND_OF[dtype]), ScalarType.INTEGER)
     if name == "huge" and dtype is ScalarType.INTEGER:
         return Literal(str(INTEGER_MAX), dtype)
-    if dtype not in _REAL:
+    if dtype not in REAL_TYPES:
         raise CompilationError(f"invalid argument types for intrinsic {name.upper()}", location)
     binary32 = dtype is ScalarType.REAL32
     values = {

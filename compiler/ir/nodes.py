@@ -6,6 +6,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 
+# The length a symbol's name in the generated code is kept within: the Fortran C interface allows 63 characters, of
+# which the "_handle" suffix that the names of arrays share takes seven.
+_NAME_LENGTH = 56
+
 
 class ScalarType(Enum):
     INTEGER = "integer"
@@ -63,11 +67,9 @@ class Symbol:
 
     @property
     def cpp_name(self) -> str:
-        # Leave room for the seven-character shared "_handle" suffix in the
-        # Fortran C interface (63 characters maximum). The identity prefix
-        # prevents truncation collisions even for long, similarly named arrays.
+        # The identity prefix prevents truncation collisions even for long, similarly named arrays.
         prefix = f"fort_v{self.id}_"
-        return prefix + self.name.lower()[: 56 - len(prefix)]
+        return prefix + self.name.lower()[: _NAME_LENGTH - len(prefix)]
 
 
 @dataclass(frozen=True)

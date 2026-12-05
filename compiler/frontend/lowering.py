@@ -7,17 +7,20 @@ arguments to their actual storage identities before any dependence analysis.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
-from io import StringIO
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from math import prod
 from pathlib import Path
 from typing import Any, ClassVar, Generic, TypeGuard, TypeVar
 
 from fparser.common.readfortran import FortranFileReader
 from fparser.two.Fortran2003 import Program
-from fparser.two.utils import Base, FortranSyntaxError, walk
+from fparser.two.utils import Base, FortranSyntaxError
 
-from compiler.frontend.syntax import parser
+from compiler.frontend.arguments import Misplaced, MisplacedArgument, by_dummy, keyword_of
+from compiler.frontend.kinds import INTRINSIC_KINDS, KindScope, is_double_literal, scalar_type
+from compiler.frontend.syntax import children_of, kind_of, parser, part_of, required_part
+from compiler.frontend.uses import IEEE_MODULES, use_statement
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -40,7 +43,7 @@ from compiler.ir import (
     Unary,
     walk_expr,
 )
-from compiler.ir.integers import constant_integer, integer_literal
+from compiler.ir.integers import constant_integer, integer_literal, integer_of
 from compiler.ir.intrinsics import (
     ARRAY_INQUIRIES,
     INTRINSIC_ARGUMENTS,
@@ -51,6 +54,7 @@ from compiler.ir.intrinsics import (
     intrinsic_type,
     model_inquiry,
 )
+from compiler.ir.kinds import DEFAULT_KIND, KIND_OF, REAL_TYPES
 
 # The most elements a fixed array, vector or unrolled loop is expanded into, and the most for all of an entry's.
 SCALARIZED_ELEMENTS = 256
@@ -65,32 +69,20 @@ _BOUND_TERMS = 32
 _SELECTED_ELEMENTS = 16
 # The largest constant INTEGER exponent of a power that is expanded into products.
 _POWER = 16
-
-
-def _intrinsic_kind_imports(node: Base) -> dict[str, tuple[str, str, int]]:
-    """Canonical standard kind exports of one unchanged original USE."""
-    if type(node).__name__ != "Use_Stmt":
-        return {}
-    nature, _, module, only, names = node.items
-    module = str(module).lower()
-    available = _KindScope.intrinsic_kinds.get(module, {})
-    if not available or str(nature).upper() == "NON_INTRINSIC":
-        return {}
-    selected: dict[str, int] = {} if str(only).upper().replace(" ", "") == ",ONLY:" else dict(available)
-    for name in getattr(names, "items", ()):
-        if type(name).__name__ == "Rename":
-            local, remote = str(name.items[1]).lower(), str(name.items[2]).lower()
-            selected.pop(remote, None)
-        else:
-            local = remote = str(name).lower()
-        if remote in available:
-            selected[local] = available[remote]
-    identities: dict[str, tuple[str, str, int]] = {}
-    for local, width in selected.items():
-        remote = next((str(name.items[2]).lower() for name in getattr(names, "items", ())
-                       if type(name).__name__ == "Rename" and str(name.items[1]).lower() == local), local)
-        identities[local] = (module, remote, width)
-    return identities
+# The operators of two operands, but for the power: those of numbers, those of LOGICAL values, and all of them.
+_ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/"})
+_LOGICAL_OPERATORS = frozenset({".and.", ".or.", ".eqv.", ".neqv."})
+_BINARY_OPERATORS = _ARITHMETIC_OPERATORS | _LOGICAL_OPERATORS | {
+    "==", "/=", "<", "<=", ">", ">=", ".eq.", ".ne.", ".lt.", ".le.", ".gt.", ".ge."}
+# The intrinsics that take any number of arguments.
+_EXTREMA = frozenset({"min", "max"})
+# The subprograms a module or a procedure contains.
+_SUBPROGRAMS = frozenset({"Subroutine_Subprogram", "Function_Subprogram"})
+# What is wrong with a reference to an intrinsic whose argument is not in its place.
+_MISPLACED = {Misplaced.UNKNOWN_KEYWORD: "unknown keyword {name} for intrinsic {intrinsic}",
+              Misplaced.POSITIONAL_AFTER_KEYWORD: "positional argument after keyword for intrinsic {intrinsic}",
+              Misplaced.TOO_MANY: "wrong number of arguments for intrinsic {intrinsic}",
+              Misplaced.DUPLICATE: "duplicate argument {name} for intrinsic {intrinsic}"}
 
 
 @dataclass(frozen=True)
@@ -116,7 +108,7 @@ class _Routine:
     declarations: tuple[_Declaration, ...]
     execution: tuple[Base, ...]
     location: SourceLocation
-    kinds: _KindScope
+    kinds: KindScope
     key: tuple[str, str]
     parent: tuple[str, str] | None = None
     result: str | None = None
@@ -124,24 +116,49 @@ class _Routine:
 
 
 _Element = TypeVar("_Element")
+# The name ``frontend.syntax`` types the scope of ``declared_type`` with.
+_KindScope = KindScope
+
+
+def _heading(node: Base) -> Base:
+    """The SUBROUTINE or FUNCTION statement of a subprogram."""
+    return next(child for child in node.content if kind_of(child) in {"Subroutine_Stmt", "Function_Stmt"})
+
+
+def _walked(nodes: object) -> Iterator[object]:
+    """The nodes of a tree, or of several, one at a time in the order fparser's ``walk`` lists them."""
+    for node in nodes if isinstance(nodes, (list, tuple)) else (nodes,):
+        yield node
+        if isinstance(node, Base):
+            yield from _walked(node.children)
+        elif isinstance(node, tuple):
+            for component in node:
+                yield from _walked(component)
 
 
 def _names(node: object, name: str) -> bool:
-    return any(type(item).__name__ == "Name" and str(item).lower() == name for item in walk(node))
+    return any(kind_of(item) == "Name" and str(item).lower() == name for item in _walked(node))
 
 
-def _indexes_bounded(node: object, iterator: str, bindings: Mapping[str, object]) -> bool:
+def _indexes_bounded(nodes: Sequence[Base], iterator: str, bindings: Mapping[str, object]) -> bool:
     """Whether a loop's variable is a subscript of an array whose elements are known one by one.
 
     Not counted is a subscript inside a loop around the variable, such as
     ``do ii = i-3, i+3``: that loop's variable is the one that says which
     element it is, as far from ``i`` as each of its iterations.
     """
+    if not any(isinstance(storage, _BoundedArray) for storage in bindings.values()):
+        return False
+    return _subscripts_bounded(nodes, iterator, bindings)
+
+
+def _subscripts_bounded(node: object, iterator: str, bindings: Mapping[str, object]) -> bool:
+    """Whether a name is a subscript of a fixed array in a tree, as ``_indexes_bounded`` counts it."""
     if isinstance(node, (list, tuple)):
-        return any(_indexes_bounded(item, iterator, bindings) for item in node)
-    kind = type(node).__name__
+        return any(_subscripts_bounded(item, iterator, bindings) for item in node)
+    kind = kind_of(node)
     if kind == "Block_Nonlabel_Do_Construct":
-        header = next((item for item in node.content if type(item).__name__ == "Nonlabel_Do_Stmt"), None)
+        header = part_of(node, "Nonlabel_Do_Stmt")
         control = header.items[1] if header is not None else None
         counted = control.items[1] if control is not None else None
         if counted and all(_names(bound, iterator) for bound in counted[1][:2]):
@@ -149,7 +166,7 @@ def _indexes_bounded(node: object, iterator: str, bindings: Mapping[str, object]
     if kind == "Part_Ref" and isinstance(bindings.get(str(node.items[0]).lower()), _BoundedArray) \
             and _names(node.items[1], iterator):
         return True
-    return _indexes_bounded(getattr(node, "children", ()), iterator, bindings) if isinstance(node, Base) else False
+    return _subscripts_bounded(getattr(node, "children", ()), iterator, bindings) if isinstance(node, Base) else False
 
 
 @dataclass(frozen=True)
@@ -228,10 +245,91 @@ class _FixedVector:
 _Storage = Symbol | _PrivateArray | _ConstantArray
 # The value of an expression while it is lowered: a scalar, or a fixed vector of them.
 _Value = Expr | _FixedVector
-# A routine being inlined: the routine, what its names stand for, their declarations, the routines it is inlined
-# into, its call provenance and the iterators of the loops it is called in.
-_Frame = tuple[_Routine, dict[str, _Storage], dict[str, _Declaration], tuple[str, ...], tuple[str, ...],
-               frozenset[Symbol]]
+
+
+@dataclass(frozen=True)
+class _Frame:
+    """A routine being inlined, as one place of its body sees it."""
+
+    routine: _Routine
+    # What its names stand for and their declarations, the host's among them for an internal procedure.
+    bindings: dict[str, _Storage]
+    declarations: dict[str, _Declaration]
+    # The routines it is inlined into, itself last, and the calls that lead to it.
+    ancestors: tuple[str, ...]
+    provenance: tuple[str, ...]
+    # The iterators of the loops around the place.
+    active_iterators: frozenset[Symbol]
+
+    def within(self, iterator: Symbol) -> _Frame:
+        """The frame of the body of one of the routine's loops."""
+        return replace(self, active_iterators=self.active_iterators | {iterator})
+
+
+@dataclass(frozen=True)
+class _Declared:
+    """What a type declaration statement says of all its entities."""
+
+    dtype: ScalarType
+    intent: str | None
+    dimensions: Base | None
+    contiguous: bool
+    parameter: bool
+    by_value: bool
+
+
+@dataclass(frozen=True)
+class _Counted:
+    """The control of a counted DO loop: its variable, its bounds and its step, 1 where none is written."""
+
+    iterator: Symbol
+    lower: Expr
+    upper: Expr
+    step: Expr | int
+
+
+@dataclass
+class _Call:
+    """A call being inlined, and what its actual arguments are associated with so far."""
+
+    callee: _Routine
+    # The caller's frame at the call, and where the call stands.
+    frame: _Frame
+    location: SourceLocation
+    # The calls that lead into the callee.
+    provenance: tuple[str, ...]
+    # The declarations of the callee's names.
+    formals: dict[str, _Declaration]
+    # What each dummy stands for in the callee, and the statements that run before the callee's.
+    actuals: dict[str, _Storage] = field(default_factory=lambda: {})
+    prelude: list[Statement] = field(default_factory=lambda: [])
+    # The symbols behind each argument, in the order of the arguments, and those the callee may define.
+    storage: list[set[Symbol]] = field(default_factory=lambda: [])
+    writable: set[Symbol] = field(default_factory=lambda: set())
+    # The array elements passed for dummies the callee may change, each with the copy the callee works on.
+    copied: list[tuple[ArrayAccess, Symbol]] = field(default_factory=lambda: [])
+    # Elements of private arrays that the callee may not change.
+    read_only: set[Symbol] = field(default_factory=lambda: set())
+
+
+def _extents(bounds: Sequence[tuple[int, int]]) -> tuple[int, ...]:
+    """The number of elements along each dimension of an array of constant bounds."""
+    return tuple(max(0, upper - lower + 1) for lower, upper in bounds)
+
+
+def _size(bounds: Sequence[tuple[int, int]]) -> int:
+    """The number of elements of an array of constant bounds."""
+    return prod(_extents(bounds))
+
+
+def _zero(dtype: ScalarType) -> Literal:
+    """The zero of a numeric type."""
+    return Literal("0" if dtype is ScalarType.INTEGER else "0.0", dtype)
+
+
+def _written(value: int | Expr) -> Expr:
+    """The value of the variable of an unrolled loop as an expression."""
+    return integer_of(value) if isinstance(value, int) else value
 
 
 def _constant(values: tuple[int | None, ...]) -> TypeGuard[tuple[int, ...]]:
@@ -270,114 +368,15 @@ class ProcedureCandidate:
         return f"{self.module}::{self.name}"
 
 
-# What a kind or other INTEGER constant expression can be given as: its syntax, a name or a value.
-_KindValue = Base | str | int
-
-
-class _KindScope:
-    """Resolve declared INTEGER constants lazily under the supported ABI model.
-
-    Unsupported, unrelated module declarations must not make a selected routine
-    fail. In particular, an arbitrary variable named ``knd`` is never assumed to
-    mean double precision.
-    """
-
-    intrinsic_kinds = {"iso_fortran_env": {"int32": 4, "int64": 8, "real32": 4, "real64": 8},
-                       "iso_c_binding": {"c_float": 4, "c_double": 8}}
-
-    def __init__(self, specification: Base | None = None, parent: _KindScope | None = None):
-        self.parent = parent
-        # The names a specification imports or declares, each with its value or expression if it is a default
-        # INTEGER constant, else None.
-        self.values: dict[str, _KindValue | None] = {}
-        for node in getattr(specification, "content", ()):
-            if type(node).__name__ == "Use_Stmt":
-                self.values.update((name, item[2]) for name, item in _intrinsic_kind_imports(node).items())
-            elif type(node).__name__ == "Type_Declaration_Stmt":
-                dtype, attributes, entities = node.items
-                parameter = any(str(item).upper() == "PARAMETER" for item in getattr(attributes, "items", ()))
-                default_integer = type(dtype).__name__ == "Intrinsic_Type_Spec" and dtype.items == ("INTEGER", None)
-                for entity in entities.items:
-                    name, dimensions, length, initializer = entity.items
-                    value = None
-                    if parameter and default_integer and dimensions is None and length is None and initializer:
-                        value = initializer.items[1]
-                    self.values[str(name).lower()] = value
-
-    def has_constant(self, name: str) -> bool:
-        if name in self.values:
-            return self.values[name] is not None
-        return self.parent is not None and self.parent.has_constant(name)
-
-    def integer(self, node: _KindValue, location: SourceLocation, active: frozenset[str] = frozenset()) -> int:
-        kind = type(node).__name__
-        if isinstance(node, int):
-            return node
-        if kind == "Name" or isinstance(node, str):
-            name = str(node).lower()
-            if name.isdigit():
-                return int(name)
-            if name in active:
-                raise CompilationError(f"cyclic kind parameter {name}", location)
-            if name in self.values:
-                value = self.values[name]
-                if value is not None:
-                    return self.integer(value, location, active | {name})
-            elif self.parent is not None:
-                return self.parent.integer(node, location, active)
-            raise CompilationError(f"unresolved INTEGER kind parameter {name}", location)
-        if kind == "Int_Literal_Constant" and node.items[1] is None:
-            return int(node.items[0])
-        if kind == "Parenthesis":
-            return self.integer(node.items[1], location, active)
-        if kind == "Intrinsic_Function_Reference":
-            name, arguments = node.items
-            args = getattr(arguments, "items", ())
-            if str(name).upper() == "KIND" and len(args) == 1:
-                argument = args[0]
-                if type(argument).__name__ == "Actual_Arg_Spec" and str(argument.items[0]).lower() == "x":
-                    argument = argument.items[1]
-                if type(argument).__name__ in {
-                    "Real_Literal_Constant",
-                    "Int_Literal_Constant",
-                    "Logical_Literal_Constant",
-                }:
-                    value, selector = argument.items
-                    return (
-                        self.integer(selector, location, active)
-                        if selector is not None
-                        else (8 if type(argument).__name__ == "Real_Literal_Constant" and "d" in value.lower() else 4)
-                    )
-        items = getattr(node, "items", ())
-        if len(items) == 2 and str(items[0]) in {"+", "-"}:
-            operand = Literal(str(self.integer(items[1], location, active)), ScalarType.INTEGER)
-            value = constant_integer(Unary(str(items[0]), operand), location)
-            if value is not None:
-                return value
-        if len(items) == 3 and str(items[1]) in {"+", "-", "*", "/"}:
-            left = Literal(str(self.integer(items[0], location, active)), ScalarType.INTEGER)
-            right = Literal(str(self.integer(items[2], location, active)), ScalarType.INTEGER)
-            value = constant_integer(Binary(str(items[1]), left, right), location)
-            if value is not None:
-                return value
-        raise CompilationError(f"unsupported INTEGER kind constant {node}", location)
-
-    def real_type(self, selector: _KindValue, location: SourceLocation) -> ScalarType:
-        value = self.integer(selector, location)
-        if value not in {4, 8}:
-            raise CompilationError(f"unsupported REAL kind {value}; supported kinds are 4 and 8", location)
-        return ScalarType.REAL32 if value == 4 else ScalarType.REAL
-
-
 class _Lowerer:
     def __init__(self, path: str | Path):
         self.path = str(path)
         self.symbols: list[Symbol] = []
         self.routines: dict[tuple[str, str], _Routine] = {}
         self.routine_nodes: dict[tuple[str, str], tuple[str, Base]] = {}
-        self.module_kinds: dict[str, _KindScope] = {}
+        self.module_kinds: dict[str, KindScope] = {}
         self.annotated: set[tuple[str, str]] = set()
-        self.active_kinds = _KindScope()
+        self.active_kinds = KindScope()
         self.parents: dict[tuple[str, str], tuple[str, str] | None] = {}
         self.active_frames: list[_Frame] = []
         # Elements of private arrays that are read-only while an inlined call runs: passed to a dummy without
@@ -397,7 +396,7 @@ class _Lowerer:
         self.requires_numerical_environment = False
 
     def location(self, node: Base, stack: tuple[str, ...] = ()) -> SourceLocation:
-        for child in walk(node):
+        for child in _walked(node):
             span = getattr(getattr(child, "item", None), "span", None)
             if span:
                 return SourceLocation(self.path, span[0], stack)
@@ -415,29 +414,21 @@ class _Lowerer:
         return CompilationError(message, self.location(node, stack))
 
     def discover(self, tree: Base) -> None:
-        for module in (node for node in walk(tree) if type(node).__name__ == "Module"):
-            module_statement = next(child for child in module.content if type(child).__name__ == "Module_Stmt")
-            module_name = str(module_statement.items[1])
-            specification = next(
-                (child for child in module.content if type(child).__name__ == "Specification_Part"), None
-            )
-            self.module_kinds[module_name.lower()] = _KindScope(specification)
-            for part in module.content:
-                if type(part).__name__ != "Module_Subprogram_Part":
+        for module in (node for node in children_of(tree) if kind_of(node) == "Module"):
+            module_name = str(required_part(module, "Module_Stmt").items[1])
+            self.module_kinds[module_name.lower()] = KindScope(part_of(module, "Specification_Part"))
+            for subprogram in children_of(part_of(module, "Module_Subprogram_Part")):
+                if kind_of(subprogram) not in _SUBPROGRAMS:
                     continue
-                for subroutine in part.content:
-                    if type(subroutine).__name__ not in {"Subroutine_Subprogram", "Function_Subprogram"}:
-                        continue
-                    annotated = any(
-                        type(child).__name__ == "Comment" and str(child).strip().lower() == "! kernel"
-                        for child in subroutine.content
-                    )
-                    self.register_routine(subroutine, module_name, None, annotated)
+                annotated = any(
+                    kind_of(child) == "Comment" and str(child).strip().lower() == "! kernel"
+                    for child in subprogram.content
+                )
+                self.register_routine(subprogram, module_name, None, annotated)
 
     def register_routine(self, node: Base, module: str, parent: tuple[str, str] | None,
                          annotated: bool = False) -> None:
-        statement = next(child for child in node.content
-                         if type(child).__name__ in {"Subroutine_Stmt", "Function_Stmt"})
+        statement = _heading(node)
         name = str(statement.items[1]).lower()
         key = (module.lower(), (parent[1] + "::" if parent else "") + name)
         if key in self.routine_nodes:
@@ -446,11 +437,9 @@ class _Lowerer:
         self.parents[key] = parent
         if annotated:
             self.annotated.add(key)
-        for part in node.content:
-            if type(part).__name__ == "Internal_Subprogram_Part":
-                for child in part.content:
-                    if type(child).__name__ in {"Subroutine_Subprogram", "Function_Subprogram"}:
-                        self.register_routine(child, module, key)
+        for child in children_of(part_of(node, "Internal_Subprogram_Part")):
+            if kind_of(child) in _SUBPROGRAMS:
+                self.register_routine(child, module, key)
 
     def resolve_routine(self, key: tuple[str, str], provenance: tuple[str, ...] = ()) -> _Routine:
         if key not in self.routines:
@@ -465,10 +454,9 @@ class _Lowerer:
         return self.routines[key]
 
     def routine(self, node: Base, module: str, key: tuple[str, str]) -> _Routine:
-        statement = next(child for child in node.content
-                         if type(child).__name__ in {"Subroutine_Stmt", "Function_Stmt"})
+        statement = _heading(node)
         prefix, name, argument_list, suffix = statement.items
-        function = type(statement).__name__ == "Function_Stmt"
+        function = kind_of(statement) == "Function_Stmt"
         result_name = None
         if function:
             result_name = str(suffix.items[0]).lower() if suffix is not None and suffix.items[0] else str(name).lower()
@@ -477,7 +465,7 @@ class _Lowerer:
         elif suffix is not None:
             raise self.error("BIND and other subroutine suffixes are unsupported", statement)
         result_type = next((value for value in getattr(prefix, "items", ())
-                            if type(value).__name__ == "Intrinsic_Type_Spec"), None)
+                            if kind_of(value) == "Intrinsic_Type_Spec"), None)
         if prefix is not None and any(str(value).upper() not in {"PURE", "RECURSIVE"}
                                       and value is not result_type for value in prefix.items):
             raise self.error(f"unsupported subroutine prefix {prefix}", statement)
@@ -486,12 +474,12 @@ class _Lowerer:
             raise self.error("duplicate dummy argument names", statement)
         declarations: list[_Declaration] = []
         execution: tuple[Base, ...] = ()
-        specification = next((child for child in node.content if type(child).__name__ == "Specification_Part"), None)
+        specification = part_of(node, "Specification_Part")
         parent = self.parents[key]
         parent_kinds = self.resolve_routine(parent).kinds if parent else self.module_kinds[module.lower()]
-        kinds = _KindScope(specification, parent_kinds)
+        kinds = KindScope(specification, parent_kinds)
         for child in node.content:
-            kind = type(child).__name__
+            kind = kind_of(child)
             if kind == "Specification_Part":
                 declarations.extend(self.specification(child, set(arguments), kinds))
             elif kind == "Execution_Part":
@@ -510,28 +498,22 @@ class _Lowerer:
         if result_name is not None and result_name not in names:
             if result_type is None:
                 raise self.error("function result requires an explicit scalar declaration", statement)
-            type_name, selector = result_type.items
-            if str(type_name).upper() == "REAL":
-                dtype = ScalarType.REAL32 if selector is None else kinds.real_type(selector.items[1], self.location(statement))
-            elif str(type_name).upper() == "DOUBLE PRECISION" and selector is None:
-                dtype = ScalarType.REAL
-            elif str(type_name).upper() in {"INTEGER", "LOGICAL"} and selector is None:
-                dtype = ScalarType.INTEGER if str(type_name).upper() == "INTEGER" else ScalarType.LOGICAL
-            else:
+            dtype = scalar_type(result_type, kinds, self.location(statement))
+            if dtype is None:
                 raise self.error("unsupported function result type", statement)
             declarations.append(_Declaration(result_name, dtype, 0, None, self.location(statement), result_name))
         return _Routine(str(name), module, arguments, tuple(declarations), execution,
                         self.location(statement), kinds, key, parent, result_name,
                         any(str(value).upper() == "PURE" for value in getattr(prefix, "items", ())))
 
-    def specification(self, node: Base, arguments: set[str], kinds: _KindScope) -> list[_Declaration]:
+    def specification(self, node: Base, arguments: set[str], kinds: KindScope) -> list[_Declaration]:
         declarations: list[_Declaration] = []
         for child in node.content:
-            kind = type(child).__name__
+            kind = kind_of(child)
             if kind == "Type_Declaration_Stmt":
                 type_node, attributes, entities = child.items
                 if (
-                    type(type_node).__name__ == "Intrinsic_Type_Spec"
+                    kind_of(type_node) == "Intrinsic_Type_Spec"
                     and type_node.items == ("INTEGER", None)
                     and tuple(str(item).upper() for item in getattr(attributes, "items", ())) == ("PARAMETER",)
                     and all(entity.items[1] is None and entity.items[3] is not None for entity in entities.items)
@@ -540,45 +522,38 @@ class _Lowerer:
                         raise self.error("dummy arguments cannot be PARAMETER constants", child)
                     continue
                 declarations.extend(self.declaration(child, arguments, kinds))
-            elif kind == "Use_Stmt" and str(child.items[2]).lower() in {
-                *_KindScope.intrinsic_kinds, "ieee_arithmetic", "ieee_exceptions"
-            }:
-                if str(child.items[0]).upper() == "NON_INTRINSIC":
+            elif kind == "Use_Stmt" and (use := use_statement(child)).module in {*INTRINSIC_KINDS, *IEEE_MODULES}:
+                if use.nature == "non_intrinsic":
                     raise self.error("non-intrinsic module imports are unsupported", child)
             elif kind == "Implicit_Part":
                 for item in child.content:
-                    if type(item).__name__ == "Comment":
+                    if kind_of(item) == "Comment":
                         continue
-                    if type(item).__name__ != "Implicit_Stmt" or str(item).strip().upper() != "IMPLICIT NONE":
+                    if kind_of(item) != "Implicit_Stmt" or str(item).strip().upper() != "IMPLICIT NONE":
                         raise self.error("only IMPLICIT NONE is supported", item)
             elif kind != "Comment":
                 raise self.error(f"unsupported specification statement {kind}: {child}", child)
         return declarations
 
-    def declaration(self, node: Base, arguments: set[str], kinds: _KindScope) -> list[_Declaration]:
+    def declaration(self, node: Base, arguments: set[str], kinds: KindScope) -> list[_Declaration]:
         type_node, attributes, entities = node.items
-        if type(type_node).__name__ != "Intrinsic_Type_Spec":
+        if kind_of(type_node) != "Intrinsic_Type_Spec":
             raise self.error("only INTEGER, LOGICAL, and REAL declarations are supported", node)
-        type_name, selector = type_node.items
-        if str(type_name).upper() == "INTEGER" and selector is None:
-            dtype = ScalarType.INTEGER
-        elif str(type_name).upper() == "LOGICAL" and selector is None:
-            dtype = ScalarType.LOGICAL
-        elif str(type_name).upper() == "REAL" and selector is None:
-            dtype = ScalarType.REAL32
-        elif str(type_name).upper() == "REAL" and selector is not None and type(selector).__name__ == "Kind_Selector":
-            dtype = kinds.real_type(selector.items[1], self.location(node))
-        elif str(type_name).upper() == "DOUBLE PRECISION" and selector is None:
-            dtype = ScalarType.REAL
-        else:
+        dtype = scalar_type(type_node, kinds, self.location(node))
+        if dtype is None:
             raise self.error("only default INTEGER, LOGICAL, and REAL kinds 4 and 8 are supported", node)
+        declared = self.declared(node, dtype, attributes)
+        return [self.entity(node, entity, declared, arguments, kinds) for entity in entities.items]
+
+    def declared(self, node: Base, dtype: ScalarType, attributes: Base | None) -> _Declared:
+        """What the attributes of a type declaration statement say of its entities."""
         intent: str | None = None
         dimensions = None
         contiguous = False
         parameter = False
         by_value = False
         for attribute in attributes.items if attributes is not None else ():
-            kind = type(attribute).__name__
+            kind = kind_of(attribute)
             if kind == "Intent_Attr_Spec":
                 if intent is not None:
                     raise self.error("duplicate INTENT attributes", node)
@@ -597,68 +572,71 @@ class _Lowerer:
                 by_value = True
             else:
                 raise self.error(f"unsupported declaration attribute {attribute}", node)
-        result: list[_Declaration] = []
-        for entity in entities.items:
-            name_node, entity_dimensions, length, initializer = entity.items
-            name = str(name_node).lower()
-            if length is not None or (initializer is not None and not parameter):
-                raise self.error(
-                    "initialized variables, PARAMETER declarations, and character lengths are unsupported", node
-                )
-            if dimensions is not None and entity_dimensions is not None:
-                raise self.error(f"duplicate array dimensions for {name}", node)
-            shape = entity_dimensions if entity_dimensions is not None else dimensions
-            rank = 0
-            bounds: tuple[tuple[int, int], ...] = ()
-            if shape is not None:
-                rank = len(shape.items)
-                if dtype is ScalarType.LOGICAL:
-                    raise self.error("LOGICAL arrays are unsupported", node)
-                if type(shape).__name__ == "Explicit_Shape_Spec_List":
-                    bounds = tuple((1 if item.items[0] is None else kinds.integer(item.items[0], self.location(node)),
-                                    kinds.integer(item.items[1], self.location(node))) for item in shape.items)
-                    count = 1
-                    for lower, upper in bounds:
-                        count *= max(0, upper - lower + 1)
-                    if count > SCALARIZED_ELEMENTS:
-                        raise self.error(f"private fixed array exceeds the {SCALARIZED_ELEMENTS}-element scalarization budget", node)
-                elif type(shape).__name__ != "Assumed_Shape_Spec_List" or any(
-                    value.items != (None, None) for value in shape.items
-                ):
-                    raise self.error("arrays require assumed shape ':' or bounded constant explicit shape", node)
-                elif name not in arguments:
-                    raise self.error(f"local arrays are unsupported: {name}", node)
-            elif contiguous:
-                raise self.error("CONTIGUOUS requires an array", node)
-            entity_intent = intent
-            if name in arguments:
-                # Unspecified array intent conservatively preserves both the
-                # input and output storage. Scalar dummies remain value inputs;
-                # any attempted write is diagnosed during lowering.
-                if entity_intent is None:
-                    entity_intent = "inout" if rank else "in"
-            elif intent is not None:
-                raise self.error(f"INTENT is only valid for dummy arguments: {name}", node)
-            if parameter and (name in arguments or initializer is None or rank and (rank != 1 or not bounds)):
-                raise self.error("PARAMETER declarations require initialized scalars or bounded rank-one vectors", node)
-            if by_value and (name not in arguments or rank or entity_intent != "in"):
-                raise self.error("VALUE currently requires a read-only scalar dummy", node)
-            result.append(
-                _Declaration(
-                    name,
-                    dtype,
-                    rank,
-                    entity_intent,
-                    self.location(node),
-                    str(name_node),
-                    name in arguments and intent is None,
-                    bounds,
-                    initializer.items[1] if initializer else None,
-                    parameter,
-                    by_value,
-                )
+        return _Declared(dtype, intent, dimensions, contiguous, parameter, by_value)
+
+    def entity(self, node: Base, entity: Base, declared: _Declared, arguments: set[str],
+               kinds: KindScope) -> _Declaration:
+        """The declaration of one entity of a type declaration statement."""
+        name_node, entity_dimensions, length, initializer = entity.items
+        name = str(name_node).lower()
+        if length is not None or (initializer is not None and not declared.parameter):
+            raise self.error(
+                "initialized variables, PARAMETER declarations, and character lengths are unsupported", node
             )
-        return result
+        if declared.dimensions is not None and entity_dimensions is not None:
+            raise self.error(f"duplicate array dimensions for {name}", node)
+        shape = entity_dimensions if entity_dimensions is not None else declared.dimensions
+        rank = 0
+        bounds: tuple[tuple[int, int], ...] = ()
+        if shape is not None:
+            rank = len(shape.items)
+            if declared.dtype is ScalarType.LOGICAL:
+                raise self.error("LOGICAL arrays are unsupported", node)
+            if kind_of(shape) == "Explicit_Shape_Spec_List":
+                bounds = self.fixed_bounds(node, shape, kinds)
+            elif kind_of(shape) != "Assumed_Shape_Spec_List" or any(
+                value.items != (None, None) for value in shape.items
+            ):
+                raise self.error("arrays require assumed shape ':' or bounded constant explicit shape", node)
+            elif name not in arguments:
+                raise self.error(f"local arrays are unsupported: {name}", node)
+        elif declared.contiguous:
+            raise self.error("CONTIGUOUS requires an array", node)
+        entity_intent = declared.intent
+        if name in arguments:
+            # Unspecified array intent conservatively preserves both the
+            # input and output storage. Scalar dummies remain value inputs;
+            # any attempted write is diagnosed during lowering.
+            if entity_intent is None:
+                entity_intent = "inout" if rank else "in"
+        elif declared.intent is not None:
+            raise self.error(f"INTENT is only valid for dummy arguments: {name}", node)
+        if declared.parameter and (name in arguments or initializer is None or rank and (rank != 1 or not bounds)):
+            raise self.error("PARAMETER declarations require initialized scalars or bounded rank-one vectors", node)
+        if declared.by_value and (name not in arguments or rank or entity_intent != "in"):
+            raise self.error("VALUE currently requires a read-only scalar dummy", node)
+        return _Declaration(
+            name,
+            declared.dtype,
+            rank,
+            entity_intent,
+            self.location(node),
+            str(name_node),
+            name in arguments and declared.intent is None,
+            bounds,
+            initializer.items[1] if initializer else None,
+            declared.parameter,
+            declared.by_value,
+        )
+
+    def fixed_bounds(self, node: Base, shape: Base, kinds: KindScope) -> tuple[tuple[int, int], ...]:
+        """The constant bounds of an array of explicit shape, which is small enough to be scalars."""
+        bounds = tuple((1 if item.items[0] is None else kinds.integer(item.items[0], self.location(node)),
+                        kinds.integer(item.items[1], self.location(node))) for item in shape.items)
+        if _size(bounds) > SCALARIZED_ELEMENTS:
+            raise self.error(f"private fixed array exceeds the {SCALARIZED_ELEMENTS}-element scalarization budget",
+                             node)
+        return bounds
 
     def selected_element(self, symbol: _PrivateArray, index: Expr, location: SourceLocation) -> Reference:
         """The element of a private vector at a run-time index, as a chain of comparisons with each index.
@@ -671,7 +649,7 @@ class _Lowerer:
         self.pending.append(Assignment(Reference(index_symbol), index, location))
         selected = Block((Assignment(Reference(value_symbol), Reference(symbol.element((upper,), location)), location),))
         for position in range(upper - 1, lower - 1, -1):
-            selected = Block((If(Binary("==", Reference(index_symbol), Literal(str(position), ScalarType.INTEGER)),
+            selected = Block((If(Binary("==", Reference(index_symbol), integer_of(position)),
                                  Block((Assignment(Reference(value_symbol), Reference(symbol.element((position,), location)),
                                                    location),)), selected, location),))
         self.pending.extend(selected.statements)
@@ -679,15 +657,12 @@ class _Lowerer:
 
     def private_array(self, declaration: _Declaration) -> _PrivateArray:
         """A fixed array of the declaration's bounds, as one scalar per element."""
-        count = 1
-        for lower, upper in declaration.bounds:
-            count *= max(0, upper - lower + 1)
         group_id = self.private_array_groups
         self.private_array_groups += 1
         elements = tuple(self.new_symbol(replace(declaration, spelling=f"{declaration.spelling}_{index}",
                                                  rank=0, intent=None),
                                          private_array_origin=PrivateArrayOrigin(group_id, declaration.bounds, index))
-                         for index in range(count))
+                         for index in range(_size(declaration.bounds)))
         return _PrivateArray(declaration.name, declaration.dtype, declaration.bounds, elements)
 
     def new_symbol(self, declaration: _Declaration, parameter: bool = False,
@@ -722,71 +697,82 @@ class _Lowerer:
         active_iterators: frozenset[Symbol],
     ) -> Block:
         key = "::".join(routine.key)
-        if key in ancestors:
-            raise CompilationError("recursive kernel calls are unsupported", routine.location)
         if len(ancestors) >= _HELPER_DEPTH or self.inline_calls >= _HELPER_CALLS:
             raise CompilationError("numerical helper depth/call budget exhausted", routine.location)
         self.inline_calls += 1
         bindings: dict[str, _Storage] = dict(parameters)
         declarations = {declaration.name: declaration for declaration in routine.declarations}
         if routine.parent is not None:
-            host = next((frame for frame in reversed(self.active_frames) if frame[0].key == routine.parent), None)
+            host = next((frame for frame in reversed(self.active_frames) if frame.routine.key == routine.parent), None)
             if host is None:
                 raise CompilationError("internal helper requires its lexical host activation", routine.location)
-            bindings = {**host[1], **bindings}
+            bindings = {**host.bindings, **bindings}
             declarations = {**{name: replace(value, intent="in") if routine.pure else value
-                                for name, value in host[2].items()}, **declarations}
+                                for name, value in host.declarations.items()}, **declarations}
         for declaration in routine.declarations:
             if declaration.name not in parameters:
-                if declaration.constant and declaration.rank:
-                    bindings[declaration.name] = _ConstantArray(declaration.name, declaration.dtype,
-                                                                 declaration.bounds, ())
-                elif declaration.bounds:
-                    bindings[declaration.name] = self.private_array(declaration)
-                else:
-                    bindings[declaration.name] = self.new_symbol(declaration)
+                bindings[declaration.name] = self.local_storage(declaration)
         previous_kinds = self.active_kinds
         self.active_kinds = routine.kinds
-        frame = (routine, bindings, declarations, (*ancestors, key), provenance, active_iterators)
+        frame = _Frame(routine, bindings, declarations, (*ancestors, key), provenance, active_iterators)
         self.active_frames.append(frame)
         try:
-            initializers: list[Statement] = []
-            for declaration in routine.declarations:
-                if declaration.initializer is not None:
-                    previous_constant = self.constant_initialization
-                    self.constant_initialization = declaration.constant
-                    try:
-                        value, prelude = self.evaluated(declaration.initializer, bindings, declaration.location)
-                    finally:
-                        self.constant_initialization = previous_constant
-                    if declaration.rank:
-                        constant = bindings[declaration.name]
-                        count = max(0, declaration.bounds[0][1] - declaration.bounds[0][0] + 1)
-                        values = value.elements if isinstance(value, _FixedVector) else (value,) * count
-                        if len(values) != count:
-                            raise CompilationError("PARAMETER vector initializer extent differs from its declaration",
-                                                   declaration.location)
-                        constant_symbols = {bindings[name] for name, item in declarations.items()
-                                            if item.constant and isinstance(bindings.get(name), Symbol)}
-                        if prelude or any(isinstance(item, (ArrayAccess, Size)) or
-                                          isinstance(item, Reference) and item.symbol not in constant_symbols
-                                          for expression in values for item in walk_expr(expression)):
-                            raise CompilationError("PARAMETER vector requires immutable constant expressions",
-                                                   declaration.location)
-                        bindings[declaration.name] = replace(constant, elements=tuple(
-                            self.convert(expression, declaration.dtype, declaration.location) for expression in values))
-                        continue
-                    if isinstance(value, _FixedVector):
-                        raise CompilationError("scalar PARAMETER initializer requires a scalar expression", declaration.location)
-                    initializers.extend(prelude)
-                    initializers.append(Assignment(Reference(bindings[declaration.name]), value, declaration.location))
-            body = self.block(
-                routine.execution, routine, bindings, declarations, (*ancestors, key), provenance, active_iterators
-            )
+            initializers = self.initializers(frame)
+            body = self.block(routine.execution, frame)
             return Block(tuple(initializers) + body.statements)
         finally:
             self.active_frames.pop()
             self.active_kinds = previous_kinds
+
+    def local_storage(self, declaration: _Declaration) -> _Storage:
+        """What a name that a routine declares for itself stands for while the routine is inlined."""
+        if declaration.constant and declaration.rank:
+            # The elements come with the initializer.
+            return _ConstantArray(declaration.name, declaration.dtype, declaration.bounds, ())
+        if declaration.bounds:
+            return self.private_array(declaration)
+        return self.new_symbol(declaration)
+
+    def initializers(self, frame: _Frame) -> list[Statement]:
+        """The assignments that give a routine's scalar constants their values; its constant vectors get theirs."""
+        initializers: list[Statement] = []
+        for declaration in frame.routine.declarations:
+            if declaration.initializer is None:
+                continue
+            previous_constant = self.constant_initialization
+            self.constant_initialization = declaration.constant
+            try:
+                value, prelude = self.evaluated(declaration.initializer, frame.bindings, declaration.location)
+            finally:
+                self.constant_initialization = previous_constant
+            if declaration.rank:
+                frame.bindings[declaration.name] = self.constant_vector(declaration, value, prelude, frame)
+                continue
+            if isinstance(value, _FixedVector):
+                raise CompilationError("scalar PARAMETER initializer requires a scalar expression", declaration.location)
+            initializers.extend(prelude)
+            initializers.append(Assignment(Reference(frame.bindings[declaration.name]), value, declaration.location))
+        return initializers
+
+    def constant_vector(self, declaration: _Declaration, value: _Value, prelude: tuple[Statement, ...],
+                        frame: _Frame) -> _ConstantArray:
+        """A PARAMETER vector with the elements its initializer gives it, each a constant expression."""
+        bindings = frame.bindings
+        constant = bindings[declaration.name]
+        count = _extents(declaration.bounds)[0]
+        values = value.elements if isinstance(value, _FixedVector) else (value,) * count
+        if len(values) != count:
+            raise CompilationError("PARAMETER vector initializer extent differs from its declaration",
+                                   declaration.location)
+        constant_symbols = {bindings[name] for name, item in frame.declarations.items()
+                            if item.constant and isinstance(bindings.get(name), Symbol)}
+        if prelude or any(isinstance(item, (ArrayAccess, Size)) or
+                          isinstance(item, Reference) and item.symbol not in constant_symbols
+                          for expression in values for item in walk_expr(expression)):
+            raise CompilationError("PARAMETER vector requires immutable constant expressions",
+                                   declaration.location)
+        return replace(constant, elements=tuple(
+            self.convert(expression, declaration.dtype, declaration.location) for expression in values))
 
     def evaluated(
         self, node: Base, bindings: Mapping[str, _Storage], location: SourceLocation
@@ -800,219 +786,217 @@ class _Lowerer:
         finally:
             self.pending = previous
 
-    def block(
-        self,
-        nodes: Sequence[Base],
-        routine: _Routine,
-        bindings: Mapping[str, _Storage],
-        declarations: Mapping[str, _Declaration],
-        ancestors: tuple[str, ...],
-        provenance: tuple[str, ...],
-        active_iterators: frozenset[Symbol],
-    ) -> Block:
+    def stored(self, value: Expr, dtype: ScalarType, location: SourceLocation, prefix: str,
+               statements: list[Statement]) -> Reference:
+        """A temporary that one more of the statements gives the value, to read in the value's place."""
+        symbol = self.temporary(dtype, location, prefix)
+        statements.append(Assignment(Reference(symbol), value, location))
+        return Reference(symbol)
+
+    def block(self, nodes: Sequence[Base], frame: _Frame) -> Block:
         statements: list[Statement] = []
         for node in nodes:
-            kind = type(node).__name__
+            kind = kind_of(node)
             if kind in {"Comment", "Continue_Stmt"}:
                 continue
-            location = self.location(node, provenance)
+            location = self.location(node, frame.provenance)
             if kind == "Assignment_Stmt":
-                target_node, _, value_node = node.items
-                self.target_node = id(target_node)
-                try:
-                    target, target_prelude = self.evaluated(target_node, bindings, location)
-                finally:
-                    self.target_node = None
-                targets = target.elements if isinstance(target, _FixedVector) else (target,)
-                if not _assignable(targets):
-                    raise CompilationError("assignment targets must be scalar variables or array elements", location)
-                name = str(target_node if type(target_node).__name__ == "Name" else target_node.items[0]).lower()
-                if declarations[name].intent == "in" or declarations[name].constant or any(
-                        item.symbol.intent == "in" or item.symbol in self.read_only for item in targets):
-                    raise CompilationError(f"cannot write INTENT(IN) variable {name}", location)
-                if any(item.symbol in active_iterators for item in targets):
-                    raise CompilationError(f"cannot modify active loop iterator {name}", location)
-                value, value_prelude = self.evaluated(value_node, bindings, location)
-                if (self.dtype(target) is ScalarType.LOGICAL) != (self.dtype(value) is ScalarType.LOGICAL):
-                    raise CompilationError("assignment requires compatible logical or numeric types", location)
-                statements.extend(target_prelude)
-                statements.extend(value_prelude)
-                if isinstance(target, _FixedVector):
-                    if ((not isinstance(value, _FixedVector) and self.has_floating_value(value))
-                            or self.has_floating_work((*target_prelude, *value_prelude))):
-                        self.requires_numerical_environment = True
-                    if isinstance(value, _FixedVector):
-                        if len(target.elements) != len(value.elements):
-                            raise CompilationError("array assignment vector extents differ", location)
-                        # Fortran evaluates all RHS values before defining any
-                        # overlapping LHS element, including kind conversions.
-                        snapshots: list[Reference] = []
-                        for expression in value.elements:
-                            symbol = self.temporary(self.dtype(target), location, "fort_snapshot")
-                            statements.append(Assignment(Reference(symbol), expression, location))
-                            snapshots.append(Reference(symbol))
-                    else:
-                        symbol = self.temporary(self.dtype(target), location, "fort_broadcast")
-                        statements.append(Assignment(Reference(symbol), value, location))
-                        snapshots = [Reference(symbol)] * len(target.elements)
-                    statements.extend(Assignment(destination, expression, location)
-                                      for destination, expression in zip(targets, snapshots, strict=True))
-                elif isinstance(value, _FixedVector):
-                    raise CompilationError("scalar assignment requires a scalar expression", location)
-                else:
-                    statements.append(Assignment(targets[0], value, location))
-            elif kind in {"If_Stmt", "If_Construct"}:
-
-                def lower_branch(children: Iterable[Base]) -> Block:
-                    return self.block(
-                        tuple(children), routine, bindings, declarations, ancestors, provenance, active_iterators
-                    )
-
-                if kind == "If_Stmt":
-                    condition, prelude = self.evaluated(node.items[0], bindings, location)
-                    then_body = lower_branch((node.items[1],))
-                    else_body = Block(())
-                else:
-                    branches: list[tuple[Base, Block]] = []
-                    children: list[Base] = []
-                    branch_nodes = list(node.content)
-                    # fparser can attach a preceding ordinary comment to the
-                    # construct. It is not the IF header or an executable arm.
-                    while branch_nodes and type(branch_nodes[0]).__name__ == "Comment":
-                        lower_branch((branch_nodes.pop(0),))
-                    if not branch_nodes or type(branch_nodes[0]).__name__ != "If_Then_Stmt":
-                        raise CompilationError("IF construct has no original header", location)
-                    header = branch_nodes[0]
-                    for child in branch_nodes[1:]:
-                        child_kind = type(child).__name__
-                        if child_kind in {"Else_If_Stmt", "Else_Stmt", "End_If_Stmt"}:
-                            branches.append((header, lower_branch(children)))
-                            header, children = child, []
-                        else:
-                            children.append(child)
-                    else_body = Block(())
-                    for header, branch_body in reversed(branches):
-                        if type(header).__name__ == "Else_Stmt":
-                            else_body = branch_body
-                            continue
-                        branch_location = self.location(header, provenance)
-                        condition, prelude = self.evaluated(header.items[0], bindings, branch_location)
-                        if isinstance(condition, _FixedVector) or self.dtype(condition) is not ScalarType.LOGICAL:
-                            raise CompilationError("IF condition must be LOGICAL", branch_location)
-                        then_body = branch_body
-                        else_body = Block(prelude + (If(condition, then_body, else_body, branch_location),))
-                    statements.extend(else_body.statements)
-                    continue
-                if isinstance(condition, _FixedVector) or self.dtype(condition) is not ScalarType.LOGICAL:
-                    raise CompilationError("IF condition must be LOGICAL", location)
-                statements.extend(prelude)
-                statements.append(If(condition, then_body, else_body, location))
+                statements.extend(self.assignment(node, frame, location))
+            elif kind == "If_Stmt":
+                statements.extend(self.if_statement(node, frame, location))
+            elif kind == "If_Construct":
+                statements.extend(self.if_construct(node, frame, location))
             elif kind == "Block_Nonlabel_Do_Construct":
-                loop_nodes = [child for child in node.content if type(child).__name__ != "Comment"]
-                header = loop_nodes[0]
-                location = self.location(header, provenance)
-                if type(header).__name__ != "Nonlabel_Do_Stmt":
-                    raise CompilationError("only nonlabel counted DO loops are supported", location)
-                control = header.items[1]
-                if (
-                    control is None
-                    or control.items[0] is not None
-                    or control.items[1] is None
-                    or any(value is not None for value in control.items[2:])
-                ):
-                    raise CompilationError("only counted DO loops are supported", location)
-                iterator_node, ranges = control.items[1]
-                iterator = self.lookup(iterator_node, bindings, location)
-                if isinstance(iterator, _BoundedArray) or iterator.rank or iterator.dtype != ScalarType.INTEGER:
-                    raise CompilationError("loop iterators must be INTEGER scalars", location)
-                if iterator.intent == "in" or declarations[str(iterator_node).lower()].intent == "in":
-                    raise CompilationError("loop iterators must be writable local INTEGER scalars", location)
-                if iterator in active_iterators:
-                    raise CompilationError("nested loops cannot reuse an active iterator", location)
-                step: _Value | int = 1
-                if len(ranges) == 3:
-                    step, prelude = self.evaluated(ranges[2], bindings, location)
-                    statements.extend(prelude)
-                    if isinstance(step, _FixedVector) or self.dtype(step) != ScalarType.INTEGER:
-                        raise CompilationError("loop strides must be INTEGER expressions", location)
-                    constant = step
-                    while isinstance(constant, Unary):
-                        constant = constant.operand
-                    if isinstance(constant, Literal) and int(constant.value) == 0:
-                        raise CompilationError("loop stride must not be zero", location)
-                lower, prelude = self.evaluated(ranges[0], bindings, location)
-                statements.extend(prelude)
-                upper, prelude = self.evaluated(ranges[1], bindings, location)
-                statements.extend(prelude)
-                if (isinstance(lower, _FixedVector) or isinstance(upper, _FixedVector)
-                        or any(self.dtype(value) != ScalarType.INTEGER for value in (lower, upper))):
-                    raise CompilationError("loop bounds must be INTEGER expressions", location)
-                private_index = _indexes_bounded(loop_nodes[1:-1], str(iterator_node).lower(), bindings)
-                if private_index:
-                    start, stop = constant_integer(lower, location), constant_integer(upper, location)
-                    stride = step if isinstance(step, int) else constant_integer(step, location)
-                    around = False
-                    if (start is None or stop is None) and stride:
-                        # A loop around a point of the loops it stands in, such as ``do ii = i-3, i+3``, has as
-                        # many iterations wherever the point is: its variable is the lower bound and a constant.
-                        point, first = self.integer_affine(lower, location)
-                        other, last = self.integer_affine(upper, location)
-                        if point and point == other and all(
-                                isinstance(term, Reference) and term.symbol in active_iterators for term in point):
-                            around, start, stop = True, first, last
-                    if start is None or stop is None or stride is None or stride == 0:
-                        raise CompilationError("private array indexing loops require bounded constant ranges", location)
-                    trip_count = max(0, (stop-start)//stride+1)
-                    if self.unrolled_iterations + trip_count > SCALARIZED_ELEMENTS:
-                        raise CompilationError("private array indexing loop exceeds the "
-                                               f"{SCALARIZED_ELEMENTS}-iteration unrolling budget", location)
-                    self.unrolled_iterations += trip_count
-                    integer_literal(str(start + trip_count*stride), location)
-
-                    def reached(ordinal: int, lower: Expr = lower, start: int = start, stride: int = stride,
-                                around: bool = around) -> int | Expr:
-                        if not around:
-                            return start + ordinal*stride
-                        return Binary("+", lower, Literal(str(ordinal*stride), ScalarType.INTEGER)) if ordinal else lower
-
-                    def written(value: int | Expr) -> Expr:
-                        return Literal(str(value), ScalarType.INTEGER) if isinstance(value, int) else value
-
-                    old_values = dict(self.unrolled_values)
-                    try:
-                        for ordinal in range(trip_count):
-                            value = reached(ordinal)
-                            statements.append(Assignment(Reference(iterator), written(value), location))
-                            self.unrolled_values[iterator] = value
-                            statements.extend(self.block(tuple(loop_nodes[1:-1]), routine, bindings, declarations,
-                                                         ancestors, provenance, active_iterators | {iterator}).statements)
-                    finally:
-                        self.unrolled_values = old_values
-                    statements.append(Assignment(Reference(iterator), written(reached(trip_count)), location))
-                    continue
-                body = self.block(
-                    tuple(loop_nodes[1:-1]),
-                    routine,
-                    bindings,
-                    declarations,
-                    ancestors,
-                    provenance,
-                    active_iterators | {iterator},
-                )
-                statements.append(Loop(iterator, lower, upper, body, location, step))
+                statements.extend(self.do_construct(node, frame))
             elif kind == "Call_Stmt":
-                name_node, argument_list = node.items
-                if type(name_node).__name__ != "Name":
-                    raise CompilationError("only direct calls to module subroutines are supported", location)
-                callee = self.call_target(str(name_node), routine, location)
-                if callee.result is not None:
-                    raise CompilationError("function used as a subroutine", location)
-                block, _ = self.call(callee, argument_list, bindings, declarations,
-                                     ancestors, provenance, active_iterators, location)
-                statements.extend(block.statements)
+                statements.extend(self.call_statement(node, frame, location))
             else:
                 raise CompilationError(f"unsupported execution construct {kind}: {node}", location)
         return Block(tuple(statements))
+
+    def assignment(self, node: Base, frame: _Frame, location: SourceLocation) -> list[Statement]:
+        target_node, _, value_node = node.items
+        self.target_node = id(target_node)
+        try:
+            target, target_prelude = self.evaluated(target_node, frame.bindings, location)
+        finally:
+            self.target_node = None
+        targets = target.elements if isinstance(target, _FixedVector) else (target,)
+        if not _assignable(targets):
+            raise CompilationError("assignment targets must be scalar variables or array elements", location)
+        name = str(target_node if kind_of(target_node) == "Name" else target_node.items[0]).lower()
+        if frame.declarations[name].intent == "in" or frame.declarations[name].constant or any(
+                item.symbol.intent == "in" or item.symbol in self.read_only for item in targets):
+            raise CompilationError(f"cannot write INTENT(IN) variable {name}", location)
+        if any(item.symbol in frame.active_iterators for item in targets):
+            raise CompilationError(f"cannot modify active loop iterator {name}", location)
+        value, value_prelude = self.evaluated(value_node, frame.bindings, location)
+        if (self.dtype(target) is ScalarType.LOGICAL) != (self.dtype(value) is ScalarType.LOGICAL):
+            raise CompilationError("assignment requires compatible logical or numeric types", location)
+        statements: list[Statement] = [*target_prelude, *value_prelude]
+        if isinstance(target, _FixedVector):
+            if ((not isinstance(value, _FixedVector) and self.has_floating_value(value))
+                    or self.has_floating_work((*target_prelude, *value_prelude))):
+                self.requires_numerical_environment = True
+            if isinstance(value, _FixedVector):
+                if len(target.elements) != len(value.elements):
+                    raise CompilationError("array assignment vector extents differ", location)
+                # Fortran evaluates all RHS values before defining any
+                # overlapping LHS element, including kind conversions.
+                snapshots = [self.stored(expression, self.dtype(target), location, "fort_snapshot", statements)
+                             for expression in value.elements]
+            else:
+                snapshots = [self.stored(value, self.dtype(target), location, "fort_broadcast", statements)
+                             ] * len(target.elements)
+            statements.extend(Assignment(destination, expression, location)
+                              for destination, expression in zip(targets, snapshots, strict=True))
+        elif isinstance(value, _FixedVector):
+            raise CompilationError("scalar assignment requires a scalar expression", location)
+        else:
+            statements.append(Assignment(targets[0], value, location))
+        return statements
+
+    def if_statement(self, node: Base, frame: _Frame, location: SourceLocation) -> list[Statement]:
+        condition, prelude = self.evaluated(node.items[0], frame.bindings, location)
+        then_body = self.block((node.items[1],), frame)
+        if isinstance(condition, _FixedVector) or self.dtype(condition) is not ScalarType.LOGICAL:
+            raise CompilationError("IF condition must be LOGICAL", location)
+        return [*prelude, If(condition, then_body, Block(()), location)]
+
+    def if_construct(self, node: Base, frame: _Frame, location: SourceLocation) -> tuple[Statement, ...]:
+        """An IF construct as nested two-way branches: each ELSE IF is the ELSE of the branch before it."""
+        branches: list[tuple[Base, Block]] = []
+        children: list[Base] = []
+        branch_nodes = list(node.content)
+        # fparser can attach a preceding ordinary comment to the
+        # construct. It is not the IF header or an executable arm.
+        while branch_nodes and kind_of(branch_nodes[0]) == "Comment":
+            branch_nodes.pop(0)
+        if not branch_nodes or kind_of(branch_nodes[0]) != "If_Then_Stmt":
+            raise CompilationError("IF construct has no original header", location)
+        header = branch_nodes[0]
+        for child in branch_nodes[1:]:
+            if kind_of(child) in {"Else_If_Stmt", "Else_Stmt", "End_If_Stmt"}:
+                branches.append((header, self.block(tuple(children), frame)))
+                header, children = child, []
+            else:
+                children.append(child)
+        else_body = Block(())
+        for header, branch_body in reversed(branches):
+            if kind_of(header) == "Else_Stmt":
+                else_body = branch_body
+                continue
+            branch_location = self.location(header, frame.provenance)
+            condition, prelude = self.evaluated(header.items[0], frame.bindings, branch_location)
+            if isinstance(condition, _FixedVector) or self.dtype(condition) is not ScalarType.LOGICAL:
+                raise CompilationError("IF condition must be LOGICAL", branch_location)
+            else_body = Block(prelude + (If(condition, branch_body, else_body, branch_location),))
+        return else_body.statements
+
+    def do_construct(self, node: Base, frame: _Frame) -> list[Statement]:
+        loop_nodes = [child for child in node.content if kind_of(child) != "Comment"]
+        header = loop_nodes[0]
+        location = self.location(header, frame.provenance)
+        if kind_of(header) != "Nonlabel_Do_Stmt":
+            raise CompilationError("only nonlabel counted DO loops are supported", location)
+        control = header.items[1]
+        if (
+            control is None
+            or control.items[0] is not None
+            or control.items[1] is None
+            or any(value is not None for value in control.items[2:])
+        ):
+            raise CompilationError("only counted DO loops are supported", location)
+        iterator_node, ranges = control.items[1]
+        iterator = self.loop_iterator(iterator_node, frame, location)
+        statements: list[Statement] = []
+        step: _Value | int = 1
+        if len(ranges) == 3:
+            step, prelude = self.evaluated(ranges[2], frame.bindings, location)
+            statements.extend(prelude)
+            if isinstance(step, _FixedVector) or self.dtype(step) != ScalarType.INTEGER:
+                raise CompilationError("loop strides must be INTEGER expressions", location)
+            constant = step
+            while isinstance(constant, Unary):
+                constant = constant.operand
+            if isinstance(constant, Literal) and int(constant.value) == 0:
+                raise CompilationError("loop stride must not be zero", location)
+        lower, prelude = self.evaluated(ranges[0], frame.bindings, location)
+        statements.extend(prelude)
+        upper, prelude = self.evaluated(ranges[1], frame.bindings, location)
+        statements.extend(prelude)
+        if (isinstance(lower, _FixedVector) or isinstance(upper, _FixedVector)
+                or any(self.dtype(value) != ScalarType.INTEGER for value in (lower, upper))):
+            raise CompilationError("loop bounds must be INTEGER expressions", location)
+        body_nodes = tuple(loop_nodes[1:-1])
+        if _indexes_bounded(body_nodes, str(iterator_node).lower(), frame.bindings):
+            return statements + self.unrolled_loop(_Counted(iterator, lower, upper, step), body_nodes, frame, location)
+        body = self.block(body_nodes, frame.within(iterator))
+        statements.append(Loop(iterator, lower, upper, body, location, step))
+        return statements
+
+    def loop_iterator(self, node: Base, frame: _Frame, location: SourceLocation) -> Symbol:
+        """The variable of a DO loop, which the loops around it leave free."""
+        iterator = self.lookup(node, frame.bindings, location)
+        if isinstance(iterator, _BoundedArray) or iterator.rank or iterator.dtype != ScalarType.INTEGER:
+            raise CompilationError("loop iterators must be INTEGER scalars", location)
+        if iterator.intent == "in" or frame.declarations[str(node).lower()].intent == "in":
+            raise CompilationError("loop iterators must be writable local INTEGER scalars", location)
+        if iterator in frame.active_iterators:
+            raise CompilationError("nested loops cannot reuse an active iterator", location)
+        return iterator
+
+    def unrolled_loop(self, control: _Counted, body_nodes: tuple[Base, ...], frame: _Frame,
+                      location: SourceLocation) -> list[Statement]:
+        """The iterations of a loop whose variable is a subscript of a fixed array, written out one by one."""
+        iterator, lower, step = control.iterator, control.lower, control.step
+        start, stop = constant_integer(lower, location), constant_integer(control.upper, location)
+        stride = step if isinstance(step, int) else constant_integer(step, location)
+        around = False
+        if (start is None or stop is None) and stride:
+            # A loop around a point of the loops it stands in, such as ``do ii = i-3, i+3``, has as
+            # many iterations wherever the point is: its variable is the lower bound and a constant.
+            point, first = self.integer_affine(lower, location)
+            other, last = self.integer_affine(control.upper, location)
+            if point and point == other and all(
+                    isinstance(term, Reference) and term.symbol in frame.active_iterators for term in point):
+                around, start, stop = True, first, last
+        if start is None or stop is None or stride is None or stride == 0:
+            raise CompilationError("private array indexing loops require bounded constant ranges", location)
+        trip_count = max(0, (stop-start)//stride+1)
+        if self.unrolled_iterations + trip_count > SCALARIZED_ELEMENTS:
+            raise CompilationError("private array indexing loop exceeds the "
+                                   f"{SCALARIZED_ELEMENTS}-iteration unrolling budget", location)
+        self.unrolled_iterations += trip_count
+        integer_literal(str(start + trip_count*stride), location)
+
+        def reached(ordinal: int, start: int = start, stride: int = stride) -> int | Expr:
+            if not around:
+                return start + ordinal*stride
+            return Binary("+", lower, integer_of(ordinal*stride)) if ordinal else lower
+
+        statements: list[Statement] = []
+        old_values = dict(self.unrolled_values)
+        try:
+            for ordinal in range(trip_count):
+                value = reached(ordinal)
+                statements.append(Assignment(Reference(iterator), _written(value), location))
+                self.unrolled_values[iterator] = value
+                statements.extend(self.block(body_nodes, frame.within(iterator)).statements)
+        finally:
+            self.unrolled_values = old_values
+        statements.append(Assignment(Reference(iterator), _written(reached(trip_count)), location))
+        return statements
+
+    def call_statement(self, node: Base, frame: _Frame, location: SourceLocation) -> tuple[Statement, ...]:
+        name_node, argument_list = node.items
+        if kind_of(name_node) != "Name":
+            raise CompilationError("only direct calls to module subroutines are supported", location)
+        callee = self.call_target(str(name_node), frame.routine, location)
+        if callee.result is not None:
+            raise CompilationError("function used as a subroutine", location)
+        block, _ = self.call(callee, argument_list, frame, location)
+        return block.statements
 
     def call_key(self, name: str, routine: _Routine) -> tuple[str, str] | None:
         scope: tuple[str, str] | None = routine.key
@@ -1031,207 +1015,237 @@ class _Lowerer:
             raise CompilationError(f"call to unknown or external kernel {name}", location)
         return self.resolve_routine(key, provenance)
 
-    def call(self, callee: _Routine, argument_list: Base | None, bindings: Mapping[str, _Storage],
-             declarations: Mapping[str, _Declaration], ancestors: tuple[str, ...],
-             provenance: tuple[str, ...], active_iterators: frozenset[Symbol],
+    def call(self, callee: _Routine, argument_list: Base | None, frame: _Frame,
              location: SourceLocation) -> tuple[Block, _Storage | None]:
         """Inline a source-backed call after binding its actual storage."""
-        key = "::".join(callee.key)
-        if key in ancestors:
+        if "::".join(callee.key) in frame.ancestors:
             raise CompilationError(f"recursive kernel call to {callee.name} is unsupported", location)
-        actual_nodes = getattr(argument_list, "items", ())
-        if any(type(node).__name__ == "Actual_Arg_Spec" for node in actual_nodes):
-            # Keyword arguments, after the positional ones, name the dummies they are for.
-            seen_keyword = False
-            positional: list[Base] = []
-            for node in actual_nodes:
-                if type(node).__name__ == "Actual_Arg_Spec":
-                    seen_keyword = True
-                elif seen_keyword:
-                    raise CompilationError(f"positional argument cannot follow keyword argument in call to {callee.name}", location)
-                else:
-                    positional.append(node)
-            ordered = dict(zip(callee.arguments, positional, strict=False))
-            for node in actual_nodes:
-                if type(node).__name__ == "Actual_Arg_Spec":
-                    keyword = str(node.items[0]).lower()
-                    if keyword not in callee.arguments or keyword in ordered:
-                        raise CompilationError(f"call to {callee.name} names argument {keyword} wrongly", location)
-                    ordered[keyword] = node.items[1]
-            if set(ordered) != set(callee.arguments):
-                raise CompilationError(f"call to {callee.name} has the wrong number of arguments", location)
-            actual_nodes = tuple(ordered[name] for name in callee.arguments)
-        if len(actual_nodes) != len(callee.arguments):
-            raise CompilationError(f"call to {callee.name} has the wrong number of arguments", location)
-        if self.active_frames and self.active_frames[-1][0].pure and not callee.pure:
+        actual_nodes = self.arranged_actuals(callee, argument_list, location)
+        if self.active_frames and self.active_frames[-1].routine.pure and not callee.pure:
             raise CompilationError(f"PURE procedure cannot call non-pure helper {callee.name}", location)
-        formal_declarations = {declaration.name: declaration for declaration in callee.declarations}
-        actuals: dict[str, _Storage]
-        prelude: list[Statement]
-        storage: list[set[Symbol]]
-        writable: set[Symbol]
-        copied: list[tuple[ArrayAccess, Symbol]]
-        read_only: set[Symbol]
-        actuals, prelude, storage, writable, copied, read_only = {}, [], [], set(), [], set()
+        provenance = (*frame.provenance, f"{frame.routine.name} at {self.path}:{location.line} -> {callee.name}")
+        call = _Call(callee, frame, location, provenance,
+                     {declaration.name: declaration for declaration in callee.declarations})
         for formal, actual_node in zip(callee.arguments, actual_nodes, strict=True):
-            expected = formal_declarations[formal]
-            if not expected.rank and expected.intent in {"out", "inout"} and not callee.pure:
-                origin = expected.location
-                origin = SourceLocation(origin.path, origin.line, (*provenance,
-                    f"{self.active_frames[-1][0].name} at {self.path}:{location.line} -> {callee.name}"))
-                raise CompilationError("writable scalar helper arguments require a PURE numerical closure", origin)
-            name = str(actual_node).lower() if type(actual_node).__name__ == "Name" else None
-            actual = bindings.get(name) if name is not None else None
-            if type(actual_node).__name__ == "Actual_Arg_Spec" or (name is None and not callee.pure):
-                raise CompilationError("call arguments must be positional whole variables for non-pure helpers", location)
-            section = expected.intent in {"out", "inout"} and callee.pure and type(actual_node).__name__ == "Part_Ref"
-            if expected.rank and actual is None and expected.bounds and (expected.intent == "in" or section) \
-                    and type(actual_node).__name__ != "Actual_Arg_Spec":
-                # An expression for a fixed INTENT(IN) array, such as an array constructor: its values go into
-                # an array of the dummy's shape first.
-                value, prefix = self.evaluated(actual_node, bindings, location)
-                copy = self.private_array(replace(expected, intent=None))
-                if not isinstance(value, _FixedVector) or len(value.elements) != len(copy.elements) \
-                        or value.dtype is not expected.dtype:
-                    raise CompilationError(f"type or shape mismatch for argument {formal} of {callee.name}", location)
-                prelude.extend(prefix)
-                if section:
-                    # A section of an array for a dummy the helper may change: the helper works on a copy of its
-                    # elements, each of which goes back to its element after the call, like one element does.
-                    array = str(actual_node.items[0]).lower()
-                    elements = [item for item in value.elements if isinstance(item, ArrayAccess)]
-                    if len(elements) != len(value.elements) or declarations[array].intent == "in" \
-                            or declarations[array].constant or any(item.symbol.intent == "in" for item in elements):
-                        raise CompilationError(f"writable argument {formal} of {callee.name} aliases a read-only variable",
-                                               location)
-                    copied.extend(zip(elements, copy.elements, strict=True))
-                if expected.intent != "out":
-                    prelude.extend(Assignment(Reference(element), item, location)
-                                   for element, item in zip(copy.elements, value.elements, strict=True))
-                actual = copy
-            if expected.rank:
-                if actual is None or not actual.rank:
-                    if actual is not None:
-                        raise CompilationError(f"type or rank mismatch for argument {formal} of {callee.name}", location)
-                    raise CompilationError("array call arguments must be positional whole variables", location)
-                if expected.bounds:
-                    if not isinstance(actual, _BoundedArray):
-                        raise CompilationError("explicit-shape numerical helpers require private fixed arrays", location)
-                    expected_extents = tuple(max(0, upper-lower+1) for lower, upper in expected.bounds)
-                    actual_extents = tuple(max(0, upper-lower+1) for lower, upper in actual.bounds)
-                    if expected_extents != actual_extents:
-                        raise CompilationError("private array helper shape mismatch", location)
-                    actual = replace(actual, bounds=expected.bounds)
-                elif isinstance(actual, _BoundedArray):
-                    actual = replace(actual, bounds=tuple((1, max(0, hi-lo+1)) for lo, hi in actual.bounds))
-            elif (actual is None or actual.rank) and expected.intent in {"out", "inout"} \
-                    and type(actual_node).__name__ == "Part_Ref" and callee.pure:
-                # An array element: the helper works on a copy, which goes back to the element after the call.
-                # A conforming call cannot reach the element by another way while the copy is changed.
-                element, element_prelude = self.evaluated(actual_node, bindings, location)
-                array = str(actual_node.items[0]).lower()
-                if not isinstance(element, ArrayAccess) or declarations[array].intent == "in" \
-                        or declarations[array].constant or element.symbol.intent == "in":
-                    raise CompilationError(f"writable argument {formal} of {callee.name} aliases a read-only variable", location)
-                if self.dtype(element) is not expected.dtype:
-                    raise CompilationError(f"type or rank mismatch for argument {formal} of {callee.name}", location)
-                prelude.extend(element_prelude)
-                actual = self.new_symbol(replace(expected, intent=None, rank=0))
-                if expected.intent == "inout":
-                    prelude.append(Assignment(Reference(actual), element, location))
-                copied.append((element, actual))
-                storage.append({actual})
-                writable.add(actual)
-                actuals[formal] = actual
-                continue
-            elif actual is None or actual.rank:
-                if expected.intent != "in":
-                    raise CompilationError("writable scalar helper arguments require private whole variables", location)
-                value, prefix = self.evaluated(actual_node, bindings, location)
-                if isinstance(value, _FixedVector):
-                    raise CompilationError("scalar helper argument requires a scalar expression", location)
-                prelude.extend(prefix)
-                actual = self.new_symbol(replace(expected, intent=None, rank=0))
-                prelude.append(Assignment(Reference(actual), value, location))
-                if self.dtype(value) is not expected.dtype:
-                    raise CompilationError(f"type or rank mismatch for argument {formal} of {callee.name}", location)
-            if actual.rank != expected.rank or actual.dtype != expected.dtype:
-                raise CompilationError(f"type or rank mismatch for argument {formal} of {callee.name}", location)
-            symbols = (set(actual.elements) if isinstance(actual, _PrivateArray) else
-                       {value.symbol for expression in actual.elements for value in walk_expr(expression)
-                        if isinstance(value, Reference)} if isinstance(actual, _ConstantArray) else {actual})
-            actual_declaration = declarations.get(name) if name is not None else None
-            actual_readonly = (
-                isinstance(actual, _ConstantArray)
-                or (actual_declaration is not None and (actual_declaration.intent == "in" or actual_declaration.constant))
-                or any(symbol.intent == "in" or symbol in active_iterators for symbol in symbols)
-            )
-            modifies = expected.intent in {"out", "inout"} and not expected.inferred_intent
-            if modifies:
-                if actual_readonly:
-                    raise CompilationError(f"writable argument {formal} of {callee.name} aliases a read-only variable", location)
-                if not expected.rank and (not callee.pure or any(symbol.parameter for symbol in symbols)):
-                    raise CompilationError("writable scalar helper arguments require pure calls and private storage", location)
-                writable.update(symbols)
-            elif expected.inferred_intent and actual_readonly and isinstance(actual, _PrivateArray):
-                read_only.update(actual.elements)
-            storage.append(symbols)
-            actuals[formal] = actual
+            self.associate(call, formal, actual_node)
         if callee.pure:
-            for index, symbols in enumerate(storage):
-                if symbols & writable and any(symbols & other for other in storage[index+1:]):
+            for index, symbols in enumerate(call.storage):
+                if symbols & call.writable and any(symbols & other for other in call.storage[index+1:]):
                     raise CompilationError("pure helper arguments have overlapping writable storage", location)
         if callee.result is not None:
-            if not callee.pure:
-                raise CompilationError("numerical helper functions must be PURE", location)
-            if any(formal_declarations[name].intent != "in" for name in callee.arguments):
-                raise CompilationError("pure numerical function arguments must have INTENT(IN)", location)
-            declaration = formal_declarations[callee.result]
-            if declaration.rank and not declaration.bounds:
-                raise CompilationError("numerical helper function results must be scalars or fixed arrays", location)
-            actuals[callee.result] = self.private_array(replace(declaration, intent=None)) if declaration.rank \
-                else self.new_symbol(replace(declaration, intent=None))
-        changing = writable | {element.symbol for element, _copy in copied}
-        for position, (element, copy) in enumerate(copied):
-            # No other argument passes the element's array.
-            if any(element.symbol in symbols for symbols in storage):
-                raise CompilationError(f"an element passed to {callee.name} may not be the same one after the call",
+            call.actuals[callee.result] = self.result_storage(call)
+        self.keep_copied_elements(call)
+        read_only = call.read_only - self.read_only
+        self.read_only |= read_only
+        try:
+            body = self.inline(callee, call.actuals, frame.ancestors, provenance, frame.active_iterators)
+        finally:
+            self.read_only -= read_only
+        self.check_outputs(call, body)
+        back = tuple(Assignment(element, Reference(copy), location) for element, copy in call.copied)
+        result = call.actuals.get(callee.result) if callee.result is not None else None
+        return Block(tuple(call.prelude) + body.statements + back), result
+
+    @staticmethod
+    def arranged_actuals(callee: _Routine, argument_list: Base | None, location: SourceLocation) -> tuple[Base, ...]:
+        """The actual arguments of a call in the order of the callee's dummies, each of which has one."""
+        actual_nodes = getattr(argument_list, "items", ())
+        keywords = [keyword for node in actual_nodes if (keyword := keyword_of(node)) is not None]
+        # Keyword arguments, after the positional ones, name the dummies they are for.
+        if keywords and any(keyword_of(node) is None for node in actual_nodes[len(actual_nodes) - len(keywords):]):
+            raise CompilationError(
+                f"positional argument cannot follow keyword argument in call to {callee.name}", location)
+        try:
+            ordered = by_dummy(callee.arguments, actual_nodes)
+        except MisplacedArgument as error:
+            if not keywords:
+                raise CompilationError(f"call to {callee.name} has the wrong number of arguments", location) from error
+            # More positional arguments than dummies leave the first keyword no dummy to name.
+            wrong = keywords[0] if error.reason is Misplaced.TOO_MANY else error.name
+            raise CompilationError(f"call to {callee.name} names argument {wrong.lower()} wrongly", location) from error
+        if len(ordered) != len(callee.arguments):
+            raise CompilationError(f"call to {callee.name} has the wrong number of arguments", location)
+        return tuple(ordered[name] for name in callee.arguments)
+
+    def associate(self, call: _Call, formal: str, actual_node: Base) -> None:
+        """Give one dummy of a call what it stands for in the callee: the actual's storage, or a copy of its value."""
+        callee, location, bindings = call.callee, call.location, call.frame.bindings
+        expected = call.formals[formal]
+        if not expected.rank and expected.intent in {"out", "inout"} and not callee.pure:
+            origin = expected.location
+            raise CompilationError("writable scalar helper arguments require a PURE numerical closure",
+                                   SourceLocation(origin.path, origin.line, call.provenance))
+        name = str(actual_node).lower() if kind_of(actual_node) == "Name" else None
+        actual = bindings.get(name) if name is not None else None
+        if name is None and not callee.pure:
+            raise CompilationError("call arguments must be positional whole variables for non-pure helpers", location)
+        section = expected.intent in {"out", "inout"} and callee.pure and kind_of(actual_node) == "Part_Ref"
+        if expected.rank and actual is None and expected.bounds and (expected.intent == "in" or section):
+            actual = self.copied_array(call, formal, actual_node, section)
+        if expected.rank:
+            actual = self.array_actual(call, formal, actual)
+        elif (actual is None or actual.rank) and expected.intent in {"out", "inout"} \
+                and kind_of(actual_node) == "Part_Ref" and callee.pure:
+            self.copied_element(call, formal, actual_node)
+            return
+        elif actual is None or actual.rank:
+            actual = self.scalar_value(call, formal, actual_node)
+        if actual.rank != expected.rank or actual.dtype != expected.dtype:
+            raise CompilationError(f"type or rank mismatch for argument {formal} of {callee.name}", location)
+        symbols = (set(actual.elements) if isinstance(actual, _PrivateArray) else
+                   {value.symbol for expression in actual.elements for value in walk_expr(expression)
+                    if isinstance(value, Reference)} if isinstance(actual, _ConstantArray) else {actual})
+        actual_declaration = call.frame.declarations.get(name) if name is not None else None
+        actual_readonly = (
+            isinstance(actual, _ConstantArray)
+            or (actual_declaration is not None and (actual_declaration.intent == "in" or actual_declaration.constant))
+            or any(symbol.intent == "in" or symbol in call.frame.active_iterators for symbol in symbols)
+        )
+        modifies = expected.intent in {"out", "inout"} and not expected.inferred_intent
+        if modifies:
+            if actual_readonly:
+                raise CompilationError(f"writable argument {formal} of {callee.name} aliases a read-only variable",
                                        location)
+            if not expected.rank and (not callee.pure or any(symbol.parameter for symbol in symbols)):
+                raise CompilationError("writable scalar helper arguments require pure calls and private storage",
+                                       location)
+            call.writable.update(symbols)
+        elif expected.inferred_intent and actual_readonly and isinstance(actual, _PrivateArray):
+            call.read_only.update(actual.elements)
+        call.storage.append(symbols)
+        call.actuals[formal] = actual
+
+    def copied_array(self, call: _Call, formal: str, actual_node: Base, section: bool) -> _PrivateArray:
+        """An array of a fixed dummy's shape that holds the values of an expression, such as an array constructor.
+
+        With ``section`` the expression is a section of an array for a dummy the
+        helper may change: the helper works on a copy of its elements, each of
+        which goes back to its element after the call, like one element does.
+        """
+        callee, location, expected = call.callee, call.location, call.formals[formal]
+        value, prefix = self.evaluated(actual_node, call.frame.bindings, location)
+        copy = self.private_array(replace(expected, intent=None))
+        if not isinstance(value, _FixedVector) or len(value.elements) != len(copy.elements) \
+                or value.dtype is not expected.dtype:
+            raise CompilationError(f"type or shape mismatch for argument {formal} of {callee.name}", location)
+        call.prelude.extend(prefix)
+        if section:
+            declarations, array = call.frame.declarations, str(actual_node.items[0]).lower()
+            elements = [item for item in value.elements if isinstance(item, ArrayAccess)]
+            if len(elements) != len(value.elements) or declarations[array].intent == "in" \
+                    or declarations[array].constant or any(item.symbol.intent == "in" for item in elements):
+                raise CompilationError(f"writable argument {formal} of {callee.name} aliases a read-only variable",
+                                       location)
+            call.copied.extend(zip(elements, copy.elements, strict=True))
+        if expected.intent != "out":
+            call.prelude.extend(Assignment(Reference(element), item, location)
+                                for element, item in zip(copy.elements, value.elements, strict=True))
+        return copy
+
+    @staticmethod
+    def array_actual(call: _Call, formal: str, actual: _Storage | None) -> _Storage:
+        """The array an array dummy stands for, with the bounds the dummy gives it where it is a fixed one."""
+        callee, location, expected = call.callee, call.location, call.formals[formal]
+        if actual is None or not actual.rank:
+            if actual is not None:
+                raise CompilationError(f"type or rank mismatch for argument {formal} of {callee.name}", location)
+            raise CompilationError("array call arguments must be positional whole variables", location)
+        if expected.bounds:
+            if not isinstance(actual, _BoundedArray):
+                raise CompilationError("explicit-shape numerical helpers require private fixed arrays", location)
+            if _extents(expected.bounds) != _extents(actual.bounds):
+                raise CompilationError("private array helper shape mismatch", location)
+            return replace(actual, bounds=expected.bounds)
+        if isinstance(actual, _BoundedArray):
+            return replace(actual, bounds=tuple((1, extent) for extent in _extents(actual.bounds)))
+        return actual
+
+    def copied_element(self, call: _Call, formal: str, actual_node: Base) -> None:
+        """Bind a scalar dummy that the helper may change to a copy of the array element it is passed.
+
+        The copy goes back to the element after the call. A conforming call
+        cannot reach the element by another way while the copy is changed.
+        """
+        callee, location, expected = call.callee, call.location, call.formals[formal]
+        element, element_prelude = self.evaluated(actual_node, call.frame.bindings, location)
+        array = str(actual_node.items[0]).lower()
+        if not isinstance(element, ArrayAccess) or call.frame.declarations[array].intent == "in" \
+                or call.frame.declarations[array].constant or element.symbol.intent == "in":
+            raise CompilationError(f"writable argument {formal} of {callee.name} aliases a read-only variable", location)
+        if self.dtype(element) is not expected.dtype:
+            raise CompilationError(f"type or rank mismatch for argument {formal} of {callee.name}", location)
+        call.prelude.extend(element_prelude)
+        actual = self.new_symbol(replace(expected, intent=None, rank=0))
+        if expected.intent == "inout":
+            call.prelude.append(Assignment(Reference(actual), element, location))
+        call.copied.append((element, actual))
+        call.storage.append({actual})
+        call.writable.add(actual)
+        call.actuals[formal] = actual
+
+    def scalar_value(self, call: _Call, formal: str, actual_node: Base) -> Symbol:
+        """A scalar that holds the value of an expression passed for a scalar dummy."""
+        callee, location, expected = call.callee, call.location, call.formals[formal]
+        if expected.intent != "in":
+            raise CompilationError("writable scalar helper arguments require private whole variables", location)
+        value, prefix = self.evaluated(actual_node, call.frame.bindings, location)
+        if isinstance(value, _FixedVector):
+            raise CompilationError("scalar helper argument requires a scalar expression", location)
+        call.prelude.extend(prefix)
+        actual = self.new_symbol(replace(expected, intent=None, rank=0))
+        call.prelude.append(Assignment(Reference(actual), value, location))
+        if self.dtype(value) is not expected.dtype:
+            raise CompilationError(f"type or rank mismatch for argument {formal} of {callee.name}", location)
+        return actual
+
+    def result_storage(self, call: _Call) -> _Storage:
+        """The scalar, or the fixed array, that holds the result of a function being inlined."""
+        callee, location = call.callee, call.location
+        if not callee.pure:
+            raise CompilationError("numerical helper functions must be PURE", location)
+        if any(call.formals[name].intent != "in" for name in callee.arguments):
+            raise CompilationError("pure numerical function arguments must have INTENT(IN)", location)
+        declaration = call.formals[callee.result]
+        if declaration.rank and not declaration.bounds:
+            raise CompilationError("numerical helper function results must be scalars or fixed arrays", location)
+        return self.private_array(replace(declaration, intent=None)) if declaration.rank \
+            else self.new_symbol(replace(declaration, intent=None))
+
+    def keep_copied_elements(self, call: _Call) -> None:
+        """See that each copy of an array element goes back to the element the call was given."""
+        changing = call.writable | {element.symbol for element, _copy in call.copied}
+        for position, (element, copy) in enumerate(call.copied):
+            # No other argument passes the element's array.
+            if any(element.symbol in symbols for symbols in call.storage):
+                raise CompilationError(f"an element passed to {call.callee.name} may not be the same one after the call",
+                                       call.location)
             # What the call, or a copy going back before this one, changes may select another element after the
             # call: the copy goes back to the element the call was given, whose subscripts are taken before it.
             if {value.symbol for index in element.indices for value in walk_expr(index)
                     if isinstance(value, (Reference, ArrayAccess))} & changing:
-                indices: list[Expr] = []
-                for index in element.indices:
-                    if not isinstance(index, Literal):
-                        snapshot = self.temporary(ScalarType.INTEGER, location, "fort_idx")
-                        prelude.append(Assignment(Reference(snapshot), index, location))
-                        index = Reference(snapshot)
-                    indices.append(index)
-                copied[position] = (replace(element, indices=tuple(indices)), copy)
-        call_provenance = (*provenance, f"{self.active_frames[-1][0].name} at {self.path}:{location.line} -> {callee.name}")
-        read_only -= self.read_only
-        self.read_only |= read_only
-        try:
-            body = self.inline(callee, actuals, ancestors, call_provenance, active_iterators)
-        finally:
-            self.read_only -= read_only
-        # INTENT(OUT) kills prior definitions, including values from a previous
-        # invocation/iteration. Require complete private outputs so scalarized
-        # storage cannot accidentally keep an old element alive.
+                indices = tuple(index if isinstance(index, Literal) else
+                                self.stored(index, ScalarType.INTEGER, call.location, "fort_idx", call.prelude)
+                                for index in element.indices)
+                call.copied[position] = (replace(element, indices=indices), copy)
+
+    def check_outputs(self, call: _Call, body: Block) -> None:
+        """Require that the inlined body defines every element of what the callee gives back.
+
+        INTENT(OUT) kills prior definitions, including values from a previous
+        invocation/iteration. Complete private outputs see that scalarized
+        storage cannot accidentally keep an old element alive.
+        """
         output_symbols: set[Symbol] = set()
-        for formal, actual in actuals.items():
-            if formal_declarations[formal].intent == "out" or formal == callee.result:
+        for formal, actual in call.actuals.items():
+            if call.formals[formal].intent == "out" or formal == call.callee.result:
                 output_symbols.update(actual.elements if isinstance(actual, _PrivateArray) else
                                       (actual,) if isinstance(actual, Symbol) and not actual.rank else ())
         if output_symbols:
             from compiler.analysis.semantics import validate_block
-            defined = validate_block(body, set(self.symbols) - output_symbols, active_iterators)
+            defined = validate_block(body, set(self.symbols) - output_symbols, call.frame.active_iterators)
             if not output_symbols <= defined:
-                raise CompilationError("private INTENT(OUT) helper results require complete ordered definitions", location)
-        back = tuple(Assignment(element, Reference(copy), location) for element, copy in copied)
-        result = actuals.get(callee.result) if callee.result is not None else None
-        return Block(tuple(prelude) + body.statements + back), result
+                raise CompilationError("private INTENT(OUT) helper results require complete ordered definitions",
+                                       call.location)
 
     @staticmethod
     def lookup(node: Base, bindings: Mapping[str, _Storage], location: SourceLocation) -> _Storage:
@@ -1258,7 +1272,7 @@ class _Lowerer:
         # Scalarization must not erase the floating environment contract of
         # new vector arithmetic, conversions or assignments. Address metadata
         # alone (for example SIZE of a real array) is not a floating value.
-        if (dtype in {ScalarType.REAL32, ScalarType.REAL}
+        if (dtype in REAL_TYPES
                 or any(self.has_floating_value(value) for value in elements)
                 or self.has_floating_work(self.pending)):
             self.requires_numerical_environment = True
@@ -1266,9 +1280,8 @@ class _Lowerer:
 
     @staticmethod
     def has_floating_value(expression: Expr) -> bool:
-        real = {ScalarType.REAL32, ScalarType.REAL}
-        return any((isinstance(item, (Literal, IntrinsicCall)) and item.dtype in real)
-                   or (isinstance(item, (Reference, ArrayAccess)) and item.symbol.dtype in real)
+        return any((isinstance(item, (Literal, IntrinsicCall)) and item.dtype in REAL_TYPES)
+                   or (isinstance(item, (Reference, ArrayAccess)) and item.symbol.dtype in REAL_TYPES)
                    for item in walk_expr(expression))
 
     def has_floating_work(self, statements: Iterable[Statement]) -> bool:
@@ -1294,8 +1307,7 @@ class _Lowerer:
             raise CompilationError("constant initialization requires compatible logical or numeric types", location)
         if dtype is ScalarType.INTEGER:
             return IntrinsicCall("int", (expression,), dtype)
-        return IntrinsicCall("real", (expression, Literal("4" if dtype is ScalarType.REAL32 else "8",
-                                                        ScalarType.INTEGER)), dtype)
+        return IntrinsicCall("real", (expression, integer_of(KIND_OF[dtype])), dtype)
 
     def elementwise(self, arguments: Sequence[_Value], operation: Callable[..., Expr], dtype: ScalarType,
                     location: SourceLocation, *, scalar_arguments: frozenset[int] = frozenset()) -> _Value:
@@ -1315,9 +1327,7 @@ class _Lowerer:
                 values.append((value,) * extent)
             else:
                 constant_integer(value, location)
-                symbol = self.temporary(self.dtype(value), location, "fort_broadcast")
-                self.pending.append(Assignment(Reference(symbol), value, location))
-                values.append((Reference(symbol),) * extent)
+                values.append((self.stored(value, self.dtype(value), location, "fort_broadcast", self.pending),) * extent)
         return self.fixed_vector(dtype, (operation(*items) for items in zip(*values, strict=True)), location)
 
     def constant_subscript(self, index: Expr, location: SourceLocation) -> int | None:
@@ -1371,14 +1381,12 @@ class _Lowerer:
         coordinates: tuple[Expr, ...] = ()
         bounded = isinstance(array, _BoundedArray)
         for axis, subscript in enumerate(subscripts):
-            if subscript is not None and type(subscript).__name__ != "Subscript_Triplet":
+            if subscript is not None and kind_of(subscript) != "Subscript_Triplet":
                 index = self._expression(subscript, bindings, location)
                 if isinstance(index, _FixedVector) or self.dtype(index) is not ScalarType.INTEGER:
                     raise CompilationError("array subscripts require scalar INTEGER expressions", location)
                 if not bounded and self.target_node is not None and not isinstance(index, Literal):
-                    snap = self.temporary(ScalarType.INTEGER, location, "fort_idx")
-                    self.pending.append(Assignment(Reference(snap), index, location))
-                    index = Reference(snap)
+                    index = self.stored(index, ScalarType.INTEGER, location, "fort_idx", self.pending)
                 axes.append(index)
                 continue
             if vector_axis is not None:
@@ -1388,8 +1396,8 @@ class _Lowerer:
             stride = 1 if stride_node is None else _constant_value(self._expression(stride_node, bindings, location), location)
             if stride is None or stride == 0:
                 raise CompilationError("fixed vector sections require a constant nonzero stride", location)
-            lower = Literal(str(array.bounds[axis][0]) if bounded else "1", ScalarType.INTEGER)
-            upper = Literal(str(array.bounds[axis][1]), ScalarType.INTEGER) if bounded else Size(array, axis + 1)
+            lower = integer_of(array.bounds[axis][0] if bounded else 1)
+            upper = integer_of(array.bounds[axis][1]) if bounded else Size(array, axis + 1)
             # Fortran's omitted first/last bounds are LBOUND/UBOUND even when
             # the stride is negative. A reverse traversal needs explicit ends.
             start = lower if start_node is None else self._expression(start_node, bindings, location)
@@ -1406,10 +1414,8 @@ class _Lowerer:
                 raise CompilationError(f"fixed vector section exceeds the {SCALARIZED_ELEMENTS}-element scalarization "
                                        "budget", location)
             if extent > 1 and not bounded and self.target_node is not None and not isinstance(start, Literal):
-                snap = self.temporary(ScalarType.INTEGER, location, "fort_idx")
-                self.pending.append(Assignment(Reference(snap), start, location))
-                start = Reference(snap)
-            coordinates = tuple(start if index == 0 else Binary("+", start, Literal(str(index * stride), ScalarType.INTEGER))
+                start = self.stored(start, ScalarType.INTEGER, location, "fort_idx", self.pending)
+            coordinates = tuple(start if index == 0 else Binary("+", start, integer_of(index * stride))
                                 for index in range(extent))
             axes.append(start)
         if vector_axis is None:
@@ -1429,25 +1435,19 @@ class _Lowerer:
     def array_constructor(self, node: Base, bindings: Mapping[str, _Storage], location: SourceLocation) -> _FixedVector:
         constructor = node.items[1]
         dtype: ScalarType | None = None
-        if type(constructor).__name__ == "Ac_Spec":
+        if kind_of(constructor) == "Ac_Spec":
             type_node, constructor = constructor.items
-            if type(type_node).__name__ != "Intrinsic_Type_Spec":
+            if kind_of(type_node) != "Intrinsic_Type_Spec":
                 raise CompilationError("array constructors require a supported numeric type", location)
-            name, selector = type_node.items
-            if str(name).upper() == "REAL":
-                dtype = ScalarType.REAL32 if selector is None else self.active_kinds.real_type(selector.items[1], location)
-            elif str(name).upper() == "DOUBLE PRECISION" and selector is None:
-                dtype = ScalarType.REAL
-            elif str(name).upper() == "INTEGER" and selector is None:
-                dtype = ScalarType.INTEGER
-            else:
+            dtype = scalar_type(type_node, self.active_kinds, location)
+            if dtype is None or dtype is ScalarType.LOGICAL:
                 raise CompilationError("array constructors require a supported numeric type", location)
         elements: list[Expr] = []
         for item in getattr(constructor, "items", ()):
             value = self._expression(item, bindings, location)
             if dtype is None:
                 dtype = self.dtype(value)
-            if type(node.items[1]).__name__ != "Ac_Spec" and self.dtype(value) is not dtype:
+            if kind_of(node.items[1]) != "Ac_Spec" and self.dtype(value) is not dtype:
                 raise CompilationError("untyped array constructor elements require matching kinds", location)
             elements.extend(self.convert(element, dtype, location) for element in
                             (value.elements if isinstance(value, _FixedVector) else (value,)))
@@ -1464,61 +1464,47 @@ class _Lowerer:
             raise CompilationError(f"unsupported intrinsic {name}", location)
         source: tuple[Any, ...] = getattr(argument_list, "items", ())
         parameters = INTRINSIC_ARGUMENTS[name]
-        if name in {"min", "max"}:
+        if name in _EXTREMA:
             parameters = tuple(f"a{index + 1}" for index in range(len(source)))
-        arguments: list[Any] = [None] * len(parameters)
-        keyword_seen = False
-        for index, argument in enumerate(source):
-            if type(argument).__name__ == "Actual_Arg_Spec":
-                keyword, argument = argument.items
-                keyword = str(keyword).lower()
-                if keyword not in parameters:
-                    raise CompilationError(f"unknown keyword {keyword} for intrinsic {name.upper()}", location)
-                index = parameters.index(keyword)
-                keyword_seen = True
-            elif keyword_seen:
-                raise CompilationError(f"positional argument after keyword for intrinsic {name.upper()}", location)
-            if index >= len(arguments):
-                raise CompilationError(f"wrong number of arguments for intrinsic {name.upper()}", location)
-            if arguments[index] is not None:
-                raise CompilationError(f"duplicate argument {parameters[index]} for intrinsic {name.upper()}", location)
-            arguments[index] = argument
+        try:
+            given = by_dummy(parameters, source)
+        except MisplacedArgument as error:
+            raise CompilationError(_MISPLACED[error.reason].format(name=error.name.lower(), intrinsic=name.upper()),
+                                   location) from error
+        arguments: list[Any] = [given.get(parameter) for parameter in parameters]
         required = INTRINSICS[name].minimum_arguments if name in INTRINSICS else 1
         if len(arguments) < required or any(argument is None for argument in arguments[:required]):
             raise CompilationError(f"missing required argument for intrinsic {name.upper()}", location)
         while arguments and arguments[-1] is None:
             arguments.pop()
-        if name in {"min", "max"} and any(argument is None for argument in arguments):
+        if name in _EXTREMA and any(argument is None for argument in arguments):
             raise CompilationError(f"missing required argument for intrinsic {name.upper()}", location)
         return tuple(arguments)
 
     def kind_argument(self, node: Base, bindings: Mapping[str, _Storage], location: SourceLocation) -> Literal:
-        if type(node).__name__ == "Name" and str(node).lower() not in bindings:
+        if kind_of(node) == "Name" and str(node).lower() not in bindings:
             value = self.active_kinds.integer(node, location)
         else:
             value = _constant_value(self._expression(node, bindings, location), location)
         if value is None:
             raise CompilationError("KIND must be a constant INTEGER expression", location)
-        return Literal(str(value), ScalarType.INTEGER)
+        return integer_of(value)
 
     def array_inquiry(
         self, name: str, args: tuple[Any, ...], bindings: Mapping[str, _Storage], location: SourceLocation
     ) -> Expr:
-        if type(args[0]).__name__ != "Name":
+        if kind_of(args[0]) != "Name":
             raise CompilationError(f"{name.upper()} requires a whole array", location)
         symbol = self.lookup(args[0], bindings, location)
         if not symbol.rank:
             raise CompilationError(f"{name.upper()} requires an array", location)
-        if len(args) == 3 and self.kind_argument(args[2], bindings, location).value != "4":
+        if len(args) == 3 and self.kind_argument(args[2], bindings, location).value != str(DEFAULT_KIND):
             raise CompilationError(f"{name.upper()} supports only default INTEGER result kind 4", location)
         if len(args) == 1 or args[1] is None:
             if name != "size":
                 raise CompilationError(f"{name.upper()} requires DIM; array-valued results are unsupported", location)
             if isinstance(symbol, _BoundedArray):
-                count = 1
-                for lower, upper in symbol.bounds:
-                    count *= max(0, upper-lower+1)
-                return Literal(str(count), ScalarType.INTEGER)
+                return integer_of(_size(symbol.bounds))
             total: Expr = Size(symbol, 1)
             for dimension in range(2, symbol.rank + 1):
                 total = Binary("*", total, Size(symbol, dimension))
@@ -1527,7 +1513,7 @@ class _Lowerer:
         if isinstance(dim, _FixedVector) or self.dtype(dim) is not ScalarType.INTEGER:
             raise CompilationError(f"{name.upper()} dimension must be INTEGER", location)
         dimension = constant_integer(dim, location)
-        one = Literal("1", ScalarType.INTEGER)
+        one = integer_of(1)
         if dimension is not None:
             if not 1 <= dimension <= symbol.rank:
                 raise CompilationError(
@@ -1539,7 +1525,7 @@ class _Lowerer:
                 # Fortran bounds inquiries on an empty dimension return 1/0.
                 if upper < lower and name in {"lbound", "ubound"}:
                     value = 1 if name == "lbound" else 0
-                return Literal(str(value), ScalarType.INTEGER)
+                return integer_of(value)
             return one if name == "lbound" else Size(symbol, dimension)
         if isinstance(symbol, _BoundedArray):
             raise CompilationError("private array inquiries require constant DIM", location)
@@ -1552,7 +1538,7 @@ class _Lowerer:
                 (
                     one if name == "lbound" else Size(symbol, dimension),
                     result,
-                    Binary("==", dim, Literal(str(dimension), ScalarType.INTEGER)),
+                    Binary("==", dim, integer_of(dimension)),
                 ),
                 ScalarType.INTEGER,
             )
@@ -1567,16 +1553,26 @@ class _Lowerer:
         REAL literal of its value.
         """
         def kinded(node: Base) -> bool:
-            return type(node).__name__ == "Int_Literal_Constant" and node.items[1] is not None
+            return kind_of(node) == "Int_Literal_Constant" and node.items[1] is not None
 
         if kinded(left_node) != kinded(right_node):
             other = self._expression(right_node if kinded(left_node) else left_node, bindings, location)
             dtype = self.dtype(other)
-            if dtype in {ScalarType.REAL32, ScalarType.REAL}:
+            if dtype in REAL_TYPES:
                 value = Literal(str(int(str(left_node.items[0] if kinded(left_node) else right_node.items[0]))) + ".0",
                                 dtype)
                 return (value, other) if kinded(left_node) else (other, value)
         return (self._expression(left_node, bindings, location), self._expression(right_node, bindings, location))
+
+    @staticmethod
+    def sole_argument(argument_list: Base | None, keyword: str) -> Base | None:
+        """The argument of a reference with one argument, given by position or by this keyword; None otherwise."""
+        args = getattr(argument_list, "items", ())
+        if len(args) == 1 and kind_of(args[0]) == "Actual_Arg_Spec" and str(args[0].items[0]).lower() == keyword:
+            args = (args[0].items[1],)
+        if len(args) != 1 or kind_of(args[0]) == "Actual_Arg_Spec":
+            return None
+        return args[0]
 
     def norm2(self, argument_list: Base | None, bindings: Mapping[str, _Storage], location: SourceLocation) -> Expr:
         """NORM2 of a fixed real vector, computed the way GNU Fortran expands it.
@@ -1586,13 +1582,11 @@ class _Lowerer:
         its square relative to the scale. The order of the operations is
         GNU Fortran's, so the result agrees with the host's to the last bit.
         """
-        args = getattr(argument_list, "items", ())
-        if len(args) == 1 and type(args[0]).__name__ == "Actual_Arg_Spec" and str(args[0].items[0]).lower() == "x":
-            args = (args[0].items[1],)
-        if len(args) != 1 or type(args[0]).__name__ == "Actual_Arg_Spec":
+        argument = self.sole_argument(argument_list, "x")
+        if argument is None:
             raise CompilationError("NORM2 supports one fixed real vector without DIM", location)
-        vector = self._expression(args[0], bindings, location)
-        if not isinstance(vector, _FixedVector) or vector.dtype not in {ScalarType.REAL32, ScalarType.REAL}:
+        vector = self._expression(argument, bindings, location)
+        if not isinstance(vector, _FixedVector) or vector.dtype not in REAL_TYPES:
             raise CompilationError("NORM2 requires a fixed real vector", location)
         self.requires_numerical_environment = True
         dtype = vector.dtype
@@ -1611,43 +1605,51 @@ class _Lowerer:
                 If(Binary(">", size, scale), larger, smaller, location))), Block(()), location))
         return Binary("*", IntrinsicCall("sqrt", (total,), dtype), scale)
 
+    def short_sum(self, argument_list: Base | None, bindings: Mapping[str, _Storage],
+                  location: SourceLocation) -> Expr:
+        """SUM of a fixed vector, as the sum of its elements from the first on."""
+        argument = self.sole_argument(argument_list, "array")
+        if argument is None:
+            raise CompilationError("short SUM supports only one fixed numeric vector without DIM or MASK", location)
+        vector = self._expression(argument, bindings, location)
+        if not isinstance(vector, _FixedVector) or vector.dtype is ScalarType.LOGICAL:
+            raise CompilationError("short SUM requires a fixed numeric vector", location)
+        if vector.dtype in REAL_TYPES:
+            self.requires_numerical_environment = True
+        # The supported native backend's bounded serial SUM uses this
+        # zero-seeded order. This is not an OpenMP reduction contract.
+        result: Expr = _zero(vector.dtype)
+        for element in vector.elements:
+            result = Binary("+", result, element)
+        return result
+
+    def dot_product(self, argument_list: Base | None, bindings: Mapping[str, _Storage],
+                    location: SourceLocation) -> Expr:
+        """DOT_PRODUCT of two fixed vectors, as the sum of the products of their elements from the first on."""
+        args = getattr(argument_list, "items", ())
+        if len(args) != 2:
+            raise CompilationError("DOT_PRODUCT requires two private constant vector sections", location)
+        left, right = (self._expression(arg, bindings, location) for arg in args)
+        if not isinstance(left, _FixedVector) or not isinstance(right, _FixedVector):
+            raise CompilationError("DOT_PRODUCT requires two fixed numeric vectors", location)
+        if len(left.elements) != len(right.elements):
+            raise CompilationError("DOT_PRODUCT vector extents differ", location)
+        if left.dtype is not right.dtype or left.dtype is ScalarType.LOGICAL:
+            raise CompilationError("DOT_PRODUCT requires matching numeric kinds", location)
+        if left.dtype in REAL_TYPES:
+            self.requires_numerical_environment = True
+        result: Expr = _zero(left.dtype)
+        for a, b in zip(left.elements, right.elements, strict=True):
+            result = Binary("+", result, Binary("*", a, b))
+        return result
+
     def intrinsic(self, node: Base, bindings: Mapping[str, _Storage], location: SourceLocation) -> _Value:
         name_node, argument_list = node.items
         name = str(name_node).lower()
         if name == "sum":
-            args = getattr(argument_list, "items", ())
-            if len(args) == 1 and type(args[0]).__name__ == "Actual_Arg_Spec" and str(args[0].items[0]).lower() == "array":
-                args = (args[0].items[1],)
-            if len(args) != 1 or type(args[0]).__name__ == "Actual_Arg_Spec":
-                raise CompilationError("short SUM supports only one fixed numeric vector without DIM or MASK", location)
-            vector = self._expression(args[0], bindings, location)
-            if not isinstance(vector, _FixedVector) or vector.dtype is ScalarType.LOGICAL:
-                raise CompilationError("short SUM requires a fixed numeric vector", location)
-            if vector.dtype in {ScalarType.REAL32, ScalarType.REAL}:
-                self.requires_numerical_environment = True
-            # The supported native backend's bounded serial SUM uses this
-            # zero-seeded order. This is not an OpenMP reduction contract.
-            result = Literal("0" if vector.dtype is ScalarType.INTEGER else "0.0", vector.dtype)
-            for element in vector.elements:
-                result = Binary("+", result, element)
-            return result
+            return self.short_sum(argument_list, bindings, location)
         if name == "dot_product":
-            args = getattr(argument_list, "items", ())
-            if len(args) != 2:
-                raise CompilationError("DOT_PRODUCT requires two private constant vector sections", location)
-            left, right = (self._expression(arg, bindings, location) for arg in args)
-            if not isinstance(left, _FixedVector) or not isinstance(right, _FixedVector):
-                raise CompilationError("DOT_PRODUCT requires two fixed numeric vectors", location)
-            if len(left.elements) != len(right.elements):
-                raise CompilationError("DOT_PRODUCT vector extents differ", location)
-            if left.dtype is not right.dtype or left.dtype is ScalarType.LOGICAL:
-                raise CompilationError("DOT_PRODUCT requires matching numeric kinds", location)
-            if left.dtype in {ScalarType.REAL32, ScalarType.REAL}:
-                self.requires_numerical_environment = True
-            result: Expr = Literal("0" if left.dtype is ScalarType.INTEGER else "0.0", left.dtype)
-            for a, b in zip(left.elements, right.elements, strict=True):
-                result = Binary("+", result, Binary("*", a, b))
-            return result
+            return self.dot_product(argument_list, bindings, location)
         if name == "norm2":
             return self.norm2(argument_list, bindings, location)
         args = self.intrinsic_arguments(name, argument_list, location)
@@ -1655,7 +1657,7 @@ class _Lowerer:
             return self.array_inquiry(name, args, bindings, location)
         if name in MODEL_INQUIRIES:
             # Whole arrays and undefined scalars are valid inquiry operands.
-            if type(args[0]).__name__ == "Name" and str(args[0]).lower() in bindings:
+            if kind_of(args[0]) == "Name" and str(args[0]).lower() in bindings:
                 dtype = self.lookup(args[0], bindings, location).dtype
             else:
                 dtype = self.dtype(self._expression(args[0], bindings, location))
@@ -1667,8 +1669,7 @@ class _Lowerer:
             for index, arg in enumerate(args)
         )
         kinds = {self.dtype(arg) for arg in arguments}
-        if name in {"min", "max"} and kinds == {ScalarType.REAL32, ScalarType.REAL} \
-                and _scalars(arguments):
+        if name in _EXTREMA and kinds == REAL_TYPES and _scalars(arguments):
             # GNU Fortran takes REAL arguments of two kinds, each in the wider kind: a single precision
             # constant is the double of its single precision value.
             arguments = tuple(arg if self.dtype(arg) is ScalarType.REAL else IntrinsicCall("dble", (arg,), ScalarType.REAL)
@@ -1676,8 +1677,7 @@ class _Lowerer:
         dtype = intrinsic_type(
             name, tuple(self.dtype(arg) for arg in arguments), location, kind=intrinsic_kind(name, arguments, location)
         )
-        if (name in {"min", "max"} and len(arguments) > 2
-                and dtype in {ScalarType.REAL32, ScalarType.REAL}
+        if (name in _EXTREMA and len(arguments) > 2 and dtype in REAL_TYPES
                 and any(isinstance(argument, _FixedVector) for argument in arguments)):
             raise CompilationError("real vector MIN/MAX supports only two operands until native NaN ordering is proved",
                                    location)
@@ -1685,148 +1685,149 @@ class _Lowerer:
                                 scalar_arguments=frozenset((1,)) if name in KIND_ARGUMENT else frozenset())
 
     def _expression(self, node: Base, bindings: Mapping[str, _Storage], location: SourceLocation) -> _Value:
-        kind = type(node).__name__
+        kind = kind_of(node)
         if kind == "Name":
-            if str(node).lower() not in bindings and self.active_kinds.has_constant(str(node).lower()):
-                return Literal(str(self.active_kinds.integer(node, location)), ScalarType.INTEGER)
-            symbol = self.lookup(node, bindings, location)
-            if isinstance(symbol, _BoundedArray) or symbol.rank:
-                return self.vector_section(symbol, (None,) * symbol.rank, bindings, location)
-            if symbol in self.unrolled_values:
-                value = self.unrolled_values[symbol]
-                return Literal(str(value), ScalarType.INTEGER) if isinstance(value, int) else value
-            return Reference(symbol)
-        if kind == "Logical_Literal_Constant":
-            value, literal_kind = node.items
-            if literal_kind is not None:
-                raise CompilationError("logical literal kinds are unsupported", location)
-            return Literal(str(value).lower(), ScalarType.LOGICAL)
-        if kind in {"Int_Literal_Constant", "Real_Literal_Constant"}:
-            value, literal_kind = node.items
-            if kind == "Int_Literal_Constant" and literal_kind is not None:
-                raise CompilationError(
-                    "integer literal kinds are unsupported; only default INTEGER is supported", location
-                )
-            if kind == "Int_Literal_Constant":
-                integer_literal(str(value), location, source_token=True)
-                dtype = ScalarType.INTEGER
-            elif literal_kind is not None:
-                dtype = self.active_kinds.real_type(literal_kind, location)
-            elif "d" in str(value).lower():
-                dtype = ScalarType.REAL
-            else:
-                dtype = ScalarType.REAL32
-            return Literal(str(value).replace("D", "e").replace("d", "e"), dtype)
+            return self.named(node, bindings, location)
+        if kind in {"Logical_Literal_Constant", "Int_Literal_Constant", "Real_Literal_Constant"}:
+            return self.literal(node, location)
         if kind == "Parenthesis":
             return self._expression(node.items[1], bindings, location)
         if kind == "Array_Constructor":
             return self.array_constructor(node, bindings, location)
         if kind == "Part_Ref":
-            if str(node.items[0]).lower() not in bindings:
-                return self.function_call(node, bindings, location)
-            symbol = self.lookup(node.items[0], bindings, location)
-            subscripts = node.items[1].items
-            if not symbol.rank or len(subscripts) != symbol.rank:
-                raise CompilationError(f"array access rank mismatch for {symbol.name}", location)
-            if any(type(index).__name__ == "Subscript_Triplet" for index in subscripts):
-                return self.vector_section(symbol, subscripts, bindings, location)
-            indices = tuple(self._expression(index, bindings, location) for index in subscripts)
-            if not _scalars(indices) or any(self.dtype(index) != ScalarType.INTEGER for index in indices):
-                raise CompilationError("array subscripts must be INTEGER expressions", location)
-            if isinstance(symbol, _BoundedArray):
-                constants = tuple(self.constant_subscript(index, location) for index in indices)
-                if not _constant(constants):
-                    if isinstance(symbol, _PrivateArray) and symbol.rank == 1 and id(node) != self.target_node \
-                            and symbol.bounds[0][1] - symbol.bounds[0][0] < _SELECTED_ELEMENTS:
-                        # A read of a short private vector at an index known only when it runs: the element
-                        # is chosen among all of them.
-                        return self.selected_element(symbol, indices[0], location)
-                    raise CompilationError("private fixed array accesses require constant subscripts", location)
-                return symbol.value(constants, location)
-            return ArrayAccess(symbol, indices)
+            return self.part_reference(node, bindings, location)
         if kind == "Function_Reference":
-            return self.function_call(node, bindings, location)
+            return self.function_call(node, location)
         if kind == "Intrinsic_Function_Reference":
             name = str(node.items[0]).lower()
             if name in bindings:
                 raise CompilationError("intrinsic name is shadowed by local storage: " + name, location)
-            if self.call_key(name, self.active_frames[-1][0]) is not None:
-                return self.function_call(node, bindings, location)
+            if self.call_key(name, self.active_frames[-1].routine) is not None:
+                return self.function_call(node, location)
             return self.intrinsic(node, bindings, location)
         items = getattr(node, "items", ())
         if len(items) == 2 and str(items[0]).upper() in {"+", "-", ".NOT."}:
-            operator = str(items[0]).lower()
-            operand = self._expression(items[1], bindings, location)
-            logical = self.dtype(operand) is ScalarType.LOGICAL
-            if (operator == ".not.") != logical:
-                raise CompilationError("invalid operand type for unary operator", location)
-            return self.elementwise((operand,), lambda value: Unary(operator, value), self.dtype(operand), location)
+            return self.unary(str(items[0]).lower(), items[1], bindings, location)
         if len(items) == 3:
             left_node, operator, right_node = items
             operator = str(operator).lower()
             if operator == "**":
-                left = self._expression(left_node, bindings, location)
-                right = self._expression(right_node, bindings, location)
-                exponent = _constant_value(right, location)
-                if exponent is None and self.dtype(left) in {ScalarType.REAL32, ScalarType.REAL} \
-                        and self.dtype(right) in {ScalarType.REAL32, ScalarType.REAL} \
-                        and not isinstance(left, _FixedVector) and not isinstance(right, _FixedVector):
-                    # A REAL power of a REAL is POW of the two, in the kind of the wider one.
-                    self.requires_numerical_environment = True
-                    dtype = ScalarType.REAL if ScalarType.REAL in {self.dtype(left), self.dtype(right)} \
-                        else ScalarType.REAL32
-                    widened = [value if self.dtype(value) is dtype else IntrinsicCall("dble", (value,), dtype)
-                               for value in (left, right)]
-                    return IntrinsicCall("pow", tuple(widened), dtype)
-                if exponent is None or not 0 <= exponent <= _POWER or self.dtype(left) is ScalarType.LOGICAL:
-                    raise CompilationError(f"numerical powers require an INTEGER constant exponent from 0 through {_POWER}",
-                                           location)
-                def power(value: Expr) -> Expr:
-                    if exponent == 0:
-                        return Literal("1" if self.dtype(left) is ScalarType.INTEGER else "1.0", self.dtype(left))
-                    result = value
-                    for _ in range(exponent-1):
-                        result = Binary("*", result, value)
-                    return result
-                return self.elementwise((left,), power, self.dtype(left), location)
-            operators = {
-                "+",
-                "-",
-                "*",
-                "/",
-                "==",
-                "/=",
-                "<",
-                "<=",
-                ">",
-                ">=",
-                ".eq.",
-                ".ne.",
-                ".lt.",
-                ".le.",
-                ".gt.",
-                ".ge.",
-                ".and.",
-                ".or.",
-                ".eqv.",
-                ".neqv.",
-            }
-            if operator in operators:
-                left, right = self.operands(left_node, right_node, bindings, location)
-                logical_operator = operator in {".and.", ".or.", ".eqv.", ".neqv."}
-                if any((self.dtype(operand) is ScalarType.LOGICAL) != logical_operator for operand in (left, right)):
-                    raise CompilationError("invalid operand types for operator " + operator, location)
-                dtype = self.dtype(Binary(operator, left, right))
-                return self.elementwise((left, right), lambda a, b: Binary(operator, a, b), dtype, location)
+                return self.power(left_node, right_node, bindings, location)
+            if operator in _BINARY_OPERATORS:
+                return self.binary(operator, left_node, right_node, bindings, location)
         raise CompilationError(f"unsupported expression {kind}: {node}", location)
 
-    def function_call(self, node: Base, bindings: Mapping[str, _Storage], location: SourceLocation) -> _Value:
-        routine, _, declarations, ancestors, provenance, active_iterators = self.active_frames[-1]
-        callee = self.call_target(str(node.items[0]), routine, location)
+    def named(self, node: Base, bindings: Mapping[str, _Storage], location: SourceLocation) -> _Value:
+        """What a name is the value of: a constant, a variable, or all of an array."""
+        if str(node).lower() not in bindings and self.active_kinds.has_constant(str(node).lower()):
+            return integer_of(self.active_kinds.integer(node, location))
+        symbol = self.lookup(node, bindings, location)
+        if isinstance(symbol, _BoundedArray) or symbol.rank:
+            return self.vector_section(symbol, (None,) * symbol.rank, bindings, location)
+        if symbol in self.unrolled_values:
+            return _written(self.unrolled_values[symbol])
+        return Reference(symbol)
+
+    def literal(self, node: Base, location: SourceLocation) -> Literal:
+        value, literal_kind = node.items
+        kind = kind_of(node)
+        if kind == "Logical_Literal_Constant":
+            if literal_kind is not None:
+                raise CompilationError("logical literal kinds are unsupported", location)
+            return Literal(str(value).lower(), ScalarType.LOGICAL)
+        if kind == "Int_Literal_Constant" and literal_kind is not None:
+            raise CompilationError(
+                "integer literal kinds are unsupported; only default INTEGER is supported", location
+            )
+        if kind == "Int_Literal_Constant":
+            integer_literal(str(value), location, source_token=True)
+            dtype = ScalarType.INTEGER
+        elif literal_kind is not None:
+            dtype = self.active_kinds.real_type(literal_kind, location)
+        elif is_double_literal(str(value)):
+            dtype = ScalarType.REAL
+        else:
+            dtype = ScalarType.REAL32
+        return Literal(str(value).replace("D", "e").replace("d", "e"), dtype)
+
+    def part_reference(self, node: Base, bindings: Mapping[str, _Storage], location: SourceLocation) -> _Value:
+        """An element or a section of an array, or the result of a function whose name no variable has."""
+        if str(node.items[0]).lower() not in bindings:
+            return self.function_call(node, location)
+        symbol = self.lookup(node.items[0], bindings, location)
+        subscripts = node.items[1].items
+        if not symbol.rank or len(subscripts) != symbol.rank:
+            raise CompilationError(f"array access rank mismatch for {symbol.name}", location)
+        if any(kind_of(index) == "Subscript_Triplet" for index in subscripts):
+            return self.vector_section(symbol, subscripts, bindings, location)
+        indices = tuple(self._expression(index, bindings, location) for index in subscripts)
+        if not _scalars(indices) or any(self.dtype(index) != ScalarType.INTEGER for index in indices):
+            raise CompilationError("array subscripts must be INTEGER expressions", location)
+        if isinstance(symbol, _BoundedArray):
+            constants = tuple(self.constant_subscript(index, location) for index in indices)
+            if not _constant(constants):
+                if isinstance(symbol, _PrivateArray) and symbol.rank == 1 and id(node) != self.target_node \
+                        and symbol.bounds[0][1] - symbol.bounds[0][0] < _SELECTED_ELEMENTS:
+                    # A read of a short private vector at an index known only when it runs: the element
+                    # is chosen among all of them.
+                    return self.selected_element(symbol, indices[0], location)
+                raise CompilationError("private fixed array accesses require constant subscripts", location)
+            return symbol.value(constants, location)
+        return ArrayAccess(symbol, indices)
+
+    def unary(self, operator: str, operand_node: Base, bindings: Mapping[str, _Storage],
+              location: SourceLocation) -> _Value:
+        operand = self._expression(operand_node, bindings, location)
+        logical = self.dtype(operand) is ScalarType.LOGICAL
+        if (operator == ".not.") != logical:
+            raise CompilationError("invalid operand type for unary operator", location)
+        return self.elementwise((operand,), lambda value: Unary(operator, value), self.dtype(operand), location)
+
+    def power(self, left_node: Base, right_node: Base, bindings: Mapping[str, _Storage],
+              location: SourceLocation) -> _Value:
+        """A power: POW of two REAL scalars, or the product a small constant INTEGER exponent stands for."""
+        left = self._expression(left_node, bindings, location)
+        right = self._expression(right_node, bindings, location)
+        exponent = _constant_value(right, location)
+        if exponent is None and self.dtype(left) in REAL_TYPES and self.dtype(right) in REAL_TYPES \
+                and not isinstance(left, _FixedVector) and not isinstance(right, _FixedVector):
+            # A REAL power of a REAL is POW of the two, in the kind of the wider one.
+            self.requires_numerical_environment = True
+            dtype = ScalarType.REAL if ScalarType.REAL in {self.dtype(left), self.dtype(right)} \
+                else ScalarType.REAL32
+            widened = [value if self.dtype(value) is dtype else IntrinsicCall("dble", (value,), dtype)
+                       for value in (left, right)]
+            return IntrinsicCall("pow", tuple(widened), dtype)
+        if exponent is None or not 0 <= exponent <= _POWER or self.dtype(left) is ScalarType.LOGICAL:
+            raise CompilationError(f"numerical powers require an INTEGER constant exponent from 0 through {_POWER}",
+                                   location)
+
+        def product(value: Expr) -> Expr:
+            if exponent == 0:
+                return Literal("1" if self.dtype(left) is ScalarType.INTEGER else "1.0", self.dtype(left))
+            result = value
+            for _ in range(exponent-1):
+                result = Binary("*", result, value)
+            return result
+
+        return self.elementwise((left,), product, self.dtype(left), location)
+
+    def binary(self, operator: str, left_node: Base, right_node: Base, bindings: Mapping[str, _Storage],
+               location: SourceLocation) -> _Value:
+        left, right = self.operands(left_node, right_node, bindings, location)
+        logical_operator = operator in _LOGICAL_OPERATORS
+        if any((self.dtype(operand) is ScalarType.LOGICAL) != logical_operator for operand in (left, right)):
+            raise CompilationError("invalid operand types for operator " + operator, location)
+        dtype = self.dtype(Binary(operator, left, right))
+        return self.elementwise((left, right), lambda a, b: Binary(operator, a, b), dtype, location)
+
+    def function_call(self, node: Base, location: SourceLocation) -> _Value:
+        """The result of a function of the source, whose statements run before the expression's."""
+        frame = self.active_frames[-1]
+        callee = self.call_target(str(node.items[0]), frame.routine, location)
         if callee.result is None:
             raise CompilationError("subroutine used as a function", location)
-        body, result = self.call(callee, node.items[1], bindings, declarations,
-                                 ancestors, provenance, active_iterators, location)
+        body, result = self.call(callee, node.items[1], frame, location)
         self.pending.extend(body.statements)
         if isinstance(result, _PrivateArray):
             # A fixed array result is the vector of its elements.
@@ -1842,7 +1843,7 @@ class _Lowerer:
             return ScalarType.INTEGER
         if isinstance(expression, Unary):
             return self.dtype(expression.operand)
-        if expression.operator not in {"+", "-", "*", "/"}:
+        if expression.operator not in _ARITHMETIC_OPERATORS:
             return ScalarType.LOGICAL
         operand_types = {self.dtype(expression.left), self.dtype(expression.right)}
         if ScalarType.REAL in operand_types:
@@ -1852,33 +1853,24 @@ class _Lowerer:
         return ScalarType.INTEGER
 
 
-def _parse_file(path: Path, *, source_text: str | None = None) -> Program:
+def _parse_file(path: Path) -> Program:
     try:
-        source = str(path)
-        if source_text is not None:
-            source = StringIO(source_text)
-            source.name = str(path)
-        reader = FortranFileReader(source, ignore_comments=False)
-        return parser()(reader)
+        return parser()(FortranFileReader(str(path), ignore_comments=False))
     except OSError as error:
         raise CompilationError(f"cannot read source: {error}", SourceLocation(str(path))) from error
     except FortranSyntaxError as error:
         raise CompilationError(f"invalid Fortran syntax: {error}", SourceLocation(str(path))) from error
 
 
-def lower_file(path: str | Path, entry_name: str, *, source_text: str | None = None) -> FunctionIR:
+def lower_file(path: str | Path, entry_name: str) -> FunctionIR:
     """Lower an entry and its reachable same-module helpers into typed IR.
 
     Select ``module::procedure`` to disambiguate a multi-module file. Marker
     comments never restrict entry or helper selection.
     Unreachable procedures are parsed but their unsupported semantics are ignored.
-    When supplied, captured text replaces the live root file while its filename
-    retains source form and diagnostic identity. The caller authenticates text
-    and any expanded include dependencies before using this route.
     """
     path = Path(path)
-    tree = _parse_file(path, source_text=source_text)
-    return _lower_tree(tree, path, entry_name)
+    return _lower_tree(_parse_file(path), path, entry_name)
 
 
 def _lower_tree(tree: Program, path: str | Path, entry_name: str) -> FunctionIR:
@@ -1910,9 +1902,9 @@ def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
     index.discover(tree)
     candidates: list[ProcedureCandidate] = []
     for key, (module, node) in index.routine_nodes.items():
-        if index.parents[key] is not None or type(node).__name__ != "Subroutine_Subprogram":
+        if index.parents[key] is not None or kind_of(node) != "Subroutine_Subprogram":
             continue
-        statement = next(child for child in node.content if type(child).__name__ == "Subroutine_Stmt")
+        statement = next(child for child in node.content if kind_of(child) == "Subroutine_Stmt")
         reason = None
         try:
             lowerer = _Lowerer(path)

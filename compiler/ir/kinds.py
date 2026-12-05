@@ -1,0 +1,18 @@
+"""The kinds of the scalar types under the supported ABI."""
+
+from __future__ import annotations
+
+from .nodes import ScalarType
+
+# The kind of a default INTEGER, REAL or LOGICAL, and the kind of DOUBLE PRECISION.
+DEFAULT_KIND = 4
+DOUBLE_KIND = 8
+KIND_OF = {
+    ScalarType.INTEGER: DEFAULT_KIND,
+    ScalarType.REAL32: DEFAULT_KIND,
+    ScalarType.REAL: DOUBLE_KIND,
+    ScalarType.LOGICAL: DEFAULT_KIND,
+}
+REAL_TYPES = frozenset({ScalarType.REAL32, ScalarType.REAL})
+# The REAL type of each supported REAL kind.
+REAL_OF_KIND = {KIND_OF[dtype]: dtype for dtype in (ScalarType.REAL32, ScalarType.REAL)}

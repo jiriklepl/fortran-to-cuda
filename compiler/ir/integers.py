@@ -29,6 +29,11 @@ def fits_integer(value: int) -> bool:
     return INTEGER_MIN <= value <= INTEGER_MAX
 
 
+def integer_of(value: int) -> Literal:
+    """The default INTEGER literal of a value."""
+    return Literal(str(value), ScalarType.INTEGER)
+
+
 def integer_text(value: int) -> str:
     """A default INTEGER value as an expression of Fortran or C: the most negative one has no literal."""
     return f"(-{INTEGER_MAX} - 1)" if value == INTEGER_MIN else str(value)
