@@ -41,29 +41,42 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable, Iterator, Sequence
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import kind_of, parse_fortran, part_of
+from compiler.resident.editing import INDENT, Edit, Numbered, Prefix, apply_edits, code_of, indent_of, wrapped
 from compiler.resident.procedures import (
+    Loop,
     Selected,
     declarations_end,
-    heading_of,
+    heading_margin,
     line_span,
     normalized,
-    procedures_of,
-    wrapped,
+    spaced,
 )
 
-from .anchors import strip_inline_comment
 from .names import ELEMENTAL, Modules, Names, Unchanged, subscripts_of
 
 _OPERATIONS = frozenset({"Level_2_Expr", "Level_2_Unary_Expr", "Add_Operand", "Mult_Operand", "Parenthesis",
                          "Level_4_Expr", "And_Operand", "Or_Operand", "Equiv_Operand"})
-# The first, last and step texts of a dimension a reference runs over; the step None where none is given.
-_Section = tuple[str, str, str | None]
+
+class _Section(NamedTuple):
+    """The texts of the first and the last element and of the step of a dimension a reference runs over."""
+
+    first: str
+    last: str
+    step: str | None
+
+
+class LoopNest(NamedTuple):
+    """The loop nest of an array assignment: its lines, its loop variables and the arrays it names."""
+
+    lines: list[str]
+    variables: list[str]
+    arrays: list[str]
 
 
 class _ArrayStatementPlace(TypedDict):
@@ -123,22 +136,21 @@ def _operands(node: Base | str, names: Names, found: list[Base], scalar_arrays: 
             if item is not None:
                 _operands(item, names, found, scalar_arrays)
     else:
-        raise Unchanged("a part of the statement is neither a scalar nor an array of this file: "
-                         + " ".join(str(node).split()))
+        raise Unchanged("a part of the statement is neither a scalar nor an array of this file: " + spaced(node))
 
 
 def _scalar(node: Base, names: Names) -> None:
     found: list[Base] = []
     _operands(node, names, found)
     if found:
-        raise Unchanged("an array is used as a subscript: " + " ".join(str(node).split()))
+        raise Unchanged("an array is used as a subscript: " + spaced(node))
 
 
 def _sections(reference: Base, names: Names) -> list[_Section]:
-    """``(first, last, step)`` texts of each dimension an array-valued reference runs over."""
+    """Each dimension that an array-valued reference runs over."""
     if kind_of(reference) == "Name":
         name = str(reference)
-        return [(f"lbound({name},{axis})", f"ubound({name},{axis})", None)
+        return [_Section(f"lbound({name},{axis})", f"ubound({name},{axis})", None)
                 for axis in range(1, names.rank(name) + 1)]
     name = str(reference.items[0])
     result: list[_Section] = []
@@ -148,13 +160,13 @@ def _sections(reference: Base, names: Names) -> list[_Section]:
     for axis, item in enumerate(subscripts, 1):
         if kind_of(item) == "Subscript_Triplet":
             first, last, step = item.items
-            result.append((f"lbound({name},{axis})" if first is None else str(first),
-                           f"ubound({name},{axis})" if last is None else str(last),
-                           None if step is None else str(step)))
+            result.append(_Section(f"lbound({name},{axis})" if first is None else str(first),
+                                   f"ubound({name},{axis})" if last is None else str(last),
+                                   None if step is None else str(step)))
     return result
 
 
-def _element(reference: Base, positions: Iterable[str], names: Names) -> str:
+def _element(reference: Base, positions: Iterable[str]) -> str:
     """The element of an array-valued reference that belongs to the given position in each dimension."""
     if kind_of(reference) == "Name":
         return f"{reference}({', '.join(positions)})"
@@ -165,16 +177,16 @@ def _element(reference: Base, positions: Iterable[str], names: Names) -> str:
 
 def _position(variable: str, target: _Section, source: _Section) -> str:
     """Where a section stands when the assigned section stands at ``variable``."""
-    (first, _last, step), (other_first, _other_last, other_step) = target, source
-    if normalized(step or "1") == normalized(other_step or "1"):
-        if normalized(first) == normalized(other_first):
+    if normalized(target.step or "1") == normalized(source.step or "1"):
+        if normalized(target.first) == normalized(source.first):
             return variable
-        return f"{variable} - ({first}) + ({other_first})"
-    return f"({other_first}) + (({variable} - ({first})) / ({step or 1})) * ({other_step or 1})"
+        return f"{variable} - ({target.first}) + ({source.first})"
+    steps = f"(({variable} - ({target.first})) / ({target.step or 1}))"
+    return f"({source.first}) + {steps} * ({source.step or 1})"
 
 
 def loop_nest(statement: Base, names: Names, number: int, indent: str,
-          prefix: str = "fort_arr", shaped: Collection[str] = ()) -> tuple[list[str], list[str], list[str]] | None:
+              prefix: str = Prefix.ARRAY_NEST, shaped: Collection[str] = ()) -> LoopNest | None:
     """The loop nest for one array assignment, or None when the statement assigns no array of this file.
 
     Its loop variables are ``<prefix><number>_<dimension>``. ``shaped`` are the
@@ -215,15 +227,15 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str,
         raise Unchanged(f"it may give {name} a new shape")
     ranges = _sections(target, names)
     variables = [f"{prefix}{number}_{axis}" for axis in range(1, len(ranges) + 1)]
-    text = " ".join(str(value).split())
+    text = spaced(value)
     replaced: dict[str, str] = {}
     for operand in operands:
         own = _sections(operand, names)
         if len(own) != len(ranges):
-            raise Unchanged("its arrays do not have the same number of dimensions: " + " ".join(str(operand).split()))
-        key = " ".join(str(operand).split())
+            raise Unchanged("its arrays do not have the same number of dimensions: " + spaced(operand))
+        key = spaced(operand)
         replaced[key] = _element(operand, [_position(variable, mine, other) for variable, mine, other
-                                           in zip(variables, ranges, own, strict=True)], names)
+                                           in zip(variables, ranges, own, strict=True)])
         if key not in text:
             raise Unchanged("the statement could not be taken apart")
     if replaced:
@@ -233,11 +245,11 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str,
         text = re.sub(pattern, lambda match: replaced[match.group(0)], text)
     lines: list[str] = []
     for depth, (variable, (first, last, step)) in enumerate(reversed(list(zip(variables, ranges, strict=True)))):
-        lines += wrapped(f"do {variable} = {first}, {last}" + (f", {step}" if step else ""), indent + "  " * depth)
-    lines += wrapped(f"{_element(target, variables, names)} = {text}", indent + "  " * len(ranges))
-    lines += [indent + "  " * depth + "end do\n" for depth in reversed(range(len(ranges)))]
+        lines += wrapped(f"do {variable} = {first}, {last}" + (f", {step}" if step else ""), indent + INDENT * depth)
+    lines += wrapped(f"{_element(target, variables)} = {text}", indent + INDENT * len(ranges))
+    lines += [indent + INDENT * depth + "end do\n" for depth in reversed(range(len(ranges)))]
     arrays = sorted({name, *(str(item if kind_of(item) == "Name" else item.items[0]).lower() for item in operands)})
-    return lines, variables, arrays
+    return LoopNest(lines, variables, arrays)
 
 
 def _assignments(nodes: Iterable[Base]) -> Iterator[tuple[Base, Base | None, Base]]:
@@ -251,9 +263,8 @@ def _assignments(nodes: Iterable[Base]) -> Iterator[tuple[Base, Base | None, Bas
         kind = kind_of(node)
         if kind == "If_Construct":
             yield from _assignments(node.content)
-        elif kind == "Block_Nonlabel_Do_Construct":
-            body = [item for item in node.content if kind_of(item) not in {"Nonlabel_Do_Stmt", "End_Do_Stmt", "Comment"}]
-            if len(body) > 1 and any(kind_of(item) == "Block_Nonlabel_Do_Construct" for item in body):
+        elif (loop := Loop.of(node)) is not None:
+            if loop.runs_around_nests():
                 yield from _assignments(node.content)
         elif kind == "If_Stmt" and kind_of(node.items[1]) == "Assignment_Stmt":
             yield node, node.items[0], node.items[1]
@@ -282,13 +293,11 @@ def lower_array_statements(text: str, procedures: Iterable[str], sources: Sequen
     if not selected.may_hold(text):
         return text, []
     lines = text.splitlines(keepends=True)
-    edits: list[tuple[int, int, list[str]]] = []
+    edits: list[Edit] = []
     records: list[ArrayStatementRecord] = []
-    number = 0
+    numbers = Numbered(Prefix.ARRAY_NEST)
     modules = Modules(text, sources)
-    for scope in procedures_of(parse_fortran(text)):
-        if scope.qualified not in selected:
-            continue
+    for scope in selected.within(parse_fortran(text)):
         execution = part_of(scope.node, "Execution_Part")
         if execution is None:
             continue
@@ -298,33 +307,28 @@ def lower_array_statements(text: str, procedures: Iterable[str], sources: Sequen
         for node, condition, statement in _assignments(execution.content):
             first, last = line_span(node)
             record: _ArrayStatementPlace = {"procedure": scope.qualified, "line": first}
-            indent = lines[first - 1][:len(lines[first - 1]) - len(lines[first - 1].lstrip())]
+            indent = indent_of(lines[first - 1])
             try:
                 if getattr(node.item, "label", None) is not None or any(
-                        ";" in strip_inline_comment(line.rstrip("\n"))[0] for line in lines[first - 1:last]):
+                        ";" in code_of(line) for line in lines[first - 1:last]):
                     if loop_nest(statement, names, 0, indent, shaped=own) is None:
                         continue
                     raise Unchanged("it is labelled or shares its line with another statement")
-                made = loop_nest(statement, names, number + 1, indent + ("  " if condition is not None else ""),
+                made = loop_nest(statement, names, numbers.next, indent + (INDENT if condition is not None else ""),
                                  shaped=own)
             except Unchanged as reason:
                 records.append({**record, "reason": str(reason)})
                 continue
             if made is None:
                 continue
-            number += 1
             nest, variables, arrays = made
             if condition is not None:
                 nest = [*wrapped(f"if ({condition}) then", indent), *nest, indent + "end if\n"]
-            edits.append((first, last, nest))
+            edits.append(Edit(first, last, nest))
             added.extend(variables)
-            records.append({**record, "lowered": True, "tag": f"fort_arr{number}_", "arrays": arrays,
-                            "text": " ".join(str(node).split())})
+            records.append({**record, "lowered": True, "tag": f"{numbers.fresh()}_", "arrays": arrays,
+                            "text": spaced(node)})
         if added:
-            heading = line_span(heading_of(scope.node))[1]
-            after = declarations_end(scope.node)
-            margin = " " * (len(lines[heading - 1]) - len(lines[heading - 1].lstrip()) + 2)
-            edits.append((after + 1, after, wrapped("integer :: " + ", ".join(added), margin)))
-    for first, last, replacement in sorted(edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
-        lines[first - 1:last] = replacement
-    return "".join(lines), records
+            edits.append(Edit.after(declarations_end(scope.node),
+                                    wrapped("integer :: " + ", ".join(added), heading_margin(scope.node, lines))))
+    return "".join(apply_edits(lines, edits)), records

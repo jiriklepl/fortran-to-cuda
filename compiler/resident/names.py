@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
+from functools import cached_property
+from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import kind_of, parse_fortran, part_of, required_part
-from compiler.resident.procedures import Declaration, Procedure, declarations_of, heading_of
+from compiler.resident.editing import top_level_parts
+from compiler.resident.procedures import Declaration, Procedure, declarations_of, dummy_names, heading_of
 
 # Intrinsic functions whose result for arrays is the function of each element.
 ELEMENTAL = frozenset({
@@ -23,10 +26,27 @@ ELEMENTAL = frozenset({
 # Statements that give a name a shape or storage outside its type declaration.
 ELSEWHERE = frozenset({"Dimension_Stmt", "Allocatable_Stmt", "Pointer_Stmt", "Target_Stmt", "Common_Stmt",
                         "Equivalence_Stmt"})
-# A USE statement: the module, whether it has ONLY, and {local name: name there}.
-_Import = tuple[str, bool, dict[str, str]]
-# What a module offers: its declarations, its USE statements, and the names that get a shape or storage elsewhere.
-_Module = tuple[dict[str, Declaration], list[_Import], set[str]]
+# The line that opens a module, with the module's name.
+_MODULE_LINE = re.compile(r"(?im)^[ \t]*module[ \t]+(\w+)[ \t]*(?:!.*)?$")
+# What makes a variable more than storage of one call of its procedure.
+_LASTING = re.compile(r"\b(allocatable|pointer|target|save)\b")
+
+
+class _Import(NamedTuple):
+    """A USE statement: its module, whether it has ONLY, and the names it brings, each with its name there."""
+
+    module: str
+    only: bool
+    names: dict[str, str]
+
+
+class _Module(NamedTuple):
+    """What a module offers: its declarations, its USE statements, and the names given a shape or storage elsewhere."""
+
+    declarations: dict[str, Declaration]
+    imports: list[_Import]
+    elsewhere: set[str]
+
 
 class Unchanged(Exception):
     """Why a statement stays as it is."""
@@ -37,8 +57,15 @@ def subscripts_of(reference: Base) -> list[Base]:
     return list(listed.items) if kind_of(listed) == "Section_Subscript_List" else [listed]
 
 
+def _shaped_elsewhere(node: Base) -> set[str]:
+    """The lower-case names that statements of a scope give a shape or storage outside a type declaration."""
+    specification = part_of(node, "Specification_Part")
+    return {str(name).lower() for statement in (specification.content if specification is not None else ())
+            if kind_of(statement) in ELSEWHERE for name in walk(statement) if kind_of(name) == "Name"}
+
+
 def imports_of(node: Base) -> list[_Import]:
-    """The USE statements of a scope: ``(module, only, {local name: name there})`` each."""
+    """The USE statements of a scope."""
     found: list[_Import] = []
     specification = part_of(node, "Specification_Part")
     for statement in (specification.content if specification is not None else ()):
@@ -52,7 +79,7 @@ def imports_of(node: Base) -> list[_Import]:
                             else (str(item), str(item)))
             if re.fullmatch(r"\w+", local) and re.fullmatch(r"\w+", there):
                 names[local.lower()] = there.lower()
-        found.append((str(module).lower(), "ONLY" in str(only or "").upper(), names))
+        found.append(_Import(str(module).lower(), "ONLY" in str(only or "").upper(), names))
     return found
 
 
@@ -65,22 +92,29 @@ class Modules:
         # The other sources are read only when a name leads out of this one.
         self.own, self.others, self.read = own, others, {}
 
+    @cached_property
+    def _opened(self) -> dict[str, list[str]]:
+        """The texts that open a module of each lower-case name: this source alone where it does, else the others."""
+        opened: dict[str, list[str]] = {}
+        mine = {name.lower() for name in _MODULE_LINE.findall(self.own)}
+        for name in mine:
+            opened[name] = [self.own]
+        for text in self.others:
+            for name in dict.fromkeys(name.lower() for name in _MODULE_LINE.findall(text)):
+                if name not in mine:
+                    opened.setdefault(name, []).append(text)
+        return opened
+
     def _module(self, module: str) -> _Module | None:
         if module not in self.read:
             self.read[module] = None
-            pattern = re.compile(rf"(?im)^[ \t]*module[ \t]+{re.escape(module)}[ \t]*(?:!.*)?$")
-            for text in (self.own, *(() if pattern.search(self.own) else self.others)):
-                if pattern.search(text) is None:
-                    continue
+            for text in self._opened.get(module, ()):
                 # The whole source: the tree of a text that the passes read is parsed once.
-                node = next((item for item in walk(parse_fortran(text)) if kind_of(item) == "Module"
+                node = next((item for item in parse_fortran(text).content if kind_of(item) == "Module"
                              and str(required_part(item, "Module_Stmt").items[1]).lower() == module), None)
                 if node is None:
                     continue
-                specification = part_of(node, "Specification_Part")
-                elsewhere = {str(name).lower() for statement in (specification.content if specification else ())
-                             if kind_of(statement) in ELSEWHERE for name in walk(statement) if kind_of(name) == "Name"}
-                self.read[module] = (declarations_of(node), imports_of(node), elsewhere)
+                self.read[module] = _Module(declarations_of(node), imports_of(node), _shaped_elsewhere(node))
                 break
         return self.read[module]
 
@@ -126,17 +160,13 @@ class Names:
         # The arrays of a main program live as long as the run, like a module's.
         self.program = kind_of(heading) == "Program_Stmt"
         # A main program has no arguments.
-        self.dummies = {str(item).lower() for item in getattr(heading.items[2], "items", ())} \
-            if kind_of(heading) != "Program_Stmt" else set()
+        self.dummies = set(dummy_names(scope.node))
         for node in (*reversed(scope.hosts), scope.node):
             self.declared.update(declarations_of(node))
-            specification = part_of(node, "Specification_Part")
-            for statement in (specification.content if specification is not None else ()):
-                if kind_of(statement) in ELSEWHERE:
-                    self.elsewhere |= {str(name).lower() for name in walk(statement) if kind_of(name) == "Name"}
+            self.elsewhere |= _shaped_elsewhere(node)
 
     def find(self, name: str) -> Declaration | None:
-        """``(type, attributes, bounds, initialized)`` of ``name``, or None when the sources do not say."""
+        """The declaration of ``name``, or None when the sources do not say."""
         name = name.lower()
         if name in self.elsewhere:
             return None
@@ -146,7 +176,7 @@ class Names:
 
     def array(self, name: str) -> bool:
         found = self.find(name)
-        return found is not None and found[2] is not None
+        return found is not None and found.bounds is not None
 
     def rank(self, name: str) -> int:
         """The rank of ``name``, 0 for a scalar; raises when the sources do not say."""
@@ -154,21 +184,23 @@ class Names:
         found = self.find(name)
         if found is None:
             raise Unchanged(f"{name} is not declared in the project's sources with all its attributes")
-        _dtype, attributes, bounds, _initialized = found
-        if bounds is None:
+        if found.bounds is None:
             return 0
-        if "pointer" in attributes:
+        if "pointer" in found.attributes:
             raise Unchanged(f"{name} is a pointer and may share storage with another array")
-        if "*" in bounds:
+        if "*" in found.bounds:
             raise Unchanged(f"{name} has no declared extent")
-        depth, rank = 0, 1
-        for character in bounds:
-            depth += (character == "(") - (character == ")")
-            rank += character == "," and depth == 0
-        return rank
+        return len(top_level_parts(found.bounds, ","))
 
     def allocatable(self, name: str) -> bool:
-        return "allocatable" in self.find(name)[1]
+        return "allocatable" in self.find(name).attributes
+
+    def _of_one_call(self, name: str) -> Declaration | None:
+        """The declaration of a variable of the procedure's own with no life beyond one call, or None."""
+        found = self.own.get(name)
+        lasting = found is None or name in self.dummies or self.program or _LASTING.search(found.attributes) \
+            or found.initialized
+        return None if lasting else found
 
     def private(self, name: str) -> bool:
         """Whether ``name`` is an array of the procedure's own, with no life beyond one call.
@@ -176,6 +208,9 @@ class Names:
         Such an array is working storage of the host statements around it; a
         nest that assigns it could not become an entry while they read it.
         """
-        found = self.own.get(name.lower())
-        return (found is not None and name.lower() not in self.dummies and not self.program
-                and not re.search(r"\b(allocatable|pointer|target|save)\b", found[1]) and not found[3])
+        return self._of_one_call(name.lower()) is not None
+
+    def own_scalar(self, name: str) -> bool:
+        """Whether the lower-case ``name`` is a scalar of the procedure's own, with no life beyond one call."""
+        found = self._of_one_call(name)
+        return found is not None and found.bounds is None

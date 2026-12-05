@@ -10,21 +10,39 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from functools import cached_property, lru_cache
-from typing import Any
+from typing import Any, NamedTuple, TypeVar
 
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base
 
-from compiler.frontend.syntax import kind_of, part_of, required_part
-from compiler.resident.anchors import strip_inline_comment
+from compiler.frontend.syntax import kind_of, parse_fortran, part_of, required_part
+from compiler.resident.editing import Edit, closing_parenthesis, margin_of
+from compiler.resident.editing import renamed_lines as renamed_lines
 
-# What ``declarations_of`` knows of an entity: type text, attribute text, array bounds text or None, and
-# whether it is initialized.
-Declaration = tuple[str, str, str | None, bool]
+_Known = TypeVar("_Known")
+
+
+class Declaration(NamedTuple):
+    """What a type declaration says of one entity.
+
+    ``attributes`` is the text of its attributes in lower case, without
+    DIMENSION; ``bounds`` the text of its array bounds without spaces, None
+    for a scalar.
+    """
+
+    dtype: str
+    attributes: str
+    bounds: str | None
+    initialized: bool
 
 
 def normalized(node: Base | str) -> str:
     """A node's text without spaces, in lower case: equal for equal Fortran."""
     return re.sub(r"\s+", "", str(node)).lower()
+
+
+def spaced(node: Base | str) -> str:
+    """A node's text with one space wherever it has blanks or a line ends."""
+    return " ".join(str(node).split())
 
 
 def optional_line_span(node: Base) -> tuple[int, int] | None:
@@ -189,7 +207,7 @@ def procedures_of(tree: Base) -> Iterator[Procedure]:
         yield from subprograms(container.content if container is not None else (), scope.qualified,
                                (scope.node, *scope.hosts))
 
-    for module in (node for node in walk(tree) if kind_of(node) == "Module"):
+    for module in (node for node in tree.content if kind_of(node) == "Module"):
         name = str(required_part(module, "Module_Stmt").items[1]).lower()
         container = part_of(module, "Module_Subprogram_Part")
         yield from subprograms(container.content if container is not None else (), name, (module,))
@@ -202,126 +220,98 @@ def procedures_of(tree: Base) -> Iterator[Procedure]:
             yield from internal(scope)
 
 
-# A character literal, to the end of the line where it is continued on the next.
-CHARACTER_LITERAL = re.compile(r"'(?:[^']|'')*(?:'|$)|\"(?:[^\"]|\"\")*(?:\"|$)")
-# What code is read as when names are replaced: a dotted operator or logical constant (.and., .eq., .true.), a
-# number (1, 1.5, 1.e3, .5d0, 2_8; the dot of 1.eq.n is the operator's), or a name.
-_TOKENS = re.compile(r"\.[a-z]+\.|(?:\d+(?:\.(?![a-z]+\.)\d*)?|\.\d+)(?:[edq][+-]?\d+)?(?:_\w+)?|[a-z_]\w*",
-                     re.IGNORECASE)
+# The statements of a nest that holds nothing but loops, conditions and assignments.
+NEST_STATEMENTS = frozenset({"Nonlabel_Do_Stmt", "End_Do_Stmt", "If_Then_Stmt", "Else_If_Stmt", "Else_Stmt",
+                             "End_If_Stmt", "If_Stmt", "Assignment_Stmt"})
+# The kind of a DO construct, and the statements that open and close one.
+LOOP = "Block_Nonlabel_Do_Construct"
+_LOOP_ENDS = frozenset({"Nonlabel_Do_Stmt", "End_Do_Stmt"})
 
 
-def renamed_lines(lines: Iterable[str], mapping: Mapping[str, str]) -> list[str]:
-    """Replace whole names outside comments and character literals; a name after ``%`` is a field and stays."""
-    if not mapping:
-        return list(lines)
+class Counting(NamedTuple):
+    """How a loop counts, as the source writes it: its variable in lower case, its bounds and its step, 1 if none."""
 
-    def rename(match: re.Match[str], code: str) -> str:
-        token = match.group(0)
-        replacement = mapping.get(token.lower()) if token[0].isalpha() or token[0] == "_" else None
-        if replacement is None or code[:match.start()].rstrip().endswith("%"):
-            return token
-        return replacement
-
-    def names(code: str) -> str:
-        return _TOKENS.sub(lambda match: rename(match, code), code)
-
-    renamed: list[str] = []
-    for line in lines:
-        code, comment = strip_inline_comment(line.rstrip("\n"))
-        parts: list[str] = []
-        cursor = 0
-        for literal in CHARACTER_LITERAL.finditer(code):
-            parts += [names(code[cursor:literal.start()]), literal.group(0)]
-            cursor = literal.end()
-        renamed.append("".join(parts) + names(code[cursor:]) + comment + "\n")
-    return renamed
+    variable: str
+    lower: str
+    upper: str
+    step: str
 
 
-class Code:
-    """The code of some lines without their comments, as one text in which places are found and changed."""
+@dataclass(frozen=True, eq=False)
+class Loop:
+    """A DO construct: its statements and, where it counts, its variable and bounds."""
 
-    def __init__(self, lines: Sequence[str]):
-        parts = [strip_inline_comment(line.rstrip("\n")) for line in lines]
-        self.comments = [comment for _code, comment in parts]
-        self.text = "\n".join(code for code, _comment in parts)
-        # Character constants hold no names: found places are those of the code around them.
-        self.masked = "\n".join(CHARACTER_LITERAL.sub(lambda match: " " * len(match.group(0)), code)
-                                for code, _comment in parts)
-        self.edits: list[tuple[int, int, int, str]] = []
+    node: Base
 
-    def closing(self, opening: int) -> int:
-        """The place of the parenthesis that closes the one at ``opening``."""
-        depth = 0
-        for place in range(opening, len(self.masked)):
-            depth += (self.masked[place] == "(") - (self.masked[place] == ")")
-            if depth == 0:
-                return place
-        raise ValueError("A parenthesis is not closed in the lines of one statement")
+    @classmethod
+    def of(cls, node: object) -> Loop | None:
+        """The loop that ``node`` is; None for anything but a DO construct."""
+        return cls(node) if isinstance(node, Base) and kind_of(node) == LOOP else None
 
-    def after(self, place: int) -> int:
-        """The first place at or after ``place`` that holds more than a blank."""
-        while place < len(self.masked) and self.masked[place] in " \t":
-            place += 1
-        return place
+    @cached_property
+    def statement(self) -> Base:
+        """The DO statement."""
+        return required_part(self.node, "Nonlabel_Do_Stmt")
 
-    def statement_end(self, place: int) -> int:
-        """Where the code of the statement that holds ``place`` ends, behind its continuation lines."""
-        while True:
-            end = self.masked.find("\n", place)
-            if end < 0:
-                return len(self.masked.rstrip())
-            if not self.masked[place:end].rstrip().endswith("&"):
-                return place + len(self.masked[place:end].rstrip())
-            place = end + 1
+    @cached_property
+    def end(self) -> Base:
+        """The END DO statement."""
+        return required_part(self.node, "End_Do_Stmt")
 
-    def change(self, first: int, last: int, text: str, order: int = 0) -> None:
-        """Put ``text`` in place of what stands from ``first`` to ``last``; at one place, a lower ``order`` comes first."""
-        self.edits.append((first, last, order, text))
+    @cached_property
+    def counter(self) -> tuple[Base, list[Base]] | None:
+        """The variable the loop counts with and its bounds; None for a loop without control and for a DO WHILE."""
+        control = self.statement.items[1]
+        return control.items[1] if control is not None else None
 
-    def lines(self) -> list[str]:
-        text = self.text
-        for first, last, _order, replacement in sorted(self.edits, reverse=True):
-            text = text[:first] + replacement + text[last:]
-        return [code + comment + "\n" for code, comment in zip(text.split("\n"), self.comments, strict=True)]
+    @property
+    def variable(self) -> str | None:
+        """The lower-case name of the variable the loop counts with, or None."""
+        return str(self.counter[0]).lower() if self.counter is not None else None
 
+    @property
+    def limits(self) -> list[Base]:
+        """The lower and upper bound and, where the source gives one, the step; empty if the loop does not count."""
+        return list(self.counter[1]) if self.counter is not None else []
 
-# The width past which a generated statement is continued on the next line.
-_WIDTH = 110
+    def counting(self) -> Counting | None:
+        """How the loop counts, as text; None if it does not."""
+        if self.counter is None:
+            return None
+        limits = self.limits
+        return Counting(str(self.counter[0]).lower(), *(str(limit) for limit in limits),
+                        *(["1"] if len(limits) == 2 else []))
 
+    def body(self, comments: bool = False) -> list[Base]:
+        """What stands between the DO and the END DO statement, with ``comments`` the comment lines too."""
+        return [item for item in self.node.content
+                if kind_of(item) not in _LOOP_ENDS and (comments or kind_of(item) != "Comment")]
 
-def wrapped(text: str, indent: str) -> list[str]:
-    """One statement as lines no longer than the free-form limit allows."""
-    if "'" in text or '"' in text:
-        return [indent + text + "\n"]  # A blank inside a character constant is no place to continue.
-    lines: list[str] = []
-    current = indent
-    for word in text.split(" "):
-        if len(current) + len(word) + 3 > _WIDTH and current.strip():
-            lines.append(current.rstrip() + " &\n")
-            current = indent + "  "
-        current += word + " "
-    return [*lines, current.rstrip() + "\n"]
+    def inner(self) -> Loop | None:
+        """The loop that is all the body holds, or None."""
+        body = self.body()
+        return Loop.of(body[0]) if len(body) == 1 else None
+
+    def runs_around_nests(self) -> bool:
+        """Whether the body holds a loop beside other statements: such a loop runs around nests, or is one itself."""
+        body = self.body()
+        return len(body) > 1 and any(kind_of(item) == LOOP for item in body)
+
+    def chain(self, depth: int | None = None) -> list[Loop]:
+        """The loops that stand directly inside one another from this one down, ``depth`` of them where given."""
+        chain = [self]
+        while (depth is None or len(chain) < depth) and (inner := chain[-1].inner()) is not None:
+            chain.append(inner)
+        return chain
 
 
 def _extract_dimension(attrs: str) -> tuple[str | None, str]:
     """Return ``(bounds_text_or_None, attrs_without_dimension)`` using balanced parentheses."""
     match = re.search(r"dimension\s*\(", attrs)
-    if match is None:
+    closing = closing_parenthesis(attrs, match.end() - 1) if match is not None else None
+    if match is None or closing is None:
         return None, attrs
-    start = match.end()
-    depth = 1
-    index = start
-    while index < len(attrs) and depth > 0:
-        if attrs[index] == "(":
-            depth += 1
-        elif attrs[index] == ")":
-            depth -= 1
-        index += 1
-    if depth != 0:
-        return None, attrs
-    bounds = attrs[start:index - 1]
-    stripped = attrs[:match.start()] + attrs[index:]
-    return bounds, stripped
+    return attrs[match.end():closing], attrs[:match.start()] + attrs[closing + 1:]
 
 
 def integer_variables(texts: Iterable[str]) -> dict[str, str]:
@@ -330,23 +320,22 @@ def integer_variables(texts: Iterable[str]) -> dict[str, str]:
     A name that modules declare with different types is left out: without
     scoping, which one a use means is not known.
     """
-    from compiler.frontend.syntax import parse_fortran
-
     types: dict[str, str] = {}
     conflicting: set[str] = set()
     for text in texts:
         if not re.search(r"(?im)^\s*module\s+(?!procedure\b)\w", text):
             continue
         for module in (node for node in parse_fortran(text).content if kind_of(node) == "Module"):
-            for name, (dtype, attributes, bounds, _initialized) in declarations_of(module).items():
-                dtype = normalized(dtype)
-                if bounds is None and "parameter" not in attributes and types.setdefault(name, dtype) != dtype:
+            for name, declared in declarations_of(module).items():
+                dtype = normalized(declared.dtype)
+                if declared.bounds is None and "parameter" not in declared.attributes \
+                        and types.setdefault(name, dtype) != dtype:
                     conflicting.add(name)
     return {name: dtype for name, dtype in types.items() if dtype.startswith("integer") and name not in conflicting}
 
 
 def declarations_of(node: Base) -> dict[str, Declaration]:
-    """name -> (type text, attribute text, array bounds text or None) for the entities a procedure declares."""
+    """What the type declarations of a procedure or a module say of each entity, by its lower-case name."""
     found: dict[str, Declaration] = {}
     specification = part_of(node, "Specification_Part")
     for statement in (specification.content if specification is not None else ()):
@@ -357,10 +346,17 @@ def declarations_of(node: Base) -> dict[str, Declaration]:
         shared, stripped = _extract_dimension(attrs)
         for entity in entities.items:
             bounds = entity.items[1] if entity.items[1] is not None else shared
-            found[str(entity.items[0]).lower()] = (
-                str(dtype), stripped, None if bounds is None else normalized(bounds),
-                entity.items[3] is not None)
+            found[str(entity.items[0]).lower()] = Declaration(
+                str(dtype), stripped, None if bounds is None else normalized(bounds), entity.items[3] is not None)
     return found
+
+
+def visible_declarations(scope: Procedure) -> dict[str, Declaration]:
+    """What type declarations say of the names of a procedure: its own, then its hosts', the innermost first."""
+    declared: dict[str, Declaration] = {}
+    for host in (*reversed(scope.hosts), scope.node):
+        declared.update(declarations_of(host))
+    return declared
 
 
 def declarations_end(node: Base) -> int:
@@ -369,3 +365,30 @@ def declarations_end(node: Base) -> int:
     ends = [span[1] for item in (specification.content if specification is not None else ())
             if kind_of(item) != "Comment" and (span := optional_line_span(item)) is not None]
     return max([line_span(heading_of(node))[1], *ends])
+
+
+def heading_margin(node: Base, lines: Sequence[str]) -> str:
+    """What the declarations of a procedure are indented by, from the last line of its heading."""
+    return margin_of(lines[line_span(heading_of(node))[1] - 1])
+
+
+def declare(node: Base, lines: Sequence[str], declarations: Iterable[str], margin: str | None = None) -> Edit:
+    """The edit that puts ``declarations``, each on a line, after the specifications of a procedure."""
+    margin = heading_margin(node, lines) if margin is None else margin
+    return Edit.after(declarations_end(node), [margin + item + "\n" for item in declarations])
+
+
+def called(scope: Procedure, name: str, procedures: Mapping[str, _Known]) -> _Known | None:
+    """What ``procedures`` holds, by qualified name, for the procedure a call of ``name`` in ``scope`` means.
+
+    A name is that of the innermost procedure that declares it: an internal
+    procedure of the caller, one of a host of the caller, or a procedure of
+    the module.
+    """
+    qualified = scope.qualified
+    while qualified:
+        found = procedures.get(qualified + "::" + name)
+        if found is not None:
+            return found
+        qualified = qualified.rpartition("::")[0]
+    return None

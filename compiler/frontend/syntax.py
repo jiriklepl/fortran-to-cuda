@@ -9,7 +9,7 @@ and must not be changed.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Iterator, Sequence
 from functools import cache, lru_cache
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +36,15 @@ def parser() -> type[Program]:
 @lru_cache(maxsize=_KEPT_TREES)
 def parse_fortran(text: str) -> Program:
     """The tree of free-form Fortran text, comments kept; shared, so it must not be changed."""
+    return parser()(FortranStringReader(text, ignore_comments=False))
+
+
+def parse_fortran_once(text: str) -> Program:
+    """The tree of free-form Fortran text that is read once, comments kept: it takes no place among the kept trees.
+
+    For a piece of a source or a made-up unit around an expression, whose
+    tree nothing asks for again.
+    """
     return parser()(FortranStringReader(text, ignore_comments=False))
 
 
@@ -76,6 +85,44 @@ def item_span(node: Base) -> tuple[int, int]:
     if node.item is None:
         raise ValueError(f"A {kind_of(node)} that was not read from a source has no source lines")
     return node.item.span
+
+
+def ancestors(node: Base) -> Iterator[Base]:
+    """What a node stands in, from its parent out to the whole tree."""
+    while getattr(node, "parent", None) is not None:
+        node = node.parent
+        yield node
+
+
+def statement_of(node: Base) -> Base:
+    """The statement a node stands in, or is: what was read from source lines of its own.
+
+    The statement after the condition of an IF statement has none: its
+    statement is the IF statement.
+    """
+    while getattr(node, "item", None) is None:
+        if node.parent is None:
+            raise ValueError(f"A {kind_of(node)} that stands in no statement read from a source")
+        node = node.parent
+    return node
+
+
+def inside(node: Base, kinds: Collection[str], top: Base) -> bool:
+    """Whether ``node`` stands in a construct of one of ``kinds`` below ``top``."""
+    above = node.parent
+    while above is not None and above is not top:
+        if kind_of(above) in kinds:
+            return True
+        above = above.parent
+    return False
+
+
+def index_of(nodes: Sequence[Base], node: Base) -> int:
+    """Where ``node`` itself stands among ``nodes``: nodes of equal text are equal, and may stand before it."""
+    for index, item in enumerate(nodes):
+        if item is node:
+            return index
+    raise ValueError(f"The {kind_of(node)} is not among the nodes")
 
 
 def declared_type(spec: Base, kinds: _KindScope, location: SourceLocation) -> tuple[str, int]:
