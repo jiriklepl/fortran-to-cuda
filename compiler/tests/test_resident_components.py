@@ -2,6 +2,7 @@
 import re
 
 from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.resident_application_support import required_fortran
 from compiler.tests.resident_components_support import PROCEDURES, PROFILING
 
@@ -59,3 +60,57 @@ def test_an_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arra
     # The assignment may allocate the arrays anew: the domain lets go of them first.
     assert "call resident%release_real(current%energy)" in step
     assert "call resident%release_real(current%flux)" in step
+
+
+BOUND = """module types
+implicit none
+type t
+  real :: total(3)
+contains
+  procedure :: add
+  procedure :: peak
+end type
+type(t) :: state
+contains
+subroutine add(self, w)
+  class(t), intent(inout) :: self
+  real, intent(in) :: w(3)
+  self%total = self%total + w
+end subroutine
+function peak(self) result(p)
+  class(t), intent(in) :: self
+  real :: p
+  p = maxval(self%total)
+end function
+end module
+module sel
+use types
+implicit none
+contains
+subroutine step(w, out)
+  real :: w(3), out
+  integer :: k
+  do k = 1, 3
+    state%total(k) = 0
+  end do
+  do k = 1, 3
+    call state%add(w)
+  end do
+  out = state%peak()
+end subroutine
+end module
+"""
+
+
+def test_the_object_of_a_type_bound_procedure_is_handed_to_it_with_its_arrays(tmp_path):
+    source = tmp_path / "types.f90"
+    source.write_text(BOUND)
+    exported = export_resident_entries([source], ["sel::step"], tmp_path / "exported")
+    # The loop that calls add through state stays on the host: add changes what state holds.
+    loop, = exported["rejected"]
+    assert ("types::state%total", "write") in {(item["resource"], item["access"]) for item in loop["arrays"]}
+    # A function bound to the type is a call too: peak reads what state holds, and its statements are followed.
+    assert exported["followed"] == ["types::peak"]
+    statement, = (item for item in exported["host_statements"] if item["procedure"] == "sel::step")
+    assert statement["calls"] == ["types::peak"]
+    assert [(item["resource"], item["access"]) for item in statement["arrays"]] == [("types::state%total", "read")]

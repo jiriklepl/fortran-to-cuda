@@ -16,6 +16,7 @@ from fparser.two.Fortran2003 import (
     Call_Stmt,
     Data_Ref,
     Deallocate_Stmt,
+    Function_Reference,
     Name,
     Nonlabel_Do_Stmt,
     Part_Ref,
@@ -246,15 +247,7 @@ class _ArrayUses:
             return
         self.whole_arguments(call.items[1])
         if kind_of(call.items[0]) == "Procedure_Designator":
-            # Through a type-bound procedure: every procedure bound under the name, if they are known.
-            targets = bound_targets(self.facts, object_type(analysis, routine, call.items[0].items[0]),
-                                    str(call.items[0].items[2]).lower())
-            if not targets:
-                self.calls.update((UNRESOLVED, OPAQUE))
-                self.may_write(None, call.items[1])
-            for procedure, object_first in targets or ():
-                self.calls.add(procedure)
-                self.may_write(procedure, call.items[1], int(object_first))
+            self._bound_call(call.items[0], call.items[1])
             return
         try:
             procedure = resolve_original_call(analysis, routine.scope, call).qualified
@@ -274,11 +267,48 @@ class _ArrayUses:
                 self.calls.add(OPAQUE)
         self.may_write(procedure, call.items[1])
 
+    def _bound_call(self, designator: Base, arguments: Base | None) -> None:
+        """Note what a call through a type-bound procedure reaches and may change.
+
+        It may reach every procedure bound under the name, if they are known.
+        The object is handed to the procedure with all the arrays it holds,
+        ahead of the actual arguments, unless the binding passes nothing.
+        """
+        analysis, routine = self.analysis, self.routine
+        targets = bound_targets(self.facts, object_type(analysis, routine, designator.items[0]),
+                                str(designator.items[2]).lower())
+        held = self.handed_object(designator.items[0])
+        if not targets:
+            self.calls.update((UNRESOLVED, OPAQUE))
+            self.may_write(None, arguments)
+            self.written.update(held)
+        for procedure, object_first in targets or ():
+            self.calls.add(procedure)
+            self.may_write(procedure, arguments, int(object_first))
+            callee = analysis.routines.get(procedure) or analysis.numerical_helpers.get(procedure)
+            first = callee.scope.bindings.get(callee.arguments[0]) if callee is not None and callee.arguments else None
+            if object_first and (first is None or first.intent != "in"):
+                self.written.update(held)
+
+    def handed_object(self, name: Base) -> set[str]:
+        """The arrays of an object that a type-bound procedure is called through, which it hands to the procedure."""
+        binding = self.analysis._binding(self.routine.scope, name) if kind_of(name) == "Name" else None
+        if binding is None or binding.rank or DERIVED_TYPE.fullmatch(str(binding.dtype).lower()) is None:
+            return set()
+        held = array_components(self.analysis, self.routine.scope, binding, self.routine.scope)
+        for array in held:
+            self.arrays.setdefault(array.root, array)
+        return {array.root for array in held}
+
     def calls_in(self, node: Base) -> None:
         """Note the procedures that the CALL statements and function references of ``node`` reach."""
         analysis, scope = self.analysis, self.routine.scope
         for call in walk(node, Call_Stmt):
             self._call_in(call)
+        for reference in walk(node, Function_Reference):
+            if kind_of(reference.items[0]) == "Procedure_Designator":
+                self.whole_arguments(reference.items[1])
+                self._bound_call(reference.items[0], reference.items[1])
         for reference in walk(node, Part_Ref):
             candidates = analysis._candidates(scope, reference.items[0]) or ()
             if len(candidates) == 1 and candidates[0] in analysis.functions \

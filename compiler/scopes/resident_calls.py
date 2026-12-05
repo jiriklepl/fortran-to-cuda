@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from fparser.two.Fortran2003 import Call_Stmt, Part_Ref
+from fparser.two.Fortran2003 import Call_Stmt, Function_Reference, Part_Ref
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.call_bindings import resolve_original_call
@@ -215,7 +215,9 @@ def call_sites(facts: ExportFacts, routine: Routine) -> list[CallSite]:
     known = facts.call_sites.get(routine.qualified)
     if known is None:
         known = facts.call_sites[routine.qualified] = [
-            CallSite(call, callees(facts, routine, call)) for call in walk(routine.execution, (Call_Stmt, Part_Ref))]
+            CallSite(call, callees(facts, routine, call)) for call in walk(routine.execution, (Call_Stmt, Part_Ref,
+                                                                                             Function_Reference))
+            if kind_of(call) != "Function_Reference" or kind_of(call.items[0]) == "Procedure_Designator"]
     return known
 
 
