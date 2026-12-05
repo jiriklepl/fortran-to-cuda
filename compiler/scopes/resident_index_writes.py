@@ -87,20 +87,41 @@ def indirect_writes(analysis: SourceEffects, routine: Routine, loops: Sequence[B
                 refused.add(root)
                 continue
             for reference, indexed in by_tuple:
-                enclosing: list[str] = []
-                for node in chain((reference,), ancestors(reference)):
-                    if kind_of(node) == DO_CONSTRUCT:
-                        enclosing.append(text_of(do_statement(node)))
-                    if node is loop:
-                        break
-                requirement: IndexRequirement = {"resource": root, "array": item["name"], "loops": enclosing[::-1],
-                               "indices": [_substituted(text_of(part), forwarded)
-                                           for part in children_of(reference.items[1])],
-                               "index_resources": sorted(indexed)}
+                enclosing = [do_statement(node) for node in chain((reference,), ancestors(reference))
+                             if kind_of(node) == DO_CONSTRUCT and _inside_or(node, loop)][::-1]
+                subscripts = children_of(reference.items[1])
+                read = (*enclosing, *subscripts, *(forwarded[name].items[2] for name in forwarded
+                                                   if any(str(item).lower() == name
+                                                          for part in subscripts for item in walk(part, Name))))
+                requirement: IndexRequirement = {"resource": root, "array": item["name"],
+                               "loops": [text_of(statement) for statement in enclosing],
+                               "indices": [_substituted(text_of(part), forwarded) for part in subscripts],
+                               "index_resources": sorted(indexed),
+                               "values": _integer_scalars(analysis, routine, read, enclosing)}
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
     return [requirement for root, requirements in sorted(found.items()) if root not in refused
             for requirement in requirements]
+
+
+def _inside_or(node: Base, loop: Base) -> bool:
+    """Whether ``node`` is ``loop`` or stands inside it."""
+    return node is loop or any(above is loop for above in ancestors(node))
+
+
+def _integer_scalars(analysis: SourceEffects, routine: Routine, nodes: Sequence[Base], loops: Sequence[Base]
+                     ) -> list[str]:
+    """The integer scalars of the procedure that ``nodes`` read, other than the variables of ``loops``."""
+    variables = {str(statement.items[1].items[1][0]).lower() for statement in loops}
+    found: set[str] = set()
+    for node in nodes:
+        for name in walk(node, Name):
+            binding = analysis._binding(routine.scope, name)
+            if binding is not None and not binding.rank and binding.dtype == "integer" \
+                    and str(name).lower() not in variables and not (kind_of(name.parent) == "Data_Ref"
+                                                                     and name.parent.items[0] is not name):
+                found.add(binding.name)
+    return sorted(found)
 
 
 def _forwarded(analysis: SourceEffects, routine: Routine, loop: Base, computed: Collection[str]) -> dict[str, Base]:

@@ -348,6 +348,22 @@ def _residency_conditions(region: Mapping[str, Any], active: str, parts_there: I
     return code
 
 
+def _checked_values(checks: Sequence[Mapping[str, Any]]) -> list[str]:
+    """What the answer of the check depends on besides the index arrays, as expressions the caller can evaluate.
+
+    The loops of a check visit as many tuples as their bounds say, the
+    subscripts may read scalars, and a tuple is in range by the bounds of
+    the array written: a later call with other values has to check again.
+    """
+    values: dict[str, None] = {}
+    for check in checks:
+        values.update((name, None) for name in check.get("values", ()))
+        for axis in range(1, len(check["indices"]) + 1):
+            values[f"lbound({check['array']}, {axis})"] = None
+            values[f"ubound({check['array']}, {axis})"] = None
+    return list(values)
+
+
 class _DistinctBlock(NamedTuple):
     """The check that index values name each element once: what the block declares for it, and its statements."""
 
@@ -370,12 +386,13 @@ def _distinct_block(checks: Sequence[Mapping[str, Any]], by_resource: Mapping[st
         checked_arrays.setdefault(check["resource"], []).append(check)
     indices = sorted({by_resource[root] for check in checks for root in check["index_resources"]
                       if root in by_resource})
+    values = _checked_values(checks)
     declarations = [f"      logical, save :: {_DISTINCT} = .false.",
-                    f"      integer(c_int64_t), save :: {_CHECKED}({2 + len(indices)}) = -1_c_int64_t",
+                    f"      integer(c_int64_t), save :: {_CHECKED}({2 + len(indices) + len(values)}) = -1_c_int64_t",
                     *(f"      logical, allocatable :: {_SEEN}{number}({','.join(':' * len(group[0]['indices']))})"
                       for number, group in enumerate(checked_arrays.values(), 1))]
     since = "resident%changed([" + ", ".join(indices) + "])" if indices else "resident%stamp"
-    check_key = ", ".join(["resident%generation", since, *indices])
+    check_key = ", ".join(["resident%generation", since, *indices, *(f"int({value}, c_int64_t)" for value in values)])
     code = [f"      if ({_RESIDENT}) then",
             f"        if (any({_CHECKED} /= [{check_key}])) then"]
     if indices:

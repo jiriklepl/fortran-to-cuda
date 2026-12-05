@@ -47,6 +47,8 @@ class IndexRequirement(TypedDict):
     loops: list[str]
     indices: list[str]
     index_resources: list[str]
+    # The integer scalars that the loops' bounds and the subscripts read: the answer holds while they do.
+    values: list[str]
 
 
 class StatementForm(TypedDict):

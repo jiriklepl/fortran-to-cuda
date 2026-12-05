@@ -178,10 +178,11 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
     assert scatter["injective"] == [{
         "resource": "argument::u", "array": "u", "loops": ["DO i = 1, SIZE(points)"],
         "indices": ["points(i) % xi", "points(i) % yj"],
-        "index_resources": ["walls::points%xi", "walls::points%yj"]}]
+        "index_resources": ["walls::points%xi", "walls::points%yj"], "values": []}]
     plain, = entries(exported, "by_index")
+    # The answer holds while the scalars the check reads keep their values: n here.
     assert plain["injective"] == [{"resource": "argument::a", "array": "a", "loops": ["DO i = 1, n"],
-                                   "indices": ["cell(i)"], "index_resources": ["walls::cell"]}]
+                                   "indices": ["cell(i)"], "index_resources": ["walls::cell"], "values": ["n"]}]
     # Every subscript tuple the array is written through is named, across the nests of an entry.
     both, = entries(exported, "pair")
     assert [(item["loops"], item["indices"]) for item in both["injective"]] == [
@@ -244,6 +245,17 @@ def test_the_call_block_binds_fields_and_checks_before_it_runs(exported, tmp_pat
         "if (resident%active .and. ((SIZE(points)) >= (1))) call resident%publish()", "@ORIGINAL@")]
     assert order == sorted(order)
     assert block.rstrip().endswith("@ORIGINAL@\n      endif\n    end block")
+
+
+def test_the_answer_of_the_check_is_kept_while_what_it_read_stays(exported, tmp_path):
+    # A later call with another n, or with the array written reallocated, visits other tuples: it checks again.
+    entry, = entries(exported, "by_index")
+    package = compile_resident_entries({**exported[1], "entries": [entry], "rejected": []}, tmp_path / "entries")
+    item, = package["entries"]
+    block = entry_call_block(item["region"], item["entry"])
+    key = "int(n, c_int64_t), int(lbound(a, 1), c_int64_t), int(ubound(a, 1), c_int64_t)]"
+    assert block.count(key) == 2
+    assert "integer(c_int64_t), save :: fort_checked(6) = -1_c_int64_t" in block
 
 
 def test_all_tuples_of_an_array_are_checked_in_one_mask(exported, tmp_path):
