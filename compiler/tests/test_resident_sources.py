@@ -227,3 +227,37 @@ def test_a_whole_section_that_an_if_statement_assigns_becomes_a_loop_inside_an_i
     assert "IF (b((j) - fort_region_lb_b_1 + 1) > 0) THEN\n    DO fort_section_index_1 = " in text
     report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "entry")
     assert all(region["gpu_available"] for region in report["scoped"]["region_execution"])
+
+
+RENAMED = """module fields
+real(8) :: u(10)
+end module
+module other
+real(8) :: u(10)
+end module
+module step
+contains
+subroutine copy(n)
+use fields, only: u
+use other, only: v => u
+integer, intent(in) :: n
+integer :: i
+do i = 1, n
+  u(i) = v(i) + 1
+end do
+end subroutine
+end module
+"""
+
+
+def test_two_arrays_that_their_modules_name_alike_are_given_to_an_entry_under_names_of_their_own(tmp_path):
+    source = tmp_path / "step.f90"
+    source.write_text(RENAMED)
+    exported = export_resident_entries([source], ["step::copy"], tmp_path / "exported")
+    entry, = pass_scalars_by_value(exported, tmp_path / "values")["entries"]
+    text = Path(entry["input_path"]).read_text()
+    # The array that the procedure calls v is other's u: it gets a name of its own, and the nest reads it.
+    assert "real(8), intent(in) :: fort_region_capture_2(:)\n" in text
+    assert "u((i) - fort_region_lb_u_1 + 1) = fort_region_capture_2(" in text
+    report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "entry")
+    assert all(region["gpu_available"] for region in report["scoped"]["region_execution"])

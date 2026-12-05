@@ -84,6 +84,9 @@ _ENTRY = "region"
 _FIELD_PREFIX = "fort_region_field_"
 _VALUE_PREFIX = "fort_region_value_"
 _PARAMETER_PREFIX = "fort_region_parameter_"
+# What an entry calls a variable whose name another one it is given has, such as an array of one module that a
+# USE renamed beside one of the name from another module.
+_CAPTURE_PREFIX = "fort_region_capture_"
 _LOWER_BOUND_PREFIX = "fort_region_lb_"
 _HELPER_PREFIX = "fort_helper_"
 
@@ -948,14 +951,18 @@ def _name_captures(interface: Interface) -> None:
     captures, occupied = interface.captures, interface.occupied
     elements = {element.binding.root for valued in interface.valued.values() for element in valued.elements}
     interface.capture_names = {root: binding.name for root, binding in captures.items()}
+    given: set[str] = set()
     for index, (root, binding) in enumerate(sorted(captures.items())):
-        if hasattr(binding, "component_object") or "parameter" in binding.attributes or root in elements:
-            name = (_FIELD_PREFIX if hasattr(binding, "component_object")
-                    else _VALUE_PREFIX if root in elements else _PARAMETER_PREFIX) + str(index)
+        prefix = (_FIELD_PREFIX if hasattr(binding, "component_object") else _VALUE_PREFIX if root in elements
+                  else _PARAMETER_PREFIX if "parameter" in binding.attributes
+                  else _CAPTURE_PREFIX if binding.name.lower() in given else None)
+        if prefix is not None:
+            name = prefix + str(index)
             if name in occupied:
                 raise CompilationError("inline field parameter namespace conflicts")
             occupied.add(name)
             interface.capture_names[root] = name
+        given.add(interface.capture_names[root].lower())
     interface.arrays = {interface.capture_names[root]: binding for root, binding in captures.items() if binding.rank}
     for name, binding in interface.arrays.items():
         for axis in range(1, binding.rank + 1):
