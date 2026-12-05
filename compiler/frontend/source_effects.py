@@ -32,7 +32,7 @@ from compiler.frontend.source_scopes import (
     schemas,
     use_sources,
 )
-from compiler.frontend.syntax import children_of, declared_type, kind_of, part_of, required_part
+from compiler.frontend.syntax import children_of, declared_type, kind_of, kind_selected, part_of, required_part
 from compiler.frontend.uses import IEEE_MODULES, IEEE_NAMES, UseStatement, use_statement
 from compiler.ir import CompilationError, SourceLocation
 
@@ -361,8 +361,8 @@ class SourceEffects:
         base, width = _declared(prefix_type, scope)
         binding = Binding(result, scope.qualified + "::" + result, base, width, 0, declaring_scope=scope)
         scope.bindings[result] = binding
-        if prefix_type.items[1] is not None:
-            self.kind_expressions.append(KindSelector(binding, scope, prefix_type.items[1].items[1]))
+        if (kind := kind_selected(prefix_type)) is not None:
+            self.kind_expressions.append(KindSelector(binding, scope, kind))
 
     def _register_program(self, filename: Path, node: Base) -> None:
         """Retain an original named main frame for metadata and call ownership."""
@@ -512,8 +512,8 @@ class SourceEffects:
             binding = Binding(variable, root, base, width, len(dimensions), intent,
                               frozenset(attributes), lowers, lower_nodes, dimensions, declaring_scope=scope)
             scope.bindings[variable] = binding
-            if intrinsic and dtype.items[1] is not None:
-                self.kind_expressions.append(KindSelector(binding, scope, dtype.items[1].items[1]))
+            if intrinsic and (kind := kind_selected(dtype)) is not None:
+                self.kind_expressions.append(KindSelector(binding, scope, kind))
 
     # Whether a module makes one of its names accessible, under the name consumers call it by.
     _exported = staticmethod(exported)

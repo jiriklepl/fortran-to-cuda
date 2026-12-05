@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from .nodes import ScalarType
 
-# The kind of a default INTEGER, REAL or LOGICAL, and the kind of DOUBLE PRECISION.
+# The kind of a default INTEGER, REAL or LOGICAL, the kind of DOUBLE PRECISION and that of a default CHARACTER.
 DEFAULT_KIND = 4
 DOUBLE_KIND = 8
+CHARACTER_KIND = 1
 KIND_OF = {
     ScalarType.INTEGER: DEFAULT_KIND,
     ScalarType.REAL32: DEFAULT_KIND,

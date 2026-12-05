@@ -1017,3 +1017,28 @@ end module
     call, = (item for item in exported["host_statements"] if item["kind"] == "Call_Stmt")
     # fill does not take its argument INTENT(IN): the device copy of flow%u must not outlive the call.
     assert [(row["name"], row["access"]) for row in call["arrays"]] == [("flow%u", "write")]
+
+
+
+def test_a_character_length_is_no_kind(tmp_path: Path):
+    # The selector of a CHARACTER says its length, and its kind only where it names one: all of these are of the
+    # default kind, as a comparison of the types of two declarations needs.
+    source = tmp_path / "m.f90"
+    source.write_text("""module m
+contains
+subroutine s(label, n)
+character(*), intent(in) :: label
+integer, intent(inout) :: n
+character(10) :: name
+character*4 :: short
+character(len=8, kind=1) :: both
+double complex :: z
+n = len(label) + len(name) + len(short) + len(both)
+z = 0
+end subroutine
+end module
+""")
+    bindings = SourceEffects([source]).routines["m::s"].scope.bindings
+    assert {name: (bindings[name].dtype, bindings[name].kind) for name in ("label", "name", "short", "both", "z")} \
+        == {"label": ("character", 1), "name": ("character", 1), "short": ("character", 1),
+            "both": ("character", 1), "z": ("complex", 8)}

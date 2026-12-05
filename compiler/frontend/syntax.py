@@ -18,6 +18,8 @@ from fparser.two.Fortran2003 import Program
 from fparser.two.parser import ParserFactory
 from fparser.two.utils import Base
 
+from compiler.ir.kinds import CHARACTER_KIND, DEFAULT_KIND, DOUBLE_KIND
+
 if TYPE_CHECKING:
     from compiler.frontend.lowering import _KindScope
     from compiler.ir import SourceLocation
@@ -25,6 +27,8 @@ if TYPE_CHECKING:
 # More trees than an application has sources, so that a pass over all of them does not evict the trees the next
 # pass reads. A tree takes some tens of times the memory of its text.
 _KEPT_TREES = 256
+# The types of double precision, by the names they are declared with.
+_DOUBLE = {"double precision": "real", "double complex": "complex"}
 
 
 @cache
@@ -130,12 +134,25 @@ def declared_type(spec: Base, kinds: _KindScope, location: SourceLocation) -> tu
 
     The kind selector is evaluated by ``kinds`` (a scope's ``_KindScope``); one
     that cannot be evaluated raises ``CompilationError`` at ``location``.
-    Without a selector the kind is 4.
+    Without a selector the kind is the default kind. The selector of a
+    CHARACTER gives its length, and its kind only where it names one.
     """
-    base, selector = spec.items
-    base = str(base).lower()
-    if base == "double precision":
-        return "real", 8
-    if selector is None:
-        return base, 4
-    return base, kinds.integer(selector.items[1], location)
+    base = str(spec.items[0]).lower()
+    if base in _DOUBLE:
+        return _DOUBLE[base], DOUBLE_KIND
+    kind = kind_selected(spec)
+    if kind is None:
+        return base, CHARACTER_KIND if base == "character" else DEFAULT_KIND
+    return base, kinds.integer(kind, location)
+
+
+def kind_selected(spec: Base) -> Base | None:
+    """The expression that selects the kind of an ``Intrinsic_Type_Spec``; None where it declares the default one.
+
+    The selector of a CHARACTER gives its length, and its kind only where it
+    names one: ``character(10)`` and ``character*10`` are of the default kind.
+    """
+    selector = spec.items[1]
+    if selector is None or kind_of(selector) == "Length_Selector":
+        return None
+    return selector.items[1]
