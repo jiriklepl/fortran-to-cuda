@@ -214,7 +214,8 @@ class KindImports:
                 continue
             if binding.dtype != "integer" or binding.rank or "parameter" not in binding.attributes:
                 continue
-            owner = modules.get(binding.root.split("::", 1)[0])
+            # The scope that declares the parameter: the module, or a host procedure that declares its own.
+            owner = binding.declaring_scope or modules.get(binding.root.split("::", 1)[0])
             if owner is None:
                 continue
             self.into(owner, active)

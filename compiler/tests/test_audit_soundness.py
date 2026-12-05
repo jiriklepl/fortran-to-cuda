@@ -354,6 +354,27 @@ end module
             resolve_original_call(se, scope, call)
 
 
+def test_a_kind_parameter_is_the_one_of_the_nearest_scope_that_declares_it(tmp_path: Path):
+    # The host procedure's n hides the module's for its internal procedure.
+    source = tmp_path / "m.f90"
+    source.write_text("""module m
+integer, parameter :: n = 4
+contains
+subroutine s()
+integer, parameter :: n = 8
+contains
+subroutine inner()
+real(n) :: y
+y = 1
+end subroutine
+end subroutine
+end module
+""")
+    analysis = SourceEffects([source])
+    inner = analysis.routines.get("m::s::inner") or analysis.numerical_helpers["m::s::inner"]
+    assert inner.scope.bindings["y"].kind == 8
+
+
 # --- 3. Resident passes & scopes ---
 
 
