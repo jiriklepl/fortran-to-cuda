@@ -633,3 +633,30 @@ def test_an_associate_construct_that_only_names_variables_is_written_out():
     assert "associate (part => temperature(1:2, 1))" in text
     # So does one that changes it by another of its names.
     assert "associate (n => k, cell => temperature(k, 2))" in text
+
+
+def test_an_associate_name_that_a_statement_assigns_is_written_out_and_a_keyword_stays():
+    source = """module m
+type t
+  real :: total
+  real :: a(3)
+end type
+contains
+subroutine s(obj, i, out)
+type(t) :: obj
+integer :: i
+real :: out
+associate (x => obj%total, y => obj%a(i))
+  x = x + y
+  out = f(v=x)
+end associate
+end subroutine
+real function f(v)
+real :: v
+f = v
+end function
+end module
+"""
+    text, records = prepare_helpers(source, ["m::s"])
+    assert {"procedure": "m::s", "associate": 11} in records
+    assert "  obj % total = obj % total + obj % a(i)\n  out = f(v=obj % total)\n" in text

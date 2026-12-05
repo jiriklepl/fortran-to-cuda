@@ -1043,11 +1043,15 @@ def _associate(scope: Procedure, lines: Sequence[str]) -> Edit | None:
         if not re.match(r"(?i)\s*associate\b", code) or not re.match(r"(?i)\s*end\s*associate\b", lines[stop - 1]):
             continue
         written = {name: str(selector) for name, selector in associations}
-        # A name after ``%`` is a component, and one before ``=`` in a list of arguments a keyword.
-        pattern = re.compile(r"(?i)(%\s*)?(?<!\w)(" + "|".join(map(re.escape, sorted(written))) + r")(?!\w)(?!\s*=[^=])")
+        # A name after ``%`` is a component, and one before ``=`` in a list of arguments a keyword; one before
+        # ``=`` at the start of a statement is what the statement assigns.
+        pattern = re.compile(r"(?i)(%\s*)?(?<!\w)(" + "|".join(map(re.escape, sorted(written))) + r")(?!\w)")
 
         def write(found: re.Match[str], written: Mapping[str, str] = written) -> str:
-            return found.group(0) if found.group(1) else written[found.group(2).lower()]
+            text = found.string
+            keyword = re.match(r"\s*=[^=]", text[found.end():]) is not None \
+                and text[:found.start()].rstrip()[-1:] in {"(", ","}
+            return found.group(0) if found.group(1) or keyword else written[found.group(2).lower()]
 
         def named_out(code: str, pattern: re.Pattern[str] = pattern) -> str:
             return pattern.sub(write, code)
