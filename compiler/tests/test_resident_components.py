@@ -114,3 +114,29 @@ def test_the_object_of_a_type_bound_procedure_is_handed_to_it_with_its_arrays(tm
     statement, = (item for item in exported["host_statements"] if item["procedure"] == "sel::step")
     assert statement["calls"] == ["types::peak"]
     assert [(item["resource"], item["access"]) for item in statement["arrays"]] == [("types::state%total", "read")]
+
+
+def test_what_host_code_does_through_an_associate_name_it_does_to_the_array(tmp_path):
+    source = tmp_path / "m.f90"
+    source.write_text("""module m
+implicit none
+real :: a(10), b(10)
+contains
+subroutine s(n)
+integer :: n, i
+do i = 1, n
+  a(i) = a(i) + 1
+end do
+associate (p => a)
+  p(1) = 0
+  b(2) = p(2)
+end associate
+end subroutine
+end module
+""")
+    exported = export_resident_entries([source], ["m::s"], tmp_path / "exported")
+    uses = {statement["text"]: [(item["resource"], item["name"], item["access"]) for item in statement["arrays"]]
+            for statement in exported["host_statements"]}
+    # The statements ask for a by the name they see it under.
+    assert uses["p(1) = 0"] == [("m::a", "p", "write")]
+    assert uses["b(2) = p(2)"] == [("m::a", "p", "read"), ("m::b", "b", "write")]

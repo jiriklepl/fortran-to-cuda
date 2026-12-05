@@ -13,6 +13,8 @@ from typing import NamedTuple
 from fparser.two.Fortran2003 import (
     Allocation,
     Assignment_Stmt,
+    Associate_Construct,
+    Association,
     Call_Stmt,
     Data_Ref,
     Deallocate_Stmt,
@@ -162,6 +164,14 @@ class _ArrayUses:
         self.others: set[int] = set()
         # The names that are no use of the array they name, by identity.
         self.moved: set[int] = set()
+        self.associated = associated_arrays(facts.analysis, routine)
+
+    def binding_of(self, name: Base) -> Binding | None:
+        """What a name of the procedure stands for, an associate name for the array it is associated with."""
+        binding = self.analysis._binding(self.routine.scope, name)
+        if binding is None and id(name) in self.associated:
+            return spelled_binding(self.associated[id(name)], name)
+        return binding
 
     def held_by(self, name: Base) -> list[Binding]:
         """The arrays that an object of derived type holds, where ``name`` names the object as a whole.
@@ -172,7 +182,7 @@ class _ArrayUses:
         names that component.
         """
         scope = self.routine.scope
-        binding = self.analysis._binding(scope, name) if id(name) not in self.others else None
+        binding = self.binding_of(name) if id(name) not in self.others else None
         parent = getattr(name, "parent", None)
         if binding is None or binding.rank or DERIVED_TYPE.fullmatch(str(binding.dtype).lower()) is None \
                 or kind_of(parent) == "Data_Ref" and parent.items[0] is name \
@@ -182,8 +192,7 @@ class _ArrayUses:
 
     def named(self, node: Base) -> set[str]:
         """The arrays that the names in ``node`` name or hold."""
-        found = (self.analysis._binding(self.routine.scope, name) for name in walk(node, Name)
-                 if id(name) not in self.others)
+        found = (self.binding_of(name) for name in walk(node, Name) if id(name) not in self.others)
         return {binding.root for binding in found if binding is not None and binding.rank} | {
             binding.root for name in walk(node, Name) for binding in self.held_by(name)}
 
@@ -362,7 +371,7 @@ class _ArrayUses:
         """Note the arrays that ``node`` names, and those of the objects it names or assigns whole."""
         skipped = {*inquired, *self.moved}
         for name in walk(node, Name):
-            binding = self.analysis._binding(self.routine.scope, name)
+            binding = self.binding_of(name)
             if binding is not None and binding.rank and id(name) not in skipped and id(name) not in self.others:
                 self.arrays[binding.root] = spelled_binding(binding, name)
                 if id(name) not in self.passed:
@@ -388,6 +397,27 @@ class _ArrayUses:
     def found(self) -> ArrayUses:
         named = set(self.arrays)
         return ArrayUses(self.arrays, self.calls, self.elsewhere, self.written & named, self.released & named)
+
+
+def associated_arrays(analysis: SourceEffects, routine: Routine) -> dict[int, Binding]:
+    """The arrays that the associate names in the constructs of a procedure stand for, by the name's identity.
+
+    An associate name whose selector is an array, named whole, stands for
+    that array in the construct: what the statements there do through the
+    name, they do to the array.
+    """
+    found: dict[int, Binding] = {}
+    for construct in walk(routine.execution, Associate_Construct) if routine.execution is not None else ():
+        heading = construct.content[0]
+        for association in walk(heading, Association):
+            name, _arrow, selector = association.items
+            binding = analysis._binding(routine.scope, selector) if kind_of(selector) == "Name" else None
+            if binding is None or not binding.rank:
+                continue
+            for node in walk(construct.content[1:], Name):
+                if str(node).lower() == str(name).lower() and analysis._binding(routine.scope, node) is None:
+                    found[id(node)] = binding
+    return found
 
 
 def array_uses(facts: ExportFacts, routine: Routine, nodes: Sequence[Base]) -> ArrayUses:
