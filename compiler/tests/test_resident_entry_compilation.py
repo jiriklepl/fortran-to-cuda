@@ -318,6 +318,23 @@ def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
     assert "schedule fastest-first [j]" in report["execution_plan"]
 
 
+def test_a_scalar_that_one_loop_makes_private_keeps_the_value_another_loop_leaves(tmp_path):
+    # The second loop shares d, and the statement after it reads what its last iteration left there.
+    source = tmp_path / "sgs.f90"
+    source.write_text(BRANCHES.replace("end do\nend subroutine", """end do
+do j = 1, m
+  d = strain(1, j)
+  visc(1, j) = 2 * d
+end do
+visc(1, 1) = d
+end subroutine"""))
+    exported = export_resident_entries([source], ["sgs::model"], tmp_path / "exported")
+    # The loop that makes d private is an entry; the one that shares it stays on the host.
+    assert [(item["first_line"], item["last_line"]) for item in exported["entries"]] == [(11, 21)]
+    assert [(item["first_line"], item["reason"]) for item in exported["rejected"]] == [
+        (22, "inline loop-written scalar is live after the region")]
+
+
 LIMITS = """module limits
 implicit none
 contains

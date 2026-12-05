@@ -807,9 +807,13 @@ def _privacy(analysis: SourceEffects, routine: Routine, loops: Sequence[Base], e
     following_analysis._native_metadata = True
     live_scalars = (reads.upward_reads(following_analysis, routine, following)
                     | reads.upward_reads(following_analysis, routine, cyclic_following))
-    # Nor has such a scalar a value after its loop: what follows does not read the region's.
+    # Nor has such a scalar a value after its loop: what follows does not read the region's. That holds for a
+    # scalar that each loop which names it makes private; one that a loop shares keeps the value it leaves.
     openmp_private = set[str]().union(*private.values())
-    live_scalars -= {root for root in effects.scalar_writes if effects.used[root].name.lower() in openmp_private}
+    named = {id(loop): {str(name).lower() for name in walk(loop, F.Name)} for loop in loops}
+    private_everywhere = {name for name in openmp_private
+                          if all(name in private[id(loop)] for loop in loops if name in named[id(loop)])}
+    live_scalars -= {root for root in effects.scalar_writes if effects.used[root].name.lower() in private_everywhere}
     final_iterators: tuple[str, ...] = ()
     if effects.scalar_writes & live_scalars:
         only_counted = effects.iterators - effects.assigned_scalars
