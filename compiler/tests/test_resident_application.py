@@ -243,9 +243,11 @@ def test_an_edit_can_add_directives_to_sources_the_application_does_not_own(tmp_
     assert extra["original"] is None
     assert Path(extra["resident"]).name == "extra.f90"
     assert "call resident%end_epoch()" in Path(extra["resident"]).read_text()
+    # What the edit cannot do is found before anything is exported.
     with pytest.raises(ValueError, match="plain file name"):
         prepare(ResidentProject((source,), project.selections, edit=lambda texts: {"sub/extra.f90": ""}),
                 tmp_path / "nested", fortran=required_fortran())
+    assert not (tmp_path / "nested/extracted").exists()
 
 
 AUDITED = """module audited

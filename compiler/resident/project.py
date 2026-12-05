@@ -669,6 +669,10 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     directory.mkdir(parents=True, exist_ok=False)
     project = _qualified_selections(project)
     sources = _configured(project, directory, fortran=fortran, jobs=jobs)
+    if project.edit is not None:
+        # An edit whose place is not in the sources fails here, not once every entry has been compiled. The
+        # edit itself is made to the texts as they come out of the preparation.
+        _edited(project.edit, sources.texts)
     passes, selections = rewrite_sources(sources, project.selections)
     selected = _selected(selections)
     lowered = [record for record in passes.reductions if "tag" in record]
@@ -799,16 +803,25 @@ def _final_texts(project: ResidentProject, sources: _Sources, spliced: Mapping[s
                                                                       switch(record["tag"], compiled=False))
     added: dict[str, str] = {}
     if project.edit is not None:
-        for key, text in project.edit(dict(texts)).items():
-            if key in texts:
-                if text != texts[key]:
-                    texts[key] = text
-                    touched.add(key)
-            elif Path(key).name != str(key):
-                raise ValueError("An edit may add sources only under a plain file name: " + str(key))
-            else:
-                added[str(key)] = text
+        changed, added = _edited(project.edit, texts)
+        touched.update(key for key, text in changed.items() if text != texts[key])
+        texts.update(changed)
     return texts, touched, added
+
+
+def _edited(edit: Callable[[dict[Path, str]], EditedTexts], texts: Mapping[Path, str]
+            ) -> tuple[dict[Path, str], dict[str, str]]:
+    """What a project's edit makes of the texts: the sources it changes, and those it adds by file name."""
+    changed: dict[Path, str] = {}
+    added: dict[str, str] = {}
+    for key, text in edit(dict(texts)).items():
+        if key in texts:
+            changed[Path(key)] = text
+        elif Path(key).name != str(key):
+            raise ValueError("An edit may add sources only under a plain file name: " + str(key))
+        else:
+            added[str(key)] = text
+    return changed, added
 
 
 class _HostAccess(NamedTuple):
