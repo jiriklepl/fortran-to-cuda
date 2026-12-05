@@ -217,8 +217,8 @@ def test_a_description_that_cannot_be_followed_is_refused(tmp_path):
     selection = Selection("all", ("pair::both",))
     with pytest.raises(ValueError, match="distinct labels"):
         prepare(ResidentProject((source,), (selection, selection)), tmp_path / "labels", fortran=required_fortran())
-    with pytest.raises(ValueError, match="not project sources: other.f90"):
-        prepare(ResidentProject((source,), (selection,), rewrites={"other.f90": (str.lower,)}),
+    with pytest.raises(ValueError, match="not project sources: .*other.f90"):
+        prepare(ResidentProject((source,), (selection,), rewrites={tmp_path / "other.f90": (str.lower,)}),
                 tmp_path / "rewrite", fortran=required_fortran())
 
 

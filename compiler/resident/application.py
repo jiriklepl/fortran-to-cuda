@@ -749,9 +749,9 @@ class _SourceNames:
     places: _Places
 
     def locate(self, name: str) -> Path:
-        """The source an edit names: ``input:path``, or a file name no other source has."""
-        if ":" in name:
-            return self.places.of(name)
+        """The source an edit names: by its path (``input:path``, ``directory/file``) or by a file name no other has."""
+        if ":" in name or "/" in name:
+            return self.places.of(name).resolve()
         found = [path for path in self.sources if path.name == name]
         if len(found) != 1:
             raise ValueError(f"An edit names {name}, which is not the name of exactly one source")
@@ -800,8 +800,9 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
                                     *application.build.include))
     paths, records = snapshot_inputs(application, given, directory / APPLICATION, needed)
     places = _Places(paths, application.root)
-    sources = _sources(application, paths)
-    program = places.of(application.program)
+    # Each source by one path, however the description spells it: the compiler names a source by where it is.
+    sources = [path.resolve() for path in _sources(application, paths)]
+    program = places.of(application.program).resolve()
     if program not in sources:
         raise ValueError("The program is one of the sources: " + application.program)
     names = _SourceNames(sources, places)
@@ -854,11 +855,10 @@ def _rewrite(edit: Edit) -> Callable[[str], str]:
 
 def _project(application: Application, names: _SourceNames, variant: str) -> ResidentProject:
     """The project that the compiler prepares for an application."""
-    # The project names the sources it rewrites by file name.
-    rewrites: dict[str, tuple[Callable[[str], str], ...]] = {}
+    rewrites: dict[Path, tuple[Callable[[str], str], ...]] = {}
     for rewritten in application.source_rewrites:
-        name = names.locate(rewritten.file).name
-        rewrites[name] = (*rewrites.get(name, ()), _rewrite(rewritten))
+        source = names.locate(rewritten.file)
+        rewrites[source] = (*rewrites.get(source, ()), _rewrite(rewritten))
 
     def edit(texts: dict[Path, str]) -> dict[Path, str]:
         """The application's own residency code, added once the entry calls are in place."""

@@ -166,7 +166,7 @@ class ResidentProject:
     """An application and what of it stays on the device.
 
     ``sources`` are all Fortran sources that the selected procedures and the
-    modules they use live in. ``rewrites`` maps a source file name to the
+    modules they use live in. ``rewrites`` maps a source to the
     functions from text to text that are applied to it before export.
     ``edit(texts)`` gets the text of every source, by original path,
     after the entry calls are in place and before directives are expanded; it
@@ -192,7 +192,7 @@ class ResidentProject:
     selections: tuple[Selection, ...]
     defines: tuple[str, ...] = ()
     include: tuple[Path, ...] = ()
-    rewrites: Mapping[str, tuple[Callable[[str], str], ...]] = field(default_factory=lambda: {})
+    rewrites: Mapping[Path, tuple[Callable[[str], str], ...]] = field(default_factory=lambda: {})
     edit: Callable[[dict[Path, str]], EditedTexts] | None = None
     native: Callable[[dict[str, Any], str], str | None] | None = None
     addressable: tuple[str | Path, ...] | None = None
@@ -747,14 +747,15 @@ def _configured(project: ResidentProject, directory: Path, *, fortran: str, jobs
     configured = configure_sources(project.sources, _selected(project.selections), directory / CONFIGURED,
                                    fortran=fortran, defines=project.defines, include=project.include, jobs=jobs)
     originals = [Path(item["original"]["path"]) for item in configured["sources"]]
-    unknown = set(project.rewrites) - {path.name for path in originals}
+    rewrites = {path.resolve(): functions for path, functions in project.rewrites.items()}
+    unknown = set(rewrites) - set(originals)
     if unknown:
-        raise ValueError("Rewrites name files that are not project sources: " + ", ".join(sorted(unknown)))
+        raise ValueError("Rewrites name files that are not project sources: " + ", ".join(sorted(map(str, unknown))))
     sources = _Sources(directory, ((original, Path(item["prepared"]["path"]))
                                    for item, original in zip(configured["sources"], originals, strict=True)))
     for original in originals:
         text = sources.texts[original]
-        for rewrite in project.rewrites.get(original.name, ()):
+        for rewrite in rewrites.get(original, ()):
             text = rewrite(text)
         sources.update(original, text)
     return sources

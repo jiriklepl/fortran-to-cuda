@@ -375,6 +375,30 @@ def test_a_name_stands_for_the_qualified_names_of_its_procedure():
     assert qualified("mean") == "*::mean"
 
 
+@pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
+def test_a_source_is_one_file_however_the_description_spells_its_path(tmp_path):
+    for name, module in (("app/one/util.f90", "one"), ("app/two/util.f90", "two"), ("shared/grid.f90", "grid")):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(f"module {module}\ncontains\nsubroutine s()\n  call work()\nend subroutine s\n"
+                                     f"end module {module}\n")
+    (tmp_path / "app/main.f90").write_text("program p\nend program\n")
+    (tmp_path / "app/note.f90").write_text("  ! rewritten\n")
+    (tmp_path / "app/app.toml").write_text(
+        'name = "a"\nsources = ["one/util.f90", "two/util.f90", "../shared/grid.f90", "main.f90"]\n'
+        'program = "main.f90"\n[variants.default]\n'
+        # Of two sources of one name, the one the rewrite names by its path.
+        '[[rewrite]]\nfile = "one/util.f90"\ncall = "work"\naction = "before"\ntemplate = "note.f90"\n'
+        # A source beside the description's directory, by its name.
+        '[[edit]]\nfile = "grid.f90"\ncall = "work"\naction = "before"\ndirective = "publish"\n')
+    prepare(load(tmp_path / "app/app.toml"), {}, tmp_path / "prepared", variant="default", fortran=required_fortran())
+    sources = json.loads((tmp_path / "prepared/resident/prepared.json").read_text())["sources"]
+    changed = {Path(row["original"]).relative_to(tmp_path).as_posix(): Path(row["resident"]).read_text()
+               for row in sources if row["changed"]}
+    assert set(changed) == {"app/one/util.f90", "shared/grid.f90"}
+    assert "  ! rewritten\n  call work()" in changed["app/one/util.f90"]
+    assert "resident%publish()" in changed["shared/grid.f90"]
+
+
 def test_a_compiler_is_a_path_or_a_name_looked_up_on_path_as_a_shell_would(tmp_path, monkeypatch):
     tools, work = tmp_path / "tools", tmp_path / "work"
     for directory in (tools, work / "bin"):
