@@ -710,6 +710,11 @@ def _on_shared_lines(statements: Iterable[Mapping[str, Any]]) -> list[Mapping[st
                 if known is None or _ACCESSES.index(item["access"]) > _ACCESSES.index(known["access"]):
                     arrays[item["resource"]] = item
             both["arrays"] = [arrays[resource] for resource in sorted(arrays)]
+        # The fields that each of them reaches through the lists of a table.
+        through = {(item["table"], item["component"], item["field"]): item
+                   for item in (*last.get("through", ()), *statement.get("through", ()))}
+        if through:
+            both["through"] = list(through.values())
         merged[-1] = both
     return merged
 

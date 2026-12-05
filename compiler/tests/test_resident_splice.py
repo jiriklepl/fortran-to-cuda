@@ -214,3 +214,14 @@ def test_the_access_of_a_one_line_if_goes_around_lines_it_shares(tmp_path, line,
     text = (tmp_path / "prepared/sources/m.f90").read_text()
     assert kept in text
     assert text.index("host_modify") < text.index(kept) < text.index("host_done")
+
+
+def test_statements_that_share_lines_bring_the_fields_of_both_their_tables_up_to_date():
+    from compiler.scopes.resident_splice import _on_shared_lines
+
+    def statement(table, line):
+        return {"source": "s.f90", "first_line": line, "last_line": line, "kind": "Assignment_Stmt", "arrays": [],
+                "through": [{"table": table, "rank": 2, "component": "points", "field": "ustar", "exists": "associated"}]}
+
+    merged, = _on_shared_lines([statement("faces", 4), statement("cells", 4)])
+    assert sorted(item["table"] for item in merged["through"]) == ["cells", "faces"]
