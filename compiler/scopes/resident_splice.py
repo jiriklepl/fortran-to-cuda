@@ -573,7 +573,7 @@ def _precise_block(arrays: Sequence[Mapping[str, Any]], touched: _Touched, throu
             *([f"{margin}  use, intrinsic :: iso_c_binding, only: c_loc"] if through or fields else []),
             f"{margin}  use fort_resident_application, only: resident",
             # Module arrays that host procedures called from here use, under names of their own.
-            *(f"{margin}  use {item['use'][0]}, only: {item['name']} => {item['use'][1]}"
+            *(f"{margin}  use {item['use'][0]}, only: {item['name'].split('%', 1)[0]} => {item['use'][1]}"
               for item in arrays if item.get("use")),
             f"{margin}  logical :: {', '.join([_HOST, *flags.values()])}",
             *([f"{margin}  integer :: " + ", ".join(

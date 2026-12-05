@@ -284,9 +284,11 @@ def host_procedure_records(facts: ExportFacts, selected: Collection[str]
             own = root.startswith(name + "::") or (root.startswith("argument::") and entity in routine.arguments)
             if own:
                 continue
-            module = root.split("::", 1)[0]
-            host = None if root.count("::") == 1 and module in analysis.modules and "%" not in root \
-                else name.rsplit("::", 1)[0]
+            # A variable of a module, or an array component of one object of a module, is everyone's; any other is
+            # the host procedure's.
+            variable = root.split("%", 1)[0] if "element_field" not in binding.attributes else root
+            host = None if variable.count("::") == 1 and variable.split("::", 1)[0] in analysis.modules \
+                and "%" not in variable else name.rsplit("::", 1)[0]
             outside[root] = {"binding": binding, "host": host, "passed": root not in elsewhere,
                              "written": root in written, "released": root in released}
         try:

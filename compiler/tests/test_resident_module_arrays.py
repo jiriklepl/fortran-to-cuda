@@ -346,3 +346,57 @@ def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blo
     assert [item["reason"] for item in summary["rejected"]] == [
         "a variable of a procedure the nest calls has no name here: cells::mask"]
     assert "fort_device_run" not in text
+
+
+OBJECT = """module types
+implicit none
+type t
+  real :: total(3)
+end type
+type(t) :: state
+end module
+module other
+use types
+implicit none
+contains
+subroutine bump(k)
+  integer :: k
+  state%total(k) = 0
+end subroutine
+end module
+module first
+use types
+implicit none
+contains
+subroutine init()
+  integer :: k
+  do k = 1, 3
+    state%total(k) = 1
+  end do
+end subroutine
+end module
+module second
+use other, only: bump
+implicit none
+contains
+subroutine step()
+  integer :: k
+  do k = 1, 3
+    call bump(k)
+  end do
+end subroutine
+end module
+"""
+
+
+def test_a_component_of_a_module_object_that_a_called_procedure_changes_is_handed_to_the_host(tmp_path):
+    # bump, of another module, changes state%total, which the entry of init keeps; step does not see state.
+    source = tmp_path / "objects.f90"
+    source.write_text(OBJECT)
+    prepare(ResidentProject((source,), (Selection("all", ("first::init", "second::step")),)), tmp_path / "prepared",
+            fortran=required_fortran())
+    text = (tmp_path / "prepared/sources/objects.f90").read_text()
+    step = text[text.index("subroutine step"):]
+    assert "use types, only: fort_types_state => state" in step
+    assert step.index("call resident%host_modify([ &\n          resident%held(fort_types_state%total)])") \
+        < step.index("call bump(k)") < step.index("call resident%host_done(")

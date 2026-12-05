@@ -309,21 +309,27 @@ class _ProcedureScan:
         return found
 
     def _reached_item(self, root: str, binding: Binding, arrays: Mapping[str, Binding]) -> ArrayItem:
-        """The record of an array that called host procedures reach, with the name it has in this procedure."""
+        """The record of an array that called host procedures reach, with the name it has in this procedure.
+
+        A component of an object of a module goes by the name the object has here.
+        """
         entity = root.rsplit("::", 1)[-1]
         module = root.split("::", 1)[0]
-        here = self.analysis._binding(self.routine.scope, entity)
+        variable, separator, component = entity.partition("%") if "element_field" not in binding.attributes \
+            else (entity, "", "")
+        here = self.analysis._binding(self.routine.scope, variable)
         item: ArrayItem = {"name": entity, "resource": root, "type": binding.dtype, "kind": binding.kind,
                            "rank": binding.rank, "field": False, "handed": False,
                            "exists": sorted(EXISTS[name] for name in binding.attributes if name in EXISTS)}
         if root in arrays:
             item["name"] = arrays[root].name
-        elif here is not None and here.root == root:
+        elif here is not None and here.root == (root.split("%", 1)[0] if component else root):
             pass
         elif module in self.analysis.modules and root.count("::") == 1 \
                 and not self.procedure.startswith(module + "::") \
-                and self.analysis._exported(self.analysis.modules[module], entity):
-            item.update(name=module_alias(module, entity, root), use=[module, entity])
+                and self.analysis._exported(self.analysis.modules[module], variable):
+            alias = module_alias(module, variable, root.split("%", 1)[0])
+            item.update(name=alias + separator + component, use=[module, variable])
         else:
             # A private array, or one a local name hides: it cannot be named here.
             item["unnameable"] = True

@@ -293,7 +293,8 @@ class HostAudit:
                                        "access": known["access"] if known["access"] != "read" else access}
         kept = [items[resource] for resource in sorted(items) if not items[resource].get("unnameable")]
         # A module array the code reaches through a call goes by the name its module gives it.
-        arrays = [item["use"][1] if item.get("use") else item["name"] for item in kept]
+        arrays = [item["use"][1] + item["name"][len(item["name"].split("%", 1)[0]):] if item.get("use") else item["name"]
+                  for item in kept]
         if forgets:
             # Host code in there may deallocate an array: nothing of it may stay registered.
             return Need(arrays, LEAVE, kept)
