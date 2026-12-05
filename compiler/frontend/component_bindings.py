@@ -83,12 +83,12 @@ def register_types(scope: Scope, spec: Base | None) -> None:
         members: dict[str, Component]
         members, private = {}, False
         for part in children_of(node):
-            if kind_of(part) in {"Private_Components_Stmt", "Private_Stmt"}:
+            if kind_of(part) == "Private_Components_Stmt":
                 private = True
             if kind_of(part) != "Component_Part":
                 continue
             for declaration in children_of(part):
-                if kind_of(declaration) in {"Private_Components_Stmt", "Private_Stmt"}:
+                if kind_of(declaration) == "Private_Components_Stmt":
                     private = True
                 elif kind_of(declaration) == "Data_Component_Def_Stmt":
                     dtype, attrs, entities = declaration.items
