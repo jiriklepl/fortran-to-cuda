@@ -16,6 +16,7 @@ from pathlib import Path
 from compiler.ir import CompilationError
 from compiler.resident.application import build, buildable_in, load, prepare
 from compiler.resident.build import compiler_path
+from compiler.resident.project import PREPARED
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -64,7 +65,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             # Before preparing, like the compilers.
             buildable_in(application, args.output)
         if args.build_prepared:
-            prepared = json.loads((args.output / "prepared.json").read_text())
+            prepared = json.loads((args.output / PREPARED).read_text())
         else:
             prepared = prepare(application, given, args.output, variant=args.variant or next(iter(application.variants)),
                                fortran=args.fortran, jobs=args.jobs, earlier=args.compare)

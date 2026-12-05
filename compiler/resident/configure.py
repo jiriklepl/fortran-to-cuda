@@ -1,7 +1,6 @@
 """Preprocess application sources into the text the compiler analyses and edits."""
 from __future__ import annotations
 
-import hashlib
 import re
 import subprocess
 from collections.abc import Iterable, Sequence
@@ -11,15 +10,9 @@ from typing import TypedDict
 
 from compiler.frontend.syntax import item_span, parse_fortran
 from compiler.resident.anchors import strip_inline_comment
+from compiler.resident.files import Identity, distinct_name, identity
 from compiler.resident.procedures import Selected, heading_of
 from compiler.scopes.segments import license_line, parse_license, private_marker
-
-
-class Identity(TypedDict):
-    """A file, by its resolved path, and the SHA-256 digest of its bytes."""
-
-    path: str
-    sha256: str
 
 
 class ConfiguredSource(TypedDict):
@@ -40,16 +33,6 @@ class Configured(TypedDict):
     defines: list[str]
     procedures: list[str]
     sources: list[ConfiguredSource]
-
-
-def _identity(path: Path) -> Identity:
-    path = path.resolve(strict=True)
-    return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-
-
-def distinct_name(path: Path) -> str:
-    """A file name for a copy of ``path`` that copies of other files of the same name do not take."""
-    return hashlib.sha256(str(path).encode()).hexdigest()[:12] + "_" + path.name
 
 
 # The preprocessor's options: those of an optimized OpenMP build, so that a source sees the macros it is built with.
@@ -83,7 +66,7 @@ def configure_sources(paths: Iterable[Path], procedures: Iterable[str], director
     def preprocessed(filename: Path) -> tuple[Path, Identity, list[str], str]:
         """A source, its identity before, the preprocessor's command and what it printed."""
         source = filename.resolve(strict=True)
-        before = _identity(source)
+        before = identity(source)
         command = [fortran, *PREPROCESSOR_OPTIONS, *("-D" + value for value in defines), "-I" + str(source.parent),
                    *included, str(source)]
         result = subprocess.run(command, text=True, capture_output=True, timeout=PREPROCESSOR_TIMEOUT)
@@ -104,9 +87,9 @@ def configure_sources(paths: Iterable[Path], procedures: Iterable[str], director
                             for index, directive in serialize_openmp(lines, first - 1, last)]
         target = directory / distinct_name(source)
         target.write_text("".join(lines))
-        if _identity(source) != before:
+        if identity(source) != before:
             raise ValueError("Source changed while it was preprocessed: " + str(source))
-        records.append({"original": before, "prepared": _identity(target), "command": command,
+        records.append({"original": before, "prepared": identity(target), "command": command,
                         "serialized_directives": removed})
     return {"version": 1, "kind": "configured_resident_sources", "defines": list(defines),
             "procedures": sorted(selected.patterns), "sources": records}

@@ -9,7 +9,6 @@ to add; ``compiler.resident.build`` turns that into executables.
 """
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -22,8 +21,9 @@ from typing import Any, NamedTuple, NotRequired, TypedDict
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.array_statements import lower_array_statements
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
-from compiler.resident.configure import configure_sources, distinct_name
+from compiler.resident.configure import configure_sources
 from compiler.resident.directives import expand_directives
+from compiler.resident.files import distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers
 from compiler.resident.inlining import InlineRecord, inline_calls
 from compiler.resident.private_arrays import expand_private_arrays
@@ -713,7 +713,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
               "automatic": _without(passes.automatic, ()),
               "followed": followed,
               "temporaries": [{"procedure": item["procedure"], "name": item["name"]} for item in host.temporaries]}
-    (directory / PREPARED).write_text(json.dumps(result, indent=2) + "\n")
+    write_record(directory / PREPARED, result)
     return result
 
 

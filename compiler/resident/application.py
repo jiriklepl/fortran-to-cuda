@@ -147,15 +147,32 @@ from typing import Any, TypedDict
 import tomllib
 
 from compiler.resident.anchors import find_call_span, find_routine_span, find_unique_span, strip_inline_comment
-from compiler.resident.configure import Identity
 from compiler.resident.directives import DIRECTIVES
-from compiler.resident.project import PreparedProject, ResidentProject, ResidentSource, Selection
+from compiler.resident.files import Identity, identity, write_record
+from compiler.resident.project import (
+    ENTRIES_SUFFIX,
+    PREPARED,
+    PreparedProject,
+    ResidentProject,
+    ResidentSource,
+    Selection,
+)
 from compiler.resident.project import prepare as prepare_project
 from compiler.resident.yields import Yield, compare, reasons_of, statements_of, yield_of
 
 _ACTIONS = {"before", "after", "replace"}
 # The runtime's source that the ``phase`` and ``report`` edits call.
 PHASE_CLOCK = "phase_clock.f90"
+# What a build's directory holds: the copies of the inputs, the preparation, the runtime, the description's own
+# files, and the records of each step.
+APPLICATION, RESIDENT, RUNTIME, OWN = "application", "resident", "runtime", "own"
+SOURCE_INPUTS, PACKAGES, HOST_ACCESSES, BUILT = "source-inputs.json", "packages.json", "host-accesses.json", "built.json"
+# The package of a selection's compiled entries, in its directory.
+DEVICE_ENTRIES = "device-entries.json"
+# The object libraries of a build, and the interface target of what both link.
+NATIVE, RESIDENT_LIBRARY, NATIVE_LIBRARIES = "native", "resident", "native_libraries"
+# The versions of a system library's file that a build accepts besides the unversioned one.
+_LIBRARY_VERSIONS = (3, 0)
 _LOCATORS = ("at", "between", "call", "module_end", "procedure_end")
 # What an edit puts at its place: a file's text, or what the compiler writes for one of these.
 _WRITTEN = ("directive", "phase", "report", "dump", "checksum")
@@ -414,7 +431,7 @@ def load(path: Path) -> Application:
     executables: list[Executable] = []
     for table in value.get("executable", ()):
         _keys(table, {"name", "library", "edits"}, "executable")
-        if table["library"] not in {"native", "resident"}:
+        if table["library"] not in {NATIVE, RESIDENT_LIBRARY}:
             raise ValueError(f"Executable {table['name']} needs the native or the resident library")
         executables.append(Executable(table["name"], table["library"], tuple(table.get("edits", ()))))
     program_edits = {name: tuple(_edit(table, root, f"program_edit.{name}", program=True) for table in tables)
@@ -571,11 +588,6 @@ def _edited(texts: Mapping[Path, str], edits: Iterable[Edit], locate: Callable[[
     return changed
 
 
-def _identity(path: str | Path) -> Identity:
-    path = Path(path).resolve(strict=True)
-    return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-
-
 def _git(directory: Path, *arguments: str) -> str:
     return subprocess.run(["git", "-C", str(directory), *arguments], capture_output=True, text=True,
                           check=True).stdout.strip()
@@ -612,13 +624,13 @@ def _copy_tree(source: Path, spec: Input, target: Path, origin: Path | None = No
     for path in files:
         output = target / path.relative_to(source)
         output.parent.mkdir(parents=True, exist_ok=True)
-        before: Identity = _identity(path)
+        before: Identity = identity(path)
         shutil.copyfile(path, output)
-        if _identity(path) != before or _identity(output)["sha256"] != before["sha256"]:
+        if identity(path) != before or identity(output)["sha256"] != before["sha256"]:
             raise ValueError("Source changed during snapshot: " + str(path))
         if origin is not None:
             before = {"path": f"{origin}:{path.relative_to(source)}", "sha256": before["sha256"]}
-        records.append({"original": before, "snapshot": _identity(output)})
+        records.append({"original": before, "snapshot": identity(output)})
     return records
 
 
@@ -676,10 +688,41 @@ def _resolve(name: str, paths: Mapping[str, Path], root: Path) -> Path:
     return root / name
 
 
+@dataclass(frozen=True)
+class _Places:
+    """Where the names of a description lead: into the trees of its inputs, or beside the description."""
+
+    inputs: Mapping[str, Path]
+    root: Path
+
+    def of(self, name: str) -> Path:
+        return _resolve(name, self.inputs, self.root)
+
+    def each(self, names: Iterable[str]) -> list[Path]:
+        return [self.of(name) for name in names]
+
+
+@dataclass(frozen=True)
+class _SourceNames:
+    """The sources of an application, as its edits name them."""
+
+    sources: Sequence[Path]
+    places: _Places
+
+    def locate(self, name: str) -> Path:
+        """The source an edit names: ``input:path``, or a file name no other source has."""
+        if ":" in name:
+            return self.places.of(name)
+        found = [path for path in self.sources if path.name == name]
+        if len(found) != 1:
+            raise ValueError(f"An edit names {name}, which is not the name of exactly one source")
+        return found[0]
+
+
 def _compare_yield(found: Yield, earlier: Path, reasons: Mapping[str, list[str]],
                    statements: Mapping[str, list[str]]) -> None:
     """Say what a preparation yields better than an earlier one, and fail with what it yields worse."""
-    record = earlier / "prepared.json"
+    record = earlier / PREPARED
     if not record.is_file():
         raise ValueError(f"No preparation to compare with: {record} is missing")
     before = json.loads(record.read_text()).get("yields")
@@ -709,80 +752,77 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
     directory.mkdir(parents=True, exist_ok=False)
     needed = application.inputs_of((*application.sources, *(application.addressable or ()),
                                     *application.build.include))
-    paths, records = snapshot_inputs(application, given, directory / "application", needed)
+    paths, records = snapshot_inputs(application, given, directory / APPLICATION, needed)
+    places = _Places(paths, application.root)
     sources = _sources(application, paths)
-    program = _resolve(application.program, paths, application.root)
+    program = places.of(application.program)
     if program not in sources:
         raise ValueError("The program is one of the sources: " + application.program)
+    names = _SourceNames(sources, places)
+    patches = _patch(application, names, directory)
+    (directory / APPLICATION).mkdir(exist_ok=True)
+    write_record(directory / APPLICATION / SOURCE_INPUTS, {"inputs": records, "patches": patches})
 
-    def locate(name: str) -> Path:
-        """The source an edit names: ``input:path``, or a file name no other source has."""
-        if ":" in name:
-            return _resolve(name, paths, application.root)
-        found = [path for path in sources if path.name == name]
-        if len(found) != 1:
-            raise ValueError(f"An edit names {name}, which is not the name of exactly one source")
-        return found[0]
-
-    patched = _edited({path: path.read_text() for path in sources}, application.patches, locate)
-    patches: list[dict[str, Identity]] = []
-    for path, text in patched.items():
-        if not path.resolve().is_relative_to(directory.resolve()):
-            raise ValueError(f"Refusing to patch uncopied input file in place: {path}")
-        before = _identity(path)
-        path.write_text(text)
-        patches.append({"before": before, "after": _identity(path)})
-    (directory / "application").mkdir(exist_ok=True)
-    (directory / "application" / "source-inputs.json").write_text(
-        json.dumps({"inputs": records, "patches": patches}, indent=2) + "\n")
-
-    def rewrite(edits: Sequence[Edit]) -> Callable[[str], str]:
-        def apply(text: str, edits: Sequence[Edit] = edits) -> str:
-            for edit in edits:
-                text = apply_edit(text, edit)
-            return text
-        return apply
-
-    # The project names the sources it rewrites by file name.
-    rewrites: dict[str, tuple[Callable[[str], str], ...]] = {}
-    for rewritten in application.source_rewrites:
-        name = locate(rewritten.file).name
-        rewrites[name] = (*rewrites.get(name, ()), rewrite((rewritten,)))
-
-    def edit(texts: dict[Path, str]) -> dict[Path, str]:
-        """The application's own residency code, added once the entry calls are in place."""
-        return _edited(texts, application.edits, locate)
-
-    project = ResidentProject(
-        sources=tuple(sources), selections=application.selections, defines=application.variants[variant],
-        include=tuple(_resolve(name, paths, application.root) for name in application.build.include),
-        rewrites=rewrites, edit=edit if application.edits else None,
-        addressable=None if application.addressable is None else tuple(
-            _resolve(name, paths, application.root) for name in application.addressable))
-    prepared = prepare_project(project, directory / "resident", fortran=fortran, jobs=jobs)
+    prepared = prepare_project(_project(application, names, variant), directory / RESIDENT, fortran=fortran, jobs=jobs)
     nests = sum(row["nests"] for row in prepared["selections"])
     if nests < application.minimum_nests:
         raise ValueError(f"Entries cover {nests} loop nests; at least {application.minimum_nests} are required")
-    labels = [selection.label for selection in application.selections]
-    packages = [json.loads((directory / "resident" / (label + "-entries") / "device-entries.json").read_text())
-                for label in labels]
-    (directory / "packages.json").write_text(json.dumps(packages, indent=2) + "\n")
+    packages = [json.loads((directory / RESIDENT / (selection.label + ENTRIES_SUFFIX) / DEVICE_ENTRIES).read_text())
+                for selection in application.selections]
+    write_record(directory / PACKAGES, packages)
     # Where host statements of the selected procedures get arrays back from the device, for reading.
-    (directory / "host-accesses.json").write_text(json.dumps(
-        [{key: item[key] for key in ("procedure", "arrays", "text", "access")} for item in prepared["audit"]],
-        indent=2) + "\n")
+    write_record(directory / HOST_ACCESSES, [{key: item[key] for key in ("procedure", "arrays", "text", "access")}
+                                             for item in prepared["audit"]])
     result: PreparedApplication
     result = {"version": 3, "application": application.name, "variant": variant,
               "inputs": {name: str(path) for name, path in paths.items()},
-              "sources": [{**row, "sha256": _identity(row["resident"])["sha256"]} for row in prepared["sources"]],
+              "sources": [{**row, "sha256": identity(row["resident"])["sha256"]} for row in prepared["sources"]],
               "program": str(program), "entry_directories": prepared["entries"],
-              "packages": str(directory / "packages.json"),
+              "packages": str(directory / PACKAGES),
               "yields": yield_of(packages, prepared["selections"], prepared["audit"])}
-    (directory / "prepared.json").write_text(json.dumps(result, indent=2) + "\n")
+    write_record(directory / PREPARED, result)
     print("Prepared", len(result["entry_directories"]), "GPU entries covering", nests, "source loop nests", flush=True)
     if earlier is not None:
         _compare_yield(result["yields"], earlier, reasons_of(prepared["selections"]), statements_of(prepared["audit"]))
     return result
+
+
+def _patch(application: Application, names: _SourceNames, directory: Path) -> list[dict[str, Identity]]:
+    """Apply the description's patches to the copies of the sources; the identity of each before and after."""
+    patched = _edited({path: path.read_text() for path in names.sources}, application.patches, names.locate)
+    patches: list[dict[str, Identity]] = []
+    for path, text in patched.items():
+        if not path.resolve().is_relative_to(directory.resolve()):
+            raise ValueError(f"Refusing to patch uncopied input file in place: {path}")
+        before = identity(path)
+        path.write_text(text)
+        patches.append({"before": before, "after": identity(path)})
+    return patches
+
+
+def _rewrite(edit: Edit) -> Callable[[str], str]:
+    """One edit as a function from text to text."""
+    return lambda text: apply_edit(text, edit)
+
+
+def _project(application: Application, names: _SourceNames, variant: str) -> ResidentProject:
+    """The project that the compiler prepares for an application."""
+    # The project names the sources it rewrites by file name.
+    rewrites: dict[str, tuple[Callable[[str], str], ...]] = {}
+    for rewritten in application.source_rewrites:
+        name = names.locate(rewritten.file).name
+        rewrites[name] = (*rewrites.get(name, ()), _rewrite(rewritten))
+
+    def edit(texts: dict[Path, str]) -> dict[Path, str]:
+        """The application's own residency code, added once the entry calls are in place."""
+        return _edited(texts, application.edits, names.locate)
+
+    places = names.places
+    return ResidentProject(
+        sources=tuple(names.sources), selections=application.selections, defines=application.variants[variant],
+        include=tuple(places.each(application.build.include)), rewrites=rewrites,
+        edit=edit if application.edits else None,
+        addressable=None if application.addressable is None else tuple(places.each(application.addressable)))
 
 
 def buildable_in(application: Application, directory: Path) -> None:
@@ -809,84 +849,96 @@ def build(application: Application, prepared: PreparedApplication, given: Mappin
     buildable_in(application, directory)
     directory = directory.resolve()
     for row in prepared["sources"]:
-        if _identity(row["resident"])["sha256"] != row["sha256"]:
+        if identity(row["resident"])["sha256"] != row["sha256"]:
             raise ValueError("Prepared application source changed: " + row["resident"])
     paths = {name: Path(path) for name, path in prepared["inputs"].items()}
-    others = set(application.inputs) - set(paths)
-    more, _records = snapshot_inputs(application, given, directory / "application", others)
+    more, _records = snapshot_inputs(application, given, directory / APPLICATION, set(application.inputs) - set(paths))
     paths.update(more)
-    runtime = snapshot_directory(Path(__file__).resolve().parents[1] / "runtime", directory / "runtime")
+    runtime = snapshot_directory(Path(__file__).resolve().parents[1] / RUNTIME, directory / RUNTIME)
     # The application's own files, as the build compiles them.
-    own = snapshot_directory(application.root, directory / "own")
+    places = _Places(paths, snapshot_directory(application.root, directory / OWN))
     program = Path(prepared["program"])
-    resident_program = next(Path(row["resident"]) for row in prepared["sources"] if row["original"] == str(program))
-    extra = [path for path in (_resolve(name, paths, own) for name in application.build.extra) if path.is_file()]
+    extra = [path for path in places.each(application.build.extra) if path.is_file()]
     if application.clocked:
         extra.append(runtime / PHASE_CLOCK)
     native = [Path(row["original"]) for row in prepared["sources"]
               if row["original"] is not None and Path(row["original"]) != program] + extra
-    compiled: PreparedProject = json.loads((directory / "resident" / "prepared.json").read_text())
+    compiled: PreparedProject = json.loads((directory / RESIDENT / PREPARED).read_text())
     resident = resident_sources(compiled, runtime, programs=(program,)) + extra
-    resident += [_resolve(name, paths, own) for name in application.build.resident]
+    resident += places.each(application.build.resident)
+    mains = _mains(application, prepared, directory)
+    include = places.each(application.build.include)
+    # The main programs are compiled from copies in the build: what the program includes beside itself is in its
+    # directory.
+    if program.parent not in include:
+        include.append(program.parent)
+    text = cmake_lists(
+        application.name,
+        [ObjectLibrary(NATIVE, tuple(native), link=(NATIVE_LIBRARIES,)),
+         ObjectLibrary(RESIDENT_LIBRARY, tuple(resident), link=(NATIVE_LIBRARIES, *application.build.resident_link))],
+        [CMakeExecutable(name, source, application.executables[index].library)
+         for index, (name, source) in enumerate(mains.items())],
+        include_directories=(*include, runtime),
+        definitions=application.variants[prepared["variant"]],
+        fortran_options=application.build.fortran_options, prologue=_prologue(application, paths, cmake_path),
+        source_options=_source_options(application, prepared, places),
+        strict_fp=strict_fp)
+    (directory / "CMakeLists.txt").write_text(text)
+    inputs = {str(path): identity(path)["sha256"] for path in {*native, *resident, *mains.values()}}
+    output = configure_and_compile(directory, fortran=fortran, cxx=cxx, nvcc=nvcc, architecture=architecture, jobs=jobs)
+    if any(identity(path)["sha256"] != digest for path, digest in inputs.items()):
+        raise ValueError("Build source changed during compilation")
+    result: Built
+    result = {"status": "PASS", "strict_fp": strict_fp,
+              "binaries": {name: identity(output / name) for name in mains},
+              "libraries": {path.name: identity(path) for path in sorted((output / "lib").glob("*.so"))}
+              if (output / "lib").is_dir() else {}}
+    write_record(directory / BUILT, result)
+    print("Built native and resident executables:", output, flush=True)
+    return result
 
+
+def _mains(application: Application, prepared: PreparedApplication, directory: Path) -> dict[str, Path]:
+    """Write the main program of each executable, with its edits, into the build; their files by executable."""
+    program = Path(prepared["program"])
+    resident_program = next(Path(row["resident"]) for row in prepared["sources"] if row["original"] == str(program))
     mains: dict[str, Path] = {}
     for executable in application.executables:
-        text = (resident_program if executable.library == "resident" else program).read_text(encoding="utf-8")
+        text = (resident_program if executable.library == RESIDENT_LIBRARY else program).read_text(encoding="utf-8")
         for name in executable.edits:
             for edit in application.program_edits[name]:
                 text = apply_edit(text, edit)
         mains[executable.name] = directory / (executable.name + ".f90")
         mains[executable.name].write_text(text)
+    return mains
 
+
+def _prologue(application: Application, paths: Mapping[str, Path], cmake_path: Callable[[Path], str]) -> list[str]:
+    """The CMake lines before the libraries: the description's own, and the system libraries both link."""
     prologue: list[str] = []
     for line in application.build.cmake.splitlines():
         for name, path in paths.items():
             line = line.replace("{input:" + name + "}", cmake_path(path))
         if line.strip():
             prologue.append(line)
-
     libraries = application.build.libraries
-    prologue += [f"find_library(LIB_{lib} NAMES {lib} lib{lib}.so.3 lib{lib}.so.0 REQUIRED)" for lib in libraries]
-    prologue += ["add_library(native_libraries INTERFACE)",
-                 "target_link_libraries(native_libraries INTERFACE "
+    versions = "".join(f" lib{{lib}}.so.{version}" for version in _LIBRARY_VERSIONS)
+    prologue += [f"find_library(LIB_{lib} NAMES {lib}{versions.format(lib=lib)} REQUIRED)" for lib in libraries]
+    prologue += [f"add_library({NATIVE_LIBRARIES} INTERFACE)",
+                 f"target_link_libraries({NATIVE_LIBRARIES} INTERFACE "
                  + " ".join([*application.build.link, *("${LIB_" + lib + "}" for lib in libraries)]) + ")"]
-    include = [_resolve(name, paths, own) for name in application.build.include]
-    # The main programs are compiled from copies in the build: what the program includes beside itself is in its
-    # directory.
-    if program.parent not in include:
-        include.append(program.parent)
-    resident_by_original = {
-        Path(row["original"]).resolve(): Path(row["resident"]).resolve()
-        for row in prepared["sources"]
-        if row["original"] is not None
-    }
-    resolved_source_options: dict[Path, tuple[str, ...]] = {}
-    for name, options in application.build.source_options.items():
-        resolved = _resolve(name, paths, own).resolve()
-        resolved_source_options[resolved] = tuple(options)
+    return prologue
+
+
+def _source_options(application: Application, prepared: PreparedApplication, places: _Places
+                    ) -> dict[Path, tuple[str, ...]]:
+    """The compile options of single sources, for each such source and for its resident version."""
+    resident_by_original = {Path(row["original"]).resolve(): Path(row["resident"]).resolve()
+                            for row in prepared["sources"] if row["original"] is not None}
+    options: dict[Path, tuple[str, ...]] = {}
+    for name, values in application.build.source_options.items():
+        resolved = places.of(name).resolve()
+        options[resolved] = tuple(values)
         if resolved in resident_by_original:
-            resolved_source_options[resident_by_original[resolved]] = tuple(options)
-    text = cmake_lists(
-        application.name,
-        [ObjectLibrary("native", tuple(native), link=("native_libraries",)),
-         ObjectLibrary("resident", tuple(resident), link=("native_libraries", *application.build.resident_link))],
-        [CMakeExecutable(name, source, application.executables[index].library)
-         for index, (name, source) in enumerate(mains.items())],
-        include_directories=(*include, runtime),
-        definitions=application.variants[prepared["variant"]],
-        fortran_options=application.build.fortran_options, prologue=prologue,
-        source_options=resolved_source_options,
-        strict_fp=strict_fp)
-    (directory / "CMakeLists.txt").write_text(text)
-    inputs = {str(path): _identity(path)["sha256"] for path in {*native, *resident, *mains.values()}}
-    output = configure_and_compile(directory, fortran=fortran, cxx=cxx, nvcc=nvcc, architecture=architecture, jobs=jobs)
-    if any(_identity(path)["sha256"] != digest for path, digest in inputs.items()):
-        raise ValueError("Build source changed during compilation")
-    result: Built
-    result = {"status": "PASS", "strict_fp": strict_fp,
-              "binaries": {name: _identity(output / name) for name in mains},
-              "libraries": {path.name: _identity(path) for path in sorted((output / "lib").glob("*.so"))}
-              if (output / "lib").is_dir() else {}}
-    (directory / "built.json").write_text(json.dumps(result, indent=2) + "\n")
-    print("Built native and resident executables:", output, flush=True)
-    return result
+            options[resident_by_original[resolved]] = tuple(values)
+    return options
