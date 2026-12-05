@@ -335,6 +335,16 @@ end subroutine"""))
         (22, "inline loop-written scalar is live after the region")]
 
 
+def test_a_named_loop_gives_its_private_scalars_their_first_values(tmp_path):
+    source = tmp_path / "named.f90"
+    source.write_text("module m\ncontains\nsubroutine s(a, n)\ninteger :: n, i\nreal :: a(n), t\n"
+                      "outer: do i = 1, n  !$fort private(t)\n  if (a(i) > 0) t = a(i)\n  a(i) = t\n"
+                      "end do outer\nend subroutine\nend module\n")
+    exported = export_resident_entries([source], ["m::s"], tmp_path / "exported")
+    entry, = exported["entries"]
+    assert "outer:DO i = 1, n\nt = 0\n" in Path(entry["input_path"]).read_text()
+
+
 LIMITS = """module limits
 implicit none
 contains

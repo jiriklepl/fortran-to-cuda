@@ -98,7 +98,7 @@ _UNCERTAIN_OR_VALUE = UNCERTAIN | {"value"}
 # Where a name stands in a line of source, in whatever case: not inside another name, and not as a component.
 _NAME_START = r"(?i)(?<![\w%])"
 _NAME_END = r"(?!\w)"
-_DO_LINE = re.compile(r"(?i)\s*do\b")
+_DO_LINE = re.compile(r"(?i)\s*(?:[a-z]\w*\s*:\s*)?do\b")
 
 
 class ParameterRecord(TypedDict):
