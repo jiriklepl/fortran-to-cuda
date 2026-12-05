@@ -5,6 +5,7 @@ import hashlib
 import re
 import subprocess
 from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TypedDict
 
@@ -51,8 +52,14 @@ def distinct_name(path: Path) -> str:
     return hashlib.sha256(str(path).encode()).hexdigest()[:12] + "_" + path.name
 
 
+# The preprocessor's options: those of an optimized OpenMP build, so that a source sees the macros it is built with.
+PREPROCESSOR_OPTIONS = ("-cpp", "-E", "-P", "-O3", "-ffree-line-length-none", "-fopenmp")
+# Seconds the preprocessor may take for one source.
+PREPROCESSOR_TIMEOUT = 120
+
+
 def configure_sources(paths: Iterable[Path], procedures: Iterable[str], directory: Path, *, fortran: str,
-                      defines: Sequence[str] = (), include: Iterable[Path] = ()) -> Configured:
+                      defines: Sequence[str] = (), include: Iterable[Path] = (), jobs: int = 1) -> Configured:
     """Preprocess each source and serialize the selected procedures.
 
     Writes one preprocessed copy of every file into ``directory``; the originals
@@ -65,25 +72,33 @@ def configure_sources(paths: Iterable[Path], procedures: Iterable[str], director
     serial caller dispatches. A directive with a ``reduction`` clause leaves a
     ``!$fort reduction`` line, which keeps what the clause says about the
     accumulation order. Every statement, branch and expression stays. Returns
-    the record of originals, prepared copies and removed directives.
+    the record of originals, prepared copies and removed directives. The
+    preprocessor runs on ``jobs`` sources at a time.
     """
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     selected = Selected.of(procedures)
-    records: list[ConfiguredSource] = []
-    for filename in paths:
+    included = ["-I" + str(item.resolve()) for item in include]
+
+    def preprocessed(filename: Path) -> tuple[Path, Identity, list[str], str]:
+        """A source, its identity before, the preprocessor's command and what it printed."""
         source = filename.resolve(strict=True)
         before = _identity(source)
-        command = [fortran, "-cpp", "-E", "-P", "-O3", "-ffree-line-length-none", "-fopenmp",
-                   *("-D" + value for value in defines), "-I" + str(source.parent),
-                   *("-I" + str(item.resolve()) for item in include), str(source)]
-        result = subprocess.run(command, text=True, capture_output=True, timeout=120)
+        command = [fortran, *PREPROCESSOR_OPTIONS, *("-D" + value for value in defines), "-I" + str(source.parent),
+                   *included, str(source)]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=PREPROCESSOR_TIMEOUT)
         if result.returncode:
             raise RuntimeError("Preprocessing failed: " + str(source) + "\n" + result.stderr)
-        lines = result.stdout.splitlines(keepends=True)
+        return source, before, command, result.stdout
+
+    records: list[ConfiguredSource] = []
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as threads:
+        outputs = list(threads.map(preprocessed, paths))
+    for source, before, command, text in outputs:
+        lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
-        if selected.may_hold(result.stdout):
-            for scope in selected.within(parse_fortran(result.stdout)):
+        if selected.may_hold(text):
+            for scope in selected.within(parse_fortran(text)):
                 first, last = item_span(heading_of(scope.node))[0], item_span(scope.node.content[-1])[1]
                 removed += [{"line": index + 1, "directive": directive, "procedure": scope.qualified}
                             for index, directive in serialize_openmp(lines, first - 1, last)]
