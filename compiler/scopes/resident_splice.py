@@ -420,7 +420,10 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
     address of its first element and its extents, so an empty array, a
     strided section and a part of an array that is kept as a whole get no
     handle. The same happens where a condition of the region's ``unless``
-    holds: the nests have a branch for it that the entry was made without.
+    holds: the nests have a branch for it that the entry was made without;
+    and where one of its ``runtime_guards`` does not: the nests are not of
+    the shape the entry was compiled for (a tile step that is not positive,
+    sections whose extents differ).
     One element of the block's own stands for an array that the nests
     only read and that is not there: one that is not allocated, or one
     without an element that the nests name only under conditions
@@ -441,8 +444,6 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
         # values come back first.
         registration.insert(0, "        call resident%observe([" + ", ".join(
             f"resident%held({name})" for name in region["observed"]) + "])")
-    guards = ["        if (.not. (" + guard + ")) error stop 'resident numerical geometry changed'"
-              for guard in region["runtime_guards"]]
     conditional = bool(entry.get("conditions"))
     call = _call_lines(region, entry, bound.actual)
     distinct = _distinct_block(region.get("injective", ()), bound.by_resource)
@@ -461,7 +462,9 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
             *([f"      integer(c_int) :: {_STATUS}"] if conditional else []),
             *distinct.declarations,
             *_residency_conditions(region, active, bound.parts_there),
-            f"      if ({_RESIDENT}) then", *guards, *registration]
+            # Where the shape of the nests is not what the entry was compiled for, the original statements run.
+            *(f"      if ({_RESIDENT}) {_RESIDENT} = {guard}" for guard in region["runtime_guards"]),
+            f"      if ({_RESIDENT}) then", *registration]
     if bound.plain:
         # An array that cannot be kept as it is bound here (it is empty, or a strided section) has no
         # handle, and one that shares its memory with another of these arrays is no longer kept once the

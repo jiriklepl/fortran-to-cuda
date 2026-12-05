@@ -259,13 +259,16 @@ class _Tile(NamedTuple):
 
 def _untile(analysis: SourceEffects, routine: Routine, loop: Base, helpers: Mapping[str, Routine]
             ) -> tuple[Base, tuple[str, ...]]:
-    """Prove a perfect rectangular tile nest, with reached-point runtime guards.
+    """Prove a perfect rectangular tile nest, with the run-time conditions under which its tiles cover the cells.
 
     Only the coordinate enumeration changes. The ordinary dependence proof
     still establishes independence after this normalization; this function
     never authorizes a stencil recurrence or an index-as-data tile coordinate.
-    Returns the nest through the cells alone with the guards, or the loop as
-    it is where it is no such nest.
+    Returns the nest through the cells alone with the conditions (where one
+    does not hold, the original statements run instead of the entry), or the
+    loop as it is where it is no such nest. ``cache_forms.join_strips`` joins
+    such loops in the source instead, where an OpenMP directive says that the
+    order of the iterations is free; this proof needs no directive.
     """
     chain: list[Base] = []
     current = loop
@@ -281,15 +284,6 @@ def _untile(analysis: SourceEffects, routine: Routine, loop: Base, helpers: Mapp
     outer, inner = chain[:dimensions], chain[dimensions:]
     domains: list[_Tile] = []
     guards: list[str] = []
-
-    def check(value: Base) -> None:
-        """A bound that is not a variable is a constant of the INTEGER ABI."""
-        binding = analysis._binding(routine.scope, value) if kind_of(value) == "Name" else None
-        if binding is not None and "parameter" not in binding.attributes:
-            return
-        constant = routine.scope.constant(value)
-        if not fits_integer(constant):
-            raise CompilationError("inline tile bound exceeds the INTEGER ABI")
     for tile, cells in zip(outer, inner, strict=True):
         tile_name, tile_bounds = loop_iterator(tile)
         index_name, cell_bounds = loop_iterator(cells)
@@ -316,6 +310,8 @@ def _untile(analysis: SourceEffects, routine: Routine, loop: Base, helpers: Mapp
         expected = {str(F.Level_2_Expr(f"{tile_name}+{step}-1")).lower(), str(upper).lower()}
         if len(arguments) != 2 or {str(value).lower() for value in arguments} != expected:
             return loop, ()
+        # A bound that is not a constant of the INTEGER ABI (see above) is a default INTEGER scalar, and a named
+        # constant fits the ABI as well.
         for value in (lower, upper, step):
             if kind_of(value) == "Name":
                 binding = analysis._binding(routine.scope, value)
@@ -323,12 +319,14 @@ def _untile(analysis: SourceEffects, routine: Routine, loop: Base, helpers: Mapp
                     raise CompilationError("inline tile bounds require default INTEGER scalars")
                 if str(value).lower() == GUARD_KIND:
                     raise CompilationError("inline tile guard INTEGER kind namespace conflicts")
+                if "parameter" in binding.attributes and not fits_integer(routine.scope.constant(value)):
+                    raise CompilationError("inline tile bound exceeds the INTEGER ABI")
         if intrinsic_shadowed(analysis, routine, "int"):
             raise CompilationError("inline tile guard conversion intrinsic is shadowed")
+        # The joined loop covers what the tiles cover while the step is positive and the last tile's last
+        # point (``tile + step - 1``) is an INTEGER.
         guards += [f"int({step},kind={GUARD_KIND}) > 0_{GUARD_KIND}",
                    f"int({upper},kind={GUARD_KIND}) + int({step},kind={GUARD_KIND}) <= {INTEGER_MAX}_{GUARD_KIND}"]
-        for value in (step, upper, lower):
-            check(value)
         domains.append(_Tile(tile_name, index_name, str(lower), str(upper)))
     tile_names = {domain.tile_iterator for domain in domains}
     numerical_body = loop_body(inner[-1])

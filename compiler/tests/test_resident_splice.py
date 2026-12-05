@@ -55,7 +55,10 @@ def test_a_compiled_span_becomes_a_guarded_entry_call_with_the_original_as_fallb
     assert "      use fort_resident_application, only: resident, resident_require" in lines
     assert "      use fort_example, only: fort_device_run => run" in lines
     assert "      integer(c_int64_t) :: fort_handle_u,fort_handle_mask" in lines
-    assert "        if (.not. (n > 2)) error stop 'resident numerical geometry changed'" in lines
+    # Where the nest is not of the shape the entry was compiled for, the original statement runs.
+    guard = lines.index("      if (fort_resident) fort_resident = n > 2")
+    assert lines[guard + 1] == "      if (fort_resident) then"
+    assert "error stop" not in generated
     assert "fort_handle_u=resident%bind_real64(u,lbound(u),.true., &\n          origin='example::update::u',tolerant=.true.)" in generated
     assert "fort_handle_mask=resident%bind_integer32(mask,lbound(mask),.true., &\n          origin='example::update::mask',tolerant=.true.)" in generated
     # Arrays pass as handles, lower bounds as inquiries and scalars by name, in the entry's order.
