@@ -13,6 +13,7 @@ with the caller.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -739,7 +740,14 @@ def _edits(packages: Sequence[Mapping[str, Any]], host: Iterable[Mapping[str, An
     """
     edits: dict[str, list[_Edit]] = {}
     bound = bound_resources(packages)
+    texts: dict[str, list[str]] = {}
     for statement in _on_shared_lines(host):
+        if "action" in statement:
+            lines = texts.setdefault(statement["source"], Path(statement["source"]).read_text().splitlines())
+            if not _alone(lines[statement["first_line"] - 1:statement["last_line"]]):
+                # The access cannot go inside the condition: the lines that would be written anew hold more.
+                statement = {key: value for key, value in statement.items()
+                             if key not in {"condition", "action", "condition_names"}}
         block = host_access_block(statement, bound)
         if block is not None:
             last = statement["last_line"] if _has_statements(block) else statement["first_line"] - 1
@@ -759,6 +767,17 @@ def _edits(packages: Sequence[Mapping[str, Any]], host: Iterable[Mapping[str, An
                     _Edit(region["first_line"], region["last_line"], block or ORIGINAL + "\n", region,
                           region.get("action")))
     return edits
+
+
+# A character literal, and the code of a line before its comment.
+_LITERAL = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
+_LABEL = re.compile(r"\s*\d")
+
+
+def _alone(lines: Sequence[str]) -> bool:
+    """Whether source lines hold one statement, without a label: another statement or a label would be lost."""
+    code = " ".join(_LITERAL.sub("''", line).split("!", 1)[0] for line in lines)
+    return ";" not in code and not _LABEL.match(code)
 
 
 def splice_resident_entries(packages: Sequence[Mapping[str, Any]], directory: Path, *,

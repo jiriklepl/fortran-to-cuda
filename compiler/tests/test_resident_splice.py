@@ -198,3 +198,19 @@ def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(tmp_
         (tmp_path / name).write_text(text)
         result = subprocess.run([fortran, "-fsyntax-only", name], cwd=tmp_path, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(("line", "kept"), [("if (n > 0) a(1) = 1; n = n + 1", "n = n + 1"),
+                                            ("10 if (n > 0) a(1) = 1", "10 if (n > 0) a(1) = 1")])
+def test_the_access_of_a_one_line_if_goes_around_lines_it_shares(tmp_path, line, kept):
+    # Inside the condition the access would write the IF anew, without the other statement or the label.
+    from compiler.resident.project import ResidentProject, Selection, prepare
+
+    source = tmp_path / "m.f90"
+    source.write_text("module m\nimplicit none\ncontains\nsubroutine s(a, n)\ninteger :: n, i\nreal :: a(10)\n"
+                      f"do i = 1, 10\n  a(i) = a(i) + 1\nend do\n{line}\nend subroutine\nend module\n")
+    prepare(ResidentProject((source,), (Selection("all", ("m::s",)),)), tmp_path / "prepared",
+            fortran=required_fortran())
+    text = (tmp_path / "prepared/sources/m.f90").read_text()
+    assert kept in text
+    assert text.index("host_modify") < text.index(kept) < text.index("host_done")
