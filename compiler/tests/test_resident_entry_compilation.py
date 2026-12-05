@@ -345,6 +345,23 @@ def test_a_named_loop_gives_its_private_scalars_their_first_values(tmp_path):
     assert "outer:DO i = 1, n\nt = 0\n" in Path(entry["input_path"]).read_text()
 
 
+@pytest.mark.parametrize("result", ["", " result(r)"])
+def test_a_nest_that_sets_the_result_of_its_function_stays_with_the_function(tmp_path, result):
+    # The caller reads the result where the function returns: a nest that leaves it there gives it back.
+    value = "r" if result else "f"
+    source = tmp_path / "f.f90"
+    source.write_text(f"module m\ncontains\nfunction f(a, n){result}\ninteger :: n, i\nreal :: a(n), {value}\n"
+                      f"{value} = 0\ndo i = 1, n\n  {value} = a(i) * 2\nend do\nend function\nend module\n")
+    exported = export_resident_entries([source], ["m::f"], tmp_path / "exported")
+    assert exported["entries"] == []
+    assert [item["reason"] for item in exported["rejected"]] == ["inline loop-written scalar is live after the region"]
+    # One that only reads the result is an entry like any other.
+    source.write_text(f"module m\ncontains\nfunction f(a, n){result}\ninteger :: n, i\nreal :: a(n), {value}\n"
+                      f"{value} = 2\ndo i = 1, n\n  a(i) = a(i) * {value}\nend do\nend function\nend module\n")
+    exported = export_resident_entries([source], ["m::f"], tmp_path / "reading")
+    assert [(item["first_line"], item["last_line"]) for item in exported["entries"]] == [(7, 9)]
+
+
 LIMITS = """module limits
 implicit none
 contains

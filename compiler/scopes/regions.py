@@ -792,6 +792,17 @@ def _check_local_arrays(analysis: SourceEffects, routine: Routine, loops: Sequen
                 privacy.undefined.setdefault(id(loop), []).append(binding)
 
 
+def _result_roots(analysis: SourceEffects, routine: Routine) -> set[str]:
+    """The root of the result variable of a function, which its caller reads; none for a subroutine."""
+    statement = part_of(routine.scope.node, "Function_Stmt")
+    if statement is None:
+        return set()
+    suffix = statement.items[3]
+    result = next((item for item in walk(suffix, F.Name)), None) if suffix is not None else None
+    binding = analysis._binding(routine.scope, result if result is not None else statement.items[1])
+    return {binding.root} if binding is not None else set()
+
+
 def _privacy(analysis: SourceEffects, routine: Routine, loops: Sequence[Base], effects: _Effects,
              following: Sequence[Base], cyclic_following: Sequence[Base], reads: FollowingReads) -> _Privacy:
     """What the loops keep to themselves, where nothing after them reads what the region would have to give back.
@@ -805,8 +816,10 @@ def _privacy(analysis: SourceEffects, routine: Routine, loops: Sequence[Base], e
     # without becoming captures or authorizing their own GPU computation.
     following_analysis = copy.copy(analysis)
     following_analysis._native_metadata = True
+    # The result of a function is read where the function returns.
+    returned = _result_roots(analysis, routine)
     live_scalars = (reads.upward_reads(following_analysis, routine, following)
-                    | reads.upward_reads(following_analysis, routine, cyclic_following))
+                    | reads.upward_reads(following_analysis, routine, cyclic_following) | returned)
     # Nor has such a scalar a value after its loop: what follows does not read the region's. That holds for a
     # scalar that each loop which names it makes private; one that a loop shares keeps the value it leaves.
     openmp_private = set[str]().union(*private.values())
@@ -823,7 +836,7 @@ def _privacy(analysis: SourceEffects, routine: Routine, loops: Sequence[Base], e
     privacy = _Privacy(openmp_private, undefined, final_iterators)
     _check_local_arrays(analysis, routine, loops, effects, privacy, private,
                         lambda: (reads.upward_array_reads(following_analysis, routine, following)
-                                 | reads.upward_array_reads(following_analysis, routine, cyclic_following)))
+                                 | reads.upward_array_reads(following_analysis, routine, cyclic_following) | returned))
     return privacy
 
 

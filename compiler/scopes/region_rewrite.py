@@ -501,7 +501,9 @@ class Rewriter:
         return None
 
     def _name(self, value: Base, owner: Routine) -> object | None:
-        statement = part_of(owner.scope.node, "Function_Stmt")
+        # In a helper function, its name stands for its result, which takes the helper's new name; in the
+        # region's own function it is the result variable, a scalar like any other.
+        statement = part_of(owner.scope.node, "Function_Stmt") if owner is not self.routine else None
         if (statement is not None and statement.items[3] is None
                 and str(value).lower() == str(statement.items[1]).lower()):
             return F.Name(self.interface.helper_names[owner.qualified])
