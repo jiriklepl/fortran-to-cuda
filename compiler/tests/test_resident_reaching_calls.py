@@ -1,6 +1,13 @@
-"""Host statements whose calls come to entries."""
+"""A host statement whose calls come to entries keeps the values on the device where all it does with the arrays
+entries keep is read them, or hand them whole to procedures that see to their own."""
+import os
+import subprocess
+
+import pytest
+
+from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import cuda_toolchain, required_fortran
 
 FLOW = """module flow
 implicit none
@@ -79,3 +86,38 @@ def test_a_function_referenced_without_arguments_is_a_call(tmp_path):
     # total's entry needs w on the device, and the statement writes w once it returns: no hand-over of w to the
     # host covers that.
     assert audit["flow::stage", "w(2) = total()"] == ("leave", ["w"])
+
+
+def test_an_array_a_statement_only_reads_comes_back_before_its_calls_and_the_stay_goes_on(tmp_path):
+    audit = _audit(tmp_path)
+    # beta(k) is read for the argument before axpy runs; u and w are axpy's.
+    assert audit["flow::stage", "CALL axpy(u, w, beta(k))"] == ("arrays", ["beta"])
+
+
+def test_an_array_that_host_code_behind_a_call_reads_ends_the_stay(tmp_path):
+    audit = _audit(tmp_path, follow=False)
+    # peek reads beta after its entry ran, where the call cannot see when.
+    assert audit["flow::stage", "CALL peek(k)"][0] == "leave"
+
+
+@pytest.mark.cuda
+def test_the_values_a_statement_reads_before_its_calls_are_the_newest(tmp_path):
+    nvcc, host, fortran, architecture = cuda_toolchain()
+    module, source = tmp_path / "flow.f90", tmp_path / "main.f90"
+    module.write_text(FLOW)
+    source.write_text(MAIN)
+    project = ResidentProject((module, source), (Selection("all", SELECTED, minimum_nests=3),))
+    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    binaries = build(prepared, tmp_path / "built", name="main", programs={"main": source}, fortran=fortran,
+                     cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
+
+    def run(name):
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("FORT_")}
+        environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
+        result = subprocess.run([str(binaries[name])], cwd=tmp_path, env=environment,
+                                capture_output=True, text=True, timeout=300, check=False)
+        assert result.returncode == 0, result.stderr[-4000:]
+        return result.stdout
+
+    # grow changes beta on the device in every stage; the argument of the next call reads it on the host.
+    assert run("main") == run("main-native")

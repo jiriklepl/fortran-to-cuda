@@ -282,10 +282,13 @@ class HostAudit:
         touched, opaque = self.reached(code["calls"])
         opaque = opaque or code.get("opaque", False) or not self.fields.isdisjoint(code.get("inside", ()))
         forgets = False
+        # The arrays that procedures behind the calls touch on their own, where the code cannot see when.
+        behind: set[str] = set()
         for item in code.get("reached", ()):
             use = touched.get(item["resource"])
             if use is None or not may_be_kept(item["resource"], self.bound):
                 continue
+            behind.add(item["resource"])
             # What the code cannot name, it cannot ask for alone.
             opaque = opaque or item.get("unnameable", False)
             forgets = forgets or use["released"]
@@ -294,9 +297,7 @@ class HostAudit:
             items[item["resource"]] = {**known, "handed": False,
                                        "access": known["access"] if known["access"] != "read" else access}
         kept = [items[resource] for resource in sorted(items) if not items[resource].get("unnameable")]
-        # A module array the code reaches through a call goes by the name its module gives it.
-        arrays = [item["use"][1] + item["name"][len(item["name"].split("%", 1)[0]):] if item.get("use") else item["name"]
-                  for item in kept]
+        arrays = _spelled(kept)
         if forgets:
             # Host code in there may deallocate an array: nothing of it may stay registered.
             return Need(arrays, LEAVE, kept)
@@ -309,11 +310,20 @@ class HostAudit:
         if all(item["handed"] for item in kept) and code["calls"] and all(self.covered(call) for call in code["calls"]) \
                 and not code.get("through"):
             return None
-        # A call into host code that itself reaches selected procedures cannot simply be given the
-        # arrays: the entries in there need them on the device. Nor can a loop statement that reads an
-        # array while entries run in its loop.
-        if code["kind"] == "Nonlabel_Do_Stmt" or any(self.reaches(call) for call in code["calls"]):
+        # A loop statement that reads an array while entries run in its loop cannot be given it.
+        if code["kind"] == "Nonlabel_Do_Stmt":
             return Need(arrays, LEAVE, kept)
+        if any(self.reaches(call) for call in code["calls"]):
+            # The statement reads its own arrays before its calls run, and a function it references may not
+            # change what the rest of the statement reads: an array it only reads can come back first, and the
+            # entries in the calls find it on the device still. One it hands whole to procedures that see to
+            # their own arrays is theirs. Anything else, a call into host code that itself reaches selected
+            # procedures cannot simply be given: the entries in there need it on the device.
+            covered = all(self.covered(call) for call in code["calls"])
+            rest = [item for item in kept if not (item["handed"] and covered)]
+            if code.get("through") or any(item["access"] != "read" or item["resource"] in behind for item in rest):
+                return Need(arrays, LEAVE, kept)
+            return Need(_spelled(rest), ARRAYS, rest)
         # A followed procedure asks for its arrays where its statements stand, and may ask for every
         # value: no array can be held for the host across a call that comes to one. Every value comes
         # back before, and the statement and the procedure find what they need.
@@ -834,6 +844,13 @@ class _HostAccess(NamedTuple):
     accessed: list[dict[str, Any]]
     # The packages, with what each nest that stays on the host needs.
     packages: list[dict[str, Any]]
+
+
+def _spelled(items: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The names of arrays as host code names them: a module array that it reaches through a call by the name
+    its module gives it."""
+    return [item["use"][1] + item["name"][len(item["name"].split("%", 1)[0]):] if item.get("use") else item["name"]
+            for item in items]
 
 
 def _judged(region: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
