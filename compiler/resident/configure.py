@@ -10,7 +10,7 @@ from typing import TypedDict
 
 from compiler.frontend.syntax import item_span, parse_fortran
 from compiler.resident.anchors import strip_inline_comment
-from compiler.resident.editing import separate_statements
+from compiler.resident.editing import plain_line_ends, separate_statements
 from compiler.resident.files import Identity, distinct_name, identity
 from compiler.resident.procedures import Selected, heading_of
 from compiler.scopes.segments import license_line, parse_license, private_marker
@@ -80,8 +80,9 @@ def configure_sources(paths: Iterable[Path], procedures: Iterable[str], director
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as threads:
         outputs = list(threads.map(preprocessed, paths))
     for source, before, command, preprocessed_text in outputs:
-        # One statement to a line, so that an edit of the lines of a statement changes no other.
-        text = separate_statements(preprocessed_text)
+        # One statement to a line, so that an edit of the lines of a statement changes no other, and lines that
+        # end where the parser's do.
+        text = separate_statements(plain_line_ends(preprocessed_text))
         lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
         if selected.may_hold(text):

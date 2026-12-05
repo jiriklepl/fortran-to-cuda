@@ -171,6 +171,21 @@ def _scan(line: str, quote: str = "") -> tuple[list[int], str, int]:
     return places, quote if quote and line.rstrip().endswith("&") else "", len(line)
 
 
+# What ``str.splitlines`` takes for the end of a line besides the line feed, and the parser does not: a form feed
+# and the like, a carriage return not followed by a line feed, and the separators of Unicode.
+_OTHER_LINE_ENDS = re.compile("\r(?!\n)|[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+
+
+def plain_line_ends(text: str) -> str:
+    """The text with every character that ends a line for ``str.splitlines``, but for the line feed, a blank.
+
+    The parser counts lines by their line feeds: where both count alike, the
+    lines of a statement are the same for a pass that splits the text and
+    for the tree.
+    """
+    return _OTHER_LINE_ENDS.sub(" ", text)
+
+
 def separate_statements(text: str) -> str:
     """The text with every statement that follows a semicolon on a line of its own, at the line's indentation.
 

@@ -292,3 +292,21 @@ def test_nests_that_share_an_entry_inside_a_loop_the_host_runs_are_exported_one_
     assert (entry["first_line"], entry["last_line"], len(entry["source_loop_spans"])) == (9, 14, 2)
     retried = exported["retry"]("march::run", 9, 14)
     assert [(item["first_line"], item["last_line"]) for item in retried["entries"]] == [(9, 11), (12, 14)]
+
+
+def test_a_form_feed_ends_no_line_of_a_prepared_source(tmp_path):
+    from compiler.resident.project import ResidentProject, Selection, prepare
+    from compiler.tests.resident_application_support import required_fortran
+
+    # Python takes a form feed for the end of a line and the parser does not: the lines a pass edits must be
+    # the lines of the tree's statements.
+    source = tmp_path / "paged.f90"
+    source.write_text("module paged\n\x0c\ncontains\nsubroutine s(a, n)\ninteger, intent(in) :: n\n"
+                      "real(8), intent(inout) :: a(:)\ninteger :: i\n\x0c\ndo i = 1, n\n  a(i) = 2 * a(i)\nend do\n"
+                      "end subroutine\nend module\n")
+    prepared = prepare(ResidentProject((source,), (Selection("all", ("paged::s",)),)), tmp_path / "prepared",
+                       fortran=required_fortran())
+    assert prepared["selections"][0]["entries"] == 1
+    text = (tmp_path / "prepared/sources/paged.f90").read_text()
+    assert "\x0c" not in text
+    assert text.index("call resident_require(fort_device_run(") < text.index("do i = 1, n\n  a(i) = 2 * a(i)\nend do")
