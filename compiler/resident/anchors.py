@@ -120,6 +120,10 @@ _COMPOUND_NEXT = {
 }
 
 
+# A character of a name or a number.
+_WORD = re.compile(r"\w")
+
+
 def _tokenize_line(line: str, *, preserve_comments: bool) -> list[tuple[str, str]]:
     """Tokenize one logical Fortran line into (kind, raw_text) pairs."""
     tokens: list[tuple[str, str]] = []
@@ -268,13 +272,34 @@ def _find_token_matches(text: str, anchor: str, *, preserve_comments: bool) -> l
     return matches
 
 
+def _exact_matches(text: str, anchor: str) -> list[tuple[int, int]]:
+    """Where the text of ``anchor`` stands in ``text`` as it is written, as code that is not part of longer names."""
+    if not anchor:
+        return []
+    commented = any(strip_inline_comment(line)[1].strip() for line in anchor.splitlines())
+    mask = None if commented else _comment_mask(text)
+    found: list[tuple[int, int]] = []
+    start = text.find(anchor)
+    while start != -1:
+        end = start + len(anchor)
+        inside_name = (_WORD.match(anchor[0]) and start > 0 and _WORD.match(text[start - 1])) \
+            or (_WORD.match(anchor[-1]) and end < len(text) and _WORD.match(text[end]))
+        if not inside_name and not (mask is not None and mask[start]):
+            found.append((start, end))
+        start = text.find(anchor, start + 1)
+    return found
+
+
 def find_unique_span(text: str, anchor: str, *, message: str | None = None) -> tuple[int, int]:
-    """Locate ``anchor`` uniquely in ``text``, tolerating formatting and comment edits."""
-    exact_count = text.count(anchor)
-    if exact_count == 1:
-        idx = text.index(anchor)
-        return idx, idx + len(anchor)
-    if exact_count > 1:
+    """Locate ``anchor`` uniquely in ``text``, tolerating formatting and comment edits.
+
+    The anchor's own text counts where it stands as code: not inside a
+    comment, unless the anchor is one, and not as a part of longer names.
+    """
+    exact = _exact_matches(text, anchor)
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
         raise ValueError(message or f"Expected exactly one occurrence of the anchor: {anchor!r}")
 
     has_plain_comment = any(
@@ -437,7 +462,7 @@ class CallSpan(NamedTuple):
 def find_all_calls(text: str, callee_name: str) -> list[CallSpan]:
     """Find all non-comment ``call <callee_name>(...)`` occurrences in ``text``."""
     mask = _comment_mask(text)
-    pattern = re.compile(rf"(?im)(?:^[ \t]*|(?<=\))[ \t]*)call\s+{re.escape(callee_name)}\b")
+    pattern = re.compile(rf"(?im)(?:^[ \t]*|(?<=\))[ \t]*)call\s+{re.escape(callee_name)}(?![\w%])")
     results: list[CallSpan] = []
     n = len(text)
     for m in pattern.finditer(text):
@@ -460,10 +485,8 @@ def find_all_calls(text: str, callee_name: str) -> list[CallSpan]:
             else:
                 break
         if pos >= n or text[pos] != "(":
-            # Argumentless CALL
-            end_line = text.find("\n", m.end())
-            stmt_end = n if end_line == -1 else end_line
-            results.append(CallSpan(call_start, stmt_end, text[call_start:stmt_end], []))
+            # A call without arguments ends with the procedure's name.
+            results.append(CallSpan(call_start, m.end(), text[call_start:m.end()], []))
             continue
         depth = 0
         in_single = False
@@ -509,20 +532,8 @@ def find_all_calls(text: str, callee_name: str) -> list[CallSpan]:
     return results
 
 
-def find_call_span(
-    text: str,
-    callee_name: str,
-    *,
-    within_routine: str | None = None,
-) -> CallSpan:
-    """Locate a unique ``call <callee_name>(...)`` statement."""
-    if within_routine is not None:
-        r_lo, r_hi = find_routine_span(text, within_routine)
-        sub = find_all_calls(text[r_lo:r_hi], callee_name)
-        if len(sub) != 1:
-            raise ValueError(f"Expected one call to {callee_name} in {within_routine}")
-        found = sub[0]
-        return found._replace(start=r_lo + found.start, end=r_lo + found.end)
+def find_call_span(text: str, callee_name: str) -> CallSpan:
+    """Locate the one ``call <callee_name>(...)`` statement of ``text``."""
     matches = find_all_calls(text, callee_name)
     if len(matches) != 1:
         raise ValueError(f"Expected one call to {callee_name}")

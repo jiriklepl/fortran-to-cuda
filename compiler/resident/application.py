@@ -146,7 +146,7 @@ from typing import Any, TypedDict
 
 import tomllib
 
-from compiler.resident.anchors import find_call_span, find_routine_span, find_unique_span, strip_inline_comment
+from compiler.resident.anchors import find_all_calls, find_routine_span, find_unique_span, strip_inline_comment
 from compiler.resident.build import NATIVE
 from compiler.resident.build import RESIDENT as RESIDENT_OBJECTS
 from compiler.resident.directives import DIRECTIVES
@@ -555,8 +555,11 @@ def apply_edit(text: str, edit: Edit) -> str:
                                 message=f"{edit.file}: expected one {edit.between[1]!r}")[1]
         start, end = low + start, low + start + tail
     elif edit.call is not None:
-        call = find_call_span(text, edit.call, within_routine=edit.procedure)
-        start, end = call.start, call.end
+        calls = find_all_calls(region, edit.call)
+        if len(calls) != 1:
+            raise ValueError(f"{edit.file or 'The program'}: expected one call to {edit.call}"
+                             + (f" in {edit.procedure}" if edit.procedure is not None else ""))
+        start, end = low + calls[0].start, low + calls[0].end
     elif edit.module_end is not None:
         match = re.search(rf"(?im)^\s*end\s*module\s+{re.escape(edit.module_end)}\b", text)
         if match is None:

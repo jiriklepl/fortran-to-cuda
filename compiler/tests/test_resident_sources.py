@@ -51,16 +51,25 @@ def test_an_anchor_survives_reformatting_and_comments_but_must_be_unique():
         find_unique_span(STEP, "call missing()")
     with pytest.raises(ValueError, match="no flux call"):
         find_unique_span(STEP, "call missing()", message="no flux call")
+    # The anchor's own text counts as code only: not inside a longer name, and not in a comment.
+    assert find_unique_span("  max = 10\n  x = 1\n", "x = 1") == (13, 18)
+    assert find_unique_span("  ! x = 1 was here\n  x = 1\n", "x = 1") == (21, 26)
+    assert find_unique_span("  ! halo\n  x = 1\n", "! halo") == (2, 8)
 
 
 def test_procedures_and_calls_are_located_through_the_parse():
     start, end = find_routine_span(STEP, "run_step")
     assert STEP[start:end].lstrip().startswith("subroutine run_step(a, b, c)")
     assert STEP[start:end].endswith("end subroutine run_step")
-    call = find_call_span(STEP, "compute_flux", within_routine="run_step")
+    call = find_call_span(STEP, "compute_flux")
     assert STEP[call.start:call.end] == call.text
     assert call.arguments == ["a", "b", "c"]
     assert len(find_all_calls(STEP, "finish")) == 1
+    # A call without arguments ends with its name, whatever follows on the line; a call of a procedure bound
+    # to an object of the name is none of the procedure.
+    text = "  call start ! now\n  call start%run(1)\n  call stop; n = 1\n"
+    assert [call.text for call in find_all_calls(text, "start")] == ["  call start"]
+    assert find_call_span(text, "stop").text == "  call stop"
     with pytest.raises(ValueError, match="one complete original"):
         find_routine_span(STEP, "absent")
 

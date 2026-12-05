@@ -72,6 +72,14 @@ def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_an
     # The END statement of a procedure is a place.
     text = edited(procedure_end="first", action="before", lines=("!$fort end stay",))
     assert "    a = a + 1\n  !$fort end stay\n  end subroutine first" in text
+    # A CALL statement is found in a function as in a subroutine, and only in the procedure the edit names.
+    function = "module m\ncontains\n  function f(a)\n    call helper(a)\n    f = a\n  end function f\n" \
+               "  subroutine s(a)\n    call helper(a)\n  end subroutine s\nend module m\n"
+    text = apply_edit(function, Edit(file="m.f90", action="before", procedure="f", function=True, call="helper",
+                                     lines=("!$fort enter",)))
+    assert "  function f(a)\n    !$fort enter\n    call helper(a)\n" in text
+    with pytest.raises(ValueError, match="m.f90: expected one call to helper"):
+        apply_edit(function, Edit(file="m.f90", action="before", call="helper", lines=("!$fort enter",)))
     # No line goes into a statement that goes on.
     with pytest.raises(ValueError, match="a statement that goes on"):
         apply_edit("a = b + &\n    c\n", Edit(file="m.f90", action="after", at="a = b", lines=("x = 1",)))
