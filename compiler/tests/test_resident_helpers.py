@@ -94,6 +94,16 @@ end module
 """
 
 
+def test_a_call_that_an_if_statement_guards_keeps_its_optional_arguments_absent():
+    guarded = WALLS.replace("call flat_stress(ustar, distvect, uvect, vel, dist)",
+                            "if (dist > 0) call flat_stress(ustar, distvect, uvect, vel, dist)")
+    assert guarded != WALLS
+    text, records = prepare_helpers(guarded, ["walls::viscs"])
+    record = next(item for item in records if item.get("callee") == "walls::flat_stress")
+    assert record["reason"] == "the call is not a statement of its own"
+    assert "if (dist > 0) call flat_stress(ustar, distvect, uvect, vel, dist)" in text
+
+
 def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
     text, records = prepare_helpers(WALLS, ["walls::viscs"])
     # The call that leaves out tan_vect calls a version without it, in which present() was decided.

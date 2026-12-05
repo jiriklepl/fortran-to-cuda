@@ -864,7 +864,8 @@ def _optional_versions(text: str, selected: Selected,
             if not optional or given is None or optional <= given:
                 continue
             absent = frozenset(optional - given)
-            first, _last = line_span(call)
+            # A call in an IF statement stands on the lines of the IF statement.
+            first, _last = line_span(statement_of(call))
             record: VersionRecord = {"caller": qualified, "callee": callee.qualified, "line": first,
                                      "absent": sorted(absent)}
             name = str(call.items[0])

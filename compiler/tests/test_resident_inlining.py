@@ -88,6 +88,14 @@ def test_a_call_that_text_substitution_would_not_reproduce_stays_a_call(old, new
     assert "call edge(u" in text
 
 
+def test_a_call_that_an_if_statement_guards_stays_a_call():
+    guarded = SOURCE.replace("    call edge(u, 1)\n", "    if (n > 0) call edge(u, 1)\n")
+    assert guarded != SOURCE
+    text, records = inlined(guarded)
+    assert records[0]["reason"] == "the call is not a statement of its own"
+    assert "if (n > 0) call edge(u, 1)" in text
+
+
 LINES = """module halos
   implicit none
   integer :: n

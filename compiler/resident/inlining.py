@@ -40,7 +40,7 @@ from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import kind_of, parse_fortran, part_of, required_part
+from compiler.frontend.syntax import kind_of, parse_fortran, part_of, required_part, statement_of
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     Code,
@@ -448,7 +448,8 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
             callee = called(scope, str(call.items[0]).lower(), available) if kind_of(call) == "Call_Stmt" else None
             if callee is None:
                 continue
-            first, last = line_span(call)
+            # A call in an IF statement stands on the lines of the IF statement.
+            first, last = line_span(statement_of(call))
             record: _CallPlace = {"caller": scope.qualified, "callee": callee.scope.qualified, "line": first}
             arguments = list(getattr(call.items[1], "items", ())) if call.items[1] is not None else []
             given: _Arguments | str | None = callee.reason
