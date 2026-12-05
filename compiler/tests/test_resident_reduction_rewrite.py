@@ -287,6 +287,11 @@ def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
      "nan has a type its accumulation is not rewritten for"),
     ("        do i = 1, nx, 2\n          p = ", "        do i = 1, nx, 2\n          !$fort publish\n          p = ",
      "a directive inside the nest"),
+    # Each iteration would compute in copies of its own, and see none of what the one before it left.
+    ("          p = abs(u(i,j,k)) / dx", "          if (p > 2) cells = cells + 1\n          p = abs(u(i,j,k)) / dx",
+     "p carries a value from one iteration to the next"),
+    ("          p = abs(u(i,j,k)) / dx", "          if (u(i,j,k) > 0) p = abs(u(i,j,k)) / dx",
+     "p carries a value from one iteration to the next"),
 ])
 def test_what_the_rewrite_cannot_keep_exact_stays_as_it_is(old, new, reason):
     assert old in UNLICENSED

@@ -444,8 +444,68 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
             if name_pattern(name).search(after):
                 return f"{name} is named again after the nest and no private clause names it"
         temporaries[name] = declaration.dtype
+    carried = _read_first(Loop(innermost).body(), set(temporaries), set())
+    if carried is not None:
+        # Each iteration computes in copies of its own: none sees the value an iteration before it left.
+        return f"{carried} carries a value from one iteration to the next"
 
     return _Nest(loops, body, described, temporaries)
+
+
+def _read_first(statements: Sequence[Base], names: Collection[str], assigned: set[str]) -> str | None:
+    """The first of ``names`` that the statements read before they assign it, where ``assigned`` holds those
+    assigned before them; None where they read none so. Adds those that the statements assign in every case.
+
+    A branch, and the body of a loop, may not run: what they assign counts
+    within them only, but for what all branches of an IF construct with an
+    ELSE assign. A loop leaves its variable assigned.
+    """
+    def first(read: Iterable[str]) -> str | None:
+        return next((name for name in read if name in names and name not in assigned), None)
+
+    for node in statements:
+        kind = kind_of(node)
+        if kind == "Assignment_Stmt":
+            target = node.items[0]
+            found = first([*names_in(node.items[2]), *(names_in(target.items[1:]) if kind_of(target) != "Name"
+                                                        else [])])
+            if found is not None:
+                return found
+            if kind_of(target) == "Name":
+                assigned.add(str(target).lower())
+        elif kind == "If_Stmt":
+            found = first(names_in(node.items[0])) or _read_first([node.items[1]], names, set(assigned))
+            if found is not None:
+                return found
+        elif kind == LOOP:
+            loop = Loop(node)
+            found = first(names_in(loop.limits)) or _read_first(
+                loop.body(), names, assigned | ({loop.variable} if loop.variable else set()))
+            if found is not None:
+                return found
+            if loop.variable:
+                assigned.add(loop.variable)
+        elif kind == "If_Construct":
+            # What every branch assigns is assigned after the construct, where one of them always runs.
+            branches: list[set[str]] = []
+            for item in node.content:
+                part = kind_of(item)
+                if part in {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt"}:
+                    branches.append(set(assigned))
+                    found = first(names_in(item.items[0])) if part != "Else_Stmt" else None
+                elif part not in {"End_If_Stmt", "Comment"}:
+                    found = _read_first([item], names, branches[-1])
+                else:
+                    found = None
+                if found is not None:
+                    return found
+            if any(kind_of(item) == "Else_Stmt" for item in node.content):
+                assigned.update(set.intersection(*branches))
+        elif kind != "Comment":
+            found = first(names_in(node))
+            if found is not None:
+                return found
+    return None
 
 
 def _over_one_array(nest: Base) -> Base:
