@@ -375,6 +375,27 @@ end module
     assert inner.scope.bindings["y"].kind == 8
 
 
+def test_a_name_that_begins_like_an_ieee_name_is_still_the_modules_own(tmp_path: Path):
+    source = tmp_path / "m.f90"
+    source.write_text("""module m
+use ieee_arithmetic
+real :: ieee_scale(4)
+contains
+subroutine ieee_helper()
+end subroutine
+subroutine s()
+ieee_scale(1) = 0
+call ieee_helper()
+end subroutine
+end module
+""")
+    analysis = SourceEffects([source])
+    scope = analysis.routines["m::s"].scope
+    assert analysis._binding(scope, "ieee_scale").root == "m::ieee_scale"
+    assert analysis._candidates(scope, "ieee_helper") == ["m::ieee_helper"]
+    assert analysis._candidates(scope, "ieee_is_nan")[0].endswith("ieee_arithmetic::ieee_is_nan")
+
+
 # --- 3. Resident passes & scopes ---
 
 

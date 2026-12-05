@@ -33,7 +33,7 @@ from compiler.frontend.source_scopes import (
     use_sources,
 )
 from compiler.frontend.syntax import children_of, declared_type, kind_of, part_of, required_part
-from compiler.frontend.uses import IEEE_MODULES, UseStatement, use_statement
+from compiler.frontend.uses import IEEE_MODULES, IEEE_NAMES, UseStatement, use_statement
 from compiler.ir import CompilationError, SourceLocation
 
 if TYPE_CHECKING:
@@ -151,7 +151,7 @@ def _names_no_variable(scope: Scope, name: str) -> bool:
     """Whether a scope gives a name a meaning that is no variable: an alias that is not followed, or a procedure
     of an intrinsic module."""
     return (name in scope.hidden or name in scope.intrinsic_procedures
-            or name.startswith("ieee_") and bool(scope.intrinsic_wildcards))
+            or name in IEEE_NAMES and bool(scope.intrinsic_wildcards))
 
 
 def _declared(spec: Base, scope: Scope) -> tuple[str, int | None]:
@@ -539,10 +539,10 @@ class SourceEffects:
             return ["::".join((_UNRESOLVED, getattr(scope, "qualified", scope.module), name))]
         if name in scope.intrinsic_procedures:
             return [scope.intrinsic_procedures[name]]
-        if name.startswith("ieee_") and scope.intrinsic_wildcards:
-            return ["::".join((_INTRINSIC, sorted(scope.intrinsic_wildcards)[0], name))]
         if name in scope.procedures:
             return [scope.procedures[name]]
+        if name in IEEE_NAMES and scope.intrinsic_wildcards:
+            return ["::".join((_INTRINSIC, sorted(scope.intrinsic_wildcards)[0], name))]
         external = f"{_EXTERNAL}::{name}"
         if name in scope.externals:
             return [external] if external in self.routines or external in self.functions else []
