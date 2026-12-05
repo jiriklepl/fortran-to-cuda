@@ -179,3 +179,11 @@ def test_repeated_iterator_in_array_axes_is_not_a_rectangle(tmp_path):
     analysis = analyze(tmp_path, RANK2, "do i=1,n\na(i,i)=b(i,i)\nend do")
     assert footprint(analysis, "a").full_write
     assert footprint(analysis, "b").full_read
+
+
+def test_reads_of_one_section_through_different_loops_are_one_box(tmp_path):
+    # Over a square, b(i,j), b(j,i) and b(n+1-i,j) all read the same section: it is computed and checked once.
+    analysis = analyze(tmp_path, RANK2, "do j=1,n\ndo i=1,n\na(i,j)=b(i,j)+b(j,i)+b(n+1-i,j)\nend do\nend do")
+    source = footprint(analysis, "b")
+    assert len(source.reads) == 1
+    assert points(source.reads[0], {"n": 4}, {"a": (4, 4), "b": (4, 4)}) == set(product(range(1, 5), repeat=2))

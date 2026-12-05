@@ -253,9 +253,10 @@ def _access_box(access: ArrayAccess, unit: Unit, parameters: frozenset[Symbol]) 
 
 
 def _merge_boxes(boxes: Iterable[Box]) -> tuple[Box, ...]:
-    result: dict[tuple[tuple[Expr, ...], tuple[Expr, ...], tuple[AxisMapping, ...]], Box] = {}
+    """One box for each section the boxes cover: boxes of the same bounds are one, whatever loops reach them."""
+    result: dict[tuple[tuple[Expr, ...], tuple[Expr, ...]], Box] = {}
     for box in boxes:
-        key = (box.lower, box.upper, box.axes)
+        key = (box.lower, box.upper)
         previous = result.get(key)
         active = set(box.active_units) | (set(previous.active_units) if previous is not None else set[int]())
         result[key] = replace(box, active_units=tuple(sorted(active)))
