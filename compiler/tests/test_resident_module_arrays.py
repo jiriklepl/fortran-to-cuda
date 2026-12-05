@@ -400,3 +400,29 @@ def test_a_component_of_a_module_object_that_a_called_procedure_changes_is_hande
     assert "use types, only: fort_types_state => state" in step
     assert step.index("call resident%host_modify([ &\n          resident%held(fort_types_state%total)])") \
         < step.index("call bump(k)") < step.index("call resident%host_done(")
+
+
+def test_a_branch_decided_by_an_element_given_as_a_value_is_not_taken_out(tmp_path):
+    # c(3) comes to the entry as a value, under a name the caller does not have: the call cannot ask it whether
+    # to run the entry, so the branch that only the host can run keeps the nest on the host.
+    source = tmp_path / "m.f90"
+    source.write_text("""module m
+implicit none
+real :: c(4)
+contains
+subroutine fail(k)
+integer :: k
+stop 1
+end subroutine
+subroutine s(a, b, n, k)
+integer :: n, k, i
+real :: a(n), b(n)
+do i = 1, n
+  if (c(3) <= 0) call fail(k)
+  a(i) = a(i) + c(3) * b(i)
+end do
+end subroutine
+end module
+""")
+    exported = export_resident_entries([source], ["m::s"], tmp_path / "exported")
+    assert not any("fort_fixed" in condition for item in exported["entries"] for condition in item.get("unless", ()))

@@ -158,9 +158,14 @@ class DecidedBranches:
         self.assigned = assigned_scalars(nodes, passed=True)
 
     def fixed(self, condition: Base) -> bool:
+        """Whether a condition reads only scalars of the procedure that the nests leave alone.
+
+        The stand-in of an element that the entry is given as a value is no
+        such scalar: the caller has no variable of that name to ask.
+        """
         if any(kind_of(item) in _VARYING for item in walk(condition)):
             return False
-        return all(str(name).lower() not in self.assigned
+        return all(str(name).lower() not in self.assigned and not str(name).lower().startswith(FIXED_NAME)
                    and (binding := self.analysis._binding(self.routine.scope, name)) is not None and not binding.rank
                    for name in walk(condition, Name))
 
