@@ -185,17 +185,14 @@ def member_of(analysis: SourceEffects, scope: Scope, dtype: Base | str, member: 
     """A component of a derived type: its type, attributes and rank, and the scope that defines the type.
 
     None where the sources do not say. Unlike a binding, this is also there
-    for a pointer or an allocatable component. The rank is one more than the
-    commas of the shape as it is written.
+    for a pointer or an allocatable component. The rank is the number of the
+    dimensions it is declared with.
     """
     found = _declaration(analysis, scope, _typename(dtype) or _classname(dtype), member)
     if found is None:
         return None
     schema, component = found
-    shape = component.entity.items[1] if component.entity.items[1] is not None else next(
-        (item for item in component.attributes if str(item).lower().startswith("dimension")), None)
-    return (str(component.dtype).lower(), component.flags, 0 if shape is None else str(shape).count(",") + 1,
-            schema.scope)
+    return str(component.dtype).lower(), component.flags, len(component.axes), schema.scope
 
 
 def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, member: str, node: Base, *,

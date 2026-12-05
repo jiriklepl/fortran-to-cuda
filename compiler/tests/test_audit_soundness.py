@@ -396,6 +396,16 @@ end module
     assert analysis._candidates(scope, "ieee_is_nan")[0].endswith("ieee_arithmetic::ieee_is_nan")
 
 
+def test_the_rank_of_a_component_is_the_number_of_its_dimensions(tmp_path: Path):
+    from compiler.frontend.component_bindings import member_of
+
+    source = tmp_path / "m.f90"
+    source.write_text("module m\ntype t\n  real :: w(max(2,3))\n  real, dimension(2, 3) :: v\n"
+                      "  real, allocatable :: a(:,:,:)\n  real :: s\nend type\nend module\n")
+    analysis = SourceEffects([source])
+    assert [member_of(analysis, analysis.modules["m"], "type(t)", name)[2] for name in "wvas"] == [1, 2, 3, 0]
+
+
 # --- 3. Resident passes & scopes ---
 
 
