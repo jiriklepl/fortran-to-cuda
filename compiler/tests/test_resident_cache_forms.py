@@ -93,6 +93,19 @@ def test_a_scratch_array_is_read_as_what_defines_it_and_the_strips_are_joined():
     assert body.count("do i = 1, n  !$fort private(i, li, sq)\n") == 2
 
 
+def test_a_joined_bound_keeps_the_quotient_it_multiplies():
+    # In Fortran 2*n/2 is (2*n)/2: the joined loop must say 2*(n/2), as the strips did.
+    source = STRIPS.replace("!$omp do\ndo bi = 1, n, strip\n  do i = bi - 2, min(bi + strip, n) + 1\n",
+                            "!$omp do\ndo bi = 1, 2*(n/2), strip\n  do i = bi - 2, min(bi + strip, 2*(n/2)) + 1\n")
+    source = source.replace("  do i = bi, min(bi + strip - 1, n)\n    li = i - bi + 1\n    v(i) = v(i) * wide",
+                            "  do i = bi, min(bi + strip - 1, 2*(n/2))\n    li = i - bi + 1\n    v(i) = v(i) * wide")
+    assert source.count("2*(n/2)") == 3
+    text, _records = forward_scratch_arrays(serialized(source), ["tiles::diff"])
+    text, records = join_strips(text, ["tiles::diff"])
+    assert [record["line"] for record in records] == [13, 23]
+    assert "do i = 1, 2*(n/2)  !$fort private(i, li, sq)\n" in text
+
+
 @pytest.mark.parametrize(("change", "reason"), [
     # One element more than the nest before assigned.
     (("line(li + 1) - line(li - 1)", "line(li + 2) - line(li - 1)"),

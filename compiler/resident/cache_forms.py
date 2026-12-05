@@ -157,11 +157,22 @@ class _Form:
         return result
 
     def text(self) -> str:
-        pieces = [("-" if factor < 0 else "+") + ("" if abs(factor) == 1 else f"{abs(factor)}*") + part
+        pieces = [("-" if factor < 0 else "+") + ("" if abs(factor) == 1 else f"{abs(factor)}*")
+                  + (f"({part})" if abs(factor) != 1 and _divides(part) else part)
                   for part, factor in sorted(self.terms.items())]
         if self.constant or not pieces:
             pieces.append(("-" if self.constant < 0 else "+") + str(abs(self.constant)))
         return "".join(pieces).lstrip("+")
+
+
+def _divides(part: str) -> bool:
+    """Whether a part's text divides outside parentheses: a factor before it would be a dividend."""
+    depth = 0
+    for character in part:
+        depth += (character == "(") - (character == ")")
+        if character == "/" and depth == 0:
+            return True
+    return False
 
 
 def _choice(kind: str, forms: Sequence[_Form]) -> _Form:
