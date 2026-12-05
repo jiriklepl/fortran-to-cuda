@@ -12,7 +12,16 @@ import pytest
 
 from compiler.resident import build as resident_build
 from compiler.resident.__main__ import main
-from compiler.resident.application import PHASE_CLOCK, Edit, _sources, apply_edit, load, prepare, snapshot_inputs
+from compiler.resident.application import (
+    PHASE_CLOCK,
+    Edit,
+    _mains,
+    _sources,
+    apply_edit,
+    load,
+    prepare,
+    snapshot_inputs,
+)
 from compiler.resident.build import compiler_path, configure_and_compile
 from compiler.resident.project import _qualified
 from compiler.tests.resident_application_support import fortran_compiler, required_fortran
@@ -115,6 +124,22 @@ def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
         edits('[[edit]]\ncall = "helper"\naction = "before"\ndirective = "enter"\n')
     # An edit of the main program is one of the program, whatever its file.
     assert edits('[[program_edit.timing]]\ncall = "helper"\naction = "after"\nreport = "phases"\n').clocked
+
+
+def test_a_directive_among_the_edits_of_a_main_program_becomes_code_in_the_resident_executable(tmp_path):
+    (tmp_path / "main.f90").write_text("program p\ncall work\nend program\n")
+    (tmp_path / "app.toml").write_text(
+        'name = "a"\nsources = ["main.f90"]\nprogram = "main.f90"\n[variants.default]\n'
+        '[[executable]]\nname = "a"\nlibrary = "resident"\nedits = ["stay"]\n'
+        '[[executable]]\nname = "a-native"\nlibrary = "native"\nedits = ["stay"]\n'
+        '[[program_edit.stay]]\ncall = "work"\naction = "before"\ndirective = "enter"\n')
+    program = str(tmp_path / "main.f90")
+    mains = _mains(load(tmp_path / "app.toml"), {"program": program, "sources": [
+        {"original": program, "resident": program, "changed": False, "sha256": ""}]}, tmp_path)
+    # The native executable keeps the comment; the resident one starts its stay on the device there.
+    assert "!$fort enter\ncall work\n" in mains["a-native"].read_text()
+    assert "!$fort" not in mains["a"].read_text()
+    assert "begin_epoch" in mains["a"].read_text()
 
 
 def test_the_openmp_loops_that_sum_a_scalar_are_run_by_one_thread_on_request(tmp_path):
@@ -222,6 +247,22 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
         load(write('[build]\ninclude = ["solver:include"]\n'))
     with pytest.raises(ValueError, match="a digest, not a revision"):
         load(write('[inputs.suite]\nsha256 = "0"\nrevision = "0"\n'))
+    # A list is a list of strings, and what has to be there is.
+    for wrong, message in (('[selection]\nprocedures = "step"\n', "selection: procedures is a list of strings"),
+                           ('[variants.dp]\ndefine = ["DOUBLE"]\n', "Unknown keys in variants.dp: define"),
+                           ('[[patch]]\nfile = "a.f90"\ncall = "f"\naction = "after"\nchecksum = "ab"\n',
+                            "patch: checksum is a list of strings"),
+                           ('[[executable]]\nname = "a"\nlibrary = "native"\n[[executable]]\nname = "a"\n'
+                            'library = "resident"\n', "Two executables are called a"),
+                           ('[[edit]]\nfile = "solver:x.f90"\ncall = "f"\naction = "after"\ndirective = "close"\n',
+                            "not described: solver"),
+                           ('[[edit]]\nfile = "a.f90"\ncall = "f"\naction = "after"\ndirective = "enter budget"\n',
+                            "no residency directive: 'enter budget'")):
+        with pytest.raises(ValueError, match=message):
+            load(write(wrong))
+    (tmp_path / "bare.toml").write_text('sources = ["a.f90"]\nprogram = "a.f90"\n')
+    with pytest.raises(ValueError, match="bare.toml needs name, a string"):
+        load(tmp_path / "bare.toml")
 
 
 def test_an_archive_input_is_checked_against_its_digest_and_unpacked_without_its_top_directory(tmp_path):

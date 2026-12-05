@@ -149,7 +149,7 @@ import tomllib
 from compiler.resident.anchors import find_all_calls, find_routine_span, find_unique_span, strip_inline_comment
 from compiler.resident.build import NATIVE
 from compiler.resident.build import RESIDENT as RESIDENT_OBJECTS
-from compiler.resident.directives import DIRECTIVES
+from compiler.resident.directives import expand_directives
 from compiler.resident.files import Identity, identity, write_record
 from compiler.resident.project import (
     ENTRIES_SUFFIX,
@@ -313,6 +313,22 @@ def _keys(table: Mapping[str, object], allowed: Iterable[str], where: str) -> No
         raise ValueError(f"Unknown keys in {where}: " + ", ".join(sorted(unknown)))
 
 
+def _strings(table: Mapping[str, Any], key: str, where: str) -> tuple[str, ...]:
+    """The list of strings under a key, or none where the key is absent."""
+    value = table.get(key, ())
+    if not isinstance(value, list | tuple) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f"{where}: {key} is a list of strings")
+    return tuple(value)
+
+
+def _string(table: Mapping[str, Any], key: str, where: str) -> str:
+    """The string under a key that has to be there."""
+    value = table.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{where} needs {key}, a string")
+    return value
+
+
 def _dump(names: Sequence[str]) -> tuple[str, ...]:
     """The statements that write allocatable arrays out whole, where they are allocated.
 
@@ -348,13 +364,14 @@ def _clock(call: str) -> tuple[str, ...]:
 def _written(table: Mapping[str, Any], where: str) -> tuple[str, ...]:
     """The lines the compiler writes for the one of ``_WRITTEN`` that an edit names."""
     if "directive" in table:
-        directive = " ".join(table["directive"].split())
-        name = re.match(r"(?i)end stay\b|[a-z]*", directive)
-        if name is None or name.group().lower() not in DIRECTIVES:
-            raise ValueError(f"{where}: no residency directive: {table['directive']!r}")
-        return ("!$fort " + directive,)
+        line = "!$fort " + " ".join(_string(table, "directive", where).split())
+        try:
+            expand_directives(line + "\n")
+        except ValueError as error:
+            raise ValueError(f"{where}: no residency directive: {table['directive']!r} ({error})") from None
+        return (line,)
     if "phase" in table:
-        if not _PHASE.match(table["phase"]):
+        if not _PHASE.match(_string(table, "phase", where)):
             raise ValueError(f"{where}: a phase has a name of letters, digits and spaces: {table['phase']!r}")
         return _clock(f'fort_phase_begin("{table["phase"]}")')
     if "report" in table:
@@ -362,9 +379,9 @@ def _written(table: Mapping[str, Any], where: str) -> tuple[str, ...]:
             raise ValueError(f"{where}: what is reported is the phases")
         return _clock("fort_phase_report()")
     if "dump" in table:
-        return _dump(table["dump"])
+        return _dump(_strings(table, "dump", where))
     return tuple(f"write(*, '(a, es24.16)') 'checksum {name.lower()}: ', sum([real({name}, kind=8)])"
-                 for name in table["checksum"])
+                 for name in _strings(table, "checksum", where))
 
 
 def _edit(table: Mapping[str, Any], root: Path, where: str, *, program: bool = False) -> Edit:
@@ -380,7 +397,7 @@ def _edit(table: Mapping[str, Any], root: Path, where: str, *, program: bool = F
         if "action" in table or any(key in table for key in _LOCATORS):
             raise ValueError(f"{where}: reductions are made serial in a file or in a procedure of it")
         return Edit(table.get("file", ""), "replace", function=table.get("function", False), **located,
-                    serial=tuple(table["serial_reductions"]))
+                    serial=_strings(table, "serial_reductions", where))
     written = any(key in table for key in _WRITTEN)
     if table.get("action") not in (_ACTIONS - {"replace"} if written else _ACTIONS):
         raise ValueError(f"{where} needs an action: before" + (" or after" if written else ", after or replace"))
@@ -407,52 +424,68 @@ def load(path: Path) -> Application:
         _keys(table, {"url", "revision", "copy", "suffixes", "names", "clean", "sha256"}, f"inputs.{name}")
         if "sha256" in table and ("revision" in table or "clean" in table):
             raise ValueError(f"inputs.{name}: an archive has a digest, not a revision")
+        where = f"inputs.{name}"
         inputs[name] = Input(name, table.get("url"), table.get("revision"),
-                             tuple(table["copy"]) if "copy" in table else None, tuple(table.get("suffixes", ())),
-                             tuple(table.get("names", ())), table.get("clean", False), table.get("sha256"))
-    variants = {name: tuple(table.get("defines", ())) for name, table in value.get("variants", {}).items()}
+                             _strings(table, "copy", where) if "copy" in table else None,
+                             _strings(table, "suffixes", where), _strings(table, "names", where),
+                             table.get("clean", False), table.get("sha256"))
+    variants: dict[str, tuple[str, ...]] = {}
+    for name, table in value.get("variants", {}).items():
+        _keys(table, {"defines"}, f"variants.{name}")
+        variants[name] = _strings(table, "defines", f"variants.{name}")
     selected = value.get("selection", {})
     _keys(selected, {"procedures", "inline", "minimum_nests"}, "selection")
-    inline = tuple(selected.get("inline", ()))
+    inline = _strings(selected, "inline", "selection")
     # The compiler's selections: the procedures that are only named, and those of each set of assumed conditions.
-    selections = [Selection("selected", tuple(selected["procedures"]), inline=inline)] \
-        if selected.get("procedures") else []
+    procedures = _strings(selected, "procedures", "selection")
+    selections = [Selection("selected", procedures, inline=inline)] if procedures else []
     for number, table in enumerate(value.get("assume", ()), 1):
         _keys(table, {"procedures", "conditions"}, "assume")
         if not table.get("procedures") or not table.get("conditions"):
             raise ValueError("assume names procedures and the conditions that usually hold when they run")
-        selections.append(Selection(f"assumed-{number}", tuple(table["procedures"]),
-                                    assume=tuple(table["conditions"]), inline=inline))
+        selections.append(Selection(f"assumed-{number}", _strings(table, "procedures", "assume"),
+                                    assume=_strings(table, "conditions", "assume"), inline=inline))
     build = value.get("build", {})
     _keys(build, {"fortran_options", "include", "extra", "resident", "libraries", "link", "resident_link", "cmake",
                   "source_options"}, "build")
-    fields: dict[str, Any] = {key: tuple(item) if isinstance(item, list) else item for key, item in build.items()}
-    if "cmake" in fields:
-        fields["cmake"] = (root / fields["cmake"]).read_text(encoding="utf-8")
+    fields: dict[str, Any] = {key: _strings(build, key, "build") for key in build
+                              if key not in {"cmake", "source_options"}}
+    if "cmake" in build:
+        fields["cmake"] = (root / _string(build, "cmake", "build")).read_text(encoding="utf-8")
+    if "source_options" in build:
+        fields["source_options"] = {name: _strings(build["source_options"], name, "build.source_options")
+                                    for name in build["source_options"]}
     build = Build(**fields)
     executables: list[Executable] = []
     for table in value.get("executable", ()):
         _keys(table, {"name", "library", "edits"}, "executable")
-        if table["library"] not in {NATIVE, RESIDENT_OBJECTS}:
-            raise ValueError(f"Executable {table['name']} needs the native or the resident library")
-        executables.append(Executable(table["name"], table["library"], tuple(table.get("edits", ()))))
+        name = _string(table, "name", "executable")
+        if table.get("library") not in {NATIVE, RESIDENT_OBJECTS}:
+            raise ValueError(f"Executable {name} needs the native or the resident library")
+        if any(name == other.name for other in executables):
+            raise ValueError(f"Two executables are called {name}")
+        executables.append(Executable(name, table["library"], _strings(table, "edits", "executable")))
     program_edits = {name: tuple(_edit(table, root, f"program_edit.{name}", program=True) for table in tables)
                      for name, tables in value.get("program_edit", {}).items()}
     unknown = {name for executable in executables for name in executable.edits} - set(program_edits)
     if unknown:
         raise ValueError("Executables name program edits that are not described: " + ", ".join(sorted(unknown)))
     application = Application(
-        root, value["name"], inputs, variants, tuple(value["sources"]), value["program"],
-        tuple(value["addressable"]) if "addressable" in value else None, tuple(selections),
+        root, _string(value, "name", path.name), inputs, variants, _strings(value, "sources", path.name),
+        _string(value, "program", path.name),
+        _strings(value, "addressable", path.name) if "addressable" in value else None, tuple(selections),
         tuple(_edit(table, root, "patch") for table in value.get("patch", ())),
         tuple(_edit(table, root, "rewrite") for table in value.get("rewrite", ())),
         tuple(_edit(table, root, "edit") for table in value.get("edit", ())), build, tuple(executables), program_edits,
-        tuple(value.get("exclude", ())), selected.get("minimum_nests", 0))
+        _strings(value, "exclude", path.name), selected.get("minimum_nests", 0))
     # Where patterns stand for sources, the files they stand for are known when the inputs are.
     if application.program not in application.sources and not any(map(_is_pattern, application.sources)):
         raise ValueError("The program is one of the sources: " + application.program)
-    unknown = application.inputs_of((*application.sources, *(application.addressable or ()),
-                                     *build.include, *build.extra, *build.source_options)) - set(inputs)
+    edited = (edit.file for edits in (application.patches, application.source_rewrites, application.edits)
+              for edit in edits)
+    unknown = application.inputs_of((*application.sources, application.program, *(application.addressable or ()),
+                                     *build.include, *build.extra, *build.resident, *build.source_options,
+                                     *edited)) - set(inputs)
     if unknown:
         raise ValueError("Paths name inputs that are not described: " + ", ".join(sorted(unknown)))
     return application
@@ -725,15 +758,20 @@ class _SourceNames:
         return found[0]
 
 
-def _compare_yield(found: Yield, earlier: Path, reasons: Mapping[str, list[str]],
-                   statements: Mapping[str, list[str]]) -> None:
-    """Say what a preparation yields better than an earlier one, and fail with what it yields worse."""
+def _earlier_yield(earlier: Path) -> Yield:
+    """What the preparation in a directory yields."""
     record = earlier / PREPARED
     if not record.is_file():
         raise ValueError(f"No preparation to compare with: {record} is missing")
     before = json.loads(record.read_text()).get("yields")
     if before is None:
         raise ValueError(f"{record} does not say what its preparation yields: prepare it again")
+    return before
+
+
+def _compare_yield(found: Yield, earlier: Path, before: Yield, reasons: Mapping[str, list[str]],
+                   statements: Mapping[str, list[str]]) -> None:
+    """Say what a preparation yields better than an earlier one, and fail with what it yields worse."""
     worse, better = compare(before, found, reasons, statements)
     for line in better:
         print(f"Better than in {earlier}:", line, flush=True)
@@ -754,6 +792,8 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
     """
     if variant not in application.variants:
         raise ValueError(f"Unknown variant {variant!r}: expected one of " + ", ".join(application.variants))
+    # Before the work, not after it.
+    before = _earlier_yield(earlier) if earlier is not None else None
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     needed = application.inputs_of((*application.sources, *(application.addressable or ()),
@@ -788,8 +828,9 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
               "yields": yield_of(packages, prepared["selections"], prepared["audit"])}
     write_record(directory / PREPARED, result)
     print("Prepared", len(result["entry_directories"]), "GPU entries covering", nests, "source loop nests", flush=True)
-    if earlier is not None:
-        _compare_yield(result["yields"], earlier, reasons_of(prepared["selections"]), statements_of(prepared["audit"]))
+    if earlier is not None and before is not None:
+        _compare_yield(result["yields"], earlier, before, reasons_of(prepared["selections"]),
+                       statements_of(prepared["audit"]))
     return result
 
 
@@ -864,7 +905,10 @@ def build(application: Application, prepared: PreparedApplication, given: Mappin
     # The application's own files, as the build compiles them.
     places = _Places(paths, snapshot_directory(application.root, directory / OWN))
     program = Path(prepared["program"])
-    extra = [path for path in places.each(application.build.extra) if path.is_file()]
+    extra = places.each(application.build.extra)
+    missing = [str(path) for path in extra if not path.is_file()]
+    if missing:
+        raise ValueError("The build names extra sources that do not exist: " + ", ".join(missing))
     if application.clocked:
         extra.append(runtime / PHASE_CLOCK)
     native = [Path(row["original"]) for row in prepared["sources"]
@@ -914,6 +958,9 @@ def _mains(application: Application, prepared: PreparedApplication, directory: P
         for name in executable.edits:
             for edit in application.program_edits[name]:
                 text = apply_edit(text, edit)
+        if executable.library == RESIDENT_OBJECTS:
+            # The directives that the edits brought; those of the source were expanded when it was prepared.
+            text, _directives = expand_directives(text, origin=program.stem.lower())
         mains[executable.name] = directory / (executable.name + ".f90")
         mains[executable.name].write_text(text)
     return mains

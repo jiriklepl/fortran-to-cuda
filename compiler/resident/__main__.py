@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -67,12 +68,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         if args.build_prepared:
             prepared = json.loads((args.output / PREPARED).read_text())
         else:
-            prepared = prepare(application, given, args.output, variant=args.variant or next(iter(application.variants)),
-                               fortran=args.fortran, jobs=args.jobs, earlier=args.compare)
+            variant = args.variant or next(iter(application.variants), None)
+            if variant is None:
+                raise ValueError("The description names no variant")
+            prepared = prepare(application, given, args.output, variant=variant, fortran=args.fortran, jobs=args.jobs,
+                               earlier=args.compare)
         if not args.prepare_only:
             build(application, prepared, given, args.output, fortran=args.fortran, cxx=args.cxx, nvcc=args.nvcc,
                   architecture=args.architecture, jobs=args.jobs, strict_fp=not args.fast_fp)
-    except (CompilationError, ValueError, RuntimeError, OSError) as error:
+    except (CompilationError, ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         print(f"error: {error}", file=sys.stderr)
         raise SystemExit(1) from error
 

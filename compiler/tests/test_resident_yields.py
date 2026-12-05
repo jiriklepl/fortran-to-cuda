@@ -104,6 +104,8 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
     with pytest.raises(ValueError, match="No preparation to compare with"):
         prepare(application, {}, tmp_path / "none", variant="default", fortran=required_fortran(),
                 earlier=tmp_path / "missing")
+    # Said before anything is prepared.
+    assert not (tmp_path / "none").exists()
     (tmp_path / "first/prepared.json").write_text(json.dumps({key: value for key, value in first.items()
                                                               if key != "yields"}))
     with pytest.raises(ValueError, match="does not say what its preparation yields"):
