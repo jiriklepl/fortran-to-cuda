@@ -156,12 +156,16 @@ def _temporaries(analysis: SourceEffects, routine: Routine, procedure: str) -> l
                       "resource": binding.root, "kind": binding.kind,
                       "allocate": [list(statement_span(item)) for item in allocations],
                       "deallocate": [list(statement_span(item)) for item in deallocations]})
-    # Arrays that share a statement go together or not at all.
+    # Arrays that share a statement go together or not at all, through any chain of shared statements.
     kept = {item["name"].lower() for item in found}
-    for kind in statements:
-        for name, mine in statements[kind].items():
-            partners = {other for other, theirs in statements[kind].items()
-                        if any(one is another for one in mine for another in theirs)}
-            if name in kept and not partners <= kept:
-                kept -= partners
+    changed = True
+    while changed:
+        changed = False
+        for kind in statements:
+            for name, mine in statements[kind].items():
+                partners = {other for other, theirs in statements[kind].items()
+                            if any(one is another for one in mine for another in theirs)}
+                if name in kept and not partners <= kept:
+                    kept -= partners
+                    changed = True
     return [item for item in found if item["name"].lower() in kept]

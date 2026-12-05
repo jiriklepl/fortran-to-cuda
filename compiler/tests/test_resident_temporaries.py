@@ -108,3 +108,29 @@ def test_each_allocation_needs_its_deallocation_among_the_same_statements():
     assert not paired("allocate(a(n,n,n))\nif (n > 1) then\ndeallocate(a)\nend if\n")
     assert not paired("allocate(a(n,n,n))\nallocate(a(n,n,n))\ndeallocate(a)\n")
     assert not paired("allocate(a(n,n,n))\n")
+
+
+def test_arrays_that_share_statements_through_others_are_lent_together_or_not_at_all(tmp_path):
+    from compiler.frontend.source_effects import SourceEffects
+    from compiler.scopes.resident_temporaries import _temporaries
+
+    # a shares its ALLOCATE with b, b its DEALLOCATE with c, and c is written out whole: none is lent.
+    source = tmp_path / "chain.f90"
+    source.write_text("""module chain
+integer :: n
+contains
+subroutine work()
+real(8), allocatable :: a(:,:,:), b(:,:,:), c(:,:,:)
+allocate(a(n, n, n), b(n, n, n))
+allocate(c(n, n, n))
+a(1, 1, 1) = 0
+b(1, 1, 1) = 0
+c = 0
+print *, c
+deallocate(a)
+deallocate(b, c)
+end subroutine
+end module
+""")
+    analysis = SourceEffects([source])
+    assert _temporaries(analysis, analysis.routines["chain::work"], "chain::work") == []
