@@ -404,6 +404,43 @@ end module
         < tail.index("call resident%host_done([ &")
 
 
+def test_an_array_assignment_that_stays_on_the_host_changes_the_array_its_dummy_is_associated_with(tmp_path):
+    source = tmp_path / "scale.f90"
+    source.write_text("""module scale
+contains
+subroutine p(a, b)
+real(8), intent(inout), optional :: a(:)
+real(8), intent(in) :: b(:)
+a = b * 2
+end subroutine
+subroutine run(u, v, n)
+real(8), intent(inout) :: u(:), v(:)
+integer, intent(in) :: n
+integer :: i
+do i = 1, n
+  u(i) = u(i) + 1
+end do
+call p(u, v)
+do i = 1, n
+  v(i) = u(i) * 2
+end do
+end subroutine
+end module
+""")
+    prepared = prepare(ResidentProject((source,), (Selection("all", ("scale::run", "scale::p")),)),
+                       tmp_path / "prepared", fortran=required_fortran())
+    statement, = prepared["array_statements"]
+    assert statement["lowered"] is False
+    # Called with u, which the entries keep on the device, the nest changes u: the device hears of it, though no
+    # entry binds an array that p calls a.
+    finding, = prepared["audit"]
+    assert (finding["arrays"], finding["text"], finding["access"]) == (["a", "b"], "a = b * 2", "arrays")
+    text = (tmp_path / "prepared/sources/scale.f90").read_text()
+    tail = text[text.index("subroutine p(a, b)"):]
+    assert tail.index("call resident%host_modify([ &\n          resident%held(a)])") \
+        < tail.index("a(fort_arr1_1) = b(") < tail.index("call resident%host_done([ &")
+
+
 def test_fields_of_an_array_of_derived_type_are_bound_through_the_domain(box):
     directory, _prepared = box
     text = (directory / "sources/sources.f90").read_text()

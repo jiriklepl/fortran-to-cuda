@@ -857,22 +857,25 @@ def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]
     # A nest that stays on the host is host code like any statement, and is judged the same way.
     judged = [{**package, "rejected": [_judged(region, judge) for region in package["rejected"]]}
               for package in packages]
-    # By the names the procedures give them; a part of an array that an entry binds, by the array's.
-    bound = {(resource["part"]["array"] if "part" in resource else resource["name"]).lower().split("%")[0]
-             for package in packages for item in package["entries"]
-             for resource in item["region"]["resources"] if resource["rank"]}
     # Each of them gets the access it needs generated around it.
     accessed = [{**statement, "leave": finding["access"] == LEAVE, "publish": finding["access"] == PUBLISH}
                 for finding, statement in audited]
     for record in array_statements:
-        named = sorted(bound.intersection(record.get("arrays", ()))) if record.get("lowered") is False else []
-        if named:
+        # The nests of an array assignment that stay on the host are host code like the statement: a dummy
+        # among its arrays may be associated with one an entry elsewhere binds under another name.
+        nests = [_judged(nest, judge) for nest in host_nests.get(id(record), ())] \
+            if record.get("lowered") is False else []
+        needing = [nest for nest in nests if nest["arrays"] or nest["leave"] or nest["publish"]]
+        if needing:
+            access = LEAVE if any(nest["leave"] for nest in needing) else \
+                PUBLISH if any(nest["publish"] for nest in needing) else ARRAYS
             # The same finding, with the same id, that the statement gives where it is not rewritten.
             findings.append({"id": host_statement_id(record["procedure"], record["text"]),
                              "procedure": record["procedure"], "source": str(sources.files[record["source"]]),
-                             "first_line": record["line"], "last_line": record["line"], "arrays": named, "calls": [],
-                             "text": record["text"], "access": ARRAYS})
-            accessed += host_nests.get(id(record), ())
+                             "first_line": record["line"], "last_line": record["line"],
+                             "arrays": sorted({item["name"] for nest in needing for item in nest["arrays"]}),
+                             "calls": [], "text": record["text"], "access": access})
+            accessed += needing
     return _HostAccess(temporaries, findings, accessed, judged)
 
 
