@@ -177,13 +177,14 @@ _OTHER_LINE_ENDS = re.compile("\r(?!\n)|[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 
 
 def plain_line_ends(text: str) -> str:
-    """The text with every character that ends a line for ``str.splitlines``, but for the line feed, a blank.
+    """The text with lines that end in a line feed alone: every other character that ends a line for
+    ``str.splitlines`` is a blank, and a carriage return before a line feed goes.
 
     The parser counts lines by their line feeds: where both count alike, the
     lines of a statement are the same for a pass that splits the text and
     for the tree.
     """
-    return _OTHER_LINE_ENDS.sub(" ", text)
+    return _OTHER_LINE_ENDS.sub(" ", text.replace("\r\n", "\n"))
 
 
 def separate_statements(text: str) -> str:

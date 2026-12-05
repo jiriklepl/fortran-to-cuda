@@ -9,8 +9,9 @@ and must not be changed.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Collection, Iterator, Sequence
-from functools import cache, lru_cache
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from fparser.common.readfortran import FortranStringReader
@@ -37,10 +38,43 @@ def parser() -> type[Program]:
     return ParserFactory().create(std="f2008")
 
 
-@lru_cache(maxsize=_KEPT_TREES)
+class _Trees:
+    """The trees of the texts parsed last, by their text; the one used last comes last."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self.kept: OrderedDict[str, Program] = OrderedDict()
+
+    def shared(self, text: str) -> Program:
+        tree = self.kept.get(text)
+        if tree is None:
+            tree = self.kept[text] = parse_fortran_once(text)
+            if len(self.kept) > self.size:
+                self.kept.popitem(last=False)
+        else:
+            self.kept.move_to_end(text)
+        return tree
+
+    def taken(self, text: str) -> Program:
+        tree = self.kept.pop(text, None)
+        return tree if tree is not None else parse_fortran_once(text)
+
+
+_TREES = _Trees(_KEPT_TREES)
+
+
 def parse_fortran(text: str) -> Program:
     """The tree of free-form Fortran text, comments kept; shared, so it must not be changed."""
-    return parser()(FortranStringReader(text, ignore_comments=False))
+    return _TREES.shared(text)
+
+
+def take_fortran_tree(text: str) -> Program:
+    """The tree of free-form Fortran text, comments kept, for the caller alone: it may change it.
+
+    A tree that the text's last parse left among the shared ones is taken
+    from them, which saves parsing the text again.
+    """
+    return _TREES.taken(text)
 
 
 def parse_fortran_once(text: str) -> Program:

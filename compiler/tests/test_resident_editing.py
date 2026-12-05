@@ -155,3 +155,21 @@ def test_declarations_and_calls_of_a_procedure():
     assert declare(scope.node, lines, ["logical :: flag"]) == (6, 5, ["    logical :: flag\n"])
     assert called(scope, "s", {"m::s": 1}) == 1
     assert called(scope, "t", {"m::s": 1}) is None
+
+
+def test_a_tree_is_shared_until_one_takes_it_for_itself():
+    from compiler.frontend.syntax import parse_fortran, take_fortran_tree
+
+    text = "module shared_tree\ncontains\nsubroutine s(a)\nreal :: a\na = 1\nend subroutine\nend module\n"
+    shared = parse_fortran(text)
+    assert parse_fortran(text) is shared
+    # Whoever takes the tree may change it: the next one to ask gets a tree of its own.
+    assert take_fortran_tree(text) is shared
+    assert parse_fortran(text) is not shared
+    assert str(take_fortran_tree(text)) == str(shared)
+
+
+def test_lines_end_in_a_line_feed_alone():
+    from compiler.resident.editing import plain_line_ends
+
+    assert plain_line_ends("a = 1\r\nb = 2\rc = 3\x0c\n") == "a = 1\nb = 2 c = 3 \n"
