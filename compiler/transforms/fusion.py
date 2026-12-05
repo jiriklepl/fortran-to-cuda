@@ -22,9 +22,11 @@ from compiler.ir import (
     Binary,
     Block,
     CompilationError,
+    ConditionalRegion,
     ExecutionPlan,
     Expr,
     FunctionIR,
+    HostBlock,
     If,
     Loop,
     ParallelRegion,
@@ -132,8 +134,23 @@ def _merge(left: ParallelRegion, right: ParallelRegion, bindings: Mapping[Symbol
     return merged
 
 
-def _regions(plan: ExecutionPlan) -> dict[int, ParallelRegion]:
-    return {id(region.loops[0]): region for region in plan.regions}
+def _regions(plan: ExecutionPlan, block: Block) -> dict[int, ParallelRegion]:
+    """The regions of a plan by the identity of the loop statement of ``block`` that each was made of.
+
+    The planner makes a step of each statement but the assignments, in
+    order, and plans the branches of a condition apart. A region's own loops
+    may be new ones: an interchange builds the nest anew.
+    """
+    found: dict[int, ParallelRegion] = {}
+    steps = [step for step in plan.steps if not isinstance(step, HostBlock)]
+    statements = [statement for statement in block.statements if not isinstance(statement, Assignment)]
+    for step, statement in zip(steps, statements, strict=True):
+        if isinstance(step, ConditionalRegion) and isinstance(statement, If):
+            found.update(_regions(step.then_plan, statement.then_body))
+            found.update(_regions(step.else_plan, statement.else_body))
+        elif isinstance(step, ParallelRegion):
+            found[id(statement)] = step
+    return found
 
 
 def _host_blocks(block: Block) -> Iterator[Block]:
@@ -195,7 +212,7 @@ def optimize_function(
     # Only parallel-proof failures are optimization skip reasons.
     reports: list[str] = []
     while True:
-        regions = _regions(plan)
+        regions = _regions(plan, function.body)
         changed = False
         for block, index, next_index in _candidate_pairs(function.body, regions):
             statements = block.statements
@@ -235,7 +252,7 @@ def optimize_function(
             except ParallelizationError as error:
                 reports.append(f"{label}: skipped ({error.message})")
                 continue
-            candidate_regions = _regions(checked)
+            candidate_regions = _regions(checked, candidate.body)
             preserved = set(regions) - {id(statement), id(statements[next_index])}
             if id(fused) not in candidate_regions or not preserved <= set(candidate_regions):
                 reports.append(f"{label}: skipped (combined parallel independence not proved)")

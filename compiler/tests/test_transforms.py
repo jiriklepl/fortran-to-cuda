@@ -406,3 +406,33 @@ def test_escaping_or_carried_scalar_does_not_become_private(tmp_path, second, ta
     function = _private_scalar_function(tmp_path, "t=a(i)+1; a(i)=t", second, tail=tail)
     with pytest.raises(ParallelizationError, match="live after|before its per-iteration definition"):
         optimize_function(function, options=CompilerOptions())
+
+
+def test_a_nest_whose_parallel_loop_moved_outward_fuses_like_any_other(tmp_path: Path) -> None:
+    # The first nest runs its loop over i in parallel outside the one over j that carries its values: its
+    # region's loops are built anew, and still stand for the statement they were made of.
+    source = tmp_path / "swap.f90"
+    source.write_text("""module swap
+contains
+subroutine entry(a, b, c, n, m)
+real(8), intent(inout) :: a(:,:), b(:), c(:)
+integer, intent(in) :: n, m
+integer :: i, j
+do j = 2, m
+  do i = 1, n
+    a(i,j) = a(i,j-1) + 1
+  end do
+end do
+do i = 1, n
+  b(i) = 2 * b(i)
+end do
+do i = 1, n
+  c(i) = b(i) + 1
+end do
+end subroutine
+end module
+""")
+    _, plan = optimize_function(lower_file(source, "entry"))
+    assert len(plan.regions) == 1
+    assert [report.rsplit(": ", 1)[1] for report in plan.reports if report.startswith("fusion")] == [
+        "applied; moved 0 scalar setup assignment(s)"] * 2
