@@ -246,10 +246,11 @@ class Folder:
                 self.covered = max(self.covered, last)
             elif kind == LOOP and _decides(node, self.conditions, self.one_line):
                 output += self._loop(node)
-            elif kind != "If_Construct":
-                output += self._unwritten(first, last)
-            else:
+            elif kind == "If_Construct" and _decides(node, self.conditions, self.one_line):
                 output += self._if_construct(node, first, last)
+            else:
+                # Nothing in it is decided: it stays as it is, wherever its lines stand.
+                output += self._unwritten(first, last)
         return output
 
     def _unwritten(self, first: int, last: int) -> list[str]:

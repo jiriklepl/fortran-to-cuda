@@ -104,6 +104,36 @@ def test_a_call_that_an_if_statement_guards_keeps_its_optional_arguments_absent(
     assert "if (dist > 0) call flat_stress(ustar, distvect, uvect, vel, dist)" in text
 
 
+def test_a_version_keeps_an_undecided_if_that_shares_a_line_and_says_why_it_cannot_fold_a_decided_one():
+    source = """module m
+contains
+subroutine helper(a, s)
+real :: a
+real, optional :: s
+if (a > 0) then; a = 2
+end if
+if (present(s)) a = a * s
+end subroutine
+subroutine caller(a)
+real :: a(3)
+integer :: i
+do i = 1, 3
+  call helper(a(i))
+end do
+end subroutine
+end module
+"""
+    text, records = prepare_helpers(source, ["m::caller"])
+    assert next(item for item in records if item.get("callee") == "m::helper")["version"] == "helper_fort_1"
+    version = text[text.index("subroutine helper_fort_1"):]
+    assert "if (a > 0) then; a = 2\n" in version
+    # What present(s) decides shares its line: the call keeps its arguments, and the record says why.
+    shared = source.replace("if (present(s)) a = a * s\n", "if (present(s)) then; a = a * s\nend if\n")
+    _text, records = prepare_helpers(shared, ["m::caller"])
+    assert next(item for item in records if item.get("callee") == "m::helper")["reason"].startswith(
+        "A decided IF shares a line with another statement")
+
+
 def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
     text, records = prepare_helpers(WALLS, ["walls::viscs"])
     # The call that leaves out tan_vect calls a version without it, in which present() was decided.

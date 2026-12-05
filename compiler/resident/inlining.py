@@ -488,8 +488,12 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
                 captured = sorted(callee.free & set(declarations_of(scope.node)))
                 if captured:
                     given = f"the caller declares {captured[0]} itself"
-            taken = given if isinstance(given, str) else _statements(
-                callee, given, numbers.next, indent_of(lines[first - 1]), lines, constants, integers)
+            try:
+                taken = given if isinstance(given, str) else _statements(
+                    callee, given, numbers.next, indent_of(lines[first - 1]), lines, constants, integers)
+            except ValueError as error:
+                # What the call's constants decide cannot be folded away where the callee's lines stand.
+                taken = str(error)
             if isinstance(taken, str):
                 records.append({**record, "reason": taken})
                 continue

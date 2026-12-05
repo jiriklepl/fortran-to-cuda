@@ -802,6 +802,8 @@ class _Versioning:
         """The name of the version of ``callee`` without ``absent``; None where its statements name one of them.
 
         A version that is not there yet is added right after the procedure.
+        Raises ValueError where what the absent dummies decide cannot be
+        folded away (see ``specialize.Folder``).
         """
         key = (callee.qualified, absent)
         if key not in self.versions:
@@ -872,7 +874,11 @@ def _optional_versions(text: str, selected: Selected,
             if not re.match(r"(?i)\s*call\s+" + re.escape(name) + r"\b", lines[first - 1]):
                 records.append({**record, "reason": "the call is not a statement of its own"})
                 continue
-            version = versioning.version(callee, absent, optional)
+            try:
+                version = versioning.version(callee, absent, optional)
+            except ValueError as error:
+                records.append({**record, "reason": str(error)})
+                continue
             if version is None:
                 records.append({**record, "reason": "the statements name an absent dummy"})
                 continue
@@ -892,7 +898,11 @@ def _optional_versions(text: str, selected: Selected,
                 if len({item.absent for item in found if item.callee is callee}) > 1:
                     records.append({**record, "reason": "one statement leaves out different arguments of it"})
                     continue
-                version = versioning.version(callee, absent, optional)
+                try:
+                    version = versioning.version(callee, absent, optional)
+                except ValueError as error:
+                    records.append({**record, "reason": str(error)})
+                    continue
                 if version is None:
                     records.append({**record, "reason": "the statements name an absent dummy"})
                     continue
