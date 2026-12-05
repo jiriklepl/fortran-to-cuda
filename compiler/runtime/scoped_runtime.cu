@@ -1220,6 +1220,12 @@ Buffer *virtual_state(Context &c,fort_buffer_t handle,bool create=false) {
     found->second.epoch=c.virtual_epoch;
     return &state;
 }
+// A buffer that is gone, with what the queue kept of its state.
+void forget_buffer(Context &c,fort_buffer_t handle) {
+    c.identities.erase(buffer(c,handle).identity);
+    c.virtual_buffers.erase(handle);
+    c.buffers.erase(handle);
+}
 void apply_queued(Context &c,const QueuedTask &task) {
     for (const auto &binding : task.bindings) apply_queued(*virtual_state(c,binding.buffer,true),binding);
 }
@@ -2148,7 +2154,7 @@ extern "C" int fort_scope_retire_v1(fort_scope_t h, fort_buffer_t handle) {
         release(c,b);
         wait(c);
         trace(c,"retire",&b);
-        c.identities.erase(b.identity); c.buffers.erase(handle);
+        forget_buffer(c,handle);
     });
 }
 extern "C" int fort_scope_device_end(fort_scope_t h, fort_buffer_t b) {
@@ -2342,7 +2348,7 @@ extern "C" int fort_scope_unregister(fort_scope_t h, fort_buffer_t handle) {
     return with(h, [&](Context &c) {
         drain_resources(c,&handle,1);
         auto &b = buffer(c,handle); publish(c,b); release(c,b);
-        c.identities.erase(b.identity); c.buffers.erase(handle);
+        forget_buffer(c,handle);
     });
 }
 namespace {
