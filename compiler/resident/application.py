@@ -152,7 +152,7 @@ from compiler.resident.build import RESIDENT as RESIDENT_OBJECTS
 from compiler.resident.directives import expand_directives
 from compiler.resident.files import Identity, identity, write_record
 from compiler.resident.project import (
-    ENTRIES_SUFFIX,
+    PACKAGES,
     PREPARED,
     PreparedProject,
     ResidentProject,
@@ -168,9 +168,7 @@ PHASE_CLOCK = "phase_clock.f90"
 # What a build's directory holds: the copies of the inputs, the preparation, the runtime, the description's own
 # files, and the records of each step.
 APPLICATION, RESIDENT, RUNTIME, OWN = "application", "resident", "runtime", "own"
-SOURCE_INPUTS, PACKAGES, HOST_ACCESSES, BUILT = "source-inputs.json", "packages.json", "host-accesses.json", "built.json"
-# The package of a selection's compiled entries, in its directory.
-DEVICE_ENTRIES = "device-entries.json"
+SOURCE_INPUTS, HOST_ACCESSES, BUILT = "source-inputs.json", "host-accesses.json", "built.json"
 # The interface target of what both object libraries of a build link.
 NATIVE_LIBRARIES = "native_libraries"
 # The versions of a system library's file that a build accepts besides the unversioned one.
@@ -814,8 +812,8 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
     nests = sum(row["nests"] for row in prepared["selections"])
     if nests < application.minimum_nests:
         raise ValueError(f"Entries cover {nests} loop nests; at least {application.minimum_nests} are required")
-    packages = [json.loads((directory / RESIDENT / (selection.label + ENTRIES_SUFFIX) / DEVICE_ENTRIES).read_text())
-                for selection in application.selections]
+    # The entries the sources call: without those of a reduction whose nests did not all compile.
+    packages = json.loads((directory / RESIDENT / PACKAGES).read_text())
     write_record(directory / PACKAGES, packages)
     # Where host statements of the selected procedures get arrays back from the device, for reading.
     write_record(directory / HOST_ACCESSES, [{key: item[key] for key in ("procedure", "arrays", "text", "access")}

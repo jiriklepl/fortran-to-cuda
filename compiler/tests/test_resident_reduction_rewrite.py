@@ -1,4 +1,5 @@
 """Loop nests that only accumulate scalars are rewritten into nests that store partial results."""
+import json
 from pathlib import Path
 
 import pytest
@@ -386,6 +387,10 @@ def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_wha
     assert "erf" in kept["reason"].lower()
     summary, = prepared["selections"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (2, 3, [])
+    # The record of the entries the sources call holds none of the reduction that stays on the host, though
+    # one of its nests compiled.
+    package, = json.loads((tmp_path / "prepared/packages.json").read_text())
+    assert [item["region"]["procedure"] for item in package["entries"]] == ["sums::total"] * 2
     text = (tmp_path / "prepared/sources/sums.f90").read_text()
     assert "logical, parameter :: fort_red1_compiled = .true.\n" in text
     assert "logical, parameter :: fort_red2_compiled = .false.\n" in text

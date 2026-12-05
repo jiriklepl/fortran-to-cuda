@@ -54,6 +54,8 @@ EditedTexts = Mapping[Path | str, str] | Mapping[Path, str] | Mapping[str, str]
 # directories of its regions with scalars passed by value and of its compiled entries, named after its label.
 CONFIGURED, REWRITTEN, EXTRACTED, SPLICED, SOURCES = "configured", "rewritten", "extracted", "spliced", "sources"
 PREPARED = "prepared.json"
+# The packages of entries that the written sources call, as the preparation settled them.
+PACKAGES = "packages.json"
 VALUES_SUFFIX, ENTRIES_SUFFIX = "-values", "-entries"
 
 # The kinds of access the audit gives host code: to the arrays it touches, to every value (all come back
@@ -714,6 +716,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
               "automatic": _without(passes.automatic, ()),
               "followed": followed,
               "temporaries": [{"procedure": item["procedure"], "name": item["name"]} for item in host.temporaries]}
+    write_record(directory / PACKAGES, host.packages)
     write_record(directory / PREPARED, result)
     return result
 
