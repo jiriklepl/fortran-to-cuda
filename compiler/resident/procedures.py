@@ -68,6 +68,9 @@ def names_in(node: Any) -> list[str]:
     """Lower-case names in ``node``, in source order, without the fields selected from them."""
     if node is None or isinstance(node, str):
         return []
+    if isinstance(node, tuple | list):
+        # The control of a DO loop holds its variable and its limits in a tuple and a list.
+        return [name for item in node for name in names_in(item)]
     if kind_of(node) == "Name":
         return [str(node).lower()]
     if kind_of(node) == "Data_Ref":

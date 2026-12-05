@@ -78,6 +78,10 @@ def test_a_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
     assert kept("  m = 0\n", "")
     assert kept("  s = 0\n", "  s = m\n")
     assert kept("        s = s + u(i,j,k)\n", "        s = max(s, u(i,j,k))\n")
+    # The statements after the nest change what a later iteration's nest reads: all nests would run first.
+    assert kept("  counted(k) = m\n", "  counted(k) = m\n  kind_of(1,1,k+1) = m\n")
+    assert kept("  counted(k) = m\n", "  counted(k) = m\n  if (m > 0) nx = nx - 1\n")
+    assert kept("  counted(k) = m\n", "  counted(k) = m\n  call adjust(u)\n")
     # One loop inside has no loop to spare for running its iterations at once.
     single = PROFILE.replace("  do j = 1, ny\n", "  j = 1\n").replace("    end do\n  end do\n  profile", "    end do\n  profile")
     assert single != PROFILE

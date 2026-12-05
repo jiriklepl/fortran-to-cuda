@@ -950,7 +950,29 @@ def _iteration_sums(loop: Base, scope: Procedure, lines: Sequence[str]) -> _Iter
         if counts[name] != 2 * len(statements) \
                 or not all(_operator(statement, name) == "+" for statement in statements):
             return None
+    if not _apart(nest, [first.statement for first in found.values()], after):
+        return None
     return _IterationSum(counting, nest, found, after)
+
+
+def _apart(nest: Base, firsts: Sequence[Base], after: Sequence[Base]) -> bool:
+    """Whether the statements after a nest leave alone what the nest and the first values of its sums read.
+
+    The loop becomes three, and the nests of all iterations run before the
+    statements after any of them: those may only be assignments, IF and DO,
+    and none may change what the nest reads, in any iteration.
+    """
+    changed: set[str] = set()
+    for statement in after:
+        for node, why in _statements(statement):
+            if why is not None:
+                return False
+            if kind_of(node) == "Nonlabel_Do_Stmt":
+                changed.add(str(node.items[1].items[1][0]).lower())
+            else:
+                changed.add(names_in(node.items[0])[0])
+    read = set(names_in(nest)).union(*(names_in(first.items[2]) for first in firsts))
+    return not changed & read
 
 
 def _summed_by_iteration(found: _IterationSum, number: int, lines: Sequence[str], first: int, last: int) -> _Summed:
