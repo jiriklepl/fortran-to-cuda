@@ -13,34 +13,52 @@ from collections.abc import Iterable, Sequence
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import kind_of
+from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
 
 # A node of a sequence of statements, or a group of them that runs as one (see ``grouped_nodes``).
 Group = Base | tuple[Base, ...]
 
+# The longest line that is written whole, and the place in a line after which it may be broken.
+_LINE_LENGTH = 112
+_UNBROKEN = 5
+# How an OpenMP directive line starts.
+_OPENMP = "!$omp"
+
+# The constructs whose statements are gone into, by what goes into them: the search for the comments and
+# directives that the parser puts inside the construct they stand ahead of, the check that a selection takes
+# OpenMP groups whole, and the search for what stands beside, before and after a selection.
+PREFIXED_CONSTRUCTS = frozenset({"Block_Nonlabel_Do_Construct", "If_Construct", "Associate_Construct"})
+GROUP_CONSTRUCTS = frozenset({"If_Construct", "Associate_Construct"})
+SEQUENCE_CONSTRUCTS = frozenset({"If_Construct", "Associate_Construct", "Block_Construct",
+                                 "Block_Nonlabel_Do_Construct"})
+# The statements that open the branches of an IF construct, and those with the one that ends it.
+IF_BRANCHES = frozenset({"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt"})
+IF_PARTS = IF_BRANCHES | {"End_If_Stmt"}
+# What a DO construct holds besides the statements of its body.
+_LOOP_FRAME = frozenset({"Nonlabel_Do_Stmt", "End_Do_Stmt", "Comment"})
+
 
 def fortran_lines(lines: Iterable[str]) -> list[str]:
-    """Wrap generated free-form syntax, including continued OpenMP comments."""
+    """Wrap the lines of generated free-form source that are too long; comments stay as they are."""
     result: list[str] = []
     for original in lines:
         line = original
-        openmp = line.lstrip().lower().startswith("!$omp")
-        if line.lstrip().startswith("!") and not openmp:
+        if line.lstrip().startswith("!"):
             result.append(line)
             continue
-        while len(line) > 112:
+        while len(line) > _LINE_LENGTH:
             quote: str | None = None
             boundary: int | None = None
-            for index, character in enumerate(line[:112]):
+            for index, character in enumerate(line[:_LINE_LENGTH]):
                 if character in {"'", '"'}:
                     quote = None if quote == character else character if quote is None else quote
-                elif quote is None and character in {" ", ","} and index > 5:
+                elif quote is None and character in {" ", ","} and index > _UNBROKEN:
                     boundary = index + (character == ",")
             if boundary is None:
                 raise CompilationError("structured source has an overlong indivisible token")
             result.append(line[:boundary].rstrip() + " &")
-            line = ("!$omp& " if openmp else "  & ") + line[boundary:].lstrip()
+            line = "  & " + line[boundary:].lstrip()
         result.append(line)
     return result
 
@@ -50,7 +68,7 @@ def directive(node: Group) -> str | None:
     if kind_of(node) != "Comment":
         return None
     text = str(node).lstrip().lower()
-    return text[5:].strip() if text.startswith("!$omp") else None
+    return text[len(_OPENMP):].strip() if text.startswith(_OPENMP) else None
 
 
 # A ``!$fort`` line of the compiler's: a residency directive, or what the preparation keeps of an OpenMP directive.
@@ -125,7 +143,7 @@ def grouped_nodes(nodes: Sequence[Base]) -> list[Group]:
     """Keep whole joined groups as one native scheduling operation."""
     expanded: list[Base] = []
     for node in nodes:
-        if kind_of(node) in {"Block_Nonlabel_Do_Construct", "If_Construct", "Associate_Construct"}:
+        if kind_of(node) in PREFIXED_CONSTRUCTS:
             prefix: list[Base] = []
             for item in node.content:
                 if kind_of(item) != "Comment":
@@ -179,6 +197,21 @@ def grouped_nodes(nodes: Sequence[Base]) -> list[Group]:
             result.append(nodes[index])
             index += 1
     return result
+
+
+def loop_body(loop: Base) -> tuple[Base, ...]:
+    """The statements and constructs of the body of a DO construct."""
+    return tuple(child for child in children_of(loop) if kind_of(child) not in _LOOP_FRAME)
+
+
+def loop_iterator(node: Base) -> tuple[str, tuple[Base, ...]]:
+    """The variable of a counted DO construct, and its bounds with the step where it has one."""
+    header = next((item for item in children_of(node) if kind_of(item) == "Nonlabel_Do_Stmt"), None)
+    control = header.items[1] if header is not None else None
+    counted = control.items[1] if control is not None and kind_of(control) == "Loop_Control" else None
+    if not counted or len(counted) != 2 or kind_of(counted[0]) != "Name":
+        raise CompilationError("inline numerical regions require counted DO loops")
+    return str(counted[0]).lower(), tuple(counted[1])
 
 
 def statement_span(node: Base) -> tuple[int, int]:

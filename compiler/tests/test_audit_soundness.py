@@ -27,7 +27,7 @@ from compiler.resident.inlining import inline_calls
 from compiler.resident.procedures import declarations_of, procedures_of, renamed_lines
 from compiler.resident.reductions import lower_reductions
 from compiler.resident.specialize import integer_parameters, specialize
-from compiler.scopes.regions import _declared_pure
+from compiler.scopes.helper_closure import declared_pure
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.transforms.fusion import optimize_function
 
@@ -570,7 +570,7 @@ end module
 """
     )
     se = SourceEffects([p])
-    assert _declared_pure(se.routines["m::f"]) is False
+    assert declared_pure(se.routines["m::f"]) is False
 
 
 # --- 4. Emission, offload & build ---

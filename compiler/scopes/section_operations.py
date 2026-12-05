@@ -17,16 +17,18 @@ from fparser.two.utils import Base
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
+from compiler.scopes.numerical import ARRAY_INQUIRIES, GUARD_KIND
 
-# The most index variables the whole-array sections of one entry may need.
+# The most index variables the whole-array sections of one entry may need, and how they are named.
 _SECTION_VARIABLES = 32
+_INDEX_PREFIX = "fort_section_index_"
+# The intrinsic functions that give each element of a section the value they give the element.
+_ELEMENTAL = frozenset({"abs", "min", "max", "sqrt", "exp", "log", "sin", "cos", "acos", "real", "int"})
 
 
 def expand_full_sections(analysis: SourceEffects, routine: Routine, node: Base, variables: list[str],
                          guards: list[str]) -> Base | None:
-    """Return scalar numerical syntax after proving pointwise RHS semantics."""
-    if kind_of(node) != "Assignment_Stmt":
-        return None
+    """Return scalar numerical syntax for an assignment after proving pointwise RHS semantics."""
     target, _, value = node.items
     if kind_of(target) not in {"Name", "Part_Ref"}:
         return None
@@ -44,7 +46,7 @@ def expand_full_sections(analysis: SourceEffects, routine: Routine, node: Base, 
         raise CompilationError("nested array operation requires full section axes")
     iterators: list[str] = []
     for _axis in axes:
-        name = "fort_section_index_" + str(len(variables) + 1)
+        name = _INDEX_PREFIX + str(len(variables) + 1)
         if analysis._binding(routine.scope, name) or analysis._candidates(routine.scope, name):
             raise CompilationError("nested array operation iterator conflicts with original source")
         variables.append(name)
@@ -83,7 +85,7 @@ def expand_full_sections(analysis: SourceEffects, routine: Routine, node: Base, 
                 coordinate = iterator
             else:
                 coordinate = f"lbound({name},{axis})+({iterator}-lbound({base},{output_axis}))"
-                guards.append(f"size({name},{axis},kind=c_int64_t) == size({base},{output_axis},kind=c_int64_t)")
+                guards.append(f"size({name},{axis},kind={GUARD_KIND}) == size({base},{output_axis},kind={GUARD_KIND})")
             coordinates.append(coordinate)
         return F.Part_Ref(name + "(" + ",".join(coordinates) + ")")
 
@@ -107,9 +109,9 @@ def expand_full_sections(analysis: SourceEffects, routine: Routine, node: Base, 
             name = str(item.items[0]).lower()
             if analysis._binding(routine.scope, name) or analysis._candidates(routine.scope, name):
                 raise CompilationError("nested array expression intrinsic is shadowed")
-            if name in {"size", "lbound", "ubound"}:
+            if name in ARRAY_INQUIRIES:
                 return item  # Descriptor inquiries are scalar original inputs.
-            if name not in {"abs", "min", "max", "sqrt", "exp", "log", "sin", "cos", "acos", "real", "int"}:
+            if name not in _ELEMENTAL:
                 raise CompilationError("nested array expression requires a proved elemental intrinsic")
             result = copy(item)
             result.items = (item.items[0], expression(item.items[1]))

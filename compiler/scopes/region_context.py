@@ -4,20 +4,27 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, overload
+from typing import Literal, NamedTuple, overload
 
 from fparser.two.utils import Base
 
 from compiler.frontend.source_effects import Routine
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
+from compiler.scopes.segments import SEQUENCE_CONSTRUCTS
 
 # The nodes one context may look at.
 _VISITS = 65536
 
-# What ``original_region_context`` keeps of a node: the node itself, the span of its source lines, and whether
-# a part of it has a line without a span.
-Summary = tuple[object, tuple[int, int] | None, bool]
+
+class Summary(NamedTuple):
+    """What ``original_region_context`` keeps of a node."""
+
+    # The node itself, so that no other node takes its identity.
+    node: object
+    # The span of its source lines, and whether a part of it has a line without a span.
+    span: tuple[int, int] | None
+    poisoned: bool
 
 
 @dataclass(frozen=True)
@@ -83,13 +90,13 @@ def original_region_context(routine: Routine, sources: Sequence[Base], known: di
             span: tuple[int, int] | None
             span, poisoned = (item.span, item.span is None) if item is not None else (None, False)
             for child in descendants:
-                _original, own_span, own_poisoned = spans_by_node[id(child)]
-                poisoned |= own_poisoned
-                if own_span is not None:
-                    span = own_span if span is None else (min(span[0], own_span[0]), max(span[1], own_span[1]))
-            spans_by_node[key] = current, span, poisoned
+                own = spans_by_node[id(child)]
+                poisoned |= own.poisoned
+                if own.span is not None:
+                    span = own.span if span is None else (min(span[0], own.span[0]), max(span[1], own.span[1]))
+            spans_by_node[key] = Summary(current, span, poisoned)
             active.remove(key)
-        return spans_by_node[id(node)][1:]
+        return spans_by_node[id(node)].span, spans_by_node[id(node)].poisoned
 
     @overload
     def prepared_span(node: Base | Sequence[Base], *, optional: Literal[False] = False) -> tuple[int, int]: ...
@@ -130,7 +137,7 @@ def original_region_context(routine: Routine, sources: Sequence[Base], known: di
             before.append(node)
         elif low > last:
             after.append(node)
-        elif kind_of(node) in {"If_Construct", "Block_Nonlabel_Do_Construct", "Block_Construct", "Associate_Construct"}:
+        elif kind_of(node) in SEQUENCE_CONSTRUCTS:
             for child in node.content:
                 visit(child)
             if kind_of(node) == "Block_Nonlabel_Do_Construct":
