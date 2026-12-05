@@ -673,3 +673,52 @@ end module
     text, records = prepare_helpers(source, ["m::s"])
     assert {"procedure": "m::s", "associate": 11} in records
     assert "  obj % total = obj % total + obj % a(i)\n  out = f(v=obj % total)\n" in text
+
+
+CHANGES_THROUGH_A_CALL = """module tally
+real(8) :: total(4)
+contains
+subroutine add(t, x)
+  real(8), intent(inout) :: t
+  real(8), intent(in) :: x
+  t = t + x
+end subroutine
+subroutine note(x)
+  real(8), intent(in) :: x
+  call add(total(1), x)
+end subroutine
+subroutine own(x, y)
+  real(8), intent(in) :: x
+  real(8), intent(inout) :: y
+  real(8) :: t
+  t = 0
+  call add(t, x)
+  call add(y, t)
+end subroutine
+subroutine s(a, b, n)
+  integer, intent(in) :: n
+  real(8), intent(inout) :: a(:), b(:)
+  integer :: i
+  do i = 1, n
+    call note(a(i))
+  end do
+  do i = 1, n
+    call own(a(i), b(i))
+  end do
+end subroutine
+end module
+"""
+
+
+def test_a_helper_that_hands_a_module_variable_to_be_changed_changes_more_than_its_own(tmp_path):
+    from compiler.scopes.resident_entries import export_resident_entries
+
+    # What a call may change of what it is handed, the caller changes: note changes a module variable, which an
+    # entry's copy of it could not; own changes only its local and its INOUT dummy.
+    source = tmp_path / "tally.f90"
+    source.write_text(CHANGES_THROUGH_A_CALL)
+    exported = export_resident_entries([source], ["tally::s"], tmp_path / "exported")
+    assert [entry["first_line"] for entry in exported["entries"]] == [28]
+    rejected, = exported["rejected"]
+    assert (rejected["first_line"], rejected["reason"]) == (
+        25, "inline numerical helper changes or keeps more than its own arguments and locals")

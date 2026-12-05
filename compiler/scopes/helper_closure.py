@@ -14,7 +14,7 @@ from typing import Any
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.source_effects import Routine, Scope, SourceEffects
+from compiler.frontend.source_effects import Binding, Routine, Scope, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of, part_of, required_part
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import LASTING
@@ -116,18 +116,9 @@ def is_pure(analysis: SourceEffects, helper: Routine, visiting: tuple[str, ...] 
             return False
     if any(kind_of(node) in _IMPURE for node in walk(helper.execution)):
         return False
-    for statement in walk(helper.execution, F.Assignment_Stmt):
-        target = statement.items[0]
-        while kind_of(target) in {"Part_Ref", "Data_Ref"}:
-            target = target.items[0]
-        binding = analysis._binding(helper.scope, target) if kind_of(target) == "Name" else None
-        if binding is None:
-            return False
-        if binding.root.startswith("argument::"):
-            if binding.intent not in {"out", "inout"}:
-                return False
-        elif not binding.root.startswith(own):
-            return False
+    if not all(_its_own(analysis, helper, statement.items[0])
+               for statement in walk(helper.execution, F.Assignment_Stmt)):
+        return False
     for node in walk(helper.execution):
         if not _named_call(node):
             continue
@@ -135,9 +126,36 @@ def is_pure(analysis: SourceEffects, helper: Routine, visiting: tuple[str, ...] 
         if child is not None:
             if not is_pure(analysis, child, visiting):
                 return False
+            # What the callee may change of what it is handed, the helper changes.
+            try:
+                _child, actuals = helper_actuals(analysis, helper, node, allow_omitted_optional=True)
+            except CompilationError:
+                return False
+            if any(actual is not None and _changes(child.scope.bindings[formal])
+                   and not _its_own(analysis, helper, actual)
+                   for formal, actual in zip(child.arguments, actuals, strict=True)
+                   if kind_of(actual) in {"Name", "Part_Ref", "Data_Ref"}):
+                return False
         elif kind_of(node) == "Call_Stmt":
             return False
     return True
+
+
+def _changes(dummy: Binding) -> bool:
+    """Whether a procedure may change what its call hands a dummy: one passed by VALUE is its own copy."""
+    return dummy.intent != "in" and "value" not in dummy.attributes
+
+
+def _its_own(analysis: SourceEffects, helper: Routine, target: Base) -> bool:
+    """Whether a variable that a helper changes is its own: a local, or a dummy with INTENT(OUT) or INTENT(INOUT)."""
+    while kind_of(target) in {"Part_Ref", "Data_Ref"}:
+        target = target.items[0]
+    binding = analysis._binding(helper.scope, target) if kind_of(target) == "Name" else None
+    if binding is None:
+        return False
+    if binding.root.startswith("argument::"):
+        return binding.intent in {"out", "inout"}
+    return binding.root.startswith(helper.qualified + "::")
 
 
 def helper_actuals(analysis: SourceEffects, routine: Routine, node: Base, *,
