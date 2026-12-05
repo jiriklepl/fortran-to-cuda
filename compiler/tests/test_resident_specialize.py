@@ -132,10 +132,11 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
         specialize(SOURCE, ["faces::missing"], ("bc(west) == PERIODIC",), integer_parameters([PARAMETERS]))
 
 
-@pytest.mark.parametrize("statement", ["bc(west) = WALL", "call reset(bc)", "mode = 2"])
+@pytest.mark.parametrize("statement", ["bc(west) = WALL", "call reset(bc)", "mode = 2",
+                                       "do mode = 1, 2\n        u(mode) = 0\n      end do"])
 def test_a_body_that_may_change_what_a_condition_tests_is_refused(statement):
     changing = SOURCE.replace("      u(0) = 1\n", "      u(0) = 1\n      " + statement + "\n")
-    conditions = ("mode == 1",) if statement.startswith("mode") else ("bc(west) == PERIODIC",)
+    conditions = ("mode == 1",) if "mode" in statement else ("bc(west) == PERIODIC",)
     with pytest.raises(ValueError, match="may change what an assumed condition tests"):
         specialize(changing, ["faces::apply"], conditions, integer_parameters([PARAMETERS]))
 

@@ -376,6 +376,9 @@ def _specialized(procedure: Base, name: str, lines: Sequence[str], conditions: I
             changed = [name for name in walk(node.items[0], Fortran2003.Name)][:1]
         elif kind_of(node) == "Call_Stmt" and node.items[1] is not None:
             changed = walk(node.items[1], Fortran2003.Name)
+        elif kind_of(node) == "Nonlabel_Do_Stmt" and node.items[1] is not None and node.items[1].items[1] is not None:
+            # A loop counts with its variable.
+            changed = [node.items[1].items[1][0]]
         if any(str(item).lower() in known.names for item in changed):
             raise ValueError(f"Procedure {name} may change what an assumed condition tests: " + spaced(node))
     first, last = statement_span(execution)
