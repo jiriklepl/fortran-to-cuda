@@ -254,6 +254,15 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
     text, records = lower_reductions(chained, ["measures::total"])
     assert [record.get("variables") for record in records] == [["amount"], ["heavy"]]
     assert text.count("!$fort observe(") == 2
+    # So does one whose bounds read where the loop before it left its variable.
+    bounded = twice.replace("do q = size(mass), 1, -1\n      amount = amount + mass(q)",
+                            "do r = q - 1, 1, -1\n      amount = amount + mass(r)").replace(
+        "    integer :: q\n    amount = 0", "    integer :: q, r\n    amount = 0")
+    assert bounded.count("do r = q - 1, 1, -1\n      amount = amount + mass(r)\n") == 1
+    text, _records = lower_reductions(bounded, ["measures::total"])
+    body = text[text.index("function total"):text.index("end function total")]
+    assert body.count("!$fort observe(") == 2
+    assert body.index("    q = fort_red1_") < body.index("fort_red2_l1 = q - 1")
 
 
 def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():

@@ -1329,6 +1329,13 @@ class _Part(NamedTuple):
     lowered: _Lowered
 
 
+def _assigned_by(nest: Base, info: _Nest) -> set[str]:
+    """The scalars a nest gives values of its own: its loop variables and its temporaries."""
+    return {counting.variable for node in walk(nest)
+            if (loop := Loop.of(node)) is not None and (counting := loop.counting()) is not None} \
+        | set(info.temporaries)
+
+
 class _ProcedureReductions:
     """The nests of one procedure that only accumulate scalars: what they are, and the edits that rewrite them."""
 
@@ -1379,9 +1386,11 @@ class _ProcedureReductions:
                     self._emit(group)
                     group, accumulated = [], set()
                     continue
-                # Nests share one trip to the host unless a later one reads what an earlier one accumulates, or
-                # one of them stands in loops of its own.
-                if group and (set(names_in(nest)) & accumulated - set(info.reductions)
+                # Nests share one trip to the host unless a later one reads what an earlier one leaves (what it
+                # accumulates, the last values of its loop variables and of its temporaries), or one of them stands
+                # in loops of its own. The device parts of a group run before its host parts.
+                own = _assigned_by(nest, info)
+                if group and ((set(names_in(nest)) - own) & accumulated - set(info.reductions)
                               or not all(item in run for item in (*(part.nest for part in group), nest))):
                     self._emit(group)
                     group, accumulated = [], set()
@@ -1404,7 +1413,7 @@ class _ProcedureReductions:
                     rewritten["listed"] = True
                     continue
                 group.append(_Part(nest, info, part))
-                accumulated |= set(info.reductions)
+                accumulated |= set(info.reductions) | own
             self._emit(group)
         if self.declarations:
             self._declare()
