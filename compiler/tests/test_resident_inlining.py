@@ -88,6 +88,43 @@ def test_a_call_that_text_substitution_would_not_reproduce_stays_a_call(old, new
     assert "call edge(u" in text
 
 
+CAPTURED = """module m
+implicit none
+integer :: n = 3
+contains
+subroutine callee(a, lo)
+integer, intent(in) :: lo
+real :: a(lo:)
+integer :: i
+do i = lo, n
+  a(i) = 0
+end do
+end subroutine
+subroutine caller(y, lo)
+integer :: lo
+real :: y(lo:10)
+call callee(y, 1)
+end subroutine
+end module
+"""
+
+
+def test_the_bounds_of_an_array_dummy_are_read_in_the_callers_names():
+    # a(lo:) with lo = 1 starts where y does: a(i) is y(i - 1 + lo), whatever lo is in the caller.
+    text, records = inline_calls(CAPTURED, ["m::caller"], ["m::callee"])
+    assert records[0].get("inlined")
+    body = text[text.index("subroutine caller"):]
+    assert "y(fort_inl1_i - (1) + (lo)) = 0" in body
+
+
+def test_a_name_of_the_callees_module_that_the_caller_declares_itself_stays_a_call():
+    shadowed = CAPTURED.replace("integer :: lo\nreal :: y", "integer :: lo, n\nreal :: y")
+    assert shadowed != CAPTURED
+    text, records = inline_calls(shadowed, ["m::caller"], ["m::callee"])
+    assert records[0]["reason"] == "the caller declares n itself"
+    assert "call callee(y, 1)" in text
+
+
 def test_a_call_that_an_if_statement_guards_stays_a_call():
     guarded = SOURCE.replace("    call edge(u, 1)\n", "    if (n > 0) call edge(u, 1)\n")
     assert guarded != SOURCE

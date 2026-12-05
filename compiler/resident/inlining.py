@@ -111,12 +111,14 @@ class _Callee:
     assigned: set[str]
     passed: set[str]
     locals: dict[str, str]
+    free: set[str]
     execution: Base | None
 
     def __init__(self, scope: Procedure):
         self.scope, self.reason = scope, None
         # What a procedure that cannot be taken in has: no dummies, declarations, changes or locals.
         self.dummies, self.declared, self.visible, self.assigned, self.passed, self.locals = [], {}, {}, set(), set(), {}
+        self.free: set[str] = set()
         node = scope.node
         statement = part_of(node, "Subroutine_Stmt")
         self.execution = part_of(node, "Execution_Part")
@@ -166,6 +168,8 @@ class _Callee:
         if self.reason is None and scalar_dummies & assigned:
             self.reason = "it changes a scalar argument"
         self.locals = {name: found.dtype for name, found in self.declared.items() if name not in self.dummies}
+        # The names the statements take from where the callee stands: its module's, or its host's.
+        self.free = set(names_in(self.execution)) - set(self.dummies) - set(self.locals)
 
 
 @dataclass
@@ -199,11 +203,15 @@ def _lower_bounds(name: str, declaration: Declaration, assumed: bool = False) ->
     return lowers
 
 
-def _placed(dummy: str, actual: Base, callee: _Callee, declared: Mapping[str, Declaration]) -> _Placed | str:
-    """Where a dummy that takes its shape from ``actual`` has its elements, or why the call cannot say."""
+def _placed(dummy: str, actual: Base, callee: _Callee, declared: Mapping[str, Declaration],
+            declaration: Declaration) -> _Placed | str:
+    """Where a dummy that takes its shape from ``actual`` has its elements, or why the call cannot say.
+
+    ``declaration`` is the dummy's, with its bounds in the caller's names.
+    """
     value = spaced(actual)
     refusal = f"{value} is not a whole array declared with the bounds of {dummy}"
-    lowers = _lower_bounds(dummy, callee.declared[dummy], assumed=True)
+    lowers = _lower_bounds(dummy, declaration, assumed=True)
     kind = kind_of(actual)
     if lowers is None or kind not in {"Name", "Part_Ref"}:
         return refusal
@@ -354,18 +362,32 @@ class _Arguments(NamedTuple):
     facts: list[str]
 
 
+def _argument_text(value: str) -> str:
+    """An actual argument as it may stand for its dummy in an expression."""
+    return value if re.fullmatch(r"[\w.+-]+", value) else f"({value})"
+
+
 def _arguments(arguments: Sequence[Base], callee: _Callee, declared: Mapping[str, Declaration]) -> _Arguments | str:
-    """What the arguments of a call are in the callee's statements, or why they cannot be written there."""
+    """What the arguments of a call are in the callee's statements, or why they cannot be written there.
+
+    The bounds of an array dummy may name scalar dummies: they are read in the
+    caller's names, with each scalar dummy as the call gives it.
+    """
     given = _Arguments({}, {}, [])
+    scalars = {dummy: _argument_text(spaced(actual)) for dummy, actual in zip(callee.dummies, arguments, strict=False)
+               if callee.declared[dummy].bounds is None}
     for dummy, actual in zip(callee.dummies, arguments, strict=False):
-        bounds = callee.declared[dummy].bounds
+        declaration = callee.declared[dummy]
+        if declaration.bounds is not None:
+            declaration = declaration._replace(bounds=renamed_lines([declaration.bounds], scalars)[0].rstrip("\n"))
+        bounds = declaration.bounds
         value = spaced(actual)
         if bounds is not None:
             mine = declared.get(value.lower())
-            if kind_of(actual) == "Name" and mine is not None and mine.bounds == bounds:
+            if kind_of(actual) == "Name" and mine is not None and normalized(mine.bounds or "") == normalized(bounds):
                 given.mapping[dummy] = value
                 continue
-            placed = _placed(dummy, actual, callee, declared)
+            placed = _placed(dummy, actual, callee, declared, declaration)
             if isinstance(placed, str):
                 return placed
             if kind_of(actual) == "Name" and all(
@@ -377,7 +399,7 @@ def _arguments(arguments: Sequence[Base], callee: _Callee, declared: Mapping[str
         elif set(names_in(actual)) & callee.assigned:
             return f"the statements change what the argument {value} names"
         else:
-            given.mapping[dummy] = value if re.fullmatch(r"[\w.+-]+", value) else f"({value})"
+            given.mapping[dummy] = _argument_text(value)
             if INTEGER_LITERAL.match(value):
                 given.facts.append(f"{dummy} == {value}")
     return given
@@ -461,6 +483,11 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
                 given = "the arguments are not all given, by position"
             if given is None:
                 given = _arguments(arguments, callee, declared)
+            if not isinstance(given, str) and not any(host is scope.node for host in callee.scope.hosts):
+                # A name of the callee's module that the caller declares for itself would mean the caller's.
+                captured = sorted(callee.free & set(declarations_of(scope.node)))
+                if captured:
+                    given = f"the caller declares {captured[0]} itself"
             taken = given if isinstance(given, str) else _statements(
                 callee, given, numbers.next, indent_of(lines[first - 1]), lines, constants, integers)
             if isinstance(taken, str):
