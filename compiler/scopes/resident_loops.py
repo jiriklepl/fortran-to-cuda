@@ -11,6 +11,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from fparser.two.Fortran2003 import Assignment_Stmt, Call_Stmt, Data_Ref, Name, Part_Ref
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.component_bindings import component_access
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
@@ -153,6 +154,23 @@ def runs_condition(analysis: SourceEffects, routine: Routine, nodes: Sequence[Ba
             for name in walk(bound, Name):
                 binding = analysis._binding(routine.scope, name)
                 if binding is not None and binding.rank and id(name) not in inquired:
+                    return None
+            # Nor are bounds that read an array component of an object, nor ones that call a procedure of the
+            # sources, which asking would call once more.
+            if any(kind_of(item) == "Function_Reference" or kind_of(item) == "Part_Ref"
+                   and analysis._binding(routine.scope, item.items[0]) is None for item in walk(bound)):
+                return None
+            for reference in walk(bound, Data_Ref):
+                if id(reference) in inquired:
+                    continue
+                try:
+                    access = component_access(analysis, routine.scope, reference)
+                except CompilationError:
+                    # What it is is not known: an element of a component is one of an array.
+                    if kind_of(reference.items[-1]) == "Part_Ref":
+                        return None
+                    continue
+                if access is not None and access.binding.rank:
                     return None
         lower, upper = text_of(counted[1][0]), text_of(counted[1][1])
         if lower.isdigit() and upper.isdigit() and int(upper) >= int(lower):

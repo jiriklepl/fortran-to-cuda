@@ -150,3 +150,26 @@ last = j + k
         "        do k = 1, m\n          do j = 1, n\n          end do\n        end do\n")
     assert "a(0,j,k) = a(n,j,k)" in native
     assert "last = j + k" in native.split("end block", 1)[1]
+
+
+def test_a_bound_that_reads_an_array_component_is_not_asked_before_the_entry(tmp_path):
+    # Asked on the host before the call, state%n(1) may not be the newest; the entry runs whatever it is.
+    source = tmp_path / "m.f90"
+    source.write_text("""module m
+implicit none
+type t
+  integer :: n(2)
+end type
+type(t) :: state
+contains
+subroutine s(a)
+integer :: i
+real :: a(10)
+do i = 1, state%n(1)
+  a(i) = a(i) + 1
+end do
+end subroutine
+end module
+""")
+    entry, = export_resident_entries([source], ["m::s"], tmp_path / "entries")["entries"]
+    assert entry.get("runs") is None
