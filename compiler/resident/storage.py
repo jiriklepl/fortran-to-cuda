@@ -20,6 +20,7 @@ from compiler.resident.procedures import (
     LOOP,
     Selected,
     dummy_names,
+    escaping_names,
     heading_of,
     line_span,
     optional_line_span,
@@ -50,6 +51,10 @@ def allocation_lines(name: str, stale: str, shape: str) -> list[str]:
             "  end if",
             "end if",
             f"if (.not. allocated({name})) allocate({name}({shape}))"]
+
+
+# The last dimension of an array of assumed size: ``*`` or ``lower:*``.
+_ASSUMED_SIZE = re.compile(r"\s*(?:[^:]*:)?\s*\*\s*")
 
 
 def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Collection[str] = ()
@@ -89,7 +94,8 @@ def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Colle
         if specification is None or execution is None or kind_of(heading) == "Program_Stmt" \
                 or re.search(r"(?i)\b(recursive|pure|elemental)\b", str(heading.items[0] or "")):
             continue
-        dummies = set(dummy_names(scope.node))
+        # The dummies and the result of a function are the caller's: they stay as they are.
+        dummies = escaping_names(scope.node)
         first, last = line_span(scope.node)
         private = set().union(*(private_names(line) for line in lines[first - 1:last]))
         in_loops = {str(name).lower() for loop in walk(execution) if kind_of(loop) == LOOP
@@ -111,7 +117,7 @@ def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Colle
                 bounds = split_top_level_args(str(entity.items[1])) if entity.items[1] is not None else []
                 fixed = all(name_ in known for item in bounds for name_ in re.findall(r"(?i)(?<![\w.])[a-z]\w*", item))
                 if not bounds or fixed or entity.items[3] is not None or name in dummies or name in private \
-                        or name not in in_loops or any(":" not in item and "*" in item for item in bounds):
+                        or name not in in_loops or any(_ASSUMED_SIZE.fullmatch(item) for item in bounds):
                     kept.append(str(entity))
                 else:
                     moved.append((str(entity.items[0]), [":".join(part.strip() for part in (

@@ -177,3 +177,29 @@ def test_a_step_with_an_automatic_array_a_shorter_reference_and_a_mask_becomes_e
     assert re.search(r"if \(\(\w*open_face\[.*\] != 0\)\) \{", masked)
     # The smallest of three values is taken two at a time, in the order they are written in.
     assert "numeric::minimum(::generated_kernels::numeric::minimum((2 * ::fabs(" in masked
+
+
+def test_a_function_result_stays_and_a_product_in_a_bound_is_no_assumed_size():
+    source = """module m
+contains
+function f(a, n) result(r)
+integer :: n, i
+real :: a(n), r(n)
+do i = 1, n
+  r(i) = a(i)
+end do
+end function
+subroutine s(a, n)
+integer :: n, i
+real :: a(n), w(2*n), v(1:2*n)
+do i = 1, n
+  w(i) = a(i)
+  v(i) = a(i)
+end do
+end subroutine
+end module
+"""
+    text, records = keep_automatic_arrays(source, ["m::f", "m::s"])
+    # The result is the caller's; w(2*n) is as automatic as v(1:2*n).
+    assert [(record["procedure"], record["array"]) for record in records] == [("m::s", "w"), ("m::s", "v")]
+    assert "real :: a(n), r(n)" in text
