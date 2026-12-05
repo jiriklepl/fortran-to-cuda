@@ -261,3 +261,34 @@ def test_two_arrays_that_their_modules_name_alike_are_given_to_an_entry_under_na
     assert "u((i) - fort_region_lb_u_1 + 1) = fort_region_capture_2(" in text
     report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "entry")
     assert all(region["gpu_available"] for region in report["scoped"]["region_execution"])
+
+
+TIME_LOOP = """module march
+contains
+subroutine run(a, b, n, steps)
+integer, intent(in) :: n, steps
+real(8), intent(inout) :: a(:), b(:)
+integer :: i, step
+do step = 1, steps
+  print *, step
+  do i = 1, n
+    a(i) = a(i) + 1
+  end do
+  do i = 1, n
+    b(i) = a(i) * 2
+  end do
+end do
+end subroutine
+end module
+"""
+
+
+def test_nests_that_share_an_entry_inside_a_loop_the_host_runs_are_exported_one_by_one_again(tmp_path):
+    # Where the shared entry does not compile, each nest is tried on its own, wherever the nests stand.
+    source = tmp_path / "march.f90"
+    source.write_text(TIME_LOOP)
+    exported = export_resident_entries([source], ["march::run"], tmp_path / "exported")
+    entry, = exported["entries"]
+    assert (entry["first_line"], entry["last_line"], len(entry["source_loop_spans"])) == (9, 14, 2)
+    retried = exported["retry"]("march::run", 9, 14)
+    assert [(item["first_line"], item["last_line"]) for item in retried["entries"]] == [(9, 11), (12, 14)]

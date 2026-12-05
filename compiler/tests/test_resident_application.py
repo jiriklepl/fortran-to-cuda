@@ -741,10 +741,14 @@ end module
     summary, = prepared["selections"]
     # Every iteration over i adds to all of y: they are independent only where the loops over j have no
     # iteration, that is where none of what conflicts runs. That is no entry that checks a condition, but a
-    # rejection: the nest is the host's.
-    assert (summary["entries"], summary["nests"]) == (0, 0)
+    # rejection: the nest is the host's. Of the loops over j that it runs, each tried on its own, the second is an
+    # entry; the first sums in an order the source fixes.
+    assert (summary["entries"], summary["nests"]) == (1, 1)
     rejection, = summary["rejected"]
     assert "Cannot parallelize" in rejection["reason"]
+    text = (tmp_path / "prepared/sources/transposed.f90").read_text()
+    assert text.index("do i = 1, n") < text.index("t(i) = t(i) + a(j, i) * x(j)") < text.index(
+        "fort_device_run(") < text.index("y(j) = y(j) + a(j, i) * t(i)")
 
 
 PRODUCTS = """module products

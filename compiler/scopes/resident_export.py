@@ -190,6 +190,9 @@ class ExportSetting:
     launching: Collection[str]
     # The procedures whose statements ask the domain where they stand: the selected and the followed ones.
     asking: Collection[str]
+    # The groups of nests that were tried as one entry, by procedure and span, so that their nests can be
+    # tried one by one where the entry does not compile (see ``export_split``).
+    groups: dict[tuple[str, int, int], _Group] = field(default_factory=lambda: {})
 
 
 class _Kept(NamedTuple):
@@ -453,8 +456,8 @@ class _SelectedProcedure(_ProcedureScan):
                 self.nests(subgroup, sequence, outer)
             return
         group = self._candidate(nodes, sequence, outer)
-        if self._taken_apart(group):
-            return
+        if len(group.loops) > 1:
+            self.setting.groups.setdefault((self.procedure, group.first, group.last), group)
         if len(nodes) == 1 and len(group.loops) == 1 and parts_of_nests(self.facts, self.routine, nodes[0]) \
                 and self.descend(nodes[0], outer):
             return
@@ -478,10 +481,6 @@ class _SelectedProcedure(_ProcedureScan):
         selected = tuple(node for node in sequence if first <= self.spans(node)[0] and self.spans(node)[1] <= last)
         return _Group(nodes, sequence, outer, first, last, selected,
                       [node for node in nodes if kind_of(node) == DO_CONSTRUCT])
-
-    def _taken_apart(self, group: _Group) -> bool:
-        """Whether the kind of export at hand has seen to the group in a way of its own."""
-        return False
 
     def _fixed(self, group: _Group) -> dict[str, list[Base]]:
         """The elements of the group that are one value for the whole entry (see ``fixed_elements``)."""
@@ -764,16 +763,14 @@ class _SplitProcedure(_SelectedProcedure):
         super().__init__(setting, procedure)
         self.splitting = splitting
 
-    def records_host(self, outer: Outer) -> bool:
-        return bool(outer)
-
-    def _taken_apart(self, group: _Group) -> bool:
-        """Export each nest of a span to split on its own; of any other group, only what stands under such a span."""
-        if (group.first, group.last) in self.splitting and len(group.loops) > 1:
-            for node in group.loops:
-                self.nests((node,), group.sequence, (*group.outer, (group.first, group.last)))
-            return True
-        return not group.outer
+    def run(self) -> Exported:
+        # Each nest of a group that was tried as one entry, where the group stands: at the top of the procedure,
+        # in a loop that the host runs or in the body of one that is an entry in its own right.
+        for first, last in sorted(self.splitting):
+            group = self.setting.groups.get((self.procedure, first, last))
+            for node in group.loops if group is not None else ():
+                self.nests((node,), group.sequence, (*group.outer, (first, last)))
+        return self.found
 
 
 def export_selected(setting: ExportSetting, procedure: str) -> Exported:
