@@ -339,9 +339,9 @@ class Rewriter:
         return None if expanded is None else self.rewrite(expanded, owner)
 
     def _if_stmt(self, value: Base, owner: Routine) -> object:
-        # An action that takes several statements needs the construct.
+        # An action that takes several statements, such as the loop a whole section becomes, needs the construct.
         action = self.rewrite(value.items[1], owner)
-        if isinstance(action, _Text):
+        if isinstance(action, _Text) or hasattr(action, "content"):
             return _Text(f"IF ({self.rewrite(value.items[0], owner)}) THEN\n{action.tofortran('  ')}\nEND IF")
         result = copy.copy(value)
         result.items = (self.rewrite(value.items[0], owner), action)

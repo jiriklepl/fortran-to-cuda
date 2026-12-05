@@ -200,3 +200,30 @@ def test_an_entry_checks_what_the_loop_bounds_do_not_show(tmp_path):
     assert "nx" in condition
     text = (tmp_path / "entry/shared_entry.cu").read_text()
     assert f"if (!{condition}) return FORT_SCOPE_DECLINED;" in text
+
+
+GUARDED_SECTION = """module columns
+contains
+subroutine clear(a, b, n)
+integer, intent(in) :: n
+real(8), intent(inout) :: a(:, :)
+real(8), intent(in) :: b(:)
+integer :: j
+do j = 1, n
+  if (b(j) > 0) a(:, j) = 0
+end do
+end subroutine
+end module
+"""
+
+
+def test_a_whole_section_that_an_if_statement_assigns_becomes_a_loop_inside_an_if_construct(tmp_path):
+    # An IF statement takes one action; the loop the section becomes is none.
+    source = tmp_path / "columns.f90"
+    source.write_text(GUARDED_SECTION)
+    exported = export_resident_entries([source], ["columns::clear"], tmp_path / "exported")
+    entry, = pass_scalars_by_value(exported, tmp_path / "values")["entries"]
+    text = Path(entry["input_path"]).read_text()
+    assert "IF (b((j) - fort_region_lb_b_1 + 1) > 0) THEN\n    DO fort_section_index_1 = " in text
+    report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "entry")
+    assert all(region["gpu_available"] for region in report["scoped"]["region_execution"])
