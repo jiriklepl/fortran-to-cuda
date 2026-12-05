@@ -9,6 +9,20 @@ module fort_resident_domain
   private
   public :: resident_domain, resident_require
 
+  ! How a registration answers storage that cannot be kept as it is asked for: see register_storage.
+  integer, parameter :: binding_strict=0, binding_probe=1, binding_tolerant=2
+  ! How kept storage differs from what a binding asks for.
+  integer, parameter :: kept_alike=0, contract_differs=1, rank_differs=2, shape_differs=3
+  ! The place of a binding that names none, and the characters of a place the domain remembers.
+  character(*), parameter :: unknown_origin='unknown'
+  integer, parameter :: place_length=96
+  ! The bytes the runtime keeps of the message of its last failure.
+  integer, parameter :: message_capacity=512
+  ! The rank of the temporary arrays the domain lends.
+  integer, parameter :: work_rank=3
+  ! The bytes of a word of the storage the domain allocates for itself.
+  integer(c_size_t), parameter :: word_bytes=8
+
   type :: registered_storage
     integer(c_int64_t) :: identity=0, handle=0
     ! The domain's stamp when host code last got the array to change it.
@@ -22,22 +36,14 @@ module fort_resident_domain
 
   ! Compiler-owned temporaries. The domain owns their backing allocation until
   ! close; a source invocation borrows a slot, not its storage lifetime. Replica
-  ! validity and queued users remain exclusively in the scoped runtime.
-  type :: work_real32_3_slot
+  ! validity and queued users remain exclusively in the scoped runtime. The
+  ! storage is allocated in words, which suit the elements of every type the
+  ! domain lends; the procedures of each type give a view of it.
+  type :: work_slot
     integer(c_int64_t) :: site=0,handle=0
-    real(c_float), pointer, contiguous :: values(:,:,:)=>null()
-    logical :: borrowed=.false.
-  end type
-
-  type :: work_real64_3_slot
-    integer(c_int64_t) :: site=0,handle=0
-    real(c_double), pointer, contiguous :: values(:,:,:)=>null()
-    logical :: borrowed=.false.
-  end type
-
-  type :: work_integer32_3_slot
-    integer(c_int64_t) :: site=0,handle=0
-    integer(c_int), pointer, contiguous :: values(:,:,:)=>null()
+    integer(c_int) :: element_type=0
+    integer :: lower(work_rank)=0,upper(work_rank)=0
+    integer(c_int64_t), pointer :: words(:)=>null()
     logical :: borrowed=.false.
   end type
 
@@ -77,16 +83,14 @@ module fort_resident_domain
     type(closing_hook), allocatable, private :: hooks(:)
     type(registered_storage), allocatable, private :: storage(:)
     ! Where a tolerant binding was declined, each place once: its report was made.
-    character(len=96), allocatable, private :: declined_origins(:)
+    character(len=place_length), allocatable, private :: declined_origins(:)
     type(field_mirror), allocatable, private :: mirrors(:)
     ! Blocks a field copy could not use because the memory is still registered
     ! for an array its owner has freed. They stay allocated until the next
     ! publication so that neither the allocator nor that registration's
     ! download can reach anything else through them.
     type(field_mirror), allocatable, private :: avoided(:)
-    type(work_real32_3_slot), allocatable, private :: work3_f32(:)
-    type(work_real64_3_slot), allocatable, private :: work3(:)
-    type(work_integer32_3_slot), allocatable, private :: work3_i32(:)
+    type(work_slot), allocatable, private :: work_slots(:)
   contains
     procedure :: begin_epoch
     procedure :: begin_stay
@@ -96,7 +100,6 @@ module fort_resident_domain
     procedure :: register_storage
     procedure :: bind_real32
     procedure :: bind_real64
-    generic :: bind_real => bind_real32, bind_real64
     procedure :: bind_integer32
     procedure :: bind_logical32
     generic :: bind => bind_real32, bind_real64, bind_integer32
@@ -110,17 +113,10 @@ module fort_resident_domain
     procedure :: host_end
     procedure :: host_modify
     procedure :: host_done
-    procedure :: release_real32
-    procedure :: release_real64
-    procedure :: release_integer32
-    generic :: release_real => release_real32, release_real64
-    generic :: release => release_real32, release_real64, release_integer32
-    procedure :: acquire_work_real32_3
+    procedure :: release
+    procedure :: release_real => release
     procedure :: acquire_work_real64_3
-    generic :: acquire_work_real_3 => acquire_work_real32_3, acquire_work_real64_3
-    procedure :: release_work_real32_3
     procedure :: release_work_real64_3
-    generic :: release_work_real_3 => release_work_real32_3, release_work_real64_3
     procedure :: work_real32_3
     procedure :: work_real64_3
     procedure :: work_integer32_3
@@ -179,13 +175,13 @@ contains
     integer :: length
     message=fort_scope_error()
     if (.not. c_associated(message)) return
-    call c_f_pointer(message,text,[512])
+    call c_f_pointer(message,text,[message_capacity])
     length=0
-    do while (length < 511)
+    do while (length < message_capacity-1)
       if (text(length+1) == c_null_char) exit
       length=length+1
     enddo
-    if (length > 0) write(error_unit,'(a,512a1)') 'Runtime: ',text(:length)
+    if (length > 0) write(error_unit,'(a,*(a1))') 'Runtime: ',text(:length)
   end subroutine
 
   ! keep_team is for an epoch during which the host still does its parallel
@@ -320,29 +316,100 @@ contains
     integer(c_int), intent(in) :: element_type
     logical, intent(in) :: persistent
     character(*), optional, intent(in) :: origin
-    character(:), allocatable :: requested_origin
-    requested_origin='unknown'
-    if (present(origin)) requested_origin=origin
     write(error_unit,'(a,i0,a,i0,a,i0)') 'Resident storage conflict: address=',item%identity, &
                                          ' domain=',self%domain,' epoch=',self%generation
     write(error_unit,*) 'Registered: origin=',item%origin,' type=',trim(storage_type_name(item%element_type)), &
                         ' bytes=',item%element_bytes,' persistent=',item%persistent,' extents=',item%extents
-    write(error_unit,*) 'Requested: origin=',requested_origin,' type=',trim(storage_type_name(element_type)), &
+    write(error_unit,*) 'Requested: origin=',origin_name(origin),' type=',trim(storage_type_name(element_type)), &
                         ' bytes=',element_bytes,' persistent=',persistent,' extents=',extents
   end subroutine
 
-  ! With collision present, host is a block the caller has just allocated for
-  ! itself: storage already registered at or across it belongs to an array that
-  ! no longer exists. The function then returns no handle and sets collision,
-  ! so that the caller can take another block.
+  ! The place a binding names, in full.
+  pure function origin_name(origin) result(name)
+    character(*), optional, intent(in) :: origin
+    character(:), allocatable :: name
+    name=unknown_origin
+    if (present(origin)) name=origin
+  end function
+
+  ! The place a binding names, as the domain remembers places.
+  pure function place_of(origin) result(place)
+    character(*), optional, intent(in) :: origin
+    character(len=place_length) :: place
+    place=unknown_origin
+    if (present(origin)) place=origin
+  end function
+
+  ! Whether nothing was reported of the place of a binding yet. The domain remembers the place: each gets one
+  ! report of its kind of trouble.
+  function first_report(self, origin) result(first)
+    class(resident_domain), intent(inout) :: self
+    character(*), optional, intent(in) :: origin
+    logical :: first
+    if (.not. allocated(self%declined_origins)) allocate(self%declined_origins(0))
+    first=.not. any(self%declined_origins == place_of(origin))
+    if (first) self%declined_origins=[self%declined_origins,place_of(origin)]
+  end function
+
+  ! The bytes of kept storage.
+  pure function kept_bytes(item) result(bytes)
+    type(registered_storage), intent(in) :: item
+    integer(c_int64_t) :: bytes
+    bytes=int(product(item%extents)*item%element_bytes,c_int64_t)
+  end function
+
+  ! Whether kept storage shares memory with a number of bytes at an address.
+  pure function shares_memory(item, address, bytes) result(shares)
+    type(registered_storage), intent(in) :: item
+    integer(c_int64_t), intent(in) :: address, bytes
+    logical :: shares
+    shares=address < item%identity+kept_bytes(item) .and. item%identity < address+bytes
+  end function
+
+  ! How kept storage differs from storage of these extents and elements that a binding asks for.
+  pure function kept_change(item, extents, element_type, element_bytes, persistent) result(change)
+    type(registered_storage), intent(in) :: item
+    integer(c_size_t), intent(in) :: extents(:), element_bytes
+    integer(c_int), intent(in) :: element_type
+    logical, intent(in) :: persistent
+    integer :: change
+    if (item%element_type /= element_type .or. item%element_bytes /= element_bytes .or. &
+        (persistent .and. .not. item%persistent)) then
+      change=contract_differs
+    else if (size(item%extents) /= size(extents)) then
+      change=rank_differs
+    else if (any(item%extents /= extents)) then
+      change=shape_differs
+    else
+      change=kept_alike
+    endif
+  end function
+
+  ! Where the domain keeps the storage at an address; 0 if it keeps none there.
+  pure function kept_at(self, address) result(place)
+    class(resident_domain), intent(in) :: self
+    integer(c_int64_t), intent(in) :: address
+    integer :: place
+    do place=1,size(self%storage)
+      if (self%storage(place)%identity == address) return
+    enddo
+    place=0
+  end function
+
+  ! The handle of the storage at host as the domain keeps it; storage that is new to the domain is registered
+  ! with the runtime. mode says what the answer is where the storage cannot be kept as it is asked for.
   !
-  ! With declined present, storage that cannot be kept as it is asked for is
-  ! no error: an empty array, or storage that shares memory with storage the
-  ! domain lends (see make_room for other storage that stands in the way).
-  ! The function returns no handle and sets declined; the caller leaves its
-  ! statements to the host.
+  ! binding_strict, which is also the answer without a mode: the program stops.
+  !
+  ! binding_probe: host is a block the caller has just allocated for itself. Storage already registered at or
+  ! across it belongs to an array that no longer exists. The function then returns no handle (0), so that the
+  ! caller can take another block.
+  !
+  ! binding_tolerant: storage that cannot be kept as it is asked for is no error: an empty array, or storage
+  ! that shares memory with storage the domain lends (see make_room for other storage that stands in the
+  ! way). The function returns no handle; the caller leaves its statements to the host.
   function register_storage(self, host, extents, lower, element_type, element_bytes, initialized, persistent, origin, &
-                            collision, declined) result(handle)
+                            mode) result(handle)
     class(resident_domain), intent(inout) :: self
     type(c_ptr), intent(in) :: host
     integer(c_size_t), target, intent(in) :: extents(:)
@@ -351,72 +418,58 @@ contains
     integer(c_size_t), intent(in) :: element_bytes
     logical, intent(in) :: initialized, persistent
     character(*), optional, intent(in) :: origin
-    logical, optional, intent(out) :: collision, declined
+    integer, optional, intent(in) :: mode
     integer(c_int64_t) :: handle, allocation_id, generation
     type(fort_scope_layout) :: layout
     type(registered_storage) :: item
     integer(c_int) :: status
-    integer :: i
+    integer :: asked, kept, change
     handle=0
-    if (present(collision)) collision=.false.
-    if (present(declined)) declined=.false.
+    asked=binding_strict
+    if (present(mode)) asked=mode
     if (.not. self%active) error stop 'registration outside a storage epoch'
     if (size(extents) /= size(lower)) error stop 'invalid resident allocation'
     if (any(extents == 0) .or. .not. c_associated(host)) then
-      if (.not. present(declined)) error stop 'invalid or empty resident allocation'
-      declined=.true.
+      if (asked /= binding_tolerant) error stop 'invalid or empty resident allocation'
       return
     endif
     allocation_id = transfer(host,allocation_id)
-    if (.not. present(collision)) then
-      ! The usual case first: the array is kept as it is bound. Kept storage shares no memory, so
-      ! nothing else stands in the way then.
-      do i=1,size(self%storage)
-        if (self%storage(i)%identity /= allocation_id) cycle
-        if (self%storage(i)%element_type /= element_type .or. self%storage(i)%element_bytes /= element_bytes .or. &
-            (persistent .and. .not. self%storage(i)%persistent)) exit
-        if (size(self%storage(i)%extents) /= size(extents)) exit
-        if (any(self%storage(i)%extents /= extents)) exit
-        if (present(origin)) then
-          if (self%storage(i)%origin=='unknown') self%storage(i)%origin=origin
-        endif
-        handle = self%storage(i)%handle
-        return
-      enddo
+    kept=kept_at(self,allocation_id)
+    change=kept_alike
+    if (kept > 0) change=kept_change(self%storage(kept),extents,element_type,element_bytes,persistent)
+    ! The usual case is that the array is kept as it is bound. Kept storage shares no memory, so nothing else
+    ! stands in the way then.
+    if (asked == binding_tolerant .and. (kept == 0 .or. change /= kept_alike)) then
+      call make_room(self,allocation_id,extents,element_type,element_bytes,origin)
+      kept=kept_at(self,allocation_id)
     endif
-    if (present(declined)) call make_room(self,allocation_id,extents,element_type,element_bytes,origin)
-    do i=1,size(self%storage)
-      if (self%storage(i)%identity /= allocation_id) cycle
-      if (present(collision)) then
-        collision=.true.
-        return
+    if (kept > 0) then
+      if (asked == binding_probe) return
+      if (change /= kept_alike) then
+        if (asked == binding_tolerant) then
+          call report_declined(self,allocation_id,product(extents)*element_bytes,origin)
+          return
+        endif
+        call report_storage_conflict(self,self%storage(kept),extents,element_type,element_bytes,persistent,origin)
+        select case(change)
+        case(contract_differs)
+          error stop 'storage contract changed inside an epoch'
+        case(rank_differs)
+          error stop 'storage rank changed inside an epoch'
+        case default
+          error stop 'storage shape changed inside an epoch'
+        end select
       endif
       ! Storage the domain keeps may be bound like any array by the code it is lent to.
-      if (self%storage(i)%element_type /= element_type .or. self%storage(i)%element_bytes /= element_bytes .or. &
-          (persistent .and. .not. self%storage(i)%persistent)) then
-        if (decline()) return
-        call report_storage_conflict(self,self%storage(i),extents,element_type,element_bytes,persistent,origin)
-        error stop 'storage contract changed inside an epoch'
-      endif
-      if (size(self%storage(i)%extents) /= size(extents)) then
-        if (decline()) return
-        call report_storage_conflict(self,self%storage(i),extents,element_type,element_bytes,persistent,origin)
-        error stop 'storage rank changed inside an epoch'
-      endif
-      if (any(self%storage(i)%extents /= extents)) then
-        if (decline()) return
-        call report_storage_conflict(self,self%storage(i),extents,element_type,element_bytes,persistent,origin)
-        error stop 'storage shape changed inside an epoch'
-      endif
       ! Complete-array dummy rebasing does not change allocation identity.
       ! Numerical entries pass their own logical origins as scalar arguments;
       ! external tasks validate the canonical layout established by the owner.
       if (present(origin)) then
-        if (self%storage(i)%origin=='unknown') self%storage(i)%origin=origin
+        if (self%storage(kept)%origin==unknown_origin) self%storage(kept)%origin=origin
       endif
-      handle = self%storage(i)%handle
+      handle = self%storage(kept)%handle
       return
-    enddo
+    endif
     layout%rank=size(extents); layout%element_type=element_type; layout%element_bytes=element_bytes
     layout%host=host; layout%extents=c_loc(extents); layout%lower_bounds=c_loc(lower)
     generation=self%generation
@@ -424,39 +477,33 @@ contains
     status=fort_scope_register(self%context,allocation_id,generation,layout, &
                                merge(1_c_int,0_c_int,initialized),handle)
     if (status == FORT_SCOPE_ALIAS) then
-      if (present(collision)) then
-        collision=.true.
-        handle=0
+      if (asked /= binding_strict) handle=0
+      if (asked == binding_probe) return
+      if (asked == binding_tolerant) then
+        call report_declined(self,allocation_id,product(extents)*element_bytes,origin)
         return
       endif
-      if (decline()) return
       call report_overlap(self,allocation_id,product(extents)*element_bytes,origin)
     endif
     call resident_require(status)
     item%identity=allocation_id; item%handle=handle; item%element_type=element_type
     item%element_bytes=element_bytes; item%extents=extents; item%persistent=persistent
-    item%origin='unknown'
-    if (present(origin)) item%origin=origin
+    item%origin=origin_name(origin)
     self%storage=[self%storage,item]
-  contains
-    ! Whether the caller takes no for an answer. The first time a place gets it, the standard error says
-    ! which storage stood in the way: the statements there run on the host from now on, which is slower.
-    logical function decline()
-      character(len=96) :: place
-      decline=present(declined)
-      if (.not. decline) return
-      declined=.true.
-      handle=0
-      place='unknown'
-      if (present(origin)) place=origin
-      if (.not. allocated(self%declined_origins)) allocate(self%declined_origins(0))
-      if (any(self%declined_origins == place)) return
-      self%declined_origins=[self%declined_origins,place]
-      write(error_unit,'(a,a,a)') 'Resident array cannot be kept on the device as it is bound at ',trim(place), &
-        '; the statements there run on the host.'
-      call report_overlap(self,allocation_id,product(extents)*element_bytes,origin)
-    end function
   end function
+
+  ! A tolerant binding gets no for an answer. The first time a place gets it, the standard error says which
+  ! storage stood in the way: the statements there run on the host from now on, which is slower.
+  subroutine report_declined(self, address, count, origin)
+    class(resident_domain), intent(inout) :: self
+    integer(c_int64_t), intent(in) :: address
+    integer(c_size_t), intent(in) :: count
+    character(*), optional, intent(in) :: origin
+    if (.not. first_report(self,origin)) return
+    write(error_unit,'(a,a,a)') 'Resident array cannot be kept on the device as it is bound at ', &
+      trim(place_of(origin)),'; the statements there run on the host.'
+    call report_overlap(self,address,count,origin)
+  end subroutine
 
   ! An array is kept as it is bound: by its first element, its extents and its
   ! type. Where an entry binds storage of which the domain keeps something in
@@ -476,34 +523,25 @@ contains
     character(*), optional, intent(in) :: origin
     logical, allocatable :: other(:)
     integer(c_int64_t), allocatable :: handles(:)
-    integer(c_int64_t) :: first, bytes
-    character(len=96) :: place
+    integer(c_int64_t) :: bytes
     integer :: i
     if (.not. allocated(self%storage)) return
     bytes=int(product(extents)*element_bytes,c_int64_t)
     allocate(other(size(self%storage)))
     do i=1,size(self%storage)
-      first=self%storage(i)%identity
-      other(i)=address < first+int(product(self%storage(i)%extents)*self%storage(i)%element_bytes,c_int64_t) &
-               .and. first < address+bytes
-      if (.not. other(i) .or. first /= address) cycle
-      if (self%storage(i)%element_type /= element_type .or. self%storage(i)%element_bytes /= element_bytes) cycle
-      if (size(self%storage(i)%extents) /= size(extents)) cycle
+      other(i)=shares_memory(self%storage(i),address,bytes)
+      if (.not. other(i) .or. self%storage(i)%identity /= address) cycle
       ! The array as it is kept already.
-      if (all(self%storage(i)%extents == extents)) other(i)=.false.
+      if (kept_change(self%storage(i),extents,element_type,element_bytes,.false.) == kept_alike) other(i)=.false.
     enddo
     if (.not. any(other)) return
     if (any(other .and. self%storage%persistent)) return
-    place='unknown'
-    if (present(origin)) place=origin
-    if (.not. allocated(self%declined_origins)) allocate(self%declined_origins(0))
-    if (.not. any(self%declined_origins == place)) then
-      self%declined_origins=[self%declined_origins,place]
-      write(error_unit,'(a,a,a)') 'Resident array is kept on the device anew as it is bound at ',trim(place), &
-        '; what was kept of its memory in another way came back to the host:'
+    if (first_report(self,origin)) then
+      write(error_unit,'(a,a,a)') 'Resident array is kept on the device anew as it is bound at ', &
+        trim(place_of(origin)),'; what was kept of its memory in another way came back to the host:'
       do i=1,size(self%storage)
         if (other(i)) write(error_unit,'(a,a,a,i0,a,i0)') '  kept: origin=',trim(self%storage(i)%origin), &
-          ' address=',self%storage(i)%identity,' bytes=',product(self%storage(i)%extents)*self%storage(i)%element_bytes
+          ' address=',self%storage(i)%identity,' bytes=',kept_bytes(self%storage(i))
       enddo
     endif
     handles=pack(self%storage%handle,other)
@@ -522,21 +560,16 @@ contains
     integer(c_int64_t), intent(in) :: address
     integer(c_size_t), intent(in) :: count
     character(*), optional, intent(in) :: origin
-    character(:), allocatable :: requested
-    integer(c_int64_t) :: other, bytes
     integer :: i, found
-    requested='unknown'
-    if (present(origin)) requested=origin
-    write(error_unit,'(a,a,a,i0,a,i0,a,i0,a,i0)') 'Resident storage overlap: origin=',requested,' address=',address, &
-      ' bytes=',count,' domain=',self%domain,' epoch=',self%generation
+    write(error_unit,'(a,a,a,i0,a,i0,a,i0,a,i0)') 'Resident storage overlap: origin=',origin_name(origin), &
+      ' address=',address,' bytes=',count,' domain=',self%domain,' epoch=',self%generation
     found=0
     do i=1,size(self%storage)
-      other=self%storage(i)%identity
-      bytes=int(product(self%storage(i)%extents)*self%storage(i)%element_bytes,c_int64_t)
-      if (address+int(count,c_int64_t) <= other .or. other+bytes <= address) cycle
+      if (.not. shares_memory(self%storage(i),address,int(count,c_int64_t))) cycle
       found=found+1
-      write(error_unit,'(a,a,a,i0,a,i0,a,l1)') '  registered: origin=',self%storage(i)%origin,' address=',other, &
-        ' bytes=',bytes,' persistent=',self%storage(i)%persistent
+      write(error_unit,'(a,a,a,i0,a,i0,a,l1)') '  registered: origin=',self%storage(i)%origin, &
+        ' address=',self%storage(i)%identity,' bytes=',kept_bytes(self%storage(i)), &
+        ' persistent=',self%storage(i)%persistent
     enddo
     if (found==0) write(error_unit,'(a)') '  registered: by storage this domain has no record of'
   end subroutine
@@ -557,25 +590,11 @@ contains
     character(*), optional, intent(in) :: origin
     logical, optional, intent(in) :: tolerant
     integer(c_int64_t) :: handle
-    logical :: saved, forgiving, declined
-    forgiving=.false.
-    if (present(tolerant)) forgiving=tolerant
     handle=0
-    if (forgiving) then
-      ! Nothing of an empty array or of a strided section can be kept: the caller hears so.
-      if (size(values)==0) return
-      if (.not. is_contiguous(values)) return
-    endif
-    if (.not. is_contiguous(values)) error stop 'a strided array section cannot be kept on the device'
-    saved=.false.
-    if (present(persistent)) saved=persistent
-    if (forgiving) then
+    if (bindable(size(values)==0,is_contiguous(values),tolerant)) &
       handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
-                                   FORT_SCOPE_REAL32,4_c_size_t,initialized,saved,origin,declined=declined)
-    else
-      handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
-                                   FORT_SCOPE_REAL32,4_c_size_t,initialized,saved,origin)
-    endif
+                                   FORT_SCOPE_REAL32,4_c_size_t,initialized,chosen(persistent),origin, &
+                                   merge(binding_tolerant,binding_strict,chosen(tolerant)))
   end function
 
   function bind_real64(self, values, lower, initialized, persistent, origin, tolerant) result(handle)
@@ -587,25 +606,11 @@ contains
     character(*), optional, intent(in) :: origin
     logical, optional, intent(in) :: tolerant
     integer(c_int64_t) :: handle
-    logical :: saved, forgiving, declined
-    forgiving=.false.
-    if (present(tolerant)) forgiving=tolerant
     handle=0
-    if (forgiving) then
-      ! Nothing of an empty array or of a strided section can be kept: the caller hears so.
-      if (size(values)==0) return
-      if (.not. is_contiguous(values)) return
-    endif
-    if (.not. is_contiguous(values)) error stop 'a strided array section cannot be kept on the device'
-    saved=.false.
-    if (present(persistent)) saved=persistent
-    if (forgiving) then
+    if (bindable(size(values)==0,is_contiguous(values),tolerant)) &
       handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
-                                   FORT_SCOPE_REAL64,8_c_size_t,initialized,saved,origin,declined=declined)
-    else
-      handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
-                                   FORT_SCOPE_REAL64,8_c_size_t,initialized,saved,origin)
-    endif
+                                   FORT_SCOPE_REAL64,8_c_size_t,initialized,chosen(persistent),origin, &
+                                   merge(binding_tolerant,binding_strict,chosen(tolerant)))
   end function
 
   function bind_integer32(self, values, lower, initialized, persistent, origin, tolerant) result(handle)
@@ -617,25 +622,11 @@ contains
     character(*), optional, intent(in) :: origin
     logical, optional, intent(in) :: tolerant
     integer(c_int64_t) :: handle
-    logical :: saved, forgiving, declined
-    forgiving=.false.
-    if (present(tolerant)) forgiving=tolerant
     handle=0
-    if (forgiving) then
-      ! Nothing of an empty array or of a strided section can be kept: the caller hears so.
-      if (size(values)==0) return
-      if (.not. is_contiguous(values)) return
-    endif
-    if (.not. is_contiguous(values)) error stop 'a strided array section cannot be kept on the device'
-    saved=.false.
-    if (present(persistent)) saved=persistent
-    if (forgiving) then
+    if (bindable(size(values)==0,is_contiguous(values),tolerant)) &
       handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
-                                   FORT_SCOPE_INTEGER32,4_c_size_t,initialized,saved,origin,declined=declined)
-    else
-      handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
-                                   FORT_SCOPE_INTEGER32,4_c_size_t,initialized,saved,origin)
-    endif
+                                   FORT_SCOPE_INTEGER32,4_c_size_t,initialized,chosen(persistent),origin, &
+                                   merge(binding_tolerant,binding_strict,chosen(tolerant)))
   end function
 
   ! A default LOGICAL array is kept as the words it is stored in: an entry
@@ -649,24 +640,34 @@ contains
     character(*), optional, intent(in) :: origin
     logical, optional, intent(in) :: tolerant
     integer(c_int64_t) :: handle
-    logical :: saved, forgiving, declined
-    forgiving=.false.
-    if (present(tolerant)) forgiving=tolerant
     handle=0
-    if (forgiving) then
-      if (size(values)==0) return
-      if (.not. is_contiguous(values)) return
-    endif
-    if (.not. is_contiguous(values)) error stop 'a strided array section cannot be kept on the device'
-    saved=.false.
-    if (present(persistent)) saved=persistent
-    if (forgiving) then
+    if (bindable(size(values)==0,is_contiguous(values),tolerant)) &
       handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
-                                   FORT_SCOPE_INTEGER32,4_c_size_t,initialized,saved,origin,declined=declined)
+                                   FORT_SCOPE_INTEGER32,4_c_size_t,initialized,chosen(persistent),origin, &
+                                   merge(binding_tolerant,binding_strict,chosen(tolerant)))
+  end function
+
+  ! Whether an array that is empty or not, contiguous or not, can be bound. Nothing of an empty array or of
+  ! a strided section can be kept: a tolerant binding hears so, and any other may not ask for a section.
+  function bindable(empty, contiguous, tolerant)
+    logical, intent(in) :: empty, contiguous
+    logical, optional, intent(in) :: tolerant
+    logical :: bindable
+    if (chosen(tolerant)) then
+      bindable=contiguous .and. .not. empty
+    else if (contiguous) then
+      bindable=.true.
     else
-      handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
-                                   FORT_SCOPE_INTEGER32,4_c_size_t,initialized,saved,origin)
+      error stop 'a strided array section cannot be kept on the device'
     endif
+  end function
+
+  ! Whether an option is given and set.
+  pure function chosen(option)
+    logical, optional, intent(in) :: option
+    logical :: chosen
+    chosen=.false.
+    if (present(option)) chosen=option
   end function
 
   ! The handles of the kept storage that shares memory with these values:
@@ -698,13 +699,10 @@ contains
     class(resident_domain), intent(in) :: self
     integer(c_int64_t), intent(in) :: address, count
     logical, allocatable :: shares(:)
-    integer(c_int64_t) :: first, bytes
     integer :: i
     allocate(shares(size(self%storage)))
     do i=1,size(self%storage)
-      first=self%storage(i)%identity
-      bytes=int(self%storage(i)%element_bytes,c_int64_t)
-      shares(i)=address < first+int(product(self%storage(i)%extents),c_int64_t)*bytes .and. first < address+count*bytes
+      shares(i)=shares_memory(self%storage(i),address,count*int(self%storage(i)%element_bytes,c_int64_t))
     enddo
   end function
 
@@ -792,7 +790,6 @@ contains
     character(*), optional, intent(in) :: origin
     logical, allocatable :: shares(:)
     integer(c_intptr_t) :: apart
-    character(len=96) :: place
     integer :: i
     allocate(shares(size(self%mirrors)))
     do i=1,size(self%mirrors)
@@ -807,24 +804,17 @@ contains
       end associate
     enddo
     if (.not. any(shares)) return
-    place='unknown'
-    if (present(origin)) place=origin
-    if (.not. allocated(self%declined_origins)) allocate(self%declined_origins(0))
-    if (.not. any(self%declined_origins == place)) then
-      ! Two places that bind one field in two ways pay for its way to the host and back each time one
-      ! follows the other: say so once.
-      self%declined_origins=[self%declined_origins,place]
-      write(error_unit,'(a,a,a)') 'Resident field is kept on the device anew as it is bound at ',trim(place), &
-        '; what was kept of its values in another way came back to the host.'
-    endif
+    ! Two places that bind one field in two ways pay for its way to the host and back each time one
+    ! follows the other: say so once.
+    if (first_report(self,origin)) write(error_unit,'(a,a,a)') &
+      'Resident field is kept on the device anew as it is bound at ',trim(place_of(origin)), &
+      '; what was kept of its values in another way came back to the host.'
     do i=1,size(shares)
       if (.not. shares(i)) cycle
       call self%observe([self%mirrors(i)%handle])
       call resident_require(fort_scope_unregister(self%context,self%mirrors(i)%handle))
       self%storage=pack(self%storage,self%storage%handle /= self%mirrors(i)%handle)
-      if (associated(self%mirrors(i)%integers)) deallocate(self%mirrors(i)%integers)
-      if (associated(self%mirrors(i)%singles)) deallocate(self%mirrors(i)%singles)
-      if (associated(self%mirrors(i)%doubles)) deallocate(self%mirrors(i)%doubles)
+      call free_copy(self%mirrors(i))
     enddo
     self%mirrors=pack(self%mirrors,.not. shares)
   end subroutine
@@ -880,7 +870,6 @@ contains
     ! Memory one binding may set aside while it looks for a block no registration covers.
     integer(c_size_t), parameter :: avoided_limit=1073741824_c_size_t
     integer(c_size_t) :: set_aside
-    logical :: collision
     integer :: i
     if (.not. self%active) error stop 'field binding outside a storage epoch'
     each=1
@@ -922,12 +911,12 @@ contains
       call copy_field(item,.true.)
       if (present(extent)) then
         item%handle=self%register_storage(mirror_address(item),[each,count],[1_c_int64_t,1_c_int64_t], &
-                                          element_type,one,.true.,.false.,origin,collision)
+                                          element_type,one,.true.,.false.,origin,binding_probe)
       else
         item%handle=self%register_storage(mirror_address(item),[count],[1_c_int64_t],element_type,one, &
-                                          .true.,.false.,origin,collision)
+                                          .true.,.false.,origin,binding_probe)
       endif
-      if (.not. collision) exit
+      if (item%handle /= 0) exit
       ! The allocator returned memory that is still registered for an array its
       ! owner has freed. The copy is the domain's own, so it can live anywhere:
       ! keep this block out of circulation and take another.
@@ -1030,25 +1019,10 @@ contains
     enddo
   end subroutine
 
-  subroutine release_real32(self, values)
+  ! The array is about to go and its values are dead: what the domain keeps of its memory goes with it.
+  subroutine release(self, values)
     class(resident_domain), intent(inout) :: self
-    real(c_float), target, intent(in) :: values(..)
-    if (.not. self%active) return
-    if (size(values)==0) return
-    call retire_storage(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t))
-  end subroutine
-
-  subroutine release_real64(self, values)
-    class(resident_domain), intent(inout) :: self
-    real(c_double), target, intent(in) :: values(..)
-    if (.not. self%active) return
-    if (size(values)==0) return
-    call retire_storage(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t))
-  end subroutine
-
-  subroutine release_integer32(self, values)
-    class(resident_domain), intent(inout) :: self
-    integer(c_int32_t), target, intent(in) :: values(..)
+    type(*), target, intent(in) :: values(..)
     if (.not. self%active) return
     if (size(values)==0) return
     call retire_storage(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t))
@@ -1069,146 +1043,78 @@ contains
     self%storage=pack(self%storage,.not. shares)
   end subroutine
 
-  subroutine acquire_work_real32_3(self,site,lower,upper,values)
-    class(resident_domain), intent(inout) :: self
-    integer(c_int64_t), intent(in) :: site
-    integer, intent(in) :: lower(3),upper(3)
-    real(c_float), pointer, contiguous, intent(out) :: values(:,:,:)
-    type(work_real32_3_slot) :: slot
-    integer :: i
-    if (.not.self%active.or.site==0) error stop 'workspace outside a checked epoch'
-    if (any(upper<lower)) error stop 'empty workspace must be skipped by its reached caller'
-    if (.not.allocated(self%work3_f32)) allocate(self%work3_f32(0))
-    do i=1,size(self%work3_f32)
-      if (self%work3_f32(i)%site/=site) cycle
-      if (any(lbound(self%work3_f32(i)%values)/=lower).or.any(ubound(self%work3_f32(i)%values)/=upper)) cycle
-      ! Another call that is still under way, of a recursive procedure, has this one.
-      if (self%work3_f32(i)%borrowed) cycle
-      ! An earlier invocation may still read this allocation on the device. Its
-      ! values are dead; they stay until this invocation's writes replace them
-      ! in queue order, so that reusing a slot does not submit the queue.
-      call resident_require(fort_scope_recycle_v1(self%context,self%work3_f32(i)%handle))
-      self%work3_f32(i)%borrowed=.true.
-      values=>self%work3_f32(i)%values
-      return
-    enddo
-    slot%site=site
-    allocate(slot%values(lower(1):upper(1),lower(2):upper(2),lower(3):upper(3)))
-    slot%handle=self%bind_real32(slot%values,lower,.false.,persistent=.true.)
-    slot%borrowed=.true.
-    self%work3_f32=[self%work3_f32,slot]
-    values=>slot%values
-  end subroutine
-
-  subroutine release_work_real32_3(self,site,values)
-    class(resident_domain), intent(inout) :: self
-    integer(c_int64_t), intent(in) :: site
-    real(c_float), pointer, contiguous, intent(inout) :: values(:,:,:)
-    integer :: i
-    if (.not.self%active.or..not.associated(values).or..not.allocated(self%work3_f32)) &
-      error stop 'invalid compiler workspace release'
-    do i=1,size(self%work3_f32)
-      if (self%work3_f32(i)%site/=site) cycle
-      if (.not.associated(values,self%work3_f32(i)%values)) cycle
-      if (.not.self%work3_f32(i)%borrowed) error stop 'compiler workspace released twice'
-      self%work3_f32(i)%borrowed=.false.
-      nullify(values)
-      return
-    enddo
-    error stop 'foreign compiler workspace release'
-  end subroutine
-
-  subroutine acquire_work_real64_3(self,site,lower,upper,values)
-    class(resident_domain), intent(inout) :: self
-    integer(c_int64_t), intent(in) :: site
-    integer, intent(in) :: lower(3),upper(3)
-    real(c_double), pointer, contiguous, intent(out) :: values(:,:,:)
-    type(work_real64_3_slot) :: slot
-    integer :: i
-    if (.not.self%active.or.site==0) error stop 'workspace outside a checked epoch'
-    if (any(upper<lower)) error stop 'empty workspace must be skipped by its reached caller'
-    if (.not.allocated(self%work3)) allocate(self%work3(0))
-    do i=1,size(self%work3)
-      if (self%work3(i)%site/=site) cycle
-      if (any(lbound(self%work3(i)%values)/=lower).or.any(ubound(self%work3(i)%values)/=upper)) cycle
-      if (self%work3(i)%borrowed) cycle
-      ! An earlier invocation may still read this allocation on the device. Its
-      ! values are dead; they stay until this invocation's writes replace them
-      ! in queue order, so that reusing a slot does not submit the queue.
-      call resident_require(fort_scope_recycle_v1(self%context,self%work3(i)%handle))
-      self%work3(i)%borrowed=.true.
-      values=>self%work3(i)%values
-      return
-    enddo
-    slot%site=site
-    allocate(slot%values(lower(1):upper(1),lower(2):upper(2),lower(3):upper(3)))
-    slot%handle=self%bind_real64(slot%values,lower,.false.,persistent=.true.)
-    slot%borrowed=.true.
-    self%work3=[self%work3,slot]
-    values=>slot%values
-  end subroutine
-
-  subroutine release_work_real64_3(self,site,values)
-    class(resident_domain), intent(inout) :: self
-    integer(c_int64_t), intent(in) :: site
-    real(c_double), pointer, contiguous, intent(inout) :: values(:,:,:)
-    integer :: i
-    if (.not.self%active.or..not.associated(values).or..not.allocated(self%work3)) &
-      error stop 'invalid compiler workspace release'
-    do i=1,size(self%work3)
-      if (self%work3(i)%site/=site) cycle
-      if (.not.associated(values,self%work3(i)%values)) cycle
-      if (.not.self%work3(i)%borrowed) error stop 'compiler workspace released twice'
-      self%work3(i)%borrowed=.false.
-      nullify(values)
-      return
-    enddo
-    error stop 'foreign compiler workspace release'
-  end subroutine
-
   ! A temporary array of a procedure, in place of its ALLOCATE: storage that
   ! stays from one call to the next while values are kept on the device, so
   ! that a call neither allocates on the device nor waits for the queue when
   ! it is through, and an ordinary allocation otherwise. site names the place
   ! in the source; each shape asked for there has storage of its own.
+  !
+  ! In place of the DEALLOCATE of such an array stands work_done: lent storage
+  ! goes back to the domain with its values dead, anything else is deallocated.
+  !
+  ! There is one pair of procedures for each type the domain lends: REAL of both kinds, and INTEGER, such as
+  ! the ones and zeros a LOGICAL work array is kept as.
   subroutine work_real32_3(self,site,lower,upper,values)
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: site
-    integer, intent(in) :: lower(3),upper(3)
+    integer, intent(in) :: lower(work_rank),upper(work_rank)
     real(c_float), pointer, contiguous, intent(out) :: values(:,:,:)
+    real(c_float), pointer, contiguous :: lent(:,:,:)
     if (self%active .and. all(upper>=lower)) then
-      call self%acquire_work_real32_3(site,lower,upper,values)
+      call c_f_pointer(lent_storage(self,site,lower,upper,FORT_SCOPE_REAL32,4_c_size_t),lent,upper-lower+1)
+      values(lower(1):,lower(2):,lower(3):)=>lent
     else
       allocate(values(lower(1):upper(1),lower(2):upper(2),lower(3):upper(3)))
     endif
   end subroutine
 
-  ! In place of the DEALLOCATE of such an array: lent storage goes back to
-  ! the domain with its values dead, anything else is deallocated.
   subroutine work_done_real32_3(self,values)
     class(resident_domain), intent(inout) :: self
     real(c_float), pointer, contiguous, intent(inout) :: values(:,:,:)
-    integer :: i
-    if (allocated(self%work3_f32)) then
-      do i=1,size(self%work3_f32)
-        if (.not.associated(values,self%work3_f32(i)%values)) cycle
-        self%work3_f32(i)%borrowed=.false.
-        nullify(values)
-        return
-      enddo
+    integer :: slot
+    slot=0
+    if (associated(values)) then
+      if (size(values)>0) slot=lent_slot(self,c_loc(values),shape(values))
     endif
-    deallocate(values)
+    if (slot>0) then
+      self%work_slots(slot)%borrowed=.false.
+      nullify(values)
+    else
+      deallocate(values)
+    endif
   end subroutine
 
-  ! A temporary array of a procedure, in place of its ALLOCATE: storage that
-  ! stays from one call to the next while values are kept on the device, so
-  ! that a call neither allocates on the device nor waits for the queue when
-  ! it is through, and an ordinary allocation otherwise. site names the place
-  ! in the source; each shape asked for there has storage of its own.
+  ! The storage of a site for one call, as work gives it while values are kept on the device.
+  subroutine acquire_work_real64_3(self,site,lower,upper,values)
+    class(resident_domain), intent(inout) :: self
+    integer(c_int64_t), intent(in) :: site
+    integer, intent(in) :: lower(work_rank),upper(work_rank)
+    real(c_double), pointer, contiguous, intent(out) :: values(:,:,:)
+    real(c_double), pointer, contiguous :: lent(:,:,:)
+    call c_f_pointer(lent_storage(self,site,lower,upper,FORT_SCOPE_REAL64,8_c_size_t),lent,upper-lower+1)
+    values(lower(1):,lower(2):,lower(3):)=>lent
+  end subroutine
+
+  ! The storage goes back to the domain, which checks that it lent it at that site.
+  subroutine release_work_real64_3(self,site,values)
+    class(resident_domain), intent(inout) :: self
+    integer(c_int64_t), intent(in) :: site
+    real(c_double), pointer, contiguous, intent(inout) :: values(:,:,:)
+    integer :: slot
+    if (.not.self%active.or..not.associated(values)) error stop 'invalid compiler workspace release'
+    if (.not.lends(self,FORT_SCOPE_REAL64)) error stop 'invalid compiler workspace release'
+    slot=0
+    if (size(values)>0) slot=lent_slot(self,c_loc(values),shape(values),site)
+    if (slot==0) error stop 'foreign compiler workspace release'
+    if (.not.self%work_slots(slot)%borrowed) error stop 'compiler workspace released twice'
+    self%work_slots(slot)%borrowed=.false.
+    nullify(values)
+  end subroutine
+
   subroutine work_real64_3(self,site,lower,upper,values)
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: site
-    integer, intent(in) :: lower(3),upper(3)
+    integer, intent(in) :: lower(work_rank),upper(work_rank)
     real(c_double), pointer, contiguous, intent(out) :: values(:,:,:)
     if (self%active .and. all(upper>=lower)) then
       call self%acquire_work_real64_3(site,lower,upper,values)
@@ -1217,70 +1123,117 @@ contains
     endif
   end subroutine
 
-  ! In place of the DEALLOCATE of such an array: lent storage goes back to
-  ! the domain with its values dead, anything else is deallocated.
   subroutine work_done_real64_3(self,values)
     class(resident_domain), intent(inout) :: self
     real(c_double), pointer, contiguous, intent(inout) :: values(:,:,:)
-    integer :: i
-    if (allocated(self%work3)) then
-      do i=1,size(self%work3)
-        if (.not.associated(values,self%work3(i)%values)) cycle
-        self%work3(i)%borrowed=.false.
-        nullify(values)
-        return
-      enddo
+    integer :: slot
+    slot=0
+    if (associated(values)) then
+      if (size(values)>0) slot=lent_slot(self,c_loc(values),shape(values))
     endif
-    deallocate(values)
+    if (slot>0) then
+      self%work_slots(slot)%borrowed=.false.
+      nullify(values)
+    else
+      deallocate(values)
+    endif
   end subroutine
 
-  ! The same for a temporary INTEGER array, such as the ones and zeros a LOGICAL work array is kept as.
   subroutine work_integer32_3(self,site,lower,upper,values)
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: site
-    integer, intent(in) :: lower(3),upper(3)
+    integer, intent(in) :: lower(work_rank),upper(work_rank)
     integer(c_int), pointer, contiguous, intent(out) :: values(:,:,:)
-    type(work_integer32_3_slot) :: slot
-    integer :: i
-    if (.not.(self%active .and. all(upper>=lower))) then
+    integer(c_int), pointer, contiguous :: lent(:,:,:)
+    if (self%active .and. all(upper>=lower)) then
+      call c_f_pointer(lent_storage(self,site,lower,upper,FORT_SCOPE_INTEGER32,4_c_size_t),lent,upper-lower+1)
+      values(lower(1):,lower(2):,lower(3):)=>lent
+    else
       allocate(values(lower(1):upper(1),lower(2):upper(2),lower(3):upper(3)))
-      return
     endif
-    if (site==0) error stop 'workspace outside a checked epoch'
-    if (.not.allocated(self%work3_i32)) allocate(self%work3_i32(0))
-    do i=1,size(self%work3_i32)
-      if (self%work3_i32(i)%site/=site) cycle
-      if (any(lbound(self%work3_i32(i)%values)/=lower).or.any(ubound(self%work3_i32(i)%values)/=upper)) cycle
-      ! Another call that is still under way, of a recursive procedure, has this one.
-      if (self%work3_i32(i)%borrowed) cycle
-      ! Its values are dead; they stay until this invocation's writes replace them in queue order.
-      call resident_require(fort_scope_recycle_v1(self%context,self%work3_i32(i)%handle))
-      self%work3_i32(i)%borrowed=.true.
-      values=>self%work3_i32(i)%values
-      return
-    enddo
-    slot%site=site
-    allocate(slot%values(lower(1):upper(1),lower(2):upper(2),lower(3):upper(3)))
-    slot%handle=self%bind_integer32(slot%values,lower,.false.,persistent=.true.)
-    slot%borrowed=.true.
-    self%work3_i32=[self%work3_i32,slot]
-    values=>slot%values
   end subroutine
 
   subroutine work_done_integer32_3(self,values)
     class(resident_domain), intent(inout) :: self
     integer(c_int), pointer, contiguous, intent(inout) :: values(:,:,:)
+    integer :: slot
+    slot=0
+    if (associated(values)) then
+      if (size(values)>0) slot=lent_slot(self,c_loc(values),shape(values))
+    endif
+    if (slot>0) then
+      self%work_slots(slot)%borrowed=.false.
+      nullify(values)
+    else
+      deallocate(values)
+    endif
+  end subroutine
+
+  ! The storage the domain lends a site for one call: that of a slot of the site with these bounds and
+  ! elements that no call has, or of a new one.
+  function lent_storage(self, site, lower, upper, element_type, element_bytes) result(storage)
+    class(resident_domain), intent(inout) :: self
+    integer(c_int64_t), intent(in) :: site
+    integer, intent(in) :: lower(work_rank),upper(work_rank)
+    integer(c_int), intent(in) :: element_type
+    integer(c_size_t), intent(in) :: element_bytes
+    type(c_ptr) :: storage
+    type(work_slot) :: slot
+    integer(c_size_t) :: extents(work_rank)
     integer :: i
-    if (allocated(self%work3_i32)) then
-      do i=1,size(self%work3_i32)
-        if (.not.associated(values,self%work3_i32(i)%values)) cycle
-        self%work3_i32(i)%borrowed=.false.
-        nullify(values)
-        return
+    if (.not.self%active.or.site==0) error stop 'workspace outside a checked epoch'
+    if (any(upper<lower)) error stop 'empty workspace must be skipped by its reached caller'
+    if (.not.allocated(self%work_slots)) allocate(self%work_slots(0))
+    do i=1,size(self%work_slots)
+      if (self%work_slots(i)%site/=site.or.self%work_slots(i)%element_type/=element_type) cycle
+      if (any(self%work_slots(i)%lower/=lower).or.any(self%work_slots(i)%upper/=upper)) cycle
+      ! Another call that is still under way, of a recursive procedure, has this one.
+      if (self%work_slots(i)%borrowed) cycle
+      ! An earlier invocation may still read this allocation on the device. Its
+      ! values are dead; they stay until this invocation's writes replace them
+      ! in queue order, so that reusing a slot does not submit the queue.
+      call resident_require(fort_scope_recycle_v1(self%context,self%work_slots(i)%handle))
+      self%work_slots(i)%borrowed=.true.
+      storage=c_loc(self%work_slots(i)%words)
+      return
+    enddo
+    extents=int(upper-lower+1,c_size_t)
+    slot%site=site; slot%element_type=element_type; slot%lower=lower; slot%upper=upper
+    allocate(slot%words((product(extents)*element_bytes+word_bytes-1)/word_bytes))
+    storage=c_loc(slot%words)
+    slot%handle=self%register_storage(storage,extents,int(lower,c_int64_t),element_type,element_bytes,.false.,.true.)
+    slot%borrowed=.true.
+    self%work_slots=[self%work_slots,slot]
+  end function
+
+  ! The slot whose storage is at that address with that shape, of that site if one is named; 0 if the
+  ! domain lent no such storage.
+  function lent_slot(self, storage, extents, site) result(slot)
+    class(resident_domain), intent(in) :: self
+    type(c_ptr), intent(in) :: storage
+    integer, intent(in) :: extents(work_rank)
+    integer(c_int64_t), optional, intent(in) :: site
+    integer :: slot
+    if (allocated(self%work_slots)) then
+      do slot=1,size(self%work_slots)
+        if (present(site)) then
+          if (self%work_slots(slot)%site/=site) cycle
+        endif
+        if (.not.c_associated(storage,c_loc(self%work_slots(slot)%words))) cycle
+        if (all(self%work_slots(slot)%upper-self%work_slots(slot)%lower+1==extents)) return
       enddo
     endif
-    deallocate(values)
-  end subroutine
+    slot=0
+  end function
+
+  ! Whether the domain has lent storage with elements of that type.
+  function lends(self, element_type)
+    class(resident_domain), intent(in) :: self
+    integer(c_int), intent(in) :: element_type
+    logical :: lends
+    lends=.false.
+    if (allocated(self%work_slots)) lends=any(self%work_slots%element_type==element_type)
+  end function
 
   subroutine publish(self)
     class(resident_domain), intent(inout) :: self
@@ -1306,20 +1259,23 @@ contains
     type(field_mirror), allocatable, intent(inout) :: mirrors(:)
     integer :: i
     do i=1,size(mirrors)
-      if (associated(mirrors(i)%integers)) deallocate(mirrors(i)%integers)
-      if (associated(mirrors(i)%singles)) deallocate(mirrors(i)%singles)
-      if (associated(mirrors(i)%doubles)) deallocate(mirrors(i)%doubles)
+      call free_copy(mirrors(i))
     enddo
     deallocate(mirrors)
   end subroutine
 
+  ! The memory of one field copy goes back; the copy is of one of the three types.
+  subroutine free_copy(mirror)
+    type(field_mirror), intent(inout) :: mirror
+    if (associated(mirror%integers)) deallocate(mirror%integers)
+    if (associated(mirror%singles)) deallocate(mirror%singles)
+    if (associated(mirror%doubles)) deallocate(mirror%doubles)
+  end subroutine
+
   subroutine end_epoch(self)
     class(resident_domain), intent(inout) :: self
-    if (allocated(self%work3_f32)) then
-      if (any(self%work3_f32%borrowed)) error stop 'unmanaged return with borrowed workspace'
-    endif
-    if (allocated(self%work3)) then
-      if (any(self%work3%borrowed)) error stop 'unmanaged return with borrowed workspace'
+    if (allocated(self%work_slots)) then
+      if (any(self%work_slots%borrowed)) error stop 'unmanaged return with borrowed workspace'
     endif
     call self%publish()
     self%active=.false.
@@ -1341,31 +1297,20 @@ contains
       enddo
       deallocate(self%hooks)
     endif
-    if (allocated(self%work3_f32)) then
-      do i=1,size(self%work3_f32)
-        call resident_require(fort_scope_discard_v1(self%context,self%work3_f32(i)%handle))
-      enddo
-    endif
-    if (allocated(self%work3)) then
-      do i=1,size(self%work3)
+    if (allocated(self%work_slots)) then
+      do i=1,size(self%work_slots)
         ! Private work values are dead, including any pending final writes.
         ! Domain close then waits for their queued users before freeing storage.
-        call resident_require(fort_scope_discard_v1(self%context,self%work3(i)%handle))
+        call resident_require(fort_scope_discard_v1(self%context,self%work_slots(i)%handle))
       enddo
     endif
     call resident_require(fort_scope_close(self%context))
     call resident_require(fort_scope_domain_close_v1(self%domain))
-    if (allocated(self%work3_f32)) then
-      do i=1,size(self%work3_f32)
-        deallocate(self%work3_f32(i)%values)
+    if (allocated(self%work_slots)) then
+      do i=1,size(self%work_slots)
+        deallocate(self%work_slots(i)%words)
       enddo
-      deallocate(self%work3_f32)
-    endif
-    if (allocated(self%work3)) then
-      do i=1,size(self%work3)
-        deallocate(self%work3(i)%values)
-      enddo
-      deallocate(self%work3)
+      deallocate(self%work_slots)
     endif
     self%context=0; self%domain=0
     if (allocated(self%storage)) deallocate(self%storage)
