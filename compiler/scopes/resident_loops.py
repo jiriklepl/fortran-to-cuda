@@ -267,7 +267,7 @@ def _over_parts(facts: ExportFacts, routine: Routine, loop: Base, variable: str)
             continue
         subscripts = children_of(reference.items[1])
         if kind_of(subscripts[0]) == "Subscript_Triplet" and kind_of(subscripts[-1]) != "Subscript_Triplet" \
-                and named(subscripts[-1]) and whole_part(binding, reference) \
+                and named(subscripts[-1]) and whole_part(analysis, routine.scope, binding, reference) \
                 and is_handed(analysis, routine, reference):
             found = True
             break

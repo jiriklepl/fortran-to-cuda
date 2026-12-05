@@ -92,3 +92,37 @@ def test_an_array_is_bound_whole_where_a_function_of_the_nests_names_it(tmp_path
     sources = procedure(text, "sources")
     assert "resident%bind_real64(tracer,lbound(tracer),.true." in sources
     assert "fort_part" not in sources
+
+
+def test_a_part_handed_on_is_one_plane_and_not_the_planes_an_array_of_indices_names(tmp_path):
+    from fparser.two.Fortran2003 import Call_Stmt, Part_Ref
+    from fparser.two.utils import walk
+
+    from compiler.frontend.source_effects import SourceEffects
+    from compiler.scopes.resident_parts import whole_part
+
+    source = tmp_path / "planes.f90"
+    source.write_text("""module planes
+real(8), allocatable :: a(:, :, :)
+integer :: cells(2), one
+contains
+subroutine show(p)
+real(8), intent(in) :: p(:, :, :)
+print *, sum(p)
+end subroutine
+subroutine s()
+call show(a(:, :, one))
+call show(a(:, :, cells(one)))
+call show(a(:, :, cells))
+call show(a(:, :, [1, 2]))
+call show(a(:, :, abs(cells)))
+end subroutine
+end module
+""")
+    analysis = SourceEffects([source])
+    routine = analysis.routines["planes::s"]
+    binding = analysis._binding(routine.scope, "a")
+    handed = [whole_part(analysis, routine.scope, binding, walk(call, Part_Ref)[0])
+              for call in walk(routine.execution, Call_Stmt)]
+    # An index that is an array, or an expression of one, names a copy of several planes.
+    assert handed == [True, True, False, False, False]

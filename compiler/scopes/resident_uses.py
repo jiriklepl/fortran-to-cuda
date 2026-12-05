@@ -232,7 +232,8 @@ class _ArrayUses:
             if kind_of(value) == "Name":
                 self.passed.add(id(value))
             elif kind_of(value) == "Part_Ref" and kind_of(value.items[0]) == "Name" and whole_part(
-                    self.analysis._binding(self.routine.scope, value.items[0]), value):
+                    self.analysis, self.routine.scope, self.analysis._binding(self.routine.scope, value.items[0]),
+                    value):
                 self.passed.add(id(value.items[0]))
 
     def _moves_allocation(self, call: Base) -> bool:

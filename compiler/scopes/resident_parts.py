@@ -13,7 +13,7 @@ from copy import copy
 from fparser.two.Fortran2003 import Name, Part_Ref
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.source_effects import Binding, PartRecord, Routine, SourceEffects
+from compiler.frontend.source_effects import Binding, PartRecord, Routine, Scope, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.scopes.numerical import NUMERIC_TYPES
 from compiler.scopes.resident_facts import ExportFacts
@@ -34,14 +34,15 @@ from compiler.scopes.resident_tree_edits import TreeEdits, with_replaced
 PART_NAME = GENERATED + "part_"
 
 
-def whole_part(binding: Binding | None, reference: Base) -> bool:
+def whole_part(analysis: SourceEffects, scope: Scope, binding: Binding | None, reference: Base) -> bool:
     """Whether a section is a part of an array that stands in memory as an array of its own.
 
     All of the leading dimensions and one index in each of the others, of an
     array that is contiguous itself: one field of several, or one plane. A
     procedure is handed such a part as it is handed an array, with no copy
     made where the call stands. All of every dimension (``a(:,:,:)``) is the
-    array, contiguous or not.
+    array, contiguous or not. An index is one value: ``a(:, :, cells)`` with
+    an array ``cells`` of the scope is a copy of the planes it names.
     """
     if binding is None or not binding.rank:
         return False
@@ -52,8 +53,20 @@ def whole_part(binding: Binding | None, reference: Base) -> bool:
     if not binding.contiguous:
         return False
     leading = whole.index(False) if False in whole else len(whole)
-    return leading > 0 and not any(whole[leading:]) and not any(
-        kind_of(item) == "Subscript_Triplet" for item in subscripts[leading:])
+    return leading > 0 and not any(whole[leading:]) and all(
+        _one_value(analysis, scope, item) for item in subscripts[leading:])
+
+
+def _one_value(analysis: SourceEffects, scope: Scope, subscript: Base) -> bool:
+    """Whether a subscript is one index: no section, array constructor or array named whole stands in it."""
+    for node in walk(subscript):
+        kind = kind_of(node)
+        if kind in {"Subscript_Triplet", "Array_Constructor"}:
+            return False
+        if kind == "Name" and not (kind_of(node.parent) == "Part_Ref" and node.parent.items[0] is node) \
+                and (binding := analysis._binding(scope, node)) is not None and binding.rank:
+            return False
+    return True
 
 
 def is_handed(analysis: SourceEffects, routine: Routine, reference: Base) -> bool:
@@ -98,7 +111,7 @@ def handed_parts(facts: ExportFacts, routine: Routine) -> set[str]:
                     kind_of(part) == "Subscript_Triplet" for part in parts[:-1]):
                 continue
             binding = analysis._binding(owner.scope, value.items[0])
-            if binding is not None and len(parts) == binding.rank and whole_part(binding, value) \
+            if binding is not None and len(parts) == binding.rank and whole_part(analysis, owner.scope, binding, value) \
                     and is_handed(analysis, owner, value):
                 found.add(binding.root)
     known[top] = found
