@@ -44,7 +44,7 @@ from compiler.scopes.resident_records import RetriedExport, Temporary
 from compiler.scopes.resident_temporaries import _paired, _temporaries
 
 __all__ = ["_BoundProcedures", "_paired", "_temporaries", "compile_resident_entries", "compile_resident_entry",
-           "compiling_pool", "export_resident_entries", "followed_procedures", "host_statement_id",
+           "compiling_pool", "export_resident_entries", "followed_procedures", "host_statement_id", "reached_procedures",
            "pass_scalars_by_value"]
 
 # A main program, or a procedure inside one, as a selection names it: the program is the first group.
@@ -52,6 +52,46 @@ _PROGRAM = re.compile(r"(\$program::[a-z][a-z0-9_]*)(?:::|$)")
 _PROGRAM_STATEMENT = re.compile(r"(?im)^[ \t]*program[ \t]+([a-z]\w*)")
 # The start of the issue by which the analysis keeps a main program from being exported.
 _PROGRAM_FRAME = "original program frame"
+
+
+def _programs(procedures: Iterable[str]) -> tuple[str, ...]:
+    """The main programs that ``procedures`` name, or name a procedure inside of."""
+    return tuple(sorted({match.group(1) for name in procedures if (match := _PROGRAM.match(name.lower()))}))
+
+
+def _analysis(paths: Sequence[Path], programs: Sequence[str]) -> SourceEffects:
+    """The analysis of the sources that an export looks at the procedures of, with ``programs`` as procedures.
+
+    A main program is analysed as a procedure only when it, or a procedure inside it, is asked for by name.
+    """
+    analysis = SourceEffects(paths, program_roots=tuple(programs))
+    analysis.element_fields = True
+    # The body of a module function holds loop nests like any subroutine's.
+    for name, routine in analysis.numerical_helpers.items():
+        if routine.source_kind == "function" and name not in analysis.routines:
+            analysis.routines[name] = routine
+    # So does the body of a main program that was asked for. Its variables live as long as the run, like a
+    # module's; the analysis keeps a program frame for call ownership only until it is selected here.
+    for name in programs:
+        routine = analysis.routines.get(name)
+        if routine is not None:
+            routine.issues[:] = [issue for issue in routine.issues if not issue.startswith(_PROGRAM_FRAME)]
+            # A scalar of the frame is working storage of its nests like a procedure's local: nothing
+            # returns to find it changed, and a later read in the frame is seen by the liveness check.
+            for binding in routine.scope.bindings.values():
+                if not binding.rank:
+                    binding.attributes = binding.attributes - {"save"}
+    return analysis
+
+
+def reached_procedures(paths: Iterable[Path], roots: Sequence[str]) -> list[str]:
+    """The procedures that ``roots`` reach by calls whose statements an export of the roots would look at.
+
+    Those are the procedures it would follow (see ``followed_procedures``), by qualified name: the code that
+    runs where the roots' entries run, wherever it stands.
+    """
+    analysis = _analysis(tuple(paths), _programs(roots))
+    return followed_procedures(ExportFacts(analysis), _resolve_procedures(analysis, roots)).followed
 
 
 def _program_names(paths: Iterable[Path]) -> set[str]:
@@ -116,33 +156,13 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
     ``compile_resident_entries``). An entry that such a loop shares with other
     nests is marked the same way, with each of its nests as the alternative.
     """
-    # A selected procedure can be long, the more so with calls replaced by their statements; the
-    # default bound on statements per procedure is sized for proofs this export does not ask for.
-    # A main program is analysed as a procedure only when it, or a procedure inside it, is asked for by name.
     paths = tuple(paths)
     stays = stays or Stays()
-    programs = tuple(sorted({match.group(1) for name in procedures or ()
-                             if (match := _PROGRAM.match(name.lower()))}))
+    programs = _programs(procedures or ())
     if follow and (stays.entering or stays.staying):
         # A stay that outlasts its procedure goes on in the callers, up to the main program, which may open one.
         programs = tuple(sorted({*programs, *_program_names(paths)}))
-    analysis = SourceEffects(paths, program_roots=programs)
-    analysis.element_fields = True
-    # The body of a module function holds loop nests like any subroutine's.
-    for name, routine in analysis.numerical_helpers.items():
-        if routine.source_kind == "function" and name not in analysis.routines:
-            analysis.routines[name] = routine
-    # So does the body of a main program that was asked for. Its variables live as long as the run, like a
-    # module's; the analysis keeps a program frame for call ownership only until it is selected here.
-    for name in programs:
-        routine = analysis.routines.get(name)
-        if routine is not None:
-            routine.issues[:] = [issue for issue in routine.issues if not issue.startswith(_PROGRAM_FRAME)]
-            # A scalar of the frame is working storage of its nests like a procedure's local: nothing
-            # returns to find it changed, and a later read in the frame is seen by the liveness check.
-            for binding in routine.scope.bindings.values():
-                if not binding.rank:
-                    binding.attributes = binding.attributes - {"save"}
+    analysis = _analysis(paths, programs)
     directory.mkdir(parents=True, exist_ok=False)
     facts = ExportFacts(analysis)
     resolved_procedures = _resolve_procedures(analysis, procedures)

@@ -43,6 +43,7 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
     host_statement_id,
     pass_scalars_by_value,
+    reached_procedures,
 )
 from compiler.scopes.resident_splice import bound_fields, bound_resources, may_be_kept, splice_resident_entries
 
@@ -54,6 +55,8 @@ EditedTexts = Mapping[Path | str, str] | Mapping[Path, str] | Mapping[str, str]
 # entries, the sources with the entry calls, the resident sources, and its record.
 CONFIGURED, REWRITTEN, EXTRACTED, SPLICED, SOURCES = "configured", "rewritten", "extracted", "spliced", "sources"
 VALUES, ENTRIES = "values", "entries"
+# Where a selection that reaches from procedures is configured once with those alone, to find what they reach.
+REACH = "reach"
 PREPARED = "prepared.json"
 # The packages of entries that the written sources call, as the preparation settled them.
 PACKAGES = "packages.json"
@@ -162,7 +165,11 @@ class Selection:
     ``minimum_nests`` is the number of source loop nests that must end up
     compiled; fewer is an error, so lost coverage is not silent. With
     ``native_rejections`` off, a nest the compiler rejects is left exactly as
-    it is, for code the activation condition makes unreachable.
+    it is, for code the activation condition makes unreachable. ``reach``
+    names procedures that are selected with all they reach by calls where
+    their entries run: what a preparation of them alone would follow (see
+    ``resident_entries.followed_procedures``), so that the selection need not
+    name it.
     """
 
     procedures: tuple[str, ...]
@@ -170,6 +177,7 @@ class Selection:
     assumptions: tuple[Assumption, ...] = ()
     minimum_nests: int = 0
     native_rejections: bool = True
+    reach: tuple[str, ...] = ()
 
     @property
     def selected(self) -> Selected:
@@ -685,6 +693,8 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     project = _qualified_selection(project)
+    if project.selection.reach:
+        project = _with_reached(project, directory, fortran=fortran, jobs=jobs)
     sources = _configured(project, directory, fortran=fortran, jobs=jobs)
     edited: dict[Path, str] = {}
     added: dict[str, str] = {}
@@ -760,7 +770,22 @@ def _qualified_selection(project: ResidentProject) -> ResidentProject:
     selection = project.selection
     return replace(project, selection=replace(
         selection, procedures=qualified(selection.procedures), inline=qualified(selection.inline),
-        assumptions=tuple(replace(item, procedures=qualified(item.procedures)) for item in selection.assumptions)))
+        assumptions=tuple(replace(item, procedures=qualified(item.procedures)) for item in selection.assumptions),
+        reach=qualified(selection.reach)))
+
+
+def _with_reached(project: ResidentProject, directory: Path, *, fortran: str, jobs: int) -> ResidentProject:
+    """The project with all that the procedures its selection reaches from reach selected as well.
+
+    What they reach is what a preparation of them alone would follow; it is
+    found in the sources configured with them, as their passes see them.
+    """
+    selection = project.selection
+    roots = replace(project, selection=replace(selection, procedures=(*selection.procedures, *selection.reach),
+                                               reach=()))
+    sources = _configured(roots, directory / REACH, fortran=fortran, jobs=jobs)
+    reached = reached_procedures(list(sources.files.values()), selection.reach)
+    return replace(roots, selection=replace(roots.selection, procedures=(*roots.selection.procedures, *reached)))
 
 
 def _configured(project: ResidentProject, directory: Path, *, fortran: str, jobs: int) -> _Sources:

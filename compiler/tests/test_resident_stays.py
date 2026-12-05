@@ -108,3 +108,50 @@ def test_host_code_in_a_stay_opened_by_a_callee_sees_and_leaves_the_newest_value
     output, trace = run("main", FORT_RUNTIME_TRACE="1")
     assert output == run("main-native")[0]
     assert sum(line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")) for line in trace.splitlines()) == 3
+
+
+REACHED = """module grid
+implicit none
+contains
+subroutine smooth(x, n)
+integer, intent(in) :: n
+real(8), intent(inout) :: x(n)
+integer :: i
+do i = 2, n
+  x(i) = x(i) + 0.5d0 * x(i - 1)
+end do
+end subroutine
+subroutine relax(x, n)
+integer, intent(in) :: n
+real(8), intent(inout) :: x(n)
+integer :: i
+do i = 1, n
+  x(i) = 0.25d0 * x(i)
+end do
+call smooth(x, n)
+end subroutine
+subroutine step(x, n)
+integer, intent(in) :: n
+real(8), intent(inout) :: x(n)
+integer :: i
+do i = 1, n
+  x(i) = x(i) + 1
+end do
+call relax(x, n)
+end subroutine
+end module
+"""
+
+
+def test_a_selection_reaches_from_a_procedure_to_all_it_calls(tmp_path):
+    source = tmp_path / "grid.f90"
+    source.write_text(REACHED)
+    named = prepare(ResidentProject((source,), Selection(("grid::step",))), tmp_path / "named",
+                    fortran=required_fortran())
+    reached = prepare(ResidentProject((source,), Selection((), reach=("step",))), tmp_path / "reached",
+                      fortran=required_fortran())
+    # Named alone, step compiles its own nest; relax and smooth are followed, and their nests stay on the host.
+    assert (named["selection"]["entries"], named["followed"]) == (1, ["grid::relax", "grid::smooth"])
+    # Reached from step, relax and what it calls are selected: smooth's carried loop is rejected where it stands.
+    assert (reached["selection"]["entries"], reached["followed"]) == (2, [])
+    assert [item["procedure"] for item in reached["selection"]["rejected"]] == ["grid::smooth"]
