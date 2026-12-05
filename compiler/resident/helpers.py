@@ -66,7 +66,6 @@ import copy
 import math
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from fnmatch import fnmatchcase
 from itertools import product
 from typing import NotRequired, TypedDict
 
@@ -76,10 +75,10 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import children_of, item_span, kind_of, parse_fortran, part_of
 from compiler.resident.procedures import (
     Procedure,
+    Selected,
     declarations_end,
     declarations_of,
     heading_of,
-    holds_selected,
     line_span,
     names_in,
     optional_line_span,
@@ -758,12 +757,12 @@ def _exits_list(statements: Iterable[Base]) -> list[Base]:
     return [leave for item in statements for leave in ([item] if kind_of(item) == "Exit_Stmt" else _exits(item))]
 
 
-def _reached(text: str, patterns: Collection[str]) -> tuple[dict[str, Procedure], set[str]]:
+def _reached(text: str, selected: Selected) -> tuple[dict[str, Procedure], set[str]]:
     """The parsed text, its procedures by qualified name, and those the selected procedures reach by calls."""
     tree = parse_fortran(text)
     scopes = {scope.qualified: scope for scope in procedures_of(tree)}
     reached: set[str] = set()
-    pending = [scope for name, scope in scopes.items() if any(fnmatchcase(name, p) for p in patterns)]
+    pending = [scope for name, scope in scopes.items() if name in selected]
     while pending:
         scope = pending.pop()
         if scope.qualified in reached:
@@ -780,11 +779,11 @@ def _reached(text: str, patterns: Collection[str]) -> tuple[dict[str, Procedure]
     return scopes, reached
 
 
-def _optional_versions(text: str, patterns: Collection[str],
+def _optional_versions(text: str, selected: Selected,
                        versions: dict[tuple[str, frozenset[str]], str]) -> tuple[str, list[VersionRecord]]:
     """One round of copies for calls that leave out optional arguments: the new text and the records."""
     lines = text.splitlines(keepends=True)
-    scopes, reached = _reached(text, patterns)
+    scopes, reached = _reached(text, selected)
     edits: list[_Edit] = []
     records: list[VersionRecord] = []
     for qualified in sorted(reached):
@@ -1209,13 +1208,13 @@ def prepare_helpers(text: str, procedures: Iterable[str]) -> tuple[str, list[Hel
     (``procedure``, ``loop``), each with a ``reason`` instead where the
     rewrite cannot be made.
     """
-    patterns = [pattern.lower() for pattern in procedures]
-    if not holds_selected(text, patterns):
+    selected = Selected.of(procedures)
+    if not selected.may_hold(text):
         return text, []
     by_call: dict[tuple[str, str, tuple[str, ...], bool, str | int], VersionRecord] = {}
     versions: dict[tuple[str, frozenset[str]], str] = {}
     for _round in range(_ROUNDS):
-        text, found = _optional_versions(text, patterns, versions)
+        text, found = _optional_versions(text, selected, versions)
         # A call that stays is seen again in every round, at a line that may have moved.
         by_call.update(((record["caller"], record["callee"], tuple(record["absent"]), "version" in record, record.get(
             "version") or 0), record) for record in found)
@@ -1224,17 +1223,17 @@ def prepare_helpers(text: str, procedures: Iterable[str]) -> tuple[str, list[Hel
     records: list[HelperRecord] = list(by_call.values())
     # The rewrites of a procedure change its own lines only, and do not change what it calls: one procedure is
     # rewritten after the other, and parsed alone again after each rewrite.
-    scopes, reached = _reached(text, patterns)
+    scopes, reached = _reached(text, selected)
     moves: list[tuple[int, int, int]] = []
     for qualified in sorted(reached):
-        selected = any(fnmatchcase(qualified, pattern) for pattern in patterns)
+        own = qualified in selected
         first, last = (_moved(line, moves) for line in line_span(scopes[qualified].node))
         node = scopes[qualified].node if not moves else None
         for _round in range(_ROUNDS):
             lines = text.splitlines(keepends=True)
             if node is None:
                 node = _alone(lines, first, last)
-            edits, record = _rewrite(node, qualified, lines, text, selected)
+            edits, record = _rewrite(node, qualified, lines, text, own)
             if record is not None:
                 records.append(record)
             if not edits:

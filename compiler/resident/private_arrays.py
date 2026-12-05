@@ -61,7 +61,6 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from fnmatch import fnmatchcase
 from typing import NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
@@ -70,11 +69,11 @@ from compiler.frontend.syntax import kind_of, parse_fortran, part_of
 from compiler.resident.procedures import (
     Code,
     Procedure,
+    Selected,
     declarations_end,
     declarations_of,
     dummy_names,
     heading_of,
-    holds_selected,
     line_span,
     names_in,
     normalized,
@@ -241,10 +240,10 @@ def _stable(text: str, names: Names, own: Collection[str], changed: Collection[s
         "parameter" in declared[1] or (name in own and name not in changed)) for name in _identifiers(rest, names))
 
 
-def _selected(tree: Base, patterns: Collection[str]) -> Iterator[tuple[Procedure, Base]]:
+def _selected(tree: Base, selected: Selected) -> Iterator[tuple[Procedure, Base]]:
     for scope in procedures_of(tree):
         execution = part_of(scope.node, "Execution_Part")
-        if execution is not None and any(fnmatchcase(scope.qualified, pattern) for pattern in patterns):
+        if execution is not None and scope.qualified in selected:
             yield scope, execution
 
 
@@ -258,7 +257,7 @@ def _indent(line: str) -> str:
     return line[:len(line) - len(line.lstrip())]
 
 
-def _extend(text: str, patterns: Collection[str], modules: Modules, refused: dict[str, dict[str, str]]
+def _extend(text: str, selected: Selected, modules: Modules, refused: dict[str, dict[str, str]]
             ) -> tuple[str, dict[str, _Plan], list[PrivateArrayRecord]]:
     """Give the private arrays of run-time size their further dimensions and their allocations."""
     lines = text.splitlines(keepends=True)
@@ -266,7 +265,7 @@ def _extend(text: str, patterns: Collection[str], modules: Modules, refused: dic
     plans: dict[str, _Plan] = {}
     records: list[PrivateArrayRecord] = []
     number = 0
-    for scope, execution in _selected(parse_fortran(text), patterns):
+    for scope, execution in _selected(parse_fortran(text), selected):
         named = dict((id(loop), marked) for loop, marked in _marked_loops(execution.content, lines))
         # Each loop with the private names it uses: a directive may name what its loop never touches.
         loops = [(loop, marked & {str(item).lower() for item in walk(loop) if kind_of(item) == "Name"})
@@ -719,14 +718,14 @@ def expand_private_arrays(text: str, procedures: Iterable[str],
     number of ``loops`` it was expanded over, or the ``reason`` the array
     stays as it is.
     """
-    patterns = [pattern.lower() for pattern in procedures]
-    if PRIVATE_MARKER.search(text) is None or not holds_selected(text, patterns):
+    selected = Selected.of(procedures)
+    if PRIVATE_MARKER.search(text) is None or not selected.may_hold(text):
         return text, []
     modules = Modules(text, sources)
     refused: dict[str, dict[str, str]] = {}
     while True:
         try:
-            extended, plans, records = _extend(text, patterns, modules, refused)
+            extended, plans, records = _extend(text, selected, modules, refused)
             if plans:
                 extended = _split(_integers(_lowered(extended, plans, modules), plans), plans, modules)
             break

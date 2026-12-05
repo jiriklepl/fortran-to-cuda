@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable, Mapping
-from fnmatch import fnmatchcase
 from hashlib import sha256
 from typing import TypedDict
 
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import children_of, item_span, kind_of, parse_fortran, part_of
-from compiler.resident.procedures import heading_of, holds_selected, line_span, optional_line_span, procedures_of
+from compiler.resident.procedures import Selected, heading_of, line_span, optional_line_span, procedures_of
 from compiler.scopes.segments import private_names
 
 from .anchors import split_top_level_args
@@ -54,15 +53,15 @@ def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Colle
     PURE or ELEMENTAL procedure keeps its arrays as they are, since each of
     its calls needs its own. Returns the new text and a record per array.
     """
-    patterns = [pattern.lower() for pattern in procedures]
-    if not holds_selected(text, patterns):
+    selected = Selected.of(procedures)
+    if not selected.may_hold(text):
         return text, []
     known = {name.lower() for name in constants}
     lines = text.splitlines(keepends=True)
     changes: list[tuple[int, int, list[str]]] = []
     records: list[KeptArray] = []
     for scope in procedures_of(parse_fortran(text)):
-        if not any(fnmatchcase(scope.qualified, pattern) for pattern in patterns):
+        if scope.qualified not in selected:
             continue
         heading = heading_of(scope.node)
         specification, execution = part_of(scope.node, "Specification_Part"), part_of(scope.node, "Execution_Part")

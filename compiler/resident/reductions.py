@@ -74,7 +74,6 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
 from typing import NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
@@ -82,9 +81,9 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import kind_of, parse_fortran, part_of, required_part
 from compiler.resident.procedures import (
     Procedure,
+    Selected,
     declarations_end,
     heading_of,
-    holds_selected,
     line_span,
     names_in,
     procedures_of,
@@ -651,15 +650,15 @@ def lower_element_sums(text: str, procedures: Iterable[str]) -> tuple[str, list[
     text and a record per rewritten nest.
     """
     lines = text.splitlines(keepends=True)
-    patterns = [pattern.lower() for pattern in procedures]
-    if not holds_selected(text, patterns) or not any(REDUCTION_LINE.match(line) for line in lines):
+    selected = Selected.of(procedures)
+    if not selected.may_hold(text) or not any(REDUCTION_LINE.match(line) for line in lines):
         return text, []
     edits: list[tuple[int, int, list[str]]] = []
     records: list[ElementSums] = []
     number = 0
     for scope in procedures_of(parse_fortran(text)):
         execution = part_of(scope.node, "Execution_Part")
-        if execution is None or not any(fnmatchcase(scope.qualified, pattern) for pattern in patterns):
+        if execution is None or scope.qualified not in selected:
             continue
         declarations: list[str] = []
         for nest in walk(execution):
@@ -849,15 +848,15 @@ def lower_iteration_sums(text: str, procedures: Iterable[str]) -> tuple[str, lis
     Returns the new text and a record per loop.
     """
     lines = text.splitlines(keepends=True)
-    patterns = [pattern.lower() for pattern in procedures]
-    if not holds_selected(text, patterns):
+    selected = Selected.of(procedures)
+    if not selected.may_hold(text):
         return text, []
     edits: list[tuple[int, int, list[str]]] = []
     records: list[IterationSums] = []
     number = 0
     for scope in procedures_of(parse_fortran(text)):
         execution = part_of(scope.node, "Execution_Part")
-        if execution is None or not any(fnmatchcase(scope.qualified, pattern) for pattern in patterns):
+        if execution is None or scope.qualified not in selected:
             continue
         declarations: list[str] = []
         for loop in walk(execution):
@@ -1138,8 +1137,8 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
     ``!$fort reduction`` lines are consumed either way.
     """
     lines = text.splitlines(keepends=True)
-    patterns = [pattern.lower() for pattern in procedures]
-    if not holds_selected(text, patterns):
+    selected = Selected.of(procedures)
+    if not selected.may_hold(text):
         return text, []
     tree = parse_fortran(text)
     edits: list[tuple[int, int, list[str]]] = []
@@ -1147,7 +1146,7 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
     kept_values: dict[str, dict[str, tuple[str, str]]] = {}
     number = 0
     for scope in procedures_of(tree):
-        if not any(fnmatchcase(scope.qualified, pattern) for pattern in patterns):
+        if scope.qualified not in selected:
             continue
         execution = part_of(scope.node, "Execution_Part")
         if execution is None:

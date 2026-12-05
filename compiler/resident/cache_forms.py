@@ -50,7 +50,6 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
-from fnmatch import fnmatchcase
 from typing import NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
@@ -58,7 +57,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import kind_of, parse_fortran, part_of
 from compiler.resident.procedures import (
     Procedure,
-    holds_selected,
+    Selected,
     line_span,
     names_in,
     normalized,
@@ -578,9 +577,9 @@ def _ancestors(node: Base) -> Iterator[Base]:
         yield node
 
 
-def _selected(text: str, patterns: Sequence[str]) -> Iterator[Procedure]:
+def _selected(text: str, selected: Selected) -> Iterator[Procedure]:
     for scope in procedures_of(parse_fortran(text)):
-        if any(fnmatchcase(scope.qualified, pattern) for pattern in patterns):
+        if scope.qualified in selected:
             yield scope
 
 
@@ -599,14 +598,14 @@ def forward_scratch_arrays(text: str, procedures: Iterable[str], sources: Sequen
     that reach a procedure through USE statements are declared. Returns the
     new text and a record for each array (see the module).
     """
-    patterns = [pattern.lower() for pattern in procedures]
-    if PRIVATE_MARKER.search(text) is None or not holds_selected(text, patterns):
+    selected = Selected.of(procedures)
+    if PRIVATE_MARKER.search(text) is None or not selected.may_hold(text):
         return text, []
     modules = Modules(text, sources)
     lines = text.splitlines(keepends=True)
     changes: list[tuple[int, int, list[str]]] = []
     records: list[ScratchRecord] = []
-    for scope in _selected(text, patterns):
+    for scope in _selected(text, selected):
         found, noted, forwarded = _forward(scope, lines, Names(scope, modules))
         records += noted
         changes += found
@@ -747,14 +746,14 @@ def join_strips(text: str, procedures: Iterable[str], sources: Sequence[str] = (
     sources, as for ``forward_scratch_arrays``. Returns the new text and a
     record for each nest that was joined (see the module).
     """
-    patterns = [pattern.lower() for pattern in procedures]
-    if PRIVATE_MARKER.search(text) is None or not holds_selected(text, patterns):
+    selected = Selected.of(procedures)
+    if PRIVATE_MARKER.search(text) is None or not selected.may_hold(text):
         return text, []
     modules = Modules(text, sources)
     lines = text.splitlines(keepends=True)
     changes: list[tuple[int, int, list[str]]] = []
     records: list[StripRecord] = []
-    for scope in _selected(text, patterns):
+    for scope in _selected(text, selected):
         found, noted = _join(scope, lines, Names(scope, modules))
         changes += found
         records += noted

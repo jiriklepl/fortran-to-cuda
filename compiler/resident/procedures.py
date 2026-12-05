@@ -6,9 +6,10 @@ lines of the text it was parsed from; none changes a tree.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from functools import cached_property, lru_cache
 from typing import Any
 
 from fparser.two.utils import Base, walk
@@ -110,23 +111,67 @@ def unit_names(text: str) -> set[str]:
             *(match.group(1).lower() for match in re.finditer(r"(?im)^\s*module\s+([a-z_]\w*)\b", text))}
 
 
-def holds_selected(text: str, patterns: Collection[str]) -> bool:
-    """Whether ``text`` may hold procedures that the ``module::name`` patterns select (see ``unit_names``).
+_GLOB = "*?["
+_DECLARED = re.compile(r"(?i)\b(?:subroutine|function|program)[ \t]+([a-z_]\w*)")
 
-    A cheap answer that spares parsing: a pattern's first part matches a
-    unit of the text and, where its second part is a plain name, the text
-    declares a procedure or program of that name. That keeps a pattern for
-    a procedure of whichever module, ``*::name``, from holding in every text.
+
+@lru_cache(maxsize=1024)
+def _declared(text: str) -> tuple[frozenset[str], frozenset[str]]:
+    """The units of a text (see ``unit_names``) and the names of the procedures and programs it declares."""
+    return frozenset(unit_names(text)), frozenset(name.lower() for name in _DECLARED.findall(text))
+
+
+@dataclass(frozen=True)
+class Selected:
+    """The procedures that patterns over qualified names stand for.
+
+    A pattern is ``module::name`` or a glob over such names (see
+    ``unit_names`` for what stands in place of the module), in lower case.
+    ``qualified in selected`` says whether a procedure is one of them.
     """
-    units = unit_names(text)
-    for pattern in patterns:
-        unit, _, rest = pattern.partition("::")
-        name = rest.split("::", 1)[0]
-        if any(fnmatchcase(item, unit) for item in units) and (
-                not name or any(mark in name for mark in "*?[") or re.search(
-                    rf"(?i)\b(?:subroutine|function|program)[ \t]+{re.escape(name)}\b", text)):
-            return True
-    return False
+
+    patterns: tuple[str, ...]
+
+    @classmethod
+    def of(cls, patterns: Selected | Iterable[str]) -> Selected:
+        """The selection of ``patterns``, which may be one already."""
+        return patterns if isinstance(patterns, Selected) else cls(tuple(pattern.lower() for pattern in patterns))
+
+    def __contains__(self, qualified: object) -> bool:
+        return isinstance(qualified, str) and any(fnmatchcase(qualified, pattern) for pattern in self.patterns)
+
+    def __bool__(self) -> bool:
+        return bool(self.patterns)
+
+    @cached_property
+    def _parts(self) -> tuple[tuple[str, str | None], ...]:
+        """Of each pattern, its first part and the plain name that follows it, if one does."""
+        parts: list[tuple[str, str | None]] = []
+        for pattern in self.patterns:
+            unit, _, rest = pattern.partition("::")
+            name = rest.split("::", 1)[0]
+            parts.append((unit, name if name and not any(mark in name for mark in _GLOB) else None))
+        return tuple(parts)
+
+    def may_hold(self, text: str) -> bool:
+        """Whether ``text`` may hold a selected procedure: a cheap answer that spares parsing it.
+
+        A pattern's first part matches a unit of the text and, where a plain
+        name follows it, the text declares a procedure or program of that
+        name. That keeps a pattern for a procedure of whichever module,
+        ``*::name``, from holding in every text.
+        """
+        units, declared = _declared(text)
+        return any((name is None or name in declared) and any(fnmatchcase(item, unit) for item in units)
+                   for unit, name in self._parts)
+
+    def within(self, tree: Base) -> Iterator[Procedure]:
+        """The selected procedures of a parsed source."""
+        return (scope for scope in procedures_of(tree) if scope.qualified in self)
+
+    def with_(self, patterns: Iterable[str]) -> Selected:
+        """This selection and the procedures of more patterns."""
+        return Selected((*self.patterns, *(pattern.lower() for pattern in patterns)))
 
 
 def procedures_of(tree: Base) -> Iterator[Procedure]:

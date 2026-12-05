@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable, Iterator, Sequence
-from fnmatch import fnmatchcase
 from typing import TypedDict
 
 from fparser.two import Fortran2003
@@ -49,9 +48,9 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import kind_of, parse_fortran, part_of
 from compiler.resident.procedures import (
+    Selected,
     declarations_end,
     heading_of,
-    holds_selected,
     line_span,
     normalized,
     procedures_of,
@@ -279,8 +278,8 @@ def lower_array_statements(text: str, procedures: Iterable[str], sources: Sequen
     array that is working storage of the procedure itself (a local array
     without ALLOCATABLE, SAVE or TARGET) is not looked at.
     """
-    patterns = [pattern.lower() for pattern in procedures]
-    if not holds_selected(text, patterns):
+    selected = Selected.of(procedures)
+    if not selected.may_hold(text):
         return text, []
     lines = text.splitlines(keepends=True)
     edits: list[tuple[int, int, list[str]]] = []
@@ -288,7 +287,7 @@ def lower_array_statements(text: str, procedures: Iterable[str], sources: Sequen
     number = 0
     modules = Modules(text, sources)
     for scope in procedures_of(parse_fortran(text)):
-        if not any(fnmatchcase(scope.qualified, pattern) for pattern in patterns):
+        if scope.qualified not in selected:
             continue
         execution = part_of(scope.node, "Execution_Part")
         if execution is None:

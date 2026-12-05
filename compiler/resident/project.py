@@ -15,7 +15,6 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from fnmatch import fnmatchcase
 from itertools import count
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
@@ -28,7 +27,7 @@ from compiler.resident.directives import expand_directives
 from compiler.resident.helpers import prepare_helpers
 from compiler.resident.inlining import InlineRecord, inline_calls
 from compiler.resident.private_arrays import expand_private_arrays
-from compiler.resident.procedures import holds_selected, integer_variables, procedures_of, unit_names
+from compiler.resident.procedures import Selected, integer_variables, unit_names
 from compiler.resident.reductions import (
     LOWERED_NESTS,
     lower_element_sums,
@@ -184,7 +183,7 @@ class ResidentProject:
     follow: bool = True
 
 
-def audit(extracted: Mapping[str, Any], packages: Sequence[Mapping[str, Any]], selected: Collection[str]
+def audit(extracted: Mapping[str, Any], packages: Sequence[Mapping[str, Any]], selected: Selected
           ) -> list[AuditFinding]:
     """Host statements of the selected procedures that touch an array an entry binds.
 
@@ -230,7 +229,7 @@ def audit(extracted: Mapping[str, Any], packages: Sequence[Mapping[str, Any]], s
     return findings
 
 
-def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str, Any]], selected: Collection[str]
+def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str, Any]], selected: Selected
                    ) -> Callable[[Mapping[str, Any]], _Need | None]:
     """The judgment of ``audit`` on one piece of host code.
 
@@ -249,7 +248,7 @@ def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str,
 
     def covered(call: str, visiting: tuple[str, ...] = ()) -> bool:
         """A selected procedure, or a wrapper around such procedures."""
-        if any(fnmatchcase(call, pattern) for pattern in selected):
+        if call in selected:
             return True
         wrapper = forwarders.get(call)
         return bool(wrapper and call not in visiting
@@ -263,7 +262,7 @@ def _access_needed(extracted: Mapping[str, Any], packages: Sequence[Mapping[str,
     def reaches(call: str, visiting: tuple[str, ...] = ()) -> bool:
         if call in aside:
             return False
-        if any(fnmatchcase(call, pattern) for pattern in selected):
+        if call in selected:
             return True
         wrapper = forwarders.get(call)
         return bool(wrapper and call not in visiting
@@ -408,9 +407,9 @@ def _specialized(sources: _Sources, selection: Selection, constants: Mapping[str
     by_source: dict[Path, list[str]] = {}
     for name in selection.procedures:
         # A pattern may name the procedure, such as one for whichever module it stands in, if it names one.
-        found = [(original, scope.qualified) for original, text in sources.texts.items()
-                 if holds_selected(text, [name.lower()])
-                 for scope in procedures_of(parse_fortran(text)) if fnmatchcase(scope.qualified, name.lower())]
+        named = Selected.of([name])
+        found = [(original, scope.qualified) for original, text in sources.texts.items() if named.may_hold(text)
+                 for scope in named.within(parse_fortran(text))]
         if len(found) != 1:
             raise ValueError(f"Assumed conditions need the name of one procedure: {name} names {len(found)}")
         by_source.setdefault(found[0][0], []).append(found[0][1])
@@ -426,7 +425,7 @@ def _rewritten_spans(sources: _Sources, record: Mapping[str, Any], items: Iterab
             and record["tag"] in "\n".join(lines[item["first_line"] - 1:item["last_line"]])]
 
 
-def _settle_reductions(package: dict[str, Any], lowered: Sequence[dict[str, Any]], chosen: Collection[str],
+def _settle_reductions(package: dict[str, Any], lowered: Sequence[dict[str, Any]], chosen: Selected,
                        sources: _Sources) -> dict[str, Any]:
     """Keep a rewritten reduction's entries only where all its nests compiled; return the package without the rest.
 
@@ -435,7 +434,7 @@ def _settle_reductions(package: dict[str, Any], lowered: Sequence[dict[str, Any]
     of the entries and the report.
     """
     for record in lowered:
-        if not any(fnmatchcase(record["procedure"], pattern) for pattern in chosen):
+        if record["procedure"] not in chosen:
             continue
         own = [item for item in package["entries"] if _reduction(item["region"], lowered) is record]
         record["compiled"] = sum(len(item["region"]["source_loop_spans"]) for item in own) \
@@ -461,14 +460,14 @@ def _reduction(entry: Mapping[str, Any], lowered: Iterable[dict[str, Any]]) -> d
 
 
 def _settle_array_statements(package: dict[str, Any], array_statements: Iterable[dict[str, Any]],
-                             chosen: Collection[str], sources: _Sources) -> dict[str, Any]:
+                             chosen: Selected, sources: _Sources) -> dict[str, Any]:
     """Take the nests of array assignments that did not compile out of the rejections; return the package.
 
     Such a nest stays in place and runs on the host, as the statement did: it
     is host code for the audit, not a rejected nest.
     """
     for record in array_statements:
-        if "tag" not in record or not any(fnmatchcase(record["procedure"], pattern) for pattern in chosen):
+        if "tag" not in record or record["procedure"] not in chosen:
             continue
         mine = _rewritten_spans(sources, record, package["rejected"])
         if mine:
@@ -481,13 +480,9 @@ def _settle_array_statements(package: dict[str, Any], array_statements: Iterable
 def _compile_selection(selection: Selection, extracted: Mapping[str, Any], directory: Path, *, host_threads: int,
                        pool: ProcessPoolExecutor | None) -> dict[str, Any]:
     """Compile the entries of one selection's procedures (see ``compile_resident_entries``)."""
-    chosen = [name.lower() for name in selection.procedures]
-
-    def selected(item: Mapping[str, Any]) -> bool:
-        return any(fnmatchcase(item["procedure"], pattern) for pattern in chosen)
-
-    group = {**extracted, "entries": [item for item in extracted["entries"] if selected(item)],
-             "rejected": [item for item in extracted["rejected"] if selected(item)]}
+    chosen = Selected.of(selection.procedures)
+    group = {**extracted, "entries": [item for item in extracted["entries"] if item["procedure"] in chosen],
+             "rejected": [item for item in extracted["rejected"] if item["procedure"] in chosen]}
     group = pass_scalars_by_value(group, directory / (selection.label + "-values"))
     retried = count(1)
 
@@ -577,8 +572,8 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     project = replace(project, selections=tuple(
         replace(selection, procedures=qualified(selection.procedures), inline=qualified(selection.inline))
         for selection in project.selections))
-    patterns = [name.lower() for selection in project.selections for name in selection.procedures]
-    configured = configure_sources(project.sources, patterns, directory / "configured", fortran=fortran,
+    selected = Selected.of(name for selection in project.selections for name in selection.procedures)
+    configured = configure_sources(project.sources, selected, directory / "configured", fortran=fortran,
                                    defines=project.defines, include=project.include)
     originals = [Path(item["original"]["path"]) for item in configured["sources"]]
     unknown = set(project.rewrites) - {path.name for path in originals}
@@ -609,52 +604,52 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
             _specialized(sources, selection, constants)
     # An automatic array that a loop uses lives from call to call, so that an entry can bind it.
     named = constants or integer_parameters(sources.texts.values())
-    automatic = sources.each(lambda _original, text: keep_automatic_arrays(text, patterns, named))
+    automatic = sources.each(lambda _original, text: keep_automatic_arrays(text, selected, named))
     # A private array of run-time size gets elements for each iteration of the loops it is private to.
     private_arrays = sources.each(lambda original, text: expand_private_arrays(
-        text, patterns, [other for source, other in sources.texts.items() if source != original]))
+        text, selected, [other for source, other in sources.texts.items() if source != original]))
     # One that could get none, a scratch array of a nest written for a cache, is read as what defines it,
     # and the nest's loops over strips and over a strip's points become loops over the points.
     forwarded = sources.each(lambda original, text: forward_scratch_arrays(
-        text, patterns, [other for source, other in sources.texts.items() if source != original]))
+        text, selected, [other for source, other in sources.texts.items() if source != original]))
     # The record of such an array says what became of it in the end.
     looked_at = {(record["procedure"], record["array"]) for record in forwarded}
     private_arrays = [record for record in private_arrays if "reason" not in record
                       or (record["procedure"], record["array"]) not in looked_at] + forwarded
     strips = sources.each(lambda original, text: join_strips(
-        text, patterns, [other for source, other in sources.texts.items() if source != original]))
+        text, selected, [other for source, other in sources.texts.items() if source != original]))
     # What the selected procedures call is written in a form their loop nests can take in.
-    helpers = sources.each(lambda _original, text: prepare_helpers(text, patterns))
+    helpers = sources.each(lambda _original, text: prepare_helpers(text, selected))
     # A call that leaves out optional arguments now calls a version of its procedure without them. The version
     # of a selected procedure is selected with it: its nests are those of the procedure, and become entries too.
     selections = [replace(selection, procedures=(*selection.procedures, *sorted({
         record["callee"].rsplit("::", 1)[0] + "::" + record["version"] for record in helpers
-        if "version" in record and any(fnmatchcase(record["callee"], name.lower()) for name in selection.procedures)})))
+        if "version" in record and record["callee"] in Selected.of(selection.procedures)})))
         for selection in project.selections]
-    patterns = [name.lower() for selection in selections for name in selection.procedures]
+    selected = Selected.of(name for selection in selections for name in selection.procedures)
     # Array assignments outside loops become the loop nests they stand for.
     # One of the kept automatic arrays has the shape its declaration gives it.
     shaped = {(record["procedure"], record["array"]) for record in automatic}
     array_statements = sources.each(lambda original, text: lower_array_statements(
-        text, patterns, [other for source, other in sources.texts.items() if source != original], shaped))
+        text, selected, [other for source, other in sources.texts.items() if source != original], shaped))
     # A loop each of whose iterations sums the terms of a nest into a scalar keeps the sums of all its
     # iterations in an array, so that the device can sum them in parts like the sums below.
-    iteration_sums = sources.each(lambda _original, text: lower_iteration_sums(text, patterns))
+    iteration_sums = sources.each(lambda _original, text: lower_iteration_sums(text, selected))
     # A nest that sums into elements of an array, in an order the source left free, sums one iteration of its
     # outer loops at a time first, so that only its innermost loop is left to run inside each parallel iteration.
-    element_sums = sources.each(lambda _original, text: lower_element_sums(text, patterns))
+    element_sums = sources.each(lambda _original, text: lower_element_sums(text, selected))
     # Nests that only accumulate scalars get a form whose partial results the device can store.
-    reductions = sources.each(lambda _original, text: lower_reductions(text, patterns))
+    reductions = sources.each(lambda _original, text: lower_reductions(text, selected))
     lowered = [record for record in reductions if "tag" in record]
 
-    extracted = export_resident_entries(list(sources.files.values()), patterns, directory / "extracted",
+    extracted = export_resident_entries(list(sources.files.values()), selected.patterns, directory / "extracted",
                                         follow=project.follow)
     followed: list[str] = extracted["followed"]
     packages: list[dict[str, Any]] = []
     summaries: list[SelectionSummary] = []
     with compiling_pool(jobs) or nullcontext() as pool:
         for selection in selections:
-            chosen = [name.lower() for name in selection.procedures]
+            chosen = Selected.of(selection.procedures)
             package = _compile_selection(selection, extracted, directory, host_threads=host_threads, pool=pool)
             package = _settle_reductions(package, lowered, chosen, sources)
             package = _settle_array_statements(package, array_statements, chosen, sources)
@@ -662,7 +657,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
             packages.append(package if selection.native_rejections else {**package, "rejected": []})
 
     # What the selected procedures call is host code that is looked at where it stands.
-    watched = [*patterns, *followed]
+    watched = selected.with_(followed)
     temporaries, findings, accessed = _host_access(extracted, packages, watched, array_statements, sources)
     spliced = splice_resident_entries(packages, directory / "spliced", native=project.native, host=accessed)
     replaced = {item["original"]["path"]: Path(item["replacement"]["path"]) for item in spliced["sources"]}
@@ -718,7 +713,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     return result
 
 
-def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]], patterns: Collection[str],
+def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]], watched: Selected,
                  array_statements: Iterable[dict[str, Any]], sources: _Sources
                  ) -> tuple[list[dict[str, Any]], list[AuditFinding], list[dict[str, Any]]]:
     """The lent temporaries, the audit's findings, and the host code that gets access generated around it."""
@@ -733,9 +728,9 @@ def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]
     reached = [item for item in extracted["host_statements"] if not item.get("alternative_of")]
     reached += [item for package in packages for item in package.get("host_statements", ())]
     reached = [item for item in reached if (item["source"], item["first_line"], item["last_line"]) not in lent]
-    findings = audit({**extracted, "host_statements": reached}, packages, patterns)
+    findings = audit({**extracted, "host_statements": reached}, packages, watched)
     # A nest that stays on the host is host code like any statement, and is judged the same way.
-    needed = _access_needed(extracted, packages, patterns)
+    needed = _access_needed(extracted, packages, watched)
     for package in packages:
         for region in package["rejected"]:
             if "arrays" in region:

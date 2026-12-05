@@ -35,7 +35,6 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
 from types import MappingProxyType
 from typing import TypedDict
 
@@ -46,10 +45,10 @@ from compiler.resident.procedures import (
     Code,
     Declaration,
     Procedure,
+    Selected,
     declarations_end,
     declarations_of,
     heading_of,
-    holds_selected,
     line_span,
     names_in,
     procedures_of,
@@ -358,20 +357,19 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
     ``caller``, ``callee``, ``line`` and either ``inlined`` or the ``reason``
     the call stays.
     """
-    wanted = {name.lower() for name in callees}
-    if not holds_selected(text, wanted):
+    inlined = Selected.of(callees)
+    if not inlined.may_hold(text):
         return text, []
     lines = text.splitlines(keepends=True)
     tree = parse_fortran(text)
     scopes = list(procedures_of(tree))
-    available = {scope.qualified: _Callee(scope) for scope in scopes
-                 if any(fnmatchcase(scope.qualified, pattern) for pattern in wanted)}
-    patterns = [pattern.lower() for pattern in callers]
+    available = {scope.qualified: _Callee(scope) for scope in inlined.within(tree)}
+    selected = Selected.of(callers)
     edits: list[tuple[int, int, list[str]]] = []
     records: list[InlineRecord] = []
     number = 0
     for scope in scopes:
-        if not any(fnmatchcase(scope.qualified, pattern) for pattern in patterns) or scope.qualified in available:
+        if scope.qualified not in selected or scope.qualified in available:
             continue
         execution = part_of(scope.node, "Execution_Part")
         if execution is None:

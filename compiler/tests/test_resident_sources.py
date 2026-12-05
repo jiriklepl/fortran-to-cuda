@@ -14,7 +14,7 @@ from compiler.resident.anchors import (
     replace_once,
 )
 from compiler.resident.configure import configure_sources
-from compiler.resident.procedures import holds_selected
+from compiler.resident.procedures import Selected
 from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
@@ -99,13 +99,19 @@ end module exchange
 
 def test_a_text_holds_a_selected_procedure_only_where_it_declares_one_of_its_name():
     text = "module walls\ncontains\nsubroutine stress(a)\nend subroutine\nend module\nprogram driver\nend program\n"
-    assert holds_selected(text, ["walls::stress"])
-    assert holds_selected(text, ["walls::*"])
-    assert holds_selected(text, ["*::stress"])
-    assert holds_selected(text, ["$program::driver"])
+    assert Selected.of(["walls::stress"]).may_hold(text)
+    assert Selected.of(["walls::*"]).may_hold(text)
+    assert Selected.of(["*::stress"]).may_hold(text)
+    assert Selected.of(["$program::driver"]).may_hold(text)
     # A pattern for whichever module does not hold in a text without the procedure, nor one for another module.
-    assert not holds_selected(text, ["*::viscosity"])
-    assert not holds_selected(text, ["flow::stress", "walls::viscosity"])
+    assert not Selected.of(["*::viscosity"]).may_hold(text)
+    assert not Selected.of(["flow::stress", "walls::viscosity"]).may_hold(text)
+    # The procedures themselves, by their qualified names in whatever case the patterns were written.
+    selected = Selected.of(["Walls::*", "$program::driver"])
+    assert "walls::stress" in selected
+    assert "flow::stress" not in selected
+    assert [scope.qualified for scope in selected.within(parse_fortran(text))] == ["walls::stress", "$program::driver"]
+    assert "flow::stress" in selected.with_(["flow::*"])
 
 
 CONFIGURED = """module numerics

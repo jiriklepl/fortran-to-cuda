@@ -5,13 +5,12 @@ import hashlib
 import re
 import subprocess
 from collections.abc import Iterable, Sequence
-from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TypedDict
 
 from compiler.frontend.syntax import item_span, parse_fortran
 from compiler.resident.anchors import strip_inline_comment
-from compiler.resident.procedures import heading_of, holds_selected, procedures_of
+from compiler.resident.procedures import Selected, heading_of
 from compiler.scopes.segments import license_line, parse_license, private_marker
 
 
@@ -70,7 +69,7 @@ def configure_sources(paths: Iterable[Path], procedures: Iterable[str], director
     """
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
-    selected = {name.lower() for name in procedures}
+    selected = Selected.of(procedures)
     records: list[ConfiguredSource] = []
     for filename in paths:
         source = filename.resolve(strict=True)
@@ -83,11 +82,8 @@ def configure_sources(paths: Iterable[Path], procedures: Iterable[str], director
             raise RuntimeError("Preprocessing failed: " + str(source) + "\n" + result.stderr)
         lines = result.stdout.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
-        if holds_selected(result.stdout, [name for name in selected if "::" in name]):
-            tree = parse_fortran(result.stdout)
-            for scope in procedures_of(tree):
-                if not any(fnmatchcase(scope.qualified, pattern) for pattern in selected):
-                    continue
+        if selected.may_hold(result.stdout):
+            for scope in selected.within(parse_fortran(result.stdout)):
                 first, last = item_span(heading_of(scope.node))[0], item_span(scope.node.content[-1])[1]
                 removed += [{"line": index + 1, "directive": directive, "procedure": scope.qualified}
                             for index, directive in serialize_openmp(lines, first - 1, last)]
@@ -98,7 +94,7 @@ def configure_sources(paths: Iterable[Path], procedures: Iterable[str], director
         records.append({"original": before, "prepared": _identity(target), "command": command,
                         "serialized_directives": removed})
     return {"version": 1, "kind": "configured_resident_sources", "defines": list(defines),
-            "procedures": sorted(selected), "sources": records}
+            "procedures": sorted(selected.patterns), "sources": records}
 
 
 def _construct_privates(lines: Sequence[str], first: int, last: int) -> dict[int, set[str]]:
