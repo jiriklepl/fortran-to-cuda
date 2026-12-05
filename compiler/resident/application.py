@@ -401,6 +401,8 @@ def _edit(table: Mapping[str, Any], root: Path, where: str, *, program: bool = F
         raise ValueError(f"{where} needs an action: before" + (" or after" if written else ", after or replace"))
     if not any(key in table for key in _LOCATORS) and "procedure" not in table:
         raise ValueError(f"{where} locates no place")
+    if "module_end" in table and table["action"] != "before":
+        raise ValueError(f"{where}: what goes at the end of a module goes before its END MODULE")
     between = tuple(table["between"]) if "between" in table else None
     if between is not None and len(between) != 2:
         raise ValueError(f"{where}: between names two pieces of text")
@@ -560,6 +562,9 @@ def _beside(text: str, start: int, end: int, edit: Edit) -> str:
     indent = re.match(r"[ \t]*", text[first:]).group()
     block = "".join(f"{indent}{line}\n" for line in edit.lines)
     if edit.action == "before":
+        if first and strip_inline_comment(text[text.rfind("\n", 0, first - 1) + 1:first - 1])[0].rstrip().endswith("&"):
+            raise ValueError(f"{edit.file or 'The program'}: the place of an edit begins in a statement that "
+                             "goes on from the line before")
         return text[:first] + block + text[first:]
     last = end if end > start and text[end - 1] == "\n" else text.find("\n", end) + 1
     if not last:
@@ -592,7 +597,7 @@ def apply_edit(text: str, edit: Edit) -> str:
                              + (f" in {edit.procedure}" if edit.procedure is not None else ""))
         start, end = low + calls[0].start, low + calls[0].end
     elif edit.module_end is not None:
-        match = re.search(rf"(?im)^\s*end\s*module\s+{re.escape(edit.module_end)}\b", text)
+        match = re.search(rf"(?im)^[ \t]*end[ \t]*module[ \t]+{re.escape(edit.module_end)}\b", text)
         if match is None:
             raise ValueError(f"{edit.file}: no END MODULE {edit.module_end}")
         start = end = match.start()

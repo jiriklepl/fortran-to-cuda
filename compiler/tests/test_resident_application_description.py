@@ -69,6 +69,10 @@ def test_an_edit_can_add_a_procedure_before_another_or_at_the_end_of_a_module():
     assert text.index("subroutine third") < text.index("subroutine second(a)")
     text = edited(module_end="m", action="before", text="\n  ! last\n")
     assert text.endswith("  end subroutine second\n\n  ! last\nend module m\n")
+    # Right before END MODULE, after the blank lines before it.
+    spaced = apply_edit(SOURCE.replace("\nend module m", "\n\n\nend module m"),
+                        Edit(file="m.f90", module_end="m", action="before", text="  ! last\n"))
+    assert spaced.endswith("  end subroutine second\n\n\n  ! last\nend module m\n")
 
 
 def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_and_indented_like_it():
@@ -89,9 +93,12 @@ def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_an
     assert "  function f(a)\n    !$fort enter\n    call helper(a)\n" in text
     with pytest.raises(ValueError, match="m.f90: expected one call to helper"):
         apply_edit(function, Edit(file="m.f90", action="before", call="helper", lines=("!$fort enter",)))
-    # No line goes into a statement that goes on.
+    # No line goes into a statement that goes on, after its first line or before its last.
     with pytest.raises(ValueError, match="a statement that goes on"):
         apply_edit("a = b + &\n    c\n", Edit(file="m.f90", action="after", at="a = b", lines=("x = 1",)))
+    with pytest.raises(ValueError, match="a statement that goes on from the line before"):
+        apply_edit("if (on) &\n    call helper(a)\n", Edit(file="m.f90", action="before", call="helper",
+                                                          lines=("!$fort enter",)))
 
 
 def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
@@ -238,6 +245,8 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
         load(write('[[assume]]\nprocedures = ["step"]\n'))
     with pytest.raises(ValueError, match="locates no place"):
         load(write('[[edit]]\nfile = "a.f90"\naction = "after"\ndirective = "enter"\n'))
+    with pytest.raises(ValueError, match="goes before its END MODULE"):
+        load(write('[[edit]]\nfile = "a.f90"\nmodule_end = "m"\naction = "after"\ndirective = "enter"\n'))
     # The procedures of assumed conditions are selected like those that are only named.
     described = load(write('[selection]\nprocedures = ["step", "grid::*"]\ninline = ["halo"]\n'
                            '[[assume]]\nprocedures = ["walls"]\nconditions = ["kind == 1"]\n'))
