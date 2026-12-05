@@ -49,8 +49,7 @@ def whole_part(binding: Binding | None, reference: Base) -> bool:
     whole = [kind_of(item) == "Subscript_Triplet" and all(part is None for part in item.items) for item in subscripts]
     if all(whole):
         return True
-    if not binding.attributes & {"allocatable", "contiguous"} and any(
-            kind_of(axis) != "Explicit_Shape_Spec" for axis in binding.shape_nodes):
+    if not binding.contiguous:
         return False
     leading = whole.index(False) if False in whole else len(whole)
     return leading > 0 and not any(whole[leading:]) and not any(
@@ -177,8 +176,7 @@ def fixed_sections(analysis: SourceEffects, routine: Routine, nodes: Sequence[Ba
             if (root not in handed or binding.rank < 2 or len(binding.shape_nodes) != binding.rank
                     or (binding.dtype, binding.kind) not in NUMERIC_TYPES or hasattr(binding, "component_object")
                     or binding.attributes & {"pointer", "optional", "parameter", "volatile", "asynchronous", "value"}
-                    or (not binding.attributes & {"allocatable", "contiguous"}
-                        and any(kind_of(axis) != "Explicit_Shape_Spec" for axis in binding.shape_nodes))
+                    or not binding.contiguous
                     # Working storage of the procedure itself is each call's own.
                     or (root.startswith(own) and not binding.attributes & {"save", "allocatable", "target"})):
                 refused.add(root)

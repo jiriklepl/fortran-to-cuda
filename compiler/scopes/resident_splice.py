@@ -335,12 +335,13 @@ def _residency_conditions(region: Mapping[str, Any], active: str, parts_there: I
     code = [f"      {_RESIDENT} = {active}" + "".join(f" .and. size({item['name']}) > 0" for item in structures
                                                     if not item.get("exists"))]
     for item in structures:
+        # Nor has one that is not there, and one whose elements stand apart is not what a binding takes it for.
+        # Each is asked only when the one before it holds.
         if item.get("exists"):
-            # Neither has a list that is not there, and one whose elements stand apart is not what a binding
-            # takes it for. Each is asked only when the one before it holds.
             code += [f"      if ({_RESIDENT}) {_RESIDENT} = {item['exists']}({item['name']})",
-                     f"      if ({_RESIDENT}) {_RESIDENT} = size({item['name']}) > 0",
-                     f"      if ({_RESIDENT}) {_RESIDENT} = is_contiguous({item['name']})"]
+                     f"      if ({_RESIDENT}) {_RESIDENT} = size({item['name']}) > 0"]
+        if item.get("apart"):
+            code.append(f"      if ({_RESIDENT}) {_RESIDENT} = is_contiguous({item['name']})")
     code += [f"      if ({_RESIDENT}) {_RESIDENT} = {condition}" for condition in parts_there]
     # The entry holds no branch that only the host can run: where the condition of one holds, the original
     # statements run.

@@ -76,6 +76,16 @@ class Binding:
     def signature(self) -> tuple[str, int | None, int]:
         return self.dtype, self.kind, self.rank
 
+    @property
+    def contiguous(self) -> bool:
+        """Whether the array's elements stand one after the other in memory, whatever is handed or associated.
+
+        An allocatable array and one of explicit shape do; a pointer's target
+        and an array of assumed shape may be a section with a stride.
+        """
+        return bool(self.attributes & {"allocatable", "contiguous"}) or "pointer" not in self.attributes and all(
+            kind_of(axis) == "Explicit_Shape_Spec" for axis in self.shape_nodes)
+
     def public(self) -> BindingRecord:
         return {"name": self.name, "resource": self.root, "type": self.dtype,
                 "kind": self.kind, "rank": self.rank, "intent": self.intent,

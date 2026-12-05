@@ -414,8 +414,11 @@ def test_fields_of_an_array_of_derived_type_are_bound_through_the_domain(box):
             "          .true.,origin='sources::sense::points%seen')") in sense
     assert "FORT_SCOPE_INTEGER32, &\n          .false.,origin='sources::sense::points%xi')" in sense
     assert "TYPE(source), ALLOCATABLE, TARGET :: points(:)" in text
-    # An empty list has no element whose fields could be bound, and leaves the nest without an iteration.
-    assert "fort_resident = resident%active .and. ((SIZE(points)) >= (1)) .and. size(points) > 0\n" in sense
+    # An empty list has no element whose fields could be bound, and leaves the nest without an iteration; one
+    # that is not allocated has no size either.
+    assert ("fort_resident = resident%active .and. ((SIZE(points)) >= (1))\n"
+            "      if (fort_resident) fort_resident = allocated(points)\n"
+            "      if (fort_resident) fort_resident = size(points) > 0\n") in sense
     # Reading through indices needs no check; only the scatter in inject has one.
     assert "fort_distinct" not in sense
 

@@ -32,11 +32,16 @@ class ResourceRecord(BindingRecord):
 
 
 class Structure(TypedDict):
-    """An array of derived type whose fields an entry binds; ``exists`` is the inquiry that a list is there."""
+    """An array of derived type whose fields an entry binds.
+
+    ``exists`` is the inquiry whether the array is there, where it may not
+    be; ``apart`` marks one whose elements may not stand one after the other.
+    """
 
     name: str
     resource: str
     exists: NotRequired[str]
+    apart: NotRequired[bool]
 
 
 class IndexRequirement(TypedDict):

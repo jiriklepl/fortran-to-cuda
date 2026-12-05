@@ -142,7 +142,7 @@ def test_each_field_is_one_array_resource_with_the_shape_of_its_array(exported):
     assert (resources["points%xi"]["type"], resources["points%xi"]["kind"]) == ("integer", 4)
     assert all("element_field" in resources[name]["attributes"] for name in resources if name != "u")
     assert entry["written_resources"] == ["walls::points%flux"]
-    assert entry["structures"] == [{"name": "points", "resource": "walls::points"}]
+    assert entry["structures"] == [{"name": "points", "resource": "walls::points", "exists": "allocated"}]
     # With an empty list the nest has no iteration, and the entry nothing to bind or to launch.
     assert entry["runs"] == "(SIZE(points)) >= (1)"
     # In the entry the fields are plain arrays, and SIZE of the list is the extent of one of them.
@@ -239,8 +239,9 @@ def test_the_call_block_binds_fields_and_checks_before_it_runs(exported, tmp_pat
     # The fields' lower bounds are those of the list.
     assert block.count("lbound(points,1), &") + block.count("lbound(points,1)))") == 3
     order = [block.index(text) for text in (
-        "      fort_resident = resident%active .and. ((SIZE(points)) >= (1)) .and. size(points) > 0\n",
-        "resident%bind_field(", "if (any(fort_checked /= [resident%generation, resident%changed([",
+        "      fort_resident = resident%active .and. ((SIZE(points)) >= (1))\n",
+        "      if (fort_resident) fort_resident = allocated(points)\n",
+        "      if (fort_resident) fort_resident = size(points) > 0\n", "resident%bind_field(", "if (any(fort_checked /= [resident%generation, resident%changed([",
         "DO i = 1, SIZE(points)", "fort_resident = fort_distinct", "call resident_require(fort_device_run(",
         "if (resident%active .and. ((SIZE(points)) >= (1))) call resident%publish()", "@ORIGINAL@")]
     assert order == sorted(order)
@@ -344,3 +345,54 @@ def test_a_nest_may_read_the_fields_of_one_element_that_its_loops_do_not_choose(
     assert exported["rejected"] == []
     entry, = exported["entries"]
     assert {resource["name"] for resource in entry["resources"]} >= {"a"}
+
+
+HANDED = """module walls
+implicit none
+type point
+  integer :: xi
+  real(8) :: flux
+end type
+type(point), allocatable :: points(:)
+integer :: n
+contains
+subroutine kept(u)
+real(8), contiguous, intent(inout) :: u(:)
+integer :: i
+do i = 1, n
+  u(points(i)%xi) = points(i)%flux
+end do
+end subroutine
+subroutine handed(objects, u)
+type(point), intent(inout) :: objects(:)
+real(8), contiguous, intent(in) :: u(:)
+integer :: i
+do i = 1, n
+  objects(i)%flux = u(objects(i)%xi)
+end do
+end subroutine
+end module
+"""
+
+
+def test_an_array_of_derived_type_is_asked_whether_it_is_there_and_stands_in_one_piece(tmp_path):
+    # The nests run for n elements, which says nothing of whether the array is allocated or which elements a
+    # dummy of assumed shape was handed: a field is bound as every so many bytes from the first element.
+    source = tmp_path / "walls.f90"
+    source.write_text(HANDED)
+    exported = export_resident_entries([source], None, tmp_path / "exported")
+    package = compile_resident_entries({**exported, "rejected": []}, tmp_path / "entries")
+    blocks = {item["region"]["procedure"]: entry_call_block(item["region"], item["entry"])
+              for item in package["entries"]}
+    kept, handed = blocks["walls::kept"], blocks["walls::handed"]
+    # Neither the size nor a field of an array that is not allocated may be asked for.
+    order = [kept.index(text) for text in (
+        "      fort_resident = resident%active .and. ((n) >= (1))\n",
+        "      if (fort_resident) fort_resident = allocated(points)\n",
+        "      if (fort_resident) fort_resident = size(points) > 0\n", "resident%bind_field(")]
+    assert order == sorted(order)
+    assert "is_contiguous" not in kept
+    order = [handed.index(text) for text in (
+        "      fort_resident = resident%active .and. ((n) >= (1)) .and. size(objects) > 0\n",
+        "      if (fort_resident) fort_resident = is_contiguous(objects)\n", "resident%bind_field(")]
+    assert order == sorted(order)

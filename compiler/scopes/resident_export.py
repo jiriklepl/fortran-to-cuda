@@ -665,12 +665,11 @@ class _SelectedProcedure(_ProcedureScan):
             name = spelled[table] + binding.name[binding.name.index("("):] if "list" in binding.attributes \
                 and table in spelled else spelled.get(root, binding.name if "list" in binding.attributes
                                                       else root.rsplit("::", 1)[-1])
-            structures.append({"name": name, "resource": root,
-                               # A list is there when its pointer is associated or it is allocated, and can be
-                               # kept where its elements stand one after the other.
-                               **({"exists": next(EXISTS[flag] for flag in ("pointer", "allocatable")
-                                                  if flag in binding.attributes)}
-                                  if "list" in binding.attributes else {})})
+            # An array that may not be there is asked whether it is before anything is asked of its size, and one
+            # whose elements may stand apart whether they do not: a field is bound as every so many bytes.
+            there = [EXISTS[flag] for flag in ("pointer", "allocatable", "optional") if flag in binding.attributes]
+            structures.append({"name": name, "resource": root, **({"exists": there[0]} if there else {}),
+                               **({} if binding.contiguous else {"apart": True})})
         return structures
 
     def _entry_record(self, group: _Group, extract: _Extract, values: Mapping[str, str],
