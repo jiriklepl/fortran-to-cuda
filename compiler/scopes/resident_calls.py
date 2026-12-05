@@ -131,10 +131,11 @@ def given_procedures(facts: ExportFacts, routine: Routine, name: str) -> tuple[s
     """The procedures a dummy procedure of ``routine`` stands for: what each call of the routine gives it.
 
     The sources are the whole application, so the calls of a procedure are
-    all in them, as long as the procedure is only ever called by its name.
+    all in them, whatever name a USE or a generic interface calls it by.
     Empty where a call gives something other than the name of one procedure
-    of the sources, where no call is found, or where the routine's own name
-    is given to another procedure, which may then call it with anything.
+    of the sources, where no call is found, where a call may reach the
+    routine through a binding of a type, or where the routine is given to
+    another procedure, which may then call it with anything.
     """
     if name not in routine.arguments or name not in routine.scope.procedure_arguments:
         return ()
@@ -144,13 +145,15 @@ def given_procedures(facts: ExportFacts, routine: Routine, name: str) -> tuple[s
         return known[key]
     known[key] = ()
     position = routine.arguments.index(name)
-    simple = routine.qualified.rsplit("::", 1)[-1]
     found: set[str] = set()
     for caller in {**analysis.routines, **analysis.numerical_helpers}.values():
         for call in walk(caller.execution, Call_Stmt) if caller.execution is not None else ():
             arguments = list(children_of(call.items[1])) if call.items[1] is not None else []
-            if kind_of(call.items[0]) != "Name" or str(call.items[0]).lower() != simple:
-                if any(kind_of(item) == "Name" and str(item).lower() == simple for item in walk(arguments)):
+            if any(kind_of(item) == "Name" and routine.qualified in analysis._candidates(caller.scope, item)
+                   for item in walk(arguments)):
+                return ()
+            if kind_of(call.items[0]) != "Name":
+                if routine.qualified in callees(facts, caller, call):
                     return ()
                 continue
             targets = analysis._candidates(caller.scope, call.items[0])

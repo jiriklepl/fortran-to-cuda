@@ -1068,3 +1068,39 @@ end module
     exported = export_resident_entries([source], ["big::work"], tmp_path / "exported")
     assert exported["rejected"] == []
     assert [entry["first_line"] for entry in exported["entries"]] == [7, 410]
+
+
+def test_a_dummy_procedure_stands_for_what_every_call_hands_it_under_any_name(tmp_path: Path):
+    from compiler.scopes.resident_calls import given_procedures
+    from compiler.scopes.resident_facts import ExportFacts
+
+    source = tmp_path / "given.f90"
+    source.write_text("""module work
+real(8) :: a(10), b(10)
+contains
+subroutine touch_a()
+a(1) = 1
+end subroutine
+subroutine touch_b()
+b(1) = 1
+end subroutine
+subroutine apply(f)
+external :: f
+call f()
+end subroutine
+subroutine first()
+call apply(touch_a)
+end subroutine
+end module
+module driver
+use work, only: run => apply, touch_b
+contains
+subroutine s()
+call run(touch_b)
+end subroutine
+end module
+""")
+    analysis = SourceEffects([source])
+    # The call under the name a USE gives the procedure hands it touch_b.
+    assert given_procedures(ExportFacts(analysis), analysis.routines["work::apply"], "f") == (
+        "work::touch_a", "work::touch_b")
