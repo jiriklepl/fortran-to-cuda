@@ -147,6 +147,8 @@ from typing import Any, TypedDict
 import tomllib
 
 from compiler.resident.anchors import find_call_span, find_routine_span, find_unique_span, strip_inline_comment
+from compiler.resident.build import NATIVE
+from compiler.resident.build import RESIDENT as RESIDENT_OBJECTS
 from compiler.resident.directives import DIRECTIVES
 from compiler.resident.files import Identity, identity, write_record
 from compiler.resident.project import (
@@ -169,8 +171,8 @@ APPLICATION, RESIDENT, RUNTIME, OWN = "application", "resident", "runtime", "own
 SOURCE_INPUTS, PACKAGES, HOST_ACCESSES, BUILT = "source-inputs.json", "packages.json", "host-accesses.json", "built.json"
 # The package of a selection's compiled entries, in its directory.
 DEVICE_ENTRIES = "device-entries.json"
-# The object libraries of a build, and the interface target of what both link.
-NATIVE, RESIDENT_LIBRARY, NATIVE_LIBRARIES = "native", "resident", "native_libraries"
+# The interface target of what both object libraries of a build link.
+NATIVE_LIBRARIES = "native_libraries"
 # The versions of a system library's file that a build accepts besides the unversioned one.
 _LIBRARY_VERSIONS = (3, 0)
 _LOCATORS = ("at", "between", "call", "module_end", "procedure_end")
@@ -431,7 +433,7 @@ def load(path: Path) -> Application:
     executables: list[Executable] = []
     for table in value.get("executable", ()):
         _keys(table, {"name", "library", "edits"}, "executable")
-        if table["library"] not in {NATIVE, RESIDENT_LIBRARY}:
+        if table["library"] not in {NATIVE, RESIDENT_OBJECTS}:
             raise ValueError(f"Executable {table['name']} needs the native or the resident library")
         executables.append(Executable(table["name"], table["library"], tuple(table.get("edits", ()))))
     program_edits = {name: tuple(_edit(table, root, f"program_edit.{name}", program=True) for table in tables)
@@ -876,7 +878,7 @@ def build(application: Application, prepared: PreparedApplication, given: Mappin
     text = cmake_lists(
         application.name,
         [ObjectLibrary(NATIVE, tuple(native), link=(NATIVE_LIBRARIES,)),
-         ObjectLibrary(RESIDENT_LIBRARY, tuple(resident), link=(NATIVE_LIBRARIES, *application.build.resident_link))],
+         ObjectLibrary(RESIDENT_OBJECTS, tuple(resident), link=(NATIVE_LIBRARIES, *application.build.resident_link))],
         [CMakeExecutable(name, source, application.executables[index].library)
          for index, (name, source) in enumerate(mains.items())],
         include_directories=(*include, runtime),
@@ -905,7 +907,7 @@ def _mains(application: Application, prepared: PreparedApplication, directory: P
     resident_program = next(Path(row["resident"]) for row in prepared["sources"] if row["original"] == str(program))
     mains: dict[str, Path] = {}
     for executable in application.executables:
-        text = (resident_program if executable.library == RESIDENT_LIBRARY else program).read_text(encoding="utf-8")
+        text = (resident_program if executable.library == RESIDENT_OBJECTS else program).read_text(encoding="utf-8")
         for name in executable.edits:
             for edit in application.program_edits[name]:
                 text = apply_edit(text, edit)

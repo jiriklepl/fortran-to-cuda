@@ -8,7 +8,6 @@ options, so their arithmetic differs only by where it runs.
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import shutil
 import signal
@@ -16,12 +15,14 @@ import subprocess
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from compiler.emission.numerical_contract import CUDA_OPTIONS, HOST_OPTIONS
+from compiler.resident.files import write_record
 from compiler.runtime import RESIDENT_SOURCES
 
 if TYPE_CHECKING:
@@ -32,6 +33,15 @@ FAST_CUDA_OPTIONS = ("--fmad=true", "--ftz=false", "--prec-div=false", "--prec-s
 HIDDEN_OPTIONS = ("CFLAGS", "CXXFLAGS", "CUDAFLAGS", "FFLAGS", "FCFLAGS", "F90FLAGS", "LDFLAGS",
                   "NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS")
 ENTRY_SOURCES = ("shared_interface.f90", "shared_entry.cu")
+# The options a Fortran source is compiled with where the application names none, and those of C sources.
+FORTRAN_OPTIONS = ("-O3", "-fopenmp", "-ffree-line-length-none", "-g")
+C_OPTIONS = ("-O3", "-fopenmp", "-g")
+# Seconds CMake may take to configure a build, and to compile it.
+CONFIGURE_TIMEOUT, COMPILE_TIMEOUT = 240, 2400
+# The object libraries of a build and where it lands.
+NATIVE, RESIDENT, OUTPUT = "native", "resident", "build"
+# What of a directory is no source of a build.
+_NOT_SOURCES = ("__pycache__", "*.o", "*.mod", "*.py")
 _NO_SOURCE_OPTIONS: Mapping[Path, Sequence[str]] = MappingProxyType({})
 
 
@@ -62,8 +72,8 @@ def cmake_path(path: Path) -> str:
 
 def cmake_lists(name: str, libraries: Sequence[ObjectLibrary], executables: Iterable[Executable], *,
                 include_directories: Iterable[Path] = (), definitions: Sequence[str] = (),
-                fortran_options: Sequence[str] = ("-O3", "-fopenmp", "-ffree-line-length-none", "-g"),
-                c_options: Sequence[str] = ("-O3", "-fopenmp", "-g"), prologue: Iterable[str] = (),
+                fortran_options: Sequence[str] = FORTRAN_OPTIONS,
+                c_options: Sequence[str] = C_OPTIONS, prologue: Iterable[str] = (),
                 source_options: Mapping[Path, Sequence[str]] = _NO_SOURCE_OPTIONS, strict_fp: bool = True) -> str:
     """The text of a CMake project for the given object libraries and executables.
 
@@ -127,8 +137,10 @@ def cmake_lists(name: str, libraries: Sequence[ObjectLibrary], executables: Iter
 
 
 def _hashes(root: Path) -> dict[str, str]:
+    """The digest of every source file under a directory, by its path there."""
     return {str(path.relative_to(root)): sha256(path.read_bytes()).hexdigest() for path in sorted(root.rglob("*"))
-            if path.is_file() and "__pycache__" not in path.parts and path.suffix not in {".o", ".mod", ".py"}}
+            if path.is_file() and not any(fnmatchcase(part, pattern) for part in path.relative_to(root).parts
+                                          for pattern in _NOT_SOURCES)}
 
 
 def snapshot_directory(source: Path, target: Path) -> Path:
@@ -137,7 +149,7 @@ def snapshot_directory(source: Path, target: Path) -> Path:
         if _hashes(source) != _hashes(target):
             raise ValueError("Build dependency changed; prepare a fresh build: " + str(source))
     else:
-        shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__", "*.o", "*.mod", "*.py"))
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns(*_NOT_SOURCES))
     return target
 
 
@@ -156,7 +168,7 @@ def run_logged(argv: Iterable[str | Path], directory: Path, label: str, *, timeo
     """Run one build step in its own process group, with its output in ``<label>.log``."""
     record: _Receipt = {"argv": [str(item) for item in argv], "cwd": str(directory), "status": "running"}
     receipt, log = directory / (label + "-command.json"), directory / (label + ".log")
-    receipt.write_text(json.dumps(record, indent=2) + "\n")
+    write_record(receipt, record)
     start, process = time.monotonic(), None
     try:
         with log.open("w") as stream:
@@ -175,7 +187,7 @@ def run_logged(argv: Iterable[str | Path], directory: Path, label: str, *, timeo
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()
         record["seconds"] = time.monotonic() - start
-        receipt.write_text(json.dumps(record, indent=2) + "\n")
+        write_record(receipt, record)
 
 
 def compiler_path(tool: str) -> Path:
@@ -190,7 +202,8 @@ def compiler_path(tool: str) -> Path:
 
 
 def configure_and_compile(directory: Path, *, fortran: str, cxx: str, nvcc: str, architecture: str, jobs: int = 2,
-                          configure_timeout: float = 240, compile_timeout: float = 2400) -> Path:
+                          configure_timeout: float = CONFIGURE_TIMEOUT, compile_timeout: float = COMPILE_TIMEOUT
+                          ) -> Path:
     """Run CMake on ``directory/CMakeLists.txt`` and build into ``directory/build``."""
     if jobs < 1:
         raise ValueError("Build jobs must be positive")
@@ -198,7 +211,7 @@ def configure_and_compile(directory: Path, *, fortran: str, cxx: str, nvcc: str,
         if os.environ.get(key):
             raise ValueError("Hidden compiler options are not supported: " + key)
     directory = directory.resolve()
-    output = directory / "build"
+    output = directory / OUTPUT
     fortran_path, cxx_path, nvcc_path = (compiler_path(tool) for tool in (fortran, cxx, nvcc))
     run_logged(["cmake", "-S", directory, "-B", output, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
                 f"-DCMAKE_Fortran_COMPILER={fortran_path}", f"-DCMAKE_CXX_COMPILER={cxx_path}",
@@ -221,8 +234,7 @@ def resident_sources(prepared: PreparedProject, runtime: Path, *, programs: Iter
 
 def build(prepared: PreparedProject, directory: Path, *, name: str, programs: Mapping[str, Path], fortran: str,
           cxx: str, nvcc: str, architecture: str, jobs: int = 2, native: bool = True,
-          fortran_options: Sequence[str] = ("-O3", "-fopenmp", "-ffree-line-length-none", "-g"),
-          strict_fp: bool = True) -> dict[str, Path]:
+          fortran_options: Sequence[str] = FORTRAN_OPTIONS, strict_fp: bool = True) -> dict[str, Path]:
     """Build the prepared application into ``directory/build``.
 
     ``programs`` maps an executable name to the original source of its main
@@ -239,12 +251,12 @@ def build(prepared: PreparedProject, directory: Path, *, name: str, programs: Ma
     missing = [source for source in mains.values() if source not in known]
     if missing:
         raise ValueError("Program sources are not project sources: " + ", ".join(missing))
-    libraries = [ObjectLibrary("resident", tuple(resident_sources(prepared, runtime, programs=mains.values())),
+    libraries = [ObjectLibrary(RESIDENT, tuple(resident_sources(prepared, runtime, programs=mains.values())),
                                link=("CUDA::cudart",))]
-    executables = [Executable(target, known[source], "resident") for target, source in mains.items()]
+    executables = [Executable(target, known[source], RESIDENT) for target, source in mains.items()]
     if native:
-        libraries.append(ObjectLibrary("native", tuple(Path(path) for path in known if path not in mains.values())))
-        executables += [Executable(target + "-native", Path(source), "native") for target, source in mains.items()]
+        libraries.append(ObjectLibrary(NATIVE, tuple(Path(path) for path in known if path not in mains.values())))
+        executables += [Executable(target + "-native", Path(source), NATIVE) for target, source in mains.items()]
     include = sorted({Path(path).parent for path in known}) + [runtime]
     (directory / "CMakeLists.txt").write_text(cmake_lists(
         name, libraries, executables, include_directories=include,
