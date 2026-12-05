@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 from importlib.resources import files
-from typing import NotRequired, TypedDict
+from typing import NamedTuple, NotRequired, TypedDict
 
 from compiler.emission.numerical_contract import NumericalContract, numerical_build_contract, numerical_source_prologue
 
@@ -35,31 +35,50 @@ class RuntimeManifest(TypedDict):
     intersection_limit: int
 
 
+class _RuntimeFile(NamedTuple):
+    """A file of the runtime package that a consumer gets."""
+
+    name: str
+    # Whether the numerical build contract opens the published file.
+    contract: bool = False
+
+
+# The files of the scoped runtime, by the names they are published under.
+_RUNTIME_FILES = {
+    "scoped_runtime.h": _RuntimeFile("scoped_runtime.h"),
+    "floating_environment.hpp": _RuntimeFile("floating_environment.hpp"),
+    "scoped_entry.hpp": _RuntimeFile("scoped_entry.hpp"),
+    "section_copy.hpp": _RuntimeFile("section_copy.hpp"),
+    "scoped_cuda_resources.hpp": _RuntimeFile("scoped_cuda_resources.hpp"),
+    "scoped_graphs.hpp": _RuntimeFile("scoped_graphs.hpp"),
+    "scoped_regions.hpp": _RuntimeFile("scoped_regions.hpp"),
+    "scoped_runtime.cu": _RuntimeFile("scoped_runtime.cu", contract=True),
+    "fort_scoped_memory.f90": _RuntimeFile("scoped_memory.f90"),
+}
+
+# The most rectangles of one section and the most intersections of two that the runtime works out exactly:
+# ``rectangle_limit`` and ``intersection_limit`` of ``scoped_regions.hpp``.
+_RECTANGLE_LIMIT = 128
+_INTERSECTION_LIMIT = 8192
+
+
+def _runtime_file(name: str) -> str:
+    return files("compiler.runtime").joinpath(name).read_text(encoding="utf-8")
+
+
 def read_common_header() -> str:
     """Keep a single distributable support header with separately maintained units."""
     base = files(__spec__.parent).joinpath("templates").joinpath("common_functions.cuh").read_text(encoding="utf-8")
-    runtime = files("compiler.runtime")
-    units = runtime.joinpath("numeric.hpp").read_text(encoding="utf-8")
-    units += "\n" + runtime.joinpath("floating_environment.hpp").read_text(encoding="utf-8")
-    offload = runtime.joinpath("offload.hpp").read_text(encoding="utf-8")
-    units += "\n#ifdef FORT_OFFLOAD_ENABLED\n" + offload + "\n#endif\n"
+    units = _runtime_file("numeric.hpp")
+    units += "\n" + _runtime_file("floating_environment.hpp")
+    units += "\n#ifdef FORT_OFFLOAD_ENABLED\n" + _runtime_file("offload.hpp") + "\n#endif\n"
     return numerical_source_prologue() + base.replace("// FORT_RUNTIME_UNITS", units)
 
 
 def read_scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
     """Publish the common compiled runtime independently of numerical entries."""
-    runtime = files("compiler.runtime")
-    outputs = {
-        "scoped_runtime.h": runtime.joinpath("scoped_runtime.h").read_text(encoding="utf-8"),
-        "floating_environment.hpp": runtime.joinpath("floating_environment.hpp").read_text(encoding="utf-8"),
-        "scoped_entry.hpp": runtime.joinpath("scoped_entry.hpp").read_text(encoding="utf-8"),
-        "section_copy.hpp": runtime.joinpath("section_copy.hpp").read_text(encoding="utf-8"),
-        "scoped_cuda_resources.hpp": runtime.joinpath("scoped_cuda_resources.hpp").read_text(encoding="utf-8"),
-        "scoped_graphs.hpp": runtime.joinpath("scoped_graphs.hpp").read_text(encoding="utf-8"),
-        "scoped_regions.hpp": runtime.joinpath("scoped_regions.hpp").read_text(encoding="utf-8"),
-        "scoped_runtime.cu": numerical_source_prologue() + runtime.joinpath("scoped_runtime.cu").read_text(encoding="utf-8"),
-        "fort_scoped_memory.f90": runtime.joinpath("scoped_memory.f90").read_text(encoding="utf-8"),
-    }
+    outputs = {published: (numerical_source_prologue() if file.contract else "") + _runtime_file(file.name)
+               for published, file in _RUNTIME_FILES.items()}
     hashes = {name: sha256(content.encode()).hexdigest() for name, content in outputs.items()}
     identity = sha256("\n".join(f"{name}:{digest}" for name, digest in sorted(hashes.items())).encode()).hexdigest()
     manifest: RuntimeManifest = {
@@ -75,7 +94,7 @@ def read_scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
             {"path": "fort_scoped_memory.f90", "language": "fortran", "module": "fort_scoped_memory"},
         ],
         "source_sha256": hashes,
-        "rectangle_limit": 128,
-        "intersection_limit": 8192,
+        "rectangle_limit": _RECTANGLE_LIMIT,
+        "intersection_limit": _INTERSECTION_LIMIT,
     }
     return outputs, manifest

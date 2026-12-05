@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from compiler.emission.common.c_family import indent, render_assignment, render_expression, wide_iterator_name
+from compiler.emission.common.names import extent_name, lower_name, ordinal_name, stride_name, upper_name
 from compiler.ir import Assignment, Block, If, Loop
 
 if TYPE_CHECKING:
@@ -15,12 +16,12 @@ def _loop_step(loop: Loop) -> str:
     return str(loop.step) if isinstance(loop.step, int) else render_expression(loop.step)
 
 
-def _loop_snapshot(loop: Loop, suffix: str, active: str | None = None, *, device: bool = False) -> list[str]:
+def loop_snapshot(loop: Loop, suffix: str, active: str | None = None, *, device: bool = False) -> list[str]:
     """Evaluate bounds once and count positive or negative Fortran DO trips."""
-    lower = f"fort_internal_lower{suffix}"
-    upper = f"fort_internal_upper{suffix}"
-    stride = f"fort_internal_stride{suffix}"
-    extent = f"fort_internal_extent{suffix}"
+    lower = lower_name(suffix)
+    upper = upper_name(suffix)
+    stride = stride_name(suffix)
+    extent = extent_name(suffix)
 
     def evaluate(expression: str) -> str:
         return f"({active}) ? ({expression}) : 0" if active else expression
@@ -58,8 +59,8 @@ def iteration_value(suffix: str, ordinal: str) -> str:
 
 def _wide_iteration_value(suffix: str, ordinal: str) -> str:
     return (
-        f"static_cast<long long>(fort_internal_lower{suffix})"
-        f" + static_cast<long long>({ordinal}) * fort_internal_stride{suffix}"
+        f"static_cast<long long>({lower_name(suffix)})"
+        f" + static_cast<long long>({ordinal}) * {stride_name(suffix)}"
     )
 
 
@@ -67,7 +68,7 @@ def mapped_coordinates(region: ParallelRegion) -> list[str]:
     """Reconstruct source integers and independently planned wide address aliases."""
     lines: list[str] = []
     for axis, loop in enumerate(region.loops):
-        ordinal = f"fort_internal_ordinal{axis}"
+        ordinal = ordinal_name(axis)
         lines.append(f"const int {loop.iterator.cpp_name} = {iteration_value(str(axis), ordinal)};")
         if region.addressing is not None and loop.iterator in region.addressing.wide_iterators:
             lines.append(
@@ -103,13 +104,13 @@ def sequential_block(
             continue
         suffix = f"_serial{counter[0]}"
         counter[0] += 1
-        ordinal = f"fort_internal_ordinal{suffix}"
+        ordinal = ordinal_name(suffix)
         lines.extend(indent(["{"], depth))
-        lines.extend(indent(_loop_snapshot(statement, suffix, device=device), depth + 1))
+        lines.extend(indent(loop_snapshot(statement, suffix, device=device), depth + 1))
         lines.extend(
             indent(
                 [
-                    f"for (std::size_t {ordinal} = 0; {ordinal} < fort_internal_extent{suffix}; ++{ordinal}) {{",
+                    f"for (std::size_t {ordinal} = 0; {ordinal} < {extent_name(suffix)}; ++{ordinal}) {{",
                     f"    {statement.iterator.cpp_name} = {iteration_value(suffix, ordinal)};",
                 ],
                 depth + 1,
@@ -120,7 +121,7 @@ def sequential_block(
             indent(
                 [
                     "}",
-                    f"{statement.iterator.cpp_name} = {iteration_value(suffix, f'fort_internal_extent{suffix}')};",
+                    f"{statement.iterator.cpp_name} = {iteration_value(suffix, extent_name(suffix))};",
                 ],
                 depth + 1,
             )
@@ -132,6 +133,6 @@ def sequential_block(
 def mapped_snapshots(region: ParallelRegion) -> list[str]:
     lines: list[str] = []
     for dimension, loop in enumerate(region.loops):
-        active = " && ".join(f"fort_internal_extent{previous} > 0" for previous in range(dimension))
-        lines.extend(_loop_snapshot(loop, str(dimension), active or None))
+        active = " && ".join(f"{extent_name(previous)} > 0" for previous in range(dimension))
+        lines.extend(loop_snapshot(loop, str(dimension), active or None))
     return lines

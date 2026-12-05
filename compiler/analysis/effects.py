@@ -21,7 +21,7 @@ from compiler.ir import (
 
 
 def header_reads(loop: Loop) -> frozenset[Symbol]:
-    return referenced_symbols(loop.lower) | referenced_symbols(loop.upper) | referenced_symbols(loop.step_expression())
+    return frozenset().union(*(referenced_symbols(expression) for expression in loop.header_expressions()))
 
 
 def all_loops(block: Block) -> Iterator[Loop]:
@@ -53,7 +53,7 @@ def mapped_prefix(loop: Loop) -> tuple[tuple[Loop, ...], Block]:
         inner = body.statements[0]
         header_values = frozenset(
             node.symbol
-            for expression in (inner.lower, inner.upper, inner.step_expression())
+            for expression in inner.header_expressions()
             for node in walk_expr(expression)
             if isinstance(node, (Reference, ArrayAccess))
         )
@@ -120,7 +120,7 @@ def array_effects(block: Block) -> tuple[tuple[Symbol, ...], tuple[Symbol, ...]]
                 reads.update(branch_reads)
                 writes.update(branch_writes)
         else:
-            for expression in (statement.lower, statement.upper, statement.step_expression()):
+            for expression in statement.header_expressions():
                 add_reads(expression)
             body_reads, body_writes = array_effects(statement.body)
             reads.update(body_reads)

@@ -30,12 +30,12 @@ def generate_sources(
     import json
 
     from compiler.emission.common.resources import read_scoped_runtime
-    from compiler.emission.cuda.scoped import generate_scoped
+    from compiler.emission.cuda.scoped import CUDA_SOURCE, FORTRAN_SOURCE, generate_scoped
 
     if any(character in common_header for character in ('"', "\n", "\r")):
         raise CompilationError("Common header filename cannot contain quotes or newlines")
     artifacts, runtime = read_scoped_runtime()
     shared = generate_scoped(function, plan, offload_config, common_header)
-    artifacts.update({"shared_entry.cu": shared.cuda, "shared_interface.f90": shared.fortran,
+    artifacts.update({CUDA_SOURCE: shared.cuda, FORTRAN_SOURCE: shared.fortran,
                       "scoped-runtime.json": json.dumps(runtime, indent=2) + "\n"})
     return GeneratedSources(artifacts=artifacts, scoped={**shared.report, "runtime": runtime})

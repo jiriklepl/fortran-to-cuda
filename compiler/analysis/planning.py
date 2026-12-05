@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
+from itertools import count
 
 from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions
 from compiler.ir import (
@@ -15,6 +16,7 @@ from compiler.ir import (
     FunctionIR,
     HostBlock,
     If,
+    Loop,
     ParallelRegion,
     Reference,
     ScalarType,
@@ -22,27 +24,71 @@ from compiler.ir import (
     block_writes,
 )
 
-from .dependence import Affine, affine_expression, prove_region
-from .effects import all_loops, array_effects
-from .proof import ParallelizationError
+from .dependence import Affine, affine_expression, prove_region, value_name
+from .effects import all_loops, array_effects, upward_reads
+from .proof import ParallelizationError, ParallelProof
 from .semantics import validate_block, validate_function
 
 
-def build_execution_plan(function: FunctionIR, *, options: CompilerOptions = DEFAULT_OPTIONS) -> ExecutionPlan:
+class ProofCache:
+    """The proofs of the nests of one procedure, kept while its statements are rearranged.
+
+    Planning the procedure again after two of its nests are joined asks most
+    of the questions it asked before: of the same nest, under the same number,
+    with the same values known before it and the same scalars read after it.
+    """
+
+    def __init__(self) -> None:
+        # Each key names its nest by identity, so the entry holds the nest: no other can take its identity.
+        self._proofs: dict[tuple[object, ...], tuple[Loop, ParallelProof]] = {}
+
+    def prove(
+        self,
+        region_id: int,
+        loop: Loop,
+        environment: Mapping[Symbol, Affine],
+        defined: AbstractSet[Symbol],
+        later: Block,
+        *,
+        injective: AbstractSet[str] = frozenset(),
+    ) -> ParallelProof:
+        """What ``prove_region`` answers, from an earlier answer to the same question where there is one."""
+        # Of the statements after the nest only the scalars of the nest that they read matter.
+        live = upward_reads(later) & block_writes(Block((loop,)))
+        key = (region_id, id(loop), frozenset(environment.items()), frozenset(defined), live, frozenset(injective))
+        known = self._proofs.get(key)
+        if known is not None:
+            return known[1]
+        proof = prove_region(region_id, loop, environment, defined, later, injective=injective)
+        # A region that runs an inner loop of the nest outside starts at a loop made for it, and what joins
+        # nests tells regions apart by the loops they start at: such a region is made anew for every plan.
+        if proof.region is None or proof.region.loops[0] is loop:
+            self._proofs[key] = (loop, proof)
+        return proof
+
+
+def build_execution_plan(
+    function: FunctionIR, *, options: CompilerOptions = DEFAULT_OPTIONS, proofs: ProofCache | None = None
+) -> ExecutionPlan:
+    """The plan of the function: its host statements, and its loop nests as regions proved independent.
+
+    ``proofs`` keeps the proofs for the next plan of a function that shares
+    nests with this one.
+    """
     validate_function(function)
+    proofs = proofs or ProofCache()
+    injective = frozenset(name.lower() for name in options.injective_arrays)
     environment = {
-        symbol: Affine(terms=((f"p{symbol.id}", 1),))
+        symbol: Affine.variable(value_name(symbol))
         for symbol in function.parameters
         if not symbol.rank and symbol.dtype is ScalarType.INTEGER
     }
     defined = {symbol for symbol in function.parameters if not symbol.rank}
-    next_region = [0]
-    next_snapshot = [0]
+    next_region, next_snapshot = count(), count()
 
     def snapshot(symbol: Symbol) -> Affine:
-        value = Affine(terms=((f"h{next_snapshot[0]}_{symbol.id}", 1),))
-        next_snapshot[0] += 1
-        return value
+        """A parameter for the value that host code gives the symbol and that is not affine in the others."""
+        return Affine.variable(f"h{next(next_snapshot)}_{symbol.id}")
 
     def build(
         block: Block, environment: Mapping[Symbol, Affine], defined: AbstractSet[Symbol], continuation: Block
@@ -57,7 +103,6 @@ def build_execution_plan(function: FunctionIR, *, options: CompilerOptions = DEF
                 host.clear()
 
         for index, statement in enumerate(block.statements):
-            later = Block((*block.statements[index + 1 :], *continuation.statements))
             if isinstance(statement, Assignment):
                 if isinstance(statement.target, Reference):
                     symbol = statement.target.symbol
@@ -72,6 +117,7 @@ def build_execution_plan(function: FunctionIR, *, options: CompilerOptions = DEF
                 host.append(statement)
                 continue
             flush_host()
+            later = Block((*block.statements[index + 1 :], *continuation.statements))
             if isinstance(statement, If):
                 then_plan = build(statement.then_body, environment, defined, later)
                 else_plan = build(statement.else_body, environment, defined, later)
@@ -82,10 +128,8 @@ def build_execution_plan(function: FunctionIR, *, options: CompilerOptions = DEF
                 defined = validate_block(Block((statement,)), defined)
                 written = block_writes(statement.then_body) | block_writes(statement.else_body)
             else:
-                region_id = next_region[0]
-                next_region[0] += 1
-                proof = prove_region(region_id, statement, environment, defined, later,
-                                     injective=frozenset(name.lower() for name in options.injective_arrays))
+                region_id = next(next_region)
+                proof = proofs.prove(region_id, statement, environment, defined, later, injective=injective)
                 if proof.region is None:
                     failure = proof.failure
                     raise ParallelizationError(

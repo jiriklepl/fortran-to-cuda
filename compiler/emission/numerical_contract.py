@@ -1,4 +1,4 @@
-"""Public build semantics shared by generated numerical code and calibration.
+"""Public build semantics shared by generated numerical code and those who build it.
 
 This is a build requirement, not a numerical equivalence or IEEE-observer
 proof. NVCC does not expose all of these options through preprocessor macros;
@@ -8,6 +8,7 @@ consumers must validate and record the actual compile command.
 from __future__ import annotations
 
 import json
+from functools import cache
 from hashlib import sha256
 from typing import TypedDict
 
@@ -29,13 +30,21 @@ class NumericalContract(_ContractPayload):
     identity: str
 
 
+def _payload() -> _ContractPayload:
+    return {"schema_version": 1, "id": CONTRACT_ID,
+            "required_cuda_options": list(CUDA_OPTIONS),
+            "required_host_options": list(HOST_OPTIONS)}
+
+
+@cache
+def _identity() -> str:
+    """The digest of the contract's canonical text."""
+    return sha256(json.dumps(_payload(), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def numerical_build_contract() -> NumericalContract:
     """Return fresh, canonical, versioned metadata for independent consumers."""
-    payload: _ContractPayload = {"schema_version": 1, "id": CONTRACT_ID,
-                                 "required_cuda_options": list(CUDA_OPTIONS),
-                                 "required_host_options": list(HOST_OPTIONS)}
-    identity = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {**payload, "identity": identity}
+    return {**_payload(), "identity": _identity()}
 
 
 def cuda_compile_options() -> tuple[str, ...]:

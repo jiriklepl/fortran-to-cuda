@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
-from compiler.emission.common.abi import dimension_name
+from compiler.analysis.semantics import expression_type
+from compiler.emission.common.abi import AbiArgument, dimension_name
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -28,13 +29,34 @@ if TYPE_CHECKING:
     from compiler.ir import RegionAddressing
 
 
+class TypeNames(NamedTuple):
+    """What a scalar type is called in C++, by the runtime and in a Fortran interface to C."""
+
+    cpp: str
+    runtime: str
+    fortran: str
+
+
+TYPE_NAMES = {
+    ScalarType.INTEGER: TypeNames("int", "FORT_SCOPE_INTEGER32", "integer(c_int)"),
+    ScalarType.REAL: TypeNames("double", "FORT_SCOPE_REAL64", "real(c_double)"),
+    ScalarType.REAL32: TypeNames("float", "FORT_SCOPE_REAL32", "real(c_float)"),
+    ScalarType.LOGICAL: TypeNames("bool", "FORT_SCOPE_LOGICAL", "logical(c_bool)"),
+}
+
+
 def cpp_type(symbol: Symbol) -> str:
-    return {
-        ScalarType.INTEGER: "int",
-        ScalarType.REAL: "double",
-        ScalarType.REAL32: "float",
-        ScalarType.LOGICAL: "bool",
-    }[symbol.dtype]
+    return TYPE_NAMES[symbol.dtype].cpp
+
+
+def cpp_declaration(argument: AbiArgument) -> str:
+    """The parameter of a kernel or a host worker that takes the argument."""
+    if argument.dimension is not None:
+        return f"std::size_t {argument.name}"
+    if argument.symbol.rank:
+        const = "const " if argument.symbol.intent == "in" else ""
+        return f"{const}{cpp_type(argument.symbol)}* __restrict__ {argument.name}"
+    return f"{cpp_type(argument.symbol)} {argument.name}"
 
 
 def wide_iterator_name(symbol: Symbol) -> str:
@@ -63,6 +85,25 @@ def render_wide_condition(expression: Expr) -> str:
         if operator in {"&&", "||", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/"}:
             return f"({render_wide_condition(expression.left)} {operator} {render_wide_condition(expression.right)})"
     return f"static_cast<long long>({render_expression(expression)})"
+
+
+def query_expression(expression: Expr) -> str:
+    """Exact integer arithmetic for the bounds of a section that the footprints hold (``offload::Wide``)."""
+    if isinstance(expression, Literal):
+        return f"offload::Wide({integer_literal(expression.value)}LL)"
+    if isinstance(expression, Reference):
+        return f"offload::Wide({expression.symbol.cpp_name})"
+    if isinstance(expression, Size):
+        return f"offload::Wide({dimension_name(expression.symbol, expression.dimension)})"
+    if isinstance(expression, Unary):
+        return f"({expression.operator}{query_expression(expression.operand)})"
+    if isinstance(expression, Binary):
+        left, right = query_expression(expression.left), query_expression(expression.right)
+        return f"offload::quotient({left}, {right})" if expression.operator == "/" else f"({left} {expression.operator} {right})"
+    if isinstance(expression, IntrinsicCall) and expression.name.lower() in {"min", "max"}:
+        name = "offload::least" if expression.name.lower() == "min" else "offload::greatest"
+        return f"{name}({{{', '.join(query_expression(v) for v in expression.arguments)}}})"
+    raise ValueError(f"Unsafe cost expression: {expression!r}")
 
 
 def _wide_expression(expression: Expr, addressing: RegionAddressing) -> str:
@@ -125,10 +166,7 @@ def render_expression(expression: Expr, *, addressing: RegionAddressing | None =
         intrinsic = expression.name.lower()
         arguments = [render_expression(arg, addressing=addressing) for arg in expression.arguments]
         if intrinsic in {"real", "int", "dble"}:
-            target = {ScalarType.REAL32: "float", ScalarType.REAL: "double", ScalarType.INTEGER: "int"}[
-                expression.dtype
-            ]
-            return f"static_cast<{target}>({arguments[0]})"
+            return f"static_cast<{TYPE_NAMES[expression.dtype].cpp}>({arguments[0]})"
         if intrinsic in {"min", "max", "mod", "modulo", "sign", "dim", "merge", "nint", "floor", "ceiling"}:
             name = {"min": "minimum", "max": "maximum"}.get(intrinsic, intrinsic)
             first = expression.arguments[0]
@@ -157,13 +195,11 @@ def render_expression(expression: Expr, *, addressing: RegionAddressing | None =
         operator = C_OPERATORS.get(expression.operator, expression.operator)
         if operator not in {"+", "-", "*", "/", "<", ">", "<=", ">=", "==", "!=", "&&", "||"}:
             raise CompilationError(f"unsupported emission operator: {expression.operator}")
-        if operator == "/" and referenced_symbols(expression.right):
-            from compiler.analysis.semantics import expression_type
-
-            if expression_type(expression, None) in {ScalarType.REAL, ScalarType.REAL32}:
-                left = render_expression(expression.left, addressing=addressing)
-                right = render_expression(expression.right, addressing=addressing)
-                return f"::generated_kernels::numeric::divide({left}, {right})"
+        if (operator == "/" and referenced_symbols(expression.right)
+                and expression_type(expression, None) in {ScalarType.REAL, ScalarType.REAL32}):
+            left = render_expression(expression.left, addressing=addressing)
+            right = render_expression(expression.right, addressing=addressing)
+            return f"::generated_kernels::numeric::divide({left}, {right})"
         return f"({render_expression(expression.left, addressing=addressing)} {operator} {render_expression(expression.right, addressing=addressing)})"
     raise CompilationError(f"unsupported IR expression: {type(expression).__name__}")
 

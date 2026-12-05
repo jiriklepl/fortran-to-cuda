@@ -6,7 +6,8 @@ from collections.abc import Iterable, Mapping
 import islpy as isl
 
 from compiler.ir import Binary, Expr, Literal, Reference, ScalarType, Size, Unary
-from compiler.offload.analysis import Box
+
+from .analysis import Box
 
 _Terms = dict[str | None, int]
 

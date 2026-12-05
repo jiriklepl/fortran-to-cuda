@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields, is_dataclass, replace
-from typing import overload
+from typing import NamedTuple, overload
 
-from compiler.analysis import Affine, affine_expression, build_execution_plan
+from compiler.analysis import Affine, ParallelizationError, affine_expression, build_execution_plan
+from compiler.analysis.planning import ProofCache
 from compiler.analysis.semantics import constant_integer
 from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions
 from compiler.ir import (
@@ -60,18 +61,14 @@ def _substitute(value: object, bindings: Mapping[Symbol, Symbol | Expr]) -> obje
     return value
 
 
-def _constant_step(loop: Loop) -> int | None:
-    return loop.step if isinstance(loop.step, int) else constant_integer(loop.step)
-
-
 def _domain_bindings(left: ParallelRegion, right: ParallelRegion) -> dict[Symbol, Expr] | None:
     if len(left.loops) != len(right.loops):
         return None
     bindings: dict[Symbol, Expr] = {}
     mapped = {loop.iterator for loop in (*left.loops, *right.loops)}
     for a, b in zip(left.loops, right.loops, strict=True):
-        stride = _constant_step(a)
-        if stride is None or stride == 0 or stride != _constant_step(b):
+        stride = constant_integer(a.step_expression())
+        if stride is None or stride == 0 or stride != constant_integer(b.step_expression()):
             return None
         bounds = (a.lower, a.upper, b.lower, b.upper)
         # Header references denote values before iteration starts. Renaming a
@@ -91,7 +88,7 @@ def _domain_bindings(left: ParallelRegion, right: ParallelRegion) -> dict[Symbol
         if stride != 1:
             return None
         symbols = set[Symbol]().union(*(referenced_symbols(bound) for bound in bounds))
-        environment = {symbol: Affine(terms=((f"s{symbol.id}", 1),)) for symbol in symbols}
+        environment = {symbol: Affine.variable(f"s{symbol.id}") for symbol in symbols}
         try:
             widths = [affine_expression(loop.upper, environment, {}, loop.location).add(
                 affine_expression(loop.lower, environment, {}, loop.location).scale(-1)) for loop in (a, b)]
@@ -148,7 +145,15 @@ def _host_blocks(block: Block) -> Iterator[Block]:
             yield from _host_blocks(statement.else_body)
 
 
-def _candidate_pairs(block: Block, regions: Mapping[int, ParallelRegion]) -> Iterator[tuple[Block, int, int]]:
+class _Pair(NamedTuple):
+    """Two nests of one block of host statements, with nothing but assignments between them."""
+
+    block: Block
+    first: int
+    second: int
+
+
+def _candidate_pairs(block: Block, regions: Mapping[int, ParallelRegion]) -> Iterator[_Pair]:
     for current in _host_blocks(block):
         statements = current.statements
         for index, statement in enumerate(statements):
@@ -158,7 +163,7 @@ def _candidate_pairs(block: Block, regions: Mapping[int, ParallelRegion]) -> Ite
             while next_index < len(statements) and isinstance(statements[next_index], Assignment):
                 next_index += 1
             if next_index < len(statements) and id(statements[next_index]) in regions:
-                yield current, index, next_index
+                yield _Pair(current, index, next_index)
 
 
 def _replace_host_block(block: Block, old: Block, new: Block) -> Block:
@@ -182,14 +187,12 @@ def optimize_function(
     function: FunctionIR, *, options: CompilerOptions = DEFAULT_OPTIONS
 ) -> tuple[FunctionIR, ExecutionPlan]:
     """Return a transformed function and freshly checked execution plan."""
-    plan = build_execution_plan(function, options=options)
+    proofs = ProofCache()
+    plan = build_execution_plan(function, options=options, proofs=proofs)
     if not options.opt_level:
         return function, replace(plan, reports=(*plan.reports, "optimization: disabled (source regions retained)"))
 
-    # Imported here to keep this module usable while public analysis facades
-    # initialize. Only parallel-proof failures are optimization skip reasons.
-    from compiler.analysis import ParallelizationError
-
+    # Only parallel-proof failures are optimization skip reasons.
     reports: list[str] = []
     while True:
         regions = _regions(plan)
@@ -228,7 +231,7 @@ def optimize_function(
             candidate_block = Block((*statements[:index], *setup, fused, *statements[next_index + 1 :]))
             candidate: FunctionIR = replace(function, body=_replace_host_block(function.body, block, candidate_block))
             try:
-                checked = build_execution_plan(candidate, options=options)
+                checked = build_execution_plan(candidate, options=options, proofs=proofs)
             except ParallelizationError as error:
                 reports.append(f"{label}: skipped ({error.message})")
                 continue

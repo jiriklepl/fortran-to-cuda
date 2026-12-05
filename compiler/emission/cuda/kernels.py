@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
-from compiler.emission.c.declarations import cpp_declaration
 from compiler.emission.common.abi import abi_arguments
-from compiler.emission.common.c_family import cpp_type, indent
+from compiler.emission.common.c_family import cpp_declaration, cpp_type, indent
 from compiler.emission.common.loops import mapped_coordinates, mapped_snapshots, sequential_block
+from compiler.emission.common.names import device_name, extent_name, lower_name, ordinal_name, stride_name
 from compiler.emission.common.schedules import checked_product, region_schedule
-from compiler.emission.common.symbols import region_body, region_symbols
+from compiler.emission.common.symbols import region_symbols
 
 if TYPE_CHECKING:
     from compiler.ir import ParallelRegion, Symbol
@@ -28,50 +28,61 @@ def group_kernel_name(regions: Sequence[ParallelRegion]) -> str:
     return "kernel_group_" + "_".join(str(region.id) for region in regions) + "_device"
 
 
-def _point_body(region: ParallelRegion, depth: int) -> list[str]:
+def _point_body(region: ParallelRegion, depth: int, *, device: bool) -> list[str]:
+    """One iteration of the region: its loop variables from their ordinals, its private scalars, its body."""
     lines = indent(mapped_coordinates(region), depth)
     lines.extend(indent([f"{cpp_type(symbol)} {symbol.cpp_name};" for symbol in region.private_symbols], depth))
-    lines.extend(sequential_block(region_body(region), depth, [0], device=True, addressing=region.addressing))
+    lines.extend(sequential_block(region.body, depth, [0], device=device, addressing=region.addressing))
+    return lines
+
+
+def _ordinals(region: ParallelRegion, flat: str) -> list[str]:
+    """Take the ordinal of each loop from the point number in ``flat``, the fastest loop first."""
+    axis_order = region_schedule(region).axis_order
+    lines: list[str] = []
+    for position, axis in enumerate(axis_order):
+        if position + 1 == len(axis_order):
+            # The checked product and point < total prove that the remaining
+            # quotient is already below this final extent. Its modulo is the
+            # identity, and the subsequent division would be unused.
+            lines.append(f"const std::size_t {ordinal_name(axis)} = {flat};")
+            continue
+        lines.append(f"const std::size_t {ordinal_name(axis)} = {flat} % {extent_name(axis)};")
+        lines.append(f"{flat} /= {extent_name(axis)};")
     return lines
 
 
 def _kernel_body(region: ParallelRegion) -> list[str]:
-    schedule = region_schedule(region)
-    lines = [
-        "    const std::size_t fort_internal_grid_stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;",
-        "    std::size_t fort_internal_point = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+    return [*_THREAD_POINT, *_point_loop(region)]
+
+
+# The declarations that open a kernel: how far apart the points of one thread are, and its first point.
+_THREAD_POINT = (
+    "    const std::size_t fort_internal_grid_stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;",
+    "    std::size_t fort_internal_point = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+)
+
+
+def _point_loop(region: ParallelRegion) -> list[str]:
+    """The loop in which a thread runs every point of the region that is its own, from ``fort_internal_point``."""
+    return [
         "    while (fort_internal_point < fort_internal_total) {",
         "        std::size_t fort_internal_index = fort_internal_point;",
+        *indent(_ordinals(region, "fort_internal_index"), 2),
+        *_point_body(region, 2, device=True),
+        "        if (fort_internal_total - fort_internal_point <= fort_internal_grid_stride) break;",
+        "        fort_internal_point += fort_internal_grid_stride;",
+        "    }",
     ]
-    for position, axis in enumerate(schedule.axis_order):
-        if position + 1 == len(schedule.axis_order):
-            # The checked product and point < total prove that the remaining
-            # quotient is already below this final extent. Its modulo is the
-            # identity, and the subsequent division would be unused.
-            lines.extend(indent([f"const std::size_t fort_internal_ordinal{axis} = fort_internal_index;"], 2))
-            continue
-        lines.extend(
-            indent(
-                [
-                    f"const std::size_t fort_internal_ordinal{axis} = fort_internal_index % fort_internal_extent{axis};",
-                    f"fort_internal_index /= fort_internal_extent{axis};",
-                ],
-                2,
-            )
-        )
-    lines.extend(_point_body(region, 2))
-    lines.extend(
-        [
-            "        if (fort_internal_total - fort_internal_point <= fort_internal_grid_stride) break;",
-            "        fort_internal_point += fort_internal_grid_stride;",
-            "    }",
-        ]
-    )
-    return lines
 
 
 # The largest number of blocks a launch has: blocks beyond it take more points each.
 MAX_GRID_BLOCKS = 65535
+
+
+def needed_blocks(points: str, threads: str | int) -> str:
+    """The blocks of ``threads`` threads that give every one of ``points`` points a thread, as a C++ expression."""
+    return f"({points} - 1) / {threads} + 1"
 
 
 def grid_blocks(blocks: str) -> str:
@@ -83,23 +94,30 @@ def _work_parameters(region: ParallelRegion) -> Iterator[tuple[str, str]]:
     """``(C++ type, name)`` of what follows the arrays and scalars of a kernel: each loop's lower bound,
     stride and extent, and the number of points."""
     for axis in range(len(region.loops)):
-        yield "int", f"fort_internal_lower{axis}"
-        yield "int", f"fort_internal_stride{axis}"
-        yield "std::size_t", f"fort_internal_extent{axis}"
+        yield "int", lower_name(axis)
+        yield "int", stride_name(axis)
+        yield "std::size_t", extent_name(axis)
     yield "std::size_t", "fort_internal_total"
 
 
-def kernel_arguments(region: ParallelRegion) -> list[tuple[str, str, Symbol | None]]:
-    """``(C++ type, value, array)`` of each value a launch of the region's kernel passes, in order.
+class KernelArgument(NamedTuple):
+    """One value a launch of a region's kernel passes."""
 
-    ``array`` is the symbol whose device pointer the value is, or None.
-    """
-    arguments: list[tuple[str, str, Symbol | None]] = []
+    ctype: str
+    value: str
+    # The symbol whose device pointer the value is, or None.
+    array: Symbol | None
+
+
+def kernel_arguments(region: ParallelRegion) -> list[KernelArgument]:
+    """What a launch of the region's kernel passes, in order."""
+    arguments: list[KernelArgument] = []
     for argument in abi_arguments(region_symbols(region)):
         pointer = argument.dimension is None and argument.symbol.rank
-        value = argument.name + "_device" if pointer else argument.name
-        arguments.append((f"std::decay_t<decltype({value})>", value, argument.symbol if pointer else None))
-    return [*arguments, *((ctype, name, None) for ctype, name in _work_parameters(region))]
+        value = device_name(argument.symbol) if pointer else argument.name
+        arguments.append(KernelArgument(f"std::decay_t<decltype({value})>", value,
+                                        argument.symbol if pointer else None))
+    return [*arguments, *(KernelArgument(ctype, name, None) for ctype, name in _work_parameters(region))]
 
 
 def _kernel_parameters(region: ParallelRegion) -> list[str]:
@@ -139,8 +157,8 @@ def generate_group_kernel(regions: Sequence[ParallelRegion]) -> list[str]:
             f"static __device__ __forceinline__ void {points_name(region)}",
             [*own, "const std::size_t fort_internal_grid_stride", "std::size_t fort_internal_point"],
         ))
-        # The region's point loop, without the two declarations these parameters replace.
-        lines.extend(_kernel_body(region)[2:])
+        # The region's point loop: the parameters stand for the declarations that open a kernel.
+        lines.extend(_point_loop(region))
         lines.extend(["}", ""])
         names: list[str] = []
         for index, parameter in enumerate(own):
@@ -165,7 +183,7 @@ def launch_bounds(region: ParallelRegion) -> list[str]:
     """Capture protected bounds and checked work dimensions in source order."""
     schedule = region_schedule(region)
     lines = mapped_snapshots(region)
-    total_factors = tuple(f"fort_internal_extent{axis}" for axis in schedule.axis_order)
+    total_factors = tuple(extent_name(axis) for axis in schedule.axis_order)
     lines.extend(checked_product("fort_internal_total", total_factors))
     return lines
 
@@ -178,7 +196,7 @@ def generate_launch(
     lines = ["{", f"    // Scheduled parallel region {region.id}."]
     if not prepared_bounds:
         lines.extend(indent(launch_bounds(region)))
-    blocks = "(fort_internal_total - 1) / fort_internal_threads + 1"
+    blocks = needed_blocks("fort_internal_total", "fort_internal_threads")
     lines.extend(
         [
             "    if (fort_internal_total > 0) {",
@@ -188,7 +206,7 @@ def generate_launch(
             f"            {grid_blocks('fort_internal_needed_blocks')});",
         ]
     )
-    arguments = [value for _ctype, value, _array in kernel_arguments(region)]
+    arguments = [argument.value for argument in kernel_arguments(region)]
     configuration = "fort_internal_blocks, fort_internal_threads" + (f", 0, {stream}" if stream else "")
     lines.append(f"            {kernel_name(region)}<<<{configuration}>>>(")
     lines.extend(
@@ -200,3 +218,24 @@ def generate_launch(
         lines.append("        " + launch_record)
     lines.extend(["    }", "}"])
     return lines
+
+
+def generate_cpu_worker(region: ParallelRegion, signature: str, name: str) -> list[str]:
+    """The host worker of a region: thread ``tid`` of a team of ``team`` runs its share of the points."""
+    bound_params = ", ".join(
+        f"int {lower_name(a)}, int {stride_name(a)}, std::size_t {extent_name(a)}"
+        for a in range(len(region.loops))
+    )
+    extra = (f", {bound_params}, std::size_t fort_internal_total" if bound_params else ", std::size_t fort_internal_total")
+    return [
+        f"static void {name}({signature}{extra}, int tid, int team) {{",
+        "    const std::size_t chunk = (fort_internal_total + static_cast<std::size_t>(team) - 1) / static_cast<std::size_t>(team);",
+        "    const std::size_t start = static_cast<std::size_t>(tid) * chunk;",
+        "    const std::size_t stop = start < fort_internal_total ? (fort_internal_total - start < chunk ? fort_internal_total : start + chunk) : start;",
+        "    for (std::size_t flat = start; flat < stop; ++flat) {",
+        "        std::size_t remainder = flat;",
+        *indent(_ordinals(region, "remainder"), 2),
+        *_point_body(region, 2, device=False),
+        "    }",
+        "}",
+    ]
