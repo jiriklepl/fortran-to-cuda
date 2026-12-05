@@ -1,5 +1,6 @@
 """Host code that runs while a stay is open is looked at, wherever the stay was opened: in the source or by an edit,
 in the procedure that runs it or in one that it calls."""
+import json
 import os
 import subprocess
 
@@ -155,3 +156,18 @@ def test_a_selection_reaches_from_a_procedure_to_all_it_calls(tmp_path):
     # Reached from step, relax and what it calls are selected: smooth's carried loop is rejected where it stands.
     assert (reached["selection"]["entries"], reached["followed"]) == (2, [])
     assert [item["procedure"] for item in reached["selection"]["rejected"]] == ["grid::smooth"]
+
+
+def test_an_entry_has_the_same_names_wherever_it_is_prepared(tmp_path):
+    names = []
+    for place in ("one", "elsewhere/two"):
+        directory = tmp_path / place
+        directory.mkdir(parents=True)
+        source = directory / "grid.f90"
+        source.write_text(REACHED)
+        prepared = prepare(ResidentProject((source,), Selection(("grid::step", "grid::relax"))), directory / "prepared",
+                           fortran=required_fortran())
+        packages = json.loads((directory / "prepared/packages.json").read_text())
+        names.append(sorted(item["entry"]["fortran_module"] for package in packages for item in package["entries"]))
+        assert len(names[-1]) == prepared["selection"]["entries"] == 2
+    assert names[0] == names[1]

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from hashlib import sha256
+from pathlib import Path
 
 from compiler.emission.common.schedules import region_schedule
 from compiler.emission.common.symbols import host_symbols, region_symbols
@@ -45,6 +46,27 @@ _ARGUMENT_BYTES = 8
 _MERGED_ARGUMENTS = _LAUNCH_ARGUMENT_BYTES * 3 // 4 // _ARGUMENT_BYTES
 
 
+# The parts of a plan that only report on it: its reports, the dependence report of a region and why an
+# index was widened. They do not change what the entry runs.
+_REPORTS = frozenset({"reports", "report", "reason"})
+
+
+def _canonical(value: object, root: str) -> str:
+    """A plan, or part of one, as text without its reports and with ``root``, the directory of its source, as one
+    placeholder."""
+    if is_dataclass(value) and not isinstance(value, type):
+        return type(value).__name__ + "(" + ", ".join(
+            f"{item.name}={_canonical(getattr(value, item.name), root)}" for item in fields(value)
+            if item.name not in _REPORTS) + ")"
+    if isinstance(value, tuple | list):
+        return "(" + ", ".join(_canonical(item, root) for item in value) + ")"
+    if isinstance(value, set | frozenset):
+        return "{" + ", ".join(sorted(_canonical(item, root) for item in value)) + "}"
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_canonical(key, root)}: {_canonical(item, root)}" for key, item in value.items()) + "}"
+    return repr(value).replace(root, "<source>")
+
+
 @dataclass(frozen=True)
 class EntryIdentity:
     """The names an entry is known by and the records of what it runs."""
@@ -60,7 +82,9 @@ class EntryIdentity:
     @classmethod
     def of(cls, function: FunctionIR, plan: ExecutionPlan) -> EntryIdentity:
         procedure = f"{function.module.lower()}::{function.name.lower()}"
-        identity = f"entry-abi:{ENTRY_ABI_VERSION}:{procedure}:{plan!r}"
+        # What the entry is, not where it was compiled nor what its reports say: the same entry has the same
+        # names in a preparation of the same sources anywhere.
+        identity = f"entry-abi:{ENTRY_ABI_VERSION}:{procedure}:{_canonical(plan, str(Path(function.source).parent))}"
         identity += ":dependency-task-graph-v1"
         if function.requires_numerical_environment:
             identity += ":numerical-environment:nearest-nontrapping-v1"
