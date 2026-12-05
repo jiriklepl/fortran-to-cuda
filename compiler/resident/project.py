@@ -510,6 +510,91 @@ def _summary(selection: Selection, package: Mapping[str, Any]) -> SelectionSumma
     return summary
 
 
+@dataclass(frozen=True)
+class PassRecords:
+    """What each pass over the text of the sources did (see ``prepare`` for what a record says)."""
+
+    inlined: list[InlineRecord]
+    automatic: list[dict[str, Any]]
+    private_arrays: list[dict[str, Any]]
+    strips: list[dict[str, Any]]
+    helpers: list[dict[str, Any]]
+    array_statements: list[dict[str, Any]]
+    iteration_sums: list[dict[str, Any]]
+    element_sums: list[dict[str, Any]]
+    reductions: list[dict[str, Any]]
+
+
+def _selected(selections: Iterable[Selection]) -> Selected:
+    """The procedures of all selections."""
+    return Selected.of(name for selection in selections for name in selection.procedures)
+
+
+def rewrite_sources(sources: _Sources, selections: Sequence[Selection]) -> tuple[PassRecords, list[Selection]]:
+    """Run the passes that write the selected procedures in a form whose loop nests can be exported.
+
+    Returns their records, and the selections with the procedures the passes
+    added to them: the versions of selected procedures for calls that leave
+    out optional arguments.
+    """
+    selected = _selected(selections)
+    constants = integer_parameters(sources.texts.values()) if any(
+        selection.assume or selection.inline for selection in selections) else {}
+    integers = integer_variables(sources.texts.values()) if any(
+        selection.inline for selection in selections) else {}
+    # Calls are replaced first, so that assumed conditions also fold what the calls brought in.
+    inlined: list[InlineRecord] = []
+    for selection in selections:
+        for original in list(sources.files) if selection.inline else ():
+            text, records = inline_calls(sources.texts[original], selection.procedures, selection.inline, constants,
+                                         integers)
+            sources.update(original, text)
+            inlined += records
+    for selection in selections:
+        if selection.assume:
+            _specialized(sources, selection, constants)
+    # An automatic array that a loop uses lives from call to call, so that an entry can bind it.
+    named = constants or integer_parameters(sources.texts.values())
+    automatic = sources.each(lambda _original, text: keep_automatic_arrays(text, selected, named))
+    # A private array of run-time size gets elements for each iteration of the loops it is private to.
+    private_arrays = sources.each(lambda original, text: expand_private_arrays(
+        text, selected, [other for source, other in sources.texts.items() if source != original]))
+    # One that could get none, a scratch array of a nest written for a cache, is read as what defines it,
+    # and the nest's loops over strips and over a strip's points become loops over the points.
+    forwarded = sources.each(lambda original, text: forward_scratch_arrays(
+        text, selected, [other for source, other in sources.texts.items() if source != original]))
+    # The record of such an array says what became of it in the end.
+    looked_at = {(record["procedure"], record["array"]) for record in forwarded}
+    private_arrays = [record for record in private_arrays if "reason" not in record
+                      or (record["procedure"], record["array"]) not in looked_at] + forwarded
+    strips = sources.each(lambda original, text: join_strips(
+        text, selected, [other for source, other in sources.texts.items() if source != original]))
+    # What the selected procedures call is written in a form their loop nests can take in.
+    helpers = sources.each(lambda _original, text: prepare_helpers(text, selected))
+    # A call that leaves out optional arguments now calls a version of its procedure without them. The version
+    # of a selected procedure is selected with it: its nests are those of the procedure, and become entries too.
+    selections = [replace(selection, procedures=(*selection.procedures, *sorted({
+        record["callee"].rsplit("::", 1)[0] + "::" + record["version"] for record in helpers
+        if "version" in record and record["callee"] in Selected.of(selection.procedures)})))
+        for selection in selections]
+    selected = _selected(selections)
+    # Array assignments outside loops become the loop nests they stand for.
+    # One of the kept automatic arrays has the shape its declaration gives it.
+    shaped = {(record["procedure"], record["array"]) for record in automatic}
+    array_statements = sources.each(lambda original, text: lower_array_statements(
+        text, selected, [other for source, other in sources.texts.items() if source != original], shaped))
+    # A loop each of whose iterations sums the terms of a nest into a scalar keeps the sums of all its
+    # iterations in an array, so that the device can sum them in parts like the sums below.
+    iteration_sums = sources.each(lambda _original, text: lower_iteration_sums(text, selected))
+    # A nest that sums into elements of an array, in an order the source left free, sums one iteration of its
+    # outer loops at a time first, so that only its innermost loop is left to run inside each parallel iteration.
+    element_sums = sources.each(lambda _original, text: lower_element_sums(text, selected))
+    # Nests that only accumulate scalars get a form whose partial results the device can store.
+    reductions = sources.each(lambda _original, text: lower_reductions(text, selected))
+    return PassRecords(inlined, automatic, private_arrays, strips, helpers, array_statements, iteration_sums,
+                       element_sums, reductions), selections
+
+
 def _without(records: Iterable[Mapping[str, Any]], keys: Collection[str]) -> list[dict[str, Any]]:
     """Records for the report: without the keys only the preparation uses, with their source as text."""
     return [{key: str(value) if key == "source" else value for key, value in record.items() if key not in keys}
@@ -572,7 +657,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     project = replace(project, selections=tuple(
         replace(selection, procedures=qualified(selection.procedures), inline=qualified(selection.inline))
         for selection in project.selections))
-    selected = Selected.of(name for selection in project.selections for name in selection.procedures)
+    selected = _selected(project.selections)
     configured = configure_sources(project.sources, selected, directory / "configured", fortran=fortran,
                                    defines=project.defines, include=project.include)
     originals = [Path(item["original"]["path"]) for item in configured["sources"]]
@@ -587,59 +672,9 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
             text = rewrite(text)
         sources.update(original, text)
 
-    constants = integer_parameters(sources.texts.values()) if any(
-        selection.assume or selection.inline for selection in project.selections) else {}
-    integers = integer_variables(sources.texts.values()) if any(
-        selection.inline for selection in project.selections) else {}
-    # Calls are replaced first, so that assumed conditions also fold what the calls brought in.
-    inlined: list[InlineRecord] = []
-    for selection in project.selections:
-        for original in originals if selection.inline else ():
-            text, records = inline_calls(sources.texts[original], selection.procedures, selection.inline, constants,
-                                         integers)
-            sources.update(original, text)
-            inlined += records
-    for selection in project.selections:
-        if selection.assume:
-            _specialized(sources, selection, constants)
-    # An automatic array that a loop uses lives from call to call, so that an entry can bind it.
-    named = constants or integer_parameters(sources.texts.values())
-    automatic = sources.each(lambda _original, text: keep_automatic_arrays(text, selected, named))
-    # A private array of run-time size gets elements for each iteration of the loops it is private to.
-    private_arrays = sources.each(lambda original, text: expand_private_arrays(
-        text, selected, [other for source, other in sources.texts.items() if source != original]))
-    # One that could get none, a scratch array of a nest written for a cache, is read as what defines it,
-    # and the nest's loops over strips and over a strip's points become loops over the points.
-    forwarded = sources.each(lambda original, text: forward_scratch_arrays(
-        text, selected, [other for source, other in sources.texts.items() if source != original]))
-    # The record of such an array says what became of it in the end.
-    looked_at = {(record["procedure"], record["array"]) for record in forwarded}
-    private_arrays = [record for record in private_arrays if "reason" not in record
-                      or (record["procedure"], record["array"]) not in looked_at] + forwarded
-    strips = sources.each(lambda original, text: join_strips(
-        text, selected, [other for source, other in sources.texts.items() if source != original]))
-    # What the selected procedures call is written in a form their loop nests can take in.
-    helpers = sources.each(lambda _original, text: prepare_helpers(text, selected))
-    # A call that leaves out optional arguments now calls a version of its procedure without them. The version
-    # of a selected procedure is selected with it: its nests are those of the procedure, and become entries too.
-    selections = [replace(selection, procedures=(*selection.procedures, *sorted({
-        record["callee"].rsplit("::", 1)[0] + "::" + record["version"] for record in helpers
-        if "version" in record and record["callee"] in Selected.of(selection.procedures)})))
-        for selection in project.selections]
-    selected = Selected.of(name for selection in selections for name in selection.procedures)
-    # Array assignments outside loops become the loop nests they stand for.
-    # One of the kept automatic arrays has the shape its declaration gives it.
-    shaped = {(record["procedure"], record["array"]) for record in automatic}
-    array_statements = sources.each(lambda original, text: lower_array_statements(
-        text, selected, [other for source, other in sources.texts.items() if source != original], shaped))
-    # A loop each of whose iterations sums the terms of a nest into a scalar keeps the sums of all its
-    # iterations in an array, so that the device can sum them in parts like the sums below.
-    iteration_sums = sources.each(lambda _original, text: lower_iteration_sums(text, selected))
-    # A nest that sums into elements of an array, in an order the source left free, sums one iteration of its
-    # outer loops at a time first, so that only its innermost loop is left to run inside each parallel iteration.
-    element_sums = sources.each(lambda _original, text: lower_element_sums(text, selected))
-    # Nests that only accumulate scalars get a form whose partial results the device can store.
-    reductions = sources.each(lambda _original, text: lower_reductions(text, selected))
+    passes, selections = rewrite_sources(sources, project.selections)
+    selected = _selected(selections)
+    array_statements, reductions = passes.array_statements, passes.reductions
     lowered = [record for record in reductions if "tag" in record]
 
     extracted = export_resident_entries(list(sources.files.values()), selected.patterns, directory / "extracted",
@@ -699,14 +734,14 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     result: PreparedProject
     result = {"version": 1, "kind": "resident_application", "defines": list(project.defines),
               "sources": records, "entries": [item["directory"] for package in packages for item in package["entries"]],
-              "selections": summaries, "directives": directives, "audit": findings, "inlined": inlined,
-              "helpers": _without(helpers, ()),
+              "selections": summaries, "directives": directives, "audit": findings, "inlined": passes.inlined,
+              "helpers": _without(passes.helpers, ()),
               "array_statements": _without(array_statements, {"tag", "arrays", "text"}),
               "reductions": _without(reductions, {"tag"}),
-              "element_sums": _without(element_sums, ()),
-              "iteration_sums": _without(iteration_sums, ()),
-              "private_arrays": _without(private_arrays, ()), "strips": _without(strips, ()),
-              "automatic": _without(automatic, ()),
+              "element_sums": _without(passes.element_sums, ()),
+              "iteration_sums": _without(passes.iteration_sums, ()),
+              "private_arrays": _without(passes.private_arrays, ()), "strips": _without(passes.strips, ()),
+              "automatic": _without(passes.automatic, ()),
               "followed": followed,
               "temporaries": [{"procedure": item["procedure"], "name": item["name"]} for item in temporaries]}
     (directory / "prepared.json").write_text(json.dumps(result, indent=2) + "\n")
