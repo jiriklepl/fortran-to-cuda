@@ -13,7 +13,6 @@ from typing import NamedTuple
 from fparser.two.Fortran2003 import (
     Allocation,
     Assignment_Stmt,
-    Associate_Construct,
     Association,
     Call_Stmt,
     Data_Ref,
@@ -35,7 +34,7 @@ from compiler.frontend.component_bindings import (
     member_of,
 )
 from compiler.frontend.source_effects import Binding, Routine, Scope, SourceEffects
-from compiler.frontend.syntax import children_of, kind_of
+from compiler.frontend.syntax import ancestors, children_of, kind_of
 from compiler.ir import CompilationError
 from compiler.scopes.resident_calls import bound_targets, given_procedures, may_be_ours, object_type
 from compiler.scopes.resident_facts import ExportFacts
@@ -164,13 +163,13 @@ class _ArrayUses:
         self.others: set[int] = set()
         # The names that are no use of the array they name, by identity.
         self.moved: set[int] = set()
-        self.associated = associated_arrays(facts.analysis, routine)
 
     def binding_of(self, name: Base) -> Binding | None:
         """What a name of the procedure stands for, an associate name for the array it is associated with."""
         binding = self.analysis._binding(self.routine.scope, name)
-        if binding is None and id(name) in self.associated:
-            return spelled_binding(self.associated[id(name)], name)
+        if binding is None and kind_of(name) == "Name" and (array := associated_array(
+                self.analysis, self.routine, name)) is not None:
+            return spelled_binding(array, name)
         return binding
 
     def held_by(self, name: Base) -> list[Binding]:
@@ -399,25 +398,28 @@ class _ArrayUses:
         return ArrayUses(self.arrays, self.calls, self.elsewhere, self.written & named, self.released & named)
 
 
-def associated_arrays(analysis: SourceEffects, routine: Routine) -> dict[int, Binding]:
-    """The arrays that the associate names in the constructs of a procedure stand for, by the name's identity.
+def associated_array(analysis: SourceEffects, routine: Routine, name: Base) -> Binding | None:
+    """The array that a name of a procedure stands for as an associate name where it stands; None for another.
 
     An associate name whose selector is an array, named whole, stands for
     that array in the construct: what the statements there do through the
-    name, they do to the array.
+    name, they do to the array. The innermost construct that associates the
+    name is the one it means; its selector may be an associate name itself.
     """
-    found: dict[int, Binding] = {}
-    for construct in walk(routine.execution, Associate_Construct) if routine.execution is not None else ():
-        heading = construct.content[0]
-        for association in walk(heading, Association):
-            name, _arrow, selector = association.items
-            binding = analysis._binding(routine.scope, selector) if kind_of(selector) == "Name" else None
-            if binding is None or not binding.rank:
-                continue
-            for node in walk(construct.content[1:], Name):
-                if str(node).lower() == str(name).lower() and analysis._binding(routine.scope, node) is None:
-                    found[id(node)] = binding
-    return found
+    spelled = str(name).lower()
+    inner = name
+    for construct in ancestors(name):
+        if kind_of(construct) == "Associate_Construct" and inner is not construct.content[0]:
+            for association in walk(construct.content[0], Association):
+                local, _arrow, selector = association.items
+                if str(local).lower() != spelled:
+                    continue
+                if kind_of(selector) != "Name":
+                    return None
+                binding = analysis._binding(routine.scope, selector) or associated_array(analysis, routine, selector)
+                return binding if binding is not None and binding.rank else None
+        inner = construct
+    return None
 
 
 def array_uses(facts: ExportFacts, routine: Routine, nodes: Sequence[Base]) -> ArrayUses:

@@ -130,6 +130,9 @@ end do
 associate (p => a)
   p(1) = 0
   b(2) = p(2)
+  associate (q => p, p => b)
+    q(3) = p(3)
+  end associate
 end associate
 end subroutine
 end module
@@ -140,3 +143,5 @@ end module
     # The statements ask for a by the name they see it under.
     assert uses["p(1) = 0"] == [("m::a", "p", "write")]
     assert uses["b(2) = p(2)"] == [("m::a", "p", "read"), ("m::b", "b", "write")]
+    # An inner construct may associate a name with an outer associate name, and give an outer one another array.
+    assert uses["q(3) = p(3)"] == [("m::a", "q", "write"), ("m::b", "p", "read")]
