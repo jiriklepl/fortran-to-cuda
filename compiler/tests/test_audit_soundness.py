@@ -1042,3 +1042,29 @@ end module
     assert {name: (bindings[name].dtype, bindings[name].kind) for name in ("label", "name", "short", "both", "z")} \
         == {"label": ("character", 1), "name": ("character", 1), "short": ("character", 1),
             "both": ("character", 1), "z": ("complex", 8)}
+
+
+def test_a_long_procedure_exports_its_nests_whichever_comes_first(tmp_path: Path):
+    # What precedes and follows each nest is looked at once for the procedure; the first nest is not the one
+    # that pays for the whole of it, and no answer depends on which nest is looked at first.
+    filler = "\n".join("s = s + " + " + ".join(f"b({(k * 7 + j) % 50 + 1})" for j in range(30)) for k in range(400))
+    source = tmp_path / "big.f90"
+    source.write_text(f"""module big
+contains
+subroutine work(a, b, n, s)
+integer, intent(in) :: n
+real(8), intent(inout) :: a(n), b(50), s
+integer :: i
+do i = 1, n
+  a(i) = a(i) * 2
+end do
+{filler}
+do i = 1, n
+  a(i) = a(i) + s
+end do
+end subroutine
+end module
+""")
+    exported = export_resident_entries([source], ["big::work"], tmp_path / "exported")
+    assert exported["rejected"] == []
+    assert [entry["first_line"] for entry in exported["entries"]] == [7, 410]

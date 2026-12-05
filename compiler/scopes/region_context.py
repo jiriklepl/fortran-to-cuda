@@ -13,9 +13,6 @@ from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
 from compiler.scopes.segments import SEQUENCE_CONSTRUCTS
 
-# The nodes one context may look at.
-_VISITS = 65536
-
 
 class Summary(NamedTuple):
     """What ``original_region_context`` keeps of a node."""
@@ -39,19 +36,12 @@ def original_region_context(routine: Routine, sources: Sequence[Base], known: di
 
     Keeps excluded suffixes and backedges as distinct original paths.
     ``known`` keeps the spans of the procedure's nodes for the next selection
-    of the same procedure, while its tree does not change.
+    of the same procedure, while its tree does not change: each node of a
+    procedure is looked at once, whichever selection comes first.
 
     Prepared coordinates establish order, including included source that has no
     editable original span. This helper grants no definition or capture facts.
     """
-    visits = 0
-
-    def tick() -> None:
-        nonlocal visits
-        visits += 1
-        if visits > _VISITS:
-            raise CompilationError("original numerical context source-scan budget exhausted")
-
     # Only this ordering query owns the memo. Retain each object as well as
     # its aggregate, so recycled IDs cannot identify a different parser node.
     # An existing item with no span poisons the aggregate; an absent item does
@@ -76,7 +66,6 @@ def original_region_context(routine: Routine, sources: Sequence[Base], known: di
             current, descendants = pending.pop()
             key = id(current)
             if descendants is None:
-                tick()  # A memo lookup is charged to the budget as well.
                 if key in spans_by_node:
                     continue
                 if key in active:
