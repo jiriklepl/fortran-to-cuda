@@ -121,3 +121,44 @@ def test_the_values_a_statement_reads_before_its_calls_are_the_newest(tmp_path):
 
     # grow changes beta on the device in every stage; the argument of the next call reads it on the host.
     assert run("main") == run("main-native")
+
+
+PARTS = """module parts
+implicit none
+contains
+subroutine double(v)
+real(8), intent(inout) :: v(:)
+integer :: i
+do i = 1, size(v)
+  v(i) = 2 * v(i)
+end do
+end subroutine
+subroutine triple(v, n)
+integer, intent(in) :: n
+real(8), intent(inout) :: v(n)
+integer :: i
+do i = 1, n
+  v(i) = 3 * v(i)
+end do
+end subroutine
+subroutine run(line, n)
+integer, intent(in) :: n
+real(8), intent(inout) :: line(:)
+call double(line)
+call double(line(2:n-1))
+call double(line(1:n:2))
+call triple(line(2:n-1), n-2)
+end subroutine
+end module
+"""
+
+
+def test_a_section_that_a_dummy_of_assumed_shape_takes_where_it_stands_is_the_procedures(tmp_path):
+    source = tmp_path / "parts.f90"
+    source.write_text(PARTS)
+    prepared = prepare(ResidentProject((source,), Selection(("parts::*",))), tmp_path / "prepared",
+                       fortran=required_fortran())
+    audit = {item["text"]: item["access"] for item in prepared["audit"]}
+    # double's entry binds the part, or gives the values back first and runs its loop where it cannot: the
+    # stay goes on. triple's dummy of explicit shape may get a copy of the section, made from host memory.
+    assert audit == {"CALL triple(line(2 : n - 1), n - 2)": "leave"}

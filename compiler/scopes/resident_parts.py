@@ -54,10 +54,10 @@ def whole_part(analysis: SourceEffects, scope: Scope, binding: Binding | None, r
         return False
     leading = whole.index(False) if False in whole else len(whole)
     return leading > 0 and not any(whole[leading:]) and all(
-        _one_value(analysis, scope, item) for item in subscripts[leading:])
+        one_index(analysis, scope, item) for item in subscripts[leading:])
 
 
-def _one_value(analysis: SourceEffects, scope: Scope, subscript: Base) -> bool:
+def one_index(analysis: SourceEffects, scope: Scope, subscript: Base) -> bool:
     """Whether a subscript is one index: no section, array constructor or array named whole stands in it."""
     for node in walk(subscript):
         kind = kind_of(node)

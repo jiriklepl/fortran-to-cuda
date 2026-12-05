@@ -348,12 +348,12 @@ class _ProcedureScan:
         name here, or as ``unnameable``. Which of them count is decided
         where the selected and the kept arrays are known.
         """
-        arrays, calls, elsewhere, written, released = self._array_uses(nodes)
+        arrays, calls, elsewhere, written, released, sections = self._array_uses(nodes)
         reached = [self._reached_item(root, binding, arrays)
                    for root, binding in sorted(self._reached_by(calls).items())]
         through = through_tables(self.analysis, self.routine, nodes)
         inside = fields_inside(self.analysis, self.routine, nodes, through.references)
-        return {"arrays": touched_arrays(arrays, written, released, elsewhere), "calls": sorted(calls - {OPAQUE}),
+        return {"arrays": touched_arrays(arrays, written, released, elsewhere, sections), "calls": sorted(calls - {OPAQUE}),
                 **({"reached": reached} if reached else {}), **({"through": through.fields} if through.fields else {}),
                 **({"inside": inside} if inside else {}),
                 **({"opaque": True} if OPAQUE in calls or through.assigned else {})}

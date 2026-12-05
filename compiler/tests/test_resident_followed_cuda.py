@@ -65,7 +65,8 @@ def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for
     source.write_text(MAIN)
     project = ResidentProject((module, source), Selection(("sweeps::step", "sweeps::relax")))
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    assert prepared["followed"] == ["sweeps::clear"]
+    # The main program runs in the stay it enters, and is looked at like a followed procedure.
+    assert prepared["followed"] == ["$program::sweeping", "sweeps::clear"]
     found = {finding["text"]: finding["access"] for finding in prepared["audit"] if finding["procedure"] == "sweeps::step"}
     # The procedure asks for the array it is handed where its statements stand, so nothing can be held for the
     # host across the call that gives it a part: every value comes back before. All of the array, written as a

@@ -385,10 +385,10 @@ def host_procedure_records(facts: ExportFacts, selected: Collection[str]
         if name in selected or routine is None or routine.execution is None:
             return None
         try:
-            arrays, calls, elsewhere, written, released = array_uses(
+            arrays, calls, elsewhere, written, released, _sections = array_uses(
                 facts, routine, tuple(children_of(routine.execution)))
         except CompilationError:
-            arrays, calls, elsewhere, written, released = ArrayUses({}, {OPAQUE}, set(), set(), set())
+            arrays, calls, elsewhere, written, released, _sections = ArrayUses({}, {OPAQUE}, set(), set(), set(), set())
         outside: dict[str, OutsideArray] = {}
         for root, binding in arrays.items():
             # An array of an object the procedure is handed is the object's: whoever hands it on names it.

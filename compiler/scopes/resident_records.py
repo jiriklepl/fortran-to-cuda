@@ -76,6 +76,8 @@ class ArrayItem(TypedDict):
     rank: int
     field: bool
     handed: bool
+    # Handed as a section that a dummy of assumed shape takes where it stands.
+    section: NotRequired[bool]
     exists: list[str]
     # The array of derived type whose elements have the field.
     object: NotRequired[str]

@@ -39,7 +39,7 @@ from compiler.frontend.syntax import ancestors, children_of, kind_of
 from compiler.ir import CompilationError
 from compiler.scopes.resident_calls import bound_targets, given_procedures, may_be_ours, object_type
 from compiler.scopes.resident_facts import ExportFacts
-from compiler.scopes.resident_parts import whole_part
+from compiler.scopes.resident_parts import one_index, whole_part
 from compiler.scopes.resident_records import ArrayItem, StatementForm, TableField
 from compiler.scopes.resident_syntax import (
     CONSTRUCT_HEADERS,
@@ -51,12 +51,29 @@ from compiler.scopes.resident_syntax import (
     UNRESOLVED,
     inquired_arguments,
     other_names,
+    subscripts_of,
     text_of,
 )
 
 # The types of a field of elements that statements reach through the lists of a table, and of a numeric component.
 _LIST_FIELD = re.compile(r"(real|integer|logical|double)")
 _NUMERIC_COMPONENT = re.compile(r"(real|integer|logical|double|complex)")
+
+
+def _takes_sections(dummy: Binding) -> bool:
+    """Whether a dummy takes an array section where it stands: one of assumed shape that need not be contiguous."""
+    return bool(dummy.rank) and not dummy.attributes & {"contiguous", "pointer", "allocatable"} \
+        and all(kind_of(axis) == "Assumed_Shape_Spec" for axis in dummy.shape_nodes)
+
+
+def _section(analysis: SourceEffects, scope: Scope, reference: Base) -> bool:
+    """Whether a reference is a section that stands in memory as it is: of triplets and single indices only.
+
+    A vector subscript makes a copy.
+    """
+    subscripts = subscripts_of(reference)
+    return any(kind_of(item) == "Subscript_Triplet" for item in subscripts) and all(
+        kind_of(item) == "Subscript_Triplet" or one_index(analysis, scope, item) for item in subscripts)
 
 
 def statement_form(nodes: Sequence[Base]) -> StatementForm:
@@ -146,6 +163,9 @@ class ArrayUses(NamedTuple):
     # The arrays the statements may change, and those they deallocate.
     written: set[str]
     released: set[str]
+    # The arrays handed to a procedure as a section that a dummy of assumed shape takes where it stands: only a
+    # procedure with entries sees to such a part (a followed one asks for its dummy, which is no array it keeps).
+    sections: set[str]
 
 
 class _ArrayUses:
@@ -160,6 +180,9 @@ class _ArrayUses:
         self.released: set[str] = set()
         # The names that are whole arrays handed to a procedure, by identity.
         self.passed: set[int] = set()
+        # Of those, the names of arrays handed as sections (see ``whole_arguments``).
+        self.sectioned: set[int] = set()
+        self.sections: set[str] = set()
         # The names of the statement at hand that are components or keywords: a component or a keyword may be
         # spelled like an array of the scope; it is not that array.
         self.others: set[int] = set()
@@ -227,16 +250,35 @@ class _ArrayUses:
             if binding is None or binding.intent != "in":
                 self.written.update(self.named(value) | self.component(value))
 
-    def whole_arguments(self, arguments: Base | None) -> None:
-        """Note the actual arguments that are whole arrays, or parts that stand in memory as arrays."""
-        for argument in (children_of(arguments) if arguments is not None else ()):
-            value = argument.items[1] if kind_of(argument) == "Actual_Arg_Spec" else argument
+    def whole_arguments(self, arguments: Base | None, procedure: str | None = None) -> None:
+        """Note the actual arguments that ``procedure`` is handed as they stand in memory.
+
+        Those are whole arrays, parts that stand in memory as arrays, and
+        sections that a dummy of assumed shape takes where they stand: with
+        no copy made at the call, the procedure sees to them as it sees to an
+        array (an entry binds them, or the domain gives them back first).
+        """
+        analysis = self.analysis
+        callee = (analysis.routines.get(procedure) or analysis.numerical_helpers.get(procedure)
+                  if procedure is not None else None)
+        for position, argument in enumerate(children_of(arguments) if arguments is not None else ()):
+            keyword = str(argument.items[0]).lower() if kind_of(argument) == "Actual_Arg_Spec" else None
+            value = argument.items[1] if keyword is not None else argument
             if kind_of(value) == "Name":
                 self.passed.add(id(value))
-            elif kind_of(value) == "Part_Ref" and kind_of(value.items[0]) == "Name" and whole_part(
-                    self.analysis, self.routine.scope, self.analysis._binding(self.routine.scope, value.items[0]),
-                    value):
+                continue
+            if kind_of(value) != "Part_Ref" or kind_of(value.items[0]) != "Name":
+                continue
+            binding = analysis._binding(self.routine.scope, value.items[0])
+            formal = keyword if keyword is not None else (
+                callee.arguments[position] if callee is not None and position < len(callee.arguments) else None)
+            dummy = callee.scope.bindings.get(formal) if callee is not None and formal is not None else None
+            if whole_part(analysis, self.routine.scope, binding, value):
                 self.passed.add(id(value.items[0]))
+            elif binding is not None and binding.rank and dummy is not None and _takes_sections(dummy) \
+                    and _section(analysis, self.routine.scope, value):
+                self.passed.add(id(value.items[0]))
+                self.sectioned.add(id(value.items[0]))
 
     def _moves_allocation(self, call: Base) -> bool:
         """Whether a CALL is the intrinsic ``MOVE_ALLOC(from, to)`` of two whole arrays, which it then notes."""
@@ -256,8 +298,8 @@ class _ArrayUses:
         analysis, routine = self.analysis, self.routine
         if self._moves_allocation(call):
             return
-        self.whole_arguments(call.items[1])
         if kind_of(call.items[0]) == "Procedure_Designator":
+            self.whole_arguments(call.items[1])
             self._bound_call(call.items[0], call.items[1])
             return
         try:
@@ -265,6 +307,8 @@ class _ArrayUses:
             self.calls.add(procedure)
         except CompilationError:
             procedure = None
+        self.whole_arguments(call.items[1], procedure)
+        if procedure is None:
             candidates = analysis._candidates(routine.scope, call.items[0])
             given = given_procedures(self.facts, routine, str(call.items[0]).lower())
             if given:
@@ -328,7 +372,7 @@ class _ArrayUses:
             if len(candidates) == 1 and candidates[0] in analysis.functions \
                     and analysis._binding(scope, reference.items[0]) is None:
                 self.calls.add(candidates[0])
-                self.whole_arguments(reference.items[1])
+                self.whole_arguments(reference.items[1], candidates[0])
                 self.may_write(candidates[0], reference.items[1])
 
     def writes_in(self, node: Base) -> None:
@@ -381,6 +425,8 @@ class _ArrayUses:
                 self.arrays[binding.root] = spelled_binding(binding, name)
                 if id(name) not in self.passed:
                     self.elsewhere.add(binding.root)
+                elif id(name) in self.sectioned:
+                    self.sections.add(binding.root)
             for held in self.held_by(name) if id(name) not in skipped else ():
                 self.arrays.setdefault(held.root, held)
                 if id(name) not in self.passed:
@@ -401,7 +447,8 @@ class _ArrayUses:
 
     def found(self) -> ArrayUses:
         named = set(self.arrays)
-        return ArrayUses(self.arrays, self.calls, self.elsewhere, self.written & named, self.released & named)
+        return ArrayUses(self.arrays, self.calls, self.elsewhere, self.written & named, self.released & named,
+                         self.sections & named)
 
 
 def associated_array(analysis: SourceEffects, routine: Routine, name: Base) -> Binding | None:
@@ -606,7 +653,7 @@ def spelled_binding(binding: Binding, name: Base) -> Binding:
 
 
 def touched_arrays(arrays: Mapping[str, Binding], written: Collection[str], released: Collection[str],
-                   elsewhere: Collection[str]) -> list[ArrayItem]:
+                   elsewhere: Collection[str], sections: Collection[str] = ()) -> list[ArrayItem]:
     """The record of each array that host code touches, in the order of the resources."""
     return [{"name": binding.name, "resource": root, "type": binding.dtype, "kind": binding.kind,
              # A field of the elements of an array of derived type stands strided through that array. An
@@ -614,6 +661,8 @@ def touched_arrays(arrays: Mapping[str, Binding], written: Collection[str], rele
              "rank": binding.rank, "field": "element_field" in binding.attributes,
              # All the code does with the array is pass it whole to procedures.
              "handed": root not in elsewhere,
+             # Handed as a section: only a procedure with entries sees to it.
+             **({"section": True} if root in sections and root not in elsewhere else {}),
              # What must hold for the array to exist when the statements start: for a field of the
              # elements of an array of derived type, of that array.
              **({"object": binding.component_object.name} if "element_field" in binding.attributes else {}),

@@ -248,14 +248,23 @@ class HostAudit:
                                    if any(self.reaches(call) for call in statement["calls"])
                                    for item in statement["arrays"] if item.get("handed")}
 
-    def covered(self, call: str, visiting: tuple[str, ...] = ()) -> bool:
-        """A selected procedure, or a wrapper around such procedures."""
+    def _theirs(self, item: Mapping[str, Any], calls: Sequence[str]) -> bool:
+        """Whether host code hands an array to its calls, and they see to it.
+
+        A procedure that sees to its own arrays sees to one handed whole. A
+        section only one with entries sees to: a followed procedure asks for
+        its dummy, which is no array the domain keeps.
+        """
+        return bool(item["handed"]) and all(self.covered(call, entries=bool(item.get("section"))) for call in calls)
+
+    def covered(self, call: str, visiting: tuple[str, ...] = (), *, entries: bool = False) -> bool:
+        """A selected procedure, or a wrapper around such procedures; with ``entries``, not a followed one."""
         if call in self.selected:
-            return True
+            return not (entries and call in self.followed)
         wrapper = self.forwarders.get(call)
         return bool(wrapper and call not in visiting
                     and not any(may_be_kept(resource, self.bound) for resource in wrapper["used"])
-                    and all(self.covered(item, (*visiting, call)) for item in wrapper["calls"]))
+                    and all(self.covered(item, (*visiting, call), entries=entries) for item in wrapper["calls"]))
 
     def reaches(self, call: str, visiting: tuple[str, ...] = ()) -> bool:
         """Whether a call may come to a selected procedure, and so to an entry."""
@@ -335,8 +344,7 @@ class HostAudit:
         if not arrays:
             # The fields it reaches through the lists of a table are asked for where the statements stand.
             return Need([], ARRAYS, []) if code.get("through") else None
-        if all(item["handed"] for item in kept) and code["calls"] and all(self.covered(call) for call in code["calls"]) \
-                and not code.get("through"):
+        if all(self._theirs(item, code["calls"]) for item in kept) and code["calls"] and not code.get("through"):
             return None
         # A loop statement that reads an array while entries run in its loop cannot be given it.
         if code["kind"] == "Nonlabel_Do_Stmt":
@@ -347,8 +355,7 @@ class HostAudit:
             # entries in the calls find it on the device still. One it hands whole to procedures that see to
             # their own arrays is theirs. Anything else, a call into host code that itself reaches selected
             # procedures cannot simply be given: the entries in there need it on the device.
-            covered = all(self.covered(call) for call in code["calls"])
-            rest = [item for item in kept if not (item["handed"] and covered)]
+            rest = [item for item in kept if not self._theirs(item, code["calls"])]
             if code.get("through") or any(item["access"] != "read" or item["resource"] in behind for item in rest):
                 return Need(arrays, LEAVE, kept)
             return Need(_spelled(rest), ARRAYS, rest)
