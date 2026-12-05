@@ -137,7 +137,9 @@ def original_region_context(routine: Routine, sources: Sequence[Base], known: di
             before.append(node)
         elif low > last:
             after.append(node)
-        elif kind_of(node) in SEQUENCE_CONSTRUCTS:
+        elif kind_of(node) in SEQUENCE_CONSTRUCTS or (kind_of(node).endswith("_Construct") and hasattr(node, "content")):
+            # A construct that holds the selection: what stands in it before and after the selection does too,
+            # in the branch of the selection and in the others alike (such as the cases of a SELECT CASE).
             for child in node.content:
                 visit(child)
             if kind_of(node) == "Block_Nonlabel_Do_Construct":

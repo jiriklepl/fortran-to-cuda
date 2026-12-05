@@ -99,6 +99,21 @@ end do
     assert entry["final_iterators"] == ["do k = 1, m", "end do"]
 
 
+def test_a_nest_in_a_case_of_a_select_case_keeps_what_its_case_reads_after_it(tmp_path):
+    _source, result = export(tmp_path, """select case (m)
+case (1)
+  do k = 1, m
+    a(0,0,k) = a(n,0,k)
+  end do
+  last = k
+case default
+  last = 0
+end select
+""")
+    entry, = result["entries"]
+    assert entry["final_iterators"] == ["do k = 1, m", "end do"]
+
+
 def test_a_value_the_statements_compute_cannot_be_recomputed(tmp_path):
     for number, body in enumerate((
             # The last iteration's value of an ordinary scalar.
