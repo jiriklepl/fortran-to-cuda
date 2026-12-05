@@ -140,6 +140,15 @@ do i = 1, n
 end do
 call relax(x, n)
 end subroutine
+! Its loop holds entries only once what it calls is selected.
+subroutine stages(x, n)
+integer, intent(in) :: n
+real(8), intent(inout) :: x(n)
+integer :: k
+do k = 1, 3
+  call relax(x, n)
+end do
+end subroutine
 end module
 """
 
@@ -156,6 +165,13 @@ def test_a_selection_reaches_from_a_procedure_to_all_it_calls(tmp_path):
     # Reached from step, relax and what it calls are selected: smooth's carried loop is rejected where it stands.
     assert (reached["selection"]["entries"], reached["followed"]) == (2, [])
     assert [item["procedure"] for item in reached["selection"]["rejected"]] == ["grid::smooth"]
+    # A loop of the root calls relax: relax launches entries once selected, so the loop holds them, and relax
+    # and smooth are selected.
+    staged = prepare(ResidentProject((source,), Selection((), reach=("stages",))), tmp_path / "staged",
+                     fortran=required_fortran())
+    assert (staged["selection"]["entries"], staged["followed"]) == (1, [])
+    # The loop of the root runs around relax's entries on the host.
+    assert sorted(item["procedure"] for item in staged["selection"]["rejected"]) == ["grid::smooth", "grid::stages"]
 
 
 def test_an_entry_has_the_same_names_wherever_it_is_prepared(tmp_path):

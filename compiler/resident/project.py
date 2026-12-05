@@ -166,10 +166,9 @@ class Selection:
     compiled; fewer is an error, so lost coverage is not silent. With
     ``native_rejections`` off, a nest the compiler rejects is left exactly as
     it is, for code the activation condition makes unreachable. ``reach``
-    names procedures that are selected with all they reach by calls where
-    their entries run: what a preparation of them alone would follow (see
-    ``resident_entries.followed_procedures``), so that the selection need not
-    name it.
+    names procedures that are selected with all that the selection reaches
+    by calls where its entries run (see ``resident_entries.reached_procedures``),
+    so that the selection need not name it.
     """
 
     procedures: tuple[str, ...]
@@ -782,16 +781,16 @@ def _qualified_selection(project: ResidentProject) -> ResidentProject:
 
 
 def _with_reached(project: ResidentProject, directory: Path, *, fortran: str, jobs: int) -> ResidentProject:
-    """The project with all that the procedures its selection reaches from reach selected as well.
+    """The project with the procedures its selection reaches from, and all that the selection reaches, selected.
 
-    What they reach is what a preparation of them alone would follow; it is
-    found in the sources configured with them, as their passes see them.
+    What it reaches is found in the sources configured with those
+    procedures selected, as their passes see them.
     """
     selection = project.selection
     roots = replace(project, selection=replace(selection, procedures=(*selection.procedures, *selection.reach),
                                                reach=()))
     sources = _configured(roots, directory / REACH, fortran=fortran, jobs=jobs)
-    reached = reached_procedures(list(sources.files.values()), selection.reach)
+    reached = reached_procedures(list(sources.files.values()), roots.selection.selected.patterns)
     return replace(roots, selection=replace(roots.selection, procedures=(*roots.selection.procedures, *reached)))
 
 

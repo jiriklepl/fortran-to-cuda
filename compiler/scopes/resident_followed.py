@@ -170,6 +170,16 @@ def _naming_arrays(facts: ExportFacts, names: Collection[str]) -> tuple[set[str]
     return naming, unknown
 
 
+def reachable_procedures(facts: ExportFacts, selected: Collection[str]) -> set[str]:
+    """The procedures of the sources that the selected ones reach by calls that could be followed, in turn.
+
+    Selecting what the selected procedures reach needs the procedures that
+    will launch entries once selected: a loop that calls one holds entries
+    then, and the calls in it are followed.
+    """
+    return {name for name in _with_their_calls(facts, selected) if followable(facts.analysis, name)}
+
+
 def _with_their_calls(facts: ExportFacts, procedures: Collection[str]) -> set[str]:
     """The given procedures with all that they call in turn, by whatever call."""
     found = set(procedures)
@@ -186,7 +196,8 @@ def _with_their_calls(facts: ExportFacts, procedures: Collection[str]) -> set[st
     return found
 
 
-def followed_procedures(facts: ExportFacts, selected: Collection[str]) -> Followed:
+def followed_procedures(facts: ExportFacts, selected: Collection[str], *, anticipated: Collection[str] = ()
+                        ) -> Followed:
     """The procedures that the selected ones reach by calls and whose statements are looked at like theirs.
 
     A call from a selected procedure into host code that is not followed is
@@ -210,7 +221,8 @@ def followed_procedures(facts: ExportFacts, selected: Collection[str]) -> Follow
     does or that is selected.
     """
     chosen = set(selected)
-    launching = launching_procedures(facts, selected)
+    # Procedures that are about to be selected launch entries as well (see ``reachable_procedures``).
+    launching = launching_procedures(facts, {*selected, *anticipated})
     reach = _reach(facts, selected, launching)
     naming, unknown = _naming_arrays(facts, reach.seen - chosen)
     barred = _with_their_calls(facts, reach.barred) - chosen

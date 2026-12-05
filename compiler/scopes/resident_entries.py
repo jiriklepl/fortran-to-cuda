@@ -38,6 +38,7 @@ from compiler.scopes.resident_followed import (
     followed_procedures,
     held_procedures,
     host_procedure_records,
+    reachable_procedures,
     stay_spans,
 )
 from compiler.scopes.resident_records import RetriedExport, Temporary
@@ -84,14 +85,20 @@ def _analysis(paths: Sequence[Path], programs: Sequence[str]) -> SourceEffects:
     return analysis
 
 
-def reached_procedures(paths: Iterable[Path], roots: Sequence[str]) -> list[str]:
-    """The procedures that ``roots`` reach by calls whose statements an export of the roots would look at.
+def reached_procedures(paths: Iterable[Path], procedures: Sequence[str]) -> list[str]:
+    """The procedures that the given ones reach by calls where their entries run, by qualified name.
 
-    Those are the procedures it would follow (see ``followed_procedures``), by qualified name: the code that
-    runs where the roots' entries run, wherever it stands.
+    Those are the procedures an export of them would follow (see
+    ``followed_procedures``), with the loops that call a procedure which
+    would launch entries once selected counted among those that hold entries
+    (see ``reachable_procedures``): the code that runs where their entries
+    run, wherever it stands. A procedure called in an OpenMP parallel
+    construct is not among them; one thread must run what is selected.
     """
-    analysis = _analysis(tuple(paths), _programs(roots))
-    return followed_procedures(ExportFacts(analysis), _resolve_procedures(analysis, roots)).followed
+    analysis = _analysis(tuple(paths), _programs(procedures))
+    facts = ExportFacts(analysis)
+    selected = _resolve_procedures(analysis, procedures)
+    return followed_procedures(facts, selected, anticipated=reachable_procedures(facts, selected)).followed
 
 
 def _program_names(paths: Iterable[Path]) -> set[str]:
