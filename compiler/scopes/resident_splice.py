@@ -841,6 +841,9 @@ def splice_resident_entries(packages: Sequence[Mapping[str, Any]], directory: Pa
                 code = code.replace(ACTION, "      " + action)
             lines[first - 1:last] = [custom if custom is not None else code.replace(ORIGINAL, original.rstrip())]
         target = directory / path.name
+        if target.exists():
+            # Each source is written under its own name: a second of the name would take the first one's place.
+            raise ValueError("Two spliced sources share the name " + path.name + ": " + source)
         target.write_text("".join(lines))
         records.append({"original": _identity(path), "replacement": _identity(target),
                         "region_count": len(replacements)})

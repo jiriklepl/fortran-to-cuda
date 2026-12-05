@@ -99,6 +99,11 @@ def test_changed_sources_overlaps_and_unknown_array_types_are_refused(tmp_path):
     with pytest.raises(ValueError, match="Unsupported resident array ABI"):
         splice_resident_entries([compiled], tmp_path / "abi")
     compiled["entries"][0]["region"]["resources"][0]["kind"] = 8
+    # Two sources of one name, from two directories: neither is written in the other's place.
+    (tmp_path / "other").mkdir()
+    _other, elsewhere = package(tmp_path / "other")
+    with pytest.raises(ValueError, match="share the name example.f90"):
+        splice_resident_entries([compiled, elsewhere], tmp_path / "named")
     source.write_text(SOURCE + "! edited\n")
     with pytest.raises(ValueError, match="source changed"):
         splice_resident_entries([compiled], tmp_path / "changed")
