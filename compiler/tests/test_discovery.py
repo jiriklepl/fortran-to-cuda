@@ -60,6 +60,10 @@ end subroutine
         ("integer,parameter::precision=kind(1.0d0), wp=precision", "wp", ScalarType.REAL),
         ("use, intrinsic::iso_fortran_env, only: wp=>real64", "wp", ScalarType.REAL),
         ("use, intrinsic::iso_c_binding, only: wp=>c_float", "wp", ScalarType.REAL32),
+        # An ONLY list may bring one constant under two names.
+        ("use, intrinsic::iso_fortran_env, only: real64, wp=>real64", "real64", ScalarType.REAL),
+        ("use, intrinsic::iso_fortran_env, only: real64, wp=>real64", "wp", ScalarType.REAL),
+        ("use, intrinsic::iso_fortran_env, real64=>real32", "real64", ScalarType.REAL32),
     ],
 )
 def test_real_precision_comes_from_declarations(tmp_path, specification, kind, expected):
@@ -83,6 +87,8 @@ def test_real_precision_comes_from_declarations(tmp_path, specification, kind, e
         ("integer,parameter::wp=unknown", "wp", "unresolved INTEGER kind parameter unknown"),
         ("integer,parameter::wp=other,other=wp", "wp", "cyclic kind parameter"),
         ("real::wp", "wp", "unresolved INTEGER kind parameter wp"),
+        # Without ONLY, a renamed constant is not there under its own name.
+        ("use, intrinsic::iso_fortran_env, wp=>real64", "real64", "unresolved INTEGER kind parameter real64"),
     ],
 )
 def test_unresolved_or_unsupported_kind_is_never_assumed_double(tmp_path, specification, selector, message):

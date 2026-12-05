@@ -48,17 +48,12 @@ def intrinsic_kind_imports(node: Base) -> dict[str, IntrinsicKind]:
     available = INTRINSIC_KINDS.get(use.module, {})
     if not available or use.nature == "non_intrinsic":
         return {}
-    selected: dict[str, int] = {} if use.only else dict(available)
-    for item in use.items:
-        if item.renamed:
-            selected.pop(item.remote, None)
-        if item.remote in available:
-            selected[item.local] = available[item.remote]
-    identities: dict[str, IntrinsicKind] = {}
-    for local, width in selected.items():
-        remote = next((item.remote for item in use.items if item.renamed and item.local == local), local)
-        identities[local] = IntrinsicKind(use.module, remote, width)
-    return identities
+    # Without ONLY every name of the module comes, a renamed one only under its new name; with ONLY, the names
+    # listed, so that ``only: real64, wp => real64`` brings both.
+    renamed = {item.remote for item in use.items if item.renamed}
+    selected = {} if use.only else {name: name for name in available if name not in renamed}
+    selected.update((item.local, item.remote) for item in use.items if item.remote in available)
+    return {local: IntrinsicKind(use.module, remote, available[remote]) for local, remote in selected.items()}
 
 
 class KindScope:
