@@ -1,0 +1,300 @@
+"""The procedures that selected code calls: which are looked at like it, and what the others do with arrays."""
+from __future__ import annotations
+
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass
+from typing import NamedTuple, TypedDict
+
+from fparser.two.utils import Base, walk
+
+from compiler.frontend.source_effects import Binding, Routine
+from compiler.frontend.syntax import children_of, kind_of
+from compiler.ir import CompilationError
+from compiler.scopes.resident_calls import call_sites, followable
+from compiler.scopes.resident_facts import ExportFacts
+from compiler.scopes.resident_loops import holds_entries
+from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE, ancestors
+from compiler.scopes.resident_uses import ArrayUses, array_uses, fields_inside
+from compiler.scopes.segments import directive, grouped_nodes
+
+
+def launching_procedures(facts: ExportFacts, selected: Collection[str]) -> set[str]:
+    """The procedures in whose calls an entry may run.
+
+    Those are the selected procedures that hold a loop, which is what becomes
+    an entry, and whatever reaches one of them by calls. Looked at is what
+    the selected procedures reach by calls of procedures that could be
+    followed (see ``followable``).
+    """
+    analysis = facts.analysis
+    calls: dict[str, set[str]] = {}
+    pending = list(selected)
+    while pending:
+        current = pending.pop()
+        if current in calls:
+            continue
+        calls[current] = set()
+        routine = analysis.routines.get(current)
+        if routine is None or routine.execution is None:
+            continue
+        for site in call_sites(facts, routine):
+            calls[current].update(name for name in site.names if followable(analysis, name))
+        pending += calls[current]
+    found = {name for name in selected if (routine := analysis.routines.get(name)) is not None
+             and routine.execution is not None
+             and any(kind_of(item) == DO_CONSTRUCT for item in walk(routine.execution))}
+    grown = True
+    while grown:
+        grown = False
+        for name, called in calls.items():
+            if name not in found and called & found:
+                found.add(name)
+                grown = True
+    return found
+
+
+def _threaded(execution: Base) -> tuple[set[int], bool]:
+    """The statements of a procedure that stand in its OpenMP parallel constructs, by identity.
+
+    And whether it has an OpenMP directive outside of them: such a procedure
+    is made to be called by the threads of a construct elsewhere.
+    """
+    inside: set[int] = set()
+    orphaned = False
+
+    def scan(sequence: Sequence[Base]) -> None:
+        nonlocal orphaned
+        for group in grouped_nodes(sequence):
+            if isinstance(group, tuple):
+                inside.update(id(item) for node in group for item in walk(node))
+            elif kind_of(group) == "Comment":
+                orphaned = orphaned or directive(group) is not None
+            elif isinstance(getattr(group, "content", None), list):
+                scan(tuple(group.content))
+
+    scan(tuple(children_of(execution)))
+    return inside, orphaned
+
+
+@dataclass
+class _Reach:
+    """What the selected procedures reach by calls, as far as the calls could be followed."""
+
+    # The procedures reached, the selected ones among them.
+    seen: set[str]
+    # By procedure: what it calls where entries may run around the call.
+    calls: dict[str, set[str]]
+    # What an OpenMP parallel construct or a loop that holds no entries calls, and the procedures with OpenMP
+    # directives that belong to a construct elsewhere.
+    barred: set[str]
+
+
+class Followed(NamedTuple):
+    """What ``followed_procedures`` finds."""
+
+    # The followed procedures, and those of them in whose calls an entry may run.
+    followed: list[str]
+    reaching: list[str]
+    # All the procedures in whose calls an entry may run (see ``launching_procedures``).
+    launching: set[str]
+
+
+def _beside_entries(facts: ExportFacts, routine: Routine, call: Base, launching: Collection[str], nests: bool,
+                    entered: dict[int, bool]) -> bool:
+    """Whether a call stands in a loop that holds no entries (see ``holds_entries``).
+
+    ``entered`` keeps the answer for each loop of the procedure, by identity.
+    """
+    for above in ancestors(call):
+        if above is routine.execution:
+            break
+        if kind_of(above) == DO_CONSTRUCT:
+            if id(above) not in entered:
+                entered[id(above)] = holds_entries(facts, routine, above, launching, nests)
+            if not entered[id(above)]:
+                return True
+    return False
+
+
+def _reach(facts: ExportFacts, selected: Collection[str], launching: Collection[str]) -> _Reach:
+    """Follow the calls of the selected procedures, and of what they call where entries may run around the call."""
+    analysis = facts.analysis
+    reach = _Reach(set(selected), {}, set())
+    pending = list(selected)
+    while pending:
+        current = pending.pop()
+        routine = analysis.routines.get(current)
+        if routine is None or routine.execution is None:
+            continue
+        try:
+            threaded, orphaned = _threaded(routine.execution)
+        except CompilationError:
+            threaded, orphaned = set(), True
+        if orphaned:
+            reach.barred.add(current)
+        entered: dict[int, bool] = {}
+        for call, names in call_sites(facts, routine):
+            if not names:
+                continue
+            inside = id(call) in threaded or _beside_entries(facts, routine, call, launching, current in selected,
+                                                              entered)
+            for name in names:
+                if inside:
+                    reach.barred.add(name)
+                    continue
+                reach.calls.setdefault(current, set()).add(name)
+                if name not in reach.seen and followable(analysis, name):
+                    reach.seen.add(name)
+                    pending.append(name)
+    return reach
+
+
+def _naming_arrays(facts: ExportFacts, names: Collection[str]) -> tuple[set[str], set[str]]:
+    """Of the given procedures, those that name an array that is not a local of their own, and those not understood.
+
+    A procedure that formats a number names none. The call of one that is
+    not understood is judged where it stands, as one that may do anything.
+    """
+    naming: set[str] = set()
+    unknown: set[str] = set()
+    for name in sorted(names):
+        routine = facts.analysis.routines[name]
+        try:
+            arrays = array_uses(facts, routine, tuple(children_of(routine.execution))).arrays
+        except CompilationError:
+            unknown.add(name)
+            continue
+        if any(not root.startswith(name + "::") for root in arrays):
+            naming.add(name)
+    return naming, unknown
+
+
+def _with_their_calls(facts: ExportFacts, procedures: Collection[str]) -> set[str]:
+    """The given procedures with all that they call in turn, by whatever call."""
+    found = set(procedures)
+    pending = sorted(found)
+    while pending:
+        routine = facts.analysis.routines.get(pending.pop())
+        if routine is None or routine.execution is None:
+            continue
+        for site in call_sites(facts, routine):
+            for name in site.names:
+                if name not in found:
+                    found.add(name)
+                    pending.append(name)
+    return found
+
+
+def followed_procedures(facts: ExportFacts, selected: Collection[str]) -> Followed:
+    """The procedures that the selected ones reach by calls and whose statements are looked at like theirs.
+
+    A call from a selected procedure into host code that is not followed is
+    judged where it stands, by everything the called procedure may do. A
+    procedure that is followed gets the access its own statements need, where
+    they need it, and its calls are followed in turn; its loop nests stay on
+    the host.
+
+    The statements of a followed procedure ask the domain. That is worth
+    its cost where the host runs between entries, and nowhere else: not once
+    per point, and not in every iteration of a loop that is host code as a
+    whole. One thread must run them, too. Not followed, wherever else it is
+    called, is therefore what is called in a loop that holds no entries (see
+    ``holds_entries``: a loop over the elements of arrays, or one whose calls
+    come to no entry), what an OpenMP parallel construct calls, a procedure
+    with OpenMP directives that belong to a construct elsewhere, and whatever
+    one of these calls in turn.
+
+    Followed are those of the reached procedures that have to do with arrays:
+    they name one that is not a local of their own, or reach a procedure that
+    does or that is selected.
+    """
+    chosen = set(selected)
+    launching = launching_procedures(facts, selected)
+    reach = _reach(facts, selected, launching)
+    naming, unknown = _naming_arrays(facts, reach.seen - chosen)
+    barred = _with_their_calls(facts, reach.barred) - chosen
+    seen = reach.seen - unknown - barred
+    kept = (chosen | naming) - barred
+    grown = True
+    while grown:
+        grown = False
+        for name in seen - kept:
+            if reach.calls.get(name, set()) & kept:
+                kept.add(name)
+                grown = True
+    followed = kept - chosen
+    return Followed(sorted(followed), sorted(followed & launching), launching)
+
+
+class OutsideArray(TypedDict):
+    """An array that a host procedure touches and that is not its own (see ``host_procedure_records``)."""
+
+    binding: Binding
+    host: str | None
+    passed: bool
+    written: bool
+    released: bool
+
+
+class HostRecord(TypedDict):
+    """What a procedure outside the selection does with arrays (see ``host_procedure_records``)."""
+
+    used: list[str]
+    calls: list[str]
+    opaque: bool
+    outside: dict[str, OutsideArray]
+    inside: list[str]
+
+
+def host_procedure_records(facts: ExportFacts, selected: Collection[str]
+                           ) -> tuple[Callable[[str], HostRecord | None], dict[str, HostRecord]]:
+    """What procedures outside the selection do with arrays: a function from a name to a record, and all records.
+
+    The function answers None for a selected procedure, which sees to its
+    own arrays, and for one that is no procedure of the sources: a library
+    procedure sees only what it is handed. A record has the arrays the
+    procedure ``used`` other than by passing them whole, by resource; the
+    procedures it ``calls``; ``opaque`` where a call of it may reach a
+    procedure of the sources that is not known; and under ``outside`` the
+    arrays it touches that are not its own dummies or locals, each with
+    whether it is only ``passed`` whole to procedures, may be ``written`` or
+    ``released``, and the ``host`` procedure it belongs to if it is no module
+    array (an internal procedure sees the variables of its host). Under
+    ``inside`` stand the fields it reaches in elements of arrays of derived
+    type that none of these arrays stands for (``fields_inside``).
+    """
+    analysis = facts.analysis
+    records: dict[str, HostRecord] = {}
+
+    def scan(name: str) -> HostRecord | None:
+        if name in records:
+            return records[name]
+        routine = analysis.routines.get(name) or analysis.numerical_helpers.get(name)
+        if name in selected or routine is None or routine.execution is None:
+            return None
+        try:
+            arrays, calls, elsewhere, written, released = array_uses(
+                facts, routine, tuple(children_of(routine.execution)))
+        except CompilationError:
+            arrays, calls, elsewhere, written, released = ArrayUses({}, {OPAQUE}, set(), set(), set())
+        outside: dict[str, OutsideArray] = {}
+        for root, binding in arrays.items():
+            # An array of an object the procedure is handed is the object's: whoever hands it on names it.
+            entity = root.rsplit("::", 1)[-1].split("%", 1)[0]
+            own = root.startswith(name + "::") or (root.startswith("argument::") and entity in routine.arguments)
+            if own:
+                continue
+            module = root.split("::", 1)[0]
+            host = None if root.count("::") == 1 and module in analysis.modules and "%" not in root \
+                else name.rsplit("::", 1)[0]
+            outside[root] = {"binding": binding, "host": host, "passed": root not in elsewhere,
+                             "written": root in written, "released": root in released}
+        try:
+            inside = fields_inside(analysis, routine, tuple(children_of(routine.execution)))
+        except CompilationError:
+            inside, calls = [], calls | {OPAQUE}
+        records[name] = {"used": sorted(elsewhere), "calls": sorted(calls - {OPAQUE}),
+                         "opaque": OPAQUE in calls, "outside": outside, "inside": inside}
+        return records[name]
+
+    return scan, records
