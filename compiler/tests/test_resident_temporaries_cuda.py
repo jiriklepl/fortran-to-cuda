@@ -71,3 +71,25 @@ def test_a_temporary_keeps_its_device_storage_from_call_to_call(tmp_path):
     assert events(short, "allocate") == events(long, "allocate") > 0
     assert events(long, "retire") == 0
     assert events(long, "launch") + events(long, "graph_kernel") == 2 * 12
+
+
+def test_host_code_may_write_a_lent_temporary_before_any_entry_does(tmp_path):
+    # Host code that may read and change the array anywhere reads nothing of storage no value of which was
+    # defined yet: it runs, and the results are the native build's.
+    nvcc, host, fortran, architecture = cuda_toolchain()
+    module, source = tmp_path / "smooth.f90", tmp_path / "smoother.f90"
+    module.write_text(SOURCE.format(use="", more="").replace(
+        "allocate(old(0:n+1, n, n))\n", "allocate(old(0:n+1, n, n))\nold(0,1,1) = 0\n"))
+    source.write_text(MAIN)
+    project = ResidentProject((module, source), (Selection("all", ("smooth::twice",), minimum_nests=2),))
+    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    assert prepared["temporaries"] == [{"procedure": "smooth::twice", "name": "old"}]
+    assert [(finding["text"], finding["access"]) for finding in prepared["audit"]] == [("old(0, 1, 1) = 0", "arrays")]
+    binaries = build(prepared, tmp_path / "built", name="smoother", programs={"smoother": source}, fortran=fortran,
+                     cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("FORT_")}
+    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
+    results = [subprocess.run([str(binaries[name]), "3"], cwd=tmp_path, env=environment, capture_output=True,
+                              text=True, timeout=300, check=False) for name in ("smoother", "smoother-native")]
+    assert [result.returncode for result in results] == [0, 0], results[0].stderr[-4000:]
+    assert results[0].stdout == results[1].stdout

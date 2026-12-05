@@ -938,8 +938,16 @@ contains
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: handle
     type(fort_scope_access), intent(in) :: access
-    integer :: i
     self%stamp=self%stamp+1
+    call touch(self,handle)
+    call resident_require(fort_scope_host_begin(self%context,handle,access))
+  end subroutine
+
+  ! Host code may change the array from the stamp at hand on.
+  subroutine touch(self, handle)
+    class(resident_domain), intent(inout) :: self
+    integer(c_int64_t), intent(in) :: handle
+    integer :: i
     if (allocated(self%storage)) then
       do i=1,size(self%storage)
         if (self%storage(i)%handle==handle) self%storage(i)%touched=self%stamp
@@ -950,7 +958,6 @@ contains
         if (self%mirrors(i)%handle==handle) self%mirrors(i)%touched=self%stamp
       enddo
     endif
-    call resident_require(fort_scope_host_begin(self%context,handle,access))
   end subroutine
 
   ! The stamp at which host code may last have changed the values of these
@@ -994,18 +1001,28 @@ contains
 
   ! Host statements are about to read and change these arrays anywhere: bring
   ! their values back and take the device copies as outdated once host_done
-  ! has been called for the same arrays.
+  ! has been called for the same arrays. Anywhere is what they may do, not
+  ! what they do: of an array no value of which was defined yet, such as the
+  ! storage the domain lends a temporary, they read nothing that comes back,
+  ! and what they write defines no value for the device. One request begins
+  ! all the arrays.
   subroutine host_modify(self, handles)
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: handles(:)
     integer(c_int64_t), allocatable :: bound(:)
-    type(fort_scope_access) :: access
+    type(fort_scope_plan_binding), allocatable, target :: bindings(:)
     integer :: i
-    access%flags=ior(FORT_SCOPE_READ_ALL,FORT_SCOPE_WRITE_ALL)
     bound=distinct_handles(handles)
+    if (size(bound)==0) return
+    allocate(bindings(size(bound)))
+    self%stamp=self%stamp+1
     do i=1,size(bound)
-      call self%host_begin(bound(i),access)
+      call touch(self,bound(i))
+      bindings(i)%buffer=bound(i)
+      bindings(i)%access%flags=ior(FORT_SCOPE_READ_ALL,FORT_SCOPE_WRITE_ALL)
     enddo
+    call resident_require(fort_scope_original_host_begin_v1(self%context,c_loc(bindings), &
+      size(bindings,kind=c_size_t)))
   end subroutine
 
   subroutine host_done(self, handles)
