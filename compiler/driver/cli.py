@@ -104,6 +104,8 @@ def _offload_config(args: argparse.Namespace) -> OffloadConfig:
 
 
 def _list_candidates(source_file: Path, args: argparse.Namespace, options: CompilerOptions) -> None:
+    # A configuration the arguments do not allow is an error of the command, not a reason of each candidate.
+    config = _offload_config(args)
     records: list[dict[str, str | int | bool | None]] = []
     for candidate in discover_file(source_file):
         reason = candidate.reason
@@ -111,7 +113,7 @@ def _list_candidates(source_file: Path, args: argparse.Namespace, options: Compi
             try:
                 function = lower_file(source_file, candidate.qualified_name)
                 function, plan = prepare_function(function, options=options)
-                generate_sources(function, plan, common_header=args.common_header, offload_config=_offload_config(args))
+                generate_sources(function, plan, common_header=args.common_header, offload_config=config)
             except CompilationError as error:
                 reason = str(error)
         records.append(
