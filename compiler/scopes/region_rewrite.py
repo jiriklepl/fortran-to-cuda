@@ -356,21 +356,36 @@ class Rewriter:
             word = self.stored_word(actual, owner) if actual is not None else None
             declared = helper.scope.bindings.get(formal)
             if word is not None and (declared is None or declared.intent != "in"):
-                flags[id(actual)] = _Flag(_FLAG_PREFIX + str(len(self.flag_variables)), word,
+                flags[id(actual)] = _Flag(self._flag_name(), word,
                                           declared.intent if declared is not None and declared.intent else "inout")
                 self.flag_variables.append(flags[id(actual)].name)
         if not flags:
             return self._helper_call(value, helper, owner)
+
+        def argument(item: Base) -> object:
+            # A flag stands for the field, whether the call hands it in its place or with the dummy's keyword.
+            if kind_of(item) == "Actual_Arg_Spec" and id(item.items[1]) in flags:
+                spec = copy.copy(item)
+                spec.items = (item.items[0], F.Name(flags[id(item.items[1])].name))
+                return spec
+            return F.Name(flags[id(item)].name) if id(item) in flags else self.rewrite(item, owner)
+
         # The call may change a LOGICAL field: it is given a flag of its own, which holds the field's
         # value before the call unless the call only sets it, and whose value the field takes after.
         arguments = copy.copy(value.items[1])
-        arguments.items = tuple(F.Name(flags[id(item)].name) if id(item) in flags else self.rewrite(item, owner)
-                                for item in value.items[1].items)
+        arguments.items = tuple(argument(item) for item in value.items[1].items)
         call = copy.copy(value)
         call.items = (F.Name(self.interface.helper_names[helper.qualified]), arguments, *value.items[2:])
         return _Text("\n".join([
             *(f"{flag.name} = ({flag.word} /= 0)" for flag in flags.values() if flag.intent != "out"), str(call),
             *(_stored(flag.name, flag.word) for flag in flags.values())]))
+
+    def _flag_name(self) -> str:
+        """A name for the next flag that no name of the region or its helpers is."""
+        number = len(self.flag_variables)
+        while (name := _FLAG_PREFIX + str(number)) in self.interface.occupied or name in self.flag_variables:
+            number += 1
+        return name
 
     def _helper_call(self, value: Base, helper: Routine, owner: Routine) -> Base:
         """A call or a reference of a helper, which the entry holds a copy of under a name of its own."""

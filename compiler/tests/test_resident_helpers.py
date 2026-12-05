@@ -344,6 +344,19 @@ def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_proc
     assert "(3)-fort_region_lb_fort_region_field_" in region.replace("&", "").replace(" ", "").replace("\n", "")
 
 
+def test_a_flag_stands_for_a_logical_field_that_a_call_hands_with_the_dummys_keyword(tmp_path):
+    source = tmp_path / "walls.f90"
+    source.write_text(VECTORS.replace("call relax(points(i)%mean, points(i)%seen, vel)",
+                                      "call relax(vel=vel, seen=points(i)%seen, mean=points(i)%mean)"))
+    prepared = prepare(ResidentProject((source,), (Selection("all", ("walls::viscs",), minimum_nests=1),)),
+                       tmp_path / "prepared", fortran=required_fortran())
+    summary, = prepared["selections"]
+    assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
+    entry = Path(prepared["entries"][0]).parent.parent / "all-values"
+    region = next(entry.glob("*.f90")).read_text()
+    assert "seen=fort_region_flag_0" in region.replace("&", "").replace(" ", "").replace("\n", "")
+
+
 MATRICES = """module sgs
 implicit none
 integer, parameter :: knd = 8
