@@ -312,6 +312,77 @@ def test_a_selection_leaves_to_its_team_what_asks_which_thread_runs_it(tmp_path)
     assert "!$omp parallel" in _procedure_text(text, "mix")
 
 
+PLANES = """module planes
+!$ use omp_lib
+implicit none
+type :: inlet
+  real(8), allocatable :: plane(:,:), noise(:,:)
+end type
+type(inlet) :: g
+real(8), allocatable :: f(:,:,:)
+interface set
+  module procedure set_2d, set_3d
+end interface
+contains
+subroutine set_2d(to, from)
+real(8), intent(out) :: to(:,:)
+real(8), intent(in) :: from
+integer :: j
+!$omp parallel do
+do j = 1, size(to, 2)
+  to(:, j) = from
+end do
+!$omp end parallel do
+end subroutine
+subroutine set_3d(to, from)
+real(8), intent(out) :: to(:,:,:)
+real(8), intent(in) :: from
+integer :: k
+!$omp parallel do
+do k = 1, size(to, 3)
+  to(:, :, k) = from
+end do
+!$omp end parallel do
+end subroutine
+! Made for a team: each thread adds a value of its own.
+subroutine generate(h)
+class(inlet), intent(inout) :: h
+integer :: j, tid
+tid = 0
+!$ tid = omp_get_thread_num()
+call set(h % plane, 0d0)
+!$omp do
+do j = 1, size(h % noise, 2)
+  h % noise(:, j) = h % noise(:, j) + tid
+end do
+!$omp end do
+end subroutine
+subroutine generator_step()
+!$omp parallel
+call generate(g)
+!$omp end parallel
+end subroutine
+subroutine advance()
+call set(f, 1d0)
+call generator_step()
+end subroutine
+end module
+"""
+
+
+def test_a_generic_call_with_a_component_reaches_the_specific_procedure_its_arguments_choose(tmp_path):
+    source = tmp_path / "planes.f90"
+    source.write_text(PLANES)
+    reached = prepare(ResidentProject((source,), Selection((), reach=("advance",))), tmp_path / "reached",
+                      fortran=required_fortran())
+    text = (tmp_path / "reached/sources/planes.f90").read_text()
+    # The team of generator_step calls set_2d, which keeps its directive; set_3d, which advance calls, is an
+    # entry.
+    assert reached["selection"]["entries"] == 1
+    assert "!$omp parallel do" in _procedure_text(text, "set_2d")
+    assert "!$omp" not in _procedure_text(text, "set_3d")
+
+
 POINTS = """module points
 implicit none
 real(8), allocatable :: a(:), w(:)

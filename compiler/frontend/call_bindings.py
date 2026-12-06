@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 from fparser.two.utils import Base
 
 from compiler.frontend.arguments import Misplaced, MisplacedArgument, by_dummy, keyword_of
-from compiler.frontend.component_bindings import _typename, declaring, source_scope_for
+from compiler.frontend.component_bindings import _classname, _typename, declaring, source_scope_for
 from compiler.frontend.kinds import PLAIN_TYPES, is_double_literal
 from compiler.frontend.source_scopes import Binding, ComponentSchema, Routine, Scope, schemas
 from compiler.frontend.syntax import children_of, declared_type, kind_of, required_part
@@ -186,8 +186,9 @@ class _OriginalTypes:
         if self.type_lookups > self.analysis.procedure_limit or depth >= self.analysis.depth_limit:
             raise CompilationError("source object type resolution budget exhausted")
 
-    def schema(self, scope: Scope | None, dtype: str) -> ComponentSchema | None:
-        name = _typename(dtype)
+    def schema(self, scope: Scope | None, dtype: str, *, polymorphic: bool = False) -> ComponentSchema | None:
+        """The type a declared type names; with ``polymorphic``, also the declared type of a polymorphic one."""
+        name = _typename(dtype) or (_classname(dtype) if polymorphic else None)
         if name is None:
             if dtype not in PLAIN_TYPES:
                 raise CompilationError("original call requires a known nonpolymorphic declared type")
@@ -197,13 +198,18 @@ class _OriginalTypes:
             raise CompilationError("original call declaring type is unavailable or unsupported")
         return schema
 
-    def declared(self, binding: Binding) -> OriginalActualType:
+    def declared(self, binding: Binding, *, components: bool = False) -> OriginalActualType:
+        """What a declared binding is; with ``components``, as the object whose components a reference names.
+
+        A component that an object of ``CLASS(t)`` holds is declared in ``t``
+        or in a parent of it, whatever type the object has as it runs.
+        """
         # A binding that no scope declares, such as an ASSOCIATE alias of a component, is no declared binding.
         scope = binding.declaring_scope
         if scope is None or scope.bindings.get(binding.name) is not binding:
             raise CompilationError("original call requires an exact declared binding")
         return OriginalActualType(binding.dtype, binding.kind, binding.rank, binding,
-                                  self.schema(scope, binding.dtype))
+                                  self.schema(scope, binding.dtype, polymorphic=components))
 
     def indices(self, scope: Scope, part: Base, rank: int, depth: int) -> int:
         if kind_of(part) != "Part_Ref":
@@ -230,7 +236,7 @@ class _OriginalTypes:
         binding = self.analysis._binding(scope, base)
         if binding is None:
             return None
-        typed = self.declared(binding)
+        typed = self.declared(binding, components=len(parts) > 1)
         rank = self.indices(scope, parts[0], typed.rank, depth)
         dtype, width, schema = typed.dtype, typed.kind, typed.schema
         for part in parts[1:]:
