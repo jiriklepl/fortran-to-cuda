@@ -266,6 +266,42 @@ def test_a_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
     assert "!$omp do" in _procedure_text(text, "add")
 
 
+POINTS = """module points
+implicit none
+real(8), allocatable :: a(:), w(:)
+contains
+subroutine clear(x)
+real(8), intent(out) :: x(:)
+integer :: i
+do i = 1, size(x)
+  x(i) = 0
+end do
+end subroutine
+! A loop over points: the host runs it as one piece of host code, and nothing in it asks for arrays again.
+subroutine weigh()
+integer :: i
+do i = 1, size(w)
+  if (w(i) < 0) call clear(a)
+end do
+end subroutine
+subroutine advance()
+call clear(a)
+call weigh()
+end subroutine
+end module
+"""
+
+
+def test_a_selection_reaches_what_it_calls_where_entries_run_wherever_else_it_is_called(tmp_path):
+    source = tmp_path / "points.f90"
+    source.write_text(POINTS)
+    reached = prepare(ResidentProject((source,), Selection((), reach=("advance",))), tmp_path / "reached",
+                      fortran=required_fortran())
+    # advance calls clear where entries may run: clear is selected, and its loop is an entry. That the loop of
+    # weigh calls it too, as host code, changes nothing about that.
+    assert (reached["selection"]["entries"], reached["followed"]) == (1, [])
+
+
 @pytest.mark.cuda
 def test_what_the_threads_of_a_reached_construct_call_runs_on_the_device(tmp_path):
     nvcc, host, fortran, architecture = cuda_toolchain()

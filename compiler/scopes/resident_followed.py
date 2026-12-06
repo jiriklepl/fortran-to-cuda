@@ -93,9 +93,11 @@ class _Reach:
     seen: set[str]
     # By procedure: what it calls where entries may run around the call.
     calls: dict[str, set[str]]
-    # What an OpenMP parallel construct or a loop that holds no entries calls, and the procedures with OpenMP
-    # directives that belong to a construct elsewhere.
-    barred: set[str]
+    # What an OpenMP parallel construct calls, and the procedures with OpenMP directives that belong to a construct
+    # elsewhere: threads run them.
+    threaded: set[str]
+    # What a loop that holds no entries calls: the host runs it once per iteration.
+    looped: set[str]
 
 
 class Followed(NamedTuple):
@@ -133,7 +135,7 @@ def _reach(facts: ExportFacts, selected: Collection[str], launching: Collection[
     one thread runs it, and whatever it calls.
     """
     analysis = facts.analysis
-    reach = _Reach(set(selected), {}, set())
+    reach = _Reach(set(selected), {}, set(), set())
     pending = list(selected)
     while pending:
         current = pending.pop()
@@ -142,16 +144,16 @@ def _reach(facts: ExportFacts, selected: Collection[str], launching: Collection[
             continue
         threaded, orphaned = (set(), False) if current in serialized else _threads_of(routine)
         if orphaned:
-            reach.barred.add(current)
+            reach.threaded.add(current)
         entered: dict[int, bool] = {}
         for call, names in call_sites(facts, routine):
             if not names:
                 continue
-            inside = id(call) in threaded or _beside_entries(facts, routine, call, launching, current in selected,
-                                                              entered)
+            barred = reach.threaded if id(call) in threaded else reach.looped if _beside_entries(
+                facts, routine, call, launching, current in selected, entered) else None
             for name in names:
-                if inside:
-                    reach.barred.add(name)
+                if barred is not None:
+                    barred.add(name)
                     continue
                 reach.calls.setdefault(current, set()).add(name)
                 if name not in reach.seen and followable(analysis, name):
@@ -270,7 +272,10 @@ def followed_procedures(facts: ExportFacts, selected: Collection[str], *, antici
     come to no entry), what an OpenMP parallel construct calls, a procedure
     with OpenMP directives that belong to a construct elsewhere, and whatever
     one of these calls in turn. A ``serialized`` procedure is about to be
-    selected, and to lose its OpenMP directives (see ``_reach``).
+    selected, and to lose its OpenMP directives (see ``_reach``). That a loop
+    that holds no entries calls it in turn does not keep it from being
+    followed: once selected, it is called there as a selected procedure may
+    be called anywhere.
 
     Followed are those of the reached procedures that have to do with arrays:
     they name one that is not a local of their own, or reach a procedure that
@@ -281,7 +286,8 @@ def followed_procedures(facts: ExportFacts, selected: Collection[str], *, antici
     launching = launching_procedures(facts, {*selected, *anticipated})
     reach = _reach(facts, selected, launching, serialized)
     naming, unknown = _naming_arrays(facts, reach.seen - chosen)
-    barred = _with_their_calls(facts, reach.barred) - chosen
+    barred = (_with_their_calls(facts, reach.threaded) | _with_their_calls(facts, reach.looped) - set(serialized)) \
+        - chosen
     seen = reach.seen - unknown - barred
     kept = (chosen | naming) - barred
     grown = True
