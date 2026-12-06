@@ -77,6 +77,14 @@ def _threaded(execution: Base) -> tuple[set[int], bool]:
     return inside, orphaned
 
 
+def _threads_of(routine: Routine) -> tuple[set[int], bool]:
+    """``_threaded`` of a procedure; one whose directives are not understood is made for threads elsewhere."""
+    try:
+        return _threaded(routine.execution)
+    except CompilationError:
+        return set(), True
+
+
 @dataclass
 class _Reach:
     """What the selected procedures reach by calls, as far as the calls could be followed."""
@@ -117,8 +125,13 @@ def _beside_entries(facts: ExportFacts, routine: Routine, call: Base, launching:
     return False
 
 
-def _reach(facts: ExportFacts, selected: Collection[str], launching: Collection[str]) -> _Reach:
-    """Follow the calls of the selected procedures, and of what they call where entries may run around the call."""
+def _reach(facts: ExportFacts, selected: Collection[str], launching: Collection[str],
+           serialized: Collection[str] = ()) -> _Reach:
+    """Follow the calls of the selected procedures, and of what they call where entries may run around the call.
+
+    The OpenMP directives of a ``serialized`` procedure are taken as gone:
+    one thread runs it, and whatever it calls.
+    """
     analysis = facts.analysis
     reach = _Reach(set(selected), {}, set())
     pending = list(selected)
@@ -127,10 +140,7 @@ def _reach(facts: ExportFacts, selected: Collection[str], launching: Collection[
         routine = analysis.routines.get(current)
         if routine is None or routine.execution is None:
             continue
-        try:
-            threaded, orphaned = _threaded(routine.execution)
-        except CompilationError:
-            threaded, orphaned = set(), True
+        threaded, orphaned = (set(), False) if current in serialized else _threads_of(routine)
         if orphaned:
             reach.barred.add(current)
         entered: dict[int, bool] = {}
@@ -170,6 +180,51 @@ def _naming_arrays(facts: ExportFacts, names: Collection[str]) -> tuple[set[str]
     return naming, unknown
 
 
+def reached_selection(facts: ExportFacts, selected: Collection[str]) -> list[str]:
+    """The procedures that a selection reaches by calls where its entries run, to be selected with it.
+
+    Those are what ``followed_procedures`` would follow, once they are
+    selected: a loop that calls one launches entries then (see
+    ``reachable_procedures``), and one thread runs each of them, for its
+    OpenMP directives go. So a procedure called by the threads of a
+    parallel construct of a reached one is reached too, and so is one
+    with OpenMP directives that belong to a construct elsewhere, where every
+    procedure that calls it is selected: none of them is left with threads
+    to run it. A procedure whose statements name it, other than in a call
+    that is understood, counts as one that calls it. Every procedure the
+    selection may reach is taken to be selected at first; what that does
+    not bear out goes, until nothing else does.
+    """
+    analysis = facts.analysis
+    anticipated = reachable_procedures(facts, selected)
+    orphaned = {name for name in anticipated if (routine := analysis.routines.get(name)) is not None
+                and routine.execution is not None and _threads_of(routine)[1]}
+    called = _callers(facts)
+    callers = {name: called.get(name, set()) | naming for name, naming in _naming(facts, orphaned).items()}
+    serialized = set(anticipated)
+    while True:
+        followed = followed_procedures(facts, selected, anticipated=anticipated, serialized=serialized).followed
+        chosen = {*selected, *followed}
+        settled = {name for name in serialized & chosen if name not in orphaned or callers.get(name, set()) <= chosen}
+        if settled == serialized:
+            return followed
+        serialized = settled
+
+
+def _naming(facts: ExportFacts, procedures: Collection[str]) -> dict[str, set[str]]:
+    """The procedures whose statements name each of the given ones, by its name in the source."""
+    words = {name: re.compile(rf"\b{re.escape(name.rsplit('::', 1)[-1])}\b", re.IGNORECASE) for name in procedures}
+    found: dict[str, set[str]] = {name: set() for name in procedures}
+    if not words:
+        return found
+    for qualified, routine in facts.analysis.routines.items():
+        text = str(routine.execution) if routine.execution is not None else ""
+        for name, word in words.items():
+            if qualified != name and word.search(text):
+                found[name].add(qualified)
+    return found
+
+
 def reachable_procedures(facts: ExportFacts, selected: Collection[str]) -> set[str]:
     """The procedures of the sources that the selected ones reach by calls that could be followed, in turn.
 
@@ -196,8 +251,8 @@ def _with_their_calls(facts: ExportFacts, procedures: Collection[str]) -> set[st
     return found
 
 
-def followed_procedures(facts: ExportFacts, selected: Collection[str], *, anticipated: Collection[str] = ()
-                        ) -> Followed:
+def followed_procedures(facts: ExportFacts, selected: Collection[str], *, anticipated: Collection[str] = (),
+                        serialized: Collection[str] = ()) -> Followed:
     """The procedures that the selected ones reach by calls and whose statements are looked at like theirs.
 
     A call from a selected procedure into host code that is not followed is
@@ -214,7 +269,8 @@ def followed_procedures(facts: ExportFacts, selected: Collection[str], *, antici
     ``holds_entries``: a loop over the elements of arrays, or one whose calls
     come to no entry), what an OpenMP parallel construct calls, a procedure
     with OpenMP directives that belong to a construct elsewhere, and whatever
-    one of these calls in turn.
+    one of these calls in turn. A ``serialized`` procedure is about to be
+    selected, and to lose its OpenMP directives (see ``_reach``).
 
     Followed are those of the reached procedures that have to do with arrays:
     they name one that is not a local of their own, or reach a procedure that
@@ -223,7 +279,7 @@ def followed_procedures(facts: ExportFacts, selected: Collection[str], *, antici
     chosen = set(selected)
     # Procedures that are about to be selected launch entries as well (see ``reachable_procedures``).
     launching = launching_procedures(facts, {*selected, *anticipated})
-    reach = _reach(facts, selected, launching)
+    reach = _reach(facts, selected, launching, serialized)
     naming, unknown = _naming_arrays(facts, reach.seen - chosen)
     barred = _with_their_calls(facts, reach.barred) - chosen
     seen = reach.seen - unknown - barred

@@ -38,7 +38,7 @@ from compiler.scopes.resident_followed import (
     followed_procedures,
     held_procedures,
     host_procedure_records,
-    reachable_procedures,
+    reached_selection,
     stay_spans,
 )
 from compiler.scopes.resident_records import RetriedExport, Temporary
@@ -92,13 +92,14 @@ def reached_procedures(paths: Iterable[Path], procedures: Sequence[str]) -> list
     ``followed_procedures``), with the loops that call a procedure which
     would launch entries once selected counted among those that hold entries
     (see ``reachable_procedures``): the code that runs where their entries
-    run, wherever it stands. A procedure called in an OpenMP parallel
-    construct is not among them; one thread must run what is selected.
+    run, wherever it stands, with what one thread runs once they are
+    selected (see ``reached_selection``). One thread must run what is
+    selected: a procedure that the threads of a construct elsewhere call is
+    not among them.
     """
     analysis = _analysis(tuple(paths), _programs(procedures))
     facts = ExportFacts(analysis)
-    selected = _resolve_procedures(analysis, procedures)
-    return followed_procedures(facts, selected, anticipated=reachable_procedures(facts, selected)).followed
+    return reached_selection(facts, _resolve_procedures(analysis, procedures))
 
 
 def _program_names(paths: Iterable[Path]) -> set[str]:

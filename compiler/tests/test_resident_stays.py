@@ -174,6 +174,123 @@ def test_a_selection_reaches_from_a_procedure_to_all_it_calls(tmp_path):
     assert sorted(item["procedure"] for item in staged["selection"]["rejected"]) == ["grid::smooth", "grid::stages"]
 
 
+SUMS = """module sums
+implicit none
+real(8), allocatable :: a(:), b(:)
+contains
+! Made for the threads of a construct elsewhere.
+subroutine add(x, y)
+real(8), intent(inout) :: x(:)
+real(8), intent(in) :: y(:)
+integer :: i
+!$omp do
+do i = 1, size(x)
+  x(i) = x(i) + y(i)
+end do
+!$omp end do
+end subroutine
+subroutine stage()
+!$omp parallel
+call add(a, b)
+!$omp end parallel
+end subroutine
+subroutine advance()
+integer :: i
+do i = 1, size(b)
+  b(i) = 0.5d0 * b(i) + 1
+end do
+call stage()
+end subroutine
+end module
+"""
+
+# A procedure the selection does not reach, whose threads call add.
+TALLY = """module tally
+use sums
+implicit none
+contains
+subroutine count()
+!$omp parallel
+call add(b, a)
+!$omp end parallel
+end subroutine
+end module
+"""
+
+SUMS_MAIN = """program main
+use sums
+implicit none
+integer :: k, i
+allocate(a(64), b(64))
+do i = 1, 64
+  a(i) = 0.1d0 * i
+  b(i) = 1
+end do
+!$fort enter
+do k = 1, 4
+  call advance()
+end do
+!$fort leave
+print '(2es25.17)', sum(a), sum(b)
+!$fort close
+end program
+"""
+
+
+def _procedure_text(text, name):
+    return text[text.index(f"subroutine {name}"):text.index("end subroutine", text.index(f"subroutine {name}"))]
+
+
+def test_a_selection_reaches_into_what_the_threads_of_a_construct_it_reaches_call(tmp_path):
+    source = tmp_path / "sums.f90"
+    source.write_text(SUMS)
+    reached = prepare(ResidentProject((source,), Selection((), reach=("advance",))), tmp_path / "reached",
+                      fortran=required_fortran())
+    text = (tmp_path / "reached/sources/sums.f90").read_text()
+    # stage is selected, so one thread runs its construct; add, which only stage calls, is selected with it and
+    # its loop is an entry.
+    assert (reached["selection"]["entries"], reached["followed"]) == (2, [])
+    assert "!$omp" not in _procedure_text(text, "stage")
+    assert "!$omp" not in _procedure_text(text, "add")
+
+
+def test_a_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
+    source, other = tmp_path / "sums.f90", tmp_path / "tally.f90"
+    source.write_text(SUMS)
+    other.write_text(TALLY)
+    reached = prepare(ResidentProject((source, other), Selection((), reach=("advance",))), tmp_path / "reached",
+                      fortran=required_fortran())
+    text = (tmp_path / "reached/sources/sums.f90").read_text()
+    # The threads of count call add too: add keeps its directive, and its loop stays theirs.
+    assert reached["selection"]["entries"] == 1
+    assert "!$omp do" in _procedure_text(text, "add")
+
+
+@pytest.mark.cuda
+def test_what_the_threads_of_a_reached_construct_call_runs_on_the_device(tmp_path):
+    nvcc, host, fortran, architecture = cuda_toolchain()
+    module, source = tmp_path / "sums.f90", tmp_path / "main.f90"
+    module.write_text(SUMS)
+    source.write_text(SUMS_MAIN)
+    project = ResidentProject((module, source), Selection((), reach=("advance",), minimum_nests=2))
+    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    binaries = build(prepared, tmp_path / "built", name="main", programs={"main": source}, fortran=fortran,
+                     cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
+
+    def run(name, **variables):
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("FORT_")}
+        environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables)
+        result = subprocess.run([str(binaries[name])], cwd=tmp_path, env=environment,
+                                capture_output=True, text=True, timeout=300, check=False)
+        assert result.returncode == 0, result.stderr[-4000:]
+        return result.stdout, result.stderr
+
+    output, trace = run("main", FORT_RUNTIME_TRACE="1")
+    assert output == run("main-native")[0]
+    # Both loops of every step run on the device.
+    assert sum(line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")) for line in trace.splitlines()) == 8
+
+
 def test_an_entry_has_the_same_names_wherever_it_is_prepared(tmp_path):
     names = []
     for place in ("one", "elsewhere/two"):
