@@ -11,7 +11,7 @@ import re
 from fparser.two.Fortran2003 import Call_Stmt, Function_Reference, Part_Ref, Structure_Constructor
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.call_bindings import resolve_original_call
+from compiler.frontend.call_bindings import called_procedure
 from compiler.frontend.component_bindings import member_of
 from compiler.frontend.source_effects import Routine, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of
@@ -234,7 +234,7 @@ def _callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:
         return []
     if kind_of(call) == "Call_Stmt":
         try:
-            return [resolve_original_call(analysis, routine.scope, call).qualified]
+            return [called_procedure(analysis, routine.scope, call).qualified]
         except CompilationError:
             pass
         given = given_procedures(facts, routine, str(designator).lower())

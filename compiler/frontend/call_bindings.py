@@ -308,12 +308,26 @@ class _OriginalTypes:
 
     def associate(self, callee: Routine, actuals: Sequence[Base | None]) -> None:
         """Check that each actual associates with its dummy: type, kind, rank and, where written, storage."""
+        self._associate(callee, actuals, known=False)
+
+    def associate_known(self, callee: Routine, actuals: Sequence[Base | None]) -> None:
+        """``associate`` for the actuals whose type can be told; one whose type cannot may be of any."""
+        self._associate(callee, actuals, known=True)
+
+    def _associate(self, callee: Routine, actuals: Sequence[Base | None], *, known: bool) -> None:
         for formal, actual in zip(callee.arguments, actuals, strict=True):
             declaration = callee.scope.bindings[formal]
             expected = self.declared(declaration)
             if actual is None:
                 continue
-            typed = self.actual(self.caller_scope, actual)
+            try:
+                typed = self.actual(self.caller_scope, actual)
+            except OriginalCallBudgetExceeded:
+                raise
+            except CompilationError:
+                if known:
+                    continue
+                raise
             if expected.schema is not None:
                 if expected.schema is not typed.schema or expected.rank != typed.rank:
                     raise CompilationError("source-call canonical declaring type or rank mismatch: " + formal)
@@ -322,6 +336,22 @@ class _OriginalTypes:
             if typed.binding is None and (declaration.intent in {"out", "inout"}
                                           or declaration.attributes & {"pointer", "allocatable"}):
                 raise CompilationError("source-call writable or descriptor actual requires original storage: " + formal)
+
+
+def called_procedure(analysis: SourceEffects, scope: Scope, call_node: Base) -> Routine:
+    """The procedure that a CALL statement calls, for what it may reach rather than how its arguments associate.
+
+    As ``resolve_original_call``, or, where the type of an actual argument
+    cannot be told (an expression of an intrinsic function), the one
+    procedure of a generic name that the other arguments leave: the call
+    calls one of them, and no other fits.
+    """
+    try:
+        return resolve_original_call(analysis, scope, call_node)
+    except OriginalCallBudgetExceeded:
+        raise
+    except CompilationError:
+        return _resolve_candidates(analysis, scope, call_node, _OriginalTypes(analysis, scope).associate_known)
 
 
 def resolve_original_call(analysis: SourceEffects, scope: Scope, call_node: Base) -> Routine:

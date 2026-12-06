@@ -351,6 +351,8 @@ integer :: j, tid
 tid = 0
 !$ tid = omp_get_thread_num()
 call set(h % plane, 0d0)
+! An argument whose type only the function of it tells.
+call set(h % noise, exp(-0.5d0 * tid))
 !$omp do
 do j = 1, size(h % noise, 2)
   h % noise(:, j) = h % noise(:, j) + tid

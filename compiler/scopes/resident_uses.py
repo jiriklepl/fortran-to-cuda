@@ -26,7 +26,7 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.call_bindings import resolve_original_call
+from compiler.frontend.call_bindings import called_procedure
 from compiler.frontend.component_bindings import (
     ComponentAccess,
     array_components,
@@ -330,7 +330,7 @@ class _ArrayUses:
             self._bound_call(call.items[0], call.items[1])
             return
         try:
-            procedure = resolve_original_call(analysis, routine.scope, call).qualified
+            procedure = called_procedure(analysis, routine.scope, call).qualified
             self.calls.add(procedure)
         except CompilationError:
             procedure = None
