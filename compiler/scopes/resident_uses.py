@@ -544,7 +544,8 @@ def through_tables(analysis: SourceEffects, routine: Routine, nodes: Sequence[Ba
     points of its own, which a pointer associates with an array or which is
     allocated for it. Such a list is an array of derived type like any
     other, and an entry elsewhere may keep its fields on the device under the
-    name of the array it is. Each field's record has the array, its rank, the
+    name of the array it is. ``faces(i, j)%points%flux`` reaches the field of
+    every point of the list. Each field's record has the array, its rank, the
     component and whether that is associated or allocated. No hand-over of a
     single array covers an assignment to such a field.
     """
@@ -556,14 +557,16 @@ def through_tables(analysis: SourceEffects, routine: Routine, nodes: Sequence[Ba
         for reference in walk(node, Data_Ref):
             parts = reference.items
             if len(parts) != 3 or kind_of(parts[0]) != "Part_Ref" or kind_of(parts[0].items[0]) != "Name" \
-                    or kind_of(parts[1]) != "Part_Ref" or kind_of(parts[1].items[0]) != "Name" \
                     or kind_of(parts[2]) != "Name":
+                continue
+            # One point of the list, or all of them.
+            listed = parts[1].items[0] if kind_of(parts[1]) == "Part_Ref" else parts[1]
+            if kind_of(listed) != "Name":
                 continue
             table = analysis._binding(routine.scope, parts[0].items[0])
             if table is None or not table.rank:
                 continue
-            component = member_of(analysis, table.declaring_scope or routine.scope, table.dtype,
-                                  str(parts[1].items[0]).lower())
+            component = member_of(analysis, table.declaring_scope or routine.scope, table.dtype, str(listed).lower())
             if component is None:
                 continue
             list_type, flags, list_rank, defining = component
@@ -572,7 +575,7 @@ def through_tables(analysis: SourceEffects, routine: Routine, nodes: Sequence[Ba
             field = member_of(analysis, defining, list_type, str(parts[2]).lower())
             if field is None or field[2] or not _LIST_FIELD.match(field[0]):
                 continue
-            key = str(parts[0].items[0]).lower(), str(parts[1].items[0]).lower(), str(parts[2]).lower()
+            key = str(parts[0].items[0]).lower(), str(listed).lower(), str(parts[2]).lower()
             found[key] = {"table": str(parts[0].items[0]), "rank": table.rank, "component": key[1], "field": key[2],
                           "exists": "associated" if "pointer" in flags else "allocated"}
             assigned = assigned or id(reference) in targets
