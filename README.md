@@ -75,7 +75,7 @@ the directives, the supported Fortran and the compiler's other entry point
 
 ## The ELMM comparison
 
-`benchmarks/elmm/elmm.toml` describes ELMM's time step on the GPU: about 270
+`benchmarks/elmm/elmm.toml` describes ELMM's time step on the GPU: about 750
 entries, with a device Poisson solver for the pressure. `./run_on_node.sh` and
 `containers/` build ELMM from it on a GPU node, run the native and the resident
 executables on the same case, compare their fields and record the times; see

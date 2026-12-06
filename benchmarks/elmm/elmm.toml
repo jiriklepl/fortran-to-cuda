@@ -66,101 +66,12 @@ defines = ["DPREC"]
 [variants.sp]
 defines = []
 
-# The procedures whose loop nests become entries, each by its name: ELMM moves procedures between modules, and
-# no two of these share a name. An internal procedure is named after its host, a module's procedures by a
-# pattern. What they call on the way to each other is not named: the compiler follows their calls, and host
-# statements in there take the arrays they use.
+# The procedures whose loop nests become entries: the time step and the outputs, each by its name, with what
+# they call where their entries run. ELMM moves, splits and adds procedures; the selection follows its calls, so
+# no list of them has to. What the threads of a construct the selection leaves to the host call stays host code,
+# and so does what asks which thread runs it; host statements in what is selected take the arrays they use.
 [selection]
-procedures = [
-    # What a step computes: the subgrid model, the terms of the momentum equations and their array utilities.
-    # The immersed-boundary procedures loop over point lists: their loops take the fields to the host where
-    # there are points, and cost nothing where there are none.
-    "TMarchRK3",
-    "SGS_Sigma_uniform",
-    "SGS_Vreman",
-    "Convection",
-    "MaskedPressureGradient",
-    "PressureGrad",
-    "MomentumDiffusion_nobranch_2ord",
-    "MomentumDiffusion_4ord_5point",
-    "BoundViscosity",
-    "add_3D",
-    "assign_3D",
-    "add_multiplied_3D",
-    "set_3D",
-    "set_1D",
-    "set_int_3D",
-    "multiply_3D",
-    "IBMomentum",
-    "IBMassSources",
-    "NullInterior",
-    "DivergenceWM",
-    "MomentumAdvection::*",
-    # The filter works on one line of a field at a time, in an internal procedure, which is inlined below: its
-    # statements stand in the loops over the lines. With near_walls=full_stencil it reads an optional array of
-    # the points with a whole stencil; the three nests that do stay on the host, and FilterVelocity's branch
-    # for that option is host code.
-    "Filter3ord",
-    # The pressure step: the Poisson right-hand side, the halo of the solution, the correction, and the
-    # reference of the pressure. The faces of solid boundaries are set to zero for the right-hand side and
-    # with the velocity boundaries. PressureCorrection holds the calls of the solvers: a solver of the host
-    # takes the solution and the right-hand side where it runs.
-    "PressureCorrection",
-    "PrePoisson",
-    "PostPoisson",
-    "FixPressureToReference",
-    "NullSolidBoundaryFaces",
-    # What a step reads of the flow without changing it: the CFL number, the mean friction velocities and
-    # the total of each scalar. The friction velocity over the velocity points reaches their lists through
-    # the pointers of a table: its loops over the table stay with the host, and the sum over each list runs
-    # on the device.
-    "TimeStepLength::get_U_dx_max",
-    "GroundUstar",
-    "GroundUstarUVW",
-    "ScalarVolumeSum",
-    # What a step adds to the running averages, and the frame writers, which hand the fields to the code
-    # that fills a frame where one is due.
-    "OutTStep",
-    "StressProfiles",
-    "FluxSGSProfiles",
-    "TemperatureFluxSGSProfile",
-    "MoistureFluxSGSProfile",
-    "ScalarFluxSGSProfile",
-    "BLProfiles",
-    "SaveVTKFrames",
-    "SaveSurfaceFrames",
-    "SaveStaggeredFrames",
-    "TFrameBase_Save",
-    # Forces that every step calls, each of which acts in some configurations only.
-    "CoriolisForce",
-    "BuoyancyForce",
-    "BuoyancyForce::apply_*",
-    "StressBoundaryFlux",
-    "linear_forcing",
-    "ResistanceForce",
-    "ResistanceForce::apply",
-    "rayleigh_damping_uvw",
-    # What a step does with the scalars it carries (temperature, moisture, passive scalars): their
-    # Runge-Kutta stages, advection, diffusion and volume sources. A configuration without scalars runs none
-    # of it.
-    "ScalarRK3",
-    "ScalarRK3::ScalarExtra",
-    "ScalarRK3::TemperatureExtra",
-    "ScalarRK3::MoistureExtra",
-    "ScalarRKStage",
-    "AdvScalar",
-    "KappaScalar",
-    "KappaScalar_4ord",
-    "ScalarDiffusion_nobranch",
-    "ScalarDiffusion_4ord_5point",
-    "ComputeTDiff",
-    "CommonBase",
-    "ScalarVolumeSources",
-    "FluxKernel",
-    "VariableFluxKernel",
-    "TemperatureVolumeSources",
-    "MoistureVolumeSources",
-]
+reach = ["TMarchRK3", "OutTStep"]
 # Procedures whose statements take the place of their calls: the corner and edge copies of a boundary
 # application then stand next to its faces, and the filter of a line in the loops over the lines.
 inline = ["periodic_corners_edges", "Filter3ord::FilterLine"]

@@ -86,38 +86,40 @@ What the description contains:
 
 - **Sources and selections.** The sources are the Fortran files of ELMM's
   source directory, without those of its MPI and CGAL builds and the files
-  other sources include, followed by PoisFFT's. One list names the
-  procedures of ELMM's time step, each by its name alone:
-  - the procedure of the time step with its Runge-Kutta stages, advection,
-    the filter and the pressure step;
-  - the diagnostics, the outputs, the forces and the scalars.
+  other sources include, followed by PoisFFT's. The selection names two
+  procedures of ELMM, each by its name alone: the time step (`TMarchRK3`)
+  and the outputs of a step (`OutTStep`). Each is selected with what it
+  calls where its entries run: the Runge-Kutta stages, advection, the
+  filter, the pressure step, the diagnostics, the forces and the scalars.
+  When ELMM moves, splits or adds a procedure, the selection follows its
+  calls. What the threads of an OpenMP construct the selection leaves to
+  the host call stays host code, and so do procedures that ask which thread
+  runs them, such as the turbulence generator, which draws its random
+  numbers per thread.
 
   Three `[[assume]]` tables add the boundaries, the halos of the pressure
   and the wall model, each with the conditions of a channel that decide
   their branches.
 
-  The procedures that these call, such as the one that filters the
-  intermediate velocity, are not named: the compiler follows the calls of
-  selected procedures (see the audit in `compiler/README.md`). That is also
-  what makes a run right in any configuration of ELMM. The description lists
-  no configurations: whatever a configuration runs that is not selected is
-  host code reached from the time step, which gets the arrays it uses where
-  it stands. The selections cover what the step runs in a channel with
-  periodic sides, with and without the explicit filter, the Coriolis force
-  and the fourth-order advection; there nothing travels within a step. In
-  ELMM's convective boundary layer example (temperature, moisture, the
-  Vreman model, the wall model with buoyancy) the stages of a step stay on
-  the device too, and so do the plane sums of its profile diagnostics. The
-  device takes each plane's sum in parts, so the last bits of a profile can
-  differ from the native run's. Its frames, and four loops of the stress
-  profiles over wall points, read their fields on the host once a step.
-  Another configuration pays for what its host code moves; the audit of the
-  preparation says which statements to select for it. The procedures of the
-  scalars (temperature, moisture, passive scalars) are selected as well. A
-  step that carries passive scalars keeps each scalar's part of the scalar
-  arrays: the procedures of a stage are handed the parts, and what goes
-  from scalar to scalar (the running averages, the total of each scalar)
-  does so on the host and binds the part of each.
+  Host statements in what is selected get the arrays they use where they stand
+  (see the audit in `compiler/README.md`). That is also what makes a run right
+  in any configuration of ELMM. The description lists no configurations:
+  whatever a configuration runs that is not selected is host code reached from
+  the time step, which gets the arrays it uses where it stands. The selection
+  covers what the step runs in a channel with periodic sides, with and without
+  the explicit filter, the Coriolis force and the fourth-order advection;
+  there nothing travels within a step. In ELMM's convective boundary layer
+  example (temperature, moisture, the Vreman model, the wall model with
+  buoyancy) the stages of a step stay on the device too, and so do the plane
+  sums of its profile diagnostics. The device takes each plane's sum in parts,
+  so the last bits of a profile can differ from the native run's. Its frames,
+  and four loops of the stress profiles over wall points, read their fields on
+  the host once a step. Another configuration pays for what its host code
+  moves; the audit of the preparation says which statements cost it. A step
+  that carries passive scalars keeps each scalar's part of the scalar arrays:
+  the procedures of a stage are handed the parts, and what goes from scalar to
+  scalar (the running averages, the total of each scalar) does so on the host
+  and binds the part of each.
 
   Each preparation writes what it made of them into its `prepared.json`
   (`yields`): how many loop nests of each procedure entries cover, how many
