@@ -162,3 +162,94 @@ def test_a_section_that_a_dummy_of_assumed_shape_takes_where_it_stands_is_the_pr
     # double's entry binds the part, or gives the values back first and runs its loop where it cannot: the
     # stay goes on. triple's dummy of explicit shape may get a copy of the section, made from host memory.
     assert audit == {"CALL triple(line(2 : n - 1), n - 2)": "leave"}
+
+
+HELD = """module held
+implicit none
+type :: profile
+  real(8), allocatable :: flux(:), other(:)
+end type
+type(profile) :: current
+contains
+subroutine double(v)
+real(8), intent(inout) :: v(:)
+integer :: i
+do i = 1, size(v)
+  v(i) = 2 * v(i)
+end do
+end subroutine
+subroutine triple(v, n)
+integer, intent(in) :: n
+real(8), intent(inout) :: v(n)
+integer :: i
+do i = 1, n
+  v(i) = 3 * v(i)
+end do
+end subroutine
+! An entry of its own names the components.
+subroutine smooth(n)
+integer, intent(in) :: n
+integer :: i
+do i = 1, n
+  current % other(i) = current % other(i) + 0.25d0 * current % flux(i)
+end do
+end subroutine
+subroutine run(n)
+integer, intent(in) :: n
+call smooth(n)
+call double(current % flux)
+call double(current % flux(2:n-1))
+call triple(current % other(2:n-1), n-2)
+end subroutine
+end module
+"""
+
+HELD_MAIN = """program main
+use held
+implicit none
+integer :: k
+allocate(current % flux(40), current % other(40))
+current % flux = 1
+current % other = 0.5d0
+!$fort enter
+do k = 1, 3
+  call run(40)
+end do
+!$fort leave
+print '(2es25.17)', sum(current % flux), sum(current % other)
+!$fort close
+end program
+"""
+
+
+def test_an_array_component_handed_whole_is_the_procedures(tmp_path):
+    source = tmp_path / "held.f90"
+    source.write_text(HELD)
+    prepared = prepare(ResidentProject((source,), Selection(("held::*",))), tmp_path / "prepared",
+                       fortran=required_fortran())
+    audit = {item["text"]: item["access"] for item in prepared["audit"]}
+    # A component of an object stands in memory as an array does: handed whole, or as a section that a dummy of
+    # assumed shape takes where it stands, it is double's, as a whole array would be.
+    assert audit == {"CALL triple(current % other(2 : n - 1), n - 2)": "leave"}
+
+
+@pytest.mark.cuda
+def test_an_array_component_handed_whole_keeps_its_newest_values(tmp_path):
+    nvcc, host, fortran, architecture = cuda_toolchain()
+    module, source = tmp_path / "held.f90", tmp_path / "main.f90"
+    module.write_text(HELD)
+    source.write_text(HELD_MAIN)
+    project = ResidentProject((module, source), Selection(("held::*",), minimum_nests=1))
+    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    binaries = build(prepared, tmp_path / "built", name="main", programs={"main": source}, fortran=fortran,
+                     cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
+
+    def run(name):
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("FORT_")}
+        environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
+        result = subprocess.run([str(binaries[name])], cwd=tmp_path, env=environment,
+                                capture_output=True, text=True, timeout=300, check=False)
+        assert result.returncode == 0, result.stderr[-4000:]
+        return result.stdout
+
+    assert run("main") == run("main-native")

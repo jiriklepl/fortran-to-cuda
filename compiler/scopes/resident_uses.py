@@ -256,7 +256,9 @@ class _ArrayUses:
         Those are whole arrays, parts that stand in memory as arrays, and
         sections that a dummy of assumed shape takes where they stand: with
         no copy made at the call, the procedure sees to them as it sees to an
-        array (an entry binds them, or the domain gives them back first).
+        array (an entry binds them, or the domain gives them back first). An
+        array component of an object (``profiles%flux``) stands in memory as
+        an array does, and counts as one.
         """
         analysis = self.analysis
         callee = (analysis.routines.get(procedure) or analysis.numerical_helpers.get(procedure)
@@ -267,18 +269,35 @@ class _ArrayUses:
             if kind_of(value) == "Name":
                 self.passed.add(id(value))
                 continue
-            if kind_of(value) != "Part_Ref" or kind_of(value.items[0]) != "Name":
+            # The node that names the array, and the part of it the argument is, if it is one.
+            if kind_of(value) == "Part_Ref" and kind_of(value.items[0]) == "Name":
+                named, part, binding = value.items[0], value, analysis._binding(self.routine.scope, value.items[0])
+            elif kind_of(value) == "Data_Ref" and (binding := self._held_array(value)) is not None:
+                named, part = value, value.items[-1] if kind_of(value.items[-1]) == "Part_Ref" else None
+            else:
                 continue
-            binding = analysis._binding(self.routine.scope, value.items[0])
+            if part is None:
+                self.passed.add(id(named))
+                continue
             formal = keyword if keyword is not None else (
                 callee.arguments[position] if callee is not None and position < len(callee.arguments) else None)
             dummy = callee.scope.bindings.get(formal) if callee is not None and formal is not None else None
-            if whole_part(analysis, self.routine.scope, binding, value):
-                self.passed.add(id(value.items[0]))
+            if whole_part(analysis, self.routine.scope, binding, part):
+                self.passed.add(id(named))
             elif binding is not None and binding.rank and dummy is not None and _takes_sections(dummy) \
-                    and _section(analysis, self.routine.scope, value):
-                self.passed.add(id(value.items[0]))
-                self.sectioned.add(id(value.items[0]))
+                    and _section(analysis, self.routine.scope, part):
+                self.passed.add(id(named))
+                self.sectioned.add(id(named))
+
+    def _held_array(self, reference: Base) -> Binding | None:
+        """The array component of one object that a reference such as ``profiles%flux(2:n)`` names, if it does."""
+        try:
+            access = component_access(self.analysis, self.routine.scope, reference)
+        except CompilationError:
+            return None
+        if access is None or not access.binding.rank or getattr(access.root_binding, "rank", 0):
+            return None
+        return access.binding
 
     def _moves_allocation(self, call: Base) -> bool:
         """Whether a CALL is the intrinsic ``MOVE_ALLOC(from, to)`` of two whole arrays, which it then notes."""
@@ -404,7 +423,10 @@ class _ArrayUses:
                     self.moved.add(id(ref.items[0]))
             if access is not None and access.binding.rank and getattr(access.root_binding, "rank", 0) == 0:
                 self.arrays[access.binding.root] = access.binding
-                self.elsewhere.add(access.binding.root)
+                if id(ref) not in self.passed:
+                    self.elsewhere.add(access.binding.root)
+                elif id(ref) in self.sectioned:
+                    self.sections.add(access.binding.root)
             elif access is not None and "element_field" in access.binding.attributes \
                     and "list" in access.root_binding.attributes:
                 # Which list it is, the statements decide as they run: see ``through_tables``.
