@@ -300,17 +300,25 @@ class _ArrayUses:
         return access.binding
 
     def _moves_allocation(self, call: Base) -> bool:
-        """Whether a CALL is the intrinsic ``MOVE_ALLOC(from, to)`` of two whole arrays, which it then notes."""
+        """Whether a CALL is the intrinsic ``MOVE_ALLOC(from, to)`` of two whole arrays, which it then notes.
+
+        Either may be an array component of an object, named whole.
+        """
         if str(call.items[0]).lower() != "move_alloc" or self.analysis._candidates(self.routine.scope, call.items[0]):
             return False
         given = {(str(item.items[0]).lower() if kind_of(item) == "Actual_Arg_Spec" else ("from", "to")[place]):
                  (item.items[1] if kind_of(item) == "Actual_Arg_Spec" else item)
                  for place, item in enumerate(children_of(call.items[1])[:2])}
-        if kind_of(given.get("from")) != "Name" or kind_of(given.get("to")) != "Name":
+        if not (self._whole(given.get("from")) and self._whole(given.get("to"))):
             return False
         self.moved.add(id(given["from"]))
-        self.released.update(self.named(given["to"]))
+        self.released.update(self.named(given["to"]) | self.component(given["to"]))
         return True
+
+    def _whole(self, node: Base | None) -> bool:
+        """Whether a node names an array whole: by its name, or as a component of one object (``faces%flux``)."""
+        return kind_of(node) == "Name" or kind_of(node) == "Data_Ref" and kind_of(node.items[-1]) == "Name" \
+            and self._held_array(node) is not None
 
     def _call_in(self, call: Base) -> None:
         """Note what one CALL statement reaches and may change."""
@@ -412,7 +420,7 @@ class _ArrayUses:
     def components_in(self, node: Base, inquired: Collection[int]) -> None:
         """Note the arrays that ``node`` names as components, other than to ask about them."""
         for ref in walk(node, Data_Ref):
-            if id(ref) in inquired:
+            if id(ref) in inquired or id(ref) in self.moved:
                 continue
             try:
                 access = component_access(self.analysis, self.routine.scope, ref)
