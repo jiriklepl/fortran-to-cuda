@@ -266,6 +266,52 @@ def test_a_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
     assert "!$omp do" in _procedure_text(text, "add")
 
 
+NOISE = """module noise
+!$ use omp_lib
+implicit none
+real(8), allocatable :: a(:), b(:)
+contains
+! Each thread adds a value of its own: which team runs it changes what it computes.
+subroutine stir(x)
+real(8), intent(inout) :: x(:)
+integer :: i, tid
+tid = 0
+!$ tid = omp_get_thread_num()
+!$omp do
+do i = 1, size(x)
+  x(i) = x(i) + tid
+end do
+!$omp end do
+end subroutine
+subroutine mix()
+!$omp parallel
+call stir(a)
+!$omp end parallel
+end subroutine
+subroutine advance()
+integer :: i
+do i = 1, size(b)
+  b(i) = 0.5d0 * b(i) + 1
+end do
+call mix()
+end subroutine
+end module
+"""
+
+
+def test_a_selection_leaves_to_its_team_what_asks_which_thread_runs_it(tmp_path):
+    source = tmp_path / "noise.f90"
+    source.write_text(NOISE)
+    reached = prepare(ResidentProject((source,), Selection((), reach=("advance",))), tmp_path / "reached",
+                      fortran=required_fortran())
+    text = (tmp_path / "reached/sources/noise.f90").read_text()
+    # One thread would compute what stir computes with the thread numbers of a team: stir, and mix, whose
+    # construct runs it, keep their directives, and only advance's loop is an entry.
+    assert reached["selection"]["entries"] == 1
+    assert "!$omp do" in _procedure_text(text, "stir")
+    assert "!$omp parallel" in _procedure_text(text, "mix")
+
+
 POINTS = """module points
 implicit none
 real(8), allocatable :: a(:), w(:)

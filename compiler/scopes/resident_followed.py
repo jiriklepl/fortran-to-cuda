@@ -85,6 +85,10 @@ def _threads_of(routine: Routine) -> tuple[set[int], bool]:
         return set(), True
 
 
+# What asks for the number of its thread or the size of its team, in a statement or a conditional line (``!$``).
+_TEAM = re.compile(r"\bomp_get_(?:thread_num|num_threads)\b", re.IGNORECASE)
+
+
 @dataclass
 class _Reach:
     """What the selected procedures reach by calls, as far as the calls could be followed."""
@@ -193,9 +197,11 @@ def reached_selection(facts: ExportFacts, selected: Collection[str]) -> list[str
     with OpenMP directives that belong to a construct elsewhere, where every
     procedure that calls it is selected: none of them is left with threads
     to run it. A procedure whose statements name it, other than in a call
-    that is understood, counts as one that calls it. Every procedure the
-    selection may reach is taken to be selected at first; what that does
-    not bear out goes, until nothing else does.
+    that is understood, counts as one that calls it. What a team of threads
+    computes otherwise than one thread (see ``_team_bound``) keeps its team,
+    and is not reached. Every procedure the selection may reach is taken to
+    be selected at first; what that does not bear out goes, until nothing
+    else does.
     """
     analysis = facts.analysis
     anticipated = reachable_procedures(facts, selected)
@@ -203,14 +209,40 @@ def reached_selection(facts: ExportFacts, selected: Collection[str]) -> list[str
                 and routine.execution is not None and _threads_of(routine)[1]}
     called = _callers(facts)
     callers = {name: called.get(name, set()) | naming for name, naming in _naming(facts, orphaned).items()}
-    serialized = set(anticipated)
+    team = _team_bound(facts, anticipated)
+    serialized = set(anticipated) - team
     while True:
-        followed = followed_procedures(facts, selected, anticipated=anticipated, serialized=serialized).followed
+        followed = followed_procedures(facts, selected, anticipated=anticipated, serialized=serialized,
+                                       excluded=team).followed
         chosen = {*selected, *followed}
         settled = {name for name in serialized & chosen if name not in orphaned or callers.get(name, set()) <= chosen}
         if settled == serialized:
             return followed
         serialized = settled
+
+
+def _team_bound(facts: ExportFacts, procedures: Collection[str]) -> set[str]:
+    """Of the given procedures, those that compute otherwise when one thread runs what a team runs.
+
+    One that asks for its thread number or the size of its team (a stream of
+    random numbers for each thread, a share of the work for each), and one
+    whose parallel constructs call such a procedure in turn, or that is made
+    for the threads of a construct elsewhere and calls one.
+    """
+    analysis = facts.analysis
+    asking = {name for name, routine in analysis.routines.items()
+              if routine.execution is not None and _TEAM.search(str(routine.execution))}
+    found = asking & set(procedures)
+    for name in sorted(set(procedures) - found) if asking else ():
+        routine = analysis.routines.get(name)
+        if routine is None or routine.execution is None:
+            continue
+        threaded, orphaned = _threads_of(routine)
+        called = {callee for call, names in call_sites(facts, routine) if orphaned or id(call) in threaded
+                  for callee in names}
+        if _with_their_calls(facts, called) & asking:
+            found.add(name)
+    return found
 
 
 def _naming(facts: ExportFacts, procedures: Collection[str]) -> dict[str, set[str]]:
@@ -254,7 +286,7 @@ def _with_their_calls(facts: ExportFacts, procedures: Collection[str]) -> set[st
 
 
 def followed_procedures(facts: ExportFacts, selected: Collection[str], *, anticipated: Collection[str] = (),
-                        serialized: Collection[str] = ()) -> Followed:
+                        serialized: Collection[str] = (), excluded: Collection[str] = ()) -> Followed:
     """The procedures that the selected ones reach by calls and whose statements are looked at like theirs.
 
     A call from a selected procedure into host code that is not followed is
@@ -275,7 +307,7 @@ def followed_procedures(facts: ExportFacts, selected: Collection[str], *, antici
     selected, and to lose its OpenMP directives (see ``_reach``). That a loop
     that holds no entries calls it in turn does not keep it from being
     followed: once selected, it is called there as a selected procedure may
-    be called anywhere.
+    be called anywhere. An ``excluded`` procedure is not followed either.
 
     Followed are those of the reached procedures that have to do with arrays:
     they name one that is not a local of their own, or reach a procedure that
@@ -286,8 +318,8 @@ def followed_procedures(facts: ExportFacts, selected: Collection[str], *, antici
     launching = launching_procedures(facts, {*selected, *anticipated})
     reach = _reach(facts, selected, launching, serialized)
     naming, unknown = _naming_arrays(facts, reach.seen - chosen)
-    barred = (_with_their_calls(facts, reach.threaded) | _with_their_calls(facts, reach.looped) - set(serialized)) \
-        - chosen
+    barred = (_with_their_calls(facts, reach.threaded) | _with_their_calls(facts, reach.looped) - set(serialized)
+              | set(excluded)) - chosen
     seen = reach.seen - unknown - barred
     kept = (chosen | naming) - barred
     grown = True
