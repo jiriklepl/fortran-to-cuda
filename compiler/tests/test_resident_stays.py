@@ -674,6 +674,41 @@ def test_writers_that_save_now_and_then_keep_the_stay_open(tmp_path):
     assert "resident" not in _procedure_text(text, "write_sums")
 
 
+HANDED_TO_C = """module reports
+use iso_c_binding
+implicit none
+real(8), allocatable :: a(:)
+type(c_funptr) :: handler = c_null_funptr
+contains
+recursive subroutine report() bind(C)
+print '(es25.17)', sum(a)
+end subroutine
+subroutine start()
+handler = c_funloc(report)
+end subroutine
+subroutine advance()
+integer :: i
+do i = 1, size(a)
+  a(i) = 0.5d0 * a(i) + 1
+end do
+call report()
+end subroutine
+end module
+"""
+
+
+def test_a_selection_leaves_to_the_host_what_c_may_call(tmp_path):
+    source = tmp_path / "reports.f90"
+    source.write_text(HANDED_TO_C)
+    reached = prepare(ResidentProject((source,), Selection((), reach=("advance",))), tmp_path / "reached",
+                      fortran=required_fortran())
+    text = (tmp_path / "reached/sources/reports.f90").read_text()
+    # C may call report on a thread of its own, at any time: it is not selected, and nothing in it asks the
+    # domain. Its call from advance gets the array report reads.
+    assert "resident" not in _procedure_text(text, "report")
+    assert [(finding["text"], finding["arrays"]) for finding in reached["audit"]] == [("CALL report", ["a"])]
+
+
 @pytest.mark.cuda
 def test_writers_bring_back_what_they_write_when_they_write_it(tmp_path):
     nvcc, host, fortran, architecture = cuda_toolchain()

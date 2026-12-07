@@ -87,6 +87,8 @@ def _threads_of(routine: Routine) -> tuple[set[int], bool]:
 
 # What asks for the number of its thread or the size of its team, in a statement or a conditional line (``!$``).
 _TEAM = re.compile(r"\bomp_get_(?:thread_num|num_threads)\b", re.IGNORECASE)
+# What hands a procedure to C, which may call it on a thread of its own.
+_TO_C = re.compile(r"\bc_funloc\s*\(\s*(\w+)\s*\)", re.IGNORECASE)
 
 
 @dataclass
@@ -199,7 +201,8 @@ def reached_selection(facts: ExportFacts, selected: Collection[str]) -> list[str
     to run it. A procedure whose statements name it, other than in a call
     that is understood, counts as one that calls it. What a team of threads
     computes otherwise than one thread (see ``_team_bound``) keeps its team,
-    and is not reached. Every procedure the selection may reach is taken to
+    and is not reached, nor is a procedure handed to C (see
+    ``_handed_to_c``). Every procedure the selection may reach is taken to
     be selected at first; what that does not bear out goes, until nothing
     else does.
     """
@@ -210,7 +213,7 @@ def reached_selection(facts: ExportFacts, selected: Collection[str]) -> list[str
     called = _callers(facts)
     callers = {name: called.get(name, set()) | naming for name, naming in _naming(facts, orphaned).items()}
     team = _team_bound(facts, anticipated)
-    serialized = set(anticipated) - team
+    serialized = set(anticipated) - team - _handed_to_c(facts, anticipated)
     while True:
         followed = followed_procedures(facts, selected, anticipated=anticipated, serialized=serialized,
                                        excluded=team).followed
@@ -243,6 +246,18 @@ def _team_bound(facts: ExportFacts, procedures: Collection[str]) -> set[str]:
         if _with_their_calls(facts, called) & asking:
             found.add(name)
     return found
+
+
+def _handed_to_c(facts: ExportFacts, procedures: Collection[str]) -> set[str]:
+    """Of the given procedures, those whose address some procedure hands to C (``c_funloc``).
+
+    C may call such a procedure on a thread of its own, at any time, while
+    entries run: what it does stays host code that asks the domain nothing.
+    A procedure is known here by its name alone.
+    """
+    handed = {match.group(1).lower() for routine in facts.analysis.routines.values()
+              if routine.execution is not None for match in _TO_C.finditer(str(routine.execution))}
+    return {name for name in procedures if name.rsplit("::", 1)[-1].lower() in handed}
 
 
 def _naming(facts: ExportFacts, procedures: Collection[str]) -> dict[str, set[str]]:
@@ -307,7 +322,8 @@ def followed_procedures(facts: ExportFacts, selected: Collection[str], *, antici
     selected, and to lose its OpenMP directives (see ``_reach``). That a loop
     that holds no entries calls it in turn does not keep it from being
     followed: once selected, it is called there as a selected procedure may
-    be called anywhere. An ``excluded`` procedure is not followed either.
+    be called anywhere. An ``excluded`` procedure is not followed either, nor
+    is one handed to C (see ``_handed_to_c``).
 
     Followed are those of the reached procedures that have to do with arrays:
     they name one that is not a local of their own, or reach a procedure that
@@ -319,7 +335,7 @@ def followed_procedures(facts: ExportFacts, selected: Collection[str], *, antici
     reach = _reach(facts, selected, launching, serialized)
     naming, unknown = _naming_arrays(facts, reach.seen - chosen)
     barred = (_with_their_calls(facts, reach.threaded) | _with_their_calls(facts, reach.looped) - set(serialized)
-              | set(excluded)) - chosen
+              | set(excluded) | _handed_to_c(facts, reach.seen)) - chosen
     seen = reach.seen - unknown - barred
     kept = (chosen | naming) - barred
     grown = True
