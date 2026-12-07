@@ -41,6 +41,8 @@ from compiler.ir import (
 )
 from compiler.ir.integers import INTEGER_MAX
 
+from .dead import without_dead_assignments
+
 
 @overload
 def _substitute(value: Block, bindings: Mapping[Symbol, Symbol | Expr]) -> Block: ...
@@ -205,6 +207,7 @@ def optimize_function(
 ) -> tuple[FunctionIR, ExecutionPlan]:
     """Return a transformed function and freshly checked execution plan."""
     proofs = ProofCache()
+    function = without_dead_assignments(function)
     # The nests that are no region as they stand are split first: the passes join what may be joined again.
     function, plan = plan_function(function, options=options, proofs=proofs)
     if not options.opt_level:

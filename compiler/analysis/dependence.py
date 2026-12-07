@@ -40,7 +40,7 @@ from compiler.ir import (
     statement_reads,
     walk_expr,
 )
-from compiler.ir.integers import fits_integer
+from compiler.ir.integers import constant_integer, fits_integer
 
 from .effects import (
     all_loops as _all_loops,
@@ -62,6 +62,8 @@ from .proof import ParallelizationError, ParallelProof
 # The first letters of the names in the relations of a region: of the axis of a loop and of the term that orders
 # its iterations, of an event, of an array, and of a subscript that is not known.
 _AXIS, _ORDER, _EVENT, _ARRAY, _ANY = "q", "r", "S", "A", "u"
+# The first letter of the value of an element of another array, as a coordinate of an array's elements.
+_VALUE = "w"
 # The first letter of the extent of an array, which is never negative.
 _SIZE = "d"
 
@@ -197,6 +199,16 @@ def _order_of_pairs(schedule: isl.UnionMap, relations: Iterable[isl.UnionMap]) -
     return schedule.lex_lt_union_map(schedule) if before is None else before
 
 
+class _Fact(NamedTuple):
+    """What a branch knows of an element of an integer array that the region does not write: the element, by
+    the affine values of its subscripts, and the least and greatest value it may have; None where unbounded."""
+
+    mask: Symbol
+    subscripts: tuple[Affine, ...]
+    low: int | None
+    high: int | None
+
+
 @dataclass(frozen=True)
 class _Event:
     origin: Assignment | Loop | If
@@ -211,6 +223,8 @@ class _Event:
     environment: dict[Symbol, Affine]
     expressions: dict[Symbol, Expr]
     active: dict[Symbol, Affine]
+    # What the branches around the event know of the elements of arrays.
+    facts: tuple[_Fact, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -420,6 +434,7 @@ class _Frame:
     extent: tuple[str, ...] = ()
     order: tuple[str, ...] = ()
     order_conditions: tuple[str, ...] = ()
+    facts: tuple[_Fact, ...] = ()
 
     def at(self, *position: str) -> _Frame:
         """The frame of what stands at the position inside this one, in execution order."""
@@ -428,6 +443,10 @@ class _Frame:
     def where(self, predicate: str | None) -> _Frame:
         """The frame of a branch that the predicate selects; one that is not known selects everything."""
         return self if predicate is None else replace(self, conditions=(*self.conditions, predicate))
+
+    def knowing(self, facts: Sequence[_Fact]) -> _Frame:
+        """The frame of a branch that knows the facts of elements."""
+        return replace(self, facts=(*self.facts, *facts)) if facts else self
 
     def inside(self, iterator: Symbol, axis: _Axis) -> _Frame:
         """The frame of the body of a loop with the iterator, whose coordinate is the axis."""
@@ -438,13 +457,14 @@ class _Frame:
             (*self.extent, *axis.constraints),
             (*self.order, axis.order),
             (*self.order_conditions, *axis.order_conditions),
+            self.facts,
         )
 
     def event(self, origin: Assignment | Loop | If, reads: tuple[ArrayAccess, ...],
               writes: tuple[ArrayAccess, ...], scalars: _Scalars) -> _Event:
         """The event of a statement in this frame, with what is known of the scalars before it."""
         return _Event(origin, self.coordinates, self.conditions, self.extent, self.order, self.order_conditions,
-                      reads, writes, dict(scalars.values), dict(scalars.definitions), dict(self.active))
+                      reads, writes, dict(scalars.values), dict(scalars.definitions), dict(self.active), self.facts)
 
 
 @dataclass
@@ -543,6 +563,9 @@ def _fixed(expression: Expr, start_values: AbstractSet[Symbol]) -> bool:
 _RELATIONS = {"==": "=", ".eq.": "=", "/=": "!=", "!=": "!=", ".ne.": "!=",
               "<": "<", ".lt.": "<", "<=": "<=", ".le.": "<=",
               ">": ">", ".gt.": ">", ">=": ">=", ".ge.": ">="}
+# The relation with its operands swapped, and the one that holds where it fails.
+_REVERSED = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
+_NEGATED = {"=": "!=", "!=": "=", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
 
 
 class _EventModel:
@@ -729,13 +752,56 @@ class _EventModel:
         predicate_reads = _array_reads((statement.condition,))
         if predicate_reads:
             self.events.append(frame.at("0").event(statement, predicate_reads, (), scalars))
+        then_frame = frame.at("1").where(None if predicate is None else f"({predicate})")
+        else_frame = frame.at("2").where(None if predicate is None else f"not ({predicate})")
         then_available = self.visit(
-            statement.then_body, scalars, frame.at("1").where(None if predicate is None else f"({predicate})"))
+            statement.then_body, scalars, then_frame.knowing(self.facts(statement.condition, True, scalars, frame, statement.location)))
         else_available = self.visit(
-            statement.else_body, scalars, frame.at("2").where(None if predicate is None else f"not ({predicate})"))
+            statement.else_body, scalars, else_frame.knowing(self.facts(statement.condition, False, scalars, frame, statement.location)))
         scalars.available.update(then_available & else_available)
         # Branch-local values cannot be substituted after the join.
         scalars.forget(block_writes(statement.then_body) | block_writes(statement.else_body))
+
+    def facts(self, condition: Expr, holds: bool, scalars: _Scalars, frame: _Frame,
+              location: SourceLocation) -> list[_Fact]:
+        """What the condition says of elements of integer arrays where it ``holds``, or where it does not.
+
+        A comparison of an element with an integer constant bounds the element's
+        value. Where a conjunction holds, each of its terms does; where a
+        disjunction fails, each of its terms fails. Other conditions say nothing.
+        """
+        if isinstance(condition, Unary) and condition.operator.lower() in {".not.", "not"}:
+            return self.facts(condition.operand, not holds, scalars, frame, location)
+        if not isinstance(condition, Binary):
+            return []
+        operator = condition.operator.lower()
+        if operator in ({".and.", "and"} if holds else {".or.", "or"}):
+            return [*self.facts(condition.left, holds, scalars, frame, location),
+                    *self.facts(condition.right, holds, scalars, frame, location)]
+        relation = _RELATIONS.get(operator)
+        if relation is None:
+            return []
+        element, other = condition.left, condition.right
+        if not isinstance(element, ArrayAccess):
+            element, other = other, element
+            relation = _REVERSED.get(relation, relation)
+        if not isinstance(element, ArrayAccess) or element.symbol.dtype is not ScalarType.INTEGER:
+            return []
+        try:
+            value = constant_integer(other)
+        except CompilationError:
+            return []
+        if value is None:
+            return []
+        if not holds:
+            relation = _NEGATED[relation]
+        bounds = {"=": (value, value), "<": (None, value - 1), "<=": (None, value),
+                  ">": (value + 1, None), ">=": (value, None)}.get(relation)
+        subscripts = tuple(_affine_or_none(index, scalars.values, frame.active, location)
+                           for index in element.indices)
+        if bounds is None or any(item is None for item in subscripts):
+            return []
+        return [_Fact(element.symbol, tuple(item for item in subscripts if item is not None), *bounds)]
 
     def _loop(self, statement: Loop, scalars: _Scalars, frame: _Frame) -> None:
         self.check_reads(_header_reads(statement), scalars.available, statement.location)
@@ -910,13 +976,64 @@ def _certified_tuples(
     return certified
 
 
+# An array whose element a branch knows the value of, and how far its subscripts are from those of the
+# accessed array's element: the same for every access, whatever the iteration.
+_Known = tuple[Symbol, tuple[Affine, ...]]
+
+
+def _known_values(accesses: Sequence[_Access], events: Sequence[_Event],
+                  certified: AbstractSet[Symbol]) -> dict[Symbol, tuple[_Known, ...]]:
+    """Per array, the integer arrays that some branch knows the value of at an element that the array is
+    accessed at, and that the region does not write.
+
+    Such a value is one coordinate more of the array's elements: an access
+    in a branch that knows it is to an element with that value, another to
+    an element with any. Two accesses to an element then meet only where
+    what their branches know of the other array's element agrees: a write
+    where ``mask(i, j) > 0`` never meets a read where ``mask(i, j) <= 0``.
+    The other array's element is the one at the accessed element's
+    subscripts moved by an offset that no loop changes, as where the arrays
+    have lower bounds of their own: every access to an element then names
+    the same element of the other array.
+    """
+    written = {access.symbol for access in accesses if access.kind == "write"}
+    known: dict[Symbol, set[_Known]] = {}
+    for access in accesses:
+        if access.symbol in certified:
+            continue
+        for fact, offset in _facts_of(access, events):
+            if fact.mask not in written and fact.mask != access.symbol:
+                known.setdefault(access.symbol, set()).add((fact.mask, offset))
+    return {symbol: tuple(sorted(items, key=lambda item: (item[0].id, str(item[1])))) for symbol, items in known.items()}
+
+
+def _facts_of(access: _Access, events: Sequence[_Event]) -> list[tuple[_Fact, tuple[Affine, ...]]]:
+    """The facts of the access's event about an element of another array of the access's rank, each with the
+    offset of that element's subscripts from the access's, where no loop changes it."""
+    values = access.values
+    if any(value is None for value in values):
+        return []
+    found: list[tuple[_Fact, tuple[Affine, ...]]] = []
+    for fact in events[access.event].facts:
+        if fact.mask.rank != len(values):
+            continue
+        offset = tuple(subscript.add(value.scale(-1)) for subscript, value in zip(
+            fact.subscripts, (value for value in values if value is not None), strict=True))
+        if not any(name.startswith(_AXIS) for item in offset for name, _coefficient in item.terms):
+            found.append((fact, offset))
+    return found
+
+
 def _access_relation(
     kind: str, accesses: Sequence[_Access], space: _Space,
     squares: Mapping[tuple[Symbol, int], Mapping[int, str]], certified: Mapping[Symbol, Sequence[tuple[Expr, ...]]],
+    known: Mapping[Symbol, tuple[_Known, ...]],
 ) -> tuple[isl.UnionMap, bool]:
     """The elements that the events read or write, and whether some address stands for more than its element.
 
-    Non-affine coordinates are conservatively unconstrained.
+    Non-affine coordinates are conservatively unconstrained. An array of
+    ``known`` has a coordinate more per array it names, the value of that
+    array's element at the subscripts, as ``_known_values`` says.
     """
     conservative = False
     parts: list[str] = []
@@ -935,8 +1052,17 @@ def _access_relation(
                 conservative |= replacement is None and value is None
                 outputs.append(replacement if replacement is not None
                                else str(value) if value is not None else f"{_ANY}{dimension}")
-        parts.append(
-            f"{space.instance(access.event)} -> {_ARRAY}{symbol.id}[{','.join(outputs)}] : {space.domain(event)}")
+        bounds: list[str] = []
+        facts = _facts_of(access, space.events)
+        for position, item in enumerate(known.get(symbol, ())):
+            name = f"{_VALUE}{position}"
+            outputs.append(name)
+            for fact, offset in facts:
+                if (fact.mask, offset) == item:
+                    bounds.extend((*((f"{name} >= {fact.low}",) if fact.low is not None else ()),
+                                   *((f"{name} <= {fact.high}",) if fact.high is not None else ())))
+        domain = " and ".join((space.domain(event), *bounds))
+        parts.append(f"{space.instance(access.event)} -> {_ARRAY}{symbol.id}[{','.join(outputs)}] : {domain}")
     return space.union_map(parts), conservative
 
 
@@ -977,8 +1103,9 @@ def _region_model(
     space = _Space.of(model.parameters, model.events, assume)
     squares = _injective_squares(accesses, space)
     certified = _certified_tuples(accesses, model.events, injective)
-    reads, reads_wider = _access_relation("read", accesses, space, squares, certified)
-    writes, writes_wider = _access_relation("write", accesses, space, squares, certified)
+    known = _known_values(accesses, model.events, set(certified))
+    reads, reads_wider = _access_relation("read", accesses, space, squares, certified, known)
+    writes, writes_wider = _access_relation("write", accesses, space, squares, certified, known)
     schedule = _schedule(space)
     parallel = space.union_map(
         f"{space.instance(index)} -> P[{','.join(iteration.coordinates)}] : {space.domain(event)}"
