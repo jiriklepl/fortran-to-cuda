@@ -70,6 +70,21 @@ def test_a_one_line_if_keeps_its_condition_around_the_nest():
         "    end if\n")
 
 
+def test_a_where_statement_asks_its_mask_of_each_element():
+    body, records = lowered("where (b(1:2, :) > w) a(3:4, :) = 2 * a(3:4, :)")
+    assert records[0]["arrays"] == ["a", "b"]
+    assert body == (
+        "    integer :: fort_arr1_1, fort_arr1_2\n"
+        "    do fort_arr1_2 = lbound(a,2), ubound(a,2)\n"
+        "      do fort_arr1_1 = 3, 4\n"
+        "        if (b(fort_arr1_1 - (3) + (1), fort_arr1_2 - (lbound(a,2)) + (lbound(b,2))) > w) a(fort_arr1_1, &\n"
+        "          fort_arr1_2) = 2 * a(fort_arr1_1, fort_arr1_2)\n"
+        "      end do\n"
+        "    end do\n")
+    # An allocatable array keeps its shape under a mask: none is given anew.
+    assert lowered("where (total > 0) total = other")[1][0].get("lowered")
+
+
 @pytest.mark.parametrize(("statement", "reason"), [
     # The statement evaluates its right-hand side first; a nest would read what it has just assigned.
     ("a(2:n, 1) = a(1:n-1, 1)", "it reads other elements of a than it assigns"),
@@ -79,6 +94,8 @@ def test_a_one_line_if_keeps_its_condition_around_the_nest():
     ("a(:, 1) = a(list, 1)", "an array is used as a subscript: list"),
     ("a = spread(w, 1, n)", "the intrinsic spread is not applied element by element"),
     ("a(:, 1) = b(:, 1); j = 1", "it is labelled or shares its line with another statement"),
+    # The mask is evaluated before any element is assigned.
+    ("where (a(1:n-1, 1) > 0) a(2:n, 1) = 0", "it reads other elements of a than it assigns"),
 ])
 def test_a_statement_that_a_nest_would_not_repeat_exactly_stays(statement, reason):
     body, records = lowered(statement)

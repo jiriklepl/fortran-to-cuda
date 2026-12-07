@@ -16,8 +16,10 @@ nests, so in a selected procedure such a statement is replaced by its nest:
       end do
     end do
 
-An array assignment inside a loop needs none of this: the front end already
-treats its sections as further loop dimensions.
+A WHERE statement (``where (mask) a = b``) is such a nest too, which asks the
+mask of each element before it assigns the element. An array assignment
+inside a loop needs none of this: the front end already treats its sections
+as further loop dimensions.
 
 The nest assigns element by element, in order, where the statement evaluates
 its whole right-hand side first. The two agree unless the statement reads
@@ -199,8 +201,14 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str,
     """The loop nest for one array assignment, or None when the statement assigns no array of this file.
 
     Its loop variables are ``<prefix><number>_<dimension>``. ``shaped`` are the
-    allocatable arrays whose shape no assignment changes.
+    allocatable arrays whose shape no assignment changes. A WHERE statement
+    assigns where its mask holds: the nest asks the mask of each element.
+    The mask is evaluated before any element is assigned, so it may read of
+    the assigned array only the element that is assigned.
     """
+    mask = None
+    if kind_of(statement) == "Where_Stmt":
+        mask, statement = statement.items
     target, _, value = statement.items
     kind = kind_of(target)
     if kind == "Name":
@@ -219,24 +227,45 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str,
     operands: list[Base] = []
     scalar_arrays: set[str] = set()
     _operands(value, names, operands, scalar_arrays)
+    masking: list[Base] = []
+    if mask is not None:
+        _operands(mask, names, masking, scalar_arrays)
     whole = kind == "Name"
-    # An element of the target, read anywhere in the value, a subscript included, would be read after the nest
-    # has changed it.
+    # An element of the target, read anywhere in the value or the mask, a subscript included, would be read after
+    # the nest has changed it.
     if name in scalar_arrays or any(
             str(reference.items[0]).lower() == name
             and not any(kind_of(item) == "Subscript_Triplet" for item in subscripts_of(reference))
-            for reference in walk(value, Fortran2003.Part_Ref)):
+            for part in (value, mask) if part is not None for reference in walk(part, Fortran2003.Part_Ref)):
         raise Unchanged(f"it reads scalar elements of {name} while assigning to it")
-    for operand in operands:
+    for operand in (*operands, *masking):
         own = str(operand if kind_of(operand) == "Name" else operand.items[0]).lower()
         if own == name and normalized(operand) != normalized(target):
             raise Unchanged(f"it reads other elements of {name} than it assigns")
-    if whole and names.allocatable(name) and name not in shaped and operands \
+    # An assignment under a mask keeps the shape of what it assigns.
+    if mask is None and whole and names.allocatable(name) and name not in shaped and operands \
             and not any(normalized(item) == name for item in operands):
         raise Unchanged(f"it may give {name} a new shape")
     ranges = _sections(target, names)
     variables = [f"{prefix}{number}_{axis}" for axis in range(1, len(ranges) + 1)]
-    text = spaced(value)
+    text = _elements_of(spaced(value), operands, names, variables, ranges)
+    assigned = f"{_element(target, variables)} = {text}"
+    if mask is not None:
+        assigned = f"if ({_elements_of(spaced(mask), masking, names, variables, ranges)}) {assigned}"
+    lines: list[str] = []
+    for depth, (variable, (first, last, step)) in enumerate(reversed(list(zip(variables, ranges, strict=True)))):
+        lines += wrapped(f"do {variable} = {first}, {last}" + (f", {step}" if step else ""), indent + INDENT * depth)
+    lines += wrapped(assigned, indent + INDENT * len(ranges))
+    lines += [indent + INDENT * depth + "end do\n" for depth in reversed(range(len(ranges)))]
+    arrays = sorted({name, *(str(item if kind_of(item) == "Name" else item.items[0]).lower()
+                             for item in (*operands, *masking))})
+    return LoopNest(lines, variables, arrays)
+
+
+def _elements_of(text: str, operands: Sequence[Base], names: Names, variables: Sequence[str],
+                 ranges: Sequence[_Section]) -> str:
+    """An array expression's text with each of its array-valued ``operands`` replaced by the element that belongs
+    to the nest's position, the assigned section running over ``ranges`` with ``variables``."""
     replaced: dict[str, str] = {}
     for operand in operands:
         own = _sections(operand, names)
@@ -247,18 +276,12 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str,
                                            in zip(variables, ranges, own, strict=True)])
         if key not in text:
             raise Unchanged("the statement could not be taken apart")
-    if replaced:
-        # Longer references first: a section holds its array's name.
-        pattern = "|".join(r"(?<![\w%])" + re.escape(key) + (r"(?!\w)(?!\s*\()" if re.fullmatch(r"\w+", key) else "")
-                           for key in sorted(replaced, key=len, reverse=True))
-        text = re.sub(pattern, lambda match: replaced[match.group(0)], text)
-    lines: list[str] = []
-    for depth, (variable, (first, last, step)) in enumerate(reversed(list(zip(variables, ranges, strict=True)))):
-        lines += wrapped(f"do {variable} = {first}, {last}" + (f", {step}" if step else ""), indent + INDENT * depth)
-    lines += wrapped(f"{_element(target, variables)} = {text}", indent + INDENT * len(ranges))
-    lines += [indent + INDENT * depth + "end do\n" for depth in reversed(range(len(ranges)))]
-    arrays = sorted({name, *(str(item if kind_of(item) == "Name" else item.items[0]).lower() for item in operands)})
-    return LoopNest(lines, variables, arrays)
+    if not replaced:
+        return text
+    # Longer references first: a section holds its array's name.
+    pattern = "|".join(r"(?<![\w%])" + re.escape(key) + (r"(?!\w)(?!\s*\()" if re.fullmatch(r"\w+", key) else "")
+                       for key in sorted(replaced, key=len, reverse=True))
+    return re.sub(pattern, lambda match: replaced[match.group(0)], text)
 
 
 def _assignments(nodes: Iterable[Base]) -> Iterator[tuple[Base, Base | None, Base]]:
@@ -277,7 +300,7 @@ def _assignments(nodes: Iterable[Base]) -> Iterator[tuple[Base, Base | None, Bas
                 yield from _assignments(node.content)
         elif kind == "If_Stmt" and kind_of(node.items[1]) == "Assignment_Stmt":
             yield node, node.items[0], node.items[1]
-        elif kind == "Assignment_Stmt":
+        elif kind in {"Assignment_Stmt", "Where_Stmt"}:
             yield node, None, node
 
 
