@@ -99,52 +99,39 @@ conditions = ["molecular_viscosity > 0", "wallmodeltype == 1", ".not. enable_buo
 # ELMM sums the reference of its pressure with OpenMP reductions, whose partial sums combine in the order the
 # threads finish: two runs of one executable differ in rounding, and over thousands of steps in their step
 # count. One thread sums them instead, in both builds; where the fields are on the device the order is free.
+# A patch or an edit applies to the one source in which its place is: each names a procedure, a module or a call
+# that ELMM has once.
 [[patch]]
-file = "pressure.f90"
 procedure = "FixPressureToReference"
 serial_reductions = ["Phi_ref"]
 
 # The pressure step: the device solver in place of PoisFFT where it can stand in for it. A pressure correction
-# outside the time step's stay on the device is a stay of its own.
+# outside the time step's stay on the device is a stay of its own, from the right-hand side to the end of the
+# procedure.
 [[edit]]
-file = "pressure.f90"
 procedure = "PressureCorrection"
 call = "PrePoisson"
-action = "before"
 directive = "stay if(DevicePoissonSupported())"
 
 [[edit]]
-file = "pressure.f90"
 procedure = "PressureCorrection"
 call = "Poiss_PoisFFT"
 action = "replace"
 template = "templates/device-poisson-call.f90"
 
 [[edit]]
-file = "pressure.f90"
-procedure_end = "PressureCorrection"
-action = "before"
-directive = "end stay"
-
-[[edit]]
-file = "pressure.f90"
 module_end = "Pressure"
-action = "before"
 template = "templates/device-poisson-supported.f90"
 
 # Every value comes back while all fields still exist.
 [[edit]]
-file = "elmm:src/main.f90"
 call = "Dynamics_Deallocate"
-action = "before"
 directive = "close"
 
 # The time step's stages stay on the device.
 [[edit]]
-file = "tsteps.f90"
 procedure = "TMarchRK3"
 call = "SubgridStresses"
-action = "before"
 directive = "enter"
 
 [build]

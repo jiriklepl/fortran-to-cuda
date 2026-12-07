@@ -19,6 +19,7 @@ from compiler.resident.application import (
     _sources,
     apply_edit,
     load,
+    placed_in,
     prepare,
     snapshot_inputs,
 )
@@ -108,7 +109,14 @@ def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
         return load(tmp_path / "app.toml")
 
     place = '[[edit]]\nfile = "m.f90"\ncall = "helper"\naction = "before"\n'
-    assert [edit.lines for edit in edits(place + 'directive = "stay  if(on)"\n').edits] == [("!$fort stay if(on)",)]
+    # A stay that an edit opens in a procedure ends with it, unless an edit ends it there.
+    opened = edits(place + 'procedure = "work"\ndirective = "stay  if(on)"\n').edits
+    assert [(edit.lines, edit.procedure_end) for edit in opened] == [(("!$fort stay if(on)",), None),
+                                                                     (("!$fort end stay",), "work")]
+    ended = '[[edit]]\nfile = "m.f90"\nprocedure_end = "work"\ndirective = "end stay"\n'
+    assert len(edits(place + 'procedure = "work"\ndirective = "stay"\n' + ended).edits) == 2
+    with pytest.raises(ValueError, match="no edit ends it"):
+        edits(place + 'directive = "stay"\n')
     assert edits(place + 'checksum = ["A", "b"]\n').edits[0].lines == (
         "write(*, '(a, es24.16)') 'checksum a: ', sum([real(A, kind=8)])",
         "write(*, '(a, es24.16)') 'checksum b: ', sum([real(b, kind=8)])")
@@ -127,10 +135,25 @@ def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
             edits(place + wrong)
     with pytest.raises(ValueError, match="needs an action: before or after"):
         edits('[[edit]]\nfile = "m.f90"\ncall = "helper"\naction = "replace"\ndirective = "enter"\n')
-    with pytest.raises(ValueError, match="names no file"):
-        edits('[[edit]]\ncall = "helper"\naction = "before"\ndirective = "enter"\n')
+    # Without a file, an edit applies to the one source its place is in; a directive goes before its place.
+    assert [(edit.file, edit.action) for edit in edits('[[edit]]\ncall = "helper"\ndirective = "enter"\n').edits] \
+        == [("", "before")]
     # An edit of the main program is one of the program, whatever its file.
     assert edits('[[program_edit.timing]]\ncall = "helper"\naction = "after"\nreport = "phases"\n').clocked
+
+
+def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):
+    texts = {tmp_path / "a.f90": "subroutine work\ncall helper\nend subroutine\n",
+             tmp_path / "b.f90": "subroutine rest\ncall other\nend subroutine\n"}
+    edit = Edit(file="", action="before", procedure="work", call="helper", lines=("!$fort enter",))
+    assert placed_in(texts, edit) == tmp_path / "a.f90"
+    assert placed_in(texts, Edit(file="", action="before", call="other", lines=("!$fort close",))) == tmp_path / "b.f90"
+    # A place that no source has, or that two have, needs the file named.
+    with pytest.raises(ValueError, match="in 0 sources"):
+        placed_in(texts, Edit(file="", action="before", call="nothing", lines=("!$fort close",)))
+    texts[tmp_path / "c.f90"] = "subroutine again\ncall helper\nend subroutine\n"
+    with pytest.raises(ValueError, match="in 2 sources: a.f90, c.f90"):
+        placed_in(texts, Edit(file="", action="before", call="helper", lines=("!$fort enter",)))
 
 
 def test_a_directive_among_the_edits_of_a_main_program_becomes_code_in_the_resident_executable(tmp_path):

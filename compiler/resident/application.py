@@ -64,14 +64,16 @@ A description holds no code. An edit names a place in a source and what goes
 there: a file of code that belongs to the description, or something the
 compiler writes.
 
-The place is in a ``file`` (a source's file name) and, optionally, in the
-``procedure`` it is confined to (``function = true`` for a function). It is
-one of ``at`` (a piece of text, found once, tolerant of layout), ``between``
-(two pieces of text: from the start of the first to the end of the second),
-``call`` (the CALL statement of that procedure), ``module_end`` (before
-``END MODULE`` of that module), ``procedure_end`` (the END statement of that
-procedure) or, with none of them, the whole procedure. ``action`` is
-``before``, ``after`` or ``replace``.
+The place is, optionally, in the ``procedure`` it is confined to
+(``function = true`` for a function). It is one of ``at`` (a piece of text,
+found once, tolerant of layout), ``between`` (two pieces of text: from the
+start of the first to the end of the second), ``call`` (the CALL statement
+of that procedure), ``module_end`` (before ``END MODULE`` of that module),
+``procedure_end`` (the END statement of that procedure) or, with none of
+them, the whole procedure. It is in the one source in which it is found; a
+``file`` (a source's file name) says which, where several sources have it.
+``action`` is ``before``, ``after`` or ``replace``; a directive, and what
+goes at the end of a module, go ``before`` unless it says otherwise.
 
 What goes there is one of:
 
@@ -80,7 +82,8 @@ What goes there is one of:
     ``{original}`` stands for what it replaces.
 ``directive``
     A residency directive (``compiler.resident.directives``): ``enter``,
-    ``stay if(ready)``, ``close``.
+    ``stay if(ready)``, ``close``. A ``stay`` ends with the ``procedure``
+    the edit names, unless an edit puts ``end stay`` in that procedure.
 ``phase``
     The phase of that name begins there: the program measures the wall clock
     time until the next phase begins. A phase that begins again adds to its
@@ -99,9 +102,10 @@ What goes there is one of:
 What the compiler writes stands on lines of its own, before the first line of
 the place or after its last, indented like it; it replaces nothing.
 
-``serial_reductions``, in place of all this, lists scalars: in the file, or
-in the ``procedure`` of it, one thread runs each OpenMP loop that sums one of
-them (see ``serial_reductions``), so that two runs add in one order.
+``serial_reductions``, in place of all this, lists scalars: in the
+``procedure`` (or in the whole ``file``), one thread runs each OpenMP loop
+that sums one of them (see ``serial_reductions``), so that two runs add in
+one order.
 
 A preparation writes down what it made of the selected procedures, as
 ``yields`` in its ``prepared.json``: the loop nests of each that entries cover
@@ -130,7 +134,7 @@ The build::
 
     [[executable]]                         # one per program to build
     name = "app"; library = "resident"; edits = ["timing"]
-    [[program_edit.timing]]                # edits of the main program, by name; they need no ``file``
+    [[program_edit.timing]]                # edits of the main program, by name
 """
 
 from __future__ import annotations
@@ -385,10 +389,8 @@ def _written(table: Mapping[str, Any], where: str) -> tuple[str, ...]:
                  for name in _strings(table, "checksum", where))
 
 
-def _edit(table: Mapping[str, Any], root: Path, where: str, *, program: bool = False) -> Edit:
+def _edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
     _keys(table, {"file", "procedure", "function", "action", *_CONTENTS, *_LOCATORS}, where)
-    if "file" not in table and not program:
-        raise ValueError(f"{where} names no file")
     if sum(key in table for key in _CONTENTS) != 1:
         raise ValueError(f"{where} needs one of " + ", ".join(_CONTENTS))
     if sum(key in table for key in _LOCATORS) > 1:
@@ -400,6 +402,8 @@ def _edit(table: Mapping[str, Any], root: Path, where: str, *, program: bool = F
         return Edit(table.get("file", ""), "replace", function=table.get("function", False), **located,
                     serial=_strings(table, "serial_reductions", where))
     written = any(key in table for key in _WRITTEN)
+    # A directive, and what goes at the end of a module, goes before its place unless the edit says otherwise.
+    table = {"action": "before", **table} if "directive" in table or "module_end" in table else table
     if table.get("action") not in (_ACTIONS - {"replace"} if written else _ACTIONS):
         raise ValueError(f"{where} needs an action: before" + (" or after" if written else ", after or replace"))
     if not any(key in table for key in _LOCATORS) and "procedure" not in table:
@@ -413,6 +417,31 @@ def _edit(table: Mapping[str, Any], root: Path, where: str, *, program: bool = F
                 function=table.get("function", False), between=between, **located,
                 lines=_written(table, where) if written else (),
                 clock="phase" in table or "report" in table)
+
+
+_STAY = re.compile(r"(?i)\s*stay\b")
+_END_STAY = re.compile(r"(?i)\s*end\s*stay\s*\Z")
+
+
+def _edits(tables: Sequence[Mapping[str, Any]], root: Path) -> tuple[Edit, ...]:
+    """The edits of a description: a stay that an edit opens in a procedure ends with the procedure, unless an
+    edit ends it there."""
+    edits = [_edit(table, root, "edit") for table in tables]
+    ended = {(table.get("file", ""), (table.get("procedure") or table.get("procedure_end") or "").lower())
+             for table in tables if _END_STAY.match(table.get("directive", ""))}
+    for table in tables:
+        if not _STAY.match(table.get("directive", "")):
+            continue
+        procedure = table.get("procedure")
+        if procedure is None:
+            if not ended:
+                raise ValueError(f"edit: the stay {table['directive']!r} names no procedure for it to end with, "
+                                 "and no edit ends it")
+            continue
+        if (table.get("file", ""), procedure.lower()) not in ended:
+            edits.append(_edit({key: value for key, value in table.items() if key in {"file", "function"}}
+                               | {"procedure_end": procedure, "directive": "end stay"}, root, "edit"))
+    return tuple(edits)
 
 
 def load(path: Path) -> Application:
@@ -467,7 +496,7 @@ def load(path: Path) -> Application:
         if any(name == other.name for other in executables):
             raise ValueError(f"Two executables are called {name}")
         executables.append(Executable(name, table["library"], _strings(table, "edits", "executable")))
-    program_edits = {name: tuple(_edit(table, root, f"program_edit.{name}", program=True) for table in tables)
+    program_edits = {name: tuple(_edit(table, root, f"program_edit.{name}") for table in tables)
                      for name, tables in value.get("program_edit", {}).items()}
     unknown = {name for executable in executables for name in executable.edits} - set(program_edits)
     if unknown:
@@ -478,13 +507,13 @@ def load(path: Path) -> Application:
         _strings(value, "addressable", path.name) if "addressable" in value else None, selection,
         tuple(_edit(table, root, "patch") for table in value.get("patch", ())),
         tuple(_edit(table, root, "rewrite") for table in value.get("rewrite", ())),
-        tuple(_edit(table, root, "edit") for table in value.get("edit", ())), build, tuple(executables), program_edits,
+        _edits(value.get("edit", ()), root), build, tuple(executables), program_edits,
         _strings(value, "exclude", path.name))
     # Where patterns stand for sources, the files they stand for are known when the inputs are.
     if application.program not in application.sources and not any(map(_is_pattern, application.sources)):
         raise ValueError("The program is one of the sources: " + application.program)
     edited = (edit.file for edits in (application.patches, application.source_rewrites, application.edits)
-              for edit in edits)
+              for edit in edits if edit.file)
     unknown = application.inputs_of((*application.sources, application.program, *(application.addressable or ()),
                                      *build.include, *build.extra, *build.resident, *build.source_options,
                                      *edited)) - set(inputs)
@@ -622,14 +651,40 @@ def apply_edit(text: str, edit: Edit) -> str:
 
 
 def _edited(texts: Mapping[Path, str], edits: Iterable[Edit], locate: Callable[[str], Path]) -> dict[Path, str]:
-    """Apply edits to the texts of the paths ``locate`` gives for their files; returns the changed texts."""
+    """Apply edits to the texts of the paths ``locate`` gives for their files; returns the changed texts.
+
+    An edit that names no file applies to the one source in which its place
+    is found.
+    """
     changed: dict[Path, str] = {}
     for edit in edits:
-        path = locate(edit.file)
+        current = {path: changed.get(path, text) for path, text in texts.items()}
+        path = locate(edit.file) if edit.file else placed_in(current, edit)
         if path not in texts:
             raise ValueError("An edit names a file that is not a source: " + edit.file)
-        changed[path] = apply_edit(changed.get(path, texts[path]), edit)
+        changed[path] = apply_edit(current[path], edit)
     return changed
+
+
+def placed_in(texts: Mapping[Path, str], edit: Edit) -> Path:
+    """The one of the texts in which an edit finds its place."""
+    names = [re.compile(rf"(?i)\b{re.escape(name)}\b")
+             for name in (edit.procedure, edit.procedure_end, edit.module_end, edit.call) if name]
+    found: list[Path] = []
+    for path, text in texts.items():
+        # Finding a procedure parses its source: only the sources that name what the place names are tried.
+        if not all(name.search(text) for name in names):
+            continue
+        try:
+            apply_edit(text, edit)
+        except ValueError:
+            continue
+        found.append(path)
+    if len(found) != 1:
+        place = edit.procedure or edit.procedure_end or edit.module_end or edit.call or edit.at or edit.between
+        raise ValueError(f"An edit that names no file finds its place ({place}) in {len(found)} sources"
+                         + (": " + ", ".join(path.name for path in found) if found else ""))
+    return found[0]
 
 
 def _git(directory: Path, *arguments: str) -> str:
@@ -859,8 +914,10 @@ def _rewrite(edit: Edit) -> Callable[[str], str]:
 def _project(application: Application, names: _SourceNames, variant: str) -> ResidentProject:
     """The project that the compiler prepares for an application."""
     rewrites: dict[Path, tuple[Callable[[str], str], ...]] = {}
+    texts = {path: path.read_text() for path in names.sources} \
+        if any(not rewritten.file for rewritten in application.source_rewrites) else {}
     for rewritten in application.source_rewrites:
-        source = names.locate(rewritten.file)
+        source = names.locate(rewritten.file) if rewritten.file else placed_in(texts, rewritten)
         rewrites[source] = (*rewrites.get(source, ()), _rewrite(rewritten))
 
     def edit(texts: dict[Path, str]) -> dict[Path, str]:
