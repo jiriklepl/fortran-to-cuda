@@ -2,6 +2,7 @@
 in the procedure that runs it or in one that it calls."""
 import json
 import os
+import re
 import subprocess
 
 import pytest
@@ -419,6 +420,287 @@ def test_a_selection_reaches_what_it_calls_where_entries_run_wherever_else_it_is
     # advance calls clear where entries may run: clear is selected, and its loop is an entry. That the loop of
     # weigh calls it too, as host code, changes nothing about that.
     assert (reached["selection"]["entries"], reached["followed"]) == (1, [])
+
+
+FRAMES = """module frames
+implicit none
+type :: frame
+  integer :: every = 1, written = 0
+contains
+  procedure :: save => frame_save
+end type
+type(frame), allocatable :: domains(:)
+real(8), allocatable :: u(:)
+contains
+subroutine frame_save(this, field, step)
+class(frame), intent(inout) :: this
+real(8), intent(in) :: field(:)
+integer, intent(in) :: step
+integer :: due
+due = this%written
+do while ((due + 1) * this%every <= step)
+  due = due + 1
+end do
+if (due > this%written) then
+  this%written = due
+  print '(i4,es25.17)', step, sum(field)
+end if
+end subroutine
+! A loop over the frames that a step saves, each by its own procedure.
+subroutine save_frames(step)
+integer, intent(in) :: step
+integer :: i
+do i = 1, size(domains)
+  call domains(i)%save(u, step)
+end do
+end subroutine
+subroutine advance(step)
+integer, intent(in) :: step
+integer :: i
+do i = 1, size(u)
+  u(i) = 0.5d0 * u(i) + 1
+end do
+call save_frames(step)
+end subroutine
+end module
+"""
+
+
+def test_a_selection_reaches_what_a_loop_over_objects_calls_of_each(tmp_path):
+    source = tmp_path / "frames.f90"
+    source.write_text(FRAMES)
+    reached = prepare(ResidentProject((source,), Selection((), reach=("advance",))), tmp_path / "reached",
+                      fortran=required_fortran())
+    text = (tmp_path / "reached/sources/frames.f90").read_text()
+    # The loop of save_frames runs as often as there are frames, not as the field is large: frame_save is
+    # selected, and asks for the field only where a frame is due.
+    assert reached["selection"]["entries"] == 1
+    assert "resident" not in _procedure_text(text, "save_frames")
+    saving = _procedure_text(text, "frame_save")
+    assert saving.index("if (due > this%written)") < saving.index("resident%observe") < saving.index("sum(field)")
+
+
+FRAMES_MAIN = """program main
+use frames
+implicit none
+integer :: step, i
+allocate(domains(1), u(64))
+domains(1)%every = 2
+do i = 1, 64
+  u(i) = cos(0.1d0 * i)
+end do
+!$fort enter
+do step = 1, 4
+  call advance(step)
+end do
+!$fort leave
+print '(es25.17)', sum(u)
+!$fort close
+end program
+"""
+
+
+@pytest.mark.cuda
+def test_a_field_comes_back_only_for_the_frames_that_are_due(tmp_path):
+    nvcc, host, fortran, architecture = cuda_toolchain()
+    module, source = tmp_path / "frames.f90", tmp_path / "main.f90"
+    module.write_text(FRAMES)
+    source.write_text(FRAMES_MAIN)
+    project = ResidentProject((module, source), Selection((), reach=("advance",), minimum_nests=1))
+    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    binaries = build(prepared, tmp_path / "built", name="main", programs={"main": source}, fortran=fortran,
+                     cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
+
+    def run(name, **variables):
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("FORT_")}
+        environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables)
+        result = subprocess.run([str(binaries[name])], cwd=tmp_path, env=environment,
+                                capture_output=True, text=True, timeout=300, check=False)
+        assert result.returncode == 0, result.stderr[-4000:]
+        return result.stdout, result.stderr
+
+    output, trace = run("main", FORT_RUNTIME_TRACE="1")
+    assert output == run("main-native")[0]
+    # Of four steps, the second and the fourth save a frame: the field comes back for those, and once more when
+    # the stay is left.
+    assert sum(line.startswith("FORT_SCOPED download ") for line in trace.splitlines()) == 3
+
+
+# Writers as ELMM's frames are: each fills a buffer of its own and hands it to a procedure that C may call as well,
+# on a thread of its own, and keeps the times of what it wrote in a series that grows by a copy.
+WRITERS = """module writers
+use iso_c_binding
+implicit none
+type, abstract :: writer
+  integer :: every = 1, written = 0
+  real(8), allocatable :: times(:)
+contains
+  procedure :: save => writer_save
+  procedure(filling), deferred :: fill
+  procedure(saving), deferred :: dosave
+end type
+abstract interface
+  subroutine filling(this, field)
+    import :: writer
+    class(writer), intent(inout) :: this
+    real(8), intent(in) :: field(:)
+  end subroutine
+  subroutine saving(this)
+    import :: writer
+    class(writer), target, intent(inout) :: this
+  end subroutine
+end interface
+type, extends(writer) :: sums
+  real(4), allocatable :: buffer(:)
+contains
+  procedure :: fill => sums_fill
+  procedure :: dosave => sums_dosave
+end type
+! Writes through its parent's writer, and names no array of its own.
+type, extends(sums) :: echoes
+contains
+  procedure :: dosave => echoes_dosave
+end type
+type(sums), allocatable :: outputs(:)
+real(8), allocatable :: u(:)
+type(c_funptr) :: handler = c_null_funptr
+contains
+subroutine append(series, k, value)
+real(8), allocatable, intent(inout) :: series(:)
+integer, intent(in) :: k
+real(8), intent(in) :: value
+real(8), allocatable :: grown(:)
+if (k > ubound(series, 1)) then
+  allocate(grown(2 * k))
+  grown(1:size(series)) = series
+  call move_alloc(grown, series)
+end if
+series(k) = value
+end subroutine
+subroutine writer_save(this, field, step)
+class(writer), target, intent(inout) :: this
+real(8), intent(in) :: field(:)
+integer, intent(in) :: step
+integer :: due
+due = this%written
+do while ((due + 1) * this%every <= step)
+  due = due + 1
+end do
+if (due > this%written) then
+  this%written = due
+  if (.not. allocated(this%times)) allocate(this%times(1))
+  call append(this%times, due, real(step, 8))
+  call this%fill(field)
+  call this%dosave()
+end if
+end subroutine
+subroutine sums_fill(this, field)
+class(sums), intent(inout) :: this
+real(8), intent(in) :: field(:)
+this%buffer = real(field, 4)
+end subroutine
+subroutine sums_dosave(this)
+class(sums), target, intent(inout) :: this
+select type (it => this)
+type is (sums)
+  call write_sums(c_loc(it))
+end select
+end subroutine
+subroutine echoes_dosave(this)
+class(echoes), target, intent(inout) :: this
+associate (it => this%sums)
+  call write_sums(c_loc(it))
+end associate
+end subroutine
+recursive subroutine write_sums(pointer) bind(C)
+type(c_ptr), value :: pointer
+type(sums), pointer :: this
+call c_f_pointer(pointer, this)
+this%times(this%written) = -this%times(this%written)
+print '(i4,2es16.8)', this%written, this%times(this%written), sum(this%buffer)
+end subroutine
+subroutine start_writers()
+handler = c_funloc(write_sums)
+end subroutine
+subroutine save_all(step)
+integer, intent(in) :: step
+integer :: i
+do i = 1, size(outputs)
+  call outputs(i)%save(u, step)
+end do
+end subroutine
+subroutine advance(step)
+integer, intent(in) :: step
+integer :: i
+do i = 1, size(u)
+  u(i) = 0.5d0 * u(i) + 1
+end do
+call save_all(step)
+end subroutine
+end module
+"""
+
+WRITERS_MAIN = """program main
+use writers
+implicit none
+integer :: step, i
+allocate(outputs(1), u(64))
+outputs(1)%every = 2
+call start_writers()
+do i = 1, 64
+  u(i) = cos(0.1d0 * i)
+end do
+!$fort enter
+do step = 1, 4
+  call advance(step)
+end do
+!$fort leave
+print '(es25.17)', sum(u)
+!$fort close
+end program
+"""
+
+
+def test_writers_that_save_now_and_then_keep_the_stay_open(tmp_path):
+    source = tmp_path / "writers.f90"
+    source.write_text(WRITERS)
+    reached = prepare(ResidentProject((source,), Selection((), reach=("advance",))), tmp_path / "reached",
+                      fortran=required_fortran())
+    text = (tmp_path / "reached/sources/writers.f90").read_text()
+    # Nothing a writer does ends the stay: the calls it makes come to no entry.
+    assert [finding["text"] for finding in reached["audit"] if finding["access"] == "leave"] == []
+    assert "resident" not in _procedure_text(text, "save_all")
+    # C may call write_sums, on a thread of its own: it is not selected, and nothing in it asks the domain.
+    assert "resident" not in _procedure_text(text, "write_sums")
+
+
+@pytest.mark.cuda
+def test_writers_bring_back_what_they_write_when_they_write_it(tmp_path):
+    nvcc, host, fortran, architecture = cuda_toolchain()
+    module, source = tmp_path / "writers.f90", tmp_path / "main.f90"
+    module.write_text(WRITERS)
+    source.write_text(WRITERS_MAIN)
+    project = ResidentProject((module, source), Selection((), reach=("advance",), minimum_nests=1))
+    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    binaries = build(prepared, tmp_path / "built", name="main", programs={"main": source}, fortran=fortran,
+                     cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
+
+    def run(name, **variables):
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("FORT_")}
+        environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables)
+        result = subprocess.run([str(binaries[name])], cwd=tmp_path, env=environment,
+                                capture_output=True, text=True, timeout=300, check=False)
+        assert result.returncode == 0, result.stderr[-4000:]
+        return result.stdout, result.stderr
+
+    output, trace = run("main", FORT_RUNTIME_TRACE="1")
+    assert output == run("main-native")[0]
+    lines = trace.splitlines()
+    # The stay is entered once and stays open through every step: its storage has one generation.
+    assert max(int(value) for value in re.findall(r"\bgeneration=(\d+)", trace)) == 1
+    # The field comes back for each of the two frames that are due, and an element of the series of times once,
+    # after the series grew by a copy on the device.
+    assert sum(line.startswith("FORT_SCOPED download ") for line in lines) == 3
 
 
 @pytest.mark.cuda

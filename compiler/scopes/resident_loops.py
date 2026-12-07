@@ -209,9 +209,12 @@ def over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     one whose variable only picks from tables (see ``_table``): the stages of
     a time step, each with its coefficients. And so is one whose variable
     picks the section of an array that a procedure is handed, such as one of
-    several fields: the points are the called procedure's. A loop that goes
-    from part to part of an array (see ``over_parts``) is the host's
-    whatever else its variable picks: a value kept for each part is no point.
+    several fields: the points are the called procedure's. So is one whose
+    variable picks the objects whose bound procedures it calls, such as the
+    frames that a step saves (see ``_bound_object``): it runs as often as the
+    program made them. A loop that goes from part to part of an array (see
+    ``over_parts``) is the host's whatever else its variable picks: a value
+    kept for each part is no point.
     """
     return _kept(facts, "over points", loop, lambda: _over_points(facts, routine, loop))
 
@@ -224,7 +227,7 @@ def _over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     for reference in walk(loop, Part_Ref):
         binding = analysis._binding(routine.scope, reference.items[0]) \
             if kind_of(reference.items[0]) == "Name" else None
-        if binding is None or not binding.rank:
+        if binding is None or not binding.rank or _bound_object(reference):
             continue
         subscripts = subscripts_of(reference)
         if any(kind_of(item) == "Subscript_Triplet" for item in subscripts) and is_handed(analysis, routine, reference):
@@ -233,6 +236,18 @@ def _over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
                for dimension, subscript in enumerate(subscripts) for name in walk(subscript, Name)):
             return True
     return False
+
+
+def _bound_object(reference: Base) -> bool:
+    """Whether a reference names the object whose bound procedure a call calls, and nothing else of it.
+
+    ``frames(i)`` does in ``call frames(i) % save(u)`` and in
+    ``call frames(i) % output % save(u)``.
+    """
+    node = reference
+    while kind_of(node.parent) == "Data_Ref" and node.parent.items[0] is node:
+        node = node.parent
+    return kind_of(node.parent) == "Procedure_Designator" and node.parent.items[0] is node
 
 
 def over_parts(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
