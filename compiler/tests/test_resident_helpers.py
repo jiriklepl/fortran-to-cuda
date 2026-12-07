@@ -722,3 +722,32 @@ def test_a_helper_that_hands_a_module_variable_to_be_changed_changes_more_than_i
     rejected, = exported["rejected"]
     assert (rejected["first_line"], rejected["reason"]) == (
         25, "inline numerical helper changes or keeps more than its own arguments and locals")
+
+
+DAMPING = """module damping
+implicit none
+real(8), allocatable :: z(:), factor(:)
+contains
+elemental real(8) function damped(x)
+real(8), intent(in) :: x
+damped = 1 - x * x * (3 - 2 * x)
+end function
+subroutine profile()
+integer :: k
+real(8) :: zb
+do k = 1, size(z)
+  zb = z(k) / z(size(z))
+  factor(k) = damped(zb)
+end do
+end subroutine
+end module
+"""
+
+
+def test_an_elemental_function_that_a_nest_calls_with_scalars_is_inlined(tmp_path):
+    source = tmp_path / "damping.f90"
+    source.write_text(DAMPING)
+    result = prepare(ResidentProject((source,), Selection(("damping::profile",))), tmp_path / "prepared",
+                     fortran=required_fortran())
+    # ELEMENTAL is PURE: the nest takes the function in.
+    assert (result["selection"]["entries"], result["selection"]["rejected"]) == (1, [])

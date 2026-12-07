@@ -466,8 +466,9 @@ class _Lowerer:
             raise self.error("BIND and other subroutine suffixes are unsupported", statement)
         result_type = next((value for value in getattr(prefix, "items", ())
                             if kind_of(value) == "Intrinsic_Type_Spec"), None)
-        if prefix is not None and any(str(value).upper() not in {"PURE", "RECURSIVE"}
-                                      and value is not result_type for value in prefix.items):
+        # An ELEMENTAL procedure is PURE; a nest calls it with scalars, element by element.
+        words = {str(value).upper() for value in getattr(prefix, "items", ()) if value is not result_type}
+        if words - {"PURE", "RECURSIVE", "ELEMENTAL"}:
             raise self.error(f"unsupported subroutine prefix {prefix}", statement)
         arguments = tuple(str(value).lower() for value in argument_list.items) if argument_list is not None else ()
         if len(set(arguments)) != len(arguments):
@@ -503,8 +504,7 @@ class _Lowerer:
                 raise self.error("unsupported function result type", statement)
             declarations.append(_Declaration(result_name, dtype, 0, None, self.location(statement), result_name))
         return _Routine(str(name), module, arguments, tuple(declarations), execution,
-                        self.location(statement), kinds, key, parent, result_name,
-                        any(str(value).upper() == "PURE" for value in getattr(prefix, "items", ())))
+                        self.location(statement), kinds, key, parent, result_name, bool(words & {"PURE", "ELEMENTAL"}))
 
     def specification(self, node: Base, arguments: set[str], kinds: KindScope) -> list[_Declaration]:
         declarations: list[_Declaration] = []
