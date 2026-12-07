@@ -521,9 +521,9 @@ def test_a_field_comes_back_only_for_the_frames_that_are_due(tmp_path):
 
     output, trace = run("main", FORT_RUNTIME_TRACE="1")
     assert output == run("main-native")[0]
-    # Of four steps, the second and the fourth save a frame: the field comes back for those, and once more when
-    # the stay is left.
-    assert sum(line.startswith("FORT_SCOPED download ") for line in trace.splitlines()) == 3
+    # Of four steps, the second and the fourth save a frame: the field comes back for those alone. When the stay
+    # is left, the host holds its newest values already.
+    assert sum(line.startswith("FORT_SCOPED download ") for line in trace.splitlines()) == 2
 
 
 # Writers as ELMM's frames are: each fills a buffer of its own and hands it to a procedure that C may call as well,

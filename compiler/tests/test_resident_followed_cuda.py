@@ -69,9 +69,9 @@ def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for
     assert prepared["followed"] == ["$program::sweeping", "sweeps::clear"]
     found = {finding["text"]: finding["access"] for finding in prepared["audit"] if finding["procedure"] == "sweeps::step"}
     # The procedure asks for the array it is handed where its statements stand, so nothing can be held for the
-    # host across the call that gives it a part: every value comes back before. All of the array, written as a
-    # section, is handed on like the array.
-    assert found == {"CALL clear(a(1 : 2), 0.5D0)": "publish"}
+    # host across the call that gives it a part: the array comes up to date before the call and is the host's
+    # after it. All of the array, written as a section, is handed on like the array.
+    assert found == {"CALL clear(a(1 : 2), 0.5D0)": "arrays"}
     binaries = build(prepared, tmp_path / "built", name="sweeping", programs={"sweeping": source}, fortran=fortran,
                      cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
 
