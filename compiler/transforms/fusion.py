@@ -12,7 +12,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields, is_dataclass, replace
 from typing import NamedTuple, overload
 
-from compiler.analysis import Affine, ParallelizationError, affine_expression, build_execution_plan
+from compiler.analysis import Affine, ParallelizationError, affine_expression, build_execution_plan, plan_function
 from compiler.analysis.planning import ProofCache
 from compiler.analysis.semantics import constant_integer
 from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions
@@ -205,12 +205,13 @@ def optimize_function(
 ) -> tuple[FunctionIR, ExecutionPlan]:
     """Return a transformed function and freshly checked execution plan."""
     proofs = ProofCache()
-    plan = build_execution_plan(function, options=options, proofs=proofs)
+    # The nests that are no region as they stand are split first: the passes join what may be joined again.
+    function, plan = plan_function(function, options=options, proofs=proofs)
     if not options.opt_level:
         return function, replace(plan, reports=(*plan.reports, "optimization: disabled (source regions retained)"))
 
     # Only parallel-proof failures are optimization skip reasons.
-    reports: list[str] = []
+    reports: list[str] = list(plan.reports)
     while True:
         regions = _regions(plan, function.body)
         changed = False
@@ -271,4 +272,4 @@ def optimize_function(
             changed = True
             break
         if not changed:
-            return function, replace(plan, reports=(*plan.reports, *dict.fromkeys(reports)))
+            return function, replace(plan, reports=tuple(dict.fromkeys((*plan.reports, *reports))))

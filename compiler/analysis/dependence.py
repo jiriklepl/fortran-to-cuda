@@ -7,7 +7,7 @@ for proving independence; no value-based dependence removal or scheduling is don
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import reduce
@@ -34,6 +34,7 @@ from compiler.ir import (
     SourceLocation,
     Symbol,
     Unary,
+    block_reads,
     block_writes,
     referenced_symbols,
     statement_reads,
@@ -1136,3 +1137,202 @@ def prove_region(
         return ParallelProof(region=_region(region_id, loop, environment, defined, later, injective))
     except ParallelizationError as error:
         return ParallelProof(failure=error.failure)
+
+
+def _statements_in(statement: Assignment | Loop | If) -> Iterator[Assignment | Loop | If]:
+    """The statement and every statement inside it."""
+    yield statement
+    if isinstance(statement, Loop):
+        bodies: tuple[Block, ...] = (statement.body,)
+    elif isinstance(statement, If):
+        bodies = (statement.then_body, statement.else_body)
+    else:
+        bodies = ()
+    for body in bodies:
+        for inner in body.statements:
+            yield from _statements_in(inner)
+
+
+def _header_values(loop: Loop) -> frozenset[Symbol]:
+    """The variables whose values the loop's header reads: not the arrays of which it takes an extent alone."""
+    return frozenset(node.symbol for expression in loop.header_expressions() for node in walk_expr(expression)
+                     if isinstance(node, (Reference, ArrayAccess)))
+
+
+def _cuts(count: int, joined: Iterable[tuple[int, int]]) -> set[int]:
+    """The places between ``count`` statements where a loop may be cut, ``k`` before the statement ``k``, when
+    each pair ``(first, last)`` of ``joined`` must stay in one part."""
+    cuts = set(range(1, count))
+    for first, last in joined:
+        cuts.difference_update(range(first + 1, last + 1))
+    return cuts
+
+
+def _split(statements: Sequence[Assignment | Loop | If], cuts: AbstractSet[int]) -> list[tuple[int, int]]:
+    """The first and last statement of each part, cut at ``cuts``."""
+    starts = [0, *sorted(cuts)]
+    return [(start, end - 1) for start, end in zip(starts, [*starts[1:], len(statements)], strict=True)]
+
+
+def _scalar_parts(statements: Sequence[Assignment | Loop | If], cuts: set[int], outside: AbstractSet[Symbol]) -> set[int]:
+    """The cuts that leave every scalar's values in the part that gives them.
+
+    A scalar that one part assigns and another reads before assigning it
+    would hand a value from one to the other; so would one that two parts
+    assign and that ``outside`` reads: what reads it after the loop expects
+    the value the last of them gave in the last iteration. Those parts stay
+    together, with all between them.
+    """
+    while True:
+        parts = _split(statements, cuts)
+        blocks = [Block(tuple(statements[first:last + 1])) for first, last in parts]
+        writes = [{symbol for symbol in block_writes(block) if not symbol.rank} for block in blocks]
+        reads = [{symbol for symbol in _upward_reads(block) if not symbol.rank} for block in blocks]
+        joined: list[tuple[int, int]] = []
+        for symbol in set().union(*writes):
+            writers = [index for index, written in enumerate(writes) if symbol in written]
+            readers = [index for index, read in enumerate(reads) if symbol in read]
+            if any(set(writers) - {reader} for reader in readers):
+                together = writers + readers
+            elif len(writers) > 1 and symbol in outside:
+                together = writers
+            else:
+                continue
+            joined.append((parts[min(together)][0], parts[max(together)][1]))
+        if not joined:
+            return cuts
+        cuts = cuts & _cuts(len(statements), joined)
+
+
+def distribution(
+    loop: Loop,
+    environment: Mapping[Symbol, Affine],
+    defined: AbstractSet[Symbol],
+    later: Block,
+    *,
+    injective: AbstractSet[str] = frozenset(),
+) -> tuple[Loop, ...] | None:
+    """Loops that do in order what the loop does, each the loop with a part of its body; None where there are none.
+
+    The loop runs all of an iteration before the next iteration; the loops
+    run all iterations of one part before the next part. What a later part
+    does in an iteration then comes after what an earlier part does in a
+    later iteration, where it came before: that is the same wherever no
+    element that the later part touches in one iteration is one that the
+    earlier part touches in a later one, one of them writing it. Statements
+    between which that fails stay in one part, with all statements between
+    them, and so do statements that hand each other a scalar's value.
+
+    A loop of the body is split the same way first, in one iteration of the
+    loop around it: the parts of a body that is ``s(j) = s(j) + r(i) * a(i, j)``
+    and ``q(i) = q(i) + a(i, j) * p(j)`` then become loops over ``i`` each.
+    A loop whose header reads what its body writes is not split: each part
+    would read the header anew. No sum is reordered: what touches an element
+    keeps its order, whatever part does it.
+    """
+    body = _distributed_inner(loop, environment, defined, later, injective)
+    parts = _parts(replace(loop, body=body) if body is not None else loop, environment, defined, later, injective)
+    if parts is not None:
+        return tuple(replace(loop, body=part) for part in parts)
+    return (replace(loop, body=body),) if body is not None else None
+
+
+def _model_and_places(
+    loop: Loop, environment: Mapping[Symbol, Affine], defined: AbstractSet[Symbol], injective: AbstractSet[str]
+) -> tuple[_AffineRegionModel, dict[int, tuple[int, int | None]]] | None:
+    """The model of the loop that runs its iterations in parallel, without what follows it, and per statement in
+    its body the index of the statement of the body it stands in and, inside a loop of the body, of the statement
+    of that loop's body. None where there is no model."""
+    if not loop.body.statements or block_writes(loop.body) & _header_values(loop):
+        return None
+    try:
+        model = _region_model(-1, loop, environment, defined, frozenset(), injective=injective, depth=1)
+    except (ParallelizationError, CompilationError):
+        return None
+    places: dict[int, tuple[int, int | None]] = {}
+    for index, statement in enumerate(loop.body.statements):
+        for node in _statements_in(statement):
+            places[id(node)] = (index, None)
+        if isinstance(statement, Loop):
+            for inner, part in enumerate(statement.body.statements):
+                for node in _statements_in(part):
+                    places[id(node)] = (index, inner)
+    return model, places
+
+
+def _conflicting(model: _AffineRegionModel) -> Iterator[tuple[_Event, _Event, bool]]:
+    """Each pair of statements of the model with an instance that conflicts with a later instance of the other:
+    the earlier and the later, and whether two such instances are in one iteration of the loop."""
+    for _kind, relation in model.conflicts:
+        for piece in _pieces(relation):
+            source = model.events[_event_index(piece, isl.dim_type.in_)]
+            sink = model.events[_event_index(piece, isl.dim_type.out)]
+            together = isl.UnionMap.from_map(piece).subtract(model.apart(isl.UnionMap.from_map(piece)))
+            yield source, sink, not together.is_empty()
+
+
+def _parts(
+    loop: Loop,
+    environment: Mapping[Symbol, Affine],
+    defined: AbstractSet[Symbol],
+    later: Block,
+    injective: AbstractSet[str],
+) -> list[Block] | None:
+    """The parts of the loop's body, where there are two or more."""
+    statements = loop.body.statements
+    if len(statements) < 2:
+        return None
+    found = _model_and_places(loop, environment, defined, injective)
+    if found is None:
+        return None
+    model, places = found
+    joined = [(places[id(sink.origin)][0], places[id(source.origin)][0])
+              for source, sink, _together in _conflicting(model)
+              if places[id(source.origin)][0] > places[id(sink.origin)][0]]
+    cuts = _scalar_parts(statements, _cuts(len(statements), joined), _upward_reads(later))
+    if not cuts:
+        return None
+    return [Block(tuple(statements[first:last + 1])) for first, last in _split(statements, cuts)]
+
+
+def _distributed_inner(
+    loop: Loop,
+    environment: Mapping[Symbol, Affine],
+    defined: AbstractSet[Symbol],
+    later: Block,
+    injective: AbstractSet[str],
+) -> Block | None:
+    """The loop's body with each loop of it split in one iteration of the loop; None where none is."""
+    statements = loop.body.statements
+    splittable = [index for index, statement in enumerate(statements) if isinstance(statement, Loop)
+                  and len(statement.body.statements) > 1 and not block_writes(statement.body) & _header_values(statement)]
+    if not splittable:
+        return None
+    found = _model_and_places(loop, environment, defined, injective)
+    if found is None:
+        return None
+    model, places = found
+    joined: dict[int, list[tuple[int, int]]] = {index: [] for index in splittable}
+    for source, sink, together in _conflicting(model):
+        (outer, first), (sink_outer, second) = places[id(source.origin)], places[id(sink.origin)]
+        if together and outer == sink_outer and outer in joined and first is not None and second is not None \
+                and first > second:
+            joined[outer].append((second, first))
+    rewritten: list[Assignment | Loop | If] = []
+    changed = False
+    for index, statement in enumerate(statements):
+        if index not in joined or not isinstance(statement, Loop):
+            rewritten.append(statement)
+            continue
+        inner = statement.body.statements
+        # What reads a scalar of this loop after it: the other statements of the body, its next iteration among
+        # them, the header, and what follows the loop.
+        others = Block(tuple(item for position, item in enumerate(statements) if position != index))
+        outside = block_reads(others) | _header_reads(loop) | _upward_reads(later)
+        cuts = _scalar_parts(inner, _cuts(len(inner), joined[index]), outside)
+        if not cuts:
+            rewritten.append(statement)
+            continue
+        changed = True
+        rewritten.extend(replace(statement, body=Block(tuple(inner[first:last + 1]))) for first, last in _split(inner, cuts))
+    return Block(tuple(rewritten)) if changed else None

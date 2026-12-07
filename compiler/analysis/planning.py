@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
+from dataclasses import replace
 from itertools import count
 
 from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions
@@ -20,11 +21,12 @@ from compiler.ir import (
     ParallelRegion,
     Reference,
     ScalarType,
+    Statement,
     Symbol,
     block_writes,
 )
 
-from .dependence import Affine, affine_expression, prove_region, value_name
+from .dependence import Affine, affine_expression, distribution, prove_region, value_name
 from .effects import all_loops, array_effects, upward_reads
 from .proof import ParallelizationError, ParallelProof
 from .semantics import validate_block, validate_function
@@ -75,6 +77,24 @@ def build_execution_plan(
     ``proofs`` keeps the proofs for the next plan of a function that shares
     nests with this one.
     """
+    return _plan(function, options, proofs, distribute=False)[1]
+
+
+def plan_function(
+    function: FunctionIR, *, options: CompilerOptions = DEFAULT_OPTIONS, proofs: ProofCache | None = None
+) -> tuple[FunctionIR, ExecutionPlan]:
+    """The function and its plan, where a loop nest that is no region as it stands is split into loops that are.
+
+    A loop is split as ``distribution`` allows, and only where every loop it
+    becomes is a region: the function then has those loops in its place, so
+    that each step of the plan stands for a statement of the function.
+    """
+    return _plan(function, options, proofs, distribute=True)
+
+
+def _plan(
+    function: FunctionIR, options: CompilerOptions, proofs: ProofCache | None, *, distribute: bool
+) -> tuple[FunctionIR, ExecutionPlan]:
     validate_function(function)
     proofs = proofs or ProofCache()
     injective = frozenset(name.lower() for name in options.injective_arrays)
@@ -85,6 +105,7 @@ def build_execution_plan(
     }
     defined = {symbol for symbol in function.parameters if not symbol.rank}
     next_region, next_snapshot = count(), count()
+    reports: list[str] = []
 
     def snapshot(symbol: Symbol) -> Affine:
         """A parameter for the value that host code gives the symbol and that is not affine in the others."""
@@ -92,9 +113,12 @@ def build_execution_plan(
 
     def build(
         block: Block, environment: Mapping[Symbol, Affine], defined: AbstractSet[Symbol], continuation: Block
-    ) -> ExecutionPlan:
+    ) -> tuple[ExecutionPlan, Block]:
+        """The plan of the block, and the block with the loops split that are split; the block itself where none
+        is."""
         environment, defined = dict(environment), set(defined)
         steps, host = list[HostBlock | ParallelRegion | ConditionalRegion](), list[Assignment]()
+        statements: list[Statement] = []
 
         def flush_host() -> None:
             if host:
@@ -115,27 +139,37 @@ def build_execution_plan(
                             environment[symbol] = snapshot(symbol)
                     defined.add(symbol)
                 host.append(statement)
+                statements.append(statement)
                 continue
             flush_host()
             later = Block((*block.statements[index + 1 :], *continuation.statements))
             if isinstance(statement, If):
-                then_plan = build(statement.then_body, environment, defined, later)
-                else_plan = build(statement.else_body, environment, defined, later)
+                then_plan, then_body = build(statement.then_body, environment, defined, later)
+                else_plan, else_body = build(statement.else_body, environment, defined, later)
                 reads, writes = array_effects(Block((statement,)))
                 steps.append(
                     ConditionalRegion(statement.condition, then_plan, else_plan, statement.location, reads, writes)
                 )
+                statements.append(statement if then_body is statement.then_body and else_body is statement.else_body
+                                  else replace(statement, then_body=then_body, else_body=else_body))
                 defined = validate_block(Block((statement,)), defined)
                 written = block_writes(statement.then_body) | block_writes(statement.else_body)
             else:
                 region_id = next(next_region)
                 proof = proofs.prove(region_id, statement, environment, defined, later, injective=injective)
-                if proof.region is None:
-                    failure = proof.failure
-                    raise ParallelizationError(
-                        failure.reason, failure.location, witness=failure.witness, conservative=failure.conservative
-                    )
-                steps.append(proof.region)
+                if proof.region is not None:
+                    steps.append(proof.region)
+                    statements.append(statement)
+                else:
+                    split = _split(statement, environment, defined, later) if distribute else None
+                    if split is None:
+                        failure = proof.failure
+                        raise ParallelizationError(
+                            failure.reason, failure.location, witness=failure.witness, conservative=failure.conservative
+                        )
+                    plan, loops = split
+                    steps.extend(plan.steps)
+                    statements.extend(loops.statements)
                 defined = validate_block(Block((statement,)), defined)
                 written = block_writes(Block((statement,)))
             for symbol in written:
@@ -143,9 +177,28 @@ def build_execution_plan(
                 if symbol in defined and symbol.dtype is ScalarType.INTEGER and not symbol.rank:
                     environment[symbol] = snapshot(symbol)
         flush_host()
-        return ExecutionPlan(tuple(steps))
+        rewritten = block if len(statements) == len(block.statements) and all(
+            new is old for new, old in zip(statements, block.statements, strict=True)) else Block(tuple(statements))
+        return ExecutionPlan(tuple(steps)), rewritten
 
-    return build(function.body, environment, defined, Block(()))
+    def _split(
+        loop: Loop, environment: Mapping[Symbol, Affine], defined: AbstractSet[Symbol], later: Block
+    ) -> tuple[ExecutionPlan, Block] | None:
+        """The plan of the loops that the loop is split into, and those loops, where each is a region."""
+        loops = distribution(loop, environment, defined, later, injective=injective)
+        if loops is None:
+            return None
+        try:
+            plan, block = build(Block(loops), environment, defined, later)
+        except ParallelizationError:
+            return None
+        count = len(block.statements)
+        reports.append(f"distribution at {loop.location}: applied; {count} loop{'s' if count != 1 else ''}")
+        return plan, block
+
+    plan, body = build(function.body, environment, defined, Block(()))
+    rewritten = function if body is function.body else replace(function, body=body)
+    return rewritten, replace(plan, reports=tuple(dict.fromkeys(reports)))
 
 
 def format_plan(plan: ExecutionPlan) -> str:
