@@ -414,8 +414,14 @@ def _present_at(node: Base) -> set[str]:
 
 
 def _own(routine: Routine, binding: Binding) -> bool:
-    """Whether a variable is one that the procedure declares for itself."""
-    return binding.root.startswith(routine.qualified + "::")
+    """Whether a variable is one that the procedure declares for itself, in its specification or in that of a
+    BLOCK construct of its own."""
+    return _owned(routine, binding.root)
+
+
+def _owned(routine: Routine, root: str) -> bool:
+    """``_own`` of a variable by its root."""
+    return root.startswith((routine.qualified + "::", routine.qualified + "$block:"))
 
 
 class ProcedureFacts:
@@ -699,7 +705,7 @@ def _check_scalar_writes(routine: Routine, effects: _Effects) -> None:
     """Require that the scalars the region sets are plain numeric or LOGICAL variables of the procedure's own."""
     for root in effects.scalar_writes:
         binding = effects.used[root]
-        if not root.startswith(routine.qualified + "::") or "save" in binding.attributes or binding.rank:
+        if not _owned(routine, root) or "save" in binding.attributes or binding.rank:
             raise CompilationError("inline scalar effects must remain in the original owner: " + root)
         if binding.attributes & (REACHABLE | _UNCERTAIN_OR_VALUE):
             raise CompilationError("inline private scalar association is uncertain: " + root)

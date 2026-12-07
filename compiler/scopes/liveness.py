@@ -17,7 +17,7 @@ from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.component_bindings import references, source_scope_for
-from compiler.frontend.source_effects import Routine, SourceEffects
+from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of, part_of
 from compiler.ir import CompilationError
 from compiler.scopes.helper_closure import helper_actuals, helper_of
@@ -136,6 +136,12 @@ def _counted(loop: Base) -> bool:
     return True
 
 
+def _defined(analysis: SourceEffects, routine: Routine, name: Base | str, at: Base) -> Binding | None:
+    """What a name that the statement ``at`` sets stands for, in the scope the statement stands in: a BLOCK
+    construct has variables of its own, which its reads name as well."""
+    return analysis._binding(source_scope_for(analysis, at, routine.scope), name)
+
+
 def upward_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> set[str]:
     """Conservative scalar liveness, including original DO final values."""
     return exposed_reads(analysis, routine, nodes)[0]
@@ -155,7 +161,7 @@ def exposed_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Bas
             if kind_of(target) != "Name":
                 own |= _scalar_reads(analysis, routine, target)
             reads |= own - defined
-            binding = analysis._binding(routine.scope, target) if kind_of(target) == "Name" else None
+            binding = _defined(analysis, routine, target, node) if kind_of(target) == "Name" else None
             if binding and not binding.rank:
                 defined.add(binding.root)
         elif kind == "Block_Nonlabel_Do_Construct" and not _counted(node):
@@ -165,7 +171,7 @@ def exposed_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Bas
         elif kind == "Block_Nonlabel_Do_Construct":
             name, bounds = loop_iterator(node)
             reads |= set[str]().union(*(_scalar_reads(analysis, routine, bound) for bound in bounds)) - defined
-            index = analysis._binding(routine.scope, name)
+            index = _defined(analysis, routine, name, node)
             if index:
                 defined.add(index.root)
             reads |= upward_reads(analysis, routine, loop_body(node)) - defined
@@ -192,7 +198,7 @@ def exposed_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Bas
                         reads |= {value.root for value in routine.scope.bindings.values()
                                   if not value.rank} - defined
                     continue
-                target = analysis._binding(routine.scope, actual) if kind_of(actual) == "Name" else None
+                target = _defined(analysis, routine, actual, node) if kind_of(actual) == "Name" else None
                 if binding.intent != "out" or kind_of(actual) != "Name":
                     # An element or a section that the call defines still reads its subscripts.
                     reads |= _scalar_reads(analysis, routine, actual) - defined
