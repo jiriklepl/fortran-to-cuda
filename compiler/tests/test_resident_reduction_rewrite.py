@@ -275,6 +275,12 @@ def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
     assert "the sum amount depends on the order of its terms" in record["reason"]
     # A nest that accumulates nothing is not mentioned at all.
     assert lower_reductions(UNLICENSED, ["measures::plain"]) == (UNLICENSED, [])
+    # The description may leave the order of a procedure's sums free.
+    text, records = lower_reductions(UNLICENSED, ["measures::total"], unordered=["measures::total"])
+    record, = records
+    assert record["variables"] == ["amount"]
+    assert "fort_red1_a1 = fort_red1_a1 + " in text
+    assert lower_reductions(UNLICENSED, ["measures::total"], unordered=["measures::limits"])[0] == UNLICENSED
 
 
 def test_a_temporary_that_what_follows_assigns_before_it_reads_it_is_the_nests_own():

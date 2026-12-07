@@ -31,6 +31,7 @@ from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import Selected, integer_variables, unit_names
 from compiler.resident.reductions import (
     LOWERED_NESTS,
+    lower_element_accumulators,
     lower_element_sums,
     lower_iteration_sums,
     lower_reductions,
@@ -129,6 +130,7 @@ class PreparedProject(TypedDict):
     reductions: list[dict[str, Any]]
     element_sums: list[dict[str, Any]]
     iteration_sums: list[dict[str, Any]]
+    element_accumulators: list[dict[str, Any]]
     private_arrays: list[dict[str, Any]]
     strips: list[dict[str, Any]]
     automatic: list[dict[str, Any]]
@@ -172,7 +174,10 @@ class Selection:
     it is, for code the activation condition makes unreachable. ``reach``
     names procedures that are selected with all that the selection reaches
     by calls where its entries run (see ``resident_entries.reached_procedures``),
-    so that the selection need not name it.
+    so that the selection need not name it. In the procedures
+    ``reorder_sums`` names, a sum of reals may be summed in parts, in an
+    order of the compiler's, as if an OpenMP ``reduction`` clause said so: its
+    last bits can differ from the host's (see ``compiler.resident.reductions``).
     """
 
     procedures: tuple[str, ...]
@@ -181,6 +186,7 @@ class Selection:
     minimum_nests: int = 0
     native_rejections: bool = True
     reach: tuple[str, ...] = ()
+    reorder_sums: tuple[str, ...] = ()
 
     @property
     def selected(self) -> Selected:
@@ -613,6 +619,7 @@ class PassRecords:
     strips: list[dict[str, Any]]
     helpers: list[dict[str, Any]]
     array_statements: list[dict[str, Any]]
+    element_accumulators: list[dict[str, Any]]
     iteration_sums: list[dict[str, Any]]
     element_sums: list[dict[str, Any]]
     reductions: list[dict[str, Any]]
@@ -669,14 +676,18 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> tuple[PassRecord
         text, selected, sources.others(original), shaped))
     # A loop each of whose iterations sums the terms of a nest into a scalar keeps the sums of all its
     # iterations in an array, so that the device can sum them in parts like the sums below.
-    iteration_sums = sources.each(lambda _original, text: lower_iteration_sums(text, selected))
+    # A nest that accumulates into an element that its loops do not choose accumulates in a scalar instead.
+    element_accumulators = sources.each(lambda _original, text: lower_element_accumulators(text, selected))
+    # Sums of reals are taken where the source or the description leaves their order free.
+    unordered = selection.reorder_sums
+    iteration_sums = sources.each(lambda _original, text: lower_iteration_sums(text, selected, unordered=unordered))
     # A nest that sums into elements of an array, in an order the source left free, sums one iteration of its
     # outer loops at a time first, so that only its innermost loop is left to run inside each parallel iteration.
-    element_sums = sources.each(lambda _original, text: lower_element_sums(text, selected))
+    element_sums = sources.each(lambda _original, text: lower_element_sums(text, selected, unordered=unordered))
     # Nests that only accumulate scalars get a form whose partial results the device can store.
-    reductions = sources.each(lambda _original, text: lower_reductions(text, selected))
+    reductions = sources.each(lambda _original, text: lower_reductions(text, selected, unordered=unordered))
     return PassRecords(inlined, associations, automatic, private_arrays, strips, helpers, array_statements,
-                       iteration_sums, element_sums, reductions), selection
+                       element_accumulators, iteration_sums, element_sums, reductions), selection
 
 
 def _without(records: Iterable[Mapping[str, Any]], keys: Collection[str]) -> list[dict[str, Any]]:
@@ -704,7 +715,9 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     ``reason`` it stays host code (see ``compiler.resident.array_statements``);
     ``reductions``, the loop nests that only
     accumulate scalars, each with ``compiled`` or the ``reason`` it stays on
-    the host (see ``compiler.resident.reductions``); ``private_arrays``, the
+    the host (see ``compiler.resident.reductions``), with ``element_accumulators``,
+    ``iteration_sums`` and ``element_sums``, the nests those passes wrote
+    before; ``private_arrays``, the
     arrays of run-time size that a loop's OpenMP directive made private, each
     ``expanded`` over the loops of a nest (see
     ``compiler.resident.private_arrays``), ``forwarded`` to where it is read
@@ -770,6 +783,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
               "reductions": _without(passes.reductions, {"tag"}),
               "element_sums": _without(passes.element_sums, ()),
               "iteration_sums": _without(passes.iteration_sums, ()),
+              "element_accumulators": _without(passes.element_accumulators, ()),
               "private_arrays": _without(passes.private_arrays, ()), "strips": _without(passes.strips, ()),
               "automatic": _without(passes.automatic, ()),
               "followed": followed,
@@ -800,7 +814,7 @@ def _qualified_selection(project: ResidentProject) -> ResidentProject:
     return replace(project, selection=replace(
         selection, procedures=qualified(selection.procedures), inline=qualified(selection.inline),
         assumptions=tuple(replace(item, procedures=qualified(item.procedures)) for item in selection.assumptions),
-        reach=qualified(selection.reach)))
+        reach=qualified(selection.reach), reorder_sums=qualified(selection.reorder_sums)))
 
 
 def _with_reached(project: ResidentProject, directory: Path, *, fortran: str, jobs: int) -> ResidentProject:

@@ -44,6 +44,9 @@ turns into the directive below) or with the directive itself:
 
     !$fort reduction(+: total) [private(p, q)]
 
+or in a procedure whose sums the description leaves in any order (its
+``reorder_sums``, the ``unordered`` of the passes here).
+
 The device order is fixed, so a run repeats its sums exactly, but they differ
 in rounding from a serial host sum. A nest in the body of another loop is
 rewritten only with the directive, whatever it accumulates: without it the
@@ -380,8 +383,12 @@ def _mentions(nest: Base) -> Counter[str]:
 
 
 def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private: Collection[str], lines: Sequence[str],
-             last_line: int) -> _Nest | str | None:
-    """Describe ``nest`` when it only accumulates scalars the rewrite can handle; otherwise say why not."""
+             last_line: int, unordered: bool) -> _Nest | str | None:
+    """Describe ``nest`` when it only accumulates scalars the rewrite can handle; otherwise say why not.
+
+    A sum of reals needs a stated order, or a procedure whose sums the description leaves in any order
+    (``unordered``).
+    """
     assigned: dict[str, list[Base]] = {}
     obstacle: str | None = None
     for node, why in _statements(nest):
@@ -416,9 +423,9 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
             return f"{name} has a type its accumulation is not rewritten for: {declaration.dtype}"
         if stated is not None and _OPERATORS.get(stated) != operator:
             return f"{name} accumulates with {operator}, not with the stated {stated}"
-        if operator == "+" and category == "real" and stated is None:
-            return (f"the sum {name} depends on the order of its terms; "
-                    f"a reduction(+: {name}) directive or OpenMP clause says the order is free")
+        if operator == "+" and category == "real" and stated is None and not unordered:
+            return (f"the sum {name} depends on the order of its terms; a reduction(+: {name}) directive, an "
+                    "OpenMP clause or the description's reorder_sums says the order is free")
         described[name] = _Reduction(operator, category, declaration.dtype)
 
     loops, innermost = _prefix(nest, assigned)
@@ -793,19 +800,20 @@ class _Summand(NamedTuple):
     dtype: str
 
 
-def _element_sums(nest: Base, scope: Procedure, operators: Mapping[str, str], first_line: str
+def _element_sums(nest: Base, scope: Procedure, summed: Collection[str] | None, first_line: str
                   ) -> tuple[list[Counting], dict[str, _Summand]]:
     """The prefix loops of ``nest`` and, for each array it only sums into elements of, the element and its type text.
 
-    The arrays are those the directive names with ``+`` whose every mention in
-    the nest is one of ``a(s) = a(s) + ...``, with one ``s`` that names
-    nothing the nest assigns and not the variable of the innermost prefix
-    loop. No array when the nest holds what the rewrite does not take: fewer
-    than two prefix loops, a directive, a statement other than assignments,
-    IF and DO.
+    The arrays are those ``summed`` names (a directive's names with ``+``;
+    any array for None) whose every mention in the nest is one of
+    ``a(s) = a(s) + ...``, with one ``s`` that names nothing the nest assigns
+    and not the variable of the innermost prefix loop. For None, ``s`` also
+    leaves out an outer loop: where the outer loops choose every element, each
+    is summed in an iteration of its own already. No array when the nest holds
+    what the rewrite does not take: fewer than two prefix loops, a directive,
+    a statement other than assignments, IF and DO.
     """
     nothing: tuple[list[Counting], dict[str, _Summand]] = ([], {})
-    candidates = {name for name, operator in operators.items() if operator == "+"}
     targets: set[str] = set()
     sums: dict[str, list[Base]] = {}
     for node, why in _statements(nest):
@@ -816,10 +824,9 @@ def _element_sums(nest: Base, scope: Procedure, operators: Mapping[str, str], fi
             continue
         target = node.items[0]
         name = str(target.items[0] if kind_of(target) == "Part_Ref" else target).lower()
-        if kind_of(target) == "Part_Ref" and name in candidates:
+        targets.add(names_in(target)[0] if kind_of(target) not in {"Name", "Part_Ref"} else name)
+        if kind_of(target) == "Part_Ref" and (summed is None or name in summed):
             sums.setdefault(name, []).append(node)
-        else:
-            targets.add(names_in(target)[0] if kind_of(target) not in {"Name", "Part_Ref"} else name)
     loops, _ = _prefix(nest, targets)
     if len(loops) < 2 or not _DO_LINE.match(first_line):
         return nothing
@@ -834,7 +841,7 @@ def _element_sums(nest: Base, scope: Procedure, operators: Mapping[str, str], fi
             continue
         element = statements[0].items[0]
         subscripts = set(names_in(element.items[1]))
-        if subscripts & (targets - free) or name in subscripts:
+        if subscripts & (targets - free) or name in subscripts or (summed is None and free <= subscripts):
             continue
 
         # Every mention of the array is its own sum: the element, and itself once on the right.
@@ -881,12 +888,12 @@ class _Summed(NamedTuple):
 
 
 def _summed_in_parts(nest: Base, loops: Sequence[Counting], found: Mapping[str, _Summand], number: int,
-                     body: list[str], marker: str) -> _Summed | None:
+                     body: list[str], marker: str | None) -> _Summed | None:
     """A nest that sums into elements, the ``number``-th of its source, summing one outer iteration at a time.
 
     ``body`` are the lines of the nest and ``marker`` is the line of its
-    directive. None where an element is written over several lines: the
-    nest stays as it is.
+    directive, if it has one. None where an element is written over several
+    lines: the nest stays as it is.
     """
     outer = loops[:-1]
     # The innermost of the outer loops runs along the first dimension.
@@ -911,11 +918,12 @@ def _summed_in_parts(nest: Base, loops: Sequence[Counting], found: Mapping[str, 
             ", ".join(f"{low}:{high}" for low, high in zip(lower, upper, strict=True)))
         zero.append(f"{partial}({position}) = 0")
         fold.append(f"{element} = {element} + {partial}({position})")
-    return _Summed([*(indent + line + "\n" for line in setup), *_around(zero, outer, indent), marker, *body,
-                    *_around(fold, outer, indent)], declarations)
+    return _Summed([*(indent + line + "\n" for line in setup), *_around(zero, outer, indent),
+                    *([marker] if marker is not None else []), *body, *_around(fold, outer, indent)], declarations)
 
 
-def lower_element_sums(text: str, procedures: Iterable[str]) -> tuple[str, list[ElementSums]]:
+def lower_element_sums(text: str, procedures: Iterable[str], *, unordered: Iterable[str] = ()
+                       ) -> tuple[str, list[ElementSums]]:
     """Let the nests of the selected procedures that sum into array elements sum one outer iteration at a time.
 
     A nest under ``!$fort reduction(+: a)`` that mentions the array ``a`` only
@@ -930,13 +938,16 @@ def lower_element_sums(text: str, procedures: Iterable[str]) -> tuple[str, list[
     so that only the innermost loop has to run its iterations one after
     another. The partial sums are an allocatable array that the procedure
     saves; it is allocated anew only when the loops leave its bounds. The
-    directive stays before the nest for what else it names. ``procedures``
-    are ``module::name`` values or globs, as in a selection. Returns the new
-    text and a record per rewritten nest.
+    directive stays before the nest for what else it names. In the
+    procedures ``unordered`` names, whose sums the description leaves in
+    any order, a nest that no loop holds sums so without a directive, where
+    some outer loop does not choose the element. ``procedures`` and
+    ``unordered`` are ``module::name`` values or globs, as in a selection.
+    Returns the new text and a record per rewritten nest.
     """
     lines = text.splitlines(keepends=True)
-    selected = Selected.of(procedures)
-    if not selected.may_hold(text) or not any(REDUCTION_LINE.match(line) for line in lines):
+    selected, unordered = Selected.of(procedures), Selected.of(unordered)
+    if not selected.may_hold(text) or not (unordered or any(REDUCTION_LINE.match(line) for line in lines)):
         return text, []
     edits: list[Edit] = []
     records: list[ElementSums] = []
@@ -946,23 +957,165 @@ def lower_element_sums(text: str, procedures: Iterable[str]) -> tuple[str, list[
         if execution is None:
             continue
         declarations: list[str] = []
+        free = scope.qualified in unordered
         for nest in walk(execution):
             if kind_of(nest) != LOOP:
                 continue
             first, last = line_span(nest)
             stated = marker_before(lines, first)
-            if stated is None or any(start <= first <= end for start, end, _ in edits):
+            if any(start <= first <= end for start, end, _ in edits) \
+                    or stated is None and (not free or inside(nest, {LOOP}, execution)):
                 continue
-            loops, found = _element_sums(nest, scope, parse_license(stated[1].group(0))[0], lines[first - 1])
+            named = None if stated is None else \
+                {name for name, operator in parse_license(stated[1].group(0))[0].items() if operator == "+"}
+            loops, found = _element_sums(nest, scope, named, lines[first - 1])
             if not found:
                 continue
-            summed = _summed_in_parts(nest, loops, found, numbers.next, lines[first - 1:last], lines[stated[0]])
+            summed = _summed_in_parts(nest, loops, found, numbers.next, lines[first - 1:last],
+                                      None if stated is None else lines[stated[0]])
             if summed is None:
                 continue
             numbers.take()
             declarations += summed.declarations
-            edits.append(Edit(stated[0] + 1, last, summed.lines))
+            edits.append(Edit(first if stated is None else stated[0] + 1, last, summed.lines))
             records.append({"procedure": scope.qualified, "line": first, "arrays": sorted(found)})
+        if declarations:
+            edits.append(declare(scope.node, lines, declarations, _margin(scope, lines)))
+    return "".join(apply_edits(lines, edits)), records
+
+
+class ElementAccumulators(TypedDict):
+    """A nest that accumulated into ``elements`` that its loops do not choose, and now accumulates in scalars."""
+
+    procedure: str
+    line: int
+    elements: list[str]
+
+
+_NO_PLAIN_ARRAY = re.compile(r"\b(pointer|target|volatile|asynchronous)\b")
+
+
+def _accumulated_elements(nest: Base, scope: Procedure) -> dict[str, tuple[Base, str]] | None:
+    """Of each array whose one element ``nest`` assigns, where nothing the nest assigns chooses the element, that
+    element and the array's type text; None where the nest holds anything else that a nest of scalars would not.
+
+    The array is the procedure's own, a local or a dummy, so that nothing
+    the nest calls can reach it, and it is a plain one (no pointer, target,
+    volatile or asynchronous one); its subscripts name variables and
+    constants.
+    """
+    assigned: set[str] = set()
+    written: dict[str, list[Base]] = {}
+    for node, why in _statements(nest):
+        if why is not None:
+            return None
+        if kind_of(node) == "Nonlabel_Do_Stmt":
+            assigned.add(str(node.items[1].items[1][0]).lower())
+            continue
+        target = node.items[0]
+        if kind_of(target) not in {"Name", "Part_Ref"}:
+            return None
+        name = str(target if kind_of(target) == "Name" else target.items[0]).lower()
+        assigned.add(name)
+        if kind_of(target) == "Part_Ref":
+            written.setdefault(name, []).append(target)
+    found: dict[str, tuple[Base, str]] = {}
+    for name, targets in written.items():
+        element = targets[0]
+        declaration, depth = _declared(name, scope)
+        listed = element.items[1]
+        subscripts = listed.items if kind_of(listed) == "Section_Subscript_List" else (listed,)
+        if len({normalized(target) for target in targets}) != 1 or declaration is None or depth != 0 \
+                or not declaration.array or _NO_PLAIN_ARRAY.search(declaration.attributes) \
+                or _category(declaration.dtype) is None \
+                or any(kind_of(item) == "Subscript_Triplet" or not _plain(item) for item in subscripts) \
+                or set(names_in(listed)) & assigned:
+            return None
+        found[name] = (element, declaration.dtype)
+    return found
+
+
+def lower_element_accumulators(text: str, procedures: Iterable[str]) -> tuple[str, list[ElementAccumulators]]:
+    """Let the nests of the selected procedures that accumulate into an element accumulate in a scalar instead.
+
+    A nest such as::
+
+        do k = 1, nz
+          do j = 1, ny
+            flux(west) = flux(west) + u(0,j,k) * area(j,k)
+          end do
+        end do
+
+    adds to one element of a small array, which no loop of it chooses. It
+    becomes::
+
+        fort_elt1 = flux(west)
+        do k = 1, nz
+          do j = 1, ny
+            fort_elt1 = fort_elt1 + u(0,j,k) * area(j,k)
+          end do
+        end do
+        flux(west) = fort_elt1
+
+    which computes the same values in the same order, and is a nest that
+    only accumulates scalars (see ``lower_reductions``). That is done for a
+    nest that assigns nothing but scalars and such elements, each array
+    mentioned only as its one element, where ``lower_reductions`` looks at
+    it: a nest in no loop, or one under a ``!$fort reduction`` directive,
+    which then names the scalar of each array it names. ``procedures`` are
+    ``module::name`` values or globs, as in a selection. Returns the new text
+    and a record per nest.
+    """
+    lines = text.splitlines(keepends=True)
+    selected = Selected.of(procedures)
+    if not selected.may_hold(text):
+        return text, []
+    edits: list[Edit] = []
+    records: list[ElementAccumulators] = []
+    numbers = Numbered(Prefix.ELEMENT_VALUE)
+    for scope in selected.within(parse_fortran(text)):
+        execution = part_of(scope.node, "Execution_Part")
+        if execution is None:
+            continue
+        declarations: list[str] = []
+        for run, in_loop in _runs(execution):
+            for nest in run:
+                first, last = line_span(nest)
+                stated = marker_before(lines, first)
+                if (in_loop and stated is None) or not _DO_LINE.match(lines[first - 1]) \
+                        or not _END_DO_LINE.match(lines[last - 1]):
+                    continue
+                found = _accumulated_elements(nest, scope)
+                if not found:
+                    continue
+                body = lines[first - 1:last]
+                counts = _mentions(nest)
+                scalars: dict[str, str] = {}
+                for name, (element, _dtype) in sorted(found.items()):
+                    scalar = f"{Prefix.ELEMENT_VALUE}{numbers.next + len(scalars)}"
+                    body, replaced = _replaced_element(body, name, str(element), scalar)
+                    if replaced != counts[name]:
+                        break
+                    scalars[name] = scalar
+                else:
+                    numbers.take(len(scalars))
+                    indent = indent_of(lines[first - 1])
+                    loaded = [f"{indent}{scalars[name]} = {found[name][0]}\n" for name in sorted(found)]
+                    stored = [f"{indent}{found[name][0]} = {scalars[name]}\n" for name in sorted(found)]
+                    declarations += [f"{found[name][1]} :: {scalars[name]}" for name in sorted(found)]
+                    start = first
+                    if stated is not None:
+                        # The directive stands right before the nest, and says of each scalar what it says of
+                        # the array.
+                        operators = parse_license(stated[1].group(0))[0]
+                        clauses = "".join(f" reduction({operators[name]}: {scalars[name]})"
+                                          for name in sorted(found) if name in operators)
+                        start = stated[0] + 1
+                        body = [lines[stated[0]].rstrip("\n") + clauses + "\n", *lines[stated[0] + 1:first - 1],
+                                *body]
+                    edits.append(Edit(start, last, [*loaded, *body, *stored]))
+                    records.append({"procedure": scope.qualified, "line": first,
+                                    "elements": [str(found[name][0]) for name in sorted(found)]})
         if declarations:
             edits.append(declare(scope.node, lines, declarations, _margin(scope, lines)))
     return "".join(apply_edits(lines, edits)), records
@@ -996,8 +1149,11 @@ class _IterationSum(NamedTuple):
     after: list[Base]
 
 
-def _iteration_sums(loop: Base, scope: Procedure, lines: Sequence[str]) -> _IterationSum | None:
-    """What makes a loop one whose iterations each sum a nest's terms into scalars; None for any other loop."""
+def _iteration_sums(loop: Base, scope: Procedure, lines: Sequence[str], unordered: bool) -> _IterationSum | None:
+    """What makes a loop one whose iterations each sum a nest's terms into scalars; None for any other loop.
+
+    A sum of reals is one only where the description leaves its order free (``unordered``).
+    """
     counting = Loop(loop).counting()
     if counting is None:
         return None
@@ -1027,7 +1183,8 @@ def _iteration_sums(loop: Base, scope: Procedure, lines: Sequence[str]) -> _Iter
             and kind_of(statement.items[0]) == "Name" else None
         declaration = _declared(name, scope)[0] if name is not None else None
         if name is None or name not in sums or name in found or declaration is None or declaration.array \
-                or _category(declaration.dtype) not in {"real", "integer"} or declaration.attributes \
+                or _category(declaration.dtype) not in ({"real", "integer"} if unordered else {"integer"}) \
+                or declaration.attributes \
                 or set(names_in(statement.items[2])) & assigned:
             return None
         found[name] = _First(statement, declaration.dtype)
@@ -1099,7 +1256,8 @@ def _summed_by_iteration(found: _IterationSum, number: int, lines: Sequence[str]
                     lines[first - 1], *taken, *rest, lines[last - 1]], declarations)
 
 
-def lower_iteration_sums(text: str, procedures: Iterable[str]) -> tuple[str, list[IterationSums]]:
+def lower_iteration_sums(text: str, procedures: Iterable[str], *, unordered: Iterable[str] = ()
+                         ) -> tuple[str, list[IterationSums]]:
     """Let the device sum in parts what each iteration of a loop sums into a scalar, in the selected procedures.
 
     A profile of a field is a sum over each of its planes::
@@ -1138,14 +1296,16 @@ def lower_iteration_sums(text: str, procedures: Iterable[str]) -> tuple[str, lis
     and the second is then summed like any nest that sums into the elements
     of an array (see ``lower_element_sums``): the terms of each innermost
     loop first, then those sums. That is not the order of the source: the
-    last bits of a sum can differ from those of the host's, as they do
-    between two orders of any sum. It is done for a loop that holds, in this
-    order, the first values of the sums, one nest of at least two loops that
-    only adds to them (under conditions or not), and whatever uses them.
-    Returns the new text and a record per loop.
+    last bits of a sum of reals can differ from those of the host's, as they
+    do between two orders of any sum, so such a sum is taken only in the
+    procedures ``unordered`` names (patterns as in a selection), those whose
+    sums the description leaves in any order. It is done for a loop that
+    holds, in this order, the first values of the sums, one nest of at least
+    two loops that only adds to them (under conditions or not), and whatever
+    uses them. Returns the new text and a record per loop.
     """
     lines = text.splitlines(keepends=True)
-    selected = Selected.of(procedures)
+    selected, unordered = Selected.of(procedures), Selected.of(unordered)
     if not selected.may_hold(text):
         return text, []
     edits: list[Edit] = []
@@ -1163,7 +1323,7 @@ def lower_iteration_sums(text: str, procedures: Iterable[str]) -> tuple[str, lis
             if any(start <= first <= end for start, end, _ in edits) or marker_before(lines, first) is not None \
                     or not _DO_LINE.match(lines[first - 1]) or not _END_DO_LINE.match(lines[last - 1]):
                 continue
-            found = _iteration_sums(loop, scope, lines)
+            found = _iteration_sums(loop, scope, lines, scope.qualified in unordered)
             if found is None:
                 continue
             summed = _summed_by_iteration(found, numbers.take(len(found.sums)), lines, first, last)
@@ -1429,8 +1589,8 @@ def _assigned_by(nest: Base, info: _Nest) -> set[str]:
 class _ProcedureReductions:
     """The nests of one procedure that only accumulate scalars: what they are, and the edits that rewrite them."""
 
-    def __init__(self, scope: Procedure, execution: Base, lines: Sequence[str]) -> None:
-        self.scope, self.execution, self.lines = scope, execution, lines
+    def __init__(self, scope: Procedure, execution: Base, lines: Sequence[str], unordered: bool) -> None:
+        self.scope, self.execution, self.lines, self.unordered = scope, execution, lines, unordered
         self.last_line = line_span(scope.node.content[-1])[1]
         self.edits: list[Edit] = []
         self.records: list[ReductionRecord] = []
@@ -1454,7 +1614,7 @@ class _ProcedureReductions:
         first, last = line_span(nest)
         if (_DO_LINE.match(self.lines[first - 1]) and _END_DO_LINE.match(self.lines[last - 1])
                 and (stated is not None or not in_loop)):
-            return nest, _analyse(nest, self.scope, operators, private, self.lines, self.last_line)
+            return nest, _analyse(nest, self.scope, operators, private, self.lines, self.last_line, self.unordered)
         return nest, None
 
     def accumulating(self) -> list[tuple[Base, _Nest]]:
@@ -1609,10 +1769,12 @@ class _ProcedureReductions:
             self.edits.append(declare(self.scope.node, self.lines, declarations, margin))
 
 
-def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[ReductionRecord]]:
+def lower_reductions(text: str, procedures: Iterable[str], *, unordered: Iterable[str] = ()
+                     ) -> tuple[str, list[ReductionRecord]]:
     """Rewrite the accumulating loop nests of the selected procedures in one source.
 
-    ``procedures`` are ``module::name`` values or globs, as in a selection.
+    ``procedures`` are ``module::name`` values or globs, as in a selection;
+    in those ``unordered`` names, a sum of reals needs no stated order.
     The new text reaches the residency domain through directives only.
     Returns it and one record per nest that only accumulates scalars: its ``procedure``
     and ``line``, and either ``reason``, why it stays as it is, or ``tag``,
@@ -1620,7 +1782,7 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
     ``!$fort reduction`` lines are consumed either way.
     """
     lines = text.splitlines(keepends=True)
-    selected = Selected.of(procedures)
+    selected, unordered = Selected.of(procedures), Selected.of(unordered)
     if not selected.may_hold(text):
         return text, []
     edits: list[Edit] = []
@@ -1631,7 +1793,7 @@ def lower_reductions(text: str, procedures: Iterable[str]) -> tuple[str, list[Re
         execution = part_of(scope.node, "Execution_Part")
         if execution is None:
             continue
-        procedure = _ProcedureReductions(scope, execution, lines)
+        procedure = _ProcedureReductions(scope, execution, lines, scope.qualified in unordered)
         # A value that only nests use after the nest that accumulates it stays on the device.
         cells = _kept_values(scope, lines, procedure.accumulating(), sum(len(item) for item in kept_values.values()))
         if cells:

@@ -35,6 +35,7 @@ of an input tree)::
     procedures = ["Step", "Walls::*"]      # the procedures whose loop nests become entries
     inline = ["Halo"]                      # those whose statements take the place of their calls from them
     reach = ["Step"]                       # those selected with all they call where their entries run
+    reorder_sums = ["*"]                   # those whose sums of reals may be summed in parts, in any order
     minimum_nests = 131                    # the number of source loop nests that entries must cover
 
     [[assume]]                             # procedures, selected as well, and what usually holds when they run
@@ -49,7 +50,7 @@ A procedure is named by its name alone (``Step``: the procedure of that name
 in whichever module it stands, or in the main program), an internal procedure
 after its host (``Step::inner``), and several by a pattern (``Walls::*``: the
 procedures of that module); see ``Selection`` for the qualified names these
-stand for, and for ``inline``, ``reach`` and the assumed conditions. A
+stand for, and for ``inline``, ``reach``, ``reorder_sums`` and the assumed conditions. A
 procedure that ``reach`` names is selected with all it calls where its
 entries run, wherever that stands, so that the list need not follow the
 application's procedures as they move, split and appear.
@@ -466,7 +467,7 @@ def load(path: Path) -> Application:
         _keys(table, {"defines"}, f"variants.{name}")
         variants[name] = _strings(table, "defines", f"variants.{name}")
     selected = value.get("selection", {})
-    _keys(selected, {"procedures", "inline", "minimum_nests", "reach"}, "selection")
+    _keys(selected, {"procedures", "inline", "minimum_nests", "reach", "reorder_sums"}, "selection")
     inline = _strings(selected, "inline", "selection")
     assumptions: list[Assumption] = []
     for table in value.get("assume", ()):
@@ -475,7 +476,8 @@ def load(path: Path) -> Application:
             raise ValueError("assume names procedures and the conditions that usually hold when they run")
         assumptions.append(Assumption(_strings(table, "procedures", "assume"), _strings(table, "conditions", "assume")))
     selection = Selection(_strings(selected, "procedures", "selection"), inline, tuple(assumptions),
-                          selected.get("minimum_nests", 0), reach=_strings(selected, "reach", "selection"))
+                          selected.get("minimum_nests", 0), reach=_strings(selected, "reach", "selection"),
+                          reorder_sums=_strings(selected, "reorder_sums", "selection"))
     build = value.get("build", {})
     _keys(build, {"fortran_options", "include", "extra", "resident", "libraries", "link", "resident_link", "cmake",
                   "source_options"}, "build")

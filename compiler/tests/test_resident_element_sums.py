@@ -58,6 +58,23 @@ def test_a_nest_that_does_anything_else_with_the_array_stays_as_it_is(old, new):
     assert lower_element_sums(changed, ["sums::exchange"]) == (changed, [])
 
 
+def test_where_the_description_leaves_the_order_of_sums_free_a_nest_needs_no_directive():
+    plain = SUMS.replace("!$fort reduction(+: profile)\n", "")
+    # In the loop over l, the nest may be one that each iteration of an outer nest runs for itself: that takes
+    # the directive still.
+    assert lower_element_sums(plain, ["sums::exchange"], unordered=["*"]) == (plain, [])
+    alone = plain.replace("do l = 0, 1\n", "l = 0\n").replace("enddo\nenddo\nenddo\nenddo", "enddo\nenddo\nenddo")
+    assert alone.count("enddo") == 3
+    assert lower_element_sums(alone, ["sums::exchange"]) == (alone, [])
+    text, records = lower_element_sums(alone, ["sums::exchange"], unordered=["sums::exchange"])
+    assert records == [{"procedure": "sums::exchange", "line": 11, "arrays": ["profile"]}]
+    assert "fort_sum1_p1(j, k) = fort_sum1_p1(j, k) + part\n" in text
+    assert "!$fort" not in text.replace("!$fort release(fort_sum1_p1)", "")
+    # Where the outer loops choose every element, each is summed in an iteration of its own already.
+    chosen = alone.replace("profile(k) = profile(k) + part", "profile(j + n * k) = profile(j + n * k) + part")
+    assert lower_element_sums(chosen, ["sums::exchange"], unordered=["*"]) == (chosen, [])
+
+
 def test_a_difference_and_a_sum_written_the_other_way_round_are_sums_too():
     for line in ("profile(k) = part + profile(k)", "profile(k) = profile(k) - part + 1"):
         text, records = lower_element_sums(SUMS.replace("profile(k) = profile(k) + part", line), ["sums::exchange"])

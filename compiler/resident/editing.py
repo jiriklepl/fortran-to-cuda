@@ -49,6 +49,8 @@ class Prefix:
     # The partial sums of a nest that sums into elements, and the sums of the iterations of a loop.
     ELEMENT_SUMS = "fort_sum"
     ITERATION_SUMS = "fort_acc"
+    # The scalar that a nest accumulates in, in place of an element that its loops do not choose.
+    ELEMENT_VALUE = "fort_elt"
     # The array of one element that keeps an accumulated value on the device.
     KEPT_VALUE = "fort_kept"
     # The flag that says a loop goes on, the one that says the rest of an iteration runs, the counter of a

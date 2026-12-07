@@ -399,8 +399,13 @@ Forms beyond plain array loops that are supported in selected procedures:
   accumulation do not depend on the order, so such nests are rewritten wherever
   they are found. A sum of reals does: it is rewritten only where the source
   says the order is free, with an OpenMP `reduction` clause on the loop or with
-  `!$fort reduction(+: s)` before it. The device order is fixed, so a run
-  repeats its sums exactly; they differ in rounding from a serial host sum.
+  `!$fort reduction(+: s)` before it, or in a procedure that the description's
+  `reorder_sums` names. The device order is fixed, so a run repeats its sums
+  exactly; they differ in rounding from a serial host sum. A nest that
+  accumulates into one element of an array that none of its loops chooses
+  (`flux(west) = flux(west) + u(0,j,k)`) accumulates in a scalar instead, which
+  changes no value; `prepared.json` lists such nests under
+  `element_accumulators`.
   A scalar the nest assigns without accumulating it is computed in a copy. It
   must therefore be local to the procedure and not be named after the nest,
   or be listed in a `private` clause of the OpenMP directive or of the
@@ -449,7 +454,9 @@ Forms beyond plain array loops that are supported in selected procedures:
   `j` and `i` inside each iteration of the one over `k`, since every term of
   an element comes after the one before. Where the source says the order is
   free (an OpenMP `reduction(+: profile)` clause or `!$fort reduction(+:
-  profile)`), the preparation (`lower_element_sums` in
+  profile)`), or the description does (`reorder_sums`) for a nest in no loop
+  whose outer loops do not all choose the element, the preparation
+  (`lower_element_sums` in
   `compiler.resident.reductions`) has the nest add each term to a partial sum
   of its iteration of all the loops but the innermost; a nest before it sets
   the partial sums to zero and one after it adds them to the elements. Only
@@ -658,10 +665,11 @@ Forms beyond plain array loops that are supported in selected procedures:
   innermost loop by a thread of its own, then those sums. That is another
   order than the source's, here without the source having left it free: the
   last bits of such a sum can differ from the native program's, as between
-  two orders of any sum. `prepared.json` lists the loops under
-  `iteration_sums`. A loop is taken that holds, in this order, the first
-  values of its sums, one nest of at least two loops that only adds to them,
-  and whatever uses them.
+  two orders of any sum, so a sum of reals is taken only in the procedures
+  that the description's `reorder_sums` names. `prepared.json` lists the
+  loops under `iteration_sums`. A loop is taken that holds, in this order,
+  the first values of its sums, one nest of at least two loops that only adds
+  to them, and whatever uses them.
 
 - **Nests that are independent for some values of their scalars.** Whether two
   iterations of a nest touch the same element can depend on integer values

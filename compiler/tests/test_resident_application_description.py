@@ -276,6 +276,7 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
     assert described.selection == Selection(("step", "grid::*"), ("halo",), (Assumption(("walls",), ("kind == 1",)),))
     assert "walls" in described.selection.selected
     assert load(write('[selection]\nreach = ["step"]\n')).selection == Selection((), reach=("step",))
+    assert load(write('[selection]\nreorder_sums = ["*"]\n')).selection == Selection((), reorder_sums=("*",))
     with pytest.raises(ValueError, match="not described"):
         load(write('[build]\ninclude = ["solver:include"]\n'))
     with pytest.raises(ValueError, match="a digest, not a revision"):

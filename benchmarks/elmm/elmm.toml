@@ -75,6 +75,9 @@ reach = ["TMarchRK3", "OutTStep"]
 # Procedures whose statements take the place of their calls: the corner and edge copies of a boundary
 # application then stand next to its faces, and the filter of a line in the loops over the lines.
 inline = ["periodic_corners_edges", "Filter3ord::FilterLine"]
+# Sums of reals are summed in parts where the fields are on the device, such as the profiles of the planes and
+# the fluxes through the boundaries: their last bits differ from those of the host's sums.
+reorder_sums = ["*"]
 
 # Conditions that usually hold when procedures run: each of these also gets a version of its body without the
 # branches the conditions decide, which runs while they hold.
