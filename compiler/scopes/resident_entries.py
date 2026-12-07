@@ -16,6 +16,7 @@ from typing import Any
 
 from compiler.frontend.source_effects import SourceEffects
 from compiler.ir import CompilationError
+from compiler.scopes.resident_calls import call_sites
 from compiler.scopes.resident_compile import (
     compile_resident_entries,
     compile_resident_entry,
@@ -106,6 +107,16 @@ def _program_names(paths: Iterable[Path]) -> set[str]:
     """The main programs of the sources, by qualified name."""
     return {"$program::" + match.group(1).lower() for path in paths
             for match in _PROGRAM_STATEMENT.finditer(path.read_text(errors="replace"))}
+
+
+def _callees_of(facts: ExportFacts, procedures: Iterable[str]) -> dict[str, list[str]]:
+    """What each of the given procedures calls or references, by whatever call."""
+    found: dict[str, list[str]] = {}
+    for name in sorted(procedures):
+        routine = facts.analysis.routines.get(name)
+        if routine is not None and routine.execution is not None:
+            found[name] = sorted({callee for site in call_sites(facts, routine) for callee in site.names})
+    return found
 
 
 def _resolve_procedures(analysis: SourceEffects, procedures: Iterable[str] | None) -> list[str]:
@@ -210,6 +221,7 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
             "rejected": [item for export in exports for item in export.rejected],
             "host_statements": [item for export in exports for item in export.host_statements],
             "temporaries": temporaries, "retry": retry, "followed": followed, "reaching": reaching,
+            "callees": _callees_of(facts, {*resolved_procedures, *followed}),
             "forwarders": {name: {**record, "outside": {
                 root: {key: value for key, value in item.items() if key != "binding"}
                 for root, item in record["outside"].items()}} for name, record in sorted(host_procedures.items())}}

@@ -75,6 +75,9 @@ class Need(NamedTuple):
     access: str
     # The records of the arrays, for ``resident_splice.host_access_block``.
     records: list[dict[str, Any]]
+    # Whether the arrays it changes are handed to the host after it instead of held across it: the procedures it
+    # calls ask for arrays themselves (see ``HostAudit.asks``).
+    unheld: bool = False
 
 
 class ResidentSource(TypedDict):
@@ -222,6 +225,19 @@ class ResidentProject:
     follow: bool = True
 
 
+def _launching(packages: Sequence[Mapping[str, Any]], calls: Mapping[str, Iterable[str]]) -> set[str]:
+    """The procedures with entries, and those that call one of them in turn, by the ``calls`` of each."""
+    found = {item["region"]["procedure"] for package in packages for item in package["entries"]}
+    grown = True
+    while grown:
+        grown = False
+        for name, called in calls.items():
+            if name not in found and not found.isdisjoint(called):
+                found.add(name)
+                grown = True
+    return found
+
+
 class HostAudit:
     """The judgment on the host code of the procedures that see to their own arrays.
 
@@ -237,9 +253,11 @@ class HostAudit:
         # Fields of elements that host code may reach in an array no item of it names (``inside``).
         self.fields = bound_fields(packages)
         self.forwarders: Mapping[str, Any] = extracted.get("forwarders", {})
-        # Of the followed procedures, only those that reach a selected one may come to an entry.
         self.followed = set(extracted.get("followed", ()))
-        self.aside = self.followed - set(extracted.get("reaching", ()))
+        # The procedures in whose calls an entry runs: those with entries of their own, and those that call one of
+        # them, themselves or through the host procedures they call.
+        self.launching = _launching(packages, {**extracted.get("callees", {}),
+                                               **{name: record["calls"] for name, record in self.forwarders.items()}})
         # An array that host code hands to a call in which entries may run may stay on the device when the call
         # returns, kept under the name the callee gives it: whether the domain holds it is asked where host code
         # names it.
@@ -265,19 +283,18 @@ class HostAudit:
                     and not any(may_be_kept(resource, self.bound) for resource in wrapper["used"])
                     and all(self.covered(item, (*visiting, call), entries=entries) for item in wrapper["calls"]))
 
-    def reaches(self, call: str, visiting: tuple[str, ...] = ()) -> bool:
-        """Whether a call may come to a selected procedure, and so to an entry."""
-        if call in self.aside:
-            return False
-        if call in self.selected:
-            return True
-        wrapper = self.forwarders.get(call)
-        return bool(wrapper and call not in visiting
-                    and any(self.reaches(item, (*visiting, call)) for item in wrapper["calls"]))
+    def reaches(self, call: str) -> bool:
+        """Whether an entry may run in a call (see ``launching``).
+
+        A selected procedure without entries, which calls none that has one,
+        runs host code only: what a call into it hands over stays handed.
+        """
+        return call in self.launching
 
     def asks(self, call: str, visiting: tuple[str, ...] = ()) -> bool:
-        """Whether a call may come to a followed procedure, whose statements ask for arrays where they stand."""
-        if call in self.followed:
+        """Whether a call may come to a selected or followed procedure, whose statements ask for arrays where they
+        stand."""
+        if call in self.selected or call in self.followed:
             return True
         wrapper = self.forwarders.get(call)
         return bool(wrapper and call not in visiting
@@ -358,11 +375,11 @@ class HostAudit:
             if code.get("through") or any(item["access"] != "read" or item["resource"] in behind for item in rest):
                 return Need(arrays, LEAVE, kept)
             return Need(_spelled(rest), ARRAYS, rest)
-        # A followed procedure asks for its arrays where its statements stand, and may ask for every
-        # value: no array can be held for the host across a call that comes to one. Every value comes
-        # back before, and the statement and the procedure find what they need.
+        # No entry runs in the calls, but the procedures they come to may ask for arrays where their statements
+        # stand: no array can be held for the host across them. What the code changes comes up to date before,
+        # and is the host's after.
         if any(item["access"] != "read" for item in kept) and any(self.asks(call) for call in code["calls"]):
-            return Need(arrays, PUBLISH, kept)
+            return Need(arrays, ARRAYS, kept, unheld=True)
         return Need(arrays, ARRAYS, kept)
 
     def findings(self, statements: Iterable[Mapping[str, Any]]) -> list[tuple[AuditFinding, dict[str, Any]]]:
@@ -376,7 +393,8 @@ class HostAudit:
                                "source": statement["source"],
                                "first_line": statement["first_line"], "last_line": statement["last_line"],
                                "arrays": need.arrays, "calls": statement["calls"], "text": statement["text"],
-                               "access": need.access}, {**statement, "arrays": need.records}))
+                               "access": need.access},
+                              {**statement, "arrays": need.records, **({"unheld": True} if need.unheld else {})}))
         return found
 
 
@@ -895,7 +913,7 @@ def _judged(region: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
         return region
     need = judge.needed(region)
     return {**region, "arrays": need.records if need else [], "leave": bool(need and need.access == LEAVE),
-            "publish": bool(need and need.access == PUBLISH)}
+            "publish": bool(need and need.access == PUBLISH), **({"unheld": True} if need and need.unheld else {})}
 
 
 def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]], watched: Selected,

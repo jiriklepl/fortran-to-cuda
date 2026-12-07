@@ -1484,10 +1484,13 @@ def test_a_procedure_that_a_loop_over_points_or_threads_call_is_not_followed(tmp
     found = {(finding["procedure"], finding["text"]): (finding["arrays"], finding["access"])
              for finding in result["audit"]}
     # The section is the host's for the call, which reaches no entry: nothing ends the stay on the device. The
-    # procedure asks for what it is handed where its statements stand, so no array is held across the call:
-    # every value comes back before it.
-    assert found["sweeps::step", "CALL clear(a(1 : 2))"] == (["a"], "publish")
+    # procedure asks for what it is handed where its statements stand, so no array is held across the call: it
+    # comes up to date before the call and is the host's after it.
+    assert found["sweeps::step", "CALL clear(a(1 : 2))"] == (["a"], "arrays")
     assert "end_epoch" not in text
+    call = text.index("call clear(a(1:2))")
+    assert text.rindex("call resident%observe", 0, call) > text.rindex("block", 0, call)
+    assert call < text.index("call resident%host_modify", call) < text.index("call resident%host_done", call)
     # The statement of the followed procedure gets its array and the one that the function it calls reads.
     assert found["sweeps::edge", "a(1) = a(1) + weight(1)"] == (["a", "weights"], "arrays")
     assert not any(procedure == "sweeps::weight" for procedure, _text in found)

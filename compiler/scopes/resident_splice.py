@@ -564,13 +564,16 @@ def _is_precise(code: Mapping[str, Any], arrays: Sequence[Mapping[str, Any]], to
 
 
 def _precise_block(arrays: Sequence[Mapping[str, Any]], touched: _Touched, through: Sequence[Mapping[str, Any]],
-                   margin: str, active: str, opening: bool) -> list[str]:
+                   margin: str, active: str, opening: bool, unheld: bool = False) -> list[str]:
     """A block that gives each array the access it needs: brought up to date, handed to the host, or released.
 
     The block asks the domain which of the arrays it holds when the
     statements run. An array that is not allocated, associated or present
     has nothing on the device and cannot be bound. Whether it exists is
-    asked once: the statements may allocate it.
+    asked once: the statements may allocate it. ``unheld`` arrays that may
+    change come up to date before the statements and are handed to the host
+    after them, so that procedures the statements call may ask for them in
+    turn: the domain holds nothing for the host meanwhile.
     """
     maybe = [item for item in arrays if item.get("exists") and item["access"] != "release"]
     flags = {id(item): f"{_HOST}{number}" for number, item in enumerate(maybe, 1)}
@@ -609,7 +612,8 @@ def _precise_block(arrays: Sequence[Mapping[str, Any]], touched: _Touched, throu
     body += [f"{margin}  if ({_HOST}"
              + "".join(f" .and. {inquiry}({item['name']})" for inquiry in item.get("exists", ()))
              + f") call resident%release_real({item['name']})" for item in touched.release]
-    body += calls("observe", touched.read) + calls("host_modify", touched.write)
+    body += calls("observe", [*touched.read, *touched.write]) if unheld else \
+        calls("observe", touched.read) + calls("host_modify", touched.write)
     for item in fields:
         objects, member = item["object"], item["name"].split("%", 1)[1]
         body += [f"{margin}  if ({flag(item)}) then",
@@ -618,6 +622,7 @@ def _precise_block(arrays: Sequence[Mapping[str, Any]], touched: _Touched, throu
                  f"{margin}  end if"]
     body += _lists_observed(through, margin + "  ")
     body += [] if opening else [ORIGINAL]
+    body += calls("host_modify", touched.write) if unheld else []
     body += calls("host_done", touched.write)
     body += [f"{margin}end block"]
     return body
@@ -670,7 +675,7 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str]) -> str | 
                        *([item for item in arrays if item["access"] == mode and not item["field"]]
                          for mode in _ACCESSES))
     if _is_precise(code, arrays, touched, bound, opening):
-        body = _precise_block(arrays, touched, through, margin, active, opening)
+        body = _precise_block(arrays, touched, through, margin, active, opening, bool(code.get("unheld")))
     else:
         body = _domain_block(margin, active, "publish", not opening)
     return "\n".join(_inside_condition(condition, body) if inner else body) + "\n"
@@ -719,7 +724,8 @@ def _on_shared_lines(statements: Iterable[Mapping[str, Any]]) -> list[Mapping[st
             "kind": next((item["kind"] for item in (last, statement) if item.get("kind") in _OPENING), "statements"),
             "leaves": bool(last.get("leaves") or statement.get("leaves")),
             "leave": bool(last.get("leave") or statement.get("leave")),
-            "publish": bool(last.get("publish") or statement.get("publish"))}
+            "publish": bool(last.get("publish") or statement.get("publish")),
+            "unheld": bool(last.get("unheld") or statement.get("unheld"))}
         for key in ("condition", "action", "condition_names", "runs", "arrays", "opens"):
             both.pop(key, None)
         if both["kind"] in _OPENING:
