@@ -22,7 +22,6 @@ benchmarks/        applications described for the resident build
 ├── elmm/          ELMM, a large-eddy simulation of the atmospheric boundary layer
 └── polybench/     PolyBench/Fortran: 30 programs of linear algebra, data mining and stencils
 containers/        the ELMM comparison (native and resident) on GPU nodes: Docker, Apptainer, Slurm
-poisson-solver/    submodule: the device Poisson solver of ELMM's resident build
 run_on_node.sh     submits an ELMM comparison to a Slurm node (see containers/README.md)
 requirements.txt   Python dependencies
 ```
@@ -30,7 +29,6 @@ requirements.txt   Python dependencies
 ## Setup
 
 ```bash
-git submodule update --init -- poisson-solver    # only for ELMM
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade "pip>=25.1"

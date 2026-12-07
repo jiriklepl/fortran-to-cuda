@@ -13,3 +13,5 @@
 /benchmarks/results/
 /commands.jsonl
 /.cache/
+# A local checkout of the device Poisson solver for --input solver= or --solver; runs check out the pinned one.
+/poisson-solver/

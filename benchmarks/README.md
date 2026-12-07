@@ -17,7 +17,7 @@ does.
 | Directory | Application | Source trees it needs |
 | --- | --- | --- |
 | `cdu/` | The zonal momentum advection kernel of ELMM (four OpenMP loop nests), with a driver that times it | none: its sources are here |
-| `elmm/` | ELMM, a large-eddy simulation of the atmospheric boundary layer: 69 sources, about 420 entries | pinned ELMM, PoisFFT and VkFFT checkouts, and the `poisson-solver` submodule |
+| `elmm/` | ELMM, a large-eddy simulation of the atmospheric boundary layer: 69 sources, about 420 entries | pinned ELMM, PoisFFT, VkFFT and device Poisson solver checkouts |
 | `polybench/` | PolyBench/Fortran 1.0: 30 programs, one kernel each, described by a generator | the suite's archive, pinned by its sha256 |
 
 Every build writes two executables, both compiled with the compiler's numerical
@@ -52,13 +52,14 @@ which is the same for both.
 
 ## ELMM
 
-`elmm/elmm.toml` pins the revisions of ELMM, PoisFFT and VkFFT in its
+`elmm/elmm.toml` pins the revisions of ELMM, PoisFFT, VkFFT and the device
+Poisson solver (`solver`, github.com/jiriklepl/poisson-solver) in its
 `[inputs]`. The build is given a checkout of each:
 
 ```bash
 python -m compiler.resident benchmarks/elmm/elmm.toml \
     --input elmm=PATH/elmm --input PoisFFT=PATH/PoisFFT \
-    --input VkFFT=PATH/VkFFT --input solver=poisson-solver \
+    --input VkFFT=PATH/VkFFT --input solver=PATH/poisson-solver \
     --output out/elmm --variant dp --jobs 6 \
     --fortran gfortran --cxx g++ --nvcc nvcc --architecture 86
 ```
@@ -130,7 +131,7 @@ What the description contains:
   `--compare <directory of the preparation before>` after one: it says what
   is better and stops on what is worse. A run then shows what the case
   actually pays (see the residency check in `containers/README.md`).
-- **The device solver.** `poisson-solver` brings its own binding for the
+- **The device solver.** The solver brings its own binding for the
   runtime, `src/resident_binding.f90`, which the resident build compiles: one
   call that takes the two arrays as they are, makes the solver for their grid
   within what the domain's budget has left, runs it through the runtime's

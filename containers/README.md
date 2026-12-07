@@ -1,15 +1,9 @@
 # GPU node experiments
 
-After a fresh clone, initialize the solver submodule before building an image
-or submitting jobs. Run source preparation on a worker with network access:
-
-```bash
-git submodule update --init -- poisson-solver
-git submodule status
-```
-
-For an existing checkout, inspect its submodule state first; initialization
-should not be used to replace local work.
+A run checks out the sources it builds at the revisions that the `[inputs]`
+of `benchmarks/elmm/elmm.toml` pin: ELMM, PoisFFT, VkFFT and the device Poisson
+solver (see the source cache below). Run source preparation on a worker with
+network access.
 
 ## Resident comparison
 
@@ -47,17 +41,18 @@ internet slowly and unreliably; the job fetches whatever is still missing. The
 cache can be filled by hand on any host that sees it:
 
 ```bash
-python3 containers/source_cache.py --cache .cache benchmarks/elmm/elmm.toml elmm PoisFFT VkFFT
+python3 containers/source_cache.py --cache .cache benchmarks/elmm/elmm.toml elmm PoisFFT VkFFT solver
 ```
 
 A native run that has to install its Python packages keeps that environment in
 the cache too (`CACHE_ROOT/python`, one for each interpreter and package list,
 with pip's downloads in `CACHE_ROOT/pip`) and reuses it in later runs. Apptainer
 runs bind the cache writable at `/cache`. Jobs on several nodes may share one
-cache; they take turns through file locks. The solver is
-the separate `poisson-solver` submodule in this repository, and its Git history
-must be available: the build checks that it is based on the revision the
-description pins. No source checkout is modified. To reuse explicitly prepared dependencies instead, create independent,
+cache; they take turns through file locks. The device Poisson solver is
+checked out at its pinned revision like the other inputs; `--solver DIR` (or
+`SOLVER_ROOT`) builds a local checkout of it instead, whose Git history must be
+available: the build checks that it is based on the revision the description
+pins. No source checkout is modified. To reuse explicitly prepared dependencies instead, create independent,
 clean checkouts on a worker with network access:
 
 ```bash
@@ -90,7 +85,6 @@ requires network access. Select another compatible toolchain with
 `--fortran`, `--cuda-host`, and `--nvcc`.
 
 ```bash
-export SOLVER_ROOT="$PWD/poisson-solver"
 export PYTHON=/path/to/venv/bin/python
 OUTPUT_DIR="$PWD/results/resident-smoke" WORK_DIR="$PWD/results/resident-smoke/work" \
     ./containers/entrypoint.sh resident --steps 2 --repeats 1 --warmups 0
@@ -129,7 +123,7 @@ remain pointwise.
 
 Build the image on an allocated worker. It includes the compiler and the
 benchmark descriptions, but the actual job binds the current workspace, the dependency checkouts and
-the independent solver checkout read-only. Fakeroot builds require the site
+a solver checkout given with `--solver` read-only. Fakeroot builds require the site
 administrator's subuid/subgid setup; alternatively use an existing image.
 
 ```bash

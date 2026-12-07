@@ -64,11 +64,6 @@ def fake_workspace(sandbox):
     workspace = tmp / "workspace & literal$"
     stub("entrypoint.sh", directory=workspace / "containers")
     stub("run-apptainer.sh", directory=workspace / "containers")
-    for relative in ("CMakeLists.txt", "dependencies.lock.json", "src/device_api.cpp",
-                     "include/poisson-solver/device_api.h"):
-        path = workspace / "poisson-solver" / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("")
     env["WORKSPACE_ROOT"] = str(workspace)
     return workspace
 
@@ -462,7 +457,8 @@ def test_original_top_level_command_preserves_site_defaults_and_prints_paths(san
     assert execute_payload(sandbox, "bw01").returncode == 0
     payload = json.loads(capture.read_text())
     assert payload["argv"][0] == "resident"
-    assert payload["env"]["SOLVER_ROOT"] == str(Path(env["WORKSPACE_ROOT"]) / "poisson-solver")
+    # Without --solver the run checks out the solver's pinned revision, as it does ELMM's.
+    assert "SOLVER_ROOT" not in payload["env"]
     assert "DEPS_ROOT" not in payload["env"]
 
 
@@ -877,7 +873,7 @@ def test_apptainer_binds_explicit_solver_checkout_read_only(sandbox, sif_env):
     assert "SOLVER_ROOT=/solver-source" in values(argv, "--env")
 
 
-def test_apptainer_keeps_workspace_solver_at_submodule_path(sandbox, sif_env):
+def test_apptainer_keeps_a_solver_inside_the_workspace_at_its_path_there(sandbox, sif_env):
     tmp, _, capture, stub, invoke = sandbox
     stub("apptainer")
     workspace = tmp / "workspace"

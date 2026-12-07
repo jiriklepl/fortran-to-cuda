@@ -20,13 +20,14 @@ spec.loader.exec_module(runner)
 
 
 @pytest.mark.parametrize("cached", [False, True])
-@pytest.mark.parametrize(("application", "vkfft", "names"), [
-    (True, True, ("elmm", "PoisFFT", "VkFFT")),
-    (True, False, ("elmm", "PoisFFT")),
-    (False, True, ("VkFFT",)),
+@pytest.mark.parametrize(("application", "vkfft", "solver", "names"), [
+    (True, True, True, ("elmm", "PoisFFT", "VkFFT", "solver")),
+    (True, False, False, ("elmm", "PoisFFT")),
+    (False, True, False, ("VkFFT",)),
+    (False, False, True, ("solver",)),
 ])
 def test_prepare_dependencies_uses_exact_pins_without_replacing_existing_paths(
-        tmp_path, monkeypatch, application, vkfft, names, cached):
+        tmp_path, monkeypatch, application, vkfft, solver, names, cached):
     source = tmp_path / "source"
     source.mkdir()
     subprocess.run(["git", "init", "-q", str(source)], check=True)
@@ -37,18 +38,18 @@ def test_prepare_dependencies_uses_exact_pins_without_replacing_existing_paths(
     revision = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
     description = tmp_path / "application.toml"
     description.write_text("".join(f'[inputs.{name}]\nurl = "{source}"\nrevision = "{revision}"\n'
-                                   for name in ("elmm", "PoisFFT", "VkFFT")))
+                                   for name in ("elmm", "PoisFFT", "VkFFT", "solver")))
     monkeypatch.setattr(runner, "DESCRIPTION", description)
     destination = tmp_path / "dependencies"
     cache = tmp_path / "cache" if cached else None
-    runner.prepare_dependencies(destination, application=application, vkfft=vkfft, cache=cache)
+    runner.prepare_dependencies(destination, application=application, vkfft=vkfft, solver=solver, cache=cache)
     assert {path.name for path in destination.iterdir()} == set(names)
     for name in names:
         assert (destination / name / "content").read_text() == "pinned\n"
         assert subprocess.check_output(["git", "-C", str(destination / name), "rev-parse", "HEAD"],
                                        text=True).strip() == revision
     with pytest.raises(FileExistsError):
-        runner.prepare_dependencies(destination, application=application, vkfft=vkfft, cache=cache)
+        runner.prepare_dependencies(destination, application=application, vkfft=vkfft, solver=solver, cache=cache)
 
 
 def test_application_environment_strips_external_controls(monkeypatch, tmp_path):
@@ -390,7 +391,8 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(tmp_path, mon
                                                                    failed_diagnostic, natural_steps):
     natural = natural_steps is not None
     args = SimpleNamespace(output_dir=tmp_path / "output", work_dir=tmp_path / "work",
-        app_root=None if provision else tmp_path, solver=tmp_path, vkfft=None if provision else tmp_path,
+        app_root=None if provision else tmp_path, solver=None if provision else tmp_path,
+        vkfft=None if provision else tmp_path,
         case="channel" if natural else "channel-simple", config=None, steps=None if natural else 2, threads=4,
         jobs=2, repeats=2, warmups=1, timeout=30, build_timeout=30, fortran=sys.executable,
         cuda_host=None, nvcc=None)
@@ -403,8 +405,8 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(tmp_path, mon
     monkeypatch.setattr(runner, "source_identity", lambda _root: {"files": {}})
     monkeypatch.setattr(runner, "solver_identity", lambda _root: {"revision": "test"})
     provisioned = []
-    def dependencies(directory, *, application, vkfft, cache=None):
-        provisioned.append((directory, application, vkfft))
+    def dependencies(directory, *, application, vkfft, solver=False, cache=None):
+        provisioned.append((directory, application, vkfft, solver))
         directory.mkdir()
         return directory
     monkeypatch.setattr(runner, "prepare_dependencies", dependencies)
@@ -489,8 +491,9 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(tmp_path, mon
         assert report["diagnostics"][1]["outputs"]["passed"]
     assert len(provisioned) == int(provision)
     if provision:
-        assert provisioned[0][1:] == (True, True)
+        assert provisioned[0][1:] == (True, True, True)
         assert report["dependencies"]["vkfft"].endswith("dependencies/VkFFT")
+        assert report["dependencies"]["solver"].endswith("dependencies/solver")
     assert len(report["diagnostics"]) == 3 and len(report["runs"]) == 6
     assert report["summary"]["native"]["samples_seconds"] == [2.0, 2.0]
     assert report["summary"]["resident"]["samples_seconds"] == [1.0, 1.0]

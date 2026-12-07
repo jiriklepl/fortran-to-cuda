@@ -21,7 +21,7 @@ Usage: run_on_node.sh [OPTIONS] NODE [-- EXTRA_RESIDENT_ARGS...]
 Submit a fresh resident comparison; no local fallback or headnode setup.
 
   --experiment resident           Optional; resident is the only experiment
-  --deps DIR --solver DIR         Optional dependency and solver checkouts
+  --deps DIR --solver DIR         Optional dependency and solver checkouts in place of the pinned revisions
   --cache DIR                     Or CACHE_ROOT: downloads kept between runs (default: WORKSPACE/.cache)
   --case NAME                     channel-simple (default) or channel
   --config DIR                    Explicit application configuration
@@ -131,9 +131,10 @@ fi
 [[ -z "$build_timeout" ]] || positive build-timeout "$build_timeout"
 [[ "$case_name" == channel-simple || "$case_name" == channel ]] || fail "case must be channel-simple or channel"
 [[ -z "$deps" ]] || deps="$(cd -- "$deps" && pwd -P)"
-solver="${solver:-$workspace/poisson-solver}"
-[[ -d "$solver" ]] || fail "Poisson solver checkout is missing: $solver; initialize the solver submodule or select --solver"
-solver="$(cd -- "$solver" && pwd -P)"
+if [[ -n "$solver" ]]; then
+    [[ -d "$solver" ]] || fail "Poisson solver checkout is missing: $solver"
+    solver="$(cd -- "$solver" && pwd -P)"
+fi
 [[ "$runtime" == auto || "$runtime" == apptainer || "$runtime" == native ]] || fail "runtime must be auto, apptainer or native"
 jobs="${jobs:-$cpus}"
 for name in threads gpu_threads jobs repeats cpus gpus; do positive "$name" "${!name}"; done
@@ -158,9 +159,10 @@ if [[ -n "$deps" ]]; then
     [[ -f "$deps/VkFFT/vkFFT/vkFFT.h" ]] || \
         fail "VkFFT dependency checkout is missing in $deps; prepare the pinned checkouts as described in containers/README.md"
 fi
+# Without --solver the run checks out the revision that ELMM's description pins.
 for source in CMakeLists.txt dependencies.lock.json src/device_api.cpp include/poisson-solver/device_api.h; do
-    [[ -f "$solver/$source" ]] || \
-        fail "Poisson solver checkout is incomplete: $solver/$source; initialize the solver submodule or select a complete --solver checkout"
+    [[ -z "$solver" || -f "$solver/$source" ]] || \
+        fail "Poisson solver checkout is incomplete: $solver/$source; select a complete --solver checkout"
 done
 [[ -z "$config" ]] || config="$(cd -- "$config" && pwd -P)"
 [[ -n "$output" ]] || output="$workspace/results/runs/$node-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -230,7 +232,7 @@ slurm_directive() {
 printf 'Worker: %s\nJob ID: %s\nOutput directory: %s\nWork directory: %s\n' \
     "${SLURMD_NODENAME:-${HOSTNAME:-unknown}}" "${SLURM_JOB_ID:-interactive}" "$output" "$work"
 report_path="$output/resident/report.json"
-export SOLVER_ROOT="$solver"
+if [[ -n "$solver" ]]; then export SOLVER_ROOT="$solver"; else unset SOLVER_ROOT; fi
 if [[ -n "$deps" ]]; then export DEPS_ROOT="$deps"; else unset DEPS_ROOT; fi
 # Downloads (source repositories, the native run's Python packages) stay here for later runs.
 mkdir -p -- "$cache"
@@ -361,7 +363,10 @@ fi
 command -v "${submission[0]}" >/dev/null || fail "${submission[0]} is unavailable; use --dry-run or invoke entrypoint.sh locally"
 # Workers reach the internet slowly and unreliably: fetch the pinned sources into the cache from here first.
 # What this cannot fetch, the job fetches itself.
-if [[ -z "$deps" ]]; then
+pinned=()
+[[ -n "$deps" ]] || pinned+=(elmm PoisFFT VkFFT)
+[[ -n "$solver" ]] || pinned+=(solver)
+if (( ${#pinned[@]} )); then
     cacher=""
     for candidate in python3.13 python3.12 python3.11 python3; do
         if command -v "$candidate" >/dev/null && "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
@@ -372,7 +377,7 @@ if [[ -z "$deps" ]]; then
     if [[ -z "$cacher" ]] || ! command -v git >/dev/null; then
         echo 'Source cache not filled before submission (that needs git and Python 3.11+); the job fetches what it lacks.'
     elif ! "$cacher" "$workspace/containers/source_cache.py" --cache "$cache" \
-            "$workspace/benchmarks/elmm/elmm.toml" elmm PoisFFT VkFFT; then
+            "$workspace/benchmarks/elmm/elmm.toml" "${pinned[@]}"; then
         echo 'WARNING: filling the source cache failed here; the job fetches what it lacks.' >&2
     fi
 fi

@@ -1,3 +1,0 @@
-[submodule "poisson-solver"]
-	path = poisson-solver
-	url = https://github.com/jiriklepl/poisson-solver.git

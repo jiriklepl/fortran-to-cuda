@@ -24,7 +24,7 @@ import numpy.typing as npt
 
 from application_basis import application_paths, digest, prepare_application_basis
 from elmm_cases import compare_outputs, read_outputs, select_configuration
-from workflow import COMPILER, WORKSPACE, doctor, plot_experiment, source_identity
+from workflow import COMPILER, doctor, plot_experiment, source_identity
 from configuration import parse_domain_size_spec, parse_grid_spec, prepare_config
 from fields import Field, compare_fields, fields
 import source_cache
@@ -187,11 +187,16 @@ def solver_identity(root: Path) -> dict[str, str | list[str]]:
     return {"root": str(root), "revision": revision, "source_status": status.splitlines()}
 
 
-def prepare_dependencies(directory: Path, *, application: bool, vkfft: bool, cache: Path | None = None) -> Path:
-    """Check the pinned inputs out under ``directory``, from the source cache ``cache`` if one is given."""
+def prepare_dependencies(directory: Path, *, application: bool, vkfft: bool, solver: bool = False,
+                         cache: Path | None = None) -> Path:
+    """Check the pinned inputs out under ``directory``, from the source cache ``cache`` if one is given.
+
+    ``application`` asks for ELMM and PoisFFT, ``vkfft`` for VkFFT and ``solver`` for the device Poisson solver.
+    """
     directory.mkdir(parents=True, exist_ok=False)
     pins = tomllib.loads(DESCRIPTION.read_text())["inputs"]
-    names = (["elmm", "PoisFFT"] if application else []) + (["VkFFT"] if vkfft else [])
+    names = (["elmm", "PoisFFT"] if application else []) + (["VkFFT"] if vkfft else []) \
+        + (["solver"] if solver else [])
     for name in names:
         spec = pins[name]
         destination = directory / name
@@ -566,11 +571,13 @@ def run(args: argparse.Namespace) -> None:
         if nsys_enabled:
             nsys_bin, nsys_version = find_nsys(nvcc)
         dependencies = None
-        if args.app_root is None or args.vkfft is None:
+        if args.app_root is None or args.vkfft is None or args.solver is None:
             dependencies = prepare_dependencies(work / "dependencies", application=args.app_root is None,
-                                                vkfft=args.vkfft is None, cache=getattr(args, "cache", None))
+                                                vkfft=args.vkfft is None, solver=args.solver is None,
+                                                cache=getattr(args, "cache", None))
         app_root = args.app_root if args.app_root is not None else dependencies
         vkfft = args.vkfft if args.vkfft is not None else dependencies / "VkFFT"
+        solver = args.solver if args.solver is not None else dependencies / "solver"
         basis = prepare_application_basis(app_root, work / "application-basis")
         application = application_paths(basis)
         source = select_configuration(application, args.case, args.config)
@@ -591,12 +598,12 @@ def run(args: argparse.Namespace) -> None:
         gpu_threads = min(getattr(args, "gpu_threads", 1), args.threads)
         report.update(hardware=hardware, configuration=configuration, case=args.case, precision=precision,
                       strict_fp=not fast_fp,
-                      dependencies={"application_root": str(app_root), "vkfft": str(vkfft),
+                      dependencies={"application_root": str(app_root), "vkfft": str(vkfft), "solver": str(solver),
                                     "source_cache": str(args.cache) if getattr(args, "cache", None) else None},
                       source_identities={"compiler": source_identity(COMPILER / "compiler"),
                                          "application": source_identity(APPLICATION),
                                          "config": source_identity(work / "config"),
-                                         "solver": solver_identity(args.solver),
+                                         "solver": solver_identity(solver),
                                          "runner_sha256": digest(__file__)},
                       threads=args.threads, gpu_threads=gpu_threads,
                       gpu_budget=getattr(args, "gpu_budget", None) or "free device memory", build_jobs=args.jobs, warmups=args.warmups, repeats=args.repeats,
@@ -615,7 +622,7 @@ def run(args: argparse.Namespace) -> None:
         build = work / "build"
         build_command = [sys.executable, "-m", "compiler.resident", DESCRIPTION,
                          "--input", f"elmm={application['elmm']}", "--input", f"PoisFFT={application['PoisFFT']}",
-                         "--input", f"solver={args.solver}", "--input", f"VkFFT={vkfft}",
+                         "--input", f"solver={solver}", "--input", f"VkFFT={vkfft}",
                          "--output", build, "--fortran", fortran, "--cxx", cxx, "--nvcc", nvcc,
                          "--architecture", architecture, "--jobs", str(args.jobs),
                          "--variant", precision]
@@ -633,7 +640,7 @@ def run(args: argparse.Namespace) -> None:
         for name, root in sources:
             if source_identity(root) != report["source_identities"][name]:
                 raise ValueError(name + " source changed during build")
-        if solver_identity(args.solver) != report["source_identities"]["solver"]:
+        if solver_identity(solver) != report["source_identities"]["solver"]:
             raise ValueError("Solver checkout changed during build")
         if digest(__file__) != report["source_identities"]["runner_sha256"]:
             raise ValueError("Comparison runner changed during build")
@@ -839,8 +846,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--cache", type=Path, default=cache,
                         help="Source cache that outlives the run (CACHE_ROOT): the pinned inputs are cloned from "
                              "its copies, which are fetched from upstream only when they lack the pinned commit")
-    solver = Path(os.environ.get("SOLVER_ROOT", WORKSPACE / "poisson-solver"))
-    parser.add_argument("--solver", type=Path, default=solver)
+    solver = Path(os.environ["SOLVER_ROOT"]) if os.environ.get("SOLVER_ROOT") else None
+    parser.add_argument("--solver", type=Path, default=solver,
+                        help="A checkout of the device Poisson solver (SOLVER_ROOT) in place of the revision that "
+                             "the description pins")
     parser.add_argument("--output-dir", type=Path, default=Path(os.environ.get("OUTPUT_DIR", "out")))
     work = Path(os.environ["WORK_DIR"]) if "WORK_DIR" in os.environ else None
     parser.add_argument("--work-dir", type=Path, default=work)

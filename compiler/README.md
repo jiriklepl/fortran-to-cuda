@@ -318,8 +318,8 @@ arrays through the domain, the object `resident` of the runtime's module
 - `domain%at_close(procedure)` has the domain call it once before it closes,
   with every value back on the host, to free what it holds on the device.
 
-`poisson-solver/src/resident_binding.f90` is such code, for a Poisson
-solver, in Fortran alone. A part of the computation that is to stay on the
+`src/resident_binding.f90` of the device Poisson solver that ELMM's
+resident build links (its input `solver`) is such code, in Fortran alone. A part of the computation that is to stay on the
 device whether or not a longer stay surrounds it stands between `!$fort stay`
 and `!$fort end stay`; its host code keeps the threads it has.
 

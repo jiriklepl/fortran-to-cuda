@@ -48,8 +48,8 @@ copy = ["src"]
 suffixes = [".f90", ".f", ".c", ".h", ".cc", ".cpp"]
 names = ["SConstruct"]
 
-# The device Poisson solver: a local checkout, based on the revision below, built with the application. The
-# revision is the first that brings the solver's binding for the runtime (src/resident_binding.f90).
+# The device Poisson solver, built with the application: a checkout of the revision below or of a descendant.
+# The revision is the first that brings the solver's binding for the runtime (src/resident_binding.f90).
 [inputs.solver]
 url = "https://github.com/jiriklepl/poisson-solver.git"
 revision = "110b0c6703337dafa3dfa49d1f9190adc602d64c"
