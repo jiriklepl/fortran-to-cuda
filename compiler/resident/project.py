@@ -20,6 +20,7 @@ from typing import Any, NamedTuple, NotRequired, TypedDict
 
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.array_statements import lower_array_statements
+from compiler.resident.associations import expand_associations
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
 from compiler.resident.configure import configure_sources
 from compiler.resident.directives import expand_directives, stay_holders
@@ -606,6 +607,7 @@ class PassRecords:
     """What each pass over the text of the sources did (see ``prepare`` for what a record says)."""
 
     inlined: list[InlineRecord]
+    associations: list[dict[str, Any]]
     automatic: list[dict[str, Any]]
     private_arrays: list[dict[str, Any]]
     strips: list[dict[str, Any]]
@@ -634,6 +636,8 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> tuple[PassRecord
         inlined += records
     for assumption in selection.assumptions:
         _specialized(sources, assumption, constants)
+    # An associate name in a loop is the variable it stands for, so that the loop's nests can name it.
+    associations = sources.each(lambda _original, text: expand_associations(text, selected))
     # An automatic array that a loop uses lives from call to call, so that an entry can bind it.
     named = constants or integer_parameters(sources.texts.values())
     automatic = sources.each(lambda _original, text: keep_automatic_arrays(text, selected, named))
@@ -671,8 +675,8 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> tuple[PassRecord
     element_sums = sources.each(lambda _original, text: lower_element_sums(text, selected))
     # Nests that only accumulate scalars get a form whose partial results the device can store.
     reductions = sources.each(lambda _original, text: lower_reductions(text, selected))
-    return PassRecords(inlined, automatic, private_arrays, strips, helpers, array_statements, iteration_sums,
-                       element_sums, reductions), selection
+    return PassRecords(inlined, associations, automatic, private_arrays, strips, helpers, array_statements,
+                       iteration_sums, element_sums, reductions), selection
 
 
 def _without(records: Iterable[Mapping[str, Any]], keys: Collection[str]) -> list[dict[str, Any]]:
@@ -760,6 +764,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
               "sources": records,
               "entries": [item["directory"] for package in host.packages for item in package["entries"]],
               "selection": summary, "directives": directives, "audit": host.findings, "inlined": passes.inlined,
+              "associations": _without(passes.associations, ()),
               "helpers": _without(passes.helpers, ()),
               "array_statements": _without(passes.array_statements, {"tag", "arrays", "text"}),
               "reductions": _without(passes.reductions, {"tag"}),

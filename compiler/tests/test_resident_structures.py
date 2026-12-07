@@ -313,7 +313,7 @@ def test_a_component_of_a_type_that_another_extends_is_a_field_of_the_extending_
     for member, kind in (("flux", "REAL64"), ("xi", "INTEGER32"), ("yj", "INTEGER32")):
         assert (f"resident%bind_field(c_loc(heat(lbound(heat,1))%{member}), &\n"
                 f"          int(storage_size(heat)/8,c_size_t),size(heat,kind=c_size_t),FORT_SCOPE_{kind}, &\n") in text
-    assert "t(heat(i) % xi, heat(i) % yj) = t(heat(i) % xi, heat(i) % yj) + heat(i)%flux\n" in text
+    assert "t(heat(i)%xi, heat(i)%yj) = t(heat(i)%xi, heat(i)%yj) + heat(i)%flux\n" in text
 
 
 LEVELS = """module grids
