@@ -433,6 +433,7 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
     escaping = escaping_names(scope.node)
     temporaries: dict[str, str] = {}
     after = "".join(code_of(line) + "\n" for line in lines[line_span(nest)[1]:last_line])
+    following = _following(nest, scope.node)
     for name in sorted((set(assigned) | inner_variables) - set(described)):
         declaration, depth = _declared(name, scope)
         if declaration is None or declaration.array or _category(declaration.dtype) is None:
@@ -441,8 +442,9 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
             # The rewritten nest computes it in a copy, so the variable itself must not be needed afterwards.
             if depth != 0 or "save" in declaration.attributes or name in escaping:
                 return f"{name} is not local to the procedure and no private clause names it"
-            if name_pattern(name).search(after):
-                return f"{name} is named again after the nest and no private clause names it"
+            if _read_first(following, {name}, set()) is not None if following is not None \
+                    else name_pattern(name).search(after):
+                return f"{name} is read after the nest and no private clause names it"
         temporaries[name] = declaration.dtype
     carried = _read_first(Loop(innermost).body(), set(temporaries), set())
     if carried is not None:
@@ -450,6 +452,34 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
         return f"{carried} carries a value from one iteration to the next"
 
     return _Nest(loops, body, described, temporaries)
+
+
+# The statements that end the part of a construct a statement stands in: what runs next follows the construct.
+_PART_ENDS = frozenset({"Else_If_Stmt", "Else_Stmt", "End_If_Stmt", "Case_Stmt", "End_Select_Stmt",
+                        "End_Block_Stmt", "End_Associate_Stmt"})
+# What may go back to a statement before the nest.
+_JUMPS = frozenset({"Goto_Stmt", "Computed_Goto_Stmt", "Arithmetic_If_Stmt"})
+
+
+def _following(nest: Base, procedure: Base) -> list[Base] | None:
+    """The statements that run after a nest, in their order, to the end of the procedure; None where that is not
+    known: the nest stands in a loop, whose next iteration runs what stands before it, or a jump may go back."""
+    if any(kind_of(item) in _JUMPS for item in walk(procedure)):
+        return None
+    found: list[Base] = []
+    node = nest
+    while True:
+        parent = getattr(node, "parent", None)
+        if parent is None or Loop.of(parent) is not None or not hasattr(parent, "content"):
+            return None
+        index = next(position for position, item in enumerate(parent.content) if item is node)
+        if kind_of(parent) == "Execution_Part":
+            return found + list(parent.content[index + 1:])
+        for item in parent.content[index + 1:]:
+            if kind_of(item) in _PART_ENDS:
+                break
+            found.append(item)
+        node = parent
 
 
 def _read_first(statements: Sequence[Base], names: Collection[str], assigned: set[str]) -> str | None:

@@ -277,13 +277,31 @@ def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
     assert lower_reductions(UNLICENSED, ["measures::plain"]) == (UNLICENSED, [])
 
 
+def test_a_temporary_that_what_follows_assigns_before_it_reads_it_is_the_nests_own():
+    # p is named again after the nest, in a branch that assigns it first: no value of the nest's reaches it.
+    changed = UNLICENSED.replace("  end subroutine limits", "    if (nx > 2) then\n      p = 1\n      fastest = fastest + p\n"
+                                                            "    end if\n  end subroutine limits")
+    _text, records = lower_reductions(changed, ["measures::limits"])
+    assert [record.get("reason") for record in records] == [None]
+    assert records[0].get("variables")
+
+
+@pytest.mark.parametrize(("old", "new", "reason"), [
+    ("  end subroutine limits", "    if (nx > 2) fastest = fastest + p\n    p = 1\n  end subroutine limits",
+     "p is read after the nest and no private clause names it"),
+])
+def test_a_temporary_that_one_path_after_the_nest_reads_first_stays_the_procedures(old, new, reason):
+    text, records = lower_reductions(UNLICENSED.replace(old, new), ["measures::limits"])
+    assert [record.get("reason") for record in records] == [reason]
+
+
 @pytest.mark.parametrize(("old", "new", "reason"), [
     ("          if (p > 1) cells = cells + 1\n", "          if (p > 1) cells = cells + 1\n          u(i,j,k) = 0\n",
      "an assignment to an array element or a field"),
     ("          if (p > 1) cells = cells + 1\n", "          if (p > 1) cells = cells + 1\n          call note(p)\n",
      "a statement other than assignments, IF and DO: Call_Stmt"),
     ("  end subroutine limits", "    fastest = fastest + p\n  end subroutine limits",
-     "p is named again after the nest and no private clause names it"),
+     "p is read after the nest and no private clause names it"),
     ("    logical, intent(out) :: nan\n", "    logical(1), intent(out) :: nan\n",
      "nan has a type its accumulation is not rewritten for"),
     ("        do i = 1, nx, 2\n          p = ", "        do i = 1, nx, 2\n          !$fort publish\n          p = ",
