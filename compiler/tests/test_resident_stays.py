@@ -776,3 +776,91 @@ def test_an_entry_has_the_same_names_wherever_it_is_prepared(tmp_path):
         names.append(sorted(item["entry"]["fortran_module"] for package in packages for item in package["entries"]))
         assert len(names[-1]) == prepared["selection"]["entries"] == 2
     assert names[0] == names[1]
+
+
+# A writer that reaches the buffer it writes out through a C address: no access can name that buffer.
+ADDRESSED = """module addressed
+use iso_c_binding
+implicit none
+type frame
+  real(4), allocatable :: buffer(:)
+end type
+type(frame), target :: last
+real(8), allocatable :: u(:)
+contains
+subroutine fill(this, field)
+type(frame), intent(inout) :: this
+real(8), intent(in) :: field(:)
+integer :: i
+do i = 1, size(field)
+  this%buffer(i) = real(field(i), 4)
+end do
+end subroutine
+recursive subroutine write_frame(pointer) bind(C)
+type(c_ptr), value :: pointer
+type(frame), pointer :: this
+call c_f_pointer(pointer, this)
+print '(es16.8)', sum(this%buffer)
+end subroutine
+subroutine advance()
+integer :: i
+do i = 1, size(u)
+  u(i) = 0.5d0 * u(i) + 1
+end do
+call fill(last, u)
+call write_frame(c_loc(last))
+end subroutine
+end module
+"""
+
+
+def test_a_buffer_that_host_code_reaches_through_an_address_stays_on_the_host(tmp_path):
+    source = tmp_path / "addressed.f90"
+    source.write_text(ADDRESSED)
+    reached = prepare(ResidentProject((source,), Selection((), reach=("advance",))), tmp_path / "reached",
+                      fortran=required_fortran())
+    # Kept on the device, the buffer would bring every value back wherever write_frame runs. The fill stays on
+    # the host, and the call of the writer needs nothing.
+    assert reached["selection"]["entries"] == 1
+    assert [item["procedure"] for item in reached["selection"]["rejected"]] == ["addressed::fill"]
+    assert "frame%buffer" in reached["selection"]["rejected"][0]["reason"]
+    assert [finding["access"] for finding in reached["audit"] if finding["access"] != "arrays"] == []
+
+
+ADDRESSED_MAIN = """program main
+use addressed
+implicit none
+integer :: step, i
+allocate(u(16), last%buffer(16))
+do i = 1, 16
+  u(i) = sin(0.5d0 * i)
+end do
+!$fort enter
+do step = 1, 3
+  call advance()
+end do
+!$fort leave
+print '(es25.17)', sum(u)
+!$fort close
+end program
+"""
+
+
+@pytest.mark.cuda
+def test_a_buffer_that_host_code_reaches_through_an_address_has_its_values_there(tmp_path):
+    nvcc, host, fortran, architecture = cuda_toolchain()
+    module, source = tmp_path / "addressed.f90", tmp_path / "main.f90"
+    module.write_text(ADDRESSED)
+    source.write_text(ADDRESSED_MAIN)
+    project = ResidentProject((module, source), Selection((), reach=("advance",), minimum_nests=1))
+    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    binaries = build(prepared, tmp_path / "built", name="main", programs={"main": source}, fortran=fortran,
+                     cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("FORT_")}
+    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
+    outputs = [subprocess.run([str(binaries[name])], cwd=tmp_path, env={**environment, **extra}, capture_output=True,
+                              text=True, timeout=300, check=True)
+               for name, extra in (("main", {"FORT_RUNTIME_TRACE": "1"}), ("main-native", {}))]
+    assert outputs[0].stdout == outputs[1].stdout
+    # One stay throughout: nothing brings every value back.
+    assert max(int(value) for value in re.findall(r"\bgeneration=(\d+)", outputs[0].stderr)) == 1

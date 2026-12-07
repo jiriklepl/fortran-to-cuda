@@ -9,7 +9,7 @@ lowering and dependence analysis before it can execute on a device.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,7 @@ from compiler.scopes.resident_facts import BoundProcedures as _BoundProcedures
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_followed import (
     Followed,
+    HostRecord,
     Stays,
     followed_procedures,
     held_procedures,
@@ -107,6 +108,36 @@ def _program_names(paths: Iterable[Path]) -> set[str]:
     """The main programs of the sources, by qualified name."""
     return {"$program::" + match.group(1).lower() for path in paths
             for match in _PROGRAM_STATEMENT.finditer(path.read_text(errors="replace"))}
+
+
+def _unnamed_fields_stay(exports: Iterable[Exported], host_procedures: Mapping[str, HostRecord]) -> None:
+    """Leave to the host the nests whose entries would keep a field that host code reaches unnamed.
+
+    A procedure that the selection calls and that is not selected may reach
+    the fields of an array that one object holds in a way no access names:
+    through a pointer it makes of an address it is handed, or through an
+    object of a type that extends the one its caller knows. Wherever such a
+    procedure runs, every value would come back first (see
+    ``HostAudit.reached``). Kept on the host, the field needs nothing there.
+    An entry that the export may still split (``descends``) stays.
+    """
+    unnamed = {field for record in host_procedures.values() for field in record["inside"]}
+    for export in exports:
+        kept: list[Any] = []
+        for entry in export.entries:
+            reached = sorted({resource["of"] for resource in entry.get("resources", ())
+                              if resource.get("of") in unnamed})
+            if not reached or entry.get("descends"):
+                kept.append(entry)
+                continue
+            export.rejected.append({
+                "procedure": entry["procedure"], "source": entry["source"], "first_line": entry["first_line"],
+                "last_line": entry["last_line"],
+                "reason": "host code that the selection calls reaches fields the entry would keep where no access "
+                          "names them: " + ", ".join(reached),
+                **({"alternative_of": entry["alternative_of"]} if "alternative_of" in entry else {}),
+                **entry["host_code"]})
+        export.entries[:] = kept
 
 
 def _callees_of(facts: ExportFacts, procedures: Iterable[str]) -> dict[str, list[str]]:
@@ -209,6 +240,7 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
             export.host_statements[:] = [item for item in export.host_statements
                                          if any(first <= item["first_line"] <= last for first, last in spans)]
         exports.append(export)
+    _unnamed_fields_stay(exports, host_procedures)
 
     def retry(procedure: str, first: int, last: int) -> RetriedExport:
         """The nests of a span that was exported as one entry, each as an entry of its own."""
