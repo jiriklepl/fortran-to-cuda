@@ -11,7 +11,6 @@ from dataclasses import replace
 from typing import NamedTuple
 
 from fparser.two.Fortran2003 import (
-    Allocation,
     Assignment_Stmt,
     Association,
     Call_Stmt,
@@ -49,6 +48,7 @@ from compiler.scopes.resident_syntax import (
     LEAVING,
     OPAQUE,
     UNRESOLVED,
+    allocation_shapes,
     inquired_arguments,
     other_names,
     subscripts_of,
@@ -471,7 +471,7 @@ class _ArrayUses:
         self.others = other_names(node)
         self.calls_in(node)
         self.writes_in(node)
-        inquired = inquired_arguments(node) | {id(allocation.items[0]) for allocation in walk(node, Allocation)}
+        inquired = inquired_arguments(node) | allocation_shapes(node)
         self.components_in(node, inquired)
         self.names_in(node, inquired)
 

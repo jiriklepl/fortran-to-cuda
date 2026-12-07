@@ -9,7 +9,7 @@ import re
 from collections.abc import Iterable, Iterator
 from hashlib import sha256
 
-from fparser.two.Fortran2003 import Assignment_Stmt, Call_Stmt, Intrinsic_Function_Reference, Name
+from fparser.two.Fortran2003 import Allocate_Stmt, Assignment_Stmt, Call_Stmt, Intrinsic_Function_Reference, Name
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import children_of, kind_of, part_of, required_part
@@ -138,6 +138,20 @@ def assigned_scalars(nodes: Iterable[Base], *, passed: bool = False) -> set[str 
             for call in walk(node, Call_Stmt):
                 assigned.update(str(name).lower() for name in walk(call.items[1], Name))
     return assigned
+
+
+def allocation_shapes(node: Base) -> set[int]:
+    """The ids of what the ALLOCATE statements in ``node`` allocate, and of the arrays whose type and shape they
+    copy (``MOLD=``): no value of either is read."""
+    found: set[int] = set()
+    for statement in walk(node, Allocate_Stmt):
+        _, allocations, options = statement.items
+        found.update(id(item.items[0] if kind_of(item) == "Allocation" else item) for item in allocations.items)
+        for option in options.items if options is not None else ():
+            if str(option.items[0]).upper() == "MOLD":
+                value = option.items[1]
+                found.update({id(value), *([id(value.items[0])] if kind_of(value) == "Part_Ref" else [])})
+    return found
 
 
 def inquired_arguments(node: Base) -> set[int]:
