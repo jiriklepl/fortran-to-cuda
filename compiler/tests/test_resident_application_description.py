@@ -459,6 +459,17 @@ def test_a_compiler_is_a_path_or_a_name_looked_up_on_path_as_a_shell_would(tmp_p
             f"-DCMAKE_CUDA_COMPILER={tools / 'nvcc'}", f"-DCMAKE_CUDA_HOST_COMPILER={tools / 'wrapper'}"} <= set(commands[0])
 
 
+def test_a_build_step_that_runs_too_long_is_stopped_and_says_where_it_was(tmp_path):
+    with pytest.raises(RuntimeError) as raised:
+        resident_build.run_logged(["sh", "-c", "echo '-- Detecting CUDA compiler ABI info'; echo; exec sleep 30"],
+                                  tmp_path, "configure", timeout=1)
+    assert str(raised.value) == (f"configure took more than 1 seconds; inspect {tmp_path / 'configure.log'}; "
+                                 "its last line: -- Detecting CUDA compiler ABI info")
+    receipt = json.loads((tmp_path / "configure-command.json").read_text())
+    assert receipt["status"] == "failed"
+    assert receipt["seconds"] < 10
+
+
 @pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
 def test_the_driver_refuses_a_compiler_it_cannot_find_before_it_prepares(tmp_path, capsys):
     with pytest.raises(SystemExit):

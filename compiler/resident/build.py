@@ -36,8 +36,9 @@ ENTRY_SOURCES = ("shared_interface.f90", "shared_entry.cu")
 # The options a Fortran source is compiled with where the application names none, and those of C sources.
 FORTRAN_OPTIONS = ("-O3", "-fopenmp", "-ffree-line-length-none", "-g")
 C_OPTIONS = ("-O3", "-fopenmp", "-g")
-# Seconds CMake may take to configure a build, and to compile it.
-CONFIGURE_TIMEOUT, COMPILE_TIMEOUT = 240, 2400
+# Seconds CMake may take to configure a build, and to compile it: guards against a step that hangs. Configuring
+# ELMM takes about 25 s on a workstation and once took more than 240 s on a shared node.
+CONFIGURE_TIMEOUT, COMPILE_TIMEOUT = 1200, 2400
 # The object libraries of a build and where it lands.
 NATIVE, RESIDENT, OUTPUT = "native", "resident", "build"
 # What of a directory is no source of a build.
@@ -174,7 +175,13 @@ def run_logged(argv: Iterable[str | Path], directory: Path, label: str, *, timeo
         with log.open("w") as stream:
             process = subprocess.Popen(record["argv"], cwd=directory, stdout=stream, stderr=subprocess.STDOUT,
                                        start_new_session=True)
-            returncode = process.wait(timeout=timeout)
+            try:
+                returncode = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Where the step stopped tells a slow machine from a hang.
+                lines = [line for line in log.read_text(errors="replace").splitlines() if line.strip()]
+                last = f"; its last line: {lines[-1].strip()}" if lines else ""
+                raise RuntimeError(f"{label} took more than {timeout:g} seconds; inspect {log}{last}") from None
         record.update(returncode=returncode, status="passed" if returncode == 0 else "failed")
         if returncode:
             raise RuntimeError(f"{label} failed; inspect {log}")
