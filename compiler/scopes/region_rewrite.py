@@ -523,6 +523,9 @@ class Rewriter:
                 and str(value).lower() == str(statement.items[1]).lower()):
             return F.Name(self.interface.helper_names[owner.qualified])
         binding = self.analysis._binding(owner.scope, value)
+        if binding is None and owner.scope.kinds.has_constant(str(value).lower()):
+            # A kind of an intrinsic module (``real32``): the region's own module has no USE that names it.
+            return F.Int_Literal_Constant(str(owner.scope.constant(value)))
         if not binding or "parameter" not in binding.attributes:
             return None
         if binding.root in self.interface.constants.names:
