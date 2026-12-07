@@ -78,12 +78,18 @@ def numerical_type(binding: Binding) -> str:
 
 
 def element_count(binding: Binding, reference: Base) -> bool:
-    """Whether ``reference`` names an array of derived type only to ask for its SIZE."""
+    """Whether ``reference`` names an array of derived type only to ask for its extent or its bounds: SIZE,
+    LBOUND or UBOUND, without DIM or along its one dimension."""
     parent = getattr(getattr(reference, "parent", None), "parent", None)
-    return (binding.rank == 1 and str(binding.dtype).lower().startswith("type")
+    if not (binding.rank == 1 and str(binding.dtype).lower().startswith("type")
             and (kind_of(reference) == "Name" or "list" in binding.attributes)
-            and kind_of(parent) == "Intrinsic_Function_Reference" and str(parent.items[0]).lower() == "size"
-            and len(children_of(parent.items[1])) == 1)
+            and kind_of(parent) == "Intrinsic_Function_Reference"):
+        return False
+    intrinsic, arguments = str(parent.items[0]).lower(), children_of(parent.items[1])
+    if not arguments or arguments[0] is not reference:
+        return False
+    return (intrinsic == "size" and len(arguments) == 1) or (
+        intrinsic in {"size", "lbound", "ubound"} and len(arguments) == 2 and str(arguments[1]) == "1")
 
 
 class ValuedElement(NamedTuple):
@@ -451,7 +457,11 @@ class Rewriter:
             if not fields:
                 raise CompilationError("SIZE of an array of derived type needs one of its fields in the region")
             name, rank = fields[0]
-            return F.Intrinsic_Function_Reference(f"SIZE({name})" if rank == 1 else f"SIZE({name},{rank})")
+            if intrinsic == "size":
+                return F.Intrinsic_Function_Reference(f"SIZE({name})" if rank == 1 else f"SIZE({name},{rank})")
+            # The field is given the bounds of its array along that axis.
+            lower = self.interface.lowers[name, rank]
+            return F.Name(lower) if intrinsic == "lbound" else _last_index(lower, name, rank)
         if original_array is None or original_array.root not in captures or not original_array.rank:
             raise CompilationError("inline array inquiry requires an original array descriptor")
         if owner is not self.routine and original_array is owner.scope.bindings.get(original_array.name) \
