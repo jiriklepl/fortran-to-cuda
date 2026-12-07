@@ -25,8 +25,9 @@ def test_a_sum_that_nests_use_is_folded_changed_and_asked_on_the_device():
     # The condition on the value goes into the nest it guards.
     assert "if (fort_kept1(1) /= 0) then\ndo k" not in fix
     assert "do i = 1, nx\n  if (fort_kept1(1) /= 0) then\npr(i,j,k) = pr(i,j,k) - fort_kept1(1)\n  end if\nend do\n" in fix
-    # The original nest is the host's as a whole.
-    assert "do k = 1, nz\n  !$fort host\ndo j = 1, ny\ndo i = 1, nx\nfort_kept1(1) = fort_kept1(1) + pr(i,j,k)\n" in fix
+    # The original nest runs where the rewritten ones do not, as host code that the audit gives its access.
+    assert "do k = 1, nz\n  ! fort_red1_original\ndo j = 1, ny\ndo i = 1, nx\nfort_kept1(1) = fort_kept1(1) + pr(i,j,k)\n" \
+        in fix
 
 
 def test_a_value_stays_a_variable_where_keeping_it_would_not_be_the_same_or_would_not_pay():
@@ -59,7 +60,20 @@ def test_the_nests_of_a_kept_value_are_entries_and_the_host_asks_only_where_it_n
     assert [(record["kept"], record["compiled"]) for record in prepared["reductions"]] == [(["mean"], True)]
     text = (tmp_path / "prepared/sources/kept.f90").read_text()
     fix = text[text.index("subroutine fix"):text.index("end subroutine")]
-    # One host statement asks for the value: the one that stores it.
-    assert fix.count("call resident%observe(") == 1
-    assert fix.index("resident%held(fort_kept1)])") < fix.index("ref%value = fort_kept1(1)")
-    assert "host_modify" not in fix
+    # Where the rewritten nests run, one host statement asks for the value: the one that stores it.
+    fallback = fix.index("! fort_red1_original")
+    stored = fix.index("ref%value = fort_kept1(1)")
+    assert [index > fallback for index in _all(fix, "call resident%observe(")] == [False, True]
+    assert fix.rindex("resident%held(fort_kept1)])", 0, stored) > fallback
+    # Where they do not, the original nest asks for the field it reads and the value it changes.
+    assert fix.rindex("resident%held(pr)])", 0, fallback) < fix.rindex("call resident%host_modify([", 0, fallback)
+    assert fix.count("host_modify") == 1
+
+
+def _all(text: str, part: str) -> list[int]:
+    """Where ``part`` begins in ``text``, each time."""
+    found, start = [], text.find(part)
+    while start >= 0:
+        found.append(start)
+        start = text.find(part, start + 1)
+    return found

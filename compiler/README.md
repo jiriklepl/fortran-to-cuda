@@ -423,8 +423,10 @@ Forms beyond plain array loops that are supported in selected procedures:
   each list. A nest
   that also writes array elements, calls a subroutine, has more iterations
   than a default integer counts, or whose rewritten form the compiler rejects,
-  stays on the host; in the last two cases the device values are published
-  first, which costs a full download each time the nest is reached.
+  stays on the host. In the last two cases the original nest runs as host code
+  like a nest that does not compile, and brings back what it reads; only the
+  nest of one list among others publishes the device values first, which costs
+  a full download each time it is reached.
 
   A value that only the device needs does not come to the host at all. The
   mean of a field that the next nest subtracts from it is such a value:

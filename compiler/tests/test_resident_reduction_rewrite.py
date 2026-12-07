@@ -121,9 +121,10 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
     assert "if (fort_red1_q2(fort_red1_slot) /= 0) nan = .true.\n" in body
     assert "cells = cells + fort_red1_q3(fort_red1_slot)\n" in body
     assert "      i = fort_red1_l3 + fort_red1_n3 * fort_red1_s3\n" in body[fold:]
-    # The original nest follows for the other case, marked as host code that needs the values back.
+    # The original nest follows for the other case: host code like a nest that does not compile, which the
+    # preparation finds by its mark.
     rest = body[body.index("    else\n", fold):]
-    assert rest.startswith("    else\n      !$fort publish if(fort_red1_wide /= 0)\n    do k = 1, nz\n      !$fort host\n")
+    assert rest.startswith("    else\n    do k = 1, nz\n      ! fort_red1_original\n")
     assert "          fastest = max(fastest, p)\n" in rest
 
 
@@ -142,7 +143,7 @@ def test_a_single_loop_and_a_function_result_take_the_short_form():
         LICENSED.index("subroutine limits"):LICENSED.index("end subroutine limits")]
     # What is left expands like any source with residency directives.
     expanded, directives = expand_directives(text)
-    assert [item["directive"] for item in directives] == ["active", "observe", "host", "publish", "host"]
+    assert [item["directive"] for item in directives] == ["active", "observe", "host"]
     assert "fort_red1_now = resident%active" in expanded
     assert "!$fort" not in expanded
 
@@ -222,7 +223,7 @@ def test_loops_that_only_choose_the_array_run_every_sum_before_the_values_come_b
     text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
     # The loops over one array of two dimensions are one nest, as before.
     whole = text[text.index("function whole"):text.index("end function whole")]
-    assert "do i = 1, size(plain, 2)" not in whole[:whole.index("!$fort publish")]
+    assert "do i = 1, size(plain, 2)" not in whole[:whole.rindex("else\n", 0, whole.index("! fort_red2_original"))]
     assert "fort_red2_a1 = fort_red2_a1 + plain(fort_red2_v_k, fort_red2_v_i)\n" in whole
 
 
@@ -410,7 +411,11 @@ def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_wha
     assert (kept["procedure"], kept["compiled"]) == ("sums::odd", False)
     assert "erf" in kept["reason"].lower()
     summary = prepared["selection"]
-    assert (summary["entries"], summary["nests"], summary["rejected"]) == (2, 3, [])
+    assert (summary["entries"], summary["nests"]) == (2, 3)
+    # Its original nest stays with the host, for why its rewritten nests do not compile.
+    rejected, = summary["rejected"]
+    assert rejected["procedure"] == "sums::odd"
+    assert rejected["reason"] == "its sums in parts do not compile: " + kept["reason"]
     # The record of the entries the sources call holds none of the reduction that stays on the host, though
     # one of its nests compiled.
     package, = json.loads((tmp_path / "prepared/packages.json").read_text())
@@ -419,7 +424,8 @@ def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_wha
     assert "logical, parameter :: fort_red1_compiled = .true.\n" in text
     assert "logical, parameter :: fort_red2_compiled = .false.\n" in text
     odd = text[text.index("function odd"):text.index("end function odd")]
-    # Its rewritten nests are left as plain text behind the switch; the original follows a publication.
+    # Its rewritten nests are left as plain text behind the switch; the original asks for the array it reads.
     assert "fort_device_run" not in odd
-    publish = odd.index("if (resident%active .and. (fort_red2_wide /= 0)) call resident%publish()")
-    assert publish < odd.index("amount = amount + erf(mass(q))")
+    assert "call resident%publish()" not in odd
+    asked = odd.index("if (fort_host1) call resident%observe([ &\n          resident%held(mass)])")
+    assert asked < odd.index("amount = amount + erf(mass(q))")

@@ -137,6 +137,11 @@ def switch(tag: str, compiled: bool = True) -> str:
     """The declaration of a rewritten reduction that says whether its nests run, as the rewrite writes it."""
     return f"logical, parameter :: {tag}compiled = {'.true.' if compiled else '.false.'}"
 
+
+def original_marker(tag: str) -> str:
+    """The comment that stands in the original nest of a rewritten reduction, which runs where its nests do not."""
+    return f"! {tag}original"
+
 _OPERATORS = {"+": "+", "-": "+", "max": "max", "min": "min", ".or.": ".or.", ".and.": ".and.",
               "ior": None, "iand": None, "ieor": None, "*": None, ".eqv.": None, ".neqv.": None}
 # The names under which a rewritten nest uses what gives a REAL maximum or minimum its first value.
@@ -747,10 +752,13 @@ def _lowered(nest: Base, info: _Nest, tag: _Tag, lines: Sequence[str], listed: b
                    # A completed DO leaves its variable one step past the last iteration.
                    *(f"  {loop.variable} = {tag.low(axis)} + {tag.trips(axis)} * {tag.stride(axis)}"
                      for axis, loop in enumerate(info.loops, 1)),
-                   # With the values on the device and the nest not rewritten for them, the host needs them all back.
-                   "else", f"  !$fort publish if({tag}wide /= 0)"])
+                   "else",
+                   # The nest of one array among others is the host's, which needs all values back. Any other
+                   # is host code like a nest that does not compile, and gets the access it needs.
+                   *([f"  !$fort publish if({tag}wide /= 0)"] if listed else [])])
     header = line_span(Loop(nest).statement)[1] - first + 1
-    host += [*original[:header], indent + "  !$fort host\n", *original[header:]]
+    host += [*original[:header], indent + "  " + ("!$fort host" if listed else original_marker(str(tag))) + "\n",
+             *original[header:]]
     host += put(0, ["end if"])
     if folds.stay:
         declarations.append(f"integer :: {tag}one")

@@ -35,6 +35,7 @@ from compiler.resident.reductions import (
     lower_element_sums,
     lower_iteration_sums,
     lower_reductions,
+    original_marker,
     switch,
 )
 from compiler.resident.specialize import integer_parameters, specialize
@@ -521,13 +522,16 @@ def _rewritten_spans(sources: _Sources, record: Mapping[str, Any], items: Iterab
 
 
 def _settle_reductions(package: dict[str, Any], lowered: Sequence[dict[str, Any]], chosen: Selected,
-                       sources: _Sources) -> dict[str, Any]:
+                       sources: _Sources, host_nests: dict[int, list[dict[str, Any]]]) -> dict[str, Any]:
     """Keep a rewritten reduction's entries only where all its nests compiled; return the package without the rest.
 
     A rewritten reduction runs on the device only when all its nests compiled.
-    Otherwise its original nest runs, and what the rewrite added is left out
-    of the entries and the report. Each record of ``lowered`` is marked
-    ``compiled``, or gets the ``reason`` it is not.
+    Otherwise its original nest runs, a nest that does not compile like any
+    other, and what the rewrite added is left out of the entries and the
+    report. Where they compiled, the original nest runs only where they do
+    not: it is host code for the audit, not a rejected nest, and
+    ``host_nests`` gets it by the identity of the record. Each record of
+    ``lowered`` is marked ``compiled``, or gets the ``reason`` it is not.
     """
     for record in lowered:
         if record["procedure"] not in chosen:
@@ -535,18 +539,36 @@ def _settle_reductions(package: dict[str, Any], lowered: Sequence[dict[str, Any]
         own = [item for item in package["entries"] if _reduction(item["region"], lowered) is record]
         record["compiled"] = sum(len(item["region"]["source_loop_spans"]) for item in own) \
             == record.get("nests", LOWERED_NESTS)
+        original = _original_spans(sources, record, package["rejected"])
         if record["compiled"]:
+            if original:
+                host_nests[id(record)] = [{**item, "source": str(sources.files[record["source"]])}
+                                          for item in original]
+                package = {**package, "rejected": [item for item in package["rejected"] if item not in original]}
             continue
-        mine = _rewritten_spans(sources, record, package["rejected"])
+        mine = [item for item in _rewritten_spans(sources, record, package["rejected"]) if item not in original]
         # A nest that was tried piece by piece says why at its outermost loop; the pieces only add
         # that they do not stand on their own.
-        opened = _rewritten_spans(sources, record, package.get("descended", ()))
+        opened = [item for item in _rewritten_spans(sources, record, package.get("descended", ()))
+                  if item not in _original_spans(sources, record, package.get("descended", ()))]
         record["reason"] = "; ".join(sorted({item["reason"] for item in opened or mine})) \
             or "its nests were not exported"
+        # The original nest stays with the host, for why its rewritten nests do not compile.
+        rejected = [{**item, "reason": "its sums in parts do not compile: " + record["reason"]}
+                    if item in original else item for item in package["rejected"] if item not in mine]
         package = {**package, "entries": [item for item in package["entries"] if item not in own],
-                   "rejected": [item for item in package["rejected"] if item not in mine],
+                   "rejected": rejected,
                    "descended": [item for item in package.get("descended", ()) if item not in opened]}
     return package
+
+
+def _original_spans(sources: _Sources, record: Mapping[str, Any], items: Iterable[dict[str, Any]]
+                    ) -> list[dict[str, Any]]:
+    """The spans of ``items`` that hold the original nest of a rewritten reduction: they name its marker."""
+    lines = sources.texts[record["source"]].splitlines()
+    marker = original_marker(record["tag"])
+    return [item for item in items if item["procedure"] == record["procedure"]
+            and marker in "\n".join(lines[item["first_line"] - 1:item["last_line"]])]
 
 
 def _reduction(entry: Mapping[str, Any], lowered: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
@@ -756,7 +778,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     host_nests: dict[int, list[dict[str, Any]]] = {}
     with compiling_pool(jobs) or nullcontext() as pool:
         package = _compile(selected, extracted, directory, host_threads=host_threads, pool=pool)
-        package = _settle_reductions(package, lowered, selected, sources)
+        package = _settle_reductions(package, lowered, selected, sources, host_nests)
         package = _settle_array_statements(package, passes.array_statements, selected, sources, host_nests)
         if _nests(package) < selection.minimum_nests:
             raise ValueError(f"Entries cover {_nests(package)} loop nests; at least {selection.minimum_nests} "
@@ -765,7 +787,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
         # What the selected procedures call is host code that is looked at where it stands. Where the selection
         # leaves its rejected nests exactly as they are, they are no host code that is judged.
         host = _host_access(extracted, [package if selection.native_rejections else {**package, "rejected": []}],
-                            selected.with_(followed), passes.array_statements, host_nests, sources)
+                            selected.with_(followed), passes.array_statements, lowered, host_nests, sources)
         spliced = splice_resident_entries(host.packages, directory / SPLICED, native=project.native,
                                           host=host.accessed, kept=host.kept)
         texts, touched, added = _final_texts(project, sources, spliced, host.temporaries, lowered)
@@ -936,12 +958,13 @@ def _judged(region: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
 
 
 def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]], watched: Selected,
-                 array_statements: Iterable[dict[str, Any]], host_nests: Mapping[int, list[dict[str, Any]]],
-                 sources: _Sources) -> _HostAccess:
+                 array_statements: Iterable[dict[str, Any]], reductions: Iterable[dict[str, Any]],
+                 host_nests: Mapping[int, list[dict[str, Any]]], sources: _Sources) -> _HostAccess:
     """Judge the host code of the watched procedures: what gets access generated around it, and which kind.
 
     ``host_nests`` are the nests of the array assignments that stay on the
-    host (see ``_settle_array_statements``).
+    host (see ``_settle_array_statements``) and the original nests of the
+    rewritten reductions whose nests compiled (see ``_settle_reductions``).
     """
     # Temporary arrays of the selected procedures that entries keep on the device: the domain lends their
     # storage, so their ALLOCATE and DEALLOCATE are no host statements that need anything.
@@ -979,6 +1002,11 @@ def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]
                              "arrays": sorted({item["name"] for nest in needing for item in nest["arrays"]}),
                              "calls": [], "text": record["text"], "access": access})
             accessed += needing
+    for record in reductions:
+        # The original nest of a reduction runs where its rewritten nests do not, as host code: no finding of
+        # the audit, since it does not run while they do.
+        nests = [_judged(nest, judge) for nest in host_nests.get(id(record), ())]
+        accessed += [nest for nest in nests if nest["arrays"] or nest["leave"] or nest["publish"]]
     return _HostAccess(temporaries, findings, accessed, judged, judge.bound)
 
 

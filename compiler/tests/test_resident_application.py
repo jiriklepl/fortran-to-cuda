@@ -27,8 +27,8 @@ def test_the_box_is_prepared_from_its_description(box):
     assert prepared["selection"] == {"entries": 12, "nests": 16, "rejected": []}
     assert len(prepared["entries"]) == 12
     assert all((Path(entry) / name).is_file() for entry in prepared["entries"] for name in ENTRY_SOURCES)
-    # Four in the sources, and five that each of the three rewritten accumulating loops brings.
-    assert prepared["directives"] == 19
+    # Four in the sources, and three that each of the three rewritten accumulating loops brings.
+    assert prepared["directives"] == 13
     # The one array assignment outside a loop, in store, was written as its nest.
     assert [(Path(row["source"]).name, row["procedure"], row.get("lowered")) for row in prepared["array_statements"]] == [
         ("stepper.f90", "stepper::store", True)]
