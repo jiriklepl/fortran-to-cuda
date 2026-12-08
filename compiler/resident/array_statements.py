@@ -41,9 +41,10 @@ Anything else stays as it is, with the reason in the record.
 """
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Collection, Iterable, Iterator, Sequence
-from typing import NamedTuple, TypedDict
+from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
@@ -57,9 +58,11 @@ from compiler.resident.editing import (
     apply_edits,
     indent_of,
     shares_lines,
+    top_level_parts,
     wrapped,
 )
 from compiler.resident.procedures import (
+    LOOP,
     Loop,
     Selected,
     declarations_end,
@@ -115,8 +118,12 @@ class LoweredArrayStatement(_ArrayStatementPlace):
 ArrayStatementRecord = KeptArrayStatement | LoweredArrayStatement
 
 
-def _operands(node: Base | str, names: Names, found: list[Base], scalar_arrays: set[str] | None = None) -> None:
-    """Collect the array-valued references of an expression into ``found``; raise when it has other parts."""
+def _operands(node: Base | str, names: Names, found: list[Base], scalar_arrays: set[str] | None = None,
+              spread: bool = False) -> None:
+    """Collect the array-valued references of an expression into ``found``; raise when it has other parts.
+
+    With ``spread``, a SPREAD of a reference is an operand of its own.
+    """
     kind = kind_of(node)
     if isinstance(node, str) or kind.endswith("_Literal_Constant") or kind.startswith("Signed_"):
         return
@@ -136,16 +143,19 @@ def _operands(node: Base | str, names: Names, found: list[Base], scalar_arrays: 
                 _scalar(item, names)
     elif kind == "Intrinsic_Function_Reference":
         function = str(node.items[0]).lower()
+        if spread and function == "spread":
+            found.append(node)
+            return
         if function not in ELEMENTAL:
             raise Unchanged(f"the intrinsic {function} is not applied element by element")
         for item in getattr(node.items[1], "items", ()) if node.items[1] is not None else ():
             if kind_of(item) == "Actual_Arg_Spec":
                 raise Unchanged(f"the intrinsic {function} is called with a keyword")
-            _operands(item, names, found, scalar_arrays)
+            _operands(item, names, found, scalar_arrays, spread)
     elif kind in _OPERATIONS:
         for item in node.items:
             if item is not None:
-                _operands(item, names, found, scalar_arrays)
+                _operands(item, names, found, scalar_arrays, spread)
     else:
         raise Unchanged("a part of the statement is neither a scalar nor an array of this file: " + spaced(node))
 
@@ -265,23 +275,64 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str,
 def _elements_of(text: str, operands: Sequence[Base], names: Names, variables: Sequence[str],
                  ranges: Sequence[_Section]) -> str:
     """An array expression's text with each of its array-valued ``operands`` replaced by the element that belongs
-    to the nest's position, the assigned section running over ``ranges`` with ``variables``."""
+    to the nest's position, the assigned section running over ``ranges`` with ``variables``.
+
+    An operand may be a SPREAD of a reference along a constant dimension:
+    its element is the reference's at the position without that dimension.
+    """
     replaced: dict[str, str] = {}
     for operand in operands:
-        own = _sections(operand, names)
-        if len(own) != len(ranges):
+        source, dimension = _spread(operand, names) if kind_of(operand) == "Intrinsic_Function_Reference" \
+            else (operand, 0)
+        mine = [(variable, section) for axis, (variable, section) in enumerate(zip(variables, ranges, strict=True), 1)
+                if axis != dimension]
+        own = _sections(source, names)
+        if len(own) != len(mine) or len(mine) != len(ranges) - bool(dimension):
             raise Unchanged("its arrays do not have the same number of dimensions: " + spaced(operand))
         key = spaced(operand)
-        replaced[key] = _element(operand, [_position(variable, mine, other) for variable, mine, other
-                                           in zip(variables, ranges, own, strict=True)])
+        replaced[key] = _element(source, [_position(variable, section, other)
+                                          for (variable, section), other in zip(mine, own, strict=True)])
         if key not in text:
             raise Unchanged("the statement could not be taken apart")
+    return _substituted(text, replaced)
+
+
+def _substituted(text: str, replaced: dict[str, str]) -> str:
+    """``text`` with each key of ``replaced`` written as its value, the longest first."""
     if not replaced:
         return text
     # Longer references first: a section holds its array's name.
     pattern = "|".join(r"(?<![\w%])" + re.escape(key) + (r"(?!\w)(?!\s*\()" if re.fullmatch(r"\w+", key) else "")
                        for key in sorted(replaced, key=len, reverse=True))
     return re.sub(pattern, lambda match: replaced[match.group(0)], text)
+
+
+def _spread(call: Base, names: Names) -> tuple[Base, int]:
+    """The reference that a SPREAD repeats and the dimension it repeats it along, a constant."""
+    arguments = _arguments(call, ("source", "dim", "ncopies"))
+    source, dimension = arguments.get("source"), arguments.get("dim")
+    if source is None or dimension is None or kind_of(dimension) != "Int_Literal_Constant" \
+            or kind_of(source) not in {"Name", "Part_Ref"} or not names.rank(str(
+                source if kind_of(source) == "Name" else source.items[0])):
+        raise Unchanged("a SPREAD repeats no array along a constant dimension: " + spaced(call))
+    return source, int(str(dimension))
+
+
+def _arguments(call: Base, keywords: Sequence[str]) -> dict[str, Base]:
+    """The arguments of an intrinsic reference by their keywords, the positional ones in the order of ``keywords``."""
+    given = getattr(call.items[1], "items", ()) if call.items[1] is not None else ()
+    found: dict[str, Base] = {}
+    for index, item in enumerate(given):
+        if kind_of(item) == "Actual_Arg_Spec":
+            keyword, value = str(item.items[0]).lower(), item.items[1]
+        elif index < len(keywords) and not found.keys() - set(keywords[:index]):
+            keyword, value = keywords[index], item
+        else:
+            raise Unchanged("an intrinsic has arguments it does not take: " + spaced(call))
+        if keyword not in keywords or keyword in found:
+            raise Unchanged("an intrinsic has arguments it does not take: " + spaced(call))
+        found[keyword] = value
+    return found
 
 
 def _assignments(nodes: Iterable[Base]) -> Iterator[tuple[Base, Base | None, Base]]:
@@ -362,4 +413,361 @@ def lower_array_statements(text: str, procedures: Iterable[str], sources: Sequen
         if added:
             edits.append(Edit.after(declarations_end(scope.node),
                                     wrapped("integer :: " + ", ".join(added), heading_margin(scope.node, lines))))
+    return "".join(apply_edits(lines, edits)), records
+
+
+# The reductions of arrays that a nest may hold, with the keywords of their arguments.
+_REDUCTIONS: dict[str, tuple[str, ...]] = {"sum": ("array", "dim", "mask"), "dot_product": ("vector_a", "vector_b"),
+                                           "count": ("mask", "dim", "kind"), "any": ("mask", "dim"),
+                                           "all": ("mask", "dim")}
+# The words of a type's text that name no constant.
+_TYPE_WORDS = frozenset({"real", "integer", "double", "precision", "kind"})
+# The intrinsic functions whose result has the type of their arguments, element by element.
+_TYPE_KEEPING = frozenset({"abs", "min", "max", "sqrt", "exp", "log", "log10", "sin", "cos", "tan", "sign", "mod",
+                           "modulo", "spread"})
+
+
+class SectionOperationRecord(TypedDict):
+    """A statement in a nest that operates on sections of run-time extent: what became loops, or why it stays."""
+
+    procedure: str
+    line: int
+    loops: NotRequired[list[str]]
+    reason: NotRequired[str]
+
+
+class _Written(NamedTuple):
+    """The lines that compute one statement's array operations, their loop variables and their declarations."""
+
+    lines: list[str]
+    variables: list[str]
+    declarations: list[str]
+    loops: list[str]
+
+
+def _affine(text: str, names: Names) -> dict[str, int] | None:
+    """The integer affine form of a bound: its coefficient by name, ``""`` for the constant; None where it is none.
+
+    A named integer constant counts as a constant whose value is not known here.
+    """
+    try:
+        tree = ast.parse(re.sub(r"\s+", " ", text.lower()).strip(), mode="eval").body
+    except SyntaxError:
+        return None
+
+    def form(node: ast.expr) -> dict[str, int] | None:
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return {"": node.value}
+        if isinstance(node, ast.Name):
+            found = names.find(node.id)
+            constant = found is not None and found.bounds is None and "parameter" in found.attributes
+            return {"": 0} if constant else {node.id: 1}
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub | ast.UAdd):
+            inner = form(node.operand)
+            sign = -1 if isinstance(node.op, ast.USub) else 1
+            return None if inner is None else {key: sign * value for key, value in inner.items()}
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Sub):
+            left, right = form(node.left), form(node.right)
+            if left is None or right is None:
+                return None
+            sign = -1 if isinstance(node.op, ast.Sub) else 1
+            return {key: left.get(key, 0) + sign * right.get(key, 0) for key in {*left, *right}}
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+            left, right = form(node.left), form(node.right)
+            if left is None or right is None:
+                return None
+            for factor, other in ((left, right), (right, left)):
+                if set(factor) <= {""}:
+                    return {key: factor.get("", 0) * value for key, value in other.items()}
+        return None
+
+    return form(tree)
+
+
+def _constant_extent(section: _Section, names: Names) -> bool:
+    """Whether a dimension that a reference runs over has an extent the compiler knows: the front end takes it."""
+    first, last = _affine(section.first, names), _affine(section.last, names)
+    if first is None or last is None or (section.step is not None and _affine(section.step, names) is None):
+        return False
+    return all(not value for key, value in {key: last.get(key, 0) - first.get(key, 0)
+                                            for key in {*first, *last}}.items() if key)
+
+
+def _declared_shape(reference: Base, names: Names) -> list[_Section]:
+    """Each dimension that a reference runs over, with the bounds its declaration gives where it names none."""
+    name = str(reference if kind_of(reference) == "Name" else reference.items[0])
+    found = names.find(name)
+    bounds = [found.bounds[start:end] for start, end in top_level_parts(found.bounds, ",")] \
+        if found is not None and found.bounds else []
+    declared = [(part.split(":", 1) if ":" in part else ["1", part]) for part in bounds]
+    sections = _sections(reference, names)
+    axes = [axis for axis, item in enumerate(subscripts_of(reference)) if kind_of(item) == "Subscript_Triplet"] \
+        if kind_of(reference) == "Part_Ref" else list(range(len(sections)))
+    shaped: list[_Section] = []
+    for axis, section in zip(axes, sections, strict=True):
+        low, high = declared[axis] if axis < len(declared) else ("", "")
+        shaped.append(_Section(low if section.first.startswith("lbound(") else section.first,
+                               high if section.last.startswith("ubound(") else section.last, section.step))
+    return shaped
+
+
+def _runs_long(operands: Sequence[Base], names: Names) -> bool:
+    """Whether some dimension that the operands run over has an extent that is no constant the compiler knows."""
+    for operand in operands:
+        source = _spread(operand, names)[0] if kind_of(operand) == "Intrinsic_Function_Reference" else operand
+        if not all(_constant_extent(section, names) for section in _declared_shape(source, names)):
+            return True
+    return False
+
+
+def _element_type(arguments: Iterable[Base], names: Names) -> str:
+    """The type of a scalar that holds what the elements of array expressions combine to, as a declaration
+    writes it."""
+    reals: list[tuple[str, str]] = []
+    integers: list[tuple[str, str]] = []
+    written: dict[str, str] = {}
+    literal = False
+
+    def visit(node: Base) -> None:
+        nonlocal literal
+        kind = kind_of(node)
+        if kind == "Real_Literal_Constant":
+            literal = True
+        elif kind in {"Name", "Part_Ref"}:
+            name = str(node if kind == "Name" else node.items[0]).lower()
+            found = names.find(name)
+            if found is None:
+                raise Unchanged(f"{name} is not declared in the project's sources with all its attributes")
+            dtype = normalized(found.dtype)
+            written[dtype] = found.dtype
+            if dtype.startswith(("real", "doubleprecision")):
+                reals.append((name, dtype))
+            elif dtype.startswith("integer"):
+                integers.append((name, dtype))
+            else:
+                raise Unchanged(f"{name} is of a type a sum of its elements is not written for: {found.dtype}")
+        elif kind == "Intrinsic_Function_Reference":
+            function = str(node.items[0]).lower()
+            if function not in _TYPE_KEEPING:
+                raise Unchanged(f"the type of what the intrinsic {function} gives is not followed")
+            arguments = getattr(node.items[1], "items", ()) if node.items[1] is not None else ()
+            for item in arguments[:1] if function == "spread" else arguments:
+                visit(item.items[1] if kind_of(item) == "Actual_Arg_Spec" else item)
+        elif kind in _OPERATIONS or kind == "Actual_Arg_Spec":
+            for item in node.items:
+                if isinstance(item, Base):
+                    visit(item)
+
+    for argument in arguments:
+        visit(argument)
+    for found in (reals, integers):
+        if found:
+            if len({dtype for _name, dtype in found}) != 1:
+                raise Unchanged("the elements combine numbers of different kinds")
+            # The type as the declaration writes it, which names its kind where the procedure sees that name.
+            dtype = written[found[0][1]]
+            unseen = [name for name in re.findall(r"[a-z_]\w*", dtype.lower())
+                      if name not in _TYPE_WORDS and names.find(name) is None]
+            if unseen:
+                raise Unchanged(f"the kind of the elements, {dtype}, has no name in the procedure")
+            return dtype
+    raise Unchanged("the elements have no type of a declared variable" if literal else "the elements are no numbers")
+
+
+def _reduction(call: Base, names: Names, number: int, indent: str) -> _Written | None:
+    """The loops that compute an array reduction into a scalar, the ``number``-th of the source; None where the
+    front end takes it as it is, a SUM or DOT_PRODUCT of a short section of known extent."""
+    function = str(call.items[0]).lower()
+    arguments = _arguments(call, _REDUCTIONS[function])
+    if "dim" in arguments or "kind" in arguments:
+        raise Unchanged(f"{function} with DIM or KIND gives no scalar of its own type")
+    if function == "dot_product":
+        parts = [arguments.get("vector_a"), arguments.get("vector_b")]
+    elif function == "sum":
+        parts = [arguments.get("array"), arguments.get("mask")]
+    else:
+        parts = [arguments.get("mask")]
+    if parts[0] is None or (function == "dot_product" and parts[1] is None):
+        raise Unchanged(f"{function} is not given all its arrays")
+    operands = [[] if part is None else _found(part, names) for part in parts]
+    if any(part is not None and not found for part, found in zip(parts, operands, strict=True)):
+        raise Unchanged(f"{function} is not given arrays")
+    short = function == "dot_product" or (function == "sum" and parts[1] is None)
+    if short and not _runs_long([item for found in operands for item in found], names):
+        return None
+    reference = next((item for item in operands[0] if kind_of(item) != "Intrinsic_Function_Reference"), None)
+    if reference is None:
+        raise Unchanged(f"{function} is given only repeated arrays")
+    ranges = _sections(reference, names)
+    value = f"{Prefix.SECTION_LOOP}{number}"
+    variables = [f"{value}_{axis}" for axis in range(1, len(ranges) + 1)]
+    elements = [None if part is None else _elements_of(spaced(part), found, names, variables, ranges)
+                for part, found in zip(parts, operands, strict=True)]
+    if function == "sum":
+        first, adds = "0", f"{value} = {value} + ({elements[0]})"
+        if elements[1] is not None:
+            adds = f"if ({elements[1]}) {adds}"
+        declaration = f"{_element_type(parts[:1], names)} :: {value}"
+    elif function == "dot_product":
+        first, adds = "0", f"{value} = {value} + ({elements[0]}) * ({elements[1]})"
+        declaration = f"{_element_type(parts, names)} :: {value}"
+    elif function == "count":
+        first, adds, declaration = "0", f"if ({elements[0]}) {value} = {value} + 1", f"integer :: {value}"
+    elif function == "any":
+        first, adds, declaration = ".false.", f"if ({elements[0]}) {value} = .true.", f"logical :: {value}"
+    else:
+        first, adds, declaration = ".true.", f"if (.not. ({elements[0]})) {value} = .false.", f"logical :: {value}"
+    lines = wrapped(f"{value} = {first}", indent)
+    for depth, (variable, (low, high, step)) in enumerate(reversed(list(zip(variables, ranges, strict=True)))):
+        lines += wrapped(f"do {variable} = {low}, {high}" + (f", {step}" if step else ""), indent + INDENT * depth)
+    lines += wrapped(adds, indent + INDENT * len(ranges))
+    lines += [indent + INDENT * depth + "end do\n" for depth in reversed(range(len(ranges)))]
+    return _Written(lines, variables, [declaration], [function])
+
+
+def _found(part: Base, names: Names) -> list[Base]:
+    """The array-valued operands of an argument, SPREAD calls among them."""
+    found: list[Base] = []
+    _operands(part, names, found, spread=True)
+    return found
+
+
+def _outermost_reductions(value: Base) -> list[Base]:
+    """The array reductions in an expression that stand in no other one, in the order of the source."""
+    calls = [node for node in walk(value) if kind_of(node) == "Intrinsic_Function_Reference"
+             and str(node.items[0]).lower() in _REDUCTIONS]
+    return [call for call in calls if not any(other is not call and call in walk(other) for other in calls)]
+
+
+def _section_statement(statement: Base, names: Names, numbers: Numbered, indent: str) -> _Written | None:
+    """What computes one assignment of a nest whose array operations the front end cannot take: the loops of its
+    reductions, then the statement, or the loops it stands for; None where it holds no such operation."""
+    written = _Written([], [], [], [])
+    text = spaced(statement)
+    for call in _outermost_reductions(statement.items[2]):
+        reduced = _reduction(call, names, numbers.next, indent)
+        if reduced is None:
+            continue
+        numbers.take()
+        key = spaced(call)
+        if key not in text:
+            raise Unchanged("the statement could not be taken apart")
+        text = text.replace(key, f"{Prefix.SECTION_LOOP}{numbers.taken}", 1)
+        written = _Written([*written.lines, *reduced.lines], [*written.variables, *reduced.variables],
+                           [*written.declarations, *reduced.declarations], [*written.loops, *reduced.loops])
+    assignment = Fortran2003.Assignment_Stmt(text) if written.lines else statement
+    target = assignment.items[0]
+    sections: list[Base] = []
+    if kind_of(target) == "Part_Ref" and any(kind_of(item) == "Subscript_Triplet" for item in subscripts_of(target)):
+        sections.append(target)
+        sections += [item for item in walk(assignment.items[2])
+                     if kind_of(item) == "Part_Ref" and any(kind_of(sub) == "Subscript_Triplet"
+                                                            for sub in subscripts_of(item))]
+    partial = [item for item in sections if any(kind_of(sub) == "Subscript_Triplet" and any(sub.items)
+                                                for sub in subscripts_of(item))]
+    if partial and _runs_long(partial, names):
+        made = loop_nest(assignment, names, numbers.take(), indent, prefix=Prefix.SECTION_LOOP)
+        if made is None:
+            raise Unchanged("it assigns no array of this file")
+        return _Written([*written.lines, *made.lines], [*written.variables, *made.variables], written.declarations,
+                        [*written.loops, "assignment"])
+    if not written.lines:
+        return None
+    return _Written([*written.lines, *wrapped(text, indent)], *written[1:])
+
+
+def _in_nest(node: Base, top: Base) -> bool:
+    """Whether a statement stands in a loop below ``top`` that may be a nest: no loop around it calls anything."""
+    loops = []
+    above = node.parent
+    while above is not None and above is not top:
+        if kind_of(above) == LOOP:
+            loops.append(above)
+        above = above.parent
+    return bool(loops) and not any(kind_of(item) == "Call_Stmt" for item in walk(loops[-1]))
+
+
+def lower_section_operations(text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+                             ) -> tuple[str, list[SectionOperationRecord]]:
+    """Write the array operations of run-time extent in the nests of the selected procedures as the loops they are.
+
+    The front end takes a section in a nest only where its extent is a
+    constant it knows: ``sum(w(i-1:i+1))`` is the sum of three elements. One
+    that runs over what the run decides cannot be, nor COUNT, ANY and ALL of
+    any extent. In the body of a loop, an assignment such as::
+
+        rate = rate + sum(a(:,k)) * dz(k)
+
+    gets the loops that compute its reduction into a scalar before it, which
+    add the elements in the order of the array, as GNU Fortran does::
+
+        fort_aop1 = 0
+        do fort_aop1_1 = lbound(a,1), ubound(a,1)
+          fort_aop1 = fort_aop1 + (a(fort_aop1_1, k))
+        end do
+        rate = rate + fort_aop1 * dz(k)
+
+    SUM (with MASK), DOT_PRODUCT, COUNT, ANY and ALL of expressions that
+    combine sections element by element are written so, a SPREAD of a
+    section along a constant dimension among them. An array assignment of
+    run-time extent becomes the loops it stands for (see ``loop_nest``).
+    The assignments outside loops, and in loops that run around nests or
+    call procedures, are host code or those of ``lower_array_statements``. ``procedures`` are ``module::name``
+    values or globs, as in a selection; ``sources`` are the texts of the
+    project's other sources. Returns the new text and a record per statement
+    that holds such an operation: the ``loops`` it became, or the ``reason``
+    it stays as it is.
+    """
+    selected = Selected.of(procedures)
+    if not selected.may_hold(text):
+        return text, []
+    lines = text.splitlines(keepends=True)
+    edits: list[Edit] = []
+    records: list[SectionOperationRecord] = []
+    numbers = Numbered(Prefix.SECTION_LOOP)
+    modules = Modules(text, sources)
+    for scope in selected.within(parse_fortran(text)):
+        execution = part_of(scope.node, "Execution_Part")
+        if execution is None:
+            continue
+        names = Names(scope, modules)
+        outside = {id(item) for found in _assignments(execution.content) for item in (found[0], found[2])}
+        integers: list[str] = []
+        declarations: list[str] = []
+        for node in walk(execution):
+            kind = kind_of(node)
+            condition, statement = (node.items[0], node.items[1]) if kind == "If_Stmt" else (None, node)
+            # A statement of its own: not the action of a one-line IF (taken with it), WHERE or FORALL.
+            if kind_of(statement) != "Assignment_Stmt" or getattr(node, "item", None) is None \
+                    or id(node) in outside or not _in_nest(node, execution):
+                continue
+            first, last = line_span(node)
+            indent = indent_of(lines[first - 1])
+            taken = numbers.taken
+            try:
+                written = _section_statement(statement, names, numbers,
+                                             indent + (INDENT if condition is not None else ""))
+                if written is not None and (getattr(node.item, "label", None) is not None
+                                            or shares_lines(lines[first - 1:last])):
+                    raise Unchanged("it is labelled or shares its line with another statement")
+            except Unchanged as reason:
+                numbers.taken = taken
+                if _outermost_reductions(statement.items[2]) or any(
+                        kind_of(item) == "Subscript_Triplet" and any(item.items) for item in walk(statement)):
+                    records.append({"procedure": scope.qualified, "line": first, "reason": str(reason)})
+                continue
+            if written is None:
+                continue
+            body = written.lines
+            if condition is not None:
+                body = [*wrapped(f"if ({condition}) then", indent), *body, indent + "end if\n"]
+            edits.append(Edit(first, last, body))
+            integers += written.variables
+            declarations += written.declarations
+            records.append({"procedure": scope.qualified, "line": first, "loops": written.loops})
+        margin = heading_margin(scope.node, lines)
+        added = [*(wrapped("integer :: " + ", ".join(integers), margin) if integers else []),
+                 *(line for declaration in declarations for line in wrapped(declaration, margin))]
+        if added:
+            edits.append(Edit.after(declarations_end(scope.node), added))
     return "".join(apply_edits(lines, edits)), records

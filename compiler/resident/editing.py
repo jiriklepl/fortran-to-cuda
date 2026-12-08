@@ -39,6 +39,8 @@ class Prefix:
 
     # The loop variables of the nest that an array assignment becomes, and of one that names a private array.
     ARRAY_NEST = "fort_arr"
+    # The loops, and the value of a reduction, that an array operation of run-time extent in a nest becomes.
+    SECTION_LOOP = "fort_aop"
     PRIVATE_NEST = "fort_prv"
     # The variable that takes a bound of a private array at the start of a call.
     PRIVATE_BOUND = "fort_prvb"

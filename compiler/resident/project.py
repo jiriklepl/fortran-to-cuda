@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, NotRequired, TypedDict
 
 from compiler.frontend.syntax import parse_fortran
-from compiler.resident.array_statements import lower_array_statements
+from compiler.resident.array_statements import lower_array_statements, lower_section_operations
 from compiler.resident.associations import expand_associations
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
 from compiler.resident.configure import configure_sources
@@ -127,6 +127,7 @@ class PreparedProject(TypedDict):
     audit: list[AuditFinding]
     inlined: list[InlineRecord]
     helpers: list[dict[str, Any]]
+    section_operations: list[dict[str, Any]]
     array_statements: list[dict[str, Any]]
     reductions: list[dict[str, Any]]
     element_sums: list[dict[str, Any]]
@@ -640,6 +641,7 @@ class PassRecords:
     private_arrays: list[dict[str, Any]]
     strips: list[dict[str, Any]]
     helpers: list[dict[str, Any]]
+    section_operations: list[dict[str, Any]]
     array_statements: list[dict[str, Any]]
     element_accumulators: list[dict[str, Any]]
     iteration_sums: list[dict[str, Any]]
@@ -691,6 +693,9 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> tuple[PassRecord
         record["callee"].rsplit("::", 1)[0] + "::" + record["version"] for record in helpers
         if "version" in record and record["callee"] in selected})))
     selected = selection.selected
+    # In a nest, the array operations of run-time extent become the loops they stand for.
+    section_operations = sources.each(lambda original, text: lower_section_operations(
+        text, selected, sources.others(original)))
     # Array assignments outside loops become the loop nests they stand for.
     # One of the kept automatic arrays has the shape its declaration gives it.
     shaped = {(record["procedure"], record["array"]) for record in automatic}
@@ -708,8 +713,8 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> tuple[PassRecord
     element_sums = sources.each(lambda _original, text: lower_element_sums(text, selected, unordered=unordered))
     # Nests that only accumulate scalars get a form whose partial results the device can store.
     reductions = sources.each(lambda _original, text: lower_reductions(text, selected, unordered=unordered))
-    return PassRecords(inlined, associations, automatic, private_arrays, strips, helpers, array_statements,
-                       element_accumulators, iteration_sums, element_sums, reductions), selection
+    return PassRecords(inlined, associations, automatic, private_arrays, strips, helpers, section_operations,
+                       array_statements, element_accumulators, iteration_sums, element_sums, reductions), selection
 
 
 def _without(records: Iterable[Mapping[str, Any]], keys: Collection[str]) -> list[dict[str, Any]]:
@@ -731,7 +736,10 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     arrays (see ``audit``); ``inlined``, the calls the selection asked to replace
     by the callee's statements, each ``inlined`` or with the ``reason`` it
     stays a call; ``helpers``, the rewrites of the procedures the selected ones
-    call (see ``compiler.resident.helpers``); ``array_statements``, the array
+    call (see ``compiler.resident.helpers``); ``section_operations``, the
+    statements of nests whose array operations of run-time extent became
+    loops, or the ``reason`` they stay (see ``lower_section_operations``);
+    ``array_statements``, the array
     assignments outside loops in
     the selected procedures, each ``lowered`` to its loop nest or with the
     ``reason`` it stays host code (see ``compiler.resident.array_statements``);
@@ -801,6 +809,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
               "selection": summary, "directives": directives, "audit": host.findings, "inlined": passes.inlined,
               "associations": _without(passes.associations, ()),
               "helpers": _without(passes.helpers, ()),
+              "section_operations": _without(passes.section_operations, ()),
               "array_statements": _without(passes.array_statements, {"tag", "arrays", "text"}),
               "reductions": _without(passes.reductions, {"tag"}),
               "element_sums": _without(passes.element_sums, ()),

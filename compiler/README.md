@@ -490,6 +490,20 @@ Forms beyond plain array loops that are supported in selected procedures:
   that does not compile runs on the host like the statement it came from,
   with the access to its arrays that any host statement gets.
 
+- **Array operations of run-time extent in nests.** The front end takes a
+  section in a nest where its extent is a constant it knows (`sum(w(i-1:i+1))`
+  is three terms). Where the run decides the extent, and for COUNT, ANY and
+  ALL of any extent, the preparation (`lower_section_operations` in
+  `compiler.resident.array_statements`) writes the operation as the loops it
+  stands for: `rate = rate + sum(a(:,k)) * dz(k)` gets, before it, a loop that
+  adds the elements of the section to a scalar in the order of the array, as
+  GNU Fortran does, and an array assignment of run-time extent becomes its
+  loops. SUM (also with MASK), DOT_PRODUCT, COUNT, ANY and ALL of expressions
+  that combine sections element by element are taken, a SPREAD of a section
+  along a constant dimension among them, in loops that call no procedure.
+  `prepared.json` lists the statements under `section_operations`, with the
+  `loops` they became or the `reason` they stay.
+
 - **Private arrays of run-time size.** A loop that works on a line of a field
   at a time often keeps a copy of the line in an array that its OpenMP
   directive makes private, such as `real :: tmp(-2:ubound(u,dir))`. An entry
