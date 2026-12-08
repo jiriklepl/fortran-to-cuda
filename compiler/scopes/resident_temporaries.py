@@ -17,8 +17,9 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.source_effects import Routine, SourceEffects
-from compiler.frontend.syntax import children_of, kind_of
+from compiler.frontend.syntax import children_of, index_of, kind_of
 from compiler.ir import CompilationError
+from compiler.scopes.reach import closure
 from compiler.scopes.resident_records import Temporary
 from compiler.scopes.resident_syntax import DO_CONSTRUCT
 from compiler.scopes.segments import statement_span
@@ -60,9 +61,8 @@ def _paired(allocations: Sequence[Base], deallocations: Sequence[Base]) -> bool:
         if kind_of(first) != "Allocate_Stmt" or kind_of(second) != "Deallocate_Stmt" \
                 or first.parent is not second.parent:
             return False
-        siblings = list(children_of(first.parent))
-        between = siblings[next(index for index, item in enumerate(siblings) if item is first) + 1:
-                           next(index for index, item in enumerate(siblings) if item is second)]
+        siblings = children_of(first.parent)
+        between = siblings[index_of(siblings, first) + 1:index_of(siblings, second)]
         if any(kind_of(item) in _BRANCHES for item in between) or _leaves(between):
             return False
     return True
@@ -158,14 +158,10 @@ def _temporaries(analysis: SourceEffects, routine: Routine, procedure: str) -> l
                       "deallocate": [list(statement_span(item)) for item in deallocations]})
     # Arrays that share a statement go together or not at all, through any chain of shared statements.
     kept = {item["name"].lower() for item in found}
-    changed = True
-    while changed:
-        changed = False
-        for kind in statements:
-            for name, mine in statements[kind].items():
-                partners = {other for other, theirs in statements[kind].items()
-                            if any(one is another for one in mine for another in theirs)}
-                if name in kept and not partners <= kept:
-                    kept -= partners
-                    changed = True
-    return [item for item in found if item["name"].lower() in kept]
+
+    def partners(name: str) -> list[str]:
+        """The arrays that share an ALLOCATE or a DEALLOCATE statement with an array, the array among them."""
+        return [other for listed in statements.values() for other, theirs in listed.items()
+                if any(one is another for one in listed.get(name, ()) for another in theirs)]
+
+    return [item for item in found if set(closure([item["name"].lower()], partners)) <= kept]

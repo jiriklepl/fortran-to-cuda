@@ -14,14 +14,13 @@ from fparser.two.Fortran2003 import Name, Part_Ref
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, PartRecord, Routine, Scope, SourceEffects
-from compiler.frontend.syntax import children_of, kind_of
+from compiler.frontend.syntax import ancestors, children_of, kind_of
 from compiler.scopes.numerical import NUMERIC_TYPES
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_syntax import (
     GENERATED,
     PLAIN,
     SUBSCRIPTS,
-    ancestors,
     assigned_scalars,
     other_names,
     spelling_of,

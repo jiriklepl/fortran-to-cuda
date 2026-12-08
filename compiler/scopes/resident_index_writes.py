@@ -10,10 +10,11 @@ from fparser.two.Fortran2003 import Assignment_Stmt, Name, Part_Ref
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Routine, SourceEffects
-from compiler.frontend.syntax import children_of, kind_of
+from compiler.frontend.syntax import ancestors, children_of, index_of, kind_of
 from compiler.scopes.resident_records import IndexRequirement
-from compiler.scopes.resident_syntax import DO_CONSTRUCT, ancestors, do_statement, loop_body, other_names, text_of
+from compiler.scopes.resident_syntax import DO_CONSTRUCT, do_statement, other_names, text_of
 from compiler.scopes.resident_uses import structure_fields
+from compiler.scopes.segments import loop_body
 
 
 class _Accesses(TypedDict):
@@ -132,7 +133,7 @@ def _forwarded(analysis: SourceEffects, routine: Routine, loop: Base, computed: 
     so the scalar is the same function of the iteration wherever the loop
     reads it after the assignment.
     """
-    body = loop_body(loop, comments=False)
+    body = loop_body(loop)
     written: set[str] = set()
     for statement in walk(loop, Assignment_Stmt):
         target = statement.items[0]
@@ -167,9 +168,7 @@ def _after(loop: Base, assignment: Base, reference: Base) -> bool:
     """Whether ``reference`` stands in a statement of the loop's body after ``assignment``."""
     node = next((item for item in chain((reference,), ancestors(reference)) if getattr(item, "parent", None) is loop),
                 None)
-    body = list(loop.content)
-    return node is not None and any(item is assignment for item in body[:next(
-        position for position, item in enumerate(body) if item is node)])
+    return node is not None and any(item is assignment for item in loop.content[:index_of(loop.content, node)])
 
 
 def _substituted(text: str, forwarded: Mapping[str, Base]) -> str:

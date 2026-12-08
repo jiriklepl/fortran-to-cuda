@@ -32,6 +32,7 @@ from compiler.scopes.numerical import (
     LOGICAL_TYPES,
     NUMERIC_TYPES,
     UNCERTAIN,
+    known_access,
 )
 from compiler.scopes.section_operations import expand_full_sections
 
@@ -223,11 +224,9 @@ class Rewriter:
             return _reference(names[array.root], self.indices(names[array.root], children_of(value.items[1]), owner))
         if kind_of(value) != "Data_Ref":
             return None
-        try:
-            access = component_access(self.analysis, source_scope_for(self.analysis, value, owner.scope), value)
-        except CompilationError:
-            return None
-        if not logical_field(access.binding) or access.binding.root not in captures or not access.indices:
+        access = known_access(self.analysis, source_scope_for(self.analysis, value, owner.scope), value)
+        if (access is None or not logical_field(access.binding) or access.binding.root not in captures
+                or not access.indices):
             return None
         name = names[access.binding.root]
         return _reference(name, self.indices(name, access.indices, owner))

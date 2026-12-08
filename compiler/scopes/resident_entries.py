@@ -44,10 +44,10 @@ from compiler.scopes.resident_followed import (
     stay_spans,
 )
 from compiler.scopes.resident_records import RetriedExport, Temporary
-from compiler.scopes.resident_temporaries import _paired, _temporaries
+from compiler.scopes.resident_temporaries import _temporaries
 
-__all__ = ["_BoundProcedures", "_paired", "_temporaries", "compile_resident_entries", "compile_resident_entry",
-           "compiling_pool", "export_resident_entries", "followed_procedures", "host_statement_id", "reached_procedures",
+__all__ = ["_BoundProcedures", "compile_resident_entries", "compile_resident_entry", "compiling_pool",
+           "export_resident_entries", "followed_procedures", "host_statement_id", "reached_procedures",
            "pass_scalars_by_value"]
 
 # A main program, or a procedure inside one, as a selection names it: the program is the first group.
@@ -55,6 +55,8 @@ _PROGRAM = re.compile(r"(\$program::[a-z][a-z0-9_]*)(?:::|$)")
 _PROGRAM_STATEMENT = re.compile(r"(?im)^[ \t]*program[ \t]+([a-z]\w*)")
 # The start of the issue by which the analysis keeps a main program from being exported.
 _PROGRAM_FRAME = "original program frame"
+# The characters that make a selection a glob pattern.
+_GLOB = "*?["
 
 
 def _programs(procedures: Iterable[str]) -> tuple[str, ...]:
@@ -151,28 +153,23 @@ def _callees_of(facts: ExportFacts, procedures: Iterable[str]) -> dict[str, list
 
 
 def _resolve_procedures(analysis: SourceEffects, procedures: Iterable[str] | None) -> list[str]:
+    """The procedures that names or glob patterns select, in their order, each once; all without ``procedures``."""
     available = sorted(analysis.routines)
     if procedures is None:
         return available
-    selected: list[str] = []
-    seen: set[str] = set()
+    selected: dict[str, None] = {}
     for spec in procedures:
         pattern = spec.lower()
-        if any(ch in pattern for ch in "*?["):
+        if any(character in pattern for character in _GLOB):
             matches = [name for name in available if fnmatchcase(name, pattern)]
             if not matches:
                 raise CompilationError("Resident procedure pattern matched no routines: " + spec)
-            for name in matches:
-                if name not in seen:
-                    seen.add(name)
-                    selected.append(name)
+        elif pattern in analysis.routines:
+            matches = [pattern]
         else:
-            if pattern not in analysis.routines:
-                raise CompilationError("Resident procedure is unavailable: " + spec)
-            if pattern not in seen:
-                seen.add(pattern)
-                selected.append(pattern)
-    return selected
+            raise CompilationError("Resident procedure is unavailable: " + spec)
+        selected.update(dict.fromkeys(matches))
+    return list(selected)
 
 
 def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | None, directory: Path, *,

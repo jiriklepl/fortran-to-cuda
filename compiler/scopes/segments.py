@@ -7,7 +7,6 @@ mode-bearing workers and public planning interface.
 
 from __future__ import annotations
 
-import copy
 import re
 from collections.abc import Iterable, Sequence
 
@@ -25,18 +24,16 @@ _UNBROKEN = 5
 # How an OpenMP directive line starts.
 _OPENMP = "!$omp"
 
-# The constructs whose statements are gone into, by what goes into them: the search for the comments and
-# directives that the parser puts inside the construct they stand ahead of, the check that a selection takes
-# OpenMP groups whole, and the search for what stands beside, before and after a selection.
-PREFIXED_CONSTRUCTS = frozenset({"Block_Nonlabel_Do_Construct", "If_Construct", "Associate_Construct"})
+# The constructs whose statements are gone into, by what goes into them: the check that a selection takes OpenMP
+# groups whole, and the search for what stands beside, before and after a selection.
 GROUP_CONSTRUCTS = frozenset({"If_Construct", "Associate_Construct"})
 SEQUENCE_CONSTRUCTS = frozenset({"If_Construct", "Associate_Construct", "Block_Construct",
                                  "Block_Nonlabel_Do_Construct"})
 # The statements that open the branches of an IF construct, and those with the one that ends it.
 IF_BRANCHES = frozenset({"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt"})
 IF_PARTS = IF_BRANCHES | {"End_If_Stmt"}
-# What a DO construct holds besides the statements of its body.
-_LOOP_FRAME = frozenset({"Nonlabel_Do_Stmt", "End_Do_Stmt", "Comment"})
+# The statements of a DO construct that open and close it.
+_LOOP_FRAME = frozenset({"Nonlabel_Do_Stmt", "End_Do_Stmt"})
 
 
 def fortran_lines(lines: Iterable[str]) -> list[str]:
@@ -140,25 +137,12 @@ def is_residency_directive(node: Base) -> bool:
 
 
 def grouped_nodes(nodes: Sequence[Base]) -> list[Group]:
-    """Keep whole joined groups as one native scheduling operation."""
-    expanded: list[Base] = []
-    for node in nodes:
-        if kind_of(node) in PREFIXED_CONSTRUCTS:
-            prefix: list[Base] = []
-            for item in node.content:
-                if kind_of(item) != "Comment":
-                    break
-                prefix.append(item)
-            if prefix:
-                # fparser attaches directives before the DO header to its
-                # construct. Their source positions precede the loop, so expose
-                # them to the group parser without mutating the original AST.
-                clone = copy.copy(node)
-                clone.content = list(node.content[len(prefix):])
-                expanded += [*prefix, clone]
-                continue
-        expanded.append(node)
-    nodes = expanded
+    """Keep whole joined groups as one native scheduling operation.
+
+    The comments and directives ahead of a construct stand beside it: the
+    analysis takes them out of the construct that fparser puts them in
+    (``source_effects._attach_execution_directives``).
+    """
     result: list[Group] = []
     index = 0
     while index < len(nodes):
@@ -199,9 +183,10 @@ def grouped_nodes(nodes: Sequence[Base]) -> list[Group]:
     return result
 
 
-def loop_body(loop: Base) -> tuple[Base, ...]:
-    """The statements and constructs of the body of a DO construct."""
-    return tuple(child for child in children_of(loop) if kind_of(child) not in _LOOP_FRAME)
+def loop_body(loop: Base, *, comments: bool = False) -> list[Base]:
+    """The statements and constructs of the body of a DO construct, and with ``comments`` its comments."""
+    return [child for child in children_of(loop)
+            if kind_of(child) not in _LOOP_FRAME and (comments or kind_of(child) != "Comment")]
 
 
 def loop_iterator(node: Base) -> tuple[str, tuple[Base, ...]]:
@@ -234,3 +219,10 @@ class Spans:
         if known is None or known[0] is not node:
             known = self._known[id(node)] = (node, statement_span(node))
         return known[1]
+
+    def optional(self, node: Base) -> tuple[int, int] | None:
+        """The span of a node, or None for one that has no source lines."""
+        try:
+            return self(node)
+        except CompilationError:
+            return None

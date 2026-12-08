@@ -153,12 +153,9 @@ class Rejection(TypedDict, total=False):
     runs: str
 
 
-class EntryRegion(TypedDict):
-    """Nests exported as one entry: what ``RegionExtraction.public`` reports and what the export adds."""
+class RegionRecord(TypedDict):
+    """A region as its extraction reports it (``RegionExtraction.public``)."""
 
-    procedure: str
-    source: str
-    input_path: str
     source_identity: str
     entry: str
     first_line: int
@@ -170,6 +167,14 @@ class EntryRegion(TypedDict):
     final_iterators: list[str]
     evaluated: NotRequired[dict[str, str]]
     valued: NotRequired[list[str]]
+
+
+class EntryRegion(RegionRecord):
+    """Nests exported as one entry: what ``RegionExtraction.public`` reports and what the export adds."""
+
+    procedure: str
+    source: str
+    input_path: str
     source_loop_spans: LineSpans
     structures: list[Structure]
     injective: list[IndexRequirement]

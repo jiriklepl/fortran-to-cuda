@@ -111,3 +111,37 @@ end module
     result = export_resident_entries([source], ["sized::step"], tmp_path / "entries")
     assert not result["entries"]
     assert result["rejected"][0]["reason"] == "an assumed-size array has no extent to keep on the device: a"
+
+
+def test_comments_and_directives_ahead_of_a_loop_stand_beside_it(tmp_path):
+    # fparser puts what stands ahead of a construct into it; the entry of the loop starts at its DO statement, and
+    # an OpenMP group, with its directives, is the work of a team.
+    source = tmp_path / "input.f90"
+    source.write_text("""module grouped
+contains
+subroutine step(a,b,n,flag)
+real(8),intent(inout)::a(:),b(:)
+integer,intent(in)::n
+logical,intent(in)::flag
+integer::i
+if(flag) then
+! the first sweep
+!$omp parallel do
+do i=1,n
+a(i)=a(i)+1
+enddo
+!$omp end parallel do
+! the second sweep
+do i=1,n
+b(i)=b(i)*2
+enddo
+endif
+end subroutine
+end module
+""")
+    result = export_resident_entries([source], ["grouped::step"], tmp_path / "entries")
+    entry, = result["entries"]
+    assert entry["source_loop_spans"] == [[16, 18]]
+    rejected, = result["rejected"]
+    assert (rejected["first_line"], rejected["last_line"]) == (10, 14)
+    assert rejected["reason"] == "inline OpenMP association requires its complete original source region"

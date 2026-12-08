@@ -4,7 +4,7 @@ from fparser.two.utils import walk
 
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.scopes.resident_entries import _paired
+from compiler.scopes.resident_temporaries import _paired
 from compiler.tests.resident_application_support import required_fortran
 
 SOURCE = """module smooth

@@ -14,7 +14,7 @@ from fparser.two.Fortran2003 import Call_Stmt, Name, Part_Ref
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
-from compiler.frontend.syntax import kind_of
+from compiler.frontend.syntax import index_of, kind_of
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import NUMERIC_TYPES, Parameter, resource_binding
 from compiler.scopes.regions import host_only
@@ -199,8 +199,8 @@ class DecidedBranches:
             if kind_of(above) == "If_Stmt" and below is above.items[1]:
                 header = above
             elif kind_of(above) == "If_Construct" and kind_of(below) not in self._HEADERS:
-                place = next(index for index, item in enumerate(above.content) if item is below)
-                header = next(item for item in reversed(above.content[:place]) if kind_of(item) in self._HEADERS)
+                header = next(item for item in reversed(above.content[:index_of(above.content, below)])
+                              if kind_of(item) in self._HEADERS)
             if header is not None and self.branch(header) is not None:
                 return header
             below, above = above, getattr(above, "parent", None)

@@ -615,11 +615,7 @@ def _precise_block(arrays: Sequence[Mapping[str, Any]], touched: _Touched, throu
     body += calls("observe", [*touched.read, *touched.write]) if unheld else \
         calls("observe", touched.read) + calls("host_modify", touched.write)
     for item in fields:
-        objects, member = item["object"], item["name"].split("%", 1)[1]
-        body += [f"{margin}  if ({flag(item)}) then",
-                 f"{margin}    if (size({objects}) > 0) call resident%observe_field("
-                 f"c_loc({objects}(lbound({objects}, 1))%{member}), size({objects}))",
-                 f"{margin}  end if"]
+        body += _field_observed(margin + "  ", flag(item), item["object"], item["name"].split("%", 1)[1])
     body += _lists_observed(through, margin + "  ")
     body += [] if opening else [ORIGINAL]
     body += calls("host_modify", touched.write) if unheld else []
@@ -681,6 +677,14 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str]) -> str | 
     return "\n".join(_inside_condition(condition, body) if inner else body) + "\n"
 
 
+def _field_observed(margin: str, condition: str, objects: str, member: str) -> list[str]:
+    """Bring a field of the elements of an array of derived type up to date where ``condition`` holds."""
+    return [f"{margin}if ({condition}) then",
+            f"{margin}  if (size({objects}) > 0) call resident%observe_field("
+            f"c_loc({objects}(lbound({objects}, 1))%{member}), size({objects}))",
+            f"{margin}end if"]
+
+
 def _lists_observed(through: Iterable[Mapping[str, Any]], margin: str) -> list[str]:
     """Bring up to date the fields that statements read through the lists of a table (``through_tables``).
 
@@ -695,11 +699,7 @@ def _lists_observed(through: Iterable[Mapping[str, Any]], margin: str) -> list[s
         lines += [f"{margin}if ({_HOST}) then",
                   *(f"{margin}do {name} = lbound({item['table']}, {axis}), ubound({item['table']}, {axis})"
                     for axis, name in reversed(list(enumerate(axes, 1)))),
-                  f"{margin}  if ({item['exists']}({one})) then",
-                  f"{margin}    if (size({one}) > 0) call resident%observe_field("
-                  f"c_loc({one}(lbound({one}, 1))%{item['field']}), "
-                  f"size({one}))",
-                  f"{margin}  end if",
+                  *_field_observed(margin + "  ", f"{item['exists']}({one})", one, item["field"]),
                   *(f"{margin}end do" for _name in axes),
                   f"{margin}end if"]
     return lines

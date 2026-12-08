@@ -10,19 +10,21 @@ import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fparser.two.Fortran2003 import Call_Stmt, Data_Ref, Name, Part_Ref
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.component_bindings import ComponentAccess, component_access
+from compiler.frontend.component_bindings import ComponentAccess
 from compiler.frontend.source_effects import Binding, PartRecord
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
-from compiler.scopes.region_context import Summary, original_region_context
+from compiler.scopes.numerical import known_access
+from compiler.scopes.reach import closure
+from compiler.scopes.region_context import original_region_context
 from compiler.scopes.regions import extract_region
 from compiler.scopes.resident_calls import callees
-from compiler.scopes.resident_facts import ExportFacts
+from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
 from compiler.scopes.resident_followed import HostRecord
 from compiler.scopes.resident_index_writes import indirect_writes
 from compiler.scopes.resident_loops import around_nests, holds_entries, host_stated, parts_of_nests, runs_condition
@@ -35,6 +37,7 @@ from compiler.scopes.resident_records import (
     HostUses,
     LineSpans,
     ModuleImport,
+    RegionRecord,
     Rejection,
     ResourceRecord,
     Structure,
@@ -46,7 +49,6 @@ from compiler.scopes.resident_syntax import (
     EXISTS,
     OPAQUE,
     do_statement,
-    loop_body,
     module_alias,
     short_id,
     text_of,
@@ -74,12 +76,10 @@ from compiler.scopes.resident_values import (
     readable_scalar,
     under_conditions,
 )
-from compiler.scopes.segments import Group, Spans, directive, grouped_nodes, is_residency_directive
+from compiler.scopes.segments import Group, Spans, directive, grouped_nodes, is_residency_directive, loop_body
 
 if TYPE_CHECKING:
     from compiler.scopes.regions import RegionExtraction
-
-_T = TypeVar("_T")
 
 # The most characters of host statements that their record quotes, and what stands for the rest.
 _QUOTED_LENGTH = 240
@@ -195,13 +195,6 @@ class ExportSetting:
     groups: dict[tuple[str, int, int], _Group] = field(default_factory=lambda: {})
 
 
-class _Kept(NamedTuple):
-    """Nodes and the answer to a question about them."""
-
-    nodes: tuple[Base, ...]
-    answer: Any
-
-
 @dataclass
 class _Group:
     """Nests that are tried as one entry, with what every attempt at them shares."""
@@ -232,7 +225,7 @@ class _Extract:
 
     extracted: RegionExtraction
     path: Path
-    public: dict[str, Any]
+    public: RegionRecord
     imports: list[ModuleImport]
     # The constants evaluated at the call, by resource.
     evaluated: dict[str, str]
@@ -248,9 +241,8 @@ class _ProcedureScan:
         self.launching, self.asking = setting.launching, setting.asking
         self.found = Exported()
         self.spans = Spans()
-        self._kept: dict[tuple[str, tuple[int, ...]], _Kept] = {}
-        # The changes that stand in the procedure's tree while nests are exported, if any do.
-        self._edits: TreeEdits | None = None
+        # Answers about nodes of the tree as the source has it.
+        self._answers = NodeAnswers()
 
     def run(self) -> Exported:
         self.scan(tuple(children_of(self.routine.execution)))
@@ -260,56 +252,33 @@ class _ProcedureScan:
         """Record what becomes of loop nests that stand next to each other among the statements ``sequence``."""
         raise NotImplementedError
 
-    def records_host(self, outer: Outer) -> bool:
-        """Whether host statements under the loops of ``outer`` are recorded."""
-        return True
-
-    def _once(self, question: str, nodes: Sequence[Base], answer: Callable[[], _T]) -> _T:
-        """The answer to a question about nodes, worked out once for the tree as the source has it.
-
-        While stand-ins are in the tree, nothing is kept and nothing kept is
-        used: the answer is for the tree as it stands.
-        """
-        if self._edits is not None and self._edits.pending:
-            return answer()
-        key = question, tuple(id(node) for node in nodes)
-        known = self._kept.get(key)
-        if known is None:
-            known = self._kept[key] = _Kept(tuple(nodes), answer())
-        return known.answer
-
     def _array_uses(self, nodes: Sequence[Base]) -> ArrayUses:
-        return self._once("array uses", nodes, lambda: array_uses(self.facts, self.routine, nodes))
+        return self._answers("array uses", nodes, lambda: array_uses(self.facts, self.routine, nodes))
 
     def _runs(self, nodes: Sequence[Base]) -> str | None:
-        return self._once("runs", nodes, lambda: runs_condition(self.analysis, self.routine, nodes))
+        return self._answers("runs", nodes, lambda: runs_condition(self.analysis, self.routine, nodes))
 
     def _structure_fields(self, node: Base) -> dict[str, ComponentAccess]:
-        return self._once("structure fields", (node,),
-                          lambda: structure_fields(self.analysis, self.routine.scope, node))
+        return self._answers("structure fields", (node,),
+                             lambda: structure_fields(self.analysis, self.routine.scope, node))
 
     def within(self, loop: Base, outer: Outer) -> None:
         """Look at what stands in a loop that the host runs: its DO statement, and its body in its own right."""
         self.host((do_statement(loop),), False, outer)
-        self.scan(tuple(loop_body(loop)), outer)
+        self.scan(tuple(loop_body(loop, comments=True)), outer)
 
     def _reached_by(self, calls: Iterable[str]) -> dict[str, Binding]:
         """Every array that a host procedure behind ``calls``, or one it calls, touches without being handed it."""
-        found: dict[str, Binding] = {}
-        pending = sorted(calls)
-        seen: set[str] = set()
-        while pending:
-            name = pending.pop()
-            record = self.setting.host_procedure(name) if name not in seen else None
-            seen.add(name)
-            if record is None:
-                continue
-            pending += record["calls"]
-            for root, item in record["outside"].items():
-                # A variable of another procedure is that procedure's business.
-                if item["host"] is None or (self.procedure + "::").startswith(item["host"] + "::"):
-                    found[root] = item["binding"]
-        return found
+        records = [record for name in closure(sorted(calls), self._host_calls)
+                   if (record := self.setting.host_procedure(name)) is not None]
+        # A variable of another procedure is that procedure's business.
+        return {root: item["binding"] for record in records for root, item in record["outside"].items()
+                if item["host"] is None or (self.procedure + "::").startswith(item["host"] + "::")}
+
+    def _host_calls(self, name: str) -> list[str]:
+        """What a host procedure calls; nothing for any other."""
+        record = self.setting.host_procedure(name)
+        return record["calls"] if record is not None else []
 
     def _reached_item(self, root: str, binding: Binding, arrays: Mapping[str, Binding]) -> ArrayItem:
         """The record of an array that called host procedures reach, with the name it has in this procedure.
@@ -368,8 +337,6 @@ class _ProcedureScan:
 
     def host(self, nodes: Sequence[Base], acknowledged: bool, outer: Outer = ()) -> None:
         """Record host code that touches arrays: it runs beside entries that may hold newer values."""
-        if not self.records_host(outer):
-            return
         used = self.uses(nodes)
         if used["arrays"] or used.get("reached") or used.get("opaque") or used.get("through") or used.get("inside"):
             first = min(self.spans(node)[0] for node in nodes)
@@ -438,8 +405,6 @@ class _SelectedProcedure(_ProcedureScan):
 
     def __init__(self, setting: ExportSetting, procedure: str) -> None:
         super().__init__(setting, procedure)
-        # What the nests before and after a region leave and need, kept by ``original_region_context``.
-        self.context: dict[int, Summary] = {}
         self.handed = handed_parts(self.facts, self.routine)
 
     def nests(self, nodes: Sequence[Base], sequence: Sequence[Base], outer: Outer = ()) -> None:
@@ -521,7 +486,7 @@ class _SelectedProcedure(_ProcedureScan):
         nodes = group.nodes
         fixed = self._fixed(group)
         sectioned = self._sectioned(group) if parts else {}
-        edits = self._edits = TreeEdits(self.routine)
+        edits = TreeEdits(self.routine)
         values = as_values(edits, self.analysis, self.routine, fixed)
         sections = as_sections(edits, self.analysis, self.routine, sectioned)
         decided = DecidedBranches(self.facts, self.routine, group.selected, self.launching)
@@ -555,7 +520,7 @@ class _SelectedProcedure(_ProcedureScan):
         array of which the entry was to bind a part (``sectioned``).
         """
         selected = group.selected
-        surroundings = original_region_context(self.routine, selected, self.context)
+        surroundings = original_region_context(self.routine, selected, self.spans)
         extracted = extract_region(self.analysis, self.routine, selected,
                                    preceding=surroundings.preceding, following=surroundings.following,
                                    cyclic_following=surroundings.cyclic_following, spans=self.spans)
@@ -593,10 +558,7 @@ class _SelectedProcedure(_ProcedureScan):
         # An array that one object holds as a component: host code may reach it through any object of
         # the type, by whatever way.
         for reference in (item for node in selected for item in walk(node, Data_Ref)):
-            try:
-                access = component_access(self.analysis, self.routine.scope, reference)
-            except CompilationError:
-                continue
+            access = known_access(self.analysis, self.routine.scope, reference)
             if access is not None and access.binding.root in records and access.binding.rank \
                     and "element_field" not in access.binding.attributes:
                 for name, whole in fields_reached(self.analysis, self.routine, reference):

@@ -8,10 +8,8 @@ cannot be followed counts as reading everything it names.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field
-from typing import NamedTuple
 
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base, walk
@@ -293,48 +291,3 @@ def exposed_array_reads(analysis: SourceEffects, routine: Routine, nodes: Iterab
         else:
             incoming |= reads(node) - defined
     return incoming, defined
-
-
-class _Reads(NamedTuple):
-    """What one statement may read before it defines it, and what it defines whichever way it runs."""
-
-    # The statement itself, so that no other node takes its identity.
-    node: Base
-    exposed: set[str]
-    defined: set[str]
-
-
-@dataclass
-class FollowingReads:
-    """What the statements of a procedure may read, kept for each statement by its identity.
-
-    What a sequence of statements reads before it sets it follows from the
-    same of each statement, so a statement is looked at once however many
-    regions it stands after. That holds while the statement stays as it is:
-    these are asked only about statements outside the region at hand.
-    """
-
-    scalars: dict[int, _Reads] = field(default_factory=lambda: {})
-    arrays: dict[int, _Reads] = field(default_factory=lambda: {})
-
-    def upward_reads(self, analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> set[str]:
-        """``upward_reads`` of the statements."""
-        return _joined(self.scalars, nodes, lambda node: exposed_reads(analysis, routine, (node,)))
-
-    def upward_array_reads(self, analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> set[str]:
-        """``upward_array_reads`` of the statements."""
-        return _joined(self.arrays, nodes, lambda node: exposed_array_reads(analysis, routine, (node,)))
-
-
-def _joined(known: dict[int, _Reads], nodes: Iterable[Base],
-            exposed: Callable[[Base], tuple[set[str], set[str]]]) -> set[str]:
-    """What statements read before they define it, one after the other, from what each of them does."""
-    reads: set[str] = set()
-    defined: set[str] = set()
-    for node in nodes:
-        own = known.get(id(node))
-        if own is None:
-            own = known[id(node)] = _Reads(node, *exposed(node))
-        reads |= own.exposed - defined
-        defined |= own.defined
-    return reads

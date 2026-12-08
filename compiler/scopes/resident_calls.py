@@ -16,60 +16,9 @@ from compiler.frontend.component_bindings import member_of
 from compiler.frontend.source_effects import Routine, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
-from compiler.scopes.resident_facts import BoundProcedures, CallSite, ExportFacts
+from compiler.scopes.reach import closure, inverse
+from compiler.scopes.resident_facts import CallSite, ExportFacts
 from compiler.scopes.resident_syntax import DERIVED_TYPE, FUNCTION_NAMES
-
-
-def _bound(facts: ExportFacts) -> BoundProcedures:
-    """What the derived types of the sources bind (``_bound_procedures``), worked out once."""
-    if facts.bound_procedures is None:
-        facts.bound_procedures = _bound_procedures(facts.analysis)
-    return facts.bound_procedures
-
-
-def _bound_procedures(analysis: SourceEffects) -> BoundProcedures:
-    """The procedures the derived types of the sources bind, by type and binding name, and each type's parent.
-
-    A type and a binding name map to the procedures bound under the name in
-    types of that name, each with whether the object is passed as its first
-    argument, or to None when one of them is not known here (bound to a
-    procedure of another module, or with a PASS attribute that names another
-    argument). A generic binding stands for its specific ones, which
-    ``bound_targets`` resolves.
-    """
-    found: dict[tuple[str, str], set[tuple[str, bool]] | None] = {}
-    generics: dict[tuple[str, str], set[str]] = {}
-    parents: dict[str, set[str]] = {}
-    for module, scope in analysis.modules.items():
-        for definition in walk(scope.node):
-            if kind_of(definition) != "Derived_Type_Def":
-                continue
-            header = definition.content[0]
-            owner = str(header.items[1]).lower()
-            extended = re.search(r"\bextends\s*\(\s*(\w+)\s*\)", str(header.items[0] or "").lower())
-            if extended:
-                parents.setdefault(owner, set()).add(extended[1])
-            for binding in walk(definition):
-                if kind_of(binding) == "Generic_Binding":
-                    names = binding.items[2]
-                    generics.setdefault((owner, str(binding.items[1]).lower()), set()).update(
-                        str(item).lower() for item in (children_of(names) if kind_of(names) != "Name" else (names,)))
-                    continue
-                if kind_of(binding) != "Specific_Binding":
-                    continue
-                key = owner, str(binding.items[3]).lower()
-                attributes = {item.split("(")[0].strip() for item in str(binding.items[1] or "").lower().split(",")}
-                if "deferred" in attributes:
-                    # Its implementations are the bindings of the same name in the extending types.
-                    found.setdefault(key, set())
-                    continue
-                procedure = module + "::" + str(binding.items[4] or binding.items[3]).lower()
-                known = procedure in analysis.routines or procedure in analysis.numerical_helpers
-                if not known or "pass" in attributes or found.get(key, set()) is None:
-                    found[key] = None
-                else:
-                    found.setdefault(key, set()).add((procedure, "nopass" not in attributes))
-    return {"specific": found, "generic": generics, "parents": parents}
 
 
 def bound_targets(facts: ExportFacts, declared: str | None, name: str) -> set[tuple[str, bool]] | None:
@@ -80,38 +29,24 @@ def bound_targets(facts: ExportFacts, declared: str | None, name: str) -> set[tu
     anew. With no declared type (the object is a component, say) every type of
     the sources counts. That is more than the call reaches and never less.
     """
-    bound = _bound(facts)
+    bound = facts.bound_procedures
     owners = {owner for owner, _name in (*bound["specific"], *bound["generic"])}
     if declared is not None:
-        family: set[str] = set()
-        pending = [declared]
-        while pending:
-            owner = pending.pop()
-            if owner not in family:
-                family.add(owner)
-                pending += bound["parents"].get(owner, ())
-        pending = [declared]
-        while pending:
-            owner = pending.pop()
-            children = [child for child, above in bound["parents"].items() if owner in above and child not in family]
-            family.update(children)
-            pending += children
-        owners &= family
-    targets: set[tuple[str, bool]] = set()
-    names = [name]
-    seen: set[str] = set()
-    while names:
-        current = names.pop()
-        if current in seen:
-            continue
-        seen.add(current)
-        for owner in owners:
-            names += bound["generic"].get((owner, current), ())
-            specific = bound["specific"].get((owner, current), set())
-            if specific is None:
-                return None
-            targets |= specific
-    return targets
+        parents = bound["parents"]
+        extended = set(closure([declared], lambda owner: parents.get(owner, ())))
+        children = inverse(parents)
+        owners &= extended | set(closure([declared], lambda owner: children.get(owner, set()) - extended))
+    names = closure([name], lambda current: [generic for owner in owners
+                                             for generic in bound["generic"].get((owner, current), ())])
+    specific = [bound["specific"].get((owner, current), set()) for current in names for owner in owners]
+    if None in specific:
+        return None
+    return {target for found in specific if found is not None for target in found}
+
+
+def procedure_of(analysis: SourceEffects, name: str | None) -> Routine | None:
+    """The procedure of the sources of a qualified name, if it is one."""
+    return analysis.routines.get(name) or analysis.numerical_helpers.get(name) if name is not None else None
 
 
 def may_be_ours(facts: ExportFacts, routine: Routine, name: str) -> bool:
@@ -121,9 +56,6 @@ def may_be_ours(facts: ExportFacts, routine: Routine, name: str) -> bool:
     the sources define a procedure of that name; else it is an intrinsic or a
     library's, which sees no array it is not handed.
     """
-    if facts.procedure_names is None:
-        analysis = facts.analysis
-        facts.procedure_names = {key.rsplit("::", 1)[-1] for key in (*analysis.routines, *analysis.numerical_helpers)}
     return name in routine.scope.procedure_arguments or name in facts.procedure_names
 
 
@@ -198,19 +130,12 @@ def object_type(analysis: SourceEffects, routine: Routine, designator: Base) -> 
     return found[1] if found else None
 
 
-def callees(facts: ExportFacts, routine: Routine, call: Base, *, kept: bool = True) -> list[str]:
+def callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:
     """The procedures of the sources that a CALL statement or a function reference may reach, where known.
 
-    The answer is kept with the node. Where the tree holds stand-ins the
-    question is asked without ``kept``: of the node as it stands, and for
-    that time only.
+    The answer is kept with the node.
     """
-    if not kept:
-        return _callees(facts, routine, call)
-    known = facts.callees.get(id(call))
-    if known is None or known.node is not call:
-        known = facts.callees[id(call)] = CallSite(call, _callees(facts, routine, call))
-    return known.names
+    return facts.answers("callees", (call,), lambda: _callees(facts, routine, call))
 
 
 def call_sites(facts: ExportFacts, routine: Routine) -> list[CallSite]:
@@ -222,6 +147,15 @@ def call_sites(facts: ExportFacts, routine: Routine) -> list[CallSite]:
             for call in walk(routine.execution, (Call_Stmt, Part_Ref, Function_Reference, Structure_Constructor))
             if kind_of(call) == "Call_Stmt" or kind_of(call.items[0]) in {"Procedure_Designator", *FUNCTION_NAMES}]
     return known
+
+
+def called(facts: ExportFacts, name: str) -> list[str]:
+    """What a procedure calls or references, by whatever call, in the order of its statements; none for a name
+    without statements of the sources."""
+    routine = facts.analysis.routines.get(name)
+    if routine is None or routine.execution is None:
+        return []
+    return [callee for site in call_sites(facts, routine) for callee in site.names]
 
 
 def _callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:

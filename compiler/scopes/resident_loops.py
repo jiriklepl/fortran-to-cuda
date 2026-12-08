@@ -6,7 +6,7 @@ or one piece of host code.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 
 from fparser.two.Fortran2003 import Assignment_Stmt, Call_Stmt, Data_Ref, Name, Part_Ref
 from fparser.two.utils import Base, walk
@@ -16,30 +16,20 @@ from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
 from compiler.scopes.resident_calls import callees
-from compiler.scopes.resident_facts import ExportFacts, LoopAnswer
+from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_parts import fixed_sections, handed_parts, is_handed, whole_part
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     SUBSCRIPTS,
     counted_loop,
-    do_statement,
     inquired_arguments,
-    loop_body,
     subscripts_of,
     text_of,
 )
-from compiler.scopes.segments import directive
+from compiler.scopes.segments import directive, loop_body
 
 # The directive by which the body of a loop says of itself that it is host code.
 _HOST_DIRECTIVE = ["!$fort", "host"]
-
-
-def _kept(facts: ExportFacts, question: str, loop: Base, answer: Callable[[], bool]) -> bool:
-    """The answer to a question about a loop of the tree as the source has it, worked out once."""
-    known = facts.loops.get((question, id(loop)))
-    if known is None or known.loop is not loop:
-        known = facts.loops[question, id(loop)] = LoopAnswer(loop, answer())
-    return known.answer
 
 
 def _carries(loop: Base) -> bool:
@@ -104,11 +94,11 @@ def around_nests(facts: ExportFacts, loop: Base, conditional: bool = False) -> b
     it stands under the conditions of the body.
     """
     question = "around nests under conditions" if conditional else "around nests"
-    return _kept(facts, question, loop, lambda: _around_nests(loop, conditional))
+    return facts.answers(question, (loop,), lambda: _around_nests(loop, conditional))
 
 
 def _around_nests(loop: Base, conditional: bool) -> bool:
-    body = loop_body(loop, comments=False)
+    body = loop_body(loop)
 
     def nests(items: Iterable[Base]) -> bool:
         return any(kind_of(item) == DO_CONSTRUCT
@@ -140,11 +130,10 @@ def runs_condition(analysis: SourceEffects, routine: Routine, nodes: Sequence[Ba
             continue
         if kind_of(loop) != DO_CONSTRUCT:
             return None
-        control = do_statement(loop).items[1]
-        counted = control.items[1] if control is not None and kind_of(control) == "Loop_Control" else None
-        if not counted or len(counted) != 2 or len(counted[1]) != 2:
+        variable, bounds = counted_loop(loop)
+        if variable is None or len(bounds) != 2:
             return None
-        for bound in counted[1]:
+        for bound in bounds:
             inquired = inquired_arguments(bound)
             # The list of a table's element that is asked for its size: no value of an array is read for that.
             inquired |= {id(reference.items[0].items[0]) for reference in walk(bound, Data_Ref)
@@ -172,7 +161,7 @@ def runs_condition(analysis: SourceEffects, routine: Routine, nodes: Sequence[Ba
                     continue
                 if access is not None and access.binding.rank:
                     return None
-        lower, upper = text_of(counted[1][0]), text_of(counted[1][1])
+        lower, upper = text_of(bounds[0]), text_of(bounds[1])
         if lower.isdigit() and upper.isdigit() and int(upper) >= int(lower):
             # A loop that always runs: there is nothing to ask.
             return None
@@ -216,7 +205,7 @@ def over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     ``over_parts``) is the host's whatever else its variable picks: a value
     kept for each part is no point.
     """
-    return _kept(facts, "over points", loop, lambda: _over_points(facts, routine, loop))
+    return facts.answers("over points", (loop,), lambda: _over_points(facts, routine, loop))
 
 
 def _over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
@@ -265,7 +254,7 @@ def over_parts(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     variable = counted_loop(loop)[0]
     if variable is None:
         return False
-    return _kept(facts, "over parts", loop, lambda: _over_parts(facts, routine, loop, variable))
+    return facts.answers("over parts", (loop,), lambda: _over_parts(facts, routine, loop, variable))
 
 
 def _over_parts(facts: ExportFacts, routine: Routine, loop: Base, variable: str) -> bool:
@@ -287,7 +276,7 @@ def _over_parts(facts: ExportFacts, routine: Routine, loop: Base, variable: str)
             found = True
             break
     if not found:
-        body = tuple(loop_body(loop))
+        body = tuple(loop_body(loop, comments=True))
         if any(kind_of(item) == DO_CONSTRUCT for node in body for item in walk(node)):
             sections = fixed_sections(analysis, routine, body, handed_parts(facts, routine))
             found = any(named(children_of(references[0].items[1])[-1]) for references in sections.values())

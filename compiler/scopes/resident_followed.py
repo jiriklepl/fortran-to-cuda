@@ -9,12 +9,13 @@ from typing import NamedTuple, TypedDict
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine
-from compiler.frontend.syntax import children_of, item_span, kind_of, statement_of
+from compiler.frontend.syntax import ancestors, children_of, item_span, kind_of, statement_of
 from compiler.ir import CompilationError
-from compiler.scopes.resident_calls import call_sites, followable
+from compiler.scopes.reach import closure, inverse
+from compiler.scopes.resident_calls import call_sites, called, followable, procedure_of
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_loops import holds_entries
-from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE, ancestors
+from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE
 from compiler.scopes.resident_uses import ArrayUses, array_uses, fields_inside
 from compiler.scopes.segments import directive, grouped_nodes, statement_span
 
@@ -29,29 +30,17 @@ def launching_procedures(facts: ExportFacts, selected: Collection[str]) -> set[s
     """
     analysis = facts.analysis
     calls: dict[str, set[str]] = {}
-    pending = list(selected)
-    while pending:
-        current = pending.pop()
-        if current in calls:
-            continue
-        calls[current] = set()
-        routine = analysis.routines.get(current)
-        if routine is None or routine.execution is None:
-            continue
-        for site in call_sites(facts, routine):
-            calls[current].update(name for name in site.names if followable(analysis, name))
-        pending += calls[current]
-    found = {name for name in selected if (routine := analysis.routines.get(name)) is not None
-             and routine.execution is not None
-             and any(kind_of(item) == DO_CONSTRUCT for item in walk(routine.execution))}
-    grown = True
-    while grown:
-        grown = False
-        for name, called in calls.items():
-            if name not in found and called & found:
-                found.add(name)
-                grown = True
-    return found
+
+    def followed(name: str) -> set[str]:
+        calls[name] = {callee for callee in called(facts, name) if followable(analysis, callee)}
+        return calls[name]
+
+    closure(selected, followed)
+    holders = [name for name in selected if (routine := analysis.routines.get(name)) is not None
+               and routine.execution is not None
+               and any(kind_of(item) == DO_CONSTRUCT for item in walk(routine.execution))]
+    callers = inverse(calls)
+    return set(closure(holders, lambda name: callers.get(name, ())))
 
 
 def _threaded(execution: Base) -> tuple[set[int], bool]:
@@ -241,9 +230,9 @@ def _team_bound(facts: ExportFacts, procedures: Collection[str]) -> set[str]:
         if routine is None or routine.execution is None:
             continue
         threaded, orphaned = _threads_of(routine)
-        called = {callee for call, names in call_sites(facts, routine) if orphaned or id(call) in threaded
-                  for callee in names}
-        if _with_their_calls(facts, called) & asking:
+        by_threads = {callee for call, names in call_sites(facts, routine) if orphaned or id(call) in threaded
+                      for callee in names}
+        if _with_their_calls(facts, by_threads) & asking:
             found.add(name)
     return found
 
@@ -286,18 +275,7 @@ def reachable_procedures(facts: ExportFacts, selected: Collection[str]) -> set[s
 
 def _with_their_calls(facts: ExportFacts, procedures: Collection[str]) -> set[str]:
     """The given procedures with all that they call in turn, by whatever call."""
-    found = set(procedures)
-    pending = sorted(found)
-    while pending:
-        routine = facts.analysis.routines.get(pending.pop())
-        if routine is None or routine.execution is None:
-            continue
-        for site in call_sites(facts, routine):
-            for name in site.names:
-                if name not in found:
-                    found.add(name)
-                    pending.append(name)
-    return found
+    return set(closure(sorted(procedures), lambda name: called(facts, name)))
 
 
 def followed_procedures(facts: ExportFacts, selected: Collection[str], *, anticipated: Collection[str] = (),
@@ -337,14 +315,8 @@ def followed_procedures(facts: ExportFacts, selected: Collection[str], *, antici
     barred = (_with_their_calls(facts, reach.threaded) | _with_their_calls(facts, reach.looped) - set(serialized)
               | set(excluded) | _handed_to_c(facts, reach.seen)) - chosen
     seen = reach.seen - unknown - barred
-    kept = (chosen | naming) - barred
-    grown = True
-    while grown:
-        grown = False
-        for name in seen - kept:
-            if reach.calls.get(name, set()) & kept:
-                kept.add(name)
-                grown = True
+    callers = inverse(reach.calls)
+    kept = set(closure((chosen | naming) - barred, lambda name: callers.get(name, set()) & seen))
     followed = kept - chosen
     return Followed(sorted(followed), sorted(followed & launching), launching)
 
@@ -364,18 +336,13 @@ class Stays:
 
 def _callers(facts: ExportFacts) -> dict[str, set[str]]:
     """The procedures that call each procedure, by whatever call; one whose calls are not understood calls none."""
-    callers: dict[str, set[str]] = {}
-    for name, routine in facts.analysis.routines.items():
-        if routine.execution is None:
-            continue
+    calls: dict[str, list[str]] = {}
+    for name in facts.analysis.routines:
         try:
-            sites = call_sites(facts, routine)
+            calls[name] = called(facts, name)
         except CompilationError:
             continue
-        for site in sites:
-            for called in site.names:
-                callers.setdefault(called, set()).add(name)
-    return callers
+    return inverse(calls)
 
 
 # The residency directives that open a stay, and those that may end one (see ``compiler.resident.directives``).
@@ -442,20 +409,11 @@ def held_procedures(facts: ExportFacts, stays: Stays, launching: Collection[str]
     if not stays.entering and not stays.staying:
         return [], []
     callers = _callers(facts)
-    held = {name for name in stays.entering | stays.staying if name in facts.analysis.routines}
-    pending = sorted(held & stays.entering)
-    while pending:
-        for caller in callers.get(pending.pop(), ()):
-            if caller not in held:
-                held.add(caller)
-                pending.append(caller)
-    reaching = set(launching) | (held & stays.entering)
-    pending = sorted(reaching)
-    while pending:
-        for caller in callers.get(pending.pop(), ()):
-            if caller in held and caller not in reaching:
-                reaching.add(caller)
-                pending.append(caller)
+    opening = {name for name in stays.entering | stays.staying if name in facts.analysis.routines}
+    entering = opening & stays.entering
+    # One that only stays closes its stay again: what calls it is in none.
+    held = opening | set(closure(sorted(entering), lambda name: callers.get(name, set()) - (opening - entering)))
+    reaching = set(closure(sorted(set(launching) | entering), lambda name: callers.get(name, set()) & held))
     held -= set(looked_at)
     return sorted(held), sorted(held & reaching)
 
@@ -503,7 +461,7 @@ def host_procedure_records(facts: ExportFacts, selected: Collection[str]
     def scan(name: str) -> HostRecord | None:
         if name in records:
             return records[name]
-        routine = analysis.routines.get(name) or analysis.numerical_helpers.get(name)
+        routine = procedure_of(analysis, name)
         if name in selected or routine is None or routine.execution is None:
             return None
         try:

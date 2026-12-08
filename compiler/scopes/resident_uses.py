@@ -6,7 +6,7 @@ statements, to say which arrays the host must hold current values of.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import NamedTuple
 
@@ -29,14 +29,14 @@ from compiler.frontend.call_bindings import called_procedure
 from compiler.frontend.component_bindings import (
     ComponentAccess,
     array_components,
-    component_access,
     declaring_type,
     member_of,
 )
 from compiler.frontend.source_effects import Binding, Routine, Scope, SourceEffects
 from compiler.frontend.syntax import ancestors, children_of, kind_of
 from compiler.ir import CompilationError
-from compiler.scopes.resident_calls import bound_targets, given_procedures, may_be_ours, object_type
+from compiler.scopes.numerical import known_access
+from compiler.scopes.resident_calls import bound_targets, given_procedures, may_be_ours, object_type, procedure_of
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_parts import one_index, whole_part
 from compiler.scopes.resident_records import ArrayItem, StatementForm, TableField
@@ -100,10 +100,7 @@ def structure_fields(analysis: SourceEffects, scope: Scope, node: Base | Sequenc
     """The element fields of arrays of derived type that ``node`` reads or writes, by resource."""
     fields: dict[str, ComponentAccess] = {}
     for reference in walk(node, Data_Ref):
-        try:
-            access = component_access(analysis, scope, reference)
-        except CompilationError:
-            continue
+        access = known_access(analysis, scope, reference)
         if access is not None and "element_field" in access.binding.attributes:
             fields[access.binding.root] = access
     return fields
@@ -145,10 +142,6 @@ def lists_as_bound(fields: Mapping[str, ComponentAccess], nodes: Sequence[Base],
         if len(group) > 1 and group & set(lists) and group & set(written):
             raise CompilationError("a field that the statements write may be one they use through a list: "
                                    + ", ".join(sorted(fields[resource].binding.name for resource in group)))
-
-
-def structure_objects(analysis: SourceEffects, scope: Scope, node: Base | Sequence[Base]) -> frozenset[str]:
-    return frozenset(access.root_binding.root for access in structure_fields(analysis, scope, node).values())
 
 
 class ArrayUses(NamedTuple):
@@ -222,12 +215,7 @@ class _ArrayUses:
 
     def component(self, reference: Base) -> set[str]:
         """The component array that a reference such as ``flow%u(i)`` names, as a set of at most one root."""
-        if kind_of(reference) != "Data_Ref":
-            return set()
-        try:
-            access = component_access(self.analysis, self.routine.scope, reference)
-        except CompilationError:
-            return set()
+        access = known_access(self.analysis, self.routine.scope, reference)
         return {access.binding.root} if access is not None and access.binding.rank else set()
 
     def may_write(self, procedure: str | None, arguments: Base | None, first: int = 0) -> None:
@@ -236,18 +224,8 @@ class _ArrayUses:
         ``first`` is the position of the first actual argument among the dummies: one
         where the object of a type-bound call is passed ahead of them.
         """
-        analysis = self.analysis
-        callee = (analysis.routines.get(procedure) or analysis.numerical_helpers.get(procedure)
-                  if procedure is not None else None)
-        for position, argument in enumerate(children_of(arguments) if arguments is not None else (), first):
-            keyword = str(argument.items[0]).lower() if kind_of(argument) == "Actual_Arg_Spec" else None
-            value = argument.items[1] if keyword is not None else argument
-            formal = None
-            if callee is not None:
-                formal = keyword if keyword is not None else (
-                    callee.arguments[position] if position < len(callee.arguments) else None)
-            binding = callee.scope.bindings.get(formal) if callee is not None and formal is not None else None
-            if binding is None or binding.intent != "in":
+        for value, dummy in _associated(procedure_of(self.analysis, procedure), arguments, first):
+            if dummy is None or dummy.intent != "in":
                 self.written.update(self.named(value) | self.component(value))
 
     def whole_arguments(self, arguments: Base | None, procedure: str | None = None) -> None:
@@ -261,11 +239,7 @@ class _ArrayUses:
         an array does, and counts as one.
         """
         analysis = self.analysis
-        callee = (analysis.routines.get(procedure) or analysis.numerical_helpers.get(procedure)
-                  if procedure is not None else None)
-        for position, argument in enumerate(children_of(arguments) if arguments is not None else ()):
-            keyword = str(argument.items[0]).lower() if kind_of(argument) == "Actual_Arg_Spec" else None
-            value = argument.items[1] if keyword is not None else argument
+        for value, dummy in _associated(procedure_of(analysis, procedure), arguments):
             if kind_of(value) == "Name":
                 self.passed.add(id(value))
                 continue
@@ -279,9 +253,6 @@ class _ArrayUses:
             if part is None:
                 self.passed.add(id(named))
                 continue
-            formal = keyword if keyword is not None else (
-                callee.arguments[position] if callee is not None and position < len(callee.arguments) else None)
-            dummy = callee.scope.bindings.get(formal) if callee is not None and formal is not None else None
             if whole_part(analysis, self.routine.scope, binding, part):
                 self.passed.add(id(named))
             elif binding is not None and binding.rank and dummy is not None and _takes_sections(dummy) \
@@ -291,10 +262,7 @@ class _ArrayUses:
 
     def _held_array(self, reference: Base) -> Binding | None:
         """The array component of one object that a reference such as ``profiles%flux(2:n)`` names, if it does."""
-        try:
-            access = component_access(self.analysis, self.routine.scope, reference)
-        except CompilationError:
-            return None
+        access = known_access(self.analysis, self.routine.scope, reference)
         if access is None or not access.binding.rank or getattr(access.root_binding, "rank", 0):
             return None
         return access.binding
@@ -367,7 +335,7 @@ class _ArrayUses:
         for procedure, object_first in targets or ():
             self.calls.add(procedure)
             self.may_write(procedure, arguments, int(object_first))
-            callee = analysis.routines.get(procedure) or analysis.numerical_helpers.get(procedure)
+            callee = procedure_of(analysis, procedure)
             first = callee.scope.bindings.get(callee.arguments[0]) if callee is not None and callee.arguments else None
             if object_first and (first is None or first.intent != "in"):
                 self.written.update(held)
@@ -422,9 +390,8 @@ class _ArrayUses:
         for ref in walk(node, Data_Ref):
             if id(ref) in inquired or id(ref) in self.moved:
                 continue
-            try:
-                access = component_access(self.analysis, self.routine.scope, ref)
-            except CompilationError:
+            access = known_access(self.analysis, self.routine.scope, ref)
+            if access is None:
                 # ``objects%field``: the field of every element, which is the same array as that of one.
                 access = _whole_field(self.analysis, self.routine, ref)
                 if access is not None:
@@ -479,6 +446,21 @@ class _ArrayUses:
         named = set(self.arrays)
         return ArrayUses(self.arrays, self.calls, self.elsewhere, self.written & named, self.released & named,
                          self.sections & named)
+
+
+def _associated(callee: Routine | None, arguments: Base | None, first: int = 0
+                ) -> Iterator[tuple[Base, Binding | None]]:
+    """Each actual argument without its keyword, and the dummy of ``callee`` it is associated with where known.
+
+    ``first`` is the position of the first actual argument among the dummies.
+    """
+    for position, argument in enumerate(children_of(arguments), first):
+        if kind_of(argument) == "Actual_Arg_Spec":
+            formal, value = str(argument.items[0]).lower(), argument.items[1]
+        else:
+            formal = callee.arguments[position] if callee is not None and position < len(callee.arguments) else None
+            value = argument
+        yield value, callee.scope.bindings.get(formal) if callee is not None and formal is not None else None
 
 
 def associated_array(analysis: SourceEffects, routine: Routine, name: Base) -> Binding | None:
@@ -602,9 +584,8 @@ def fields_inside(analysis: SourceEffects, routine: Routine, nodes: Sequence[Bas
         for reference in walk(node, Data_Ref):
             if id(reference) in covered:
                 continue
-            try:
-                access = component_access(analysis, routine.scope, reference)
-            except CompilationError:
+            access = known_access(analysis, routine.scope, reference)
+            if access is None:
                 access = _whole_field(analysis, routine, reference)
             if access is not None and "element_field" in access.binding.attributes \
                     and "list" not in access.root_binding.attributes:
@@ -672,10 +653,7 @@ def _whole_field(analysis: SourceEffects, routine: Routine, reference: Base) -> 
     binding = analysis._binding(routine.scope, reference.items[0])
     if binding is None or binding.rank != 1:
         return None
-    try:
-        return component_access(analysis, routine.scope, Data_Ref(f"{reference.items[0]}(1) % {reference.items[1]}"))
-    except CompilationError:
-        return None
+    return known_access(analysis, routine.scope, Data_Ref(f"{reference.items[0]}(1) % {reference.items[1]}"))
 
 
 def spelled_binding(binding: Binding, name: Base) -> Binding:

@@ -243,12 +243,8 @@ def handed_on(analysis: SourceEffects, helper: Routine, name: Base, helpers: Map
     return called is not None and any(called is item for item in helpers.values())
 
 
-def helper_closure(analysis: SourceEffects, routine: Routine, loops: Sequence[Base],
-                   pure: dict[str, bool]) -> dict[str, Routine]:
-    """Borrow only reached, explicitly pure source helpers and their captures.
-
-    ``pure`` keeps, by qualified name, whether a helper is pure once it has been asked.
-    """
+def helper_closure(analysis: SourceEffects, routine: Routine, loops: Sequence[Base]) -> dict[str, Routine]:
+    """Borrow only reached, explicitly pure source helpers and their captures."""
     result: dict[str, Routine] = {}
     active: list[str] = []
 
@@ -270,9 +266,7 @@ def helper_closure(analysis: SourceEffects, routine: Routine, loops: Sequence[Ba
                 raise CompilationError("recursive inline numerical helper closure is unsupported")
             if helper.qualified in result:
                 continue
-            if helper.qualified not in pure:
-                pure[helper.qualified] = is_pure(analysis, helper)
-            if not pure[helper.qualified]:
+            if not is_pure(analysis, helper):
                 raise CompilationError(
                     "inline numerical helper changes or keeps more than its own arguments and locals")
             if len(active) + 1 >= analysis.depth_limit or len(result) >= analysis.procedure_limit:

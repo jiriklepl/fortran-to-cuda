@@ -6,17 +6,16 @@ readings of a loop, a reference or a list of statements that they share.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from hashlib import sha256
 
 from fparser.two.Fortran2003 import Allocate_Stmt, Assignment_Stmt, Call_Stmt, Intrinsic_Function_Reference, Name
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import children_of, kind_of, part_of, required_part
+from compiler.frontend.syntax import kind_of, part_of, required_part
 
 DO_CONSTRUCT = "Block_Nonlabel_Do_Construct"
 DO_STATEMENT = "Nonlabel_Do_Stmt"
-END_DO_STATEMENT = "End_Do_Stmt"
 SUBSCRIPTS = "Section_Subscript_List"
 # The intrinsic functions that ask about an array without reading a value of it.
 INQUIRIES = frozenset({"lbound", "ubound", "size", "shape", "allocated", "associated", "present", "kind", "rank",
@@ -76,12 +75,6 @@ def do_statement(loop: Base) -> Base:
     return required_part(loop, DO_STATEMENT)
 
 
-def loop_body(loop: Base, *, comments: bool = True) -> list[Base]:
-    """What stands between the DO and END DO statements of a loop, with or without its comments."""
-    outside = {DO_STATEMENT, END_DO_STATEMENT} if comments else {DO_STATEMENT, END_DO_STATEMENT, "Comment"}
-    return [item for item in children_of(loop) if kind_of(item) not in outside]
-
-
 def counted_loop(loop: Base) -> tuple[str | None, tuple[Base, ...]]:
     """The variable and the bounds of a counted DO construct; (None, ()) for any other loop."""
     statement = part_of(loop, DO_STATEMENT)
@@ -110,14 +103,6 @@ def other_names(node: Base) -> set[int]:
         elif kind in {"Actual_Arg_Spec", "Component_Spec"}:
             found.add(id(item.items[0]))
     return found
-
-
-def ancestors(node: Base) -> Iterator[Base]:
-    """The nodes that a node stands in, from the nearest."""
-    above = getattr(node, "parent", None)
-    while above is not None:
-        yield above
-        above = getattr(above, "parent", None)
 
 
 def assigned_scalars(nodes: Iterable[Base], *, passed: bool = False) -> set[str | None]:

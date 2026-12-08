@@ -9,13 +9,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from fparser.two import Fortran2003 as F
+from fparser.two.utils import Base
 
+from compiler.frontend.component_bindings import ComponentAccess, component_access
 from compiler.frontend.lowering import SCALARIZED_ELEMENTS
 from compiler.frontend.source_effects import Binding, Routine, Scope, SourceEffects
 from compiler.frontend.syntax import kind_of
 from compiler.ir import CompilationError
 from compiler.ir.integers import fits_integer, integer_text
+from compiler.scopes.reach import closure
 
 # The types an entry takes as arrays and scalar values: REAL of either kind and default INTEGER.
 NUMERIC_TYPES = frozenset({("real", 4), ("real", 8), ("integer", 4)})
@@ -48,41 +50,32 @@ class Parameter:
     lower_bound_dimension: int | None = None
 
 
+def known_access(analysis: SourceEffects, scope: Scope, node: Base) -> ComponentAccess | None:
+    """What a component reference accesses; None for any other node, and for a reference that does not resolve."""
+    try:
+        return component_access(analysis, scope, node)
+    except CompilationError:
+        return None
+
+
 def resource_binding(analysis: SourceEffects, routine: Routine, resource: str) -> Binding:
-    """Resolve a source resource through actual visible bindings, including aliases."""
-    if "%" in resource:
-        base, fields = resource.split("%", 1)
-        owner = resource_binding(analysis, routine, base)
-        binding = analysis._binding(routine.scope, F.Data_Ref(owner.name + "%" + fields))
-        if binding is None or binding.root != resource:
-            raise CompilationError("numerical component resource differs from its original source binding")
-        return binding
-    if resource.startswith("argument::"):
-        name = resource.split("::", 1)[1]
-        binding = routine.scope.bindings.get(name)
-        if name not in routine.arguments or binding is None:
-            raise CompilationError("numerical source resource is not an original argument: " + resource)
-        return binding
-    candidates = {resource.rsplit("::", 1)[-1]}
-    visited: set[str] = set()
+    """The binding by which a procedure sees a variable or a constant, under whatever name a USE gives it.
 
-    def imported(module: str) -> None:
-        target = analysis.modules.get(module)
-        if target is None or module in visited:
-            return
-        visited.add(module)
-        candidates.update(target.bindings)
-        candidates.update(target.imports)
-        for name in target.wildcards:
-            imported(name)
-
+    The resource is neither a component nor a dummy argument: those a
+    procedure sees under their own names.
+    """
+    scopes: list[Scope] = []
     current: Scope | None = routine.scope
     while current:
-        candidates.update(current.bindings)
-        candidates.update(current.imports)
-        for module in current.wildcards:
-            imported(module)
+        scopes.append(current)
         current = current.parent
+    # The modules that the scopes use whole, and those that these use whole in turn.
+    modules = closure([module for scope in scopes for module in scope.wildcards],
+                      lambda module: analysis.modules[module].wildcards if module in analysis.modules else ())
+    candidates = {resource.rsplit("::", 1)[-1]}
+    for scope in (*scopes, *(analysis.modules[module] for module in modules if module in analysis.modules)):
+        candidates.update(scope.bindings)
+        candidates.update(scope.imports)
     for name in sorted(candidates):
         binding = analysis._binding(routine.scope, name)
         if binding and binding.root == resource:
