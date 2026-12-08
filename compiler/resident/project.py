@@ -310,16 +310,12 @@ class HostAudit:
         reach a procedure that is not known.
         """
         found: dict[str, dict[str, bool]] = {}
-        opaque, pending = False, list(calls)
-        seen: set[str] = set()
-        while pending:
-            name = pending.pop()
-            record = self.forwarders.get(name) if name not in seen else None
-            seen.add(name)
+        opaque = False
+        for name in closure(calls, lambda name: self.forwarders[name]["calls"] if name in self.forwarders else ()):
+            record = self.forwarders.get(name)
             if record is None:
                 continue
             opaque = opaque or record["opaque"] or not self.fields.isdisjoint(record.get("inside", ()))
-            pending += record["calls"]
             handed_on = all(self.covered(call) for call in record["calls"])
             for root, item in record["outside"].items():
                 if item["passed"] and handed_on:
