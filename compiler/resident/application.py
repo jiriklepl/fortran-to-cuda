@@ -966,7 +966,7 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
     nests = prepared["selection"]["nests"]
     # The entries the sources call: without those of a reduction whose nests did not all compile.
     packages = json.loads((directory / RESIDENT / PACKAGES).read_text())
-    write_record(directory / PACKAGES, packages)
+    shutil.copyfile(directory / RESIDENT / PACKAGES, directory / PACKAGES)
     # Where host statements of the selected procedures get arrays back from the device, for reading.
     write_record(directory / HOST_ACCESSES, [{key: item[key] for key in ("procedure", "arrays", "text", "access")}
                                              for item in prepared["audit"]])
