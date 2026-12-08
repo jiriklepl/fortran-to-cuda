@@ -40,7 +40,7 @@ from compiler.ir import (
     statement_reads,
     walk_expr,
 )
-from compiler.ir.integers import constant_integer, fits_integer, integer_of
+from compiler.ir.integers import constant_integer, fits_integer, integer_of, truncated_quotient
 from compiler.ir.nodes import ARITHMETIC_OPERATORS, walk_statements
 
 from . import effects
@@ -115,8 +115,7 @@ def affine_expression(
             return left.add(right.scale(-1))
         if expression.operator == "/":
             if not left.terms and not right.terms and right.constant:
-                quotient = abs(left.constant) // abs(right.constant)
-                return Affine(-quotient if (left.constant < 0) != (right.constant < 0) else quotient)
+                return Affine(truncated_quotient(left.constant, right.constant))
         elif not left.terms:
             return right.scale(left.constant)
         elif not right.terms:

@@ -57,6 +57,12 @@ def integer_literal(value: str, location: SourceLocation | None = None, *, sourc
     return _checked(result, location, literal=True)
 
 
+def truncated_quotient(left: int, right: int) -> int:
+    """The quotient of INTEGER division, which truncates toward zero where Python's ``//`` rounds down."""
+    quotient = abs(left) // abs(right)
+    return -quotient if (left < 0) != (right < 0) else quotient
+
+
 def constant_integer(expression: Expr, location: SourceLocation | None = None) -> int | None:
     """Evaluate integer constants and check every subtree, even beneath unknowns.
 
@@ -100,10 +106,7 @@ def constant_integer(expression: Expr, location: SourceLocation | None = None) -
             elif node.operator == "*":
                 value = left * right
             else:
-                # Python // rounds down; Fortran INTEGER division truncates to zero.
-                value = abs(left) // abs(right)
-                if (left < 0) != (right < 0):
-                    value = -value
+                value = truncated_quotient(left, right)
             return True, _checked(value, location)
         if isinstance(node, IntrinsicCall):
             arguments = [visit(argument)[1] for argument in node.arguments]

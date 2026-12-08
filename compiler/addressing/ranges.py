@@ -24,7 +24,7 @@ from compiler.ir import (
     Symbol,
     Unary,
 )
-from compiler.ir.integers import INTEGER_MAX, INTEGER_MIN, integer_literal
+from compiler.ir.integers import INTEGER_MAX, INTEGER_MIN, integer_literal, truncated_quotient
 
 FULL_INTEGER_RANGE = IntegerRange(INTEGER_MIN, INTEGER_MAX)
 
@@ -39,11 +39,6 @@ def _checked(lower: int, upper: int, operation: str) -> RangeProof:
     if lower < INTEGER_MIN or upper > INTEGER_MAX:
         return RangeProof(None, f"{operation} may overflow default INTEGER")
     return RangeProof(IntegerRange(lower, upper), "all integer intermediates fit default INTEGER")
-
-
-def _quotient(left: int, right: int) -> int:
-    value = abs(left) // abs(right)
-    return -value if (left < 0) != (right < 0) else value
 
 
 def prove_range(expression: Expr, iterator_ranges: Mapping[Symbol, IntegerRange]) -> RangeProof:
@@ -93,7 +88,7 @@ def prove_range(expression: Expr, iterator_ranges: Mapping[Symbol, IntegerRange]
             return RangeProof(None, "division denominator may be zero")
         if a.lower == INTEGER_MIN and b.lower <= -1 <= b.upper:
             return RangeProof(None, "division may overflow at INTEGER_MIN / -1")
-        quotients = [_quotient(x, y) for x in (a.lower, a.upper) for y in (b.lower, b.upper)]
+        quotients = [truncated_quotient(x, y) for x in (a.lower, a.upper) for y in (b.lower, b.upper)]
         return _checked(min(quotients), max(quotients), "division")
     if isinstance(expression, IntrinsicCall):
         if expression.dtype is not ScalarType.INTEGER:
