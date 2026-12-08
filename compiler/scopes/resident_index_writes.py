@@ -70,7 +70,7 @@ def indirect_writes(analysis: SourceEffects, routine: Routine, loops: Sequence[B
                 indexed: dict[str, str] = {}
                 named = {str(name).lower() for part in subscripts for name in walk(part, Name)} & computed
                 # A scalar set from index values at the top of the iteration stands for those values.
-                uses_computed |= any(name not in forwarded or not _after(loop, forwarded[name], reference)
+                uses_computed |= any(name not in forwarded or not _after(forwarded[name], reference)
                                      for name in named)
                 for part in (*subscripts, *(forwarded[name].items[2] for name in named if name in forwarded)):
                     indexed.update((root_, access.binding.name)
@@ -98,7 +98,8 @@ def indirect_writes(analysis: SourceEffects, routine: Routine, loops: Sequence[B
                                "loops": [text_of(statement) for statement in enclosing],
                                "indices": [_substituted(text_of(part), forwarded) for part in subscripts],
                                "index_resources": sorted(indexed),
-                               "values": _integer_scalars(analysis, routine, read, enclosing)}
+                               "values": [name for name in _integer_scalars(analysis, routine, read, enclosing)
+                                          if name.lower() not in forwarded]}
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
     return [requirement for root, requirements in sorted(found.items()) if root not in refused
@@ -126,14 +127,17 @@ def _integer_scalars(analysis: SourceEffects, routine: Routine, nodes: Sequence[
 
 
 def _forwarded(analysis: SourceEffects, routine: Routine, loop: Base, computed: Collection[str]) -> dict[str, Base]:
-    """Scalars that the body of ``loop`` sets once, at its top level, from values the loop does not change.
+    """Scalars that ``loop`` sets once, at the top level of its body or of the body of a loop in it, from values
+    the loop does not change.
 
     Each maps to its assignment. The values are those of loop variables,
     constants, scalars the loop does not set and arrays it does not write,
-    so the scalar is the same function of the iteration wherever the loop
-    reads it after the assignment.
+    so the scalar is the same function of the iteration wherever the body
+    that sets it reads it after the assignment.
     """
-    body = loop_body(loop)
+    body = [statement for inner in (loop, *(node for node in walk(loop) if kind_of(node) == DO_CONSTRUCT
+                                            and node is not loop))
+            for statement in loop_body(inner)]
     written: set[str] = set()
     for statement in walk(loop, Assignment_Stmt):
         target = statement.items[0]
@@ -164,8 +168,9 @@ def _forwarded(analysis: SourceEffects, routine: Routine, loop: Base, computed: 
     return found
 
 
-def _after(loop: Base, assignment: Base, reference: Base) -> bool:
-    """Whether ``reference`` stands in a statement of the loop's body after ``assignment``."""
+def _after(assignment: Base, reference: Base) -> bool:
+    """Whether ``reference`` stands in a statement after ``assignment`` in the body of the loop that holds it."""
+    loop = assignment.parent
     node = next((item for item in chain((reference,), ancestors(reference)) if getattr(item, "parent", None) is loop),
                 None)
     return node is not None and any(item is assignment for item in loop.content[:index_of(loop.content, node)])
