@@ -28,9 +28,8 @@ from compiler.ir.kinds import DEFAULT_KIND, DOUBLE_KIND
 if TYPE_CHECKING:
     from compiler.frontend.source_effects import SourceEffects
 
-__all__ = ["ComponentAccess", "ComponentAccessUnsupported", "ComponentSchema", "ComponentStorageUnsupported",
-           "array_components", "component_access", "declaring", "declaring_type", "member_of", "references",
-           "register_associates", "register_types", "resolve_binding", "source_scope_for"]
+__all__ = ["ComponentAccess", "ComponentSchema", "array_components", "component_access", "declaring", "declaring_type",
+           "member_of", "references", "register_associates", "register_types", "resolve_binding", "source_scope_for"]
 
 # The types and kinds of the components that have fixed storage in an object.
 _FIELD_TYPES = NUMERIC_TYPES | {("integer", DOUBLE_KIND), ("logical", 1), ("logical", DEFAULT_KIND)}
@@ -44,14 +43,6 @@ _UNSTEADY = frozenset({"volatile", "asynchronous"})
 _UNCERTAIN = _UNSTEADY | {"pointer", "allocatable", "optional"}
 # The declared type of an object of derived type, as a binding has it.
 _DERIVED = re.compile(r"(type|class)\s*\(\s*([a-z][a-z0-9_]*)\s*\)")
-
-
-class ComponentAccessUnsupported(CompilationError):
-    """A selector syntax support limit, never source or budget authority."""
-
-
-class ComponentStorageUnsupported(CompilationError):
-    """Fixed payload layout is unavailable; no storage-read proof is implied."""
 
 
 @dataclass(frozen=True)
@@ -205,7 +196,7 @@ def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, membe
     that of any allocatable array.
     """
     typename = _typename(parent.dtype)
-    if typename is None and getattr(analysis, "element_fields", False) and not parent.rank \
+    if typename is None and analysis.element_fields and not parent.rank \
             and not hasattr(parent, "component_object"):
         # A polymorphic dummy has the components of its declared type, whatever else its object holds.
         typename = _classname(parent.dtype)
@@ -223,7 +214,7 @@ def _field_binding(analysis: SourceEffects, scope: Scope, parent: Binding, membe
         raise CompilationError("source component is private in its defining module: " + member)
     deferred = allocated and "allocatable" in flags and kind_of(component.dtype) == "Intrinsic_Type_Spec"
     if flags & (_UNSTEADY | {"pointer"}) or "allocatable" in flags and not deferred:
-        raise ComponentStorageUnsupported("source component association or lifetime is uncertain: " + member)
+        raise CompilationError("source component association or lifetime is uncertain: " + member)
     base, width = _field_type(component.dtype, schema.scope, scope, member)
     axes = component.axes
     lowers = _fixed_lower_bounds(axes, schema.scope, deferred, member)
@@ -287,7 +278,7 @@ def _list(analysis: SourceEffects, scope: Scope, element: Base, member: str) -> 
     """
     table = analysis._binding(scope, element.items[0])
     subscripts = tuple(children_of(element.items[1]))
-    unsupported = ComponentAccessUnsupported(
+    unsupported = CompilationError(
         "source component needs one element of a rank-one array of derived type: " + str(element) + " % " + member)
     if table is None or table.rank != len(subscripts) or hasattr(table, "component_object") \
             or any(kind_of(item) not in {"Name", "Int_Literal_Constant"} for item in subscripts):
@@ -332,8 +323,8 @@ def _element_field(analysis: SourceEffects, scope: Scope, node: Base) -> Compone
         raise CompilationError("source component object is unresolved: " + str(reference.items[0]))
     indices = tuple(children_of(reference.items[1]))
     if root.rank != 1 or len(indices) != 1 or kind_of(indices[0]) == "Subscript_Triplet":
-        raise ComponentAccessUnsupported("source component needs one element of a rank-one array of derived type: "
-                                         + str(node))
+        raise CompilationError("source component needs one element of a rank-one array of derived type: "
+                               + str(node))
     if root.attributes & (_UNSTEADY | {"optional"}) or "pointer" in root.attributes and not selector:
         raise CompilationError("source component object association or lifetime is uncertain: " + root.root)
     field_binding, field_scope = _field_binding(analysis, root.declaring_scope or scope, root, str(member).lower(),
@@ -342,8 +333,8 @@ def _element_field(analysis: SourceEffects, scope: Scope, node: Base) -> Compone
     vector = field_binding.rank == 1 and numeric in NUMERIC_TYPES \
         and len(selected) <= 1 and not any(kind_of(item) == "Subscript_Triplet" for item in selected)
     if not vector and (field_binding.rank or selected or numeric not in NUMERIC_TYPES | {("logical", DEFAULT_KIND)}):
-        raise ComponentStorageUnsupported("an element field needs a REAL, default INTEGER or default LOGICAL "
-                                          "component that is a scalar or, but for LOGICAL, a vector: " + str(node))
+        raise CompilationError("an element field needs a REAL, default INTEGER or default LOGICAL "
+                               "component that is a scalar or, but for LOGICAL, a vector: " + str(node))
     # A vector field has its own axis ahead of the objects': every element of it, or the one selected.
     own = (field_binding.lower_bounds, field_binding.lower_bound_nodes, field_binding.shape_nodes) if vector \
         else ((), (), ())
@@ -368,11 +359,10 @@ def component_access(analysis: SourceEffects, scope: Scope, node: Base) -> Compo
 def _component_access(analysis: SourceEffects, scope: Scope, node: Base) -> ComponentAccess:
     """What a ``Data_Ref`` accesses."""
     parts = tuple(node.items)
-    if (getattr(analysis, '_native_metadata', False) and parts and kind_of(parts[0]) == 'Part_Ref'):
-        from compiler.frontend.native_metadata import access
-        return access(analysis, scope, node)
+    if analysis._native_metadata and parts and kind_of(parts[0]) == "Part_Ref":
+        return _native_element(analysis, scope, node)
     # Resident entries bind a field of every element as one array; other consumers keep the boundary.
-    if (getattr(analysis, "element_fields", False) and len(parts) in {2, 3}
+    if (analysis.element_fields and len(parts) in {2, 3}
             and all(kind_of(part) == "Part_Ref" for part in parts[:-1]) and kind_of(parts[-1]) in {"Name", "Part_Ref"}
             and all(kind_of(part.items[0]) == "Name" for part in parts[:-1])):
         if len(parts) == 2 and kind_of(parts[1]) == "Name":
@@ -385,7 +375,7 @@ def _component_access(analysis: SourceEffects, scope: Scope, node: Base) -> Comp
                 return ComponentAccess(whole, whole, node, (str(parts[1]).lower(),))
         return _element_field(analysis, scope, node)
     if len(parts) < 2 or kind_of(parts[0]) != "Name":
-        raise ComponentAccessUnsupported("source component needs one scalar variable object: " + str(node))
+        raise CompilationError("source component needs one scalar variable object: " + str(node))
     root = analysis._binding(scope, parts[0])
     if root is None:
         raise CompilationError("source component object is unresolved: " + str(parts[0]))
@@ -411,13 +401,46 @@ def _component_access(analysis: SourceEffects, scope: Scope, node: Base) -> Comp
         # The last component may be an allocatable array, where entries bind arrays by where they stand.
         current, defining_scope = _field_binding(
             analysis, defining_scope, current, member, node, consumer_scope=scope,
-            allocated=index == len(parts) - 1 and getattr(analysis, "element_fields", False))
+            allocated=index == len(parts) - 1 and analysis.element_fields)
         path.append(member)
     if indices and (not current.rank or len(indices) != current.rank):
         raise CompilationError("source component subscript rank differs from its declaration")
     current.name = "%".join(str(part.items[0] if kind_of(part) == "Part_Ref" else part).lower()
                             for part in parts)
     return ComponentAccess(current, getattr(root, "component_object", root), node, tuple(path), indices)
+
+
+def _native_element(analysis: SourceEffects, scope: Scope, node: Base) -> ComponentAccess:
+    """``objects(i)%field``: one fixed scalar field of an element of an original native array of derived type.
+
+    Such objects never become numerical GPU captures. A consumer must reserve
+    their original storage range with the scoped runtime before native
+    execution, so an alias of an already managed numerical buffer closes
+    ownership safely.
+    """
+    parts = tuple(node.items)
+    if len(parts) != 2 or kind_of(parts[0]) != "Part_Ref" or kind_of(parts[1]) != "Name":
+        raise CompilationError("native metadata requires an array element and one fixed scalar field")
+    base, subscripts = parts[0].items
+    root = analysis._binding(scope, base)
+    if (root is None or not root.rank or not root.dtype.startswith("type(")
+            or root.attributes & {"pointer", "optional", "volatile", "asynchronous", "value"}):
+        raise CompilationError("native metadata requires an original nonpolymorphic array descriptor")
+    indices = tuple(children_of(subscripts))
+    if len(indices) != root.rank or any(kind_of(index) == "Subscript_Triplet" for index in indices):
+        raise CompilationError("native metadata requires complete scalar element coordinates")
+    # The selected scalar retains its declaring type and visibility checks.
+    # Allocation lifetime belongs to the original array object, never to a
+    # synthetic scalar field or a packed numerical capture.
+    element = copy(root)
+    element.rank, element.shape_nodes, element.lower_bounds, element.lower_bound_nodes = 0, (), (), ()
+    member = str(parts[1]).lower()
+    binding, _ = _field_binding(analysis, root.declaring_scope or scope, element, member, node, consumer_scope=scope)
+    if binding.rank or binding.dtype not in PLAIN_TYPES:
+        raise CompilationError("native metadata field requires fixed scalar numeric storage")
+    binding.component_object = root
+    binding.name = str(node).lower()
+    return ComponentAccess(binding, root, node, (member,), indices)
 
 
 def resolve_binding(analysis: SourceEffects, scope: Scope, node: Base) -> Binding | None:
@@ -485,7 +508,6 @@ class _ConstructScopes:
         """
         child = Scope(scope.module, scope.path, node, scope, kinds=scope.kinds)
         child.qualified = self.routine.qualified + "$associate:" + ".".join(map(str, path))
-        child.component_types = {}
         try:
             for association in children_of(header.items[1]):
                 alias, _, selector = association.items

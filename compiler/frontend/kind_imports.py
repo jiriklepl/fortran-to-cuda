@@ -8,7 +8,6 @@ A name that may mean more than one thing gets no value.
 
 from __future__ import annotations
 
-from collections.abc import Generator
 from typing import TYPE_CHECKING, NamedTuple
 
 from fparser.two.utils import Base, walk
@@ -96,8 +95,24 @@ class KindImports:
             self._direct[key] = result
         return self._direct[key]
 
-    def _identities(self, owner: Scope, spelling: str) -> Generator[tuple[Scope, str], _Found, _Found]:
-        """What a name stands for in a scope; yields each scope and name it has to know that of first.
+    def _lookup(self, owner: Scope, spelling: str, active: set[_Key], done: dict[_Key, _Found]) -> _Found:
+        """What a name stands for in a scope, within one ``kind`` lookup.
+
+        ``active`` holds the lookups that this one is part of: meeting one of
+        them again finds the name blocked. ``done`` holds the answers of the
+        lookups already made, which are given again.
+        """
+        key = id(owner), spelling
+        if key in active:
+            return _Found(set(), True)
+        if key not in done:
+            active.add(key)
+            done[key] = self._identities(owner, spelling, active, done)
+            active.remove(key)
+        return done[key]
+
+    def _identities(self, owner: Scope, spelling: str, active: set[_Key], done: dict[_Key, _Found]) -> _Found:
+        """What a name stands for in a scope, from its declarations, its imports and else its host.
 
         Intrinsic kinds have no ordinary storage Binding. Follow their
         exact original module exports without inventing a PARAMETER or
@@ -120,7 +135,7 @@ class KindImports:
             if target is None:
                 blocked = True
             elif exported(target, remote):
-                child = yield target, remote
+                child = self._lookup(target, remote, active, done)
                 identities.update(child.identities)
                 blocked |= child.blocked
             elif explicit == (module, remote):
@@ -128,7 +143,7 @@ class KindImports:
         # A USE-associated entity shadows a host-associated entity.
         # Consult the host only after proving no local entity exists.
         if not identities and not blocked and owner.parent is not None:
-            return (yield owner.parent, spelling)
+            return self._lookup(owner.parent, spelling, active, done)
         return _Found(identities, blocked)
 
     def kind(self, start: Scope, name: str) -> _Kind:
@@ -136,29 +151,7 @@ class KindImports:
         key = id(start), name
         if key in self._kinds:
             return self._kinds[key]
-        frames: list[tuple[_Key, Generator[tuple[Scope, str], _Found, _Found]]] = [(key, self._identities(start, name))]
-        active: set[_Key] = {key}
-        completed: dict[_Key, _Found] = {}
-        returned: _Found | None = None
-        while frames:
-            current, frame = frames[-1]
-            try:
-                owner, spelling = frame.send(returned)
-            except StopIteration as done:
-                returned = completed[current] = done.value
-                active.remove(current)
-                frames.pop()
-                continue
-            child = (id(owner), spelling)
-            if child in active:
-                returned = _Found(set(), True)
-            elif child in completed:
-                returned = completed[child]
-            else:
-                active.add(child)
-                frames.append((child, self._identities(owner, spelling)))
-                returned = None
-        identities, blocked = returned
+        identities, blocked = self._lookup(start, name, set(), {})
         if blocked or len(identities) > 1:
             result = _Kind(None, True)
         else:

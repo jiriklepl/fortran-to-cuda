@@ -12,9 +12,20 @@ from .nodes import CompilationError, Expr, Literal, ScalarType, SourceLocation
 
 @dataclass(frozen=True)
 class IntrinsicSignature:
+    """What an intrinsic takes: the keywords of its arguments in order, how many it needs, and their types.
+
+    A ``variadic`` intrinsic takes A3, A4, ... after its keywords. An inquiry has no types: the frontend answers it
+    from what it asks about.
+    """
+
+    keywords: tuple[str, ...]
     minimum_arguments: int
-    maximum_arguments: int | None
-    types: frozenset[ScalarType]
+    types: frozenset[ScalarType] = frozenset()
+    variadic: bool = False
+
+    @property
+    def maximum_arguments(self) -> int | None:
+        return None if self.variadic else len(self.keywords)
 
 
 _NUMERIC = frozenset((ScalarType.INTEGER, ScalarType.REAL32, ScalarType.REAL))
@@ -25,33 +36,20 @@ KIND_ARGUMENT = frozenset(("real", "int", "nint", "floor", "ceiling"))
 MODEL_INQUIRIES = frozenset(("kind", "epsilon", "tiny", "huge"))
 ARRAY_INQUIRIES = frozenset(("size", "lbound", "ubound"))
 INTRINSICS = {
-    "abs": IntrinsicSignature(1, 1, _NUMERIC),
-    "min": IntrinsicSignature(2, None, _NUMERIC),
-    "max": IntrinsicSignature(2, None, _NUMERIC),
-    **{name: IntrinsicSignature(1, 1, REAL_TYPES) for name in REAL_MATH},
-    "atan2": IntrinsicSignature(2, 2, REAL_TYPES),
-    # Not a Fortran intrinsic: the form a REAL power of a REAL takes.
-    "pow": IntrinsicSignature(2, 2, REAL_TYPES),
-    **{name: IntrinsicSignature(2, 2, _NUMERIC) for name in ("mod", "modulo", "sign", "dim")},
-    **{name: IntrinsicSignature(1, 2, _NUMERIC) for name in ("real", "int")},
-    **{name: IntrinsicSignature(1, 2, REAL_TYPES) for name in ("nint", "floor", "ceiling")},
-    "dble": IntrinsicSignature(1, 1, _NUMERIC),
-    "merge": IntrinsicSignature(3, 3, frozenset(ScalarType)),
-}
-
-# Source keyword order; MIN/MAX additionally accept A1, A2, ... .
-INTRINSIC_ARGUMENTS = {
-    **{name: ("x",) for name in REAL_MATH | MODEL_INQUIRIES},
-    "atan2": ("y", "x"),
-    "abs": ("a",),
-    "min": ("a1", "a2"),
-    "max": ("a1", "a2"),
-    **{name: ("a", "p") for name in ("mod", "modulo")},
-    **{name: ("a", "b") for name in ("sign", "dim")},
-    **{name: ("a", "kind") for name in KIND_ARGUMENT},
-    "dble": ("a",),
-    "merge": ("tsource", "fsource", "mask"),
-    **{name: ("array", "dim", "kind") for name in ARRAY_INQUIRIES},
+    "abs": IntrinsicSignature(("a",), 1, _NUMERIC),
+    **{name: IntrinsicSignature(("a1", "a2"), 2, _NUMERIC, variadic=True) for name in ("min", "max")},
+    **{name: IntrinsicSignature(("x",), 1, REAL_TYPES) for name in REAL_MATH},
+    "atan2": IntrinsicSignature(("y", "x"), 2, REAL_TYPES),
+    # Not a Fortran intrinsic, so no source names it: the form a REAL power of a REAL takes.
+    "pow": IntrinsicSignature(("x", "y"), 2, REAL_TYPES),
+    **{name: IntrinsicSignature(("a", "p"), 2, _NUMERIC) for name in ("mod", "modulo")},
+    **{name: IntrinsicSignature(("a", "b"), 2, _NUMERIC) for name in ("sign", "dim")},
+    **{name: IntrinsicSignature(("a", "kind"), 1, _NUMERIC) for name in ("real", "int")},
+    **{name: IntrinsicSignature(("a", "kind"), 1, REAL_TYPES) for name in ("nint", "floor", "ceiling")},
+    "dble": IntrinsicSignature(("a",), 1, _NUMERIC),
+    "merge": IntrinsicSignature(("tsource", "fsource", "mask"), 3, frozenset(ScalarType)),
+    **{name: IntrinsicSignature(("x",), 1) for name in MODEL_INQUIRIES},
+    **{name: IntrinsicSignature(("array", "dim", "kind"), 1) for name in ARRAY_INQUIRIES},
 }
 
 
@@ -70,7 +68,7 @@ def intrinsic_type(
 ) -> ScalarType:
     name = name.lower()
     signature = INTRINSICS.get(name)
-    if signature is None:
+    if signature is None or not signature.types:
         raise CompilationError(f"unsupported intrinsic {name}", location)
     if len(types) < signature.minimum_arguments or (
         signature.maximum_arguments is not None and len(types) > signature.maximum_arguments

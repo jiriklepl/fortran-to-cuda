@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 from fparser.two.utils import Base
@@ -306,15 +307,11 @@ class _OriginalTypes:
                 return OriginalActualType(*signature)
         raise CompilationError("original call actual type requires separate source expression authority: " + str(node))
 
-    def associate(self, callee: Routine, actuals: Sequence[Base | None]) -> None:
-        """Check that each actual associates with its dummy: type, kind, rank and, where written, storage."""
-        self._associate(callee, actuals, known=False)
+    def associate(self, callee: Routine, actuals: Sequence[Base | None], *, known: bool = False) -> None:
+        """Check that each actual associates with its dummy: type, kind, rank and, where written, storage.
 
-    def associate_known(self, callee: Routine, actuals: Sequence[Base | None]) -> None:
-        """``associate`` for the actuals whose type can be told; one whose type cannot may be of any."""
-        self._associate(callee, actuals, known=True)
-
-    def _associate(self, callee: Routine, actuals: Sequence[Base | None], *, known: bool) -> None:
+        With ``known`` only the actuals whose type can be told are checked; one whose type cannot may be of any.
+        """
         for formal, actual in zip(callee.arguments, actuals, strict=True):
             declaration = callee.scope.bindings[formal]
             expected = self.declared(declaration)
@@ -351,7 +348,8 @@ def called_procedure(analysis: SourceEffects, scope: Scope, call_node: Base) -> 
     except OriginalCallBudgetExceeded:
         raise
     except CompilationError:
-        return _resolve_candidates(analysis, scope, call_node, _OriginalTypes(analysis, scope).associate_known)
+        types = _OriginalTypes(analysis, scope)
+        return _resolve_candidates(analysis, scope, call_node, partial(types.associate, known=True))
 
 
 def resolve_original_call(analysis: SourceEffects, scope: Scope, call_node: Base) -> Routine:

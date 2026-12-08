@@ -123,9 +123,6 @@ _IEEE_EXCEPTIONS = {
 _IEEE_OBSERVERS = frozenset({"ieee_get_flag", "ieee_get_status"})
 # The parts of an interface block that declares procedures without implementing or naming any.
 _INTERFACE_BODIES = frozenset({"Interface_Stmt", "End_Interface_Stmt", "Subroutine_Body", "Function_Body", "Comment"})
-# The attributes of a dummy with which a call needs an explicit interface.
-_DESCRIPTOR_ATTRIBUTES = frozenset({"optional", "allocatable", "pointer", "value", "contiguous", "asynchronous",
-                                    "volatile"})
 
 # How deep lookups through USE and host association, and helper calls, may nest.
 _DEPTH = 8
@@ -221,8 +218,8 @@ def _procedure_declaration(scope: Scope, node: Base, arguments: Sequence[str]) -
 class SourceEffects:
     # Set by a consumer: whether a field of the elements of a rank-one array of derived type is one array resource,
     # and whether a fixed scalar field of an element of a native array is native metadata (``component_access``).
-    element_fields: bool
-    _native_metadata: bool
+    element_fields = False
+    _native_metadata = False
     # Kept by ``scopes.resident_entries`` once worked out: the last names of all procedures, and what derived types
     # bind (``hasattr`` tells whether it has been).
     procedure_names: set[str]

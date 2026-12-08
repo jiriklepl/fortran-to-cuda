@@ -22,7 +22,7 @@ from fparser.two.utils import Base
 from compiler.ir.kinds import CHARACTER_KIND, DEFAULT_KIND, DOUBLE_KIND
 
 if TYPE_CHECKING:
-    from compiler.frontend.lowering import _KindScope
+    from compiler.frontend.kinds import KindScope
     from compiler.ir import SourceLocation
 
 # More trees than an application has sources, so that a pass over all of them does not evict the trees the next
@@ -38,34 +38,20 @@ def parser() -> type[Program]:
     return ParserFactory().create(std="f2008")
 
 
-class _Trees:
-    """The trees of the texts parsed last, by their text; the one used last comes last."""
-
-    def __init__(self, size: int) -> None:
-        self.size = size
-        self.kept: OrderedDict[str, Program] = OrderedDict()
-
-    def shared(self, text: str) -> Program:
-        tree = self.kept.get(text)
-        if tree is None:
-            tree = self.kept[text] = parse_fortran_once(text)
-            if len(self.kept) > self.size:
-                self.kept.popitem(last=False)
-        else:
-            self.kept.move_to_end(text)
-        return tree
-
-    def taken(self, text: str) -> Program:
-        tree = self.kept.pop(text, None)
-        return tree if tree is not None else parse_fortran_once(text)
-
-
-_TREES = _Trees(_KEPT_TREES)
+# The trees of the texts parsed last, by their text; the one used last comes last.
+_TREES: OrderedDict[str, Program] = OrderedDict()
 
 
 def parse_fortran(text: str) -> Program:
     """The tree of free-form Fortran text, comments kept; shared, so it must not be changed."""
-    return _TREES.shared(text)
+    tree = _TREES.get(text)
+    if tree is None:
+        tree = _TREES[text] = parse_fortran_once(text)
+        if len(_TREES) > _KEPT_TREES:
+            _TREES.popitem(last=False)
+    else:
+        _TREES.move_to_end(text)
+    return tree
 
 
 def take_fortran_tree(text: str) -> Program:
@@ -74,7 +60,8 @@ def take_fortran_tree(text: str) -> Program:
     A tree that the text's last parse left among the shared ones is taken
     from them, which saves parsing the text again.
     """
-    return _TREES.taken(text)
+    tree = _TREES.pop(text, None)
+    return tree if tree is not None else parse_fortran_once(text)
 
 
 def parse_fortran_once(text: str) -> Program:
@@ -163,10 +150,10 @@ def index_of(nodes: Sequence[Base], node: Base) -> int:
     raise ValueError(f"The {kind_of(node)} is not among the nodes")
 
 
-def declared_type(spec: Base, kinds: _KindScope, location: SourceLocation) -> tuple[str, int]:
+def declared_type(spec: Base, kinds: KindScope, location: SourceLocation) -> tuple[str, int]:
     """The type and kind that an ``Intrinsic_Type_Spec`` declares, DOUBLE PRECISION as REAL(8).
 
-    The kind selector is evaluated by ``kinds`` (a scope's ``_KindScope``); one
+    The kind selector is evaluated by ``kinds`` (a scope's ``KindScope``); one
     that cannot be evaluated raises ``CompilationError`` at ``location``.
     Without a selector the kind is the default kind. The selector of a
     CHARACTER gives its length, and its kind only where it names one.

@@ -36,6 +36,17 @@ def keyword_of(actual: Base) -> str | None:
     return str(actual.items[0]) if kind_of(actual) == "Actual_Arg_Spec" else None
 
 
+def sole_actual(argument_list: Base | None, keyword: str) -> Base | None:
+    """The argument of a reference with one argument, given by position or by ``keyword``; None otherwise."""
+    actuals = getattr(argument_list, "items", ())
+    if len(actuals) != 1:
+        return None
+    written = keyword_of(actuals[0])
+    if written is None:
+        return actuals[0]
+    return actuals[0].items[1] if written.lower() == keyword else None
+
+
 def by_dummy(dummies: Sequence[str], actuals: Sequence[Base]) -> dict[str, Base]:
     """The actual arguments by the dummy each is for, in the order they are written.
 

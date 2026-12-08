@@ -86,8 +86,8 @@ def test_integer_guard_does_not_hide_conflicts_in_else_arm():
     assert proof.region.assumptions
 
 
-def test_comment_before_if_keeps_original_branch_header():
-    from compiler.frontend import lower_source
+def test_comment_before_if_keeps_original_branch_header(tmp_path):
+    from compiler.frontend import lower_file
 
     source = """module comment_case
 contains
@@ -106,7 +106,8 @@ enddo
 end subroutine
 end module
 """
-    function = lower_source(source, "comment_case::step", source_name="comment_case.f90")
+    (tmp_path / "comment_case.f90").write_text(source)
+    function = lower_file(tmp_path / "comment_case.f90", "comment_case::step")
     assert isinstance(function.body.statements[0].body.statements[0], If)
 
 

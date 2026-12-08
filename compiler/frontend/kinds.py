@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 from fparser.two.utils import Base
 
+from compiler.frontend.arguments import sole_actual
 from compiler.frontend.syntax import kind_of
 from compiler.frontend.uses import use_statement
 from compiler.ir import Binary, CompilationError, ScalarType, SourceLocation, Unary
@@ -23,6 +24,8 @@ PLAIN_TYPES = frozenset({"real", "integer", "logical"})
 # The types an entry takes as arrays and scalar values, each with its kind: REAL of either kind and default INTEGER.
 NUMERIC_TYPES = frozenset({("real", DEFAULT_KIND), ("real", DOUBLE_KIND), ("integer", DEFAULT_KIND)})
 
+# The syntax of literal constants of numbers and truth values.
+_LITERALS = frozenset({"Real_Literal_Constant", "Int_Literal_Constant", "Logical_Literal_Constant"})
 # What a kind or other INTEGER constant expression can be given as: its syntax, a name or a value.
 KindValue = Base | str | int
 
@@ -133,13 +136,8 @@ class KindScope:
     def _literal_kind(self, node: Base, location: SourceLocation, active: frozenset[str]) -> int | None:
         """The value of ``KIND(literal)``; None for any other intrinsic reference."""
         name, arguments = node.items
-        args = getattr(arguments, "items", ())
-        if str(name).upper() != "KIND" or len(args) != 1:
-            return None
-        argument = args[0]
-        if kind_of(argument) == "Actual_Arg_Spec" and str(argument.items[0]).lower() == "x":
-            argument = argument.items[1]
-        if kind_of(argument) not in {"Real_Literal_Constant", "Int_Literal_Constant", "Logical_Literal_Constant"}:
+        argument = sole_actual(arguments, "x")
+        if argument is None or str(name).upper() != "KIND" or kind_of(argument) not in _LITERALS:
             return None
         value, selector = argument.items
         if selector is not None:

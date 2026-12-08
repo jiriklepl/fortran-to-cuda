@@ -1,13 +1,15 @@
 """Adjacent regions that are not known to depend on each other share one queued launch."""
 
 import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
 from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
 from compiler.emission.cuda.scoped import generate_scoped
-from compiler.frontend import lower_source
+from compiler.frontend import lower_file
 from compiler.offload.config import OffloadConfig
 
 
@@ -22,8 +24,10 @@ integer::i
 end subroutine
 end module
 """
-    function, plan = prepare_function(lower_source(source, "update", source_name="faces.f90"),
-                                      options=CompilerOptions())
+    with TemporaryDirectory() as directory:
+        path = Path(directory, "faces.f90")
+        path.write_text(source)
+        function, plan = prepare_function(lower_file(path, "update"), options=CompilerOptions())
     return plan, generate_scoped(function, plan, OffloadConfig(), "common_functions.cuh")
 
 

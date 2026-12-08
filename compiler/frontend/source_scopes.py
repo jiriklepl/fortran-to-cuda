@@ -126,7 +126,7 @@ class Scope:
     # The procedure, BLOCK or ASSOCIATE a scope is, as ``module::procedure...``; a module's scope has none.
     qualified: str = field(init=False, repr=False, compare=False)
     # The derived types a scope defines, by name; set by ``component_bindings.register_types``.
-    component_types: dict[str, ComponentSchema] = field(init=False, repr=False, compare=False)
+    component_types: dict[str, ComponentSchema] = field(default_factory=lambda: {}, repr=False, compare=False)
 
     def constant(self, node: KindValue) -> int:
         """The value of an INTEGER constant expression of this scope; raises ``CompilationError`` if it has none."""
@@ -309,5 +309,5 @@ class Resolver(Generic[_Found]):
 def schemas(modules: Mapping[str, Scope], *, visit: Callable[[int], None] = lambda depth: None
             ) -> Resolver[ComponentSchema]:
     """A resolver of the names of derived types."""
-    return Resolver(modules, lambda scope, name: getattr(scope, "component_types", {}).get(name),
+    return Resolver(modules, lambda scope, name: scope.component_types.get(name),
                     lambda schema: id(schema.node), visit=visit)

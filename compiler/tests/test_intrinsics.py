@@ -11,7 +11,7 @@ from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
 from compiler.emission import read_common_header
 from compiler.ir import CompilationError, IntrinsicCall, Literal, ScalarType, SourceLocation
-from compiler.ir.intrinsics import INTRINSIC_ARGUMENTS
+from compiler.ir.intrinsics import INTRINSICS
 from compiler.tests.test_language import lower
 
 REQUESTED = {
@@ -71,7 +71,7 @@ REAL_FUNCTIONS = (
 
 
 def test_requested_intrinsics_are_registered():
-    assert INTRINSIC_ARGUMENTS.keys() >= REQUESTED
+    assert INTRINSICS.keys() >= REQUESTED
 
 
 @pytest.mark.parametrize(
