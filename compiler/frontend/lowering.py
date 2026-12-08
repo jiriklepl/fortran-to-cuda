@@ -49,6 +49,7 @@ from compiler.ir.intrinsics import (
     INTRINSICS,
     KIND_ARGUMENT,
     MODEL_INQUIRIES,
+    check_bit_operands,
     intrinsic_kind,
     intrinsic_type,
     model_inquiry,
@@ -1640,7 +1641,12 @@ class _Lowerer:
                 and any(isinstance(argument, _FixedVector) for argument in arguments)):
             raise CompilationError("real vector MIN/MAX supports only two operands until native NaN ordering is proved",
                                    location)
-        return self.elementwise(arguments, lambda *values: IntrinsicCall(name, values, dtype), dtype, location,
+
+        def call(*values: Expr) -> IntrinsicCall:
+            check_bit_operands(name, values, location)
+            return IntrinsicCall(name, values, dtype)
+
+        return self.elementwise(arguments, call, dtype, location,
                                 scalar_arguments=frozenset((1,)) if name in KIND_ARGUMENT else frozenset())
 
     def _expression(self, node: Base, bindings: Mapping[str, _Storage], location: SourceLocation) -> _Value:

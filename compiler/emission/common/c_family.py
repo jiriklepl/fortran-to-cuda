@@ -66,6 +66,9 @@ def wide_iterator_name(symbol: Symbol) -> str:
 # The C operators of the Fortran ones that C spells differently, and the binary operators of C++ code.
 C_OPERATORS = {".and.": "&&", ".or.": "||", ".eqv.": "==", ".neqv.": "!=", "/=": "!="}
 _C_BINARY = frozenset({"+", "-", "*", "/", "<", ">", "<=", ">=", "==", "!=", "&&", "||"})
+# The intrinsics that ``runtime/numeric.hpp`` implements; NOT is its ``complement``, as C++ reserves the word.
+_NUMERIC_HELPERS = frozenset({"min", "max", "mod", "modulo", "sign", "dim", "merge", "nint", "floor", "ceiling",
+                              "btest", "ibset", "ibclr", "iand", "ior", "ieor", "not", "ishft"})
 
 
 def _wide_literal(value: str) -> str:
@@ -172,8 +175,8 @@ def render_expression(expression: Expr, *, addressing: RegionAddressing | None =
         arguments = [render_expression(arg, addressing=addressing) for arg in expression.arguments]
         if intrinsic in {"real", "int", "dble"}:
             return f"static_cast<{TYPE_NAMES[expression.dtype].cpp}>({arguments[0]})"
-        if intrinsic in {"min", "max", "mod", "modulo", "sign", "dim", "merge", "nint", "floor", "ceiling"}:
-            name = {"min": "minimum", "max": "maximum"}.get(intrinsic, intrinsic)
+        if intrinsic in _NUMERIC_HELPERS:
+            name = {"min": "minimum", "max": "maximum", "not": "complement"}.get(intrinsic, intrinsic)
             first = expression.arguments[0]
             while isinstance(first, Unary) and first.operator in {"+", "-"}:
                 first = first.operand
@@ -186,7 +189,7 @@ def render_expression(expression: Expr, *, addressing: RegionAddressing | None =
             return f"::generated_kernels::numeric::{name}({', '.join(arguments)})"
         if intrinsic == "abs":
             name = "abs" if expression.dtype is ScalarType.INTEGER else "fabs"
-        elif intrinsic in REAL_MATH or intrinsic in {"atan2", "pow"}:
+        elif intrinsic in REAL_MATH or intrinsic in {"atan2", "pow", "hypot"}:
             name = intrinsic
         else:
             raise CompilationError(f"unsupported emission intrinsic: {intrinsic}")

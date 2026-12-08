@@ -111,4 +111,23 @@ CUDA_CALLABLE T merge(T tsource, T fsource, bool mask) {
     return mask ? tsource : fsource;
 }
 
+// The bit intrinsics of a default INTEGER, on its two's complement bits. Fortran allows the bit positions 0..31
+// only; GNU Fortran's code on x86-64 takes another one modulo 32, and so do these, so that both give one result.
+CUDA_CALLABLE inline bool btest(int i, int pos) { return (static_cast<unsigned>(i) >> (pos & 31)) & 1U; }
+CUDA_CALLABLE inline int ibset(int i, int pos) { return static_cast<int>(static_cast<unsigned>(i) | 1U << (pos & 31)); }
+CUDA_CALLABLE inline int ibclr(int i, int pos) {
+    return static_cast<int>(static_cast<unsigned>(i) & ~(1U << (pos & 31)));
+}
+CUDA_CALLABLE inline int iand(int i, int j) { return i & j; }
+CUDA_CALLABLE inline int ior(int i, int j) { return i | j; }
+CUDA_CALLABLE inline int ieor(int i, int j) { return i ^ j; }
+CUDA_CALLABLE inline int complement(int i) { return ~i; }
+
+// Zeros come in from either end; a shift of 32 places or more, as GNU Fortran has it, leaves none of the bits.
+CUDA_CALLABLE inline int ishft(int i, int shift) {
+    const unsigned bits = static_cast<unsigned>(i);
+    if (shift >= 32 || shift <= -32) return 0;
+    return static_cast<int>(shift >= 0 ? bits << shift : bits >> -shift);
+}
+
 } // namespace generated_kernels::numeric

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from .integers import INTEGER_MAX, constant_integer
 from .kinds import DEFAULT_KIND, KIND_OF, REAL_OF_KIND, REAL_TYPES
@@ -29,12 +30,28 @@ class IntrinsicSignature:
 
 
 _NUMERIC = frozenset((ScalarType.INTEGER, ScalarType.REAL32, ScalarType.REAL))
+_INTEGER = frozenset((ScalarType.INTEGER,))
 REAL_MATH = frozenset(
     ("sqrt", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh")
 )
 KIND_ARGUMENT = frozenset(("real", "int", "nint", "floor", "ceiling"))
 MODEL_INQUIRIES = frozenset(("kind", "epsilon", "tiny", "huge"))
 ARRAY_INQUIRIES = frozenset(("size", "lbound", "ubound"))
+
+
+class _BitOperand(NamedTuple):
+    """What the second argument of a bit intrinsic is, and the values that Fortran allows it for a default INTEGER."""
+
+    what: str
+    values: range
+
+
+# The bits of a default INTEGER, the intrinsics whose second argument is the position of one of them, and those
+# whose second argument Fortran limits.
+_BIT_SIZE = 32
+_BIT_POSITIONS = frozenset(("btest", "ibset", "ibclr"))
+_BIT_OPERANDS = {**{name: _BitOperand("bit position", range(_BIT_SIZE)) for name in _BIT_POSITIONS},
+                 "ishft": _BitOperand("shift", range(-_BIT_SIZE, _BIT_SIZE + 1))}
 INTRINSICS = {
     "abs": IntrinsicSignature(("a",), 1, _NUMERIC),
     **{name: IntrinsicSignature(("a1", "a2"), 2, _NUMERIC, variadic=True) for name in ("min", "max")},
@@ -48,6 +65,11 @@ INTRINSICS = {
     **{name: IntrinsicSignature(("a", "kind"), 1, REAL_TYPES) for name in ("nint", "floor", "ceiling")},
     "dble": IntrinsicSignature(("a",), 1, _NUMERIC),
     "merge": IntrinsicSignature(("tsource", "fsource", "mask"), 3, frozenset(ScalarType)),
+    "hypot": IntrinsicSignature(("x", "y"), 2, REAL_TYPES),
+    **{name: IntrinsicSignature(("i", "pos"), 2, _INTEGER) for name in _BIT_POSITIONS},
+    **{name: IntrinsicSignature(("i", "j"), 2, _INTEGER) for name in ("iand", "ior", "ieor")},
+    "not": IntrinsicSignature(("i",), 1, _INTEGER),
+    "ishft": IntrinsicSignature(("i", "shift"), 2, _INTEGER),
     **{name: IntrinsicSignature(("x",), 1) for name in MODEL_INQUIRIES},
     **{name: IntrinsicSignature(("array", "dim", "kind"), 1) for name in ARRAY_INQUIRIES},
 }
@@ -61,6 +83,16 @@ def intrinsic_kind(name: str, arguments: Sequence[object], location: SourceLocat
     if kind is None:
         raise CompilationError(f"{name.upper()} KIND must be a constant INTEGER expression", location)
     return kind
+
+
+def check_bit_operands(name: str, arguments: Sequence[Expr], location: SourceLocation | None) -> None:
+    """Refuse a constant bit position or shift outside what Fortran allows for a default INTEGER, as GNU Fortran
+    does; one known only when the code runs is the program's to keep within them."""
+    operand = _BIT_OPERANDS.get(name)
+    value = None if operand is None else constant_integer(arguments[1], location)
+    if operand is not None and value is not None and value not in operand.values:
+        raise CompilationError(f"{name.upper()} {operand.what} {value} is outside "
+                               f"{operand.values.start}..{operand.values[-1]}", location)
 
 
 def intrinsic_type(
@@ -92,6 +124,8 @@ def intrinsic_type(
         return REAL_OF_KIND[kind] if name == "real" else ScalarType.INTEGER
     if name == "dble":
         return ScalarType.REAL
+    if name == "btest":
+        return ScalarType.LOGICAL
     return types[0]
 
 
