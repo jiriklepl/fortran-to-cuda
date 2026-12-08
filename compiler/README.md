@@ -1107,8 +1107,9 @@ end module example
   pointers remain unsupported.
 - `CONTINUE` statements, which do nothing.
 - Counted `do` loops with positive or negative integer strides, including
-  invariant runtime stride expressions. Constant zero strides reject; a runtime
-  zero stride diagnoses at loop entry. Empty domains do not launch.
+  invariant runtime stride expressions. A stride whose constant value is zero
+  (`2-2` as well as `0`) rejects; a runtime zero stride diagnoses at loop entry.
+  Empty domains do not launch.
 - Perfect and imperfect nests. The analyzer maps the loops of a rectangular
   perfect prefix whose iterations are independent, wherever they stand in it:
   all of them in most nests. Assignments, the other loops of the prefix and

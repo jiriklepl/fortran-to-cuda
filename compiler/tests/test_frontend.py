@@ -392,7 +392,7 @@ def test_assumed_shape_arrays_support_declared_ranks(
     assert target.symbol is array
 
 
-@pytest.mark.parametrize("stride", ["2", "-2", "+3", "n", "n+1", "size(a,1)"])
+@pytest.mark.parametrize("stride", ["2", "-2", "+3", "n", "n+1", "size(a,1)", "n-n"])
 def test_integer_strides_are_preserved_as_typed_expressions(tmp_path: Path, stride: str) -> None:
     path = source_file(
         tmp_path,
@@ -413,7 +413,8 @@ def test_integer_strides_are_preserved_as_typed_expressions(tmp_path: Path, stri
 
 @pytest.mark.parametrize(
     ("stride", "message"),
-    [("0", "must not be zero"), ("-0", "must not be zero"), ("+0", "must not be zero"), ("t", "INTEGER expressions")],
+    [("0", "must not be zero"), ("-0", "must not be zero"), ("+0", "must not be zero"), ("2-2", "must not be zero"),
+     ("-(3*2-6)", "must not be zero"), ("t", "INTEGER expressions")],
 )
 def test_invalid_loop_strides_have_source_locations(tmp_path: Path, stride: str, message: str) -> None:
     path = source_file(

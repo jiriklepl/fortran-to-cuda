@@ -41,10 +41,9 @@ def test_known_nonempty_loop_defines_liveout_and_is_a_proof_failure(tmp_path):
         build_execution_plan(function)
 
 
-def test_zero_stride_expression_is_semantic_error(tmp_path):
-    function = lower(tmp_path, "do i=1,n,2-2\na(i)=1\nenddo")
-    with pytest.raises(CompilationError, match="stride cannot be zero") as error:
-        build_execution_plan(function)
+def test_zero_stride_expression_is_refused_where_it_is_lowered(tmp_path):
+    with pytest.raises(CompilationError, match="loop stride must not be zero") as error:
+        lower(tmp_path, "do i=1,n,2-2\na(i)=1\nenddo")
     assert not isinstance(error.value, ParallelizationError)
 
 

@@ -907,10 +907,7 @@ class _Lowerer:
             value, prelude = self.evaluated(ranges[2], frame.bindings, location)
             statements.extend(prelude)
             step = self.checked_scalar(value, ScalarType.INTEGER, "loop strides must be INTEGER expressions", location)
-            constant = step
-            while isinstance(constant, Unary):
-                constant = constant.operand
-            if isinstance(constant, Literal) and int(constant.value) == 0:
+            if constant_integer(step, location) == 0:
                 raise CompilationError("loop stride must not be zero", location)
         lower, prelude = self.evaluated(ranges[0], frame.bindings, location)
         statements.extend(prelude)
@@ -953,7 +950,7 @@ class _Lowerer:
             if point and point == other and all(
                     isinstance(term, Reference) and term.symbol in frame.active_iterators for term in point):
                 around, start, stop = True, first, last
-        if start is None or stop is None or stride is None or stride == 0:
+        if start is None or stop is None or stride is None:
             raise CompilationError("private array indexing loops require bounded constant ranges", location)
         trip_count = max(0, (stop-start)//stride+1)
         if self.unrolled_iterations + trip_count > SCALARIZED_ELEMENTS:
