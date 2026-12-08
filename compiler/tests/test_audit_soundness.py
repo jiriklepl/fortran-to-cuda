@@ -22,9 +22,10 @@ from compiler.offload.analysis import Unit, _unit_footprints
 from compiler.offload.config import OffloadConfig
 from compiler.resident.array_statements import lower_array_statements
 from compiler.resident.build import Executable, ObjectLibrary, cmake_lists, cmake_path
+from compiler.resident.editing import renamed_lines
 from compiler.resident.helpers import _element_pointer, _select_case
 from compiler.resident.inlining import inline_calls
-from compiler.resident.procedures import declarations_of, procedures_of, renamed_lines
+from compiler.resident.procedures import declarations_of, procedures_of
 from compiler.resident.reductions import lower_reductions
 from compiler.resident.specialize import integer_parameters, specialize
 from compiler.scopes.helper_closure import declared_pure

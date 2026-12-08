@@ -16,7 +16,6 @@ from fparser.two.utils import Base
 
 from compiler.frontend.syntax import children_of, kind_of, parse_fortran, part_of, required_part
 from compiler.resident.editing import Edit, apply_edits, closing_parenthesis, margin_of, wrapped
-from compiler.resident.editing import renamed_lines as renamed_lines
 
 _Known = TypeVar("_Known")
 

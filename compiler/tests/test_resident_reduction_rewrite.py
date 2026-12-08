@@ -6,7 +6,7 @@ import pytest
 
 from compiler.resident.configure import configure_sources
 from compiler.resident.directives import expand_directives
-from compiler.resident.procedures import renamed_lines
+from compiler.resident.editing import renamed_lines
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import DIRECT, FINAL, SLOTS, lower_reductions
 from compiler.scopes.segments import license_line, parse_license
