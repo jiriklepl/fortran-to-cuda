@@ -59,8 +59,9 @@ def test_supported_entries_are_written_and_a_rejected_span_stays_with_the_caller
     assert item["region"]["procedure"] == "fields::step"
     directory = Path(item["directory"])
     assert directory.name == item["region"]["source_identity"][:16]
-    for name in ("shared_entry.cu", "shared_interface.f90", "runtime.hpp", "scoped_runtime.cu", "scoped_regions.hpp"):
-        assert (directory / name).is_file()
+    # The entry's own files: the scoped runtime they include is the one the application builds once.
+    assert {path.name for path in directory.iterdir()} == {
+        "shared_entry.cu", "shared_interface.f90", "runtime.hpp", "compiler-report.json"}
     report = json.loads((directory / "compiler-report.json").read_text())
     assert report["supported"]
     assert report["scoped"] == json.loads(json.dumps(item["entry"]))
@@ -90,7 +91,7 @@ def test_entries_compiled_at_the_same_time_are_those_compiled_one_by_one(tmp_pat
     assert files[0] == files[1]
 
 
-def test_in_process_compilation_writes_what_the_command_line_writes(tmp_path):
+def test_in_process_compilation_writes_the_entry_as_the_command_line_writes_it(tmp_path):
     entry, = export(tmp_path, ("fields::step",))["entries"]
     report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "direct")
     command = [sys.executable, "-m", "compiler", "--input", entry["input_path"], "--kernel", entry["entry"],
@@ -98,11 +99,13 @@ def test_in_process_compilation_writes_what_the_command_line_writes(tmp_path):
                "--common-header", "runtime.hpp", "--host-threads", "4"]
     result = subprocess.run(command, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)},
                             capture_output=True, text=True, check=True)
-    assert json.loads(result.stdout) == json.loads(json.dumps(report))
-    written = sorted(path.name for path in (tmp_path / "cli").iterdir())
-    assert sorted(path.name for path in (tmp_path / "direct").iterdir()) == sorted([*written, "compiler-report.json"])
-    for name in written:
-        assert (tmp_path / "direct" / name).read_bytes() == (tmp_path / "cli" / name).read_bytes(), name
+    # The command line writes the scoped runtime beside the entry as well, for a consumer that does not have it.
+    standalone = json.loads(result.stdout)
+    assert set(standalone.pop("outputs")) >= set(report.pop("outputs"))
+    assert standalone == json.loads(json.dumps(report))
+    for path in (tmp_path / "direct").iterdir():
+        if path.name != "compiler-report.json":
+            assert path.read_bytes() == (tmp_path / "cli" / path.name).read_bytes(), path.name
 
 
 def test_an_entry_needs_a_positive_thread_budget(tmp_path):

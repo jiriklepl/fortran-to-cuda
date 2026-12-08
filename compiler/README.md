@@ -1045,11 +1045,13 @@ steps, all in `compiler.scopes`:
   rejections. Lower-bound parameters, and scalars defined before any entry
   runs, are `VALUE` arguments of the entry it writes.
 - `resident_entries.compile_resident_entries` compiles every exported entry
-  for forced device placement, in process, and writes its sources next to a
-  `compiler-report.json`. An entry the compiler rejects, or one that would
-  leave a region on the host, joins the rejections with its span.
-  `compile_resident_entry` does the same for one entry and is what the command
-  line runs for `--kernel`.
+  for forced device placement, in process, and writes its sources
+  (`shared_entry.cu`, `shared_interface.f90` and the common header
+  `runtime.hpp`) next to a `compiler-report.json`; the build takes the runtime
+  itself from the runtime directory. An entry the compiler rejects, or one that
+  would leave a region on the host, joins the rejections with its span.
+  `compile_resident_entry` does the same for one entry; the command line's
+  `--kernel` writes the runtime's files beside it as well.
 - `resident_splice.splice_resident_entries` writes each source with its
   compiled spans replaced by a block that binds the arrays through the domain
   object and calls the entry while the domain is active, and runs the original

@@ -29,16 +29,13 @@ def compile_resident_entry(source: str, entry: str, directory: Path, *, host_thr
                            injective: tuple[str, ...] = ()) -> dict[str, Any]:
     """Compile one entry for forced device placement and write its sources.
 
-    The directory receives the entry's sources, the runtime headers they
-    include and ``compiler-report.json``. Returns that report; its ``scoped``
-    member is what a caller needs to bind arguments and call the entry.
+    The directory receives the entry's sources, the common header they
+    include and ``compiler-report.json``; the scoped runtime they include as
+    well is the one the application builds once (``compiler.runtime``).
+    Returns the report; its ``scoped`` member is what a caller needs to bind
+    arguments and call the entry.
     """
-    from compiler.driver.kernel_entry import (
-        compile_kernel_entry,
-        kernel_entry_outputs,
-        kernel_entry_report,
-        write_kernel_entry,
-    )
+    from compiler.driver.kernel_entry import emit_kernel_entry
     from compiler.driver.options import CompilerOptions
     from compiler.offload.config import OffloadConfig
 
@@ -47,11 +44,8 @@ def compile_resident_entry(source: str, entry: str, directory: Path, *, host_thr
     except ValueError as error:
         raise CompilationError(str(error)) from error
     options = CompilerOptions(opt_level=_OPT_LEVEL, injective_arrays=injective)
-    _function, plan, sources = compile_kernel_entry(Path(source).resolve(), entry, options=options,
-                                                    offload_config=config, common_header=_COMMON_HEADER)
-    outputs = kernel_entry_outputs(sources, common_header=_COMMON_HEADER)
-    report = kernel_entry_report(entry, plan, sources, outputs)
-    directory = write_kernel_entry(outputs, directory)
+    report = emit_kernel_entry(Path(source).resolve(), entry, directory, options=options, offload_config=config,
+                               common_header=_COMMON_HEADER, runtime=False)
     (directory / REPORT_FILE).write_text(json.dumps(report, indent=2) + "\n")
     return report
 
