@@ -7,6 +7,22 @@ entries are formed per procedure. With the calls replaced by the procedure's
 statements the nests stand next to each other in the caller, where the usual
 grouping and the dependence proof decide what runs together.
 
+The calls replaced are those to the procedures a description names and,
+named or not, those that keep their nest on the host: a call in a counted
+loop to an internal procedure of the caller, or of its host, with an argument
+that an entry cannot pass on, as its calls pass whole arrays only:
+
+* a section of an array, such as ``u(:,j,k)``, for a dummy that takes its
+  shape from it;
+* an array of the caller's whose size the run decides and which a loop around
+  the call makes private. An entry has no such array of its own; with
+  elements for each iteration (see ``compiler.resident.private_arrays``), the
+  array is a section of the larger one.
+
+With the procedure's statements in place of the call, the arrays are read and
+written element by element. Any other call stays a call, which an entry takes
+in as it stands.
+
 The replacement is exact text substitution, so it is made only where that is
 the whole story of the call:
 
@@ -40,7 +56,7 @@ from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import children_of, kind_of, part_of, required_part, statement_of
+from compiler.frontend.syntax import ancestors, children_of, kind_of, part_of, required_part, statement_of
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     Code,
@@ -49,6 +65,7 @@ from compiler.resident.editing import (
     Prefix,
     called_before,
     code_of,
+    comment_of,
     indent_of,
     name_pattern,
     renamed_lines,
@@ -56,6 +73,7 @@ from compiler.resident.editing import (
 )
 from compiler.resident.procedures import (
     Declaration,
+    Loop,
     Procedure,
     Rewrite,
     Selected,
@@ -66,9 +84,11 @@ from compiler.resident.procedures import (
     line_span,
     names_in,
     normalized,
+    procedures_of,
     spaced,
     visible_declarations,
 )
+from compiler.scopes.segments import private_names
 
 from .configure import serialize_openmp
 from .names import Unchanged
@@ -76,6 +96,8 @@ from .specialize import Conditions, Folder, visible_constants
 
 _NO_CONSTANTS: Mapping[str, int] = MappingProxyType({})
 _NO_INTEGERS: Mapping[str, str] = MappingProxyType({})
+# A name in the bounds of an array: a variable, an inquiry or a named constant.
+_BOUND_NAME = re.compile(r"(?i)(?<![\w%.])[a-z]\w*")
 
 
 class _CallPlace(TypedDict):
@@ -437,41 +459,84 @@ def _statements(callee: _Callee, given: _Arguments, number: int, indent: str, li
     return _Taken(body_lines, [f"{callee.locals[name]} :: {fresh[name]}" for name in sorted(used)])
 
 
+def _keeps_nest_on_host(call: Base, arguments: Sequence[Base], target: Procedure, scope: Procedure,
+                        lines: Sequence[str], constants: Mapping[str, int]) -> bool:
+    """Whether a call of ``scope`` keeps its nest on the host, so that it is replaced unasked.
+
+    It does where it stands in a counted loop, calls an internal procedure of
+    ``scope`` or of its host, and passes a section of an array for a dummy
+    that takes its shape from it, or an array of ``scope``'s whose size the
+    run decides and which a loop around the call makes private.
+    """
+    if not target.hosts or kind_of(target.hosts[0]) == "Module" or target.node is scope.node:
+        return False
+    loops = [loop for node in ancestors(call) if (loop := Loop.of(node)) is not None]
+    if not any(loop.variable is not None for loop in loops):
+        return False
+    private = {name for loop in loops for name in private_names(comment_of(lines[line_span(loop.statement)[1] - 1]))}
+    dummies, own, caller_dummies = declarations_of(target.node), declarations_of(scope.node), dummy_names(scope.node)
+    # A bound that names nothing but constants, which no variable of the caller's hides, is the source's.
+    known = visible_constants(constants, visible_declarations(scope))
+    for dummy, actual in zip(dummy_names(target.node), arguments, strict=False):
+        kind = kind_of(actual)
+        if kind == "Part_Ref" and (declared := dummies.get(dummy)) is not None \
+                and _lower_bounds(dummy, declared, assumed=True) is not None:
+            subscripts = actual.items[1]
+            if any(kind_of(item) == "Subscript_Triplet" for item in (
+                    subscripts.items if kind_of(subscripts) == "Section_Subscript_List" else (subscripts,))):
+                return True
+        name = str(actual).lower() if kind == "Name" else ""
+        mine = own.get(name) if name in private and name not in caller_dummies else None
+        if mine is not None and mine.bounds is not None and not mine.attributes.replace(",", "").strip() \
+                and not mine.initialized and any(item.lower() not in known for item in _BOUND_NAME.findall(mine.bounds)):
+            return True
+    return False
+
+
 def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
                  constants: Mapping[str, int] = _NO_CONSTANTS,
                  integers: Mapping[str, str] = _NO_INTEGERS) -> tuple[str, list[InlineRecord]]:
     """Replace calls to ``callees`` in the procedures matching ``callers`` by the callees' statements.
 
-    Both are ``module::name`` values or globs of them. ``constants``
-    maps named integer constants to their values, for folding the branches a
-    constant argument decides; ``integers`` gives the types of the integer
+    Both are ``module::name`` values or globs of them. A call that keeps its
+    nest on the host is replaced too, named or not (see the module's
+    description). ``constants`` maps named integer constants to their values,
+    for folding the branches a constant argument decides and for telling the
+    arrays of run-time size; ``integers`` gives the types of the integer
     variables of modules (see ``integer_variables``), for taking a local's
     value in its place. Returns the new text and one record per call:
     ``caller``, ``callee``, ``line`` and either ``inlined`` or the ``reason``
     the call stays.
     """
     inlined = Selected.of(callees)
-    if not inlined.may_hold(text):
+    rewrite = Rewrite.of(text, callers)
+    if rewrite is None:
         return text, []
-    rewrite = Rewrite(text, Selected.of(callers))
     lines, edits = rewrite.lines, rewrite.edits
-    available = {scope.qualified: _Callee(scope) for scope in inlined.within(rewrite.tree)}
+    procedures = {scope.qualified: scope for scope in procedures_of(rewrite.tree)}
+    looked_at: dict[str, _Callee] = {}
     records: list[InlineRecord] = []
     numbers = Numbered(Prefix.INLINED)
     for scope, execution in rewrite.procedures():
-        if scope.qualified in available:
+        if scope.qualified in inlined:
             continue
         # A module's own arrays are whole arrays too; the caller's declarations come first.
         declared = visible_declarations(scope)
         added: list[str] = []
         for call in walk(execution):
-            callee = called(scope, str(call.items[0]).lower(), available) if kind_of(call) == "Call_Stmt" else None
-            if callee is None:
+            target = called(scope, str(call.items[0]).lower(), procedures) if kind_of(call) == "Call_Stmt" else None
+            if target is None:
                 continue
+            arguments = list(getattr(call.items[1], "items", ())) if call.items[1] is not None else []
+            if target.qualified not in inlined and not _keeps_nest_on_host(call, arguments, target, scope, lines,
+                                                                           constants):
+                continue
+            callee = looked_at.get(target.qualified)
+            if callee is None:
+                callee = looked_at[target.qualified] = _Callee(target)
             # A call in an IF statement stands on the lines of the IF statement.
             first, last = line_span(statement_of(call))
             record: _CallPlace = {"caller": scope.qualified, "callee": callee.scope.qualified, "line": first}
-            arguments = list(getattr(call.items[1], "items", ())) if call.items[1] is not None else []
             try:
                 if callee.reason is not None:
                     raise Unchanged(callee.reason)

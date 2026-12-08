@@ -167,7 +167,8 @@ class Selection:
     ``host::name``, names its procedure in whichever module it stands, like
     ``*::name``. ``inline`` names procedures (``module::name``) whose calls
     from the selected procedures are replaced by their statements, so that the
-    nests of several calls in a row can share entries and launches (see
+    nests of several calls in a row can share entries and launches; a call
+    that keeps its nest on the host is replaced without being named (see
     ``compiler.resident.inlining``); a call that cannot be replaced exactly
     stays a call. ``assumptions`` are selected too, with their conditions.
     ``minimum_nests`` is the number of source loop nests that must end up
@@ -645,11 +646,11 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> tuple[PassRecord
     out optional arguments.
     """
     selected = selection.selected
-    constants = integer_parameters(sources.texts.values()) if selection.assumptions or selection.inline else {}
-    integers = integer_variables(sources.texts.values()) if selection.inline else {}
+    constants = integer_parameters(sources.texts.values())
+    integers = integer_variables(sources.texts.values())
     # Calls are replaced first, so that assumed conditions also fold what the calls brought in.
     inlined: list[InlineRecord] = []
-    for original in list(sources.files) if selection.inline else ():
+    for original in list(sources.files):
         text, records = inline_calls(sources.texts[original], selected.patterns, selection.inline, constants, integers)
         sources.update(original, text)
         inlined += records
@@ -658,8 +659,7 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> tuple[PassRecord
     # An associate name in a loop is the variable it stands for, so that the loop's nests can name it.
     associations = sources.each(lambda _original, text: expand_associations(text, selected))
     # An automatic array that a loop uses lives from call to call, so that an entry can bind it.
-    named = constants or integer_parameters(sources.texts.values())
-    automatic = sources.each(lambda _original, text: keep_automatic_arrays(text, selected, named))
+    automatic = sources.each(lambda _original, text: keep_automatic_arrays(text, selected, constants))
     # A private array of run-time size gets elements for each iteration of the loops it is private to.
     private_arrays = sources.each(lambda original, text: expand_private_arrays(
         text, selected, sources.others(original)))
