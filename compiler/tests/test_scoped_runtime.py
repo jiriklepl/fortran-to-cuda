@@ -103,14 +103,15 @@ class Scope:
                         shape_values, bounds, generation)
         buffer = TOKEN()
         self.references.extend([values, shape_values, bounds, layout])
-        if defined is None:
-            status = self.lib.fort_scope_register(self.handle, identity, generation, c.byref(layout),
-                                                  initialized, c.byref(buffer))
-        else:
-            effects = access(read=defined)
+        status = self.lib.fort_scope_register(self.handle, identity, generation, c.byref(layout),
+                                              initialized and defined is None, c.byref(buffer))
+        if defined and not status:
+            # Only the defined sections hold values: the host defines them.
+            effects = access(write=defined, overwrite=defined)
             self.references.append(effects)
-            status = self.lib.fort_scope_register_sections(self.handle, identity, generation, c.byref(layout),
-                                                           effects.reads, effects.read_count, c.byref(buffer))
+            status = self.lib.fort_scope_host_begin(self.handle, buffer, c.byref(effects))
+            if not status:
+                status = self.lib.fort_scope_host_end(self.handle, buffer)
         return status, buffer
 
     def gpu(self, buffer, effects):
@@ -152,14 +153,13 @@ def runtime(tmp_path_factory):
     signatures = {
         "create": [c.c_int, c.POINTER(TOKEN)],
         "register": [TOKEN, TOKEN, TOKEN, c.POINTER(Layout), c.c_int, c.POINTER(TOKEN)],
-        "register_sections": [TOKEN, TOKEN, TOKEN, c.POINTER(Layout), c.POINTER(Section), SIZE, c.POINTER(TOKEN)],
         "forget_definition": [TOKEN, TOKEN],
         "set_device_budget": [TOKEN, SIZE],
         "layout_get": [TOKEN, TOKEN, c.POINTER(Layout)],
         "device_begin": [TOKEN, TOKEN, c.POINTER(Access), c.POINTER(c.c_void_p)],
         "host_begin": [TOKEN, TOKEN, c.POINTER(Access)],
         "device_end": [TOKEN, TOKEN], "host_end": [TOKEN, TOKEN], "cancel_access": [TOKEN, TOKEN],
-        "unregister": [TOKEN, TOKEN], "close": [TOKEN], "abandon": [TOKEN], "wait": [TOKEN], "note_launch": [TOKEN],
+        "unregister": [TOKEN, TOKEN], "close": [TOKEN], "wait": [TOKEN], "note_launch": [TOKEN],
         "stats_get": [TOKEN, c.POINTER(Stats)],
     }
     for name, signature in signatures.items():
@@ -401,8 +401,7 @@ def test_completion_failure_poisoned_scope_cannot_continue(runtime, monkeypatch)
     assert runtime.fort_scope_host_begin(scope.handle, buffer, c.byref(access(flags=1))) == 6
     assert runtime.fort_scope_close(scope.handle) == 6
     assert runtime.fort_scope_device_begin(scope.handle, buffer, c.byref(access(flags=1)), c.byref(c.c_void_p())) == 6
-    scope.check(runtime.fort_scope_abandon(scope.handle))
-    assert runtime.fort_scope_wait(scope.handle) == 2
+    assert runtime.fort_scope_wait(scope.handle) == 6
 
 
 @pytest.mark.native
@@ -615,7 +614,7 @@ def test_definition_change_cannot_cancel_a_prepared_operation(runtime):
 
 
 @pytest.mark.native
-def test_invalid_partial_initialization_is_rejected_before_registration(runtime):
+def test_invalid_partial_initialization_is_rejected(runtime):
     scope = Scope(runtime)
     host = (c.c_double * 8)(*range(8))
     status, _ = scope.register(host, [8], defined=[([0], [9])])

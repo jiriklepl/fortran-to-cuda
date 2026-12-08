@@ -6,7 +6,7 @@ import ctypes as c
 
 import pytest
 
-from compiler.tests.test_scoped_runtime import SIZE, TOKEN, Scope, Section, access, runtime  # noqa: F401
+from compiler.tests.test_scoped_runtime import SIZE, TOKEN, Scope, access, runtime  # noqa: F401
 
 
 class Residency(c.Structure):
@@ -19,8 +19,6 @@ class Residency(c.Structure):
 def residency(runtime):
     runtime.fort_scope_device_reserve_many_v1.argtypes = [TOKEN, c.POINTER(TOKEN), SIZE, c.POINTER(c.c_void_p)]
     runtime.fort_scope_residency_stats_get_v1.argtypes = [TOKEN, c.POINTER(Residency)]
-    runtime.fort_scope_buffer_valid_v1.argtypes = [TOKEN, TOKEN, c.POINTER(c.c_int)]
-    runtime.fort_scope_admit_source_reads_v1.argtypes = [TOKEN, TOKEN, c.POINTER(Section), SIZE]
     return runtime
 
 
@@ -204,26 +202,6 @@ def test_prepared_access_cannot_be_evicted_or_reserved(residency):
 
 
 @pytest.mark.native
-def test_borrowed_handle_membership_distinguishes_context_epochs_without_cuda(residency):
-    first, second = Scope(residency), Scope(residency)
-    _, old = register(first, 1)
-    _, current = register(second, 1)
-    present = c.c_int(-1)
-    first.check(residency.fort_scope_buffer_valid_v1(first.handle, old, c.byref(present)))
-    assert present.value == 1
-    second.check(residency.fort_scope_buffer_valid_v1(second.handle, old, c.byref(present)))
-    assert present.value == 0
-    first.close()
-    second.check(residency.fort_scope_buffer_valid_v1(second.handle, old, c.byref(present)))
-    assert present.value == 0
-    second.check(residency.fort_scope_buffer_valid_v1(second.handle, current, c.byref(present)))
-    assert present.value == 1
-    assert not second.stats().allocations
-    assert residency.fort_scope_buffer_valid_v1(first.handle, old, c.byref(present)) == 2
-    second.close()
-
-
-@pytest.mark.native
 def test_eviction_preserves_physically_dirty_values_after_semantic_definition_kill(residency):
     scope = Scope(residency)
     scope.check(residency.fort_scope_set_device_budget(scope.handle, 64))
@@ -239,10 +217,5 @@ def test_eviction_preserves_physically_dirty_values_after_semantic_definition_ki
     assert list(host) == [5000 + i for i in range(8)]
     assert scope.stats().download_bytes == 64
     assert residency.fort_scope_host_begin(scope.handle, a, c.byref(access(flags=1))) == 7
-    reads = access(read=[([0], [8])])
-    scope.check(residency.fort_scope_admit_source_reads_v1(scope.handle, a, reads.reads, reads.read_count))
-    scope.cpu_begin(a, access(flags=1))
-    assert list(host) == [5000 + i for i in range(8)]
-    scope.cpu_end(a)
     assert scope.stats().download_bytes == 64
     scope.close()

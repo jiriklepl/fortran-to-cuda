@@ -18,6 +18,11 @@ module fort_resident_domain
   integer, parameter :: place_length=96
   ! The bytes the runtime keeps of the message of its last failure.
   integer, parameter :: message_capacity=512
+  ! The names of the runtime's failures by their status, and of the types of the storage it keeps by their code.
+  character(len=13), parameter :: status_names(8)=[character(len=13) :: 'ARGUMENT', 'STALE', 'ALIAS', &
+    'RESOURCE', 'BOUNDARY', 'EXECUTION', 'UNINITIALIZED', 'STATE']
+  character(len=9), parameter :: type_names(0:4)=[character(len=9) :: 'bytes', 'real32', 'real64', 'integer32', &
+    'logical']
   ! The rank of the temporary arrays the domain lends.
   integer, parameter :: work_rank=3
   ! The bytes of a word of the storage the domain allocates for itself.
@@ -55,7 +60,7 @@ module fort_resident_domain
     integer(c_intptr_t) :: first=0
     integer(c_size_t) :: stride=0, count=0, bytes=0
     integer(c_int) :: element_type=0
-    integer(c_int64_t) :: handle=0, touched=0
+    integer(c_int64_t) :: handle=0
     logical :: written=.false.
     integer(c_int32_t), pointer :: integers(:)=>null()
     real(c_float), pointer :: singles(:)=>null()
@@ -108,15 +113,12 @@ module fort_resident_domain
     procedure :: held
     procedure :: kept
     procedure :: observe
-    procedure :: host_begin
     procedure :: changed
     procedure :: host_end
     procedure :: host_modify
     procedure :: host_done
     procedure :: release
     procedure :: release_real => release
-    procedure :: acquire_work_real64_3
-    procedure :: release_work_real64_3
     procedure :: work_real32_3
     procedure :: work_real64_3
     procedure :: work_integer32_3
@@ -141,26 +143,8 @@ contains
     integer(c_int), intent(in) :: status
     character(len=16) :: name
     if (status /= FORT_SCOPE_OK) then
-      select case(status)
-      case(FORT_SCOPE_ARGUMENT)
-        name='ARGUMENT'
-      case(FORT_SCOPE_STALE)
-        name='STALE'
-      case(FORT_SCOPE_ALIAS)
-        name='ALIAS'
-      case(FORT_SCOPE_RESOURCE)
-        name='RESOURCE'
-      case(FORT_SCOPE_BOUNDARY)
-        name='BOUNDARY'
-      case(FORT_SCOPE_EXECUTION)
-        name='EXECUTION'
-      case(FORT_SCOPE_UNINITIALIZED)
-        name='UNINITIALIZED'
-      case(FORT_SCOPE_STATE)
-        name='STATE'
-      case default
-        name='UNKNOWN'
-      end select
+      name='UNKNOWN'
+      if (status >= 1 .and. status <= size(status_names)) name=status_names(status)
       write(error_unit,'(a,a,a,i0,a)') 'Resident runtime failed: ',trim(name),' (status ',status, &
                                       '); source work will not be replayed.'
       call explain()
@@ -204,8 +188,9 @@ contains
       else
         call resident_require(fort_scope_device_budget_default_v1(device,bytes))
       endif
-      call resident_require(fort_scope_domain_create_v1(device,self%domain))
-      call resident_require(fort_scope_create_in_domain_v1(self%domain,self%context))
+      call resident_require(fort_scope_create(device,self%context))
+      ! A library that keeps state on the device claims its workspace from the domain by the same handle.
+      self%domain=self%context
       call resident_require(fort_scope_set_device_budget(self%context,bytes))
       allocate(self%storage(0))
     endif
@@ -293,20 +278,8 @@ contains
   function storage_type_name(element_type) result(name)
     integer(c_int), intent(in) :: element_type
     character(len=12) :: name
-    select case(element_type)
-    case(FORT_SCOPE_BYTES)
-      name='bytes'
-    case(FORT_SCOPE_REAL32)
-      name='real32'
-    case(FORT_SCOPE_REAL64)
-      name='real64'
-    case(FORT_SCOPE_INTEGER32)
-      name='integer32'
-    case(FORT_SCOPE_LOGICAL)
-      name='logical'
-    case default
-      name='unknown'
-    end select
+    name='unknown'
+    if (element_type >= lbound(type_names,1) .and. element_type <= ubound(type_names,1)) name=type_names(element_type)
   end function
 
   subroutine report_storage_conflict(self, item, extents, element_type, element_bytes, persistent, origin)
@@ -586,15 +559,10 @@ contains
     real(c_float), target, intent(in) :: values(..)
     integer, intent(in) :: lower(:)
     logical, intent(in) :: initialized
-    logical, optional, intent(in) :: persistent
+    logical, optional, intent(in) :: persistent, tolerant
     character(*), optional, intent(in) :: origin
-    logical, optional, intent(in) :: tolerant
     integer(c_int64_t) :: handle
-    handle=0
-    if (bindable(size(values)==0,is_contiguous(values),tolerant)) &
-      handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
-                                   FORT_SCOPE_REAL32,4_c_size_t,initialized,chosen(persistent),origin, &
-                                   merge(binding_tolerant,binding_strict,chosen(tolerant)))
+    handle=bind_values(self,values,lower,FORT_SCOPE_REAL32,4_c_size_t,initialized,persistent,origin,tolerant)
   end function
 
   function bind_real64(self, values, lower, initialized, persistent, origin, tolerant) result(handle)
@@ -602,15 +570,10 @@ contains
     real(c_double), target, intent(in) :: values(..)
     integer, intent(in) :: lower(:)
     logical, intent(in) :: initialized
-    logical, optional, intent(in) :: persistent
+    logical, optional, intent(in) :: persistent, tolerant
     character(*), optional, intent(in) :: origin
-    logical, optional, intent(in) :: tolerant
     integer(c_int64_t) :: handle
-    handle=0
-    if (bindable(size(values)==0,is_contiguous(values),tolerant)) &
-      handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
-                                   FORT_SCOPE_REAL64,8_c_size_t,initialized,chosen(persistent),origin, &
-                                   merge(binding_tolerant,binding_strict,chosen(tolerant)))
+    handle=bind_values(self,values,lower,FORT_SCOPE_REAL64,8_c_size_t,initialized,persistent,origin,tolerant)
   end function
 
   function bind_integer32(self, values, lower, initialized, persistent, origin, tolerant) result(handle)
@@ -618,15 +581,10 @@ contains
     integer(c_int), target, intent(in) :: values(..)
     integer, intent(in) :: lower(:)
     logical, intent(in) :: initialized
-    logical, optional, intent(in) :: persistent
+    logical, optional, intent(in) :: persistent, tolerant
     character(*), optional, intent(in) :: origin
-    logical, optional, intent(in) :: tolerant
     integer(c_int64_t) :: handle
-    handle=0
-    if (bindable(size(values)==0,is_contiguous(values),tolerant)) &
-      handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
-                                   FORT_SCOPE_INTEGER32,4_c_size_t,initialized,chosen(persistent),origin, &
-                                   merge(binding_tolerant,binding_strict,chosen(tolerant)))
+    handle=bind_values(self,values,lower,FORT_SCOPE_INTEGER32,4_c_size_t,initialized,persistent,origin,tolerant)
   end function
 
   ! A default LOGICAL array is kept as the words it is stored in: an entry
@@ -636,14 +594,28 @@ contains
     logical(c_int), target, intent(in) :: values(..)
     integer, intent(in) :: lower(:)
     logical, intent(in) :: initialized
-    logical, optional, intent(in) :: persistent
+    logical, optional, intent(in) :: persistent, tolerant
     character(*), optional, intent(in) :: origin
-    logical, optional, intent(in) :: tolerant
+    integer(c_int64_t) :: handle
+    handle=bind_values(self,values,lower,FORT_SCOPE_INTEGER32,4_c_size_t,initialized,persistent,origin,tolerant)
+  end function
+
+  ! The binding of the values of any of those types, by their type code and the bytes of an element.
+  function bind_values(self, values, lower, element_type, element_bytes, initialized, persistent, origin, tolerant) &
+      result(handle)
+    class(resident_domain), intent(inout) :: self
+    type(*), target, intent(in) :: values(..)
+    integer, intent(in) :: lower(:)
+    integer(c_int), intent(in) :: element_type
+    integer(c_size_t), intent(in) :: element_bytes
+    logical, intent(in) :: initialized
+    logical, optional, intent(in) :: persistent, tolerant
+    character(*), optional, intent(in) :: origin
     integer(c_int64_t) :: handle
     handle=0
     if (bindable(size(values)==0,is_contiguous(values),tolerant)) &
       handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
-                                   FORT_SCOPE_INTEGER32,4_c_size_t,initialized,chosen(persistent),origin, &
+                                   element_type,element_bytes,initialized,chosen(persistent),origin, &
                                    merge(binding_tolerant,binding_strict,chosen(tolerant)))
   end function
 
@@ -934,16 +906,7 @@ contains
     handle=item%handle
   end function
 
-  subroutine host_begin(self, handle, access)
-    class(resident_domain), intent(inout) :: self
-    integer(c_int64_t), intent(in) :: handle
-    type(fort_scope_access), intent(in) :: access
-    self%stamp=self%stamp+1
-    call touch(self,handle)
-    call resident_require(fort_scope_host_begin(self%context,handle,access))
-  end subroutine
-
-  ! Host code may change the array from the stamp at hand on.
+  ! Host code may change the array from the stamp at hand on. A field copy is kept storage as well (bind_field).
   subroutine touch(self, handle)
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: handle
@@ -951,11 +914,6 @@ contains
     if (allocated(self%storage)) then
       do i=1,size(self%storage)
         if (self%storage(i)%handle==handle) self%storage(i)%touched=self%stamp
-      enddo
-    endif
-    if (allocated(self%mirrors)) then
-      do i=1,size(self%mirrors)
-        if (self%mirrors(i)%handle==handle) self%mirrors(i)%touched=self%stamp
       enddo
     endif
   end subroutine
@@ -976,13 +934,6 @@ contains
         do i=1,size(self%storage)
           if (self%storage(i)%handle/=handles(k)) cycle
           latest=max(latest,self%storage(i)%touched)
-          known=.true.
-        enddo
-      endif
-      if (allocated(self%mirrors)) then
-        do i=1,size(self%mirrors)
-          if (self%mirrors(i)%handle/=handles(k)) cycle
-          latest=max(latest,self%mirrors(i)%touched)
           known=.true.
         enddo
       endif
@@ -1101,40 +1052,15 @@ contains
     endif
   end subroutine
 
-  ! The storage of a site for one call, as work gives it while values are kept on the device.
-  subroutine acquire_work_real64_3(self,site,lower,upper,values)
-    class(resident_domain), intent(inout) :: self
-    integer(c_int64_t), intent(in) :: site
-    integer, intent(in) :: lower(work_rank),upper(work_rank)
-    real(c_double), pointer, contiguous, intent(out) :: values(:,:,:)
-    real(c_double), pointer, contiguous :: lent(:,:,:)
-    call c_f_pointer(lent_storage(self,site,lower,upper,FORT_SCOPE_REAL64,8_c_size_t),lent,upper-lower+1)
-    values(lower(1):,lower(2):,lower(3):)=>lent
-  end subroutine
-
-  ! The storage goes back to the domain, which checks that it lent it at that site.
-  subroutine release_work_real64_3(self,site,values)
-    class(resident_domain), intent(inout) :: self
-    integer(c_int64_t), intent(in) :: site
-    real(c_double), pointer, contiguous, intent(inout) :: values(:,:,:)
-    integer :: slot
-    if (.not.self%active.or..not.associated(values)) error stop 'invalid compiler workspace release'
-    if (.not.lends(self,FORT_SCOPE_REAL64)) error stop 'invalid compiler workspace release'
-    slot=0
-    if (size(values)>0) slot=lent_slot(self,c_loc(values),shape(values),site)
-    if (slot==0) error stop 'foreign compiler workspace release'
-    if (.not.self%work_slots(slot)%borrowed) error stop 'compiler workspace released twice'
-    self%work_slots(slot)%borrowed=.false.
-    nullify(values)
-  end subroutine
-
   subroutine work_real64_3(self,site,lower,upper,values)
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: site
     integer, intent(in) :: lower(work_rank),upper(work_rank)
     real(c_double), pointer, contiguous, intent(out) :: values(:,:,:)
+    real(c_double), pointer, contiguous :: lent(:,:,:)
     if (self%active .and. all(upper>=lower)) then
-      call self%acquire_work_real64_3(site,lower,upper,values)
+      call c_f_pointer(lent_storage(self,site,lower,upper,FORT_SCOPE_REAL64,8_c_size_t),lent,upper-lower+1)
+      values(lower(1):,lower(2):,lower(3):)=>lent
     else
       allocate(values(lower(1):upper(1),lower(2):upper(2),lower(3):upper(3)))
     endif
@@ -1223,33 +1149,19 @@ contains
     self%work_slots=[self%work_slots,slot]
   end function
 
-  ! The slot whose storage is at that address with that shape, of that site if one is named; 0 if the
-  ! domain lent no such storage.
-  function lent_slot(self, storage, extents, site) result(slot)
+  ! The slot whose storage is at that address with that shape; 0 if the domain lent no such storage.
+  function lent_slot(self, storage, extents) result(slot)
     class(resident_domain), intent(in) :: self
     type(c_ptr), intent(in) :: storage
     integer, intent(in) :: extents(work_rank)
-    integer(c_int64_t), optional, intent(in) :: site
     integer :: slot
     if (allocated(self%work_slots)) then
       do slot=1,size(self%work_slots)
-        if (present(site)) then
-          if (self%work_slots(slot)%site/=site) cycle
-        endif
         if (.not.c_associated(storage,c_loc(self%work_slots(slot)%words))) cycle
         if (all(self%work_slots(slot)%upper-self%work_slots(slot)%lower+1==extents)) return
       enddo
     endif
     slot=0
-  end function
-
-  ! Whether the domain has lent storage with elements of that type.
-  function lends(self, element_type)
-    class(resident_domain), intent(in) :: self
-    integer(c_int), intent(in) :: element_type
-    logical :: lends
-    lends=.false.
-    if (allocated(self%work_slots)) lends=any(self%work_slots%element_type==element_type)
   end function
 
   subroutine publish(self)
@@ -1322,7 +1234,6 @@ contains
       enddo
     endif
     call resident_require(fort_scope_close(self%context))
-    call resident_require(fort_scope_domain_close_v1(self%domain))
     if (allocated(self%work_slots)) then
       do i=1,size(self%work_slots)
         deallocate(self%work_slots(i)%words)

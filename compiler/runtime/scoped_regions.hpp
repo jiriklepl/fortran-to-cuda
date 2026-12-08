@@ -1,4 +1,4 @@
-/* Bounded physical region algebra shared by execution and cost simulation.
+/* Bounded physical region algebra of the runtime's coherence state.
  * Inputs are validated physical rectangles with exclusive upper coordinates. */
 #ifndef FORT_SCOPED_REGIONS_HPP
 #define FORT_SCOPED_REGIONS_HPP
@@ -198,22 +198,6 @@ template<class State> inline Region tracked_accesses(const State &b, const Regio
     Budget budget;
     const auto unknown = difference(requested, physical_values(b), budget);
     return difference(requested, unknown, budget);
-}
-struct AdmittedReads { Region initialized, host_current; };
-// The compiler establishes these exact upward reads at their original source
-// point. Already tracked values keep their current mirror; only previously
-// unknown values acquire a host source. Compute both sets before committing.
-template<class State> inline AdmittedReads admit_source_reads(const State &b, const Region &reads) {
-    Budget budget;
-    const auto missing = difference(reads, b.initialized, budget);
-    if (missing.empty()) return {b.initialized,b.host_current};
-    auto initialized = unite(b.initialized, missing, budget);
-    // A semantic definition kill does not erase a newer physical device
-    // value. Only values with no tracked physical source acquire a host one.
-    const auto physical = unite(b.host_current,b.device_current,budget);
-    const auto host_sources = difference(missing,physical,budget);
-    auto host = unite(b.host_current, host_sources, budget);
-    return {std::move(initialized), std::move(host)};
 }
 struct Prepared { bool device; Region initialized, current, opposite; };
 template<class State> inline Prepared prepare(State &b, const Effects &e, bool device) {

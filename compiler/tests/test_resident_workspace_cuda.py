@@ -88,7 +88,7 @@ program test
     error stop 'shape change accepted'
   endif
   do i=1,40
-    call owner%acquire_work_real64_3(17_c_int64_t,lbound(output),ubound(output),work)
+    call owner%work(17_c_int64_t,lbound(output),ubound(output),work)
     if (any(lbound(work)/=lbound(output)).or.any(ubound(work)/=ubound(output))) error stop 'bounds'
     handle=owner%bind_real64(work,lbound(work),.false.,persistent=.true.)
     if (i==1) then
@@ -97,15 +97,15 @@ program test
     if (handle/=original.or..not.c_associated(address,c_loc(work))) error stop 'not reused'
     if (trim(mode)=='overlap') then
       ! A call that is still under way has the storage: a second one, of a recursive procedure, gets its own.
-      call owner%acquire_work_real64_3(17_c_int64_t,lbound(output),ubound(output),other)
+      call owner%work(17_c_int64_t,lbound(output),ubound(output),other)
       if (associated(other,work)) error stop 'storage lent twice'
-      call owner%release_work_real64_3(17_c_int64_t,other)
-      call owner%release_work_real64_3(17_c_int64_t,work)
+      call owner%work_done(other)
+      call owner%work_done(work)
       print '(a)','PASS second use of a site'
       stop
     endif
     call resident_require(enqueue(owner%context,handle,result_handle,real(i,c_double)))
-    call owner%release_work_real64_3(17_c_int64_t,work)
+    call owner%work_done(work)
     if (associated(work)) error stop 'borrow not revoked'
   enddo
   call resident_require(fort_scope_stats_get(owner%context,stats))
@@ -114,24 +114,24 @@ program test
     error stop 'unexpected allocation, payload movement or synchronization'
   endif
   ! Different layout and different site cannot alias the old allocation.
-  call owner%acquire_work_real64_3(17_c_int64_t,[1,1,1],[5,3,2],other)
+  call owner%work(17_c_int64_t,[1,1,1],[5,3,2],other)
   if (c_associated(address,c_loc(other))) error stop 'shape alias'
-  call owner%release_work_real64_3(17_c_int64_t,other)
-  call owner%acquire_work_real64_3(18_c_int64_t,lbound(output),ubound(output),other)
+  call owner%work_done(other)
+  call owner%work(18_c_int64_t,lbound(output),ubound(output),other)
   other_handle=owner%bind_real64(other,lbound(other),.false.,persistent=.true.)
   if (other_handle==original) error stop 'site alias'
-  call owner%release_work_real64_3(18_c_int64_t,other)
+  call owner%work_done(other)
   call owner%end_epoch()
   if (any(output/=820)) error stop 'queued consumer lost previous values'
   call resident_require(fort_scope_stats_get(owner%context,stats))
   if (stats%downloads/=1.or.stats%download_bytes/=size(output)*8) error stop 'private workspace downloaded'
   call owner%begin_epoch(0_c_int,8388608_c_size_t)
-  call owner%acquire_work_real64_3(17_c_int64_t,lbound(output),ubound(output),work)
+  call owner%work(17_c_int64_t,lbound(output),ubound(output),work)
   handle=owner%bind_real64(work,lbound(work),.false.,persistent=.true.)
   if (handle/=original) error stop 'workspace lost at epoch boundary'
   result_handle=owner%bind_real64(output,lbound(output),.true.)
   call resident_require(enqueue(owner%context,handle,result_handle,2.0_c_double))
-  call owner%release_work_real64_3(17_c_int64_t,work)
+  call owner%work_done(work)
   call owner%close()
   if (any(output/=822).or.owner%active.or.owner%domain/=0) error stop 'close ordering'
   print *, 'PASS domain-owned workspace'

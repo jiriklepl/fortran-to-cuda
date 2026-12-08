@@ -292,17 +292,14 @@ class EntryBody:
     def _direct(self, step: ParallelRegion) -> list[str]:
         """Take the access the region's effects ask for and run it now: its kernel, or its host worker where
         the device or the access to it cannot be had."""
-        name = self.function.name
         body = ["int fort_status = fort_access.begin(fort_gpu);",
                 "if (fort_gpu && (fort_status == FORT_SCOPE_RESOURCE || fort_status == FORT_SCOPE_BOUNDARY)) {",
-                f'    offload::decision_trace("{name}", fort_status == FORT_SCOPE_RESOURCE ? "native-scoped-resource" : "native-scoped-boundary", 0, 1);',
                 "    fort_gpu = false;", "    " + self.identity.trace_cpu(step),
                 "    fort_status = fort_access.begin(false);", "}",
                 "FORT_SHARED_CHECK(fort_status);", "fort_scoped::GPUCall fort_gpu_call(fort_context);",
                 "if (fort_gpu) {", "    fort_status = fort_gpu_call.begin();",
                 "    if (fort_status == FORT_SCOPE_RESOURCE) {", "        fort_access.cancel(); fort_gpu = false;",
                 "        " + self.identity.trace_cpu(step),
-                f'        offload::decision_trace("{name}", "native-scoped-gpu-setup", 0, 1);',
                 "        fort_status = fort_access.begin(false);", "    }", "    FORT_SHARED_CHECK(fort_status);", "}"]
         for symbol in self.arrays:
             pointer = f"static_cast<{cpp_type(symbol)} *>(fort_access.device({handle_name(symbol)}))"
@@ -324,10 +321,7 @@ class EntryBody:
         # workers can still use the same coherent device allocations.
         protected = self.analysis.protected[step.id]
         body = [*(line.text for line in self.descriptors(step)),
-                f"bool fort_gpu = {'false' if protected else 'fort_gpu_requested'};"]
-        if protected:
-            body += [f'if (fort_gpu_requested) offload::decision_trace("{self.function.name}", "native-scoped-protected-scalar", 0, 1);']
-        body += [self.identity.trace_worker(step)]
+                f"bool fort_gpu = {'false' if protected else 'fort_gpu_requested'};", self.identity.trace_worker(step)]
         enqueue = self.queued_task(step, accepted=("fort_task_queued = true;", "fort_entry_work_started = true;"))
         if enqueue:
             body += ["bool fort_task_queued = false;", *enqueue, "if (!fort_task_queued) {"]

@@ -46,6 +46,7 @@ struct Fixture {
         cuda(cudaEventCreateWithFlags(&marker,cudaEventDisableTiming));
     }
     fort_scope_stats stats() { fort_scope_stats s{}; check(fort_scope_stats_get(context,&s)); return s; }
+    int observe_all() { const fort_buffer_t handles[2]={a,x}; return fort_scope_observe_v1(context,handles,2); }
     fort_scope_completion_stats_v1 completions() {
         fort_scope_completion_stats_v1 s{}; check(fort_scope_completion_stats_get_v1(context,&s)); return s;
     }
@@ -142,7 +143,7 @@ int main(int argc,char **argv) {
         check(fort_scope_device_end(f.context,f.x));
         f.start_delay();
         const auto before=f.stats();
-        check(fort_scope_observe_all_v1(f.context));
+        check(f.observe_all());
         assert(f.host_a[0]==1 && f.host_x[0]==10);
         const auto observed=f.stats();
         assert(observed.downloads==before.downloads+1);
@@ -150,7 +151,7 @@ int main(int argc,char **argv) {
         check(fort_scope_device_end(f.context,f.a));
         check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
         check(fort_scope_device_end(f.context,f.x));
-        check(fort_scope_observe_all_v1(f.context));
+        check(f.observe_all());
         assert(f.stats().uploads==before.uploads && f.stats().downloads==observed.downloads);
         assert(f.stats().allocations==before.allocations);
     } else if(!std::strcmp(mode,"reuse")) {

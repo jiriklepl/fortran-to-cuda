@@ -6,9 +6,9 @@ import ctypes as c
 
 import pytest
 
-from compiler.tests.test_scoped_domains import Domain, binding, execute
+from compiler.tests.test_scoped_domains import binding, execute
 from compiler.tests.test_scoped_domains import domain_runtime as _domain_runtime
-from compiler.tests.test_scoped_runtime import TOKEN, access
+from compiler.tests.test_scoped_runtime import TOKEN, Scope, access
 
 domain_runtime = _domain_runtime
 pytestmark = pytest.mark.native
@@ -19,11 +19,10 @@ def test_publication_retires_every_field_but_retains_explicit_workspace(domain_r
     lib = domain_runtime
     lib.fort_scope_unregister.argtypes = [TOKEN, TOKEN]
     lib.fort_scope_unregister.restype = c.c_int
-    domain = Domain(lib)
-    first = domain.context()
-    first.check(lib.fort_scope_set_device_budget(first.handle, 128))
+    scope = Scope(lib)
+    scope.check(lib.fort_scope_set_device_budget(scope.handle, 128))
     lease = TOKEN()
-    first.check(lib.fort_scope_domain_workspace_reserve_v1(domain.handle, 64, c.byref(lease)))
+    scope.check(lib.fort_scope_domain_workspace_reserve_v1(scope.handle, 64, c.byref(lease)))
     values = (c.c_double * 4)(10, 20, 30, 40)
     output = (c.c_double * 4)(-1, -2, -3, -4)
     original_values, original_output = values, output
@@ -42,11 +41,9 @@ def test_publication_retires_every_field_but_retains_explicit_workspace(domain_r
         return 0
 
     for generation in (1, 2):
-        scope = first if generation == 1 else domain.context()
-        if generation == 2:
-            pointer = c.c_void_p()
-            for handle in retired:
-                assert lib.fort_scope_device_begin(scope.handle, handle, c.byref(access(flags=1)), c.byref(pointer)) == 2
+        pointer = c.c_void_p()
+        for handle in retired:
+            assert lib.fort_scope_device_begin(scope.handle, handle, c.byref(access(flags=1)), c.byref(pointer)) == 2
         status, source = scope.register(values, [4], identity=1, generation=generation, lower=[-2])
         scope.check(status)
         status, target = scope.register(output, [4], identity=2, generation=generation, initialized=False, lower=[-2])
@@ -62,9 +59,7 @@ def test_publication_retires_every_field_but_retains_explicit_workspace(domain_r
         assert list(output) == [before[0], 2 * values[1], 2 * values[2], before[3]]
         assert scope.stats().allocated_bytes == 0
         retired.extend((source, target))
-        scope.close()
-        assert lib.fort_scope_domain_close_v1(domain.handle) == 8, 'workspace owner must retire its provider first'
-        domain.check(lib.fort_scope_domain_workspace_resize_v1(domain.handle, lease, 64))
+        scope.check(lib.fort_scope_domain_workspace_resize_v1(scope.handle, lease, 64))
         if generation == 1:
             if replace_storage:
                 values = (c.c_double * 4)(100, 200, 300, 400)
@@ -77,9 +72,10 @@ def test_publication_retires_every_field_but_retains_explicit_workspace(domain_r
     if replace_storage:
         assert list(original_values) == [10, 20, 30, 40]
         assert list(original_output) == [-1, 40, 60, -4]
-    stats = domain.stats()
+    stats = scope.stats()
     assert stats.upload_bytes == stats.download_bytes == 32
     assert stats.allocations == 4
     assert stats.allocated_bytes == 0
-    domain.check(lib.fort_scope_domain_workspace_release_v1(domain.handle, lease))
-    domain.close()
+    assert lib.fort_scope_close(scope.handle) == 8, 'workspace owner must retire its provider first'
+    scope.check(lib.fort_scope_domain_workspace_release_v1(scope.handle, lease))
+    scope.close()

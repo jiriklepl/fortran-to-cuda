@@ -315,7 +315,7 @@ def application_environment(threads: int, gpu: str, cache: Path | None, *, trace
     env.update(OMP_NUM_THREADS=str(threads), OMP_DYNAMIC="FALSE", OMP_SCHEDULE="static",
                OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
     if traced:
-        env.update(FORT_RUNTIME_TRACE="1", FORT_OFFLOAD_TRACE="1")
+        env["FORT_RUNTIME_TRACE"] = "1"
     if resident_threads is not None:
         env["FORT_RESIDENT_HOST_THREADS"] = str(resident_threads)
     if device_budget is not None:

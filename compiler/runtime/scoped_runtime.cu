@@ -6,20 +6,16 @@
 #include "scoped_graphs.hpp"
 #include "floating_environment.hpp"
 #include <algorithm>
-#include <array>
-#include <chrono>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <iostream>
-#include <iomanip>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -129,60 +125,13 @@ bool trace_allocation_allowed(const char *stage) noexcept {
     return true;
 #endif
 }
-// Physical values and their exact completion dependencies have one owner.
-// An execution context borrows this state.
-struct Residency {
-    explicit Residency(int ordinal) : device(ordinal) {
-        scratch_stats.version = FORT_SCOPE_SCRATCH_ABI_VERSION;
+// One residency: the device copies of the registered buffers, their coherence
+// and exact completion dependencies, the external workspace claimed in its
+// budget, and the queue and graphs of the work that runs in it.
+struct Context {
+    explicit Context(int ordinal) : device(ordinal) {
         completion_stats.version = FORT_SCOPE_COMPLETION_ABI_VERSION;
         residency_stats.version = FORT_SCOPE_RESIDENCY_ABI_VERSION;
-    }
-    int device;
-    uint64_t domain = 0, active_context = 0;
-    uint64_t last_context = 0;
-    fort_scope_trace_state_v1 last_provenance{};
-    bool ready = false, pending = false, poisoned = false, retired = false;
-    bool budget_warned = false;
-    size_t device_budget = std::numeric_limits<size_t>::max();
-    std::mutex mutex;
-    std::unordered_map<fort_buffer_t, std::unique_ptr<Buffer>> buffers;
-    std::unordered_map<uint64_t, fort_buffer_t> identities;
-    fort_scope_stats stats{};
-    void *scratch = nullptr;
-    size_t scratch_capacity = 0;
-    uint64_t scratch_token = 0;
-    fort_scope_scratch_stats_v1 scratch_stats{};
-    fort_scope_completion_stats_v1 completion_stats{};
-    fort_scope_residency_stats_v1 residency_stats{};
-    uint64_t residency_clock = 0;
-    std::vector<Buffer *> unfenced_upload_buffers;
-    std::deque<std::shared_ptr<Completion>> completions;
-    std::weak_ptr<Completion> tail_completion;
-    std::unordered_map<uint64_t, size_t> workspaces;
-    size_t workspace_bytes = 0;
-#ifndef FORT_SCOPE_CPU_TEST
-    std::vector<cudaEvent_t> completion_events, available_completion_events;
-    cudaStream_t stream = nullptr;
-    cudaMemPool_t pool = nullptr;
-#endif
-};
-struct Context {
-    explicit Context(int ordinal) : Context(std::make_shared<Residency>(ordinal), false) {}
-    explicit Context(std::shared_ptr<Residency> owner, bool borrowed)
-        : residency(std::move(owner)), borrowed_domain(borrowed), device(residency->device),
-          ready(residency->ready), pending(residency->pending), poisoned(residency->poisoned),
-          device_budget(residency->device_budget), mutex(residency->mutex), buffers(residency->buffers),
-          identities(residency->identities), stats(residency->stats), scratch(residency->scratch),
-          scratch_capacity(residency->scratch_capacity), scratch_token(residency->scratch_token),
-          scratch_stats(residency->scratch_stats),
-          completion_stats(residency->completion_stats), residency_stats(residency->residency_stats),
-          residency_clock(residency->residency_clock), unfenced_upload_buffers(residency->unfenced_upload_buffers),
-          completions(residency->completions), tail_completion(residency->tail_completion)
-#ifndef FORT_SCOPE_CPU_TEST
-          , completion_events(residency->completion_events), available_completion_events(residency->available_completion_events),
-          stream(residency->stream), pool(residency->pool)
-#endif
-    {
         graph_stats.version = FORT_SCOPE_GRAPH_ABI_VERSION;
         queue_stats.version = FORT_SCOPE_GRAPH_ABI_VERSION;
         const auto *queue = std::getenv("FORT_SCOPE_GRAPH_QUEUE"), *graphs = std::getenv("FORT_SCOPE_CUDA_GRAPHS");
@@ -194,27 +143,23 @@ struct Context {
             if (end != work && !*end) queue_work_limit = value;
         }
     }
-    std::shared_ptr<Residency> residency;
-    bool borrowed_domain = false;
     int device;
     fort_scope_t handle = 0;
     fort_scope_trace_state_v1 provenance{};
-    bool &ready, &pending, &poisoned;
-    bool closed = false;
-    size_t &device_budget;
-    std::mutex &mutex;
-    std::unordered_map<fort_buffer_t, std::unique_ptr<Buffer>> &buffers;
-    std::unordered_map<uint64_t, fort_buffer_t> &identities;
-    fort_scope_stats &stats;
-    void *&scratch;
-    size_t &scratch_capacity;
-    uint64_t &scratch_token;
-    fort_scope_scratch_stats_v1 &scratch_stats;
+    bool ready = false, pending = false, poisoned = false, closed = false;
+    bool budget_warned = false;
+    size_t device_budget = std::numeric_limits<size_t>::max();
+    std::mutex mutex;
+    std::unordered_map<fort_buffer_t, std::unique_ptr<Buffer>> buffers;
+    std::unordered_map<uint64_t, fort_buffer_t> identities;
+    std::unordered_map<uint64_t, size_t> workspaces;
+    size_t workspace_bytes = 0;
+    fort_scope_stats stats{};
     fort_scope_graph_stats_v1 graph_stats{};
-    fort_scope_completion_stats_v1 &completion_stats;
+    fort_scope_completion_stats_v1 completion_stats{};
     fort_scope_graph_queue_stats_v1 queue_stats{};
-    fort_scope_residency_stats_v1 &residency_stats;
-    uint64_t &residency_clock;
+    fort_scope_residency_stats_v1 residency_stats{};
+    uint64_t residency_clock = 0;
     std::vector<std::unique_ptr<QueuedTask>> commands;
     // Device threads of the queued launches, and how many the queue holds back at most. A queue saves
     // host time per launch, but the device waits for what is held back: once that is more than a
@@ -235,14 +180,14 @@ struct Context {
     size_t united_effect_count = 0;
     std::unordered_map<fort_buffer_t,VirtualBuffer> virtual_buffers;
     uint64_t virtual_epoch = 1, virtual_checked = 0;
-    std::vector<Buffer *> &unfenced_upload_buffers;
-    std::deque<std::shared_ptr<Completion>> &completions;
-    std::weak_ptr<Completion> &tail_completion;
+    std::vector<Buffer *> unfenced_upload_buffers;
+    std::deque<std::shared_ptr<Completion>> completions;
+    std::weak_ptr<Completion> tail_completion;
 #ifndef FORT_SCOPE_CPU_TEST
     fort_scoped::graphs::Cache graphs;
-    std::vector<cudaEvent_t> &completion_events, &available_completion_events;
-    cudaStream_t &stream;
-    cudaMemPool_t &pool;
+    std::vector<cudaEvent_t> completion_events, available_completion_events;
+    cudaStream_t stream = nullptr;
+    cudaMemPool_t pool = nullptr;
 #endif
 };
 enum class Change { None, State };
@@ -261,7 +206,6 @@ void touch_device(Context &c,Buffer &b) noexcept {
 std::mutex registry_mutex;
 std::mutex trace_mutex;
 std::unordered_map<fort_scope_t, std::shared_ptr<Context>> contexts;
-std::unordered_map<fort_scope_domain_t, std::shared_ptr<Residency>> domains;
 uint64_t next_token = 1;
 uint64_t token() {
     std::lock_guard<std::mutex> lock(registry_mutex);
@@ -272,12 +216,6 @@ std::shared_ptr<Context> lookup(fort_scope_t handle) {
     std::lock_guard<std::mutex> lock(registry_mutex);
     auto found = contexts.find(handle);
     require(found != contexts.end(), FORT_SCOPE_STALE, "invalid or stale scope handle");
-    return found->second;
-}
-std::shared_ptr<Residency> lookup_domain(fort_scope_domain_t handle) {
-    std::lock_guard<std::mutex> lock(registry_mutex);
-    const auto found = domains.find(handle);
-    require(found != domains.end(), FORT_SCOPE_STALE, "invalid or stale residency domain");
     return found->second;
 }
 Buffer &buffer(Context &c, fort_buffer_t handle) {
@@ -306,67 +244,20 @@ void trace_id(char (&destination)[65], const char *source) noexcept {
         destination[64] = '\0';
     }
 }
-struct IdentitySwapTrace {
-    uint64_t first_identity,second_identity,first_handle,second_handle,first_generation,second_generation;
-};
 void trace(const Context &c, const char *operation, const Buffer *b = nullptr, size_t bytes = 0,
-           const IdentitySwapTrace *exchange=nullptr, const fort_scope_trace_state_v1 *position=nullptr) noexcept {
+           const fort_scope_trace_state_v1 *position=nullptr) noexcept {
     if (!trace_enabled()) return;
     try {
         std::lock_guard<std::mutex> lock(trace_mutex);
         std::cerr << "FORT_SCOPED " << operation;
         if (b) std::cerr << " buffer=" << b->identity << " generation=" << b->generation;
         std::cerr << " bytes=" << bytes << " provenance_version=1 context=" << c.handle;
-        if(c.residency->domain)
-            std::cerr << " domain_version=1 domain=" << c.residency->domain
-                      << " domain_role=" << (c.handle==c.residency->domain ? "storage" : "execution");
         if (b) std::cerr << " buffer_handle=" << b->handle;
         const auto &p = position ? *position : c.provenance;
-        for (const auto &[name, value] : {
-            std::pair{"owner", p.owner}, {"procedure", p.procedure}, {"segment", p.segment},
-            {"operation", p.operation}, {"implementation", p.implementation}, {"boundary", p.boundary}})
-            std::cerr << ' ' << name << '=' << (value[0] ? value : "unknown");
-        if(exchange)
-            std::cerr << " swap_version=1 first_identity=" << exchange->first_identity
-                      << " second_identity=" << exchange->second_identity
-                      << " first_before_handle=" << exchange->first_handle
-                      << " second_before_handle=" << exchange->second_handle
-                      << " first_after_handle=" << exchange->second_handle
-                      << " second_after_handle=" << exchange->first_handle
-                      << " first_before_generation=" << exchange->first_generation
-                      << " second_before_generation=" << exchange->second_generation
-                      << " first_after_generation=" << exchange->second_generation
-                      << " second_after_generation=" << exchange->first_generation;
+        std::cerr << " procedure=" << (p.procedure[0] ? p.procedure : "unknown")
+                  << " implementation=" << (p.implementation[0] ? p.implementation : "unknown");
         std::cerr << '\n';
     } catch (...) {} // Reporting must never change numerical success.
-}
-// Domain metadata links physical ownership to context/source provenance. It
-// never supplies definition or source-lifetime authority.
-void domain_trace(const Residency &owner,const char *event,const Context *context=nullptr) noexcept {
-    if(!trace_enabled()) return;
-    try {
-        std::lock_guard<std::mutex> lock(trace_mutex);
-        std::cerr << "FORT_SCOPED domain {\"schema_version\":1,\"event\":\"" << event
-                  << "\",\"domain\":" << owner.domain
-                  << ",\"context\":" << (context ? context->handle : 0)
-                  << ",\"physical_context\":" << owner.domain
-                  << ",\"last_context\":" << owner.last_context << ",\"device\":" << owner.device
-                  << ",\"failed\":" << (owner.poisoned ? "true" : "false");
-        const auto &p=context ? context->provenance : owner.last_provenance;
-        for(const auto &[name,value] : {
-            std::pair{"owner",p.owner},{"procedure",p.procedure},{"segment",p.segment},
-            {"operation",p.operation},{"implementation",p.implementation},{"boundary",p.boundary}})
-            std::cerr << ",\"" << name << "\":\"" << (value[0] ? value : "unknown") << '"';
-        std::cerr << "}\n";
-    } catch(...) {} // Optional attribution cannot change runtime status.
-}
-struct DomainJson { const Context &context; };
-std::ostream &operator<<(std::ostream &out,DomainJson attribution) {
-    const auto &c=attribution.context;
-    if(c.residency->domain)
-        out << ",\"domain_version\":1,\"domain\":" << c.residency->domain
-            << ",\"domain_role\":\"" << (c.handle==c.residency->domain ? "storage" : "execution") << '"';
-    return out;
 }
 #ifndef FORT_SCOPE_CPU_TEST
 void cuda_check(Context &c, cudaError_t status, bool allocation = false) {
@@ -409,13 +300,11 @@ void initialize(Context &c) {
 #ifndef FORT_SCOPE_CPU_TEST
     DeviceGuard guard(c);
     fort_scoped::cuda_resources::Resources resources;
-    const bool reused = fort_scoped::cuda_resources::acquire(c.device, resources);
-    const auto status = reused ? cudaSuccess : fort_scoped::cuda_resources::create(c.device, resources);
+    const auto status = fort_scoped::cuda_resources::create(c.device, resources);
     c.stream = resources.stream;
     c.pool = resources.pool;
     c.ready = c.stream != nullptr; // Own partial initialization even on failure.
     cuda_check(c, status, true);
-    if (reused) trace(c, "initialize_reuse", nullptr, resources.retained_bytes);
 #endif
     c.ready = true;
     trace(c, "initialize");
@@ -542,8 +431,8 @@ void wait_completion(Context &c, std::shared_ptr<Completion> completion) {
 }
 // Said once per domain: from here on the run pays for a budget that is too small.
 void budget_warning(Context &c,const char *consequence) noexcept {
-    if (!c.borrowed_domain || c.residency->budget_warned) return;
-    c.residency->budget_warned=true;
+    if (c.budget_warned) return;
+    c.budget_warned=true;
     try {
         std::lock_guard<std::mutex> lock(trace_mutex);
         std::cerr << "Resident domain: the arrays in use exceed the device budget of " << c.device_budget
@@ -551,17 +440,8 @@ void budget_warning(Context &c,const char *consequence) noexcept {
     } catch (...) {}
 }
 size_t field_budget(const Context &c) {
-    require(c.scratch_capacity <= c.device_budget &&
-            c.residency->workspace_bytes <= c.device_budget-c.scratch_capacity,
-            FORT_SCOPE_STATE, "scratch/workspace capacity exceeds scope budget");
-    return c.device_budget-c.scratch_capacity-c.residency->workspace_bytes;
-}
-void payload_peak(Context &c) noexcept {
-    // Every allocation has already passed the inclusive, overflow-safe budget
-    // check. Preserve the original field-only peak in fort_scope_stats.
-    const auto total = c.stats.allocated_bytes+c.scratch_capacity+c.residency->workspace_bytes;
-    c.scratch_stats.peak_total_device_bytes = std::max<uint64_t>(
-        total, c.scratch_stats.peak_total_device_bytes);
+    require(c.workspace_bytes <= c.device_budget, FORT_SCOPE_STATE, "workspace exceeds scope budget");
+    return c.device_budget-c.workspace_bytes;
 }
 void allocate(Context &c, Buffer &b) {
     if (b.device || !b.bytes) return;
@@ -580,17 +460,13 @@ void allocate(Context &c, Buffer &b) {
     require(b.device, FORT_SCOPE_RESOURCE, "device reference allocation failed");
 #else
     DeviceGuard guard(c);
-#if CUDART_VERSION >= 11020
     if (c.pool) cuda_check(c, cudaMallocFromPoolAsync(&b.device, b.bytes, c.pool, c.stream), true);
-    else
-#endif
-        cuda_check(c, cudaMalloc(&b.device, b.bytes), true);
+    else cuda_check(c, cudaMalloc(&b.device, b.bytes), true);
     mark_context_pending(c);
 #endif
     ++c.stats.allocations;
     c.stats.allocated_bytes += b.bytes;
     c.stats.peak_device_bytes = std::max(c.stats.allocated_bytes, c.stats.peak_device_bytes);
-    payload_peak(c);
     trace(c, "allocate", &b, b.bytes);
 }
 void wait(Context &c) {
@@ -609,136 +485,48 @@ void wait(Context &c) {
     ++c.stats.waits; ++c.completion_stats.stream_waits;
     trace(c, "wait");
 }
-void release_scratch(Context &c) {
-    if (!c.scratch) return;
-#ifdef FORT_SCOPE_CPU_TEST
-    std::free(c.scratch);
-#else
-    DeviceGuard guard(c);
-#if CUDART_VERSION >= 11020
-    if (c.pool) { cuda_check(c, cudaFreeAsync(c.scratch, c.stream)); mark_context_pending(c); }
-    else
-#endif
-        cuda_check(c, cudaFree(c.scratch));
-#endif
-    trace(c, "scratch_free", nullptr, c.scratch_capacity);
-    c.scratch = nullptr;
-    c.scratch_capacity = 0;
-    c.scratch_stats.capacity_bytes = 0;
-}
-void grow_scratch(Context &c, size_t bytes) {
-    require(c.residency->workspace_bytes <= c.device_budget &&
-            c.stats.allocated_bytes <= c.device_budget-c.residency->workspace_bytes &&
-            bytes <= c.device_budget-c.residency->workspace_bytes-c.stats.allocated_bytes,
-            FORT_SCOPE_RESOURCE, "scratch allocation exceeds the declared scope budget");
-    const bool growing = c.scratch != nullptr;
-    // An idle lease can still have pending kernels on this stream. Retire its
-    // storage only after completion; do not temporarily reserve two arenas.
-    if (growing) {
-        wait(c);
-        release_scratch(c);
-        wait(c);
-    }
-#ifdef FORT_SCOPE_TEST_FAULTS
-    require(!std::getenv("FORT_SCOPE_TEST_FAIL_SCRATCH_ALLOC"), FORT_SCOPE_RESOURCE,
-            "injected scratch allocation failure");
-#endif
-    initialize(c);
-    void *device = nullptr;
-#ifdef FORT_SCOPE_CPU_TEST
-    require(!std::getenv("FORT_SCOPE_TEST_FAIL_ALLOC"), FORT_SCOPE_RESOURCE, "injected device allocation failure");
-    device = std::malloc(bytes);
-    require(device, FORT_SCOPE_RESOURCE, "scratch reference allocation failed");
-#else
-    // The reference runtime reserves exactly the requested growth too.
-    // Extra capacity here can consume the budget for subsequent fields.
-    DeviceGuard guard(c);
-#if CUDART_VERSION >= 11020
-    if (c.pool) cuda_check(c, cudaMallocFromPoolAsync(&device, bytes, c.pool, c.stream), true);
-    else
-#endif
-        cuda_check(c, cudaMalloc(&device, bytes), true);
-    mark_context_pending(c);
-#endif
-    c.scratch = device;
-    c.scratch_capacity = bytes;
-    ++c.scratch_stats.allocations;
-    if (growing) ++c.scratch_stats.grows;
-    c.scratch_stats.capacity_bytes = bytes;
-    c.scratch_stats.peak_scratch_bytes = std::max<uint64_t>(bytes, c.scratch_stats.peak_scratch_bytes);
-    payload_peak(c);
-    trace(c, "scratch_allocate", nullptr, bytes);
-}
-void graph_statistics_trace(const Context &c, bool complete) noexcept {
-    if (!trace_enabled() || (!c.graph_stats.creations && !c.queue_stats.direct_kernels)) return;
-    try {
-        const auto &stats = c.graph_stats;
-        std::lock_guard<std::mutex> lock(trace_mutex);
-        std::cerr << "FORT_SCOPED evidence {\"schema_version\":1,\"context\":" << c.handle << DomainJson{c}
-                  << ",\"event\":\"graph_statistics\",\"stats_version\":" << stats.version
-                  << ",\"complete\":" << (complete ? "true" : "false");
-        for (const auto &[key,value] : {
-            std::pair{"creations",stats.creations}, {"instantiations",stats.instantiations},
-            {"rebuilds",stats.rebuilds}, {"submissions",stats.submissions}, {"replays",stats.replays},
-            {"parameter_updates",stats.parameter_updates}, {"logical_kernels",stats.logical_kernels},
-            {"live_graphs",stats.live_graphs}, {"destructions",stats.destructions}})
-            std::cerr << ",\"" << key << "\":" << value;
-        std::cerr << "}\n";
-    } catch (...) {}
-}
-void completion_statistics_trace(const Context &c, bool complete) noexcept {
-    if (!trace_enabled() || (!c.completion_stats.event_records && !c.completion_stats.independent_host_tasks)) return;
-    try {
-        const auto &stats = c.completion_stats;
-        std::lock_guard<std::mutex> lock(trace_mutex);
-        std::cerr << "FORT_SCOPED evidence {\"schema_version\":1,\"context\":" << c.handle << DomainJson{c}
-                  << ",\"event\":\"completion_statistics\",\"stats_version\":" << stats.version
-                  << ",\"complete\":" << (complete ? "true" : "false");
-        for (const auto &[key,value] : {
-            std::pair{"event_records",stats.event_records}, {"event_queries",stats.event_queries},
-            {"event_waits",stats.event_waits}, {"stream_waits",stats.stream_waits},
-            {"created_events",stats.created_events}, {"reused_events",stats.reused_events},
-            {"independent_host_tasks",stats.independent_host_tasks}})
-            std::cerr << ",\"" << key << "\":" << value;
-        std::cerr << "}\n";
-    } catch (...) {}
-}
-void queue_statistics_trace(const Context &c,bool complete) noexcept {
-    const auto &stats=c.queue_stats;
-    if (!trace_enabled() || (!stats.accepted_tasks && !stats.submissions && !stats.direct_submissions &&
-        !stats.direct_kernels && stats.queue_enabled && stats.graphs_enabled)) return;
-    try {
-        std::lock_guard<std::mutex> lock(trace_mutex);
-        std::cerr << "FORT_SCOPED evidence {\"schema_version\":1,\"context\":" << c.handle << DomainJson{c}
-                  << ",\"event\":\"command_queue_statistics\",\"stats_version\":" << stats.version
-                  << ",\"complete\":" << (complete?"true":"false")
-                  << ",\"queue_enabled\":" << stats.queue_enabled << ",\"graphs_enabled\":" << stats.graphs_enabled;
-        for (const auto &[key,value] : {
-            std::pair{"accepted_tasks",stats.accepted_tasks}, {"submissions",stats.submissions},
-            {"conflict_flushes",stats.conflict_flushes}, {"explicit_flushes",stats.explicit_flushes},
-            {"pending_tasks",stats.pending_tasks}, {"peak_pending_tasks",stats.peak_pending_tasks},
-            {"copied_argument_bytes",stats.copied_argument_bytes}, {"direct_submissions",stats.direct_submissions},
-            {"direct_kernels",stats.direct_kernels}, {"graph_resource_fallbacks",stats.graph_resource_fallbacks}})
-            std::cerr << ",\"" << key << "\":" << value;
-        std::cerr << "}\n";
-    } catch (...) {}
-}
-void residency_statistics_trace(const Context &c,bool complete) noexcept {
-    const auto &stats=c.residency_stats;
-    if (!trace_enabled() || !stats.evictions) return;
-    try {
-        std::lock_guard<std::mutex> lock(trace_mutex);
-        std::cerr << "FORT_SCOPED evidence {\"schema_version\":1,\"context\":" << c.handle << DomainJson{c}
-                  << ",\"event\":\"residency_statistics\",\"stats_version\":" << stats.version
-                  << ",\"complete\":" << (complete?"true":"false") << ",\"device_budget\":" << c.device_budget;
-        for (const auto &[key,value] : {
-            std::pair{"reserve_batches",stats.reserve_batches}, {"requested_resources",stats.requested_resources},
-            {"reuse_hits",stats.reuse_hits}, {"evictions",stats.evictions}, {"evicted_bytes",stats.evicted_bytes},
-            {"dirty_evictions",stats.dirty_evictions}, {"dirty_download_bytes",stats.dirty_download_bytes},
-            {"pressure_flushes",stats.pressure_flushes}})
-            std::cerr << ",\"" << key << "\":" << value;
-        std::cerr << "}\n";
-    } catch (...) {}
+// The statistics of a context as it closes: one evidence record of each kind that saw any use.
+void statistics_trace(const Context &c) noexcept {
+    if (!trace_enabled()) return;
+    const auto record = [&](const char *event, uint32_t version,
+                            std::initializer_list<std::pair<const char *, uint64_t>> fields) {
+        try {
+            std::lock_guard<std::mutex> lock(trace_mutex);
+            std::cerr << "FORT_SCOPED evidence {\"schema_version\":1,\"context\":" << c.handle
+                      << ",\"event\":\"" << event << "\",\"stats_version\":" << version << ",\"complete\":true";
+            for (const auto &[key,value] : fields) std::cerr << ",\"" << key << "\":" << value;
+            std::cerr << "}\n";
+        } catch (...) {}
+    };
+    const auto &g=c.graph_stats;
+    const auto &q=c.queue_stats;
+    const auto &d=c.completion_stats;
+    const auto &r=c.residency_stats;
+    if (g.creations || q.direct_kernels)
+        record("graph_statistics",g.version,{
+            {"creations",g.creations}, {"instantiations",g.instantiations}, {"rebuilds",g.rebuilds},
+            {"submissions",g.submissions}, {"replays",g.replays}, {"parameter_updates",g.parameter_updates},
+            {"logical_kernels",g.logical_kernels}, {"live_graphs",g.live_graphs}, {"destructions",g.destructions}});
+    if (d.event_records || d.independent_host_tasks)
+        record("completion_statistics",d.version,{
+            {"event_records",d.event_records}, {"event_queries",d.event_queries}, {"event_waits",d.event_waits},
+            {"stream_waits",d.stream_waits}, {"created_events",d.created_events}, {"reused_events",d.reused_events},
+            {"independent_host_tasks",d.independent_host_tasks}});
+    if (q.accepted_tasks || q.submissions || q.direct_submissions || q.direct_kernels || !q.queue_enabled ||
+        !q.graphs_enabled)
+        record("command_queue_statistics",q.version,{
+            {"queue_enabled",q.queue_enabled}, {"graphs_enabled",q.graphs_enabled},
+            {"accepted_tasks",q.accepted_tasks}, {"submissions",q.submissions},
+            {"conflict_flushes",q.conflict_flushes}, {"explicit_flushes",q.explicit_flushes},
+            {"pending_tasks",q.pending_tasks}, {"peak_pending_tasks",q.peak_pending_tasks},
+            {"copied_argument_bytes",q.copied_argument_bytes}, {"direct_submissions",q.direct_submissions},
+            {"direct_kernels",q.direct_kernels}, {"graph_resource_fallbacks",q.graph_resource_fallbacks}});
+    if (r.evictions)
+        record("residency_statistics",r.version,{
+            {"device_budget",c.device_budget}, {"reserve_batches",r.reserve_batches},
+            {"requested_resources",r.requested_resources}, {"reuse_hits",r.reuse_hits}, {"evictions",r.evictions},
+            {"evicted_bytes",r.evicted_bytes}, {"dirty_evictions",r.dirty_evictions},
+            {"dirty_download_bytes",r.dirty_download_bytes}, {"pressure_flushes",r.pressure_flushes}});
 }
 void copy(Context &c, Buffer &b, const Box &box, bool upload) {
     const fort_physical::CopyPlan plan(b.element_bytes, b.extents, box.lo, box.hi);
@@ -785,17 +573,7 @@ void copy(Context &c, Buffer &b, const Box &box, bool upload) {
     trace(c, upload ? "upload" : "download", &b, plan.bytes);
 }
 void copy_region(Context &c, Buffer &b, const Region &parts, bool upload) {
-    [[maybe_unused]] size_t submitted_parts=0;
-    for (const auto &part : parts) {
-        copy(c,b,part,upload);++submitted_parts;
-#if defined(FORT_SCOPE_CPU_TEST) || defined(FORT_SCOPE_TEST_FAULTS)
-        const auto fail_after=std::getenv("FORT_SCOPE_TEST_FAIL_DIRECT_BATCH_AFTER");
-        if(fail_after && submitted_parts==std::strtoull(fail_after,nullptr,10)) {
-            c.poisoned=true;
-            throw Error(FORT_SCOPE_EXECUTION,"injected direct batch post-submission failure");
-        }
-#endif
-    }
+    for (const auto &part : parts) copy(c,b,part,upload);
 }
 Region sections(const Buffer &b, const fort_scope_section *data, size_t count, bool full) {
     require(count <= rectangle_limit && (!count || data), FORT_SCOPE_ARGUMENT, "section list exceeds the bounded interface");
@@ -863,9 +641,6 @@ std::shared_ptr<const Effects> parsed_effects(Context &c, const Buffer &b, const
     } else bucket.push_back({key,parsed});
     ++c.parsed_access_count;
     return parsed;
-}
-Region physical_values(const Buffer &b) {
-    return fort_scoped::coherence::physical_values(b);
 }
 void reconcile(Context &c, Buffer &b, bool device) {
     // Every rectangle copied is current at the source. Copying already-current
@@ -947,7 +722,7 @@ AccessPreparation prepare_state(Buffer *resource, const State &b, const Effects 
         result.copies.clear();
         const auto &other = device ? b.host_current : b.device_current;
         if (!other.empty()) result.copies.push_back(other);
-        (device ? result.state.device_current : result.state.host_current) = fort_scoped::coherence::physical_values(b);
+        (device ? result.state.device_current : result.state.host_current) = physical_values(b);
         result.reconciled = true;
         try { result.prepared = compute(); }
         catch (const Fragmented &) {
@@ -1044,8 +819,9 @@ void begin_accesses(Context &c, const fort_scope_plan_binding *bindings, size_t 
     acquire_prepared_accesses(c,prepared,device,devices);
 }
 #ifndef FORT_SCOPE_CPU_TEST
-void submit_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels, size_t count,bool resource_fallback=false,
-                  KernelTracePositions positions={},const fort_scoped::graphs::ArgumentValues *const *values=nullptr) {
+// A recoverable failure to build or update the graph runs the kernels as direct launches instead.
+void submit_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels, size_t count,
+                  KernelTracePositions positions,const fort_scoped::graphs::ArgumentValues *const *values) {
     seal_uploads(c);
     initialize(c);
     DeviceGuard guard(c);
@@ -1062,7 +838,7 @@ void submit_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels,
             // launch API calls or evidence of device completion.
             if (trace_enabled())
                 for (size_t i=0;i<count;++i)
-                    trace(c,"graph_kernel",nullptr,0,nullptr,positions.at(i));
+                    trace(c,"graph_kernel",nullptr,0,positions.at(i));
             return;
         }
         if (status == cudaSuccess) trace(c,"graph_warmup_direct",nullptr,count);
@@ -1071,7 +847,6 @@ void submit_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels,
                 cuda_check(c,status);
             const auto pending = cudaGetLastError();
             if (pending != cudaSuccess && pending != status) cuda_check(c,pending);
-            if (!resource_fallback) throw Error(FORT_SCOPE_RESOURCE,cudaGetErrorString(status));
             ++c.queue_stats.graph_resource_fallbacks;
         }
     }
@@ -1080,17 +855,15 @@ void submit_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels,
         cuda_check(c,cudaLaunchKernel(kernel.function,dim3(kernel.grid[0],kernel.grid[1],kernel.grid[2]),
             dim3(kernel.block[0],kernel.block[1],kernel.block[2]),const_cast<void **>(kernel.arguments),kernel.shared_bytes,c.stream));
         ++c.stats.launches; ++c.queue_stats.direct_kernels; mark_context_pending(c);
-        trace(c,"launch",nullptr,0,nullptr,positions.at(i));
+        trace(c,"launch",nullptr,0,positions.at(i));
     }
     ++c.queue_stats.direct_submissions;
 }
 #endif
-// Bindings names, for member `i` of a graph, the buffers it touches and its
-// effects on each: `size(i)`, `buffer(i,j)` and `effects(i,j,actual)`.
-template<class Bindings>
-void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels, size_t count,
-                   Bindings &&bindings, bool resource_fallback=false, KernelTracePositions positions={},
-                   const fort_scoped::graphs::ArgumentValues *const *values=nullptr) {
+// Submit the queued tasks as one graph of the kernels (their launches).
+void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels, const QueuedTask *const *tasks,
+                   size_t count, KernelTracePositions positions,
+                   const fort_scoped::graphs::ArgumentValues *const *values) {
     struct Resource {
         Buffer *actual;
         AccessState state;
@@ -1101,11 +874,11 @@ void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels
     // Each step sees preceding writes, but none of those definitions become
     // externally visible before the entire group has been submitted safely.
     for (size_t i=0; i<count; ++i) {
-        const size_t binding_count = bindings.size(i);
-        for (size_t j=0; j<binding_count; ++j) {
-            const auto handle = bindings.buffer(i,j);
+        const auto &task_bindings = tasks[i]->bindings;
+        for (size_t j=0; j<task_bindings.size(); ++j) {
+            const auto handle = task_bindings[j].buffer;
             for (size_t k=0; k<j; ++k)
-                require(bindings.buffer(i,k) != handle,FORT_SCOPE_ALIAS,"graph task repeats a canonical buffer");
+                require(task_bindings[k].buffer != handle,FORT_SCOPE_ALIAS,"graph task repeats a canonical buffer");
             auto found = std::find_if(resources.begin(),resources.end(),[&](const Resource &resource) {
                 return resource.actual->handle == handle;
             });
@@ -1116,7 +889,7 @@ void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels
                 found = resources.end()-1;
             }
             auto &resource = *found;
-            const Effects &e = bindings.effects(i,j,*resource.actual);
+            const Effects &e = *task_bindings[j].effects;
             if (device_effects_keep_state(resource.state,e)) continue;
             auto prepared = prepare_state(resource.actual,resource.state,e,true);
             for (auto &parts : prepared.copies) {
@@ -1134,7 +907,6 @@ void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels
 #ifdef FORT_SCOPE_CPU_TEST
     (void)key;
     (void)kernels;
-    (void)resource_fallback;
     (void)positions;
     (void)values;
     throw Error(FORT_SCOPE_RESOURCE,"CUDA graphs unavailable in the CPU reference backend");
@@ -1145,7 +917,7 @@ void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels
     reserve_devices(c,handles.data(),handles.size());
     for (auto &resource : resources)
         for (const auto &parts : resource.uploads) copy_region(c,*resource.actual,parts,true);
-    submit_graph(c,key,kernels,count,resource_fallback,positions,values);
+    submit_graph(c,key,kernels,count,positions,values);
     for (auto &resource : resources) {
         auto &b = *resource.actual;
         b.initialized = std::move(resource.state.initialized);
@@ -1155,28 +927,6 @@ void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels
         trace(c,"device_commit",&b);
     }
 #endif
-}
-void execute_graph(Context &c, uint64_t key, const fort_scope_graph_task_v1 *tasks, size_t count) {
-    require(!count || (key && tasks),FORT_SCOPE_ARGUMENT,"missing graph tasks or stable group key");
-    if (!count) return;
-    std::vector<fort_scope_kernel_v1> kernels;
-    kernels.reserve(count);
-    for (size_t i=0; i<count; ++i) {
-        kernels.push_back(tasks[i].kernel);
-        const auto invalid = fort_scoped::graphs::invalid(&kernels.back(),1);
-        require(!invalid,FORT_SCOPE_ARGUMENT,invalid ? invalid : "invalid graph task kernel");
-        require(!tasks[i].binding_count || tasks[i].bindings,FORT_SCOPE_ARGUMENT,"missing graph task effects");
-    }
-    struct Described {
-        const fort_scope_graph_task_v1 *tasks;
-        Effects parsed;
-        size_t size(size_t i) const { return tasks[i].binding_count; }
-        fort_buffer_t buffer(size_t i,size_t j) const { return tasks[i].bindings[j].buffer; }
-        const Effects &effects(size_t i,size_t j,const Buffer &actual) {
-            return parsed = ::effects(actual,&tasks[i].bindings[j].access);
-        }
-    };
-    execute_graph(c,key,kernels.data(),count,Described{tasks,{}});
 }
 void apply_queued(Buffer &state,const QueuedBinding &binding) {
     if (device_effects_keep_state(state,*binding.effects)) return;
@@ -1262,14 +1012,7 @@ void flush_commands(Context &c,const std::vector<bool> *selected,bool conflict) 
     }
     if (tasks.empty()) return;
     // Diagnostic allocation failure loses attribution, never numerical work.
-    struct Queued {
-        const QueuedTask *const *tasks;
-        size_t size(size_t i) const { return tasks[i]->bindings.size(); }
-        fort_buffer_t buffer(size_t i,size_t j) const { return tasks[i]->bindings[j].buffer; }
-        const Effects &effects(size_t i,size_t j,const Buffer &) const { return *tasks[i]->bindings[j].effects; }
-    };
-    execute_graph(c,key?key:1,kernels.data(),kernels.size(),Queued{tasks.data()},true,
-                  {positions.get(),&unknown},values.data());
+    execute_graph(c,key?key:1,kernels.data(),tasks.data(),tasks.size(),{positions.get(),&unknown},values.data());
     // No numerical work is replayable once submit has succeeded. Remove it
     // before any later source operation can query virtual definitions.
     if (!selected) c.commands.clear();
@@ -1291,6 +1034,13 @@ void flush_commands(Context &c,const std::vector<bool> *selected,bool conflict) 
     invalidate(c,Change::State);
     trace(c,"queue_flush",nullptr,tasks.size());
 }
+// Submit the selected queued commands and their dependency ancestors, in their original relative order.
+// Unrelated earlier tasks remain queued across this host boundary.
+void flush_with_ancestors(Context &c,std::vector<bool> &selected) {
+    for (size_t j=c.commands.size(); j-->0;) if (selected[j])
+        for (size_t i=0; i<j; ++i) if (!selected[i] && conflicts(*c.commands[i],*c.commands[j])) selected[i]=true;
+    flush_commands(c,&selected,true);
+}
 void drain_effects(Context &c,const std::vector<BoundEffects> &accesses) {
     if (c.commands.empty()) return;
     std::vector<bool> selected(c.commands.size(),false);
@@ -1299,11 +1049,7 @@ void drain_effects(Context &c,const std::vector<BoundEffects> &accesses) {
     for (size_t i=0; i<c.commands.size(); ++i) if (c.commands[i]->buffers&wanted)
         for (const auto &queued : c.commands[i]->bindings) for (const auto &access : accesses)
             if (queued.buffer==access.buffer && conflicts(*queued.effects,access.effects)) selected[i]=true;
-    // Include dependency ancestors while preserving original relative order.
-    // Unrelated earlier tasks remain queued across this host boundary.
-    for (size_t j=c.commands.size(); j-->0;) if (selected[j])
-        for (size_t i=0; i<j; ++i) if (!selected[i] && conflicts(*c.commands[i],*c.commands[j])) selected[i]=true;
-    flush_commands(c,&selected,true);
+    flush_with_ancestors(c,selected);
 }
 void drain_accesses(Context &c,const fort_scope_plan_binding *bindings,size_t count) {
     if (c.commands.empty()) return;
@@ -1326,9 +1072,7 @@ void drain_resources(Context &c,const fort_buffer_t *handles,size_t count) {
     for (size_t i=0; i<c.commands.size(); ++i) if (c.commands[i]->buffers&wanted)
         for (const auto &queued : c.commands[i]->bindings)
             for (size_t k=0; k<count; ++k) if (queued.buffer==handles[k]) selected[i]=true;
-    for (size_t j=c.commands.size(); j-->0;) if (selected[j])
-        for (size_t i=0; i<j; ++i) if (!selected[i] && conflicts(*c.commands[i],*c.commands[j])) selected[i]=true;
-    flush_commands(c,&selected,true);
+    flush_with_ancestors(c,selected);
 }
 // A queued launch runs its members concurrently: each member is a part of the
 // kernel with its own effects. The launch is accepted only when no member
@@ -1415,24 +1159,18 @@ void enqueue_graph(Context &c,uint64_t key,const fort_scope_kernel_v1 &kernel,co
     const auto work=launch_work(kernel), held=c.queued_work;
     c.queued_work=work>std::numeric_limits<uint64_t>::max()-held ? std::numeric_limits<uint64_t>::max() : held+work;
     if (!c.queue_stats.queue_enabled || (c.queue_work_limit && c.queued_work>=c.queue_work_limit)) {
+        // A launch that could not be submitted for want of a resource is not accepted either.
+        const auto withdraw=[&]() {
+            c.commands.pop_back(); forget_virtual(c); c.queue_stats.pending_tasks=c.commands.size();
+            c.queued_work=held;
+        };
         try { flush_commands(c); }
         catch (const Error &error) {
-            if (error.status==FORT_SCOPE_RESOURCE || error.status==FORT_SCOPE_BOUNDARY) {
-                c.commands.pop_back(); forget_virtual(c); c.queue_stats.pending_tasks=c.commands.size();
-                c.queued_work=held;
-            }
+            if (error.status==FORT_SCOPE_RESOURCE || error.status==FORT_SCOPE_BOUNDARY) withdraw();
             throw;
         }
-        catch (const Fragmented &) {
-            c.commands.pop_back(); forget_virtual(c); c.queue_stats.pending_tasks=c.commands.size();
-            c.queued_work=held;
-            throw;
-        }
-        catch (const std::bad_alloc &) {
-            c.commands.pop_back(); forget_virtual(c); c.queue_stats.pending_tasks=c.commands.size();
-            c.queued_work=held;
-            throw;
-        }
+        catch (const Fragmented &) { withdraw(); throw; }
+        catch (const std::bad_alloc &) { withdraw(); throw; }
     }
     ++c.queue_stats.accepted_tasks; c.queue_stats.copied_argument_bytes+=bytes;
     c.queue_stats.peak_pending_tasks=std::max<uint64_t>(c.queue_stats.peak_pending_tasks,accepted_size);
@@ -1460,11 +1198,8 @@ void release(Context &c, Buffer &b) {
     std::free(b.device);
 #else
     DeviceGuard guard(c);
-#if CUDART_VERSION >= 11020
     if (c.pool) { cuda_check(c, cudaFreeAsync(b.device, c.stream)); mark_context_pending(c); }
-    else
-#endif
-        cuda_check(c, cudaFree(b.device));
+    else cuda_check(c, cudaFree(b.device));
 #endif
     b.device = nullptr;
     c.stats.allocated_bytes -= b.bytes;
@@ -1590,10 +1325,20 @@ template<class F> int with(fort_scope_t handle, F &&f, Change change = Change::S
     return protect([&]() {
         const auto c = lookup(handle);
         std::lock_guard<std::mutex> lock(c->mutex);
-        require(!c->closed && !c->residency->retired, FORT_SCOPE_STALE, "invalid or stale scope handle");
+        require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
         require(!c->poisoned, FORT_SCOPE_EXECUTION, "scope has an execution failure; unsafe replay prohibited");
         // Invalidate before a possibly partial mutation, including operations that fail.
         invalidate(*c, change);
+        f(*c);
+    });
+}
+// An operation that a context which failed still allows: before it stops, its owner gives back what it keeps on
+// the device, restores the device it selected and reads its statistics.
+template<class F> int with_failed(fort_scope_t handle, F &&f) noexcept {
+    return protect([&]() {
+        const auto c = lookup(handle);
+        std::lock_guard<std::mutex> lock(c->mutex);
+        require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
         f(*c);
     });
 }
@@ -1603,15 +1348,14 @@ template<class F> int inquire(fort_scope_t handle, F &&f) noexcept {
     return guarded([&]() {
         const auto c = lookup(handle);
         std::lock_guard<std::mutex> lock(c->mutex);
-        require(!c->closed && !c->residency->retired, FORT_SCOPE_STALE, "invalid or stale scope handle");
+        require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
         require(!c->poisoned, FORT_SCOPE_EXECUTION, "scope has an execution failure; unsafe replay prohibited");
         f(*c);
     });
 }
 }
-extern "C" void fort_scope_trace_set_v1(fort_scope_t h, uint32_t mask, const char *owner, const char *procedure,
-                                          const char *segment, const char *operation, const char *implementation,
-                                          const char *boundary, fort_scope_trace_state_v1 *previous) {
+extern "C" void fort_scope_trace_set_v1(fort_scope_t h, uint32_t mask, const char *procedure,
+                                          const char *implementation, fort_scope_trace_state_v1 *previous) {
     if (previous) previous->version = 0;
     if (!trace_enabled()) return;
     if (mask & ~uint32_t(FORT_SCOPE_TRACE_ALL)) return;
@@ -1622,12 +1366,8 @@ extern "C" void fort_scope_trace_set_v1(fort_scope_t h, uint32_t mask, const cha
         if (previous) { *previous = c->provenance; previous->version = FORT_SCOPE_TRACE_ABI_VERSION; }
         auto &p = c->provenance;
         p.version = FORT_SCOPE_TRACE_ABI_VERSION;
-        if (mask & FORT_SCOPE_TRACE_OWNER) trace_id(p.owner, owner);
         if (mask & FORT_SCOPE_TRACE_PROCEDURE) trace_id(p.procedure, procedure);
-        if (mask & FORT_SCOPE_TRACE_SEGMENT) trace_id(p.segment, segment);
-        if (mask & FORT_SCOPE_TRACE_OPERATION) trace_id(p.operation, operation);
         if (mask & FORT_SCOPE_TRACE_IMPLEMENTATION) trace_id(p.implementation, implementation);
-        if (mask & FORT_SCOPE_TRACE_BOUNDARY) trace_id(p.boundary, boundary);
         if (mask) trace(*c, "position");
     } catch (...) {} // Even a stale/foreign diagnostic handle cannot fail work.
 }
@@ -1641,9 +1381,7 @@ extern "C" void fort_scope_trace_restore_v1(fort_scope_t h, const fort_scope_tra
         auto &p = c->provenance;
         p = {};
         p.version = FORT_SCOPE_TRACE_ABI_VERSION;
-        trace_id(p.owner, previous->owner); trace_id(p.procedure, previous->procedure);
-        trace_id(p.segment, previous->segment); trace_id(p.operation, previous->operation);
-        trace_id(p.implementation, previous->implementation); trace_id(p.boundary, previous->boundary);
+        trace_id(p.procedure, previous->procedure); trace_id(p.implementation, previous->implementation);
         trace(*c, "restore");
     } catch (...) {}
 }
@@ -1663,124 +1401,50 @@ extern "C" int fort_scope_create(int device, fort_scope_t *out) {
         trace(*c, "create");
     });
 }
-extern "C" int fort_scope_domain_create_v1(int device, fort_scope_domain_t *out) {
-    return protect([&]() {
-        require(out && device>=0,FORT_SCOPE_ARGUMENT,"invalid residency domain output or device");
-        auto owner=std::make_shared<Residency>(device);
-        owner->domain=token();
-        { std::lock_guard<std::mutex> lock(registry_mutex); domains.emplace(owner->domain,owner); }
-        *out=owner->domain;
-        domain_trace(*owner,"domain_create");
-    });
-}
-extern "C" int fort_scope_create_in_domain_v1(fort_scope_domain_t domain,fort_scope_t *out) {
-    return protect([&]() {
-        require(out,FORT_SCOPE_ARGUMENT,"missing borrowed context output");
-        auto owner=lookup_domain(domain);
-        std::lock_guard<std::mutex> lock(owner->mutex);
-        require(!owner->retired,FORT_SCOPE_STALE,"residency domain is retired");
-        require(!owner->poisoned,FORT_SCOPE_EXECUTION,"residency domain failed; unsafe replay prohibited");
-        require(!owner->active_context,FORT_SCOPE_STATE,"residency domain already has an active context");
-        auto context=std::make_shared<Context>(owner,true);
-        context->handle=token();
-        { std::lock_guard<std::mutex> registry(registry_mutex); contexts.emplace(context->handle,context); }
-        owner->active_context=context->handle;
-        *out=context->handle;
-        trace(*context,"create");
-        domain_trace(*owner,"domain_attach",context.get());
-    });
-}
-extern "C" int fort_scope_domain_get_v1(fort_scope_t h,fort_scope_domain_t *out) {
-    return protect([&]() {
-        require(out,FORT_SCOPE_ARGUMENT,"missing residency domain output");
-        auto context=lookup(h);
-        std::lock_guard<std::mutex> lock(context->mutex);
-        require(!context->closed && !context->residency->retired,FORT_SCOPE_STALE,"invalid or stale context");
-        *out=context->borrowed_domain ? context->residency->domain : 0;
-    });
-}
-extern "C" int fort_scope_domain_stats_get_v1(fort_scope_domain_t domain,fort_scope_stats *out) {
-    return protect([&]() {
-        require(out,FORT_SCOPE_ARGUMENT,"missing residency statistics output");
-        auto owner=lookup_domain(domain);
-        std::lock_guard<std::mutex> lock(owner->mutex);
-        require(!owner->retired,FORT_SCOPE_STALE,"retired residency domain");
-        *out=owner->stats;
-    });
-}
-extern "C" int fort_scope_domain_device_get_v1(fort_scope_domain_t domain,int *out) {
-    return protect([&]() {
+extern "C" int fort_scope_domain_device_get_v1(fort_scope_domain_t h,int *out) {
+    return with_failed(h,[&](Context &c) {
         require(out,FORT_SCOPE_ARGUMENT,"missing residency device output");
-        auto owner=lookup_domain(domain);
-        std::lock_guard<std::mutex> lock(owner->mutex);
-        require(!owner->retired,FORT_SCOPE_STALE,"retired residency domain");
-        *out=owner->device;
+        *out=c.device;
     });
 }
 namespace {
-void check_workspace_capacity(const Residency &owner,size_t bytes) {
-    require(bytes<=owner.device_budget && owner.scratch_capacity<=owner.device_budget-bytes &&
-            owner.stats.allocated_bytes<=owner.device_budget-bytes-owner.scratch_capacity,
+void check_workspace_capacity(const Context &c,size_t bytes) {
+    require(bytes<=c.device_budget && c.stats.allocated_bytes<=c.device_budget-bytes,
             FORT_SCOPE_RESOURCE,"external workspace exceeds residency budget");
 }
-void workspace_changed(Residency &owner) {
-    const auto total=owner.workspace_bytes+owner.scratch_capacity+owner.stats.allocated_bytes;
-    owner.scratch_stats.peak_total_device_bytes=std::max<uint64_t>(
-        owner.scratch_stats.peak_total_device_bytes,total);
-    if(owner.active_context) {
-        const auto context=lookup(owner.active_context);
-        invalidate(*context,Change::State);
-    }
 }
-}
-extern "C" int fort_scope_domain_workspace_reserve_v1(fort_scope_domain_t domain,size_t bytes,uint64_t *out) {
-    return protect([&]() {
+extern "C" int fort_scope_domain_workspace_reserve_v1(fort_scope_domain_t h,size_t bytes,uint64_t *out) {
+    return with(h,[&](Context &c) {
         require(out,FORT_SCOPE_ARGUMENT,"missing external workspace lease output");
-        auto owner=lookup_domain(domain);
-        std::lock_guard<std::mutex> lock(owner->mutex);
-        require(!owner->retired,FORT_SCOPE_STALE,"retired residency domain");
-        require(!owner->poisoned,FORT_SCOPE_EXECUTION,"residency domain has failed");
-        require(bytes<=std::numeric_limits<size_t>::max()-owner->workspace_bytes,FORT_SCOPE_RESOURCE,"workspace byte overflow");
-        check_workspace_capacity(*owner,owner->workspace_bytes+bytes);
+        require(bytes<=std::numeric_limits<size_t>::max()-c.workspace_bytes,FORT_SCOPE_RESOURCE,"workspace byte overflow");
+        check_workspace_capacity(c,c.workspace_bytes+bytes);
         const auto lease=token();
-        owner->workspaces.emplace(lease,bytes);
-        owner->workspace_bytes+=bytes;
-        workspace_changed(*owner);
+        c.workspaces.emplace(lease,bytes);
+        c.workspace_bytes+=bytes;
         *out=lease;
     });
 }
-extern "C" int fort_scope_domain_workspace_resize_v1(fort_scope_domain_t domain,uint64_t lease,size_t bytes) {
-    return protect([&]() {
-        auto owner=lookup_domain(domain);
-        std::lock_guard<std::mutex> lock(owner->mutex);
-        require(!owner->retired,FORT_SCOPE_STALE,"retired residency domain");
-        require(!owner->poisoned,FORT_SCOPE_EXECUTION,"residency domain has failed");
-        auto found=owner->workspaces.find(lease);
-        require(found!=owner->workspaces.end(),FORT_SCOPE_STALE,"foreign or stale external workspace lease");
-        const auto other=owner->workspace_bytes-found->second;
+extern "C" int fort_scope_domain_workspace_resize_v1(fort_scope_domain_t h,uint64_t lease,size_t bytes) {
+    return with(h,[&](Context &c) {
+        auto found=c.workspaces.find(lease);
+        require(found!=c.workspaces.end(),FORT_SCOPE_STALE,"foreign or stale external workspace lease");
+        const auto other=c.workspace_bytes-found->second;
         require(bytes<=std::numeric_limits<size_t>::max()-other,FORT_SCOPE_RESOURCE,"workspace byte overflow");
-        check_workspace_capacity(*owner,other+bytes);
-        owner->workspace_bytes=other+bytes; found->second=bytes;
-        workspace_changed(*owner);
+        check_workspace_capacity(c,other+bytes);
+        c.workspace_bytes=other+bytes; found->second=bytes;
     });
 }
-extern "C" int fort_scope_domain_workspace_release_v1(fort_scope_domain_t domain,uint64_t lease) {
-    return protect([&]() {
-        auto owner=lookup_domain(domain);
-        std::lock_guard<std::mutex> lock(owner->mutex);
-        require(!owner->retired,FORT_SCOPE_STALE,"retired residency domain");
-        auto found=owner->workspaces.find(lease);
-        require(found!=owner->workspaces.end(),FORT_SCOPE_STALE,"foreign or stale external workspace lease");
-        owner->workspace_bytes-=found->second; owner->workspaces.erase(found);
-        workspace_changed(*owner);
+extern "C" int fort_scope_domain_workspace_release_v1(fort_scope_domain_t h,uint64_t lease) {
+    return with_failed(h,[&](Context &c) {
+        auto found=c.workspaces.find(lease);
+        require(found!=c.workspaces.end(),FORT_SCOPE_STALE,"foreign or stale external workspace lease");
+        c.workspace_bytes-=found->second; c.workspaces.erase(found);
+        invalidate(c,Change::State);
     });
 }
 extern "C" int fort_scope_set_device_budget(fort_scope_t h, size_t bytes) {
     return with(h, [&](Context &c) {
-        if(c.borrowed_domain && c.ready) {
-            require(bytes==c.device_budget,FORT_SCOPE_STATE,"cannot change a live residency budget"); return;
-        }
-        require(!c.ready && bytes>=c.residency->workspace_bytes,FORT_SCOPE_STATE,
+        require(!c.ready && bytes>=c.workspace_bytes,FORT_SCOPE_STATE,
                 "device budget must precede initialization and cover external workspaces");
         c.device_budget = bytes;
     });
@@ -1825,20 +1489,16 @@ extern "C" int fort_scope_device_budget_default_v1(int device, size_t *out) {
 #endif
     });
 }
-extern "C" int fort_scope_domain_budget_get_v1(fort_scope_domain_t domain,size_t *budget,size_t *unclaimed) {
-    return protect([&]() {
+extern "C" int fort_scope_domain_budget_get_v1(fort_scope_domain_t h,size_t *budget,size_t *unclaimed) {
+    return with_failed(h,[&](Context &c) {
         require(budget && unclaimed,FORT_SCOPE_ARGUMENT,"missing residency budget output");
-        auto owner=lookup_domain(domain);
-        std::lock_guard<std::mutex> lock(owner->mutex);
-        require(!owner->retired,FORT_SCOPE_STALE,"retired residency domain");
-        *budget=owner->device_budget;
-        const size_t claimed=owner->workspace_bytes+owner->scratch_capacity+owner->stats.allocated_bytes;
-        *unclaimed=claimed<owner->device_budget ? owner->device_budget-claimed : 0;
+        *budget=c.device_budget;
+        const size_t claimed=c.workspace_bytes+c.stats.allocated_bytes;
+        *unclaimed=claimed<c.device_budget ? c.device_budget-claimed : 0;
     });
 }
 static int register_buffer(fort_scope_t h, uint64_t identity, uint64_t generation,
-                           const fort_scope_layout *layout, bool full_initialized,
-                           const fort_scope_section *defined, size_t defined_count, fort_buffer_t *out) {
+                           const fort_scope_layout *layout, bool full_initialized, fort_buffer_t *out) {
     return with(h, [&](Context &c) {
         require(layout && out && identity && generation && layout->rank && layout->rank <= rank_limit &&
                 layout->extents && layout->lower_bounds &&
@@ -1858,7 +1518,7 @@ static int register_buffer(fort_scope_t h, uint64_t identity, uint64_t generatio
         require(!b->bytes || b->host, FORT_SCOPE_ARGUMENT, "nonempty buffer has no host storage");
         // Validate before the identity lookup too: a duplicate is not an excuse
         // to accept malformed coordinates. Existing freshness remains intact.
-        const auto initial = sections(*b, defined, defined_count, full_initialized);
+        const auto initial = sections(*b, nullptr, 0, full_initialized);
         const auto existing = c.identities.find(identity);
         if (existing != c.identities.end()) {
             auto &old = buffer(c, existing->second);
@@ -1888,68 +1548,7 @@ extern "C" int fort_scope_register(fort_scope_t h, uint64_t identity, uint64_t g
                                    const fort_scope_layout *layout, int initialized, fort_buffer_t *out) {
     if (initialized != 0 && initialized != 1)
         return fort_scope_report_error(FORT_SCOPE_ARGUMENT, "host initialization flag must be zero or one");
-    return register_buffer(h, identity, generation, layout, initialized != 0, nullptr, 0, out);
-}
-extern "C" int fort_scope_register_sections(fort_scope_t h, uint64_t identity, uint64_t generation,
-                                            const fort_scope_layout *layout, const fort_scope_section *defined,
-                                            size_t count, fort_buffer_t *out) {
-    return register_buffer(h, identity, generation, layout, false, defined, count, out);
-}
-extern "C" int fort_scope_identity_swap_v1(fort_scope_t h,fort_buffer_t first,fort_buffer_t second,
-                                            const fort_scope_layout *first_after,const fort_scope_layout *second_after,
-                                            fort_buffer_t *first_current,fort_buffer_t *second_current) {
-    return with(h,[&](Context &c) {
-        // The original descriptor mutation has already happened. No rejection
-        // from this point can authorize replay or publication through old names.
-        try {
-            require(first!=second && first_current && second_current && first_current!=second_current,
-                    FORT_SCOPE_ARGUMENT,"identity exchange needs distinct physical handles and output slots");
-            auto &a=buffer(c,first), &b=buffer(c,second);
-            require(!a.prepared && !b.prepared,FORT_SCOPE_STATE,"identity exchange during prepared access");
-            const auto ai=c.identities.find(a.identity),bi=c.identities.find(b.identity);
-            require(a.identity!=b.identity && ai!=c.identities.end() && bi!=c.identities.end() &&
-                    ai->second==first && bi->second==second,FORT_SCOPE_STALE,"identity exchange has stale canonical slots");
-            auto matches=[](const fort_scope_layout *after,const Buffer &physical) {
-                if(!after || after->rank!=physical.extents.size() || !after->extents || !after->lower_bounds ||
-                   after->host!=physical.host || after->type!=physical.type ||
-                   after->element_bytes!=physical.element_bytes || after->generation!=physical.generation) return false;
-                return std::equal(physical.extents.begin(),physical.extents.end(),after->extents) &&
-                       std::equal(physical.lower.begin(),physical.lower.end(),after->lower_bounds);
-            };
-            require(matches(first_after,b) && matches(second_after,a),FORT_SCOPE_STALE,
-                    "post-exchange descriptor does not match opposite physical allocation");
-            // Existing map slots and scalar fields commit without allocation.
-            // Queue bindings/upload readers still refer to the same Buffer and
-            // physical handle; no pending read or numerical work is replayed.
-            const IdentitySwapTrace exchange{a.identity,b.identity,first,second,a.generation,b.generation};
-            ai->second=second; bi->second=first;
-            std::swap(a.identity,b.identity);
-            *first_current=second; *second_current=first;
-            trace(c,"identity_swap",nullptr,0,&exchange);
-        } catch(Error &error) {
-            c.poisoned=true;
-            error.status=FORT_SCOPE_EXECUTION;
-            throw; // Preserve the exact failed validation without reallocating.
-        } catch(...) {
-            c.poisoned=true;
-            throw Error(FORT_SCOPE_EXECUTION,"post-mutation identity exchange failed; unsafe replay prohibited");
-        }
-    });
-}
-extern "C" int fort_scope_admit_source_reads_v1(fort_scope_t h, fort_buffer_t handle,
-                                                const fort_scope_section *items, size_t count) {
-    return with(h, [&](Context &c) {
-        auto &b = buffer(c, handle);
-        require(!b.prepared, FORT_SCOPE_STATE, "source read admission during a prepared buffer access");
-        const auto reads = sections(b, items, count, false);
-        Budget budget;
-        if (difference(reads,b.initialized,budget).empty()) return;
-        auto admitted = fort_scoped::coherence::admit_source_reads(b, reads);
-        invalidate(c,Change::State);
-        b.initialized = std::move(admitted.initialized);
-        b.host_current = std::move(admitted.host_current);
-        trace(c, "admit_source_reads", &b);
-    },Change::None);
+    return register_buffer(h, identity, generation, layout, initialized != 0, out);
 }
 extern "C" int fort_scope_forget_definition(fort_scope_t h, fort_buffer_t handle) {
     return with(h, [&](Context &c) {
@@ -2012,8 +1611,8 @@ extern "C" int fort_scope_external_execute_v1(fort_scope_t h,const fort_scope_ex
                 FORT_SCOPE_ARGUMENT,"invalid external transaction");
         if(!call->binding_count) return;
         if(call->workspace_lease) {
-            const auto found=c.residency->workspaces.find(call->workspace_lease);
-            require(found!=c.residency->workspaces.end(),FORT_SCOPE_STALE,"foreign or stale external workspace lease");
+            const auto found=c.workspaces.find(call->workspace_lease);
+            require(found!=c.workspaces.end(),FORT_SCOPE_STALE,"foreign or stale external workspace lease");
             require(call->workspace_bytes<=found->second,FORT_SCOPE_RESOURCE,"external workspace claim is too small");
         } else require(!call->workspace_bytes,FORT_SCOPE_ARGUMENT,"external workspace requires a residency lease");
         std::vector<fort_scope_plan_binding> bindings;
@@ -2106,19 +1705,6 @@ static void observe_resources(Context &c, const fort_buffer_t *handles, size_t c
 extern "C" int fort_scope_observe_v1(fort_scope_t h, const fort_buffer_t *handles, size_t count) {
     return with(h, [&](Context &c) { observe_resources(c,handles,count); });
 }
-extern "C" int fort_scope_observe_all_v1(fort_scope_t h) {
-    return with(h, [&](Context &c) {
-        // Original specification expressions run before the callee body can
-        // acquire anything. Enumerate the live domain, never source descriptors
-        // or variable names; hidden aliases therefore see the current value.
-        std::vector<fort_buffer_t> handles;
-        handles.reserve(c.buffers.size());
-        for(const auto &entry:c.buffers) handles.push_back(entry.first);
-        std::sort(handles.begin(),handles.end());
-        observe_resources(c,handles.data(),handles.size());
-        trace(c,"observe_all",nullptr,handles.size());
-    });
-}
 extern "C" int fort_scope_discard_v1(fort_scope_t h, fort_buffer_t handle) {
     return with(h, [&](Context &c) {
         drain_resources(c,&handle,1);
@@ -2160,9 +1746,6 @@ extern "C" int fort_scope_retire_v1(fort_scope_t h, fort_buffer_t handle) {
 extern "C" int fort_scope_device_end(fort_scope_t h, fort_buffer_t b) {
     return with(h, [&](Context &c) { end(c, buffer(c,b), true); if (c.ready) mark_context_pending(c); });
 }
-extern "C" int fort_scope_device_reserve_v1(fort_scope_t h, fort_buffer_t handle, void **out) {
-    return fort_scope_device_reserve_many_v1(h,&handle,1,out);
-}
 extern "C" int fort_scope_device_reserve_many_v1(fort_scope_t h,const fort_buffer_t *handles,size_t count,void **out) {
     return with(h, [&](Context &c) {
         require(!count || out,FORT_SCOPE_ARGUMENT,"missing reserved device pointer outputs");
@@ -2173,12 +1756,6 @@ extern "C" int fort_scope_residency_stats_get_v1(fort_scope_t h,fort_scope_resid
     return with(h,[&](Context &c) {
         require(out,FORT_SCOPE_ARGUMENT,"missing residency statistics output");
         *out=c.residency_stats;
-    },Change::None);
-}
-extern "C" int fort_scope_buffer_valid_v1(fort_scope_t h,fort_buffer_t handle,int *out) {
-    return with(h,[&](Context &c) {
-        require(out,FORT_SCOPE_ARGUMENT,"missing buffer membership output");
-        *out=c.buffers.count(handle)!=0;
     },Change::None);
 }
 extern "C" int fort_scope_cancel_access(fort_scope_t h, fort_buffer_t b) {
@@ -2199,11 +1776,7 @@ extern "C" int fort_scope_gpu_enter(fort_scope_t h, int *previous, void **stream
 }
 extern "C" int fort_scope_gpu_leave(fort_scope_t h, int previous) {
     // Restoration is required even when a numerical error poisoned the scope.
-    return protect([&]() {
-        const auto owner = lookup(h);
-        std::lock_guard<std::mutex> lock(owner->mutex);
-        require(!owner->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
-        auto &c = *owner;
+    return with_failed(h, [&](Context &c) {
         invalidate(c, Change::State);
 #ifndef FORT_SCOPE_CPU_TEST
         cuda_check(c, cudaSetDevice(previous));
@@ -2216,29 +1789,6 @@ extern "C" int fort_scope_note_launch(fort_scope_t h) {
     return with(h, [&](Context &c) {
         require(c.ready, FORT_SCOPE_STATE, "GPU launch recorded without entering the context device");
         ++c.stats.launches; mark_context_pending(c); trace(c, "launch");
-    });
-}
-extern "C" int fort_scope_graph_submit_v1(fort_scope_t h, uint64_t key,
-                                           const fort_scope_kernel_v1 *kernels, size_t count) {
-    return with(h, [&](Context &c) {
-        require(!count || key, FORT_SCOPE_ARGUMENT, "nonempty kernel group requires a stable nonzero key");
-        const char *invalid = fort_scoped::graphs::invalid(kernels,count);
-        require(!invalid, FORT_SCOPE_ARGUMENT, invalid ? invalid : "invalid kernel group");
-        if (!count) return;
-        flush_commands(c);
-#ifdef FORT_SCOPE_CPU_TEST
-        (void)c;
-        throw Error(FORT_SCOPE_RESOURCE,"CUDA graphs unavailable in the CPU reference backend");
-#else
-        submit_graph(c,key,kernels,count);
-#endif
-    });
-}
-extern "C" int fort_scope_graph_execute_v1(fort_scope_t h, uint64_t key,
-                                            const fort_scope_graph_task_v1 *tasks, size_t count) {
-    return with(h, [&](Context &c) {
-        if (count) flush_commands(c);
-        execute_graph(c,key,tasks,count);
     });
 }
 extern "C" int fort_scope_graph_enqueue_v1(fort_scope_t h,uint64_t key,
@@ -2285,13 +1835,10 @@ extern "C" int fort_scope_completion_stats_get_v1(fort_scope_t h, fort_scope_com
     },Change::None);
 }
 extern "C" int fort_scope_execution_error(fort_scope_t h, const char *message) {
-    return protect([&]() {
-        const auto c = lookup(h);
-        std::lock_guard<std::mutex> lock(c->mutex);
-        require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
-        const char *reason = c->poisoned && last_error[0] ? last_error : message;
-        invalidate(*c, Change::State);
-        c->poisoned = true;
+    return with_failed(h, [&](Context &c) {
+        const char *reason = c.poisoned && last_error[0] ? last_error : message;
+        invalidate(c, Change::State);
+        c.poisoned = true;
         throw Error(FORT_SCOPE_EXECUTION, reason ? reason : "scoped numerical execution failed");
     });
 }
@@ -2303,46 +1850,7 @@ extern "C" int fort_scope_wait(fort_scope_t h) {
     return with(h, [&](Context &c) { flush_commands(c); wait(c); });
 }
 extern "C" int fort_scope_stats_get(fort_scope_t h, fort_scope_stats *out) {
-    return with(h, [&](Context &c) { require(out, FORT_SCOPE_ARGUMENT, "missing stats output"); *out = c.stats; }, Change::None);
-}
-extern "C" int fort_scope_scratch_acquire_v1(fort_scope_t h, size_t bytes, fort_scope_scratch_lease_v1 *out) {
-    if (out) *out = {};
-    return with(h, [&](Context &c) {
-        require(out, FORT_SCOPE_ARGUMENT, "missing scratch lease output");
-        require(!c.scratch_token, FORT_SCOPE_STATE, "only one scratch lease may be active");
-        // Reserve a globally unique token before allocating. A failed request
-        // never exposes a pointer or an active lease, even after arena growth.
-        const auto lease_token = token();
-        if (bytes) {
-            if (bytes > c.scratch_capacity) grow_scratch(c, bytes);
-            else ++c.scratch_stats.reuses;
-        }
-        c.scratch_token = lease_token;
-        ++c.scratch_stats.acquisitions;
-        c.scratch_stats.active = 1;
-        c.scratch_stats.active_bytes = bytes;
-        *out = {FORT_SCOPE_SCRATCH_ABI_VERSION, 0, lease_token,
-                bytes ? c.scratch : nullptr, bytes, c.scratch_capacity};
-        trace(c, "scratch_acquire", nullptr, bytes);
-    });
-}
-extern "C" int fort_scope_scratch_release_v1(fort_scope_t h, uint64_t lease_token) {
-    return with(h, [&](Context &c) {
-        require(lease_token && c.scratch_token == lease_token, FORT_SCOPE_STALE,
-                "invalid, foreign, or stale scratch lease");
-        flush_commands(c); // A later lease may reuse or grow this same arena.
-        c.scratch_token = 0;
-        c.scratch_stats.active = 0;
-        c.scratch_stats.active_bytes = 0;
-        ++c.scratch_stats.releases;
-        trace(c, "scratch_release");
-    });
-}
-extern "C" int fort_scope_scratch_stats_get_v1(fort_scope_t h, fort_scope_scratch_stats_v1 *out) {
-    return with(h, [&](Context &c) {
-        require(out, FORT_SCOPE_ARGUMENT, "missing scratch stats output");
-        *out = c.scratch_stats;
-    }, Change::None);
+    return with_failed(h, [&](Context &c) { require(out, FORT_SCOPE_ARGUMENT, "missing stats output"); *out = c.stats; });
 }
 extern "C" int fort_scope_unregister(fort_scope_t h, fort_buffer_t handle) {
     return with(h, [&](Context &c) {
@@ -2351,13 +1859,21 @@ extern "C" int fort_scope_unregister(fort_scope_t h, fort_buffer_t handle) {
         forget_buffer(c,handle);
     });
 }
-namespace {
-void close_storage(Context &c) {
-        bool ordered_release = false;
+extern "C" int fort_scope_close(fort_scope_t h) {
+    const auto status = with(h, [&](Context &c) {
+        for(const auto &entry:c.buffers) require(!entry.second->prepared,FORT_SCOPE_STATE,"unfinished buffer access at context close");
+        require(c.workspaces.empty(),FORT_SCOPE_STATE,"context closed with outstanding workspace leases");
+        flush_commands(c);
 #ifndef FORT_SCOPE_CPU_TEST
-#if CUDART_VERSION >= 11020
-        ordered_release = c.pool != nullptr;
+        if (c.graph_stats.live_graphs) {
+            DeviceGuard guard(c);
+            cuda_check(c,c.graphs.clear(c.graph_stats));
+        }
 #endif
+#ifndef FORT_SCOPE_CPU_TEST
+        const bool ordered_release = c.pool != nullptr;
+#else
+        const bool ordered_release = false;
 #endif
         // Close has no intervening host consumer. Queue every publication and
         // retirement on the same stream before its one completion wait. Keep
@@ -2375,11 +1891,7 @@ void close_storage(Context &c) {
             throw;
         }
         for (auto &entry : c.buffers) release(c, *entry.second);
-        // Complete scratch uses before retiring the idle arena. Scratch is
-        // never registered, defined, reconciled, or published to host storage.
-        if (ordered_release) release_scratch(c);
         wait(c);
-        if (!ordered_release) { release_scratch(c); wait(c); }
 #ifndef FORT_SCOPE_CPU_TEST
         if (c.ready) {
             DeviceGuard guard(c);
@@ -2389,7 +1901,7 @@ void close_storage(Context &c) {
             }
             c.completion_events.clear(); c.available_completion_events.clear();
             fort_scoped::cuda_resources::Resources resources{c.stream, c.pool};
-            const auto status = fort_scoped::cuda_resources::retire(c.device, resources);
+            const auto status = fort_scoped::cuda_resources::destroy(resources);
             c.stream = resources.stream; c.pool = resources.pool;
             cuda_check(c, status);
             c.ready = false;
@@ -2397,127 +1909,10 @@ void close_storage(Context &c) {
 #endif
         c.buffers.clear(); c.identities.clear(); c.closed = true;
         trace(c, "close");
-        if(!c.residency->domain) graph_statistics_trace(c,true);
-        completion_statistics_trace(c,true);
-        if(!c.residency->domain) queue_statistics_trace(c,true);
-        residency_statistics_trace(c,true);
-        c.residency->retired=true;
-}
-}
-extern "C" int fort_scope_close(fort_scope_t h) {
-    const auto status = with(h, [&](Context &c) {
-        require(!c.scratch_token, FORT_SCOPE_STATE, "scope closed with an active scratch lease");
-        for(const auto &entry:c.buffers) require(!entry.second->prepared,FORT_SCOPE_STATE,"unfinished buffer access at context close");
-        flush_commands(c);
-#ifndef FORT_SCOPE_CPU_TEST
-        if (c.graph_stats.live_graphs) {
-            DeviceGuard guard(c);
-            cuda_check(c,c.graphs.clear(c.graph_stats));
-        }
-#endif
-        if(c.borrowed_domain) {
-            c.residency->last_context=c.handle; c.residency->last_provenance=c.provenance;
-            c.closed=true; c.residency->active_context=0;
-            trace(c,"detach");
-            domain_trace(*c.residency,"domain_detach",&c);
-            graph_statistics_trace(c,true); queue_statistics_trace(c,true);
-            return;
-        }
-        close_storage(c);
+        statistics_trace(c);
     });
     if (status == FORT_SCOPE_OK) {
         std::lock_guard<std::mutex> lock(registry_mutex); contexts.erase(h);
     }
-    return status;
-}
-namespace {
-void abandon_storage(Context &c) {
-#ifdef FORT_SCOPE_CPU_TEST
-        for (auto &entry : c.buffers) std::free(entry.second->device);
-        std::free(c.scratch);
-#else
-        // A CUDA execution failure invalidates results. Cleanup is best effort;
-        // CUDA can reject further operations after a fatal device fault.
-        int previous = 0;
-        const bool restore = cudaGetDevice(&previous) == cudaSuccess;
-        if (cudaSetDevice(c.device) == cudaSuccess && c.ready) {
-            (void)cudaStreamSynchronize(c.stream);
-            (void)c.graphs.clear(c.graph_stats);
-            for (auto event : c.completion_events) if (event) (void)cudaEventDestroy(event);
-            c.completion_events.clear(); c.available_completion_events.clear();
-            for (auto &entry : c.buffers) {
-                if (entry.second->device) (void)cudaFree(entry.second->device);
-            }
-            if (c.scratch) (void)cudaFree(c.scratch);
-            if (c.pool) (void)cudaMemPoolDestroy(c.pool);
-            (void)cudaStreamDestroy(c.stream);
-        }
-        if (restore) (void)cudaSetDevice(previous);
-#endif
-        c.scratch = nullptr; c.scratch_capacity = 0; c.scratch_token = 0;
-        c.buffers.clear(); c.identities.clear(); c.closed = true;
-        c.residency->workspaces.clear(); c.residency->workspace_bytes=0; c.residency->retired=true;
-
-}
-}
-extern "C" int fort_scope_abandon(fort_scope_t h) {
-    return protect([&]() {
-        const auto c = lookup(h);
-        std::lock_guard<std::mutex> lock(c->mutex);
-        require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
-        require(c->poisoned, FORT_SCOPE_STATE, "only a failed scope can be abandoned");
-        if(c->borrowed_domain) {
-#ifndef FORT_SCOPE_CPU_TEST
-            int previous=0;
-            const bool restore=cudaGetDevice(&previous)==cudaSuccess;
-            if(cudaSetDevice(c->device)==cudaSuccess) (void)c->graphs.clear(c->graph_stats);
-            if(restore) (void)cudaSetDevice(previous);
-#endif
-            for(auto &entry:c->buffers) entry.second->prepared.reset();
-            c->commands.clear(); c->virtual_buffers.clear();
-            c->residency->last_context=c->handle; c->residency->last_provenance=c->provenance;
-            c->closed=true; c->residency->active_context=0;
-            domain_trace(*c->residency,"domain_detach",c.get());
-        } else abandon_storage(*c);
-        graph_statistics_trace(*c,false);
-        queue_statistics_trace(*c,false);
-        if (!c->borrowed_domain) {
-            completion_statistics_trace(*c,false);
-            residency_statistics_trace(*c,false);
-        }
-        std::lock_guard<std::mutex> registry_lock(registry_mutex); contexts.erase(h);
-    });
-}
-extern "C" int fort_scope_domain_close_v1(fort_scope_domain_t domain) {
-    const auto status=protect([&]() {
-        auto owner=lookup_domain(domain);
-        std::lock_guard<std::mutex> lock(owner->mutex);
-        require(!owner->retired,FORT_SCOPE_STALE,"residency domain is retired");
-        require(!owner->poisoned,FORT_SCOPE_EXECUTION,"failed domain cannot publish; abandon required");
-        require(!owner->active_context,FORT_SCOPE_STATE,"residency domain still has an active context");
-        require(owner->workspaces.empty() && !owner->scratch_token,FORT_SCOPE_STATE,"residency domain has outstanding workspace or scratch lease");
-        Context observer(owner,false); observer.handle=domain;
-        observer.provenance=owner->last_provenance;
-        close_storage(observer);
-        domain_trace(*owner,"domain_retire");
-    });
-    if(status==FORT_SCOPE_OK) { std::lock_guard<std::mutex> lock(registry_mutex); domains.erase(domain); }
-    return status;
-}
-extern "C" int fort_scope_domain_abandon_v1(fort_scope_domain_t domain) {
-    const auto status=protect([&]() {
-        auto owner=lookup_domain(domain);
-        std::lock_guard<std::mutex> lock(owner->mutex);
-        require(!owner->retired,FORT_SCOPE_STALE,"residency domain is retired");
-        require(!owner->active_context,FORT_SCOPE_STATE,"abandon failed context before its residency domain");
-        require(owner->poisoned,FORT_SCOPE_STATE,"only a failed residency domain can be abandoned");
-        require(owner->workspaces.empty(),FORT_SCOPE_STATE,"destroy provider and release its workspace leases before domain abandonment");
-        Context observer(owner,false); observer.handle=domain;
-        observer.provenance=owner->last_provenance;
-        abandon_storage(observer);
-        completion_statistics_trace(observer,false); residency_statistics_trace(observer,false);
-        domain_trace(*owner,"domain_abandon");
-    });
-    if(status==FORT_SCOPE_OK) { std::lock_guard<std::mutex> lock(registry_mutex); domains.erase(domain); }
     return status;
 }

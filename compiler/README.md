@@ -128,21 +128,18 @@ runtime once per executable with host OpenMP support (`-Xcompiler=-fopenmp`) and
 users. The manifest identifies the ABI, source hashes, source languages, and
 build ordering. No input procedure is required for this operation.
 
-Completed GPU scopes can reuse one idle stream and CUDA memory pool per device.
-Idle pools retain at most 64 MiB; the runtime explicitly trims and checks the
-reserved capacity, discarding resources if the driver cannot meet that limit.
-Only physical execution resources survive: buffer registrations, definitions
-and freshness are rebuilt for every invocation. Poisoned or incomplete scopes
-never enter this cache. `FORT_RUNTIME_TRACE=1` reports `initialize_reuse` with the
-retained byte capacity; the allocation counters count logical field
-allocations. The cache is lazy, so native-only execution does not query CUDA.
-At scope close, stream-ordered pools queue final field downloads and field/scratch
+A context creates its CUDA stream and memory pool when it first needs the
+device, so native-only execution does not query CUDA, and destroys them when it
+closes. The pool keeps up to 64 MiB of freed memory for later allocations.
+At context close, stream-ordered pools queue final field downloads and field
 retirement before one completion wait. Native access hooks and unregister still
 publish synchronously; devices without memory-pool support retain the original
 synchronous allocator path.
 
 The public C/Fortran API provides explicit contexts, canonical buffer handles,
-host/device access begin/end, completion, and close. Buffers borrow stable
+host/device access begin/end, completion, and close. A context is the
+residency: it keeps the device copies of its buffers from create to close, and
+close publishes them. Buffers borrow stable
 contiguous host allocations; host storage must remain valid until unregister or
 close. Registrations use explicit identities and allocation generations, validate
 layouts, and reject independently registered overlapping storage. Sections use
@@ -152,7 +149,6 @@ After bounded union and subtraction, adjacent rectangles merge only when their
 union is itself a rectangle. This reduces copy submissions without adding cells
 or filling holes. A section holds at most 128 rectangles, and at most 8,192 intersections are formed.
 
-`fort_scope_register_sections` accepts partially initialized host coverage.
 `fort_scope_forget_definition` clears semantic definition coverage while
 retaining physical versions and device storage. Publishing already executed
 writes remains possible after a semantic definition change. Exact body writes
@@ -160,9 +156,8 @@ define new values; an ordinary intrinsic numeric OUT declaration does not by
 itself erase incoming physical or already established definition coverage in a
 graph owner.
 Neither re-registering a pointer nor keeping its allocation defines its contents.
-`fort_scope_set_device_budget` limits live full-layout fields and cached scratch
-payload bytes; set
-it before CUDA initialization. A grouped reservation pins every buffer required
+`fort_scope_set_device_budget` limits live full-layout fields and the external
+workspace claimed in the context; set it before CUDA initialization. A grouped reservation pins every buffer required
 by the task, evicts older unrequested allocations as necessary, and publishes
 only dirty device sections before eviction. Requested buffers must fit together;
 resource exhaustion before an operation starts permits native continuation,
@@ -175,8 +170,8 @@ initialization requests a boundary before execution. Contexts initialize CUDA
 lazily and use one non-default stream and private pool where supported. Host
 access waits for conflicting device work and pending DMA that reads a region
 before a host write. Independent CPU work does not force a device wait. All-native and empty accesses initialize no CUDA resources.
-Execution failures poison the context, preventing unsafe replay; abandoning a
-failed context releases resources without claiming valid host results.
+Execution failures poison the context, preventing unsafe replay; a failed
+context still accepts workspace releases and statistics queries, and nothing else.
 
 The command queue holds launches back so that several go to the device as one
 CUDA graph, which costs the host less per launch. What is held back is work the
@@ -215,9 +210,10 @@ conservative whole-resource effects without evaluating that offset early.
 
 Independently generated entries link one common runtime and borrow handles
 registered by their caller. They take read-only scalar parameters and are called
-from one serial caller. The additive [scratch ABI](runtime/SCOPED_SCRATCH_ABI.md)
-supplies one reusable, context-owned device arena for a library that works on
-the domain's stream, as a device solver does.
+from one serial caller. A library that works on the context's stream, as a
+device solver does, claims its own device memory in the context's budget
+(`fort_scope_domain_workspace_reserve_v1`, `_resize_v1`, `_release_v1`) and runs
+through `fort_scope_external_execute_v1`, which checks the effects it declares.
 
 ### Resident build of an application
 
@@ -1042,16 +1038,16 @@ steps, all in `compiler.scopes`:
   named procedures into small entry modules. It decides the entry boundaries
   and records, for each entry, its source span, its parameters and the
   original variables they stand for. Spans it cannot extract are listed as
-  rejections. Lower-bound parameters, and scalars defined before any entry
-  runs, are `VALUE` arguments of the entry it writes.
+  rejections.
+- `resident_entries.pass_scalars_by_value` rewrites exported entries so that
+  lower-bound parameters, and scalars the caller names as defined before any
+  entry runs, are `VALUE` arguments.
 - `resident_entries.compile_resident_entries` compiles every exported entry
-  for forced device placement, in process, and writes its sources
-  (`shared_entry.cu`, `shared_interface.f90` and the common header
-  `runtime.hpp`) next to a `compiler-report.json`; the build takes the runtime
-  itself from the runtime directory. An entry the compiler rejects, or one that
-  would leave a region on the host, joins the rejections with its span.
-  `compile_resident_entry` does the same for one entry; the command line's
-  `--kernel` writes the runtime's files beside it as well.
+  for forced device placement, in process, and writes its sources next to a
+  `compiler-report.json`. An entry the compiler rejects, or one that would
+  leave a region on the host, joins the rejections with its span.
+  `compile_resident_entry` does the same for one entry and is what the command
+  line runs for `--kernel`.
 - `resident_splice.splice_resident_entries` writes each source with its
   compiled spans replaced by a block that binds the arrays through the domain
   object and calls the entry while the domain is active, and runs the original

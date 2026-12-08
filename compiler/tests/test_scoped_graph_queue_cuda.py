@@ -75,12 +75,11 @@ int main(int argc,char **argv) {
         double *other=nullptr;
         fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,f.host_other,f.extent,f.lower,1};
         check(fort_scope_register(f.context,4,1,&layout,0,&f.other));
-        check(fort_scope_device_reserve_v1(f.context,f.other,reinterpret_cast<void **>(&other)));
-        const std::string owner(64,'a'),procedure(64,'b'),segment(64,'c'),operation(64,'d'),boundary(64,'e');
+        check(fort_scope_device_reserve_many_v1(f.context,&f.other,1,reinterpret_cast<void **>(&other)));
+        const std::string procedure(64,'b');
         auto position=[&](char id) {
             const std::string implementation(64,id);
-            fort_scope_trace_set_v1(f.context,FORT_SCOPE_TRACE_ALL,owner.c_str(),procedure.c_str(),
-                segment.c_str(),operation.c_str(),implementation.c_str(),boundary.c_str(),nullptr);
+            fort_scope_trace_set_v1(f.context,FORT_SCOPE_TRACE_ALL,procedure.c_str(),implementation.c_str(),nullptr);
         };
         for(int round=0;round<3;++round) {
             position('1'+3*round); enqueue(f,0);
@@ -101,7 +100,7 @@ int main(int argc,char **argv) {
             f.observe(f.other);
             for(int i=0;i<8;++i) assert(f.host_other[i]==i+10+round);
             fort_scope_trace_state_v1 current{};
-            fort_scope_trace_set_v1(f.context,0,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,&current);
+            fort_scope_trace_set_v1(f.context,0,nullptr,nullptr,&current);
             assert(std::string(current.implementation)==std::string(64,'f'));
             assert(!queued(f).pending_tasks && f.stats().launches==3u*(round+1));
         }
@@ -196,7 +195,7 @@ int main(int argc,char **argv) {
         double *other=nullptr;
         fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,f.host_other,f.extent,f.lower,1};
         check(fort_scope_register(f.context,4,1,&layout,0,&f.other));
-        check(fort_scope_device_reserve_v1(f.context,f.other,reinterpret_cast<void **>(&other)));
+        check(fort_scope_device_reserve_many_v1(f.context,&f.other,1,reinterpret_cast<void **>(&other)));
         { // Every argument and coordinate here expires before observation.
             double add=10; void *args[6]={&f.pa,&other,&f.n,&f.first,&f.last,&add};
             auto task=f.tasks[0]; task.kernel.arguments=args;
@@ -232,16 +231,16 @@ int main(int argc,char **argv) {
         enqueue(f,0); f.observe(f.b);
         for(int i=0;i<8;++i) assert(f.host_b[i]==102+i);
     } else if(mode=="entry_observe" || mode=="entry_failure") {
-        if(mode=="entry_failure") { chain(f); check(fort_scope_observe_all_v1(f.context)); }
+        if(mode=="entry_failure") { chain(f); check(f.observe_all()); }
         chain(f); assert(queued(f).pending_tasks==2);
         if(mode=="entry_failure") setenv("FORT_SCOPE_TEST_FAIL_GRAPH_LAUNCH","1",1);
-        const int status=fort_scope_observe_all_v1(f.context);
+        const int status=f.observe_all();
         if(mode=="entry_failure") {
             assert(status==FORT_SCOPE_EXECUTION);
-            assert(fort_scope_observe_all_v1(f.context)==FORT_SCOPE_EXECUTION);
+            assert(f.observe_all()==FORT_SCOPE_EXECUTION);
             assert(fort_scope_graph_flush_v1(f.context)==FORT_SCOPE_EXECUTION);
             assert(fort_scope_graph_queue_cancel_v1(f.context)==FORT_SCOPE_EXECUTION);
-            check(fort_scope_abandon(f.context)); return 0;
+            return 0;
         }
         check(status);
         assert(!queued(f).pending_tasks && f.stats().launches==2);
@@ -250,7 +249,7 @@ int main(int argc,char **argv) {
         fort_scope_access read{}; read.flags=FORT_SCOPE_READ_ALL; void *pointer=nullptr;
         check(fort_scope_device_begin(f.context,f.b,&read,&pointer));
         check(fort_scope_device_end(f.context,f.b)); assert(pointer==f.pb);
-        check(fort_scope_observe_all_v1(f.context));
+        check(f.observe_all());
         assert(f.stats().upload_bytes==64 && f.stats().download_bytes==128);
     } else {
         if(mode=="resource_fallback" || mode=="launch_failure") {
@@ -279,7 +278,7 @@ int main(int argc,char **argv) {
             assert(status==FORT_SCOPE_EXECUTION);
             assert(fort_scope_graph_flush_v1(f.context)==FORT_SCOPE_EXECUTION);
             assert(fort_scope_graph_queue_cancel_v1(f.context)==FORT_SCOPE_EXECUTION);
-            check(fort_scope_abandon(f.context)); return 0;
+            return 0;
         }
         check(status);
         for(int i=0;i<8;++i) assert(f.host_out[i]==3*(i+1+repetitions));
@@ -359,10 +358,9 @@ def test_queued_launches_keep_original_provenance(cuda_queue_executable, graphs,
     assert [row["implementation"] for row in launched] == expected
     assert all(row["bytes"] == "0" for row in launched)
     if not allocation_failure:
-        assert all(row["owner"] == "a" * 64 and row["procedure"] == "b" * 64
-                   and row["operation"] == "d" * 64 for row in launched)
+        assert all(row["procedure"] == "b" * 64 for row in launched)
     else:
-        assert all(row["owner"] == row["procedure"] == row["operation"] == "unknown" for row in launched)
+        assert all(row["procedure"] == "unknown" for row in launched)
     assert sum(event == "launch" for event, _ in rows) == (3 if graphs else 9)
     assert sum(event == "graph_kernel" for event, _ in rows) == (6 if graphs else 0)
     assert sum(event == "graph_submit" for event, _ in rows) == (4 if graphs else 0)

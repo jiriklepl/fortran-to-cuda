@@ -77,7 +77,7 @@ extern "C" int entry_export(fort_scope_t context, fort_buffer_t handle, fort_sco
         "host_begin": [TOKEN, TOKEN, c.POINTER(Access)],
         "device_end": [TOKEN, TOKEN], "host_end": [TOKEN, TOKEN],
         "cancel_access": [TOKEN, TOKEN], "unregister": [TOKEN, TOKEN],
-        "close": [TOKEN], "abandon": [TOKEN], "wait": [TOKEN],
+        "close": [TOKEN], "wait": [TOKEN],
         "stats_get": [TOKEN, c.POINTER(Stats)],
         "access_begin_v1": [TOKEN, c.POINTER(Binding), SIZE, c.c_int, c.POINTER(c.c_void_p)],
     }
@@ -258,7 +258,6 @@ def test_wait_failure_poisons_task_without_enabling_replay(acquisition, monkeypa
     assert begin(scope, bindings) == 6
     assert begin(scope, bindings) == 6
     assert acquisition.fort_scope_close(scope.handle) == 6
-    scope.check(acquisition.fort_scope_abandon(scope.handle))
 
 
 @pytest.mark.native

@@ -1,4 +1,4 @@
-"""Actual CUDA execution validates ordered effects, parameter updates and cleanup."""
+"""Queued tasks on CUDA: ordered effects, graph replay, parameter updates and cleanup."""
 from __future__ import annotations
 
 import json
@@ -55,9 +55,9 @@ struct Fixture {
             fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,item.first,extent,lower,1};
             check(fort_scope_register(context,identity,1,&layout,identity==1,item.second));
         }
-        check(fort_scope_device_reserve_v1(context,a,reinterpret_cast<void **>(&pa)));
-        check(fort_scope_device_reserve_v1(context,b,reinterpret_cast<void **>(&pb)));
-        check(fort_scope_device_reserve_v1(context,out,reinterpret_cast<void **>(&po)));
+        const fort_buffer_t handles[3]={a,b,out}; void *pointers[3]{};
+        check(fort_scope_device_reserve_many_v1(context,handles,3,pointers));
+        pa=static_cast<double *>(pointers[0]); pb=static_cast<double *>(pointers[1]); po=static_cast<double *>(pointers[2]);
         if(partial) { first=2; last=6; lo[0]=2; hi[0]=6; }
         fort_scope_access reads{0,1,&section,0,nullptr,0,nullptr};
         fort_scope_access writes{0,0,nullptr,1,&section,1,&section};
@@ -66,7 +66,14 @@ struct Fixture {
         tasks[0]={{1,0,reinterpret_cast<const void *>(produce),{1,1,1},{32,1,1},0,produce_args,6},producer,2};
         tasks[1]={{1,0,reinterpret_cast<const void *>(consume),{1,1,1},{32,1,1},0,consume_args,6},consumer,2};
     }
-    void run() { check(fort_scope_graph_execute_v1(context,17,tasks,2)); }
+    // Queue the tasks in order and submit them as one group.
+    int submit(const fort_scope_graph_task_v1 *list,size_t count) {
+        size_t sizes[6]={sizeof(double *),sizeof(double *),sizeof(int),sizeof(int),sizeof(int),sizeof(double)};
+        for(size_t i=0;i<count;++i)
+            if(const int status=fort_scope_graph_enqueue_v1(context,17+i,&list[i],sizes)) return status;
+        return fort_scope_graph_flush_v1(context);
+    }
+    void run() { check(submit(tasks,2)); }
     fort_scope_graph_stats_v1 graph() {
         fort_scope_graph_stats_v1 result{}; check(fort_scope_graph_stats_get_v1(context,&result)); return result;
     }
@@ -74,11 +81,12 @@ struct Fixture {
         fort_scope_stats result{}; check(fort_scope_stats_get(context,&result)); return result;
     }
     void observe(fort_buffer_t handle) { check(fort_scope_observe_v1(context,&handle,1)); }
+    int observe_all() { const fort_buffer_t handles[3]={a,b,out}; return fort_scope_observe_v1(context,handles,3); }
     void rebind() {
         fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,host_other,extent,lower,1};
         check(fort_scope_register(context,4,1,&layout,0,&other));
         auto *previous=po;
-        check(fort_scope_device_reserve_v1(context,other,reinterpret_cast<void **>(&po)));
+        check(fort_scope_device_reserve_many_v1(context,&other,1,reinterpret_cast<void **>(&po)));
         assert(previous!=po); consumer[1].buffer=other;
     }
 };
@@ -86,8 +94,7 @@ int main(int argc,char **argv) {
     assert(argc==2); const char *mode=argv[1];
     if(!std::strcmp(mode,"no_device")) {
         fort_scope_t c=0; check(fort_scope_create(0,&c));
-        check(fort_scope_graph_submit_v1(c,0,nullptr,0));
-        check(fort_scope_graph_execute_v1(c,0,nullptr,0));
+        check(fort_scope_graph_flush_v1(c));
         check(fort_scope_observe_v1(c,nullptr,0));
         fort_scope_graph_stats_v1 stats{}; check(fort_scope_graph_stats_get_v1(c,&stats));
         assert(!stats.creations && !stats.submissions); check(fort_scope_close(c)); return 0;
@@ -97,45 +104,44 @@ int main(int argc,char **argv) {
     Fixture f(partial);
     if(!std::strcmp(mode,"long_group")) {
         std::vector<fort_scope_graph_task_v1> tasks(40,f.tasks[0]); tasks.push_back(f.tasks[1]);
-        check(fort_scope_graph_execute_v1(f.context,19,tasks.data(),tasks.size()));
+        check(f.submit(tasks.data(),tasks.size()));
         f.add=4; f.factor=5;
-        check(fort_scope_graph_execute_v1(f.context,19,tasks.data(),tasks.size()));
-        check(fort_scope_graph_execute_v1(f.context,19,tasks.data(),tasks.size()));
+        check(f.submit(tasks.data(),tasks.size()));
+        check(f.submit(tasks.data(),tasks.size()));
         f.observe(f.out);
         for(int i=0;i<8;++i) assert(f.host_out[i]==5*(i+4));
+        // The queue owns the argument values: an unchanged replay updates no node.
         const auto stats=f.graph();
-        assert(stats.creations==1 && stats.replays==1 && stats.logical_kernels==82 && stats.parameter_updates==41);
+        assert(stats.creations==1 && stats.replays==1 && stats.logical_kernels==82 && stats.parameter_updates==0);
         check(fort_scope_close(f.context)); return 0;
     }
     if(!std::strcmp(mode,"invalid")) {
         auto first=f.tasks[0]; f.tasks[0]=f.tasks[1]; f.tasks[1]=first;
-        assert(fort_scope_graph_execute_v1(f.context,17,f.tasks,2)==FORT_SCOPE_UNINITIALIZED);
+        assert(f.submit(f.tasks,2)==FORT_SCOPE_UNINITIALIZED);
         assert(!f.graph().creations && !f.stats().upload_bytes);
         check(fort_scope_close(f.context)); return 0;
     }
     if(!std::strcmp(mode,"create_failure")) {
-        f.run(); f.rebind(); // First reach is direct; fail actual second-reach creation.
+        f.run(); f.rebind(); // First reach is direct; a failed second-reach creation launches directly.
         setenv("FORT_SCOPE_TEST_FAIL_GRAPH_CREATE","1",1);
-        assert(fort_scope_graph_execute_v1(f.context,17,f.tasks,2)==FORT_SCOPE_RESOURCE);
+        f.run();
         unsetenv("FORT_SCOPE_TEST_FAIL_GRAPH_CREATE");
-        fort_scope_access read{}; read.flags=FORT_SCOPE_READ_ALL;
-        assert(fort_scope_host_begin(f.context,f.other,&read)==FORT_SCOPE_UNINITIALIZED);
-        assert(!f.graph().submissions && f.stats().launches==2);
+        assert(!f.graph().creations && !f.graph().submissions && f.stats().launches==4);
         f.run(); f.observe(f.other);
         for(int i=0;i<8;++i) assert(f.host_other[i]==3*(i+2));
         check(fort_scope_close(f.context)); return 0;
     }
     if(!std::strcmp(mode,"direct_failure")) {
         f.tasks[1].kernel.block[0]=2048; // Valid descriptor, invalid hardware launch.
-        assert(fort_scope_graph_execute_v1(f.context,17,f.tasks,2)==FORT_SCOPE_EXECUTION);
+        assert(f.submit(f.tasks,2)==FORT_SCOPE_EXECUTION);
         (void)cudaGetLastError();
         assert(cudaDeviceSynchronize()==cudaSuccess);
         double prefix[8]{};
         assert(cudaMemcpy(prefix,f.pb,sizeof(prefix),cudaMemcpyDeviceToHost)==cudaSuccess);
         for(int i=0;i<8;++i) assert(prefix[i]==i+2); // First launch executed exactly once.
         assert(fort_scope_close(f.context)==FORT_SCOPE_EXECUTION);
-        assert(fort_scope_graph_execute_v1(f.context,17,f.tasks,2)==FORT_SCOPE_EXECUTION);
-        check(fort_scope_abandon(f.context)); return 0;
+        assert(f.submit(f.tasks,2)==FORT_SCOPE_EXECUTION);
+        return 0;
     }
     f.run();
     assert(!f.graph().creations && !f.graph().submissions && f.stats().launches==2);
@@ -161,19 +167,21 @@ int main(int argc,char **argv) {
     }
     if(!std::strcmp(mode,"launch_failure")) {
         setenv("FORT_SCOPE_TEST_FAIL_GRAPH_LAUNCH","1",1);
-        assert(fort_scope_graph_execute_v1(f.context,17,f.tasks,2)==FORT_SCOPE_EXECUTION);
+        assert(f.submit(f.tasks,2)==FORT_SCOPE_EXECUTION);
         unsetenv("FORT_SCOPE_TEST_FAIL_GRAPH_LAUNCH");
         assert(fort_scope_close(f.context)==FORT_SCOPE_EXECUTION);
-        assert(fort_scope_graph_execute_v1(f.context,17,f.tasks,2)==FORT_SCOPE_EXECUTION);
-        check(fort_scope_abandon(f.context)); return 0;
+        assert(f.submit(f.tasks,2)==FORT_SCOPE_EXECUTION);
+        return 0;
     }
     f.run(); // Second reach constructs; subsequent matching reach replays.
     assert(f.graph().creations==1 && f.graph().submissions==1 && f.stats().launches==4);
     if(!std::strcmp(mode,"update_failure")) {
+        // A failed parameter update launches directly and installs nothing.
+        f.add=7;
         setenv("FORT_SCOPE_TEST_FAIL_GRAPH_UPDATE","1",1);
-        assert(fort_scope_graph_execute_v1(f.context,17,f.tasks,2)==FORT_SCOPE_RESOURCE);
+        f.run();
         unsetenv("FORT_SCOPE_TEST_FAIL_GRAPH_UPDATE");
-        assert(f.graph().submissions==1 && f.stats().launches==4);
+        assert(f.graph().submissions==1 && !f.graph().parameter_updates && f.stats().launches==6);
     }
     if(!std::strcmp(mode,"rebind")) f.rebind();
     if(!std::strcmp(mode,"topology")) f.tasks[1].kernel.function=reinterpret_cast<const void *>(alternate);
@@ -191,7 +199,7 @@ int main(int argc,char **argv) {
     }
     const auto graph=f.graph();
     assert(graph.submissions==2 && graph.logical_kernels==4);
-    assert(f.stats().launches==(!std::strcmp(mode,"topology")?8u:6u));
+    assert(f.stats().launches==(!std::strcmp(mode,"topology") || !std::strcmp(mode,"update_failure")?8u:6u));
     if(!std::strcmp(mode,"topology")) assert(graph.creations==2 && graph.rebuilds==1 && graph.destructions==1);
     else assert(graph.creations==1 && graph.replays==1 && graph.parameter_updates==2);
     if(partial) {
@@ -247,9 +255,11 @@ def test_real_cuda_graph_execution(cuda_graph_executable, mode):
     records = [json.loads(line.removeprefix("FORT_SCOPED evidence ")) for line in result.stderr.splitlines()
                if line.startswith("FORT_SCOPED evidence ")]
     graphs = [record for record in records if record["event"] == "graph_statistics"]
-    if mode != "invalid":
+    if mode in {"launch_failure", "direct_failure"}:
+        assert graphs == []  # A failed context does not close.
+    elif mode != "invalid":
         assert len(graphs) == 1
-        assert graphs[0]["complete"] == (mode not in {"launch_failure", "direct_failure"})
+        assert graphs[0]["complete"]
         assert graphs[0]["live_graphs"] == 0
         assert graphs[0]["creations"] == graphs[0]["destructions"]
     if mode == "one_shot":

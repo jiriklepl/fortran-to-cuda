@@ -2,15 +2,12 @@
 #ifndef FORT_SCOPED_ENTRY_HPP
 #define FORT_SCOPED_ENTRY_HPP
 #include "scoped_runtime.h"
-#include "scoped_regions.hpp"
 #include <array>
-#include <new>
-#include <utility>
 
 namespace fort_scoped {
 // Fixed caller-owned diagnostic state; no lookup or allocation when disabled.
-// The manifest identifies a worker, while the source coordinator supplies its
-// owner/segment/operation. An independent generic call leaves these unknown.
+// The manifest identifies the procedure of an entry and the implementation of
+// each of its regions.
 class TracePosition {
     fort_scope_t context_;
     fort_scope_trace_state_v1 previous_;
@@ -18,17 +15,15 @@ public:
     TracePosition(fort_scope_t context, const char *procedure, const char *implementation) noexcept
         : context_(context) {
         previous_.version = 0;
-        fort_scope_trace_set_v1(context, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &previous_);
+        fort_scope_trace_set_v1(context, 0, nullptr, nullptr, &previous_);
         if (previous_.version != FORT_SCOPE_TRACE_ABI_VERSION) return;
-        const uint32_t mask = FORT_SCOPE_TRACE_IMPLEMENTATION | FORT_SCOPE_TRACE_BOUNDARY |
-            (previous_.procedure[0] ? 0 : FORT_SCOPE_TRACE_PROCEDURE);
-        fort_scope_trace_set_v1(context, mask, nullptr, procedure, nullptr, nullptr, implementation, "", nullptr);
+        const uint32_t mask = FORT_SCOPE_TRACE_IMPLEMENTATION | (previous_.procedure[0] ? 0 : FORT_SCOPE_TRACE_PROCEDURE);
+        fort_scope_trace_set_v1(context, mask, procedure, implementation, nullptr);
     }
     TracePosition(const TracePosition &) = delete;
     void implementation(const char *identity) noexcept {
         if (previous_.version == FORT_SCOPE_TRACE_ABI_VERSION)
-            fort_scope_trace_set_v1(context_, FORT_SCOPE_TRACE_IMPLEMENTATION,
-                                    nullptr, nullptr, nullptr, nullptr, identity, nullptr, nullptr);
+            fort_scope_trace_set_v1(context_, FORT_SCOPE_TRACE_IMPLEMENTATION, nullptr, identity, nullptr);
     }
     ~TracePosition() {
         if (previous_.version == FORT_SCOPE_TRACE_ABI_VERSION)

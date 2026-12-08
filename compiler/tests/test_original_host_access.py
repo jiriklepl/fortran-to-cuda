@@ -3,14 +3,13 @@ import ctypes as c
 
 import pytest
 
-from compiler.tests.test_scoped_runtime import SIZE, TOKEN, Binding, Scope, Section, access
+from compiler.tests.test_scoped_runtime import SIZE, TOKEN, Binding, Scope, access
 from compiler.tests.test_scoped_runtime import runtime as shared_runtime  # noqa: F401
 
 
 @pytest.fixture(scope="module")
 def runtime(shared_runtime):  # noqa: F811 - imported pytest fixture
     shared_runtime.fort_scope_original_host_begin_v1.argtypes = [TOKEN, c.POINTER(Binding), SIZE]
-    shared_runtime.fort_scope_admit_source_reads_v1.argtypes = [TOKEN, TOKEN, c.POINTER(Section), SIZE]
     return shared_runtime
 
 
@@ -58,11 +57,10 @@ def test_original_host_reads_publish_only_tracked_cells_and_keep_device_replica(
     assert strict_read(scope, buffer, access(flags=1)) == 7
     if forget:
         assert strict_read(scope, buffer, access(read=cells)) == 7
-        reads = access(read=cells)
-        scope.check(runtime.fort_scope_admit_source_reads_v1(scope.handle, buffer, reads.reads, reads.read_count))
-    again = scope.gpu(buffer, access(read=cells))
-    assert [again[i] for i in range(2, 5)] == [14, 21, 28]
-    scope.gpu_end(buffer)
+    else:
+        again = scope.gpu(buffer, access(read=cells))
+        assert [again[i] for i in range(2, 5)] == [14, 21, 28]
+        scope.gpu_end(buffer)
     stats = scope.stats()
     assert stats.upload_bytes == 0
     assert stats.download_bytes == 24

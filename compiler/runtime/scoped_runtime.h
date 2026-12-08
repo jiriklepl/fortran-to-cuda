@@ -1,8 +1,7 @@
 /* Versioned shared runtime ABI. Link one scoped_runtime object per executable.
  * All coordinates are zero-based physical offsets with exclusive upper bounds.
  * Host allocations are borrowed and must remain stable until unregister,
- * retirement, private-context close or owning-domain close. Detaching a
- * borrowed context does not end its domain's storage lifetime.
+ * retirement or context close.
  * One caller at a time may execute work in a context. Different contexts may
  * execute concurrently if their host accesses do not conflict. */
 #ifndef FORT_SCOPED_RUNTIME_H
@@ -23,21 +22,17 @@ typedef uint64_t fort_scope_domain_t;
  * returns before a context lookup. Masked fields are updated; null/empty IDs
  * clear them. Unmasked fields are preserved. Mask zero only saves state.
  * Strings must be NUL-terminated within 65 bytes; invalid IDs become unknown.
- * Saved state is caller-owned and restores borrowed-call attribution. */
+ * Saved state is caller-owned and restores the attribution of the caller. */
 #define FORT_SCOPE_TRACE_ABI_VERSION 1
 enum fort_scope_trace_field {
-    FORT_SCOPE_TRACE_OWNER = 1, FORT_SCOPE_TRACE_PROCEDURE = 2,
-    FORT_SCOPE_TRACE_SEGMENT = 4, FORT_SCOPE_TRACE_OPERATION = 8,
-    FORT_SCOPE_TRACE_IMPLEMENTATION = 16, FORT_SCOPE_TRACE_BOUNDARY = 32,
-    FORT_SCOPE_TRACE_ALL = 63
+    FORT_SCOPE_TRACE_PROCEDURE = 1, FORT_SCOPE_TRACE_IMPLEMENTATION = 2, FORT_SCOPE_TRACE_ALL = 3
 };
 typedef struct fort_scope_trace_state_v1 {
     uint32_t version, reserved;
-    char owner[65], procedure[65], segment[65], operation[65], implementation[65], boundary[65];
+    char procedure[65], implementation[65];
 } fort_scope_trace_state_v1;
-void fort_scope_trace_set_v1(fort_scope_t context, uint32_t update_mask, const char *owner, const char *procedure,
-                            const char *segment, const char *operation, const char *implementation,
-                            const char *boundary, fort_scope_trace_state_v1 *previous);
+void fort_scope_trace_set_v1(fort_scope_t context, uint32_t update_mask, const char *procedure,
+                            const char *implementation, fort_scope_trace_state_v1 *previous);
 void fort_scope_trace_restore_v1(fort_scope_t context, const fort_scope_trace_state_v1 *previous);
 enum fort_scope_status {
     FORT_SCOPE_OK = 0, FORT_SCOPE_ARGUMENT = 1, FORT_SCOPE_STALE = 2,
@@ -54,7 +49,6 @@ enum fort_scope_type {
 enum fort_scope_access_flags {
     FORT_SCOPE_READ_ALL = 1, FORT_SCOPE_WRITE_ALL = 2, FORT_SCOPE_OVERWRITE_ALL = 4
 };
-enum fort_scope_execution_mode { FORT_SCOPE_NATIVE = 0, FORT_SCOPE_GPU = 1 };
 #define FORT_SCOPE_COMPLETION_ABI_VERSION 1
 typedef struct fort_scope_completion_stats_v1 {
     uint32_t version, reserved;
@@ -82,39 +76,11 @@ typedef struct fort_scope_layout {
     const int64_t *lower_bounds;
     uint64_t generation;
 } fort_scope_layout;
-/* Compiler-established exact upward reads at the reached original operation,
- * after its guards and original descriptor checks. This is a precondition of
- * well-defined original execution, never a prefix/halo or alias proof. Only
- * requested values absent from initialized coverage gain a current host copy;
- * existing host/device freshness is untouched. No transfers or waits occur.
- * All region algebra succeeds before committing either coverage set. */
-int fort_scope_admit_source_reads_v1(fort_scope_t context, fort_buffer_t buffer,
-                                     const fort_scope_section *sections, size_t count);
 typedef struct fort_scope_stats {
     uint64_t uploads, downloads, upload_bytes, download_bytes;
     uint64_t allocations, allocated_bytes, peak_device_bytes;
     uint64_t launches, waits, reconciliations;
 } fort_scope_stats;
-
-/* Temporary device storage, independent of registered arrays.
- * A lease is valid only in its owning context until its matching release.
- * A borrowing context may reuse its domain's idle cached arena.
- * Scratch has no host mirror, definition coverage, or publication operation.
- * All uses must share the context stream and record launches normally. */
-#define FORT_SCOPE_SCRATCH_ABI_VERSION 1
-typedef struct fort_scope_scratch_lease_v1 {
-    uint32_t version, reserved;
-    uint64_t token;
-    void *device;
-    size_t bytes, capacity;
-} fort_scope_scratch_lease_v1;
-/* Legacy fort_scope_stats remains field-only. This additive record includes
- * cached scratch capacity and the peak combined field/scratch/workspace payload. */
-typedef struct fort_scope_scratch_stats_v1 {
-    uint32_t version, active;
-    uint64_t acquisitions, allocations, reuses, releases, grows;
-    uint64_t capacity_bytes, active_bytes, peak_scratch_bytes, peak_total_device_bytes;
-} fort_scope_scratch_stats_v1;
 
 /* One buffer of a numerical task with the sections the task reads and writes. */
 typedef struct fort_scope_plan_binding {
@@ -124,91 +90,40 @@ typedef struct fort_scope_plan_binding {
 uint32_t fort_scope_abi_version(void);
 const char *fort_scope_error(void);
 int fort_scope_create(int device, fort_scope_t *context);
-/* Caller-owned physical residency, independent of the contexts that execute in it.
- * At most one context borrows a domain at a time. Borrowed context close drains
- * its accepted task queue and detaches WITHOUT publishing or retiring buffers.
- * Domain close is the explicit host/publication and storage-lifetime frontier;
- * it requires no active context, prepared access, scratch or workspace lease.
- * All canonical registrations, exact mirrors and completion dependencies remain
- * owned by the domain until then. Private create/close semantics are unchanged.
- * Physical statistics queried through borrowed contexts are DOMAIN aggregates;
- * graph and queue state is fresh per context. No implicit domain lookup by
- * host address, thread, procedure or allocation identity is performed. */
-#define FORT_SCOPE_DOMAIN_ABI_VERSION 1
-int fort_scope_domain_create_v1(int device, fort_scope_domain_t *domain);
-int fort_scope_create_in_domain_v1(fort_scope_domain_t domain, fort_scope_t *context);
-/* Returns zero for a private context. Also usable on a poisoned live context
- * to arrange nonpublishing cleanup; stale contexts remain errors. */
-int fort_scope_domain_get_v1(fort_scope_t context, fort_scope_domain_t *domain);
+/* A context owns the device copies of the buffers registered in it, their
+ * coherence and completion dependencies, and the queue of the work that runs
+ * in it, from create to close. Close publishes every buffer to the host and
+ * requires no prepared access or workspace lease. The functions named domain
+ * take the same handle as a fort_scope_domain_t. */
 /* Metadata only: query the ordinal before creating a provider's device
- * workspace. Does not select/initialize CUDA; allowed on a failed domain. */
+ * workspace. Does not select/initialize CUDA; allowed on a failed context. */
 int fort_scope_domain_device_get_v1(fort_scope_domain_t domain, int *device);
-/* Physical field-copy/allocation totals, including work done by prior detached
- * contexts. Read-only and available for diagnostics even after a domain fails;
- * external workspace claims are separately charged, not counted as fields. */
-int fort_scope_domain_stats_get_v1(fort_scope_domain_t domain, fort_scope_stats *stats);
-int fort_scope_domain_close_v1(fort_scope_domain_t domain);
-/* Fatal cleanup only, after its failed context has been abandoned/detached.
- * Does not publish or replay work. Provider-owned external memory must first
- * be destroyed by its owner and every workspace lease released; outstanding
- * provider leases reject abandonment. This call retires runtime storage. */
-int fort_scope_domain_abandon_v1(fort_scope_domain_t domain);
 /* Account externally allocated persistent/peak workspace, WITHOUT allocating
  * another buffer. Reserve a conservative cap before provider construction,
  * shrink after its measured/queryable footprint is known, release only after
- * provider destruction/completion. Lease tokens are domain-specific. Claims
- * count against the SAME payload+scratch budget across detached contexts.
- * Resize/growth is transactional; reservation never evicts a prepared buffer.
+ * provider destruction/completion. Lease tokens are context-specific. Claims
+ * count against the budget of the payload. Release is allowed on a failed
+ * context. Resize/growth is transactional; reservation never evicts a prepared buffer.
  * These calls may not be invoked from an external worker callback. */
 int fort_scope_domain_workspace_reserve_v1(fort_scope_domain_t domain, size_t bytes, uint64_t *lease);
 int fort_scope_domain_workspace_resize_v1(fort_scope_domain_t domain, uint64_t lease, size_t bytes);
 int fort_scope_domain_workspace_release_v1(fort_scope_domain_t domain, uint64_t lease);
-/* Configure before CUDA initialization. Budget counts full-layout payloads
- * plus cached context scratch, independently of the sections transferred. */
+/* Configure before CUDA initialization. Budget counts full-layout payloads,
+ * independently of the sections transferred. */
 int fort_scope_set_device_budget(fort_scope_t context, size_t bytes);
-/* The budget for a domain whose caller states none: FORT_RESIDENT_DEVICE_BUDGET
+/* The budget for a context whose caller states none: FORT_RESIDENT_DEVICE_BUDGET
  * (bytes, or a count with K, M or G) when set, otherwise the memory free on the
  * device now less a reserve of one sixteenth of the device, at least 512 MiB,
  * for what the driver and libraries allocate outside the budget. Selects the
  * device to ask it and restores the caller's selection. */
 int fort_scope_device_budget_default_v1(int device, size_t *bytes);
-/* The domain's budget and the part of it that no field copy, scratch arena or
- * external workspace claims at this moment. Fields that are not on the device
+/* The context's budget and the part of it that no field copy or external
+ * workspace claims at this moment. Fields that are not on the device
  * yet claim nothing, so this is a cap for a workspace, not a forecast. */
 int fort_scope_domain_budget_get_v1(fort_scope_domain_t domain, size_t *budget, size_t *unclaimed);
-/* At most one active lease per context. Empty requests acquire a token with a
- * null device pointer and do not initialize CUDA. Positive requests reuse the
- * arena or grow it after completing earlier uses; old capacity is retired
- * before replacement. Resource failure acquires no lease. Release retains
- * capacity without waiting, copying, or publishing. Close rejects an active
- * lease before publication; abandon retires it after execution failure.
- * Output records are runtime-written; callers need not initialize them. */
-int fort_scope_scratch_acquire_v1(fort_scope_t context, size_t bytes,
-                                  fort_scope_scratch_lease_v1 *lease);
-int fort_scope_scratch_release_v1(fort_scope_t context, uint64_t token);
-int fort_scope_scratch_stats_get_v1(fort_scope_t context, fort_scope_scratch_stats_v1 *stats);
 int fort_scope_completion_stats_get_v1(fort_scope_t context, fort_scope_completion_stats_v1 *stats);
 int fort_scope_register(fort_scope_t context, uint64_t identity, uint64_t generation,
                         const fort_scope_layout *layout, int host_initialized, fort_buffer_t *buffer);
-/* Register only source-proven initialized host sections. Re-registering an
- * existing identity never resets its definition or coherence state. */
-int fort_scope_register_sections(fort_scope_t context, uint64_t identity, uint64_t generation,
-                                const fort_scope_layout *layout, const fort_scope_section *initialized,
-                                size_t initialized_count, fort_buffer_t *buffer);
-/* Commit an independently proved, already executed descriptor-only exchange
- * (for example a complete MOVE_ALLOC swap). Registered identity slots must be
- * distinct. Each post-layout must exactly describe the opposite existing
- * physical allocation, including allocation generation and lower bounds.
- * Physical handles/storage/definitions/mirrors/completions are never moved,
- * copied or reinitialized; only the logical identity map and returned caller
- * bindings change. Accepted queued tasks retain their physical handles.
- * There must be no prepared access.
- * This is a POST-mutation contract: every validation/commit failure in a live
- * context poisons its domain and returns EXECUTION, never authorizes replay.
- * Caller compiler registration epochs are separate from allocation generation. */
-int fort_scope_identity_swap_v1(fort_scope_t context, fort_buffer_t first, fort_buffer_t second,
-                                const fort_scope_layout *first_after, const fort_scope_layout *second_after,
-                                fort_buffer_t *first_current, fort_buffer_t *second_current);
 /* A source definition event, such as entry to a plain numeric INTENT(OUT)
  * dummy. Forget semantic definitions while retaining physical mirror versions
  * for native continuation/publication. No transfer or completion wait occurs.
@@ -250,14 +165,14 @@ int fort_scope_original_host_begin_v1(fort_scope_t context, const fort_scope_pla
  * Views and their descriptor arrays are borrowed ONLY until callback return.
  * Device pointers address physical allocation origins (not interior sections).
  * All provider work must use the supplied context stream and retain no view.
- * No scoped/domain API may be called inside the callback (domain mutex held).
+ * No runtime API may be called inside the callback (context mutex held).
  * started is initialized to -1: the worker MUST write 0 on a checked rejection
  * before enqueue, and write 1 BEFORE its first enqueue attempt. Success with
  * nonempty bindings requires started=1; unreported state, exceptions, and any
- * failure after an enqueue attempt poison the domain/context. Native replay
+ * failure after an enqueue attempt poison the context. Native replay
  * is then forbidden. Explicit prework rejection cancels every prepared write;
  * cached allocations/read mirrors may remain. Success commits exact effects
- * and may be asynchronous; normal host access/wait/domain close observes its
+ * and may be asynchronous; normal host access/wait/close observes its
  * completion. A zero binding count invokes no callback and initializes no CUDA.
  * This is not a definition proof or a claim that one opaque operation is
  * exactly one CUDA kernel. */
@@ -301,12 +216,6 @@ int fort_scope_external_execute_v1(fort_scope_t context, const fort_scope_extern
  * Retire destroys a dead resource without publication and completes borrowed
  * host-memory uses before returning; its handle becomes stale. */
 int fort_scope_observe_v1(fort_scope_t context, const fort_buffer_t *buffers, size_t count);
-/* Conservative pre-entry observation of all currently registered resources.
- * Drains their queued users and publishes tracked physical regions. Preserves
- * device replicas, allocations and generations; leaves no prepared access.
- * Does not inspect unregistered descriptors or infer any definitions. A caller
- * must stop on error, before original argument/specification evaluation. */
-int fort_scope_observe_all_v1(fort_scope_t context);
 int fort_scope_discard_v1(fort_scope_t context, fort_buffer_t buffer);
 /* Dead values of a buffer its owner is about to define again. Like discard when
  * no queued task touches the buffer; otherwise the values stay until the new
@@ -317,10 +226,6 @@ int fort_scope_host_begin(fort_scope_t context, fort_buffer_t buffer, const fort
 int fort_scope_host_end(fort_scope_t context, fort_buffer_t buffer);
 int fort_scope_device_begin(fort_scope_t context, fort_buffer_t buffer, const fort_scope_access *access, void **device);
 int fort_scope_device_end(fort_scope_t context, fort_buffer_t buffer);
-/* Allocate/reuse storage only, without admitting definitions, transferring
- * values, preparing an access or claiming that numerical work has executed.
- * Intended for constructing graph argument values before graph_execute. */
-int fort_scope_device_reserve_v1(fort_scope_t context, fort_buffer_t buffer, void **device);
 /* Reserve an entire task footprint before constructing its kernel arguments.
  * Duplicate handles return the same pointer. An impossible unique footprint
  * fails before eviction, transfer or output mutation. Under memory pressure,
@@ -329,9 +234,6 @@ int fort_scope_device_reserve_v1(fort_scope_t context, fort_buffer_t buffer, voi
  * mirrors survive. Prepared accesses cannot be evicted. */
 int fort_scope_device_reserve_many_v1(fort_scope_t context, const fort_buffer_t *buffers,
                                       size_t count, void **devices);
-/* Metadata-only membership probe for borrowed handles across context epochs.
- * A foreign/stale buffer is reported false; a stale context is still an error. */
-int fort_scope_buffer_valid_v1(fort_scope_t context, fort_buffer_t buffer, int *valid);
 #define FORT_SCOPE_RESIDENCY_ABI_VERSION 1
 typedef struct fort_scope_residency_stats_v1 {
     uint32_t version, reserved;
@@ -346,18 +248,14 @@ int fort_scope_cancel_access(fort_scope_t context, fort_buffer_t buffer);
 int fort_scope_gpu_enter(fort_scope_t context, int *previous_device, void **stream);
 int fort_scope_gpu_leave(fort_scope_t context, int previous_device);
 int fort_scope_note_launch(fort_scope_t context);
-/* Ordered kernel groups share the context stream and resource authority.
- * Each node depends on its predecessor, preserving global kernel boundaries.
- * A stable nonzero group key reuses an executable graph. Topology/function or
- * argument-count changes rebuild it; every replay updates kernel parameters,
- * dimensions and shared memory. CUDA copies argument values during this call;
- * descriptors, argument arrays and pointed-to values are borrowed only until
- * return. argument_count must match the compiled kernel signature. A kernel
- * argument containing a device pointer must refer to a currently acquired
- * context resource or scratch lease. Call device_end after successful submit;
- * do not also call note_launch. A failed launch poisons the context and must
- * never be replayed as native work. No-op groups initialize no CUDA resources.
- * The CPU reference backend returns RESOURCE for a nonempty group. */
+/* Queued kernels are submitted as one CUDA graph on the context stream, each
+ * node depending on its predecessor, which preserves kernel boundaries. The
+ * keys of the queued tasks select an executable graph to replay. A change of
+ * topology (kernel functions or argument counts) rebuilds it; a replay updates
+ * the kernel parameters, dimensions and shared memory that changed. A kernel
+ * argument containing a device pointer must refer to reserved context storage.
+ * A failed launch poisons the context and must never be replayed as native
+ * work. The CPU reference backend returns RESOURCE when it would submit. */
 #define FORT_SCOPE_GRAPH_ABI_VERSION 1
 typedef struct fort_scope_kernel_v1 {
     uint32_t version, reserved;
@@ -414,28 +312,16 @@ int fort_scope_graph_enqueue_members_v1(fort_scope_t context, uint64_t code_key,
 int fort_scope_graph_flush_v1(fort_scope_t context);
 int fort_scope_graph_queue_cancel_v1(fort_scope_t context);
 int fort_scope_graph_queue_stats_get_v1(fort_scope_t context, fort_scope_graph_queue_stats_v1 *stats);
-int fort_scope_graph_submit_v1(fort_scope_t context, uint64_t group_key,
-                               const fort_scope_kernel_v1 *kernels, size_t count);
-/* Checked graph execution simulates per-task effects in order on private
- * states, so a producer can define an intermediate consumed later in the
- * group. It uploads only the external requirements before submission and
- * commits final definitions/coherence only after successful submission. No
- * resource may already be prepared. Reserve device storage before building
- * kernel argument values. No device_end calls follow graph_execute. */
-int fort_scope_graph_execute_v1(fort_scope_t context, uint64_t group_key,
-                                const fort_scope_graph_task_v1 *tasks, size_t count);
 int fort_scope_graph_stats_get_v1(fort_scope_t context, fort_scope_graph_stats_v1 *stats);
 /* Numerical clients report execution errors after work has started. This
  * poisons the context; report_error alone only preserves a diagnostic. */
 int fort_scope_execution_error(fort_scope_t context, const char *message);
 int fort_scope_report_error(int status, const char *message);
 int fort_scope_wait(fort_scope_t context);
+/* Allowed on a failed context, for diagnostics. */
 int fort_scope_stats_get(fort_scope_t context, fort_scope_stats *stats);
 int fort_scope_unregister(fort_scope_t context, fort_buffer_t buffer);
 int fort_scope_close(fort_scope_t context);
-/* Release a failed context WITHOUT publication. Only valid after execution
- * failure: the numerical result is invalid and must never be replayed. */
-int fort_scope_abandon(fort_scope_t context);
 
 #ifdef __cplusplus
 }

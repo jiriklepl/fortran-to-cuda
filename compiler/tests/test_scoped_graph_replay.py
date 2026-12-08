@@ -1,4 +1,4 @@
-"""Ordered graph-cache acceptance with an explicitly simulated CUDA backend."""
+"""Observation and retirement of the CPU reference backend, and the graph cache on a simulated CUDA backend."""
 # ruff: noqa: F811 - imported pytest fixture.
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from compiler.tests.test_scoped_access_batch import Binding, pack
+from compiler.tests.test_scoped_access_batch import Binding
 from compiler.tests.test_scoped_runtime import RUNTIME, SIZE, TOKEN, Scope, access, runtime  # noqa: F401
 
 
@@ -30,10 +30,9 @@ class Task(c.Structure):
 
 @pytest.fixture
 def graphs(runtime):
-    runtime.fort_scope_graph_submit_v1.argtypes = [TOKEN, TOKEN, c.POINTER(Kernel), SIZE]
     runtime.fort_scope_graph_stats_get_v1.argtypes = [TOKEN, c.POINTER(GraphStats)]
-    runtime.fort_scope_graph_execute_v1.argtypes = [TOKEN, TOKEN, c.POINTER(Task), SIZE]
-    runtime.fort_scope_device_reserve_v1.argtypes = [TOKEN, TOKEN, c.POINTER(c.c_void_p)]
+    runtime.fort_scope_graph_enqueue_v1.argtypes = [TOKEN, TOKEN, c.POINTER(Task), c.POINTER(SIZE)]
+    runtime.fort_scope_device_reserve_many_v1.argtypes = [TOKEN, c.POINTER(TOKEN), SIZE, c.POINTER(c.c_void_p)]
     runtime.fort_scope_observe_v1.argtypes = [TOKEN, c.POINTER(TOKEN), SIZE]
     runtime.fort_scope_discard_v1.argtypes = runtime.fort_scope_retire_v1.argtypes = [TOKEN, TOKEN]
     return runtime
@@ -51,18 +50,6 @@ def kernel():
 
 
 @pytest.mark.native
-def test_cpu_context_and_noop_group_create_no_graphs(graphs):
-    scope = Scope(graphs)
-    scope.check(graphs.fort_scope_graph_submit_v1(scope.handle, 0, None, 0))
-    descriptor = kernel()
-    assert graphs.fort_scope_graph_submit_v1(scope.handle, 1, c.byref(descriptor), 1) == 4
-    assert scope.stats().launches == scope.stats().allocations == scope.stats().waits == 0
-    result = graph_stats(scope)
-    assert all(getattr(result, name) == 0 for name, _ in result._fields_ if name != "version")
-    scope.close()
-
-
-@pytest.mark.native
 @pytest.mark.parametrize("invalid", ["key", "version", "reserved", "function", "grid", "block", "arguments"])
 def test_invalid_groups_fail_before_cuda(graphs, invalid):
     scope = Scope(graphs)
@@ -74,7 +61,8 @@ def test_invalid_groups_fail_before_cuda(graphs, invalid):
         getattr(descriptor, invalid)[0] = 0
     elif invalid == "arguments":
         descriptor.argument_count = 1
-    assert graphs.fort_scope_graph_submit_v1(scope.handle, key, c.byref(descriptor), 1) == 1
+    task = Task(descriptor, None, 0)
+    assert graphs.fort_scope_graph_enqueue_v1(scope.handle, key, c.byref(task), None) == 1
     assert graph_stats(scope).creations == scope.stats().launches == 0
     scope.close()
 
@@ -169,50 +157,17 @@ def test_retirement_and_discard_reject_active_access_and_empty_observation_is_in
 
 
 @pytest.mark.native
-def test_ordered_task_simulation_defines_intermediate_privately(graphs):
-    scope = Scope(graphs)
-    handles = []
-    for identity in range(1, 4):
-        values = (c.c_double * 8)(*range(8))
-        status, handle = scope.register(values, [8], identity=identity, initialized=identity == 1)
-        scope.check(status)
-        handles.append(handle)
-    a, b, out = handles
-    produce = pack((a, access(flags=1)), (b, access(flags=6)))
-    consume = pack((b, access(flags=1)), (out, access(flags=6)))
-    ordered = (Task * 2)(Task(kernel(), produce, 2), Task(kernel(), consume, 2))
-    before = bytes(scope.stats())
-    # RESOURCE is the CPU backend's post-validation outcome: consumer's
-    # intermediate read is legal only when producer effects were simulated.
-    assert graphs.fort_scope_graph_execute_v1(scope.handle, 8, ordered, 2) == 4
-    assert bytes(scope.stats()) == before
-    assert graphs.fort_scope_host_begin(scope.handle, b, c.byref(access(flags=1))) == 7
-    assert graphs.fort_scope_host_begin(scope.handle, out, c.byref(access(flags=1))) == 7
-    reverse = (Task * 2)(ordered[1], ordered[0])
-    assert graphs.fort_scope_graph_execute_v1(scope.handle, 8, reverse, 2) == 7
-    assert bytes(scope.stats()) == before
-    scope.close()
-
-
-@pytest.mark.native
-def test_reservation_changes_only_storage_and_failed_late_task_commits_nothing(graphs):
+def test_reservation_changes_only_storage(graphs):
     scope = Scope(graphs)
     host = (c.c_double * 8)()
     status, handle = scope.register(host, [8], initialized=False)
     scope.check(status)
     pointer, again = c.c_void_p(), c.c_void_p()
-    scope.check(graphs.fort_scope_device_reserve_v1(scope.handle, handle, c.byref(pointer)))
-    scope.check(graphs.fort_scope_device_reserve_v1(scope.handle, handle, c.byref(again)))
+    scope.check(graphs.fort_scope_device_reserve_many_v1(scope.handle, c.byref(handle), 1, c.byref(pointer)))
+    scope.check(graphs.fort_scope_device_reserve_many_v1(scope.handle, c.byref(handle), 1, c.byref(again)))
     assert pointer.value == again.value
     assert scope.stats().allocations == 1
     assert scope.stats().uploads == scope.stats().downloads == 0
-    assert graphs.fort_scope_host_begin(scope.handle, handle, c.byref(access(flags=1))) == 7
-    produce = pack((handle, access(flags=6)))
-    bad = pack((TOKEN(2**63), access(flags=1)))
-    tasks = (Task * 2)(Task(kernel(), produce, 1), Task(kernel(), bad, 1))
-    before = bytes(scope.stats())
-    assert graphs.fort_scope_graph_execute_v1(scope.handle, 9, tasks, 2) == 2
-    assert bytes(scope.stats()) == before
     assert graphs.fort_scope_host_begin(scope.handle, handle, c.byref(access(flags=1))) == 7
     scope.close()
 

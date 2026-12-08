@@ -4,8 +4,7 @@ import ctypes as c
 
 import pytest
 
-from compiler.tests.test_scoped_runtime import TOKEN, Scope, access, runtime  # noqa: F401
-from compiler.tests.test_scoped_scratch import ScratchStats
+from compiler.tests.test_scoped_runtime import Scope, access, runtime  # noqa: F401
 
 
 @pytest.mark.native
@@ -53,8 +52,4 @@ def test_sparse_faces_preserve_host_interior_and_readonly_mirrors(runtime, exact
         scope.gpu_end(buffer)
     final = scope.stats()
     assert (final.uploads, final.downloads, final.allocations) == (mirrored.uploads, mirrored.downloads, 1)
-    runtime.fort_scope_scratch_stats_get_v1.argtypes = [TOKEN, c.POINTER(ScratchStats)]
-    scratch = ScratchStats()
-    scope.check(runtime.fort_scope_scratch_stats_get_v1(scope.handle, c.byref(scratch)))
-    assert scratch.capacity_bytes == scratch.allocations == scratch.reuses == 0
     scope.close()

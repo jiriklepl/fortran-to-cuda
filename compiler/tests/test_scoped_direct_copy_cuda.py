@@ -81,8 +81,6 @@ int main(int argc,char **argv){
   check(fort_scope_device_begin(c,b,&read_all,reinterpret_cast<void **>(&device)));check(fort_scope_device_end(c,b));check(fort_scope_wait(c));
   auto uploaded=stats(c);assert(uploaded.upload_bytes-before.upload_bytes==bytes);assert(uploaded.uploads-before.uploads==6);
   ck(cudaMemcpy(got.data(),device,N*sizeof(double),cudaMemcpyDeviceToHost));assert(got==host);
-  fort_scope_scratch_stats_v1 scratch{};check(fort_scope_scratch_stats_get_v1(c,&scratch));
-  assert(!scratch.capacity_bytes&&!scratch.allocations&&!scratch.reuses);
   check(fort_scope_gpu_leave(c,previous));check(fort_scope_close(c));std::puts("exact direct copies accepted");
 }
 '''

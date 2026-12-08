@@ -1,5 +1,5 @@
-// One physical copy schedule used by ordinary transfers, retained buffers, and
-// cost estimates. Coordinates are half-open; no dependence-analysis coordinates.
+// The physical copies of one section of an array between the host and the device.
+// Coordinates are half-open; no dependence-analysis coordinates.
 #ifndef FORT_SECTION_COPY_HPP
 #define FORT_SECTION_COPY_HPP
 #include <algorithm>
@@ -22,7 +22,7 @@ class CopyPlan {
     }
 public:
     bool valid = true;
-    std::size_t bytes = 0, copies = 0;
+    std::size_t bytes = 0;
     // The corner coordinates must outlive the plan; any contiguous container fits.
     template<class Lower, class Upper>
     CopyPlan(std::size_t element_bytes, const std::vector<std::size_t> &extents,
@@ -60,9 +60,6 @@ public:
             shape_.pitch = strides_[axis+1];
             shape_.depth = 1;
         }
-        copies=1;
-        for (std::size_t k=outer_; k<rank; ++k)
-            if (!product(copies,upper[k]-lower[k],copies)) return;
     }
     template<class Visitor> bool visit(Visitor visitor) const {
         if (!valid) return false;

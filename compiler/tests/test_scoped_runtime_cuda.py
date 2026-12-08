@@ -67,7 +67,6 @@ extern "C" int consumer(fort_scope_t context, fort_buffer_t a, fort_buffer_t b, 
 
 MAIN = r'''
 #include "scoped_runtime.h"
-#include "scoped_cuda_resources.hpp"
 #include <cuda_runtime.h>
 #include <cassert>
 #include <cstdio>
@@ -91,51 +90,6 @@ __global__ void stencil_union(double *array) {
     // The ten shifted source rectangles form this cross; every cell executes
     // once, including cells appearing in several original read rectangles.
     if (i<6 && ((j<6 && k>=1 && k<4) || (j>=1 && j<5 && k<5))) array[n]+=1000;
-}
-__global__ void source_read_update(double *array, int first, int last, double increment) {
-    const int index=threadIdx.x;
-    if (index>=first && index<last) array[index]+=increment;
-}
-void source_reads() {
-    fort_scope_t context=0; check(fort_scope_create(0,&context));
-    double values[8]; for(int i=0;i<8;++i) values[i]=i;
-    size_t extents[]={8}; int64_t lower[]={-3};
-    fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,values,extents,lower,1};
-    fort_buffer_t buffer=0; check(fort_scope_register(context,1,1,&layout,0,&buffer));
-    size_t first[]={2},last[]={4}; fort_scope_section section{first,last};
-    check(fort_scope_admit_source_reads_v1(context,buffer,&section,1));
-    for(int round=0;round<2;++round) {
-        if(round) {
-            fort_scope_stats before{},after{}; check(fort_scope_stats_get(context,&before));
-            first[0]=1;last[0]=6;
-            check(fort_scope_admit_source_reads_v1(context,buffer,&section,1));
-            check(fort_scope_admit_source_reads_v1(context,buffer,&section,1));
-            check(fort_scope_stats_get(context,&after));
-            assert(before.waits==after.waits && before.upload_bytes==after.upload_bytes &&
-                   before.download_bytes==after.download_bytes);
-        }
-        fort_scope_access access{}; access.read_count=access.write_count=1;
-        access.reads=access.writes=&section;
-        void *pointer=nullptr,*stream=nullptr;int previous=0;
-        check(fort_scope_device_begin(context,buffer,&access,&pointer));
-        check(fort_scope_gpu_enter(context,&previous,&stream));
-        source_read_update<<<1,32,0,static_cast<cudaStream_t>(stream)>>>(
-            static_cast<double *>(pointer),int(first[0]),int(last[0]),round?1.0:100.0);
-        assert(cudaGetLastError()==cudaSuccess);
-        check(fort_scope_note_launch(context));check(fort_scope_device_end(context,buffer));
-        check(fort_scope_gpu_leave(context,previous));
-    }
-    size_t halo_lo[]={0},halo_hi[]={1};fort_scope_section halo{halo_lo,halo_hi};
-    fort_scope_access missing{};missing.read_count=1;missing.reads=&halo;
-    assert(fort_scope_host_begin(context,buffer,&missing)==FORT_SCOPE_UNINITIALIZED);
-    fort_scope_access read{};read.read_count=1;read.reads=&section;
-    check(fort_scope_host_begin(context,buffer,&read));check(fort_scope_host_end(context,buffer));
-    fort_scope_stats stats{};check(fort_scope_stats_get(context,&stats));
-    assert(stats.launches==2 && stats.upload_bytes==40 && stats.download_bytes==40);
-    check(fort_scope_close(context));
-    const double expected[]={0,2,103,104,5,6,6,7};
-    for(int i=0;i<8;++i) assert(values[i]==expected[i]);
-    std::puts("source reads preserve pending device values and untouched halos");
 }
 void chain() {
     double a[8], b[8]={}, out[8]={};
@@ -174,7 +128,6 @@ void chain() {
     std::puts("independent modules: correct; shared uploads=1; CPU read reuploads=0; transform uploads=1");
 }
 void invocation_reuse() {
-    void *previous_stream=nullptr;
     double a[8], b[8], out[8]; // Deliberately reuse all original host addresses.
     for (int invocation=0;invocation<3;++invocation) {
         for (int i=0;i<8;++i) { a[i]=100*invocation+i+1; b[i]=-9; out[i]=-11; }
@@ -192,8 +145,7 @@ void invocation_reuse() {
         check(consumer(context,ha,hb,ho));
         int previous=0; void *stream=nullptr;
         check(fort_scope_gpu_enter(context,&previous,&stream));
-        assert(stream && (!previous_stream || stream==previous_stream));
-        previous_stream=stream;
+        assert(stream);
         check(fort_scope_gpu_leave(context,previous));
         fort_scope_stats stats{}; check(fort_scope_stats_get(context,&stats));
         assert(stats.allocations==3 && stats.uploads==1 && stats.upload_bytes==sizeof(a));
@@ -201,10 +153,8 @@ void invocation_reuse() {
         check(fort_scope_close(context));
         for (int i=0;i<8;++i) assert(b[i]==2*a[i] && out[i]==3*a[i]);
         assert(fort_scope_wait(context)==FORT_SCOPE_STALE);
-        const auto &idle=fort_scoped::cuda_resources::cache().idle.at(0);
-        assert(idle.retained_bytes<=fort_scoped::cuda_resources::retained_limit);
     }
-    std::puts("invocation reuse: changed data and bounds; fresh uploads; bounded idle resources");
+    std::puts("invocation reuse: changed data and bounds; fresh uploads");
 }
 void close_publication(bool host_boundary) {
     double a[8],b[8]={},out[8]={};
@@ -217,9 +167,7 @@ void close_publication(bool host_boundary) {
     layout.host=b; check(fort_scope_register(context,2,1,&layout,0,&hb));
     layout.host=out; check(fort_scope_register(context,3,1,&layout,0,&ho));
     check(producer(context,ha,hb)); check(consumer(context,ha,hb,ho));
-    fort_scope_scratch_lease_v1 scratch{};
-    check(fort_scope_scratch_acquire_v1(context,256,&scratch));
-    check(fort_scope_scratch_release_v1(context,scratch.token));
+    check(fort_scope_graph_flush_v1(context));
     uint64_t boundary_waits=0;
     if (host_boundary) {
         fort_scope_completion_stats_v1 before{},after{};
@@ -303,7 +251,11 @@ void coalesced_stencil() {
     fort_scope_layout layout{3,FORT_SCOPE_REAL64,8,host,extents,bounds,1};
     fort_scope_t context=0; fort_buffer_t buffer=0;
     check(fort_scope_create(0,&context));
-    check(fort_scope_register_sections(context,1,1,&layout,sections,10,&buffer));
+    // Only the ten rectangles hold values: the host defines them.
+    check(fort_scope_register(context,1,1,&layout,0,&buffer));
+    fort_scope_access defined{};
+    defined.write_count=defined.overwrite_count=10; defined.writes=defined.overwrites=sections;
+    check(fort_scope_host_begin(context,buffer,&defined)); check(fort_scope_host_end(context,buffer));
     fort_scope_access work{};
     work.read_count=work.write_count=10; work.reads=work.writes=sections;
     void *pointer=nullptr, *stream=nullptr; int previous=0;
@@ -356,7 +308,6 @@ int main(int argc,char **argv) {
     if (argc>1 && (!std::strcmp(argv[1],"close-publication") || !std::strcmp(argv[1],"publish-boundary")))
         close_publication(!std::strcmp(argv[1],"publish-boundary"));
     else if (argc>1 && !std::strcmp(argv[1],"invocation-reuse")) invocation_reuse();
-    else if (argc>1 && !std::strcmp(argv[1],"source-reads")) source_reads();
     else if (argc>1 && !std::strcmp(argv[1],"coalesced-stencil")) coalesced_stencil();
     else if (argc>1 && !std::strcmp(argv[1],"sections")) sections(); else chain();
 }
@@ -392,7 +343,7 @@ def cuda_runtime_executable(tmp_path_factory):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("mode", ["chain", "sections", "coalesced-stencil", "invocation-reuse", "source-reads", "lazy"])
+@pytest.mark.parametrize("mode", ["chain", "sections", "coalesced-stencil", "invocation-reuse", "lazy"])
 def test_scoped_cuda_public_consumers(cuda_runtime_executable, mode):
     result = subprocess.run([str(cuda_runtime_executable), mode], capture_output=True, text=True, timeout=30)
     if result.returncode == 77:

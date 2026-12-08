@@ -44,7 +44,7 @@ def reserve(scope, identity, *, initialized=False):
     status, handle = scope.register(values, [8], identity=identity, initialized=initialized)
     scope.check(status)
     pointer = c.c_void_p()
-    scope.check(scope.lib.fort_scope_device_reserve_v1(scope.handle, handle, c.byref(pointer)))
+    scope.check(scope.lib.fort_scope_device_reserve_many_v1(scope.handle, c.byref(handle), 1, c.byref(pointer)))
     return values, handle
 
 
