@@ -48,7 +48,7 @@ shown, and say so in their records.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import NamedTuple, NotRequired, TypedDict
@@ -60,7 +60,6 @@ from compiler.frontend.syntax import (
     ancestors,
     index_of,
     kind_of,
-    parse_fortran_once,
     statement_of,
 )
 from compiler.resident.editing import Edit, comment_of, indent_of, wrapped
@@ -77,11 +76,10 @@ from compiler.resident.procedures import (
 )
 from compiler.scopes.segments import PRIVATE_MARKER, collapsed_loops, private_marker, private_names
 
+from .forms import Form, choice, equal, form_of, never_above, parse_expression
 from .names import Modules, Names, Unchanged, subscripts_of
 
-# How deep the least and the greatest of forms are opened to compare two forms, and how many scalars deep a
-# subscript is followed to the statements that give them their values.
-_CHOICES_OPENED = 6
+# How many scalars deep a subscript is followed to the statements that give them their values.
 _SCALARS_FOLLOWED = 8
 
 
@@ -99,128 +97,6 @@ class StripRecord(Place):
     """A nest over strips at ``line`` whose ``loops`` were joined with the loops over their points."""
 
     loops: int
-
-
-class _Form:
-    """An integer expression as a sum of whole multiples of its parts, and a constant.
-
-    A part is a name, the least or the greatest of several forms (``min``,
-    ``max``), or any other expression that is no sum, difference or multiple:
-    it counts as equal to another with the same text.
-    """
-
-    def __init__(self, terms: Mapping[str, int] | None = None, constant: int = 0,
-                 inside: Mapping[str, frozenset[str]] | None = None,
-                 choices: Mapping[str, tuple[str, tuple[_Form, ...]]] | None = None) -> None:
-        self.terms = {part: factor for part, factor in (terms or {}).items() if factor}
-        self.constant = constant
-        # The names in each part, and what a part is the least or the greatest of.
-        self.inside = {part: (inside or {})[part] for part in self.terms}
-        self.choices = {part: choice for part, choice in (choices or {}).items() if part in self.terms}
-
-    def plus(self, other: _Form, factor: int = 1) -> _Form:
-        terms = dict(self.terms)
-        for part, count in other.terms.items():
-            terms[part] = terms.get(part, 0) + factor * count
-        return _Form(terms, self.constant + factor * other.constant, {**self.inside, **other.inside},
-                     {**self.choices, **other.choices})
-
-    def times(self, factor: int) -> _Form:
-        return _Form({part: factor * count for part, count in self.terms.items()}, factor * self.constant,
-                     self.inside, self.choices)
-
-    def names(self) -> set[str]:
-        return {name for names in self.inside.values() for name in names}
-
-    def only(self, part: str) -> _Form:
-        return _Form({part: 1}, 0, self.inside, self.choices)
-
-    def given(self, values: Mapping[str, _Form]) -> _Form:
-        """The form with each name that has a value replaced by it."""
-        result = _Form(constant=self.constant)
-        for part, factor in self.terms.items():
-            if part in values:
-                result = result.plus(values[part], factor)
-            elif not self.inside[part] & set(values):
-                result = result.plus(self.only(part), factor)
-            elif part in self.choices:
-                kind, forms = self.choices[part]
-                result = result.plus(_choice(kind, [form.given(values) for form in forms]), factor)
-            else:
-                raise Unchanged(f"{part} is no sum of the loops' variables")
-        return result
-
-    def text(self) -> str:
-        pieces = [("-" if factor < 0 else "+") + ("" if abs(factor) == 1 else f"{abs(factor)}*")
-                  + (f"({part})" if abs(factor) != 1 and _divides(part) else part)
-                  for part, factor in sorted(self.terms.items())]
-        if self.constant or not pieces:
-            pieces.append(("-" if self.constant < 0 else "+") + str(abs(self.constant)))
-        return "".join(pieces).lstrip("+")
-
-
-def _divides(part: str) -> bool:
-    """Whether a part's text divides outside parentheses: a factor before it would be a dividend."""
-    depth = 0
-    for character in part:
-        depth += (character == "(") - (character == ")")
-        if character == "/" and depth == 0:
-            return True
-    return False
-
-
-def _choice(kind: str, forms: Sequence[_Form]) -> _Form:
-    part = kind + "(" + ",".join(sorted(form.text() for form in forms)) + ")"
-    return _Form({part: 1}, 0, {part: frozenset(name for form in forms for name in form.names())},
-                 {part: (kind, tuple(forms))})
-
-
-def _form(node: Base) -> _Form:
-    kind = kind_of(node)
-    if kind == "Name":
-        name = str(node).lower()
-        return _Form({name: 1}, 0, {name: frozenset({name})})
-    if kind == "Int_Literal_Constant" and str(node).isdigit():
-        return _Form(constant=int(str(node)))
-    if kind == "Parenthesis":
-        return _form(node.items[1])
-    if kind == "Level_2_Expr" and node.items[1] in {"+", "-"}:
-        return _form(node.items[0]).plus(_form(node.items[2]), 1 if node.items[1] == "+" else -1)
-    if kind == "Level_2_Unary_Expr" and node.items[0] in {"+", "-"}:
-        return _form(node.items[1]).times(1 if node.items[0] == "+" else -1)
-    if kind == "Add_Operand" and node.items[1] == "*":
-        left, right = _form(node.items[0]), _form(node.items[2])
-        if not left.terms:
-            return right.times(left.constant)
-        if not right.terms:
-            return left.times(right.constant)
-    if kind == "Intrinsic_Function_Reference" and str(node.items[0]).lower() in {"min", "max"} \
-            and kind_of(node.items[1]) == "Actual_Arg_Spec_List":
-        return _choice(str(node.items[0]).lower(), [_form(item) for item in node.items[1].items])
-    part = normalized(node)
-    return _Form({part: 1}, 0, {part: frozenset(names_in(node))})
-
-
-def _never_above(low: _Form, high: _Form, depth: int = 0) -> bool:
-    """Whether ``low <= high`` whatever their parts are.
-
-    The least of several forms is below what one of them is below, and above
-    what all of them are above; the greatest the other way round.
-    """
-    difference = high.plus(low, -1)
-    if not difference.terms:
-        return difference.constant >= 0
-    if depth > _CHOICES_OPENED:
-        return False
-    for form, upper in ((high, True), (low, False)):
-        for part, (kind, forms) in form.choices.items():
-            if form.terms[part] != 1:
-                continue
-            rest = form.plus(form.only(part), -1)
-            each = [_never_above(low, rest.plus(item), depth + 1) if upper else
-                    _never_above(rest.plus(item), high, depth + 1) for item in forms]
-            return all(each) if (kind == "min") == upper else any(each)
-    return False
 
 
 class _Counted(NamedTuple):
@@ -301,15 +177,15 @@ class _Range(NamedTuple):
     """A loop that counts by one: its variable and its bounds."""
 
     variable: str
-    lower: _Form
-    upper: _Form
+    lower: Form
+    upper: Form
 
 
 class _Place(NamedTuple):
     """A subscript of an assigned element: the variable of the loop that runs it, and what is added to it."""
 
     variable: str
-    added: _Form
+    added: Form
 
 
 class _Element(NamedTuple):
@@ -330,7 +206,7 @@ class _Producer:
             counted = _counted(loop.node)
             if counted.step is not None:
                 raise Unchanged("the nest that assigns it does not count by one")
-            self.loops.append(_Range(counted.variable, _form(counted.lower), _form(counted.upper)))
+            self.loops.append(_Range(counted.variable, form_of(counted.lower), form_of(counted.upper)))
         statements = chain[-1].body()
         if any(kind_of(item) != "Assignment_Stmt" for item in statements):
             raise Unchanged("the nest that assigns it holds more than assignments")
@@ -340,7 +216,7 @@ class _Producer:
             if (lower.names() | upper.names()) & changed:
                 raise Unchanged("the bounds of the nest that assigns it change in the block")
         # The scalars of the nest's statements: as sums of its variables where they are sums, and as text.
-        sums: dict[str, _Form] = {}
+        sums: dict[str, Form] = {}
         texts: dict[str, str] = {}
         self.scalars: set[str] = set()
         self.elements: dict[str, _Element] = {}
@@ -358,7 +234,7 @@ class _Producer:
                 self.scalars.add(name)
                 texts[name] = text
                 with suppress(Unchanged):
-                    sums[name] = _form(value).given(sums)
+                    sums[name] = form_of(value).given(sums)
                 continue
             if kind_of(target) != "Part_Ref":
                 raise Unchanged("the nest that assigns it assigns more than scalars and elements")
@@ -369,7 +245,7 @@ class _Producer:
             for subscript in subscripts_of(target):
                 if kind_of(subscript) == "Subscript_Triplet":
                     raise Unchanged(f"{array} is assigned by sections")
-                form = _form(subscript).given(sums)
+                form = form_of(subscript).given(sums)
                 counted = [variable for variable in self.variables if variable in form.terms]
                 if len(counted) != 1 or form.terms[counted[0]] != 1:
                     raise Unchanged(f"a subscript of {array} is not one variable of the loops and what is added to it")
@@ -385,14 +261,8 @@ class _Producer:
                 raise Unchanged(f"what {array} is assigned from changes in the block")
             self.elements[array] = _Element(places, text)
 
-    def bounds(self, variable: str) -> tuple[_Form, _Form]:
+    def bounds(self, variable: str) -> tuple[Form, Form]:
         return next((lower, upper) for name, lower, upper in self.loops if name == variable)
-
-
-def parse_expression(text: str) -> Base:
-    """The tree of an expression."""
-    tree = parse_fortran_once(f"subroutine fort_s()\nfort_x = {text}\nend subroutine\n")
-    return next(item for item in walk(tree) if kind_of(item) == "Assignment_Stmt").items[2]
 
 
 def _reads(producer: _Producer, array: str, reference: Base, top: Base, block: Sequence[Base]) -> str:
@@ -405,7 +275,7 @@ def _reads(producer: _Producer, array: str, reference: Base, top: Base, block: S
     if kind_of(statement) == "Nonlabel_Do_Stmt":
         raise Unchanged(f"{array} is read by the bounds of a loop")
     # The loops the read stands in, inside the block, and what the scalars before it are.
-    loops: dict[str, tuple[_Form, _Form]] = {}
+    loops: dict[str, tuple[Form, Form]] = {}
     node = statement
     while node is not top:
         node = node.parent
@@ -413,24 +283,24 @@ def _reads(producer: _Producer, array: str, reference: Base, top: Base, block: S
             counted = _counted(node)
             if counted.step is not None:
                 raise Unchanged(f"a loop that reads {array} does not count by one")
-            loops[counted.variable] = (_form(counted.lower), _form(counted.upper))
+            loops[counted.variable] = (form_of(counted.lower), form_of(counted.upper))
     changed = _assigned(block)
 
-    def value(form: _Form, place: Base, depth: int = 0) -> _Form:
+    def value(form: Form, place: Base, depth: int = 0) -> Form:
         """The form in the variables of the loops, with each scalar as the one statement before ``place`` gives it."""
-        known: dict[str, _Form] = {}
+        known: dict[str, Form] = {}
         for name in sorted(form.names() & changed - set(loops)):
             given = [item for item in walk(top) if kind_of(item) == "Assignment_Stmt"
                      and normalized(item.items[0]) == name]
             before = [item for item in _before(place, top) if any(item is other for other in given)]
             if len(given) != 1 or len(before) != 1 or depth > _SCALARS_FOLLOWED:
                 raise Unchanged(f"{name}, in a subscript of {array}, has no one value where it is read")
-            known[name] = value(_form(given[0].items[2]), given[0], depth + 1)
+            known[name] = value(form_of(given[0].items[2]), given[0], depth + 1)
         return form.given(known)
 
     shifted: dict[str, str] = {}
     for (variable, added), subscript in zip(places, subscripts, strict=True):
-        index = value(_form(subscript), statement).plus(added, -1)
+        index = value(form_of(subscript), statement).plus(added, -1)
         lower, upper = producer.bounds(variable)
         counted = [name for name in loops if name in index.terms]
         low = high = index
@@ -442,7 +312,7 @@ def _reads(producer: _Producer, array: str, reference: Base, top: Base, block: S
             low, high = (index.given(end) for end in (ends if index.terms[counted[0]] == 1 else ends[::-1]))
         elif counted:
             raise Unchanged(f"a subscript of {array} is not one variable of the loops and what is added to it")
-        if not (_never_above(lower, low) and _never_above(high, upper)):
+        if not (never_above(lower, low) and never_above(high, upper)):
             raise Unchanged(f"{array} may be read where the nest before did not assign it")
         shifted[variable] = index.text()
     return _name_pattern(shifted).sub(lambda match: "(" + shifted[match.group(1).lower()] + ")", text)
@@ -663,9 +533,9 @@ class _Strip(NamedTuple):
     """A loop over strips: its DO construct, its bounds and the width of a strip."""
 
     node: Base
-    lower: _Form
-    upper: _Form
-    step: _Form
+    lower: Form
+    upper: Form
+    step: Form
 
 
 def _strips(top: Base, lines: Sequence[str]) -> tuple[list[_Strip], list[Base], str] | None:
@@ -679,7 +549,7 @@ def _strips(top: Base, lines: Sequence[str]) -> tuple[list[_Strip], list[Base], 
         inner = Loop(node).body()
         if counted.step is None or len(inner) != 1 or kind_of(inner[0]) != LOOP:
             break
-        strips.append(_Strip(node, _form(counted.lower), _form(counted.upper), _form(counted.step)))
+        strips.append(_Strip(node, form_of(counted.lower), form_of(counted.upper), form_of(counted.step)))
         node = inner[0]
     if not strips:
         return None
@@ -689,14 +559,14 @@ def _strips(top: Base, lines: Sequence[str]) -> tuple[list[_Strip], list[Base], 
         if kind_of(node) != LOOP:
             return None
         counted = _counted(node)
-        begin = _form(counted.lower)
+        begin = form_of(counted.lower)
         if counted.step is not None or len(begin.terms) != 1 or begin.constant \
                 or next(iter(begin.terms)) not in open_strips or begin.terms[next(iter(begin.terms))] != 1:
             return None
         strip = open_strips.pop(next(iter(begin.terms)))
         # The last point of the strip: min(strip + step - 1, the last point of all).
-        end = begin.plus(strip.step).plus(_Form(constant=1), -1)
-        if not _equal(_form(counted.upper), _choice("min", [end, strip.upper])):
+        end = begin.plus(strip.step).plus(Form(constant=1), -1)
+        if not equal(form_of(counted.upper), choice("min", [end, strip.upper])):
             return None
         points.append(node)
         inner = Loop(node).body()
@@ -705,10 +575,6 @@ def _strips(top: Base, lines: Sequence[str]) -> tuple[list[_Strip], list[Base], 
         node = inner[0] if inner else node
     conditions = [f"{strip.step.text()} >= 1" for strip in strips if strip.step.terms or strip.step.constant < 1]
     return strips, points, " .and. ".join(conditions)
-
-
-def _equal(one: _Form, other: _Form) -> bool:
-    return _never_above(one, other) and _never_above(other, one)
 
 
 def _unread(top: Base, execution: Base, private: set[str], names: Names) -> list[Base]:
@@ -774,7 +640,7 @@ def _join(scope: Procedure, execution: Base, lines: Sequence[str], names: Names
         for place, node in enumerate(points):
             counted = _counted(node)
             strip = next(item for item in strips
-                         if _form(counted.lower).terms.get(_counted(item.node).variable) == 1)
+                         if form_of(counted.lower).terms.get(_counted(item.node).variable) == 1)
             marker = "  " + private_marker(private, len(points)) if place == 0 else ""
             changes.append(Edit(*line_span(Loop(node).statement), [
                 f"{indent}do {counted.variable} = {strip.lower.text()}, {strip.upper.text()}{marker}\n"]))

@@ -41,7 +41,6 @@ Anything else stays as it is, with the reason in the record.
 """
 from __future__ import annotations
 
-import ast
 import re
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from itertools import takewhile
@@ -72,6 +71,7 @@ from compiler.resident.procedures import (
     spaced,
 )
 
+from .forms import Form, strict_form
 from .names import ELEMENTAL, Modules, Names, Unchanged, subscripts_of
 
 _OPERATIONS = frozenset({"Level_2_Expr", "Level_2_Unary_Expr", "Add_Operand", "Mult_Operand", "Parenthesis",
@@ -424,43 +424,17 @@ class _Written(NamedTuple):
     loops: list[str]
 
 
-def _affine(text: str, names: Names) -> dict[str, int] | None:
-    """The integer affine form of a bound: its coefficient by name, ``""`` for the constant; None where it is none.
+def _affine(text: str, names: Names) -> Form | None:
+    """The strict form of a bound (see ``forms.form_of``); None where it has none.
 
     A named integer constant counts as a constant whose value is not known here.
     """
-    try:
-        tree = ast.parse(re.sub(r"\s+", " ", text.lower()).strip(), mode="eval").body
-    except SyntaxError:
+    form = strict_form(text)
+    if form is None:
         return None
-
-    def form(node: ast.expr) -> dict[str, int] | None:
-        if isinstance(node, ast.Constant) and type(node.value) is int:
-            return {"": node.value}
-        if isinstance(node, ast.Name):
-            found = names.find(node.id)
-            constant = found is not None and found.bounds is None and "parameter" in found.attributes
-            return {"": 0} if constant else {node.id: 1}
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub | ast.UAdd):
-            inner = form(node.operand)
-            sign = -1 if isinstance(node.op, ast.USub) else 1
-            return None if inner is None else {key: sign * value for key, value in inner.items()}
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Sub):
-            left, right = form(node.left), form(node.right)
-            if left is None or right is None:
-                return None
-            sign = -1 if isinstance(node.op, ast.Sub) else 1
-            return {key: left.get(key, 0) + sign * right.get(key, 0) for key in {*left, *right}}
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
-            left, right = form(node.left), form(node.right)
-            if left is None or right is None:
-                return None
-            for factor, other in ((left, right), (right, left)):
-                if set(factor) <= {""}:
-                    return {key: factor.get("", 0) * value for key, value in other.items()}
-        return None
-
-    return form(tree)
+    constants = {name for name in form.names() if (found := names.find(name)) is not None and found.bounds is None
+                 and "parameter" in found.attributes}
+    return form.given({name: Form() for name in constants})
 
 
 def _constant_extent(section: _Section, names: Names) -> bool:
@@ -468,8 +442,7 @@ def _constant_extent(section: _Section, names: Names) -> bool:
     first, last = _affine(section.first, names), _affine(section.last, names)
     if first is None or last is None or (section.step is not None and _affine(section.step, names) is None):
         return False
-    return all(not value for key, value in {key: last.get(key, 0) - first.get(key, 0)
-                                            for key in {*first, *last}}.items() if key)
+    return not last.plus(first, -1).terms
 
 
 def _declared_shape(reference: Base, names: Names) -> list[_Section]:

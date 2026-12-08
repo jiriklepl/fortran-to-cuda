@@ -4,8 +4,11 @@ import subprocess
 
 import pytest
 
-from compiler.resident.array_statements import lower_section_operations
+from compiler.frontend.syntax import parse_fortran
+from compiler.resident.array_statements import _affine, _constant_extent, _Section, lower_section_operations
 from compiler.resident.build import build
+from compiler.resident.names import Modules, Names
+from compiler.resident.procedures import procedures_of
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import cuda_toolchain, fortran_compiler, required_fortran
 
@@ -173,3 +176,27 @@ def test_the_device_gives_the_flow_rate_the_host_gives(tmp_path):
     assert outputs[0].stdout == outputs[1].stdout
     assert any(line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
                for line in outputs[0].stderr.splitlines())
+
+
+def test_a_bound_of_a_kind_and_one_that_names_a_constant_are_read_as_the_front_end_reads_them():
+    text = """module m
+integer, parameter :: n = 8
+contains
+subroutine s(k)
+integer, intent(in) :: k
+end subroutine
+end module
+"""
+    scope = next(procedures_of(parse_fortran(text)))
+    names = Names(scope, Modules(text, []))
+    # The constant of a kind is its value: 1_8 is one, of kind 8.
+    one = _affine("1_8", names)
+    assert one is not None
+    assert (one.terms, one.constant) == ({}, 1)
+    # A named constant is a constant whose value is not known here.
+    shifted = _affine("k + 2*n - 1_8", names)
+    assert shifted is not None
+    assert (shifted.terms, shifted.constant) == ({"k": 1}, -1)
+    assert _affine("k / 2", names) is None
+    assert _constant_extent(_Section("k", "k + n - 1_8", None), names)
+    assert not _constant_extent(_Section("1", "k", None), names)
