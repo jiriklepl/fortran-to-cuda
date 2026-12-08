@@ -28,6 +28,7 @@ of an input tree)::
     sources = ["elmm:src/*.f90", ...]      # what the compiler reads: files, or patterns of file names
     exclude = ["elmm:src/*-inc.f90"]       # what of the patterns' files is no source
     program = "elmm:src/main.f90"          # the one of them that is the main program: in no library
+    generated = ["BuildInfo"]              # modules that the application's own build generates (see below)
     addressable = ["elmm:src/a.f90", ...]  # the only sources whose own arrays get the TARGET a binding needs;
                                            # without the key, those of every source
 
@@ -60,6 +61,14 @@ stands for the files of its directory that match it and that ``exclude``
 does not name, in the order of their names; a file that is also listed by
 name keeps the place of its name. An application whose sources come and go
 needs no list of them that way.
+
+A module in ``generated`` is one that the application's own build writes and
+this one does not, such as one that records how the program was built: its
+USE statements go, and so does every CALL statement of a procedure they
+import, a one-line IF around it included. A USE statement of it lists what
+it imports (``only:``), and an imported name that stands anywhere but in a
+CALL statement is an error. Sources that use none of these modules need
+nothing.
 
 A description holds no code. An edit names a place in a source and what goes
 there: a file of code that belongs to the description, or something the
@@ -147,6 +156,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+from bisect import bisect_right
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
@@ -159,6 +169,7 @@ from compiler.resident.anchors import find_all_calls, find_routine_span, find_un
 from compiler.resident.build import NATIVE
 from compiler.resident.build import RESIDENT as RESIDENT_OBJECTS
 from compiler.resident.directives import expand_directives
+from compiler.resident.editing import CHARACTER_LITERAL, code_of, name_pattern, top_level_parts
 from compiler.resident.files import Identity, identity, write_record
 from compiler.resident.project import (
     PACKAGES,
@@ -271,6 +282,8 @@ class Application:
     program_edits: dict[str, tuple[Edit, ...]]
     # Patterns of files that the patterns among the sources do not stand for.
     exclude: tuple[str, ...] = ()
+    # Modules that the application's own build generates and this one goes without (see ``without_generated``).
+    generated: tuple[str, ...] = ()
 
     @property
     def clocked(self) -> bool:
@@ -451,7 +464,7 @@ def load(path: Path) -> Application:
     root = path.parent
     value = tomllib.loads(path.read_text(encoding="utf-8"))
     _keys(value, {"name", "inputs", "variants", "sources", "program", "addressable", "selection", "assume",
-                  "patch", "rewrite", "edit", "build", "executable", "program_edit", "exclude"}, path.name)
+                  "patch", "rewrite", "edit", "build", "executable", "program_edit", "exclude", "generated"}, path.name)
     inputs: dict[str, Input] = {}
     for name, table in value.get("inputs", {}).items():
         _keys(table, {"url", "revision", "copy", "suffixes", "names", "clean", "sha256"}, f"inputs.{name}")
@@ -510,7 +523,7 @@ def load(path: Path) -> Application:
         tuple(_edit(table, root, "patch") for table in value.get("patch", ())),
         tuple(_edit(table, root, "rewrite") for table in value.get("rewrite", ())),
         _edits(value.get("edit", ()), root), build, tuple(executables), program_edits,
-        _strings(value, "exclude", path.name))
+        _strings(value, "exclude", path.name), _strings(value, "generated", path.name))
     # Where patterns stand for sources, the files they stand for are known when the inputs are.
     if application.program not in application.sources and not any(map(_is_pattern, application.sources)):
         raise ValueError("The program is one of the sources: " + application.program)
@@ -587,6 +600,63 @@ def serial_reductions(text: str, names: Sequence[str], where: str) -> str:
     if wanted - found:
         raise ValueError(f"{where}: no OpenMP loop sums " + ", ".join(sorted(wanted - found)))
     return "".join(lines)
+
+
+_USE = re.compile(r"(?is)\s*use\b\s*(?:,\s*(?:non_)?intrinsic\s*)?(?:::)?\s*(\w+)\s*(?:,\s*only\s*:(.*))?\Z")
+_LOGICAL_IF = re.compile(r"(?is)\s*if\s*\(.*\)\s*\Z")
+
+
+def without_generated(text: str, modules: Iterable[str], where: str) -> str:
+    """The text without its USE statements of ``modules`` and without the CALL statements of what they import.
+
+    A call goes with its whole lines, and so does a one-line IF whose
+    statement it is. Raises ValueError where such a USE statement lists
+    nothing it imports, or where an imported name stands elsewhere.
+    """
+    wanted = {name.lower() for name in modules}
+    if not wanted or not name_pattern(wanted).search(text):
+        return text
+    lines = text.splitlines(keepends=True)
+    starts = [0, *(found.end() for found in re.finditer("\n", text))]
+    gone: set[int] = set()
+    imported: dict[str, str] = {}
+    index = 0
+    while index < len(lines):
+        first, code = index, code_of(lines[index]).rstrip()
+        while code.endswith("&") and index + 1 < len(lines):
+            index += 1
+            code = code[:-1] + code_of(lines[index]).strip().removeprefix("&")
+        index += 1
+        found = _USE.match(code)
+        if found is None or found.group(1).lower() not in wanted:
+            continue
+        if found.group(2) is None:
+            raise ValueError(f"{where}: USE {found.group(1)} lists nothing it imports, so what calls it is not known")
+        for start, end in top_level_parts(found.group(2), ","):
+            name = found.group(2)[start:end].split("=>")[0].strip()
+            if not re.fullmatch(r"\w+", name):
+                raise ValueError(f"{where}: USE {found.group(1)} imports {name!r}, which no CALL statement names")
+            imported[name.lower()] = found.group(1)
+        gone.update(range(first, index))
+    for name, module in imported.items():
+        for call in find_all_calls(text, name):
+            first = bisect_right(starts, call.start) - 1
+            last = bisect_right(starts, call.end - 1) - 1
+            before = text[starts[first]:call.start]
+            leading = code_of(lines[first - 1]).rstrip().endswith("&") if first else False
+            if leading or (before.strip() and not _LOGICAL_IF.match(before)) \
+                    or code_of(text[call.end:starts[last + 1] if last + 1 < len(starts) else len(text)]).strip():
+                raise ValueError(f"{where}: a call of {name} of the generated module {module} shares its statement")
+            gone.update(range(first, last + 1))
+    kept = [line for number, line in enumerate(lines) if number not in gone]
+    if imported:
+        pattern = name_pattern(imported)
+        for line in kept:
+            used = pattern.search(CHARACTER_LITERAL.sub("", code_of(line)))
+            if used is not None:
+                raise ValueError(f"{where}: {used.group(0)} of the generated module {imported[used.group(0).lower()]} "
+                                 "stands elsewhere than in a CALL statement")
+    return "".join(kept)
 
 
 def _beside(text: str, start: int, end: int, edit: Edit) -> str:
@@ -897,7 +967,12 @@ def prepare(application: Application, given: Mapping[str, Path], directory: Path
 
 def _patch(application: Application, names: _SourceNames, directory: Path) -> list[dict[str, Identity]]:
     """Apply the description's patches to the copies of the sources; the identity of each before and after."""
-    patched = _edited({path: path.read_text() for path in names.sources}, application.patches, names.locate)
+    texts = {path: path.read_text() for path in names.sources}
+    patched = _edited(texts, application.patches, names.locate)
+    for path, text in texts.items():
+        current = patched.get(path, text)
+        if (changed := without_generated(current, application.generated, path.name)) != current:
+            patched[path] = changed
     patches: list[dict[str, Identity]] = []
     for path, text in patched.items():
         if not path.resolve().is_relative_to(directory.resolve()):

@@ -22,6 +22,7 @@ from compiler.resident.application import (
     placed_in,
     prepare,
     snapshot_inputs,
+    without_generated,
 )
 from compiler.resident.build import compiler_path, configure_and_compile
 from compiler.resident.project import Assumption, Selection, _qualified
@@ -256,6 +257,26 @@ def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(tmp
         load(tmp_path / "app.toml")
 
 
+def test_a_module_that_the_application_build_generates_goes_with_the_calls_of_what_it_imports():
+    source = ("program p\n  use BuildInfo, only: PrintBuildInfo\n  use, intrinsic :: iso_fortran_env, only: output_unit\n"
+              "  if (master) call PrintBuildInfo(output_unit)\n  call PrintBuildInfo( &\n     6)\n"
+              "  print *, 'PrintBuildInfo'\n  call work\nend program\n")
+    assert without_generated(source, ["buildinfo"], "p.f90") == (
+        "program p\n  use, intrinsic :: iso_fortran_env, only: output_unit\n  print *, 'PrintBuildInfo'\n  call work\n"
+        "end program\n")
+    # An imported procedure is called by the name the USE statement gives it.
+    renamed = "program p\nuse BuildInfo, only: show => PrintBuildInfo\ncall show(6)\nend program\n"
+    assert without_generated(renamed, ["BuildInfo"], "p.f90") == "program p\nend program\n"
+    # Sources that do not use the module, as at a revision from before it, stay as they are.
+    assert without_generated("program p\ncall work\nend program\n", ["BuildInfo"], "p.f90") == \
+        "program p\ncall work\nend program\n"
+    for wrong, message in (("use BuildInfo\n", "USE BuildInfo lists nothing it imports"),
+                           ("use BuildInfo, only: text\nprint *, text\n",
+                            "text of the generated module BuildInfo stands elsewhere than in a CALL statement")):
+        with pytest.raises(ValueError, match=message):
+            without_generated(f"program p\n{wrong}end program\n", ["BuildInfo"], "p.f90")
+
+
 def test_a_description_is_checked_where_it_is_read(tmp_path):
     def write(text):
         path = tmp_path / "app.toml"
@@ -277,6 +298,7 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
     assert "walls" in described.selection.selected
     assert load(write('[selection]\nreach = ["step"]\n')).selection == Selection((), reach=("step",))
     assert load(write('[selection]\nreorder_sums = ["*"]\n')).selection == Selection((), reorder_sums=("*",))
+    assert load(write('generated = ["BuildInfo"]\n')).generated == ("BuildInfo",)
     with pytest.raises(ValueError, match="not described"):
         load(write('[build]\ninclude = ["solver:include"]\n'))
     with pytest.raises(ValueError, match="a digest, not a revision"):

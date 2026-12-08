@@ -10,11 +10,9 @@
 name = "ELMMResident"
 
 # The sources of ELMM's serial build and PoisFFT's. ELMM's are the Fortran files of its source directory but for
-# those of its other builds: ELMM adds, splits and moves modules, and its SConstruct follows. The module BuildInfo,
-# which ELMM's SConstruct generates from the state of its checkout, is one of this description's sources.
+# those of its other builds: ELMM adds, splits and moves modules, and its SConstruct follows.
 sources = [
     "elmm:src/*.f90",
-    "sources/build_info.f90",
     "PoisFFT:src/customfftw3.f90",
     "PoisFFT:src/precisions.f90",
     "PoisFFT:src/parameters.f90",
@@ -31,6 +29,9 @@ exclude = [
     "elmm:src/customvolscalsource.f90",    # a custom source, compiled on request
 ]
 program = "elmm:src/main.f90"
+# ELMM's SConstruct generates the module BuildInfo from the state of the checkout and the build's options, and the
+# program prints it at start-up: this build has none, and prints nothing of it.
+generated = ["BuildInfo"]
 
 # The head of ELMM's branch compact-filters on 2026-11-23, 515 commits after its master (ddb426f, 2026-10-02),
 # and the PoisFFT master it needs.
