@@ -35,6 +35,8 @@ from compiler.resident.editing import (
 from compiler.resident.procedures import (
     LOOP,
     Declaration,
+    TypeDeclaration,
+    entity_name,
     normalized,
     procedures_of,
     spaced,
@@ -42,9 +44,8 @@ from compiler.resident.procedures import (
 )
 from compiler.scopes.segments import statement_span
 
-from .anchors import logical_lines, split_top_level_args
-
-_PARAMETERS = re.compile(r"(?i)^\s*integer\b[^!:]*\bparameter\b[^!:]*::(.*)$")
+# A source that may declare a named constant.
+_PARAMETER = re.compile(r"(?i)\bparameter\b")
 # Every comparison of two known integers is decided, not only the equalities a condition may state.
 _RELATIONS: dict[str, Callable[[int, int], bool]] = {
     "==": operator.eq, ".EQ.": operator.eq, "/=": operator.ne, ".NE.": operator.ne,
@@ -61,18 +62,18 @@ def integer_parameters(texts: Iterable[str]) -> dict[str, int]:
     values: dict[str, int] = {}
     conflicting: set[str] = set()
     for text in texts:
-        for line in logical_lines(text):
-            match = _PARAMETERS.match(line)
-            if match is None:
+        if not _PARAMETER.search(text):
+            continue
+        for statement in walk(parse_fortran(text), Fortran2003.Type_Declaration_Stmt):
+            declaration = TypeDeclaration.of(statement)
+            if not declaration.dtype.lower().startswith("integer") \
+                    or "parameter" not in (attribute.lower() for attribute in declaration.attributes):
                 continue
-            for entity in split_top_level_args(match.group(1)):
-                name, equals, value = (part.strip() for part in entity.partition("="))
-                value = value.replace(" ", "")
-                if not equals or not re.fullmatch(r"[A-Za-z]\w*", name) or not INTEGER_LITERAL.match(value):
-                    continue
-                name = name.lower()
-                if values.setdefault(name, int(value)) != int(value):
-                    conflicting.add(name)
+            for entity in declaration.entities:
+                value = "" if entity.items[3] is None else str(entity.items[3].items[1]).replace(" ", "")
+                if entity.items[1] is None and INTEGER_LITERAL.match(value) \
+                        and values.setdefault(entity_name(entity), int(value)) != int(value):
+                    conflicting.add(entity_name(entity))
     return {name: value for name, value in values.items() if name not in conflicting}
 
 

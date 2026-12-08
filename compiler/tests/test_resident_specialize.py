@@ -64,6 +64,12 @@ def test_named_integer_constants_are_collected_unless_their_value_is_ambiguous()
     # east has two values, shifted is not a literal, half is not an integer.
 
 
+def test_a_named_constant_is_read_from_its_declaration_whatever_lines_it_spans():
+    # A comment line inside a continued declaration, as ELMM's config_types.f90 has one.
+    modes = "module modes\n  integer, parameter :: A = 1, &\n  ! the masked solver\n    B = -4\nend module\n"
+    assert integer_parameters([modes]) == {"a": 1, "b": -4}
+
+
 def test_decided_branches_are_folded_in_a_copy_of_the_body():
     constants = integer_parameters([PARAMETERS])
     result = specialize(SOURCE, ["faces::apply"], ("bc(west) == PERIODIC", "bc(east) == PERIODIC"), constants)

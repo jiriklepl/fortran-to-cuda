@@ -68,6 +68,9 @@ def test_procedures_and_calls_are_located_through_the_parse():
     # to an object of the name is none of the procedure.
     text = "  call start ! now\n  call start%run(1)\n  call stop; n = 1\n"
     assert [call.text for call in find_all_calls(text, "start")] == ["  call start"]
+    # A procedure that an element of an array binds is no call of the array.
+    bound = "call cells(i)%update(x)\ncall cells(n)\n"
+    assert [call.text for call in find_all_calls(bound, "cells")] == ["call cells(n)"]
     assert find_call_span(text, "stop").text == "  call stop"
     with pytest.raises(ValueError, match="one complete original"):
         find_routine_span(STEP, "absent")

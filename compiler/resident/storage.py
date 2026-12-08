@@ -33,8 +33,6 @@ from compiler.resident.procedures import (
 )
 from compiler.scopes.segments import private_names
 
-from .anchors import split_top_level_args
-
 
 class KeptArray(Place):
     """An automatic array of a selected procedure that now lives from call to call, at the line of its declaration."""
@@ -112,7 +110,7 @@ def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Colle
             moved: list[tuple[str, list[str]]] = []
             for entity in declaration.entities:
                 name = str(entity.items[0]).lower()
-                bounds = split_top_level_args(str(entity.items[1])) if entity.items[1] is not None else []
+                bounds = [str(item) for item in entity.items[1].items] if entity.items[1] is not None else []
                 fixed = all(name_ in known for item in bounds for name_ in re.findall(r"(?i)(?<![\w.])[a-z]\w*", item))
                 if not bounds or fixed or entity.items[3] is not None or name in dummies or name in private \
                         or name not in in_loops or any(_ASSUMED_SIZE.fullmatch(item) for item in bounds):

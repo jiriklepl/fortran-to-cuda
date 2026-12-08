@@ -525,7 +525,8 @@ def find_all_calls(text: str, callee_name: str) -> list[CallSpan]:
                         end_pos = i + 1
                         break
             i += 1
-        if end_pos is None:
+        if end_pos is None or text[end_pos:].lstrip(" \t").startswith("%"):
+            # Unclosed, or a call of a procedure that an element of the array binds: call cells(i)%update(...).
             continue
         args = split_top_level_args(text[arg_start : end_pos - 1])
         results.append(CallSpan(call_start, end_pos, text[call_start:end_pos], args))
