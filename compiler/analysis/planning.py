@@ -11,7 +11,6 @@ from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions
 from compiler.ir import (
     Assignment,
     Block,
-    CompilationError,
     ConditionalRegion,
     ExecutionPlan,
     FunctionIR,
@@ -28,7 +27,7 @@ from compiler.ir import (
 
 from .dependence import Affine, affine_expression, distribution, prove_region, value_name
 from .effects import all_loops, array_effects, upward_reads
-from .proof import ParallelizationError, ParallelProof
+from .proof import ParallelizationError
 from .semantics import validate_block, validate_function
 
 
@@ -42,7 +41,7 @@ class ProofCache:
 
     def __init__(self) -> None:
         # Each key names its nest by identity, so the entry holds the nest: no other can take its identity.
-        self._proofs: dict[tuple[object, ...], tuple[Loop, ParallelProof]] = {}
+        self._proofs: dict[tuple[object, ...], tuple[Loop, ParallelRegion | ParallelizationError]] = {}
 
     def prove(
         self,
@@ -53,20 +52,28 @@ class ProofCache:
         later: Block,
         *,
         injective: AbstractSet[str] = frozenset(),
-    ) -> ParallelProof:
-        """What ``prove_region`` answers, from an earlier answer to the same question where there is one."""
+    ) -> ParallelRegion:
+        """What ``prove_region`` answers, the region or the ParallelizationError it raises, from an earlier answer
+        to the same question where there is one."""
         # Of the statements after the nest only the scalars of the nest that they read matter.
         live = upward_reads(later) & block_writes(Block((loop,)))
         key = (region_id, id(loop), frozenset(environment.items()), frozenset(defined), live, frozenset(injective))
         known = self._proofs.get(key)
+        answer: ParallelRegion | ParallelizationError
         if known is not None:
-            return known[1]
-        proof = prove_region(region_id, loop, environment, defined, later, injective=injective)
-        # A region that runs an inner loop of the nest outside starts at a loop made for it, and what joins
-        # nests tells regions apart by the loops they start at: such a region is made anew for every plan.
-        if proof.region is None or proof.region.loops[0] is loop:
-            self._proofs[key] = (loop, proof)
-        return proof
+            answer = known[1]
+        else:
+            try:
+                answer = prove_region(region_id, loop, environment, defined, later, injective=injective)
+            except ParallelizationError as error:
+                answer = error
+            # A region that runs an inner loop of the nest outside starts at a loop made for it, and what joins
+            # nests tells regions apart by the loops they start at: such a region is made anew for every plan.
+            if isinstance(answer, ParallelizationError) or answer.loops[0] is loop:
+                self._proofs[key] = (loop, answer)
+        if isinstance(answer, ParallelizationError):
+            raise answer.with_traceback(None)
+        return answer
 
 
 def build_execution_plan(
@@ -131,12 +138,8 @@ def _plan(
                 if isinstance(statement.target, Reference):
                     symbol = statement.target.symbol
                     if symbol.dtype is ScalarType.INTEGER:
-                        try:
-                            environment[symbol] = affine_expression(
-                                statement.value, environment, {}, statement.location
-                            )
-                        except CompilationError:
-                            environment[symbol] = snapshot(symbol)
+                        value = affine_expression(statement.value, environment, {})
+                        environment[symbol] = value if value is not None else snapshot(symbol)
                     defined.add(symbol)
                 host.append(statement)
                 statements.append(statement)
@@ -156,20 +159,18 @@ def _plan(
                 written = block_writes(statement.then_body) | block_writes(statement.else_body)
             else:
                 region_id = next(next_region)
-                proof = proofs.prove(region_id, statement, environment, defined, later, injective=injective)
-                if proof.region is not None:
-                    steps.append(proof.region)
-                    statements.append(statement)
-                else:
+                try:
+                    region = proofs.prove(region_id, statement, environment, defined, later, injective=injective)
+                except ParallelizationError:
                     split = _split(statement, environment, defined, later) if distribute else None
                     if split is None:
-                        failure = proof.failure
-                        raise ParallelizationError(
-                            failure.reason, failure.location, witness=failure.witness, conservative=failure.conservative
-                        )
+                        raise
                     plan, loops = split
                     steps.extend(plan.steps)
                     statements.extend(loops.statements)
+                else:
+                    steps.append(region)
+                    statements.append(statement)
                 defined = validate_block(Block((statement,)), defined)
                 written = block_writes(Block((statement,)))
             for symbol in written:

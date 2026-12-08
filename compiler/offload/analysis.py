@@ -4,17 +4,18 @@ This module never uses dependence-report coordinates as memory addresses: the
 dependence proof may replace nonlinear subscripts with injective surrogates.
 Unknown physical accesses select whole-array transfers, not a legality failure.
 
-Boxes have inclusive *logical* indices. Their ``active_units`` identify the
-nonempty loop domains which enable a transfer. Emitters must check those domains
-before evaluating a box, preserve elements in every downloaded write box, and
-check arithmetic and actual array bounds before using a section. Conditional
-stores give conservative boxes: uploading the write boxes preserves holes.
+Boxes have inclusive *logical* indices: the elements that the region's loops
+reach. Emitters must check that those loops have iterations before evaluating a
+box, preserve elements in every downloaded write box, and check arithmetic and
+actual array bounds before using a section. Conditional stores give
+conservative boxes: uploading the write boxes preserves holes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import islice
 from typing import NamedTuple
 
 from compiler.analysis.dependence import Affine, affine_expression, resolve_definitions, size_name, value_name
@@ -33,35 +34,21 @@ from compiler.ir import (
     Reference,
     ScalarType,
     Size,
-    SourceLocation,
+    Statement,
     Symbol,
     Unary,
     block_writes,
     referenced_symbols,
     walk_expr,
 )
-from compiler.ir.integers import constant_integer
-
-
-@dataclass(frozen=True)
-class AxisMapping:
-    """One physical subscript: coefficient * source_iterator[axis] + offset.
-
-    ``axis=None`` means an invariant coordinate (coefficient is then zero).
-    Axes and array dimensions are zero based, unlike Fortran SIZE dimensions.
-    """
-
-    axis: int | None
-    coefficient: int
-    offset: Expr
+from compiler.ir.integers import constant_integer, integer_of
+from compiler.ir.nodes import read_expressions, walk_statements
 
 
 @dataclass(frozen=True)
 class Box:
     lower: tuple[Expr, ...]
     upper: tuple[Expr, ...]
-    axes: tuple[AxisMapping, ...]
-    active_units: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -72,20 +59,14 @@ class Footprint:
     full_read: bool = False
     full_write: bool = False
     exact: bool = True
-    reason: str | None = None
-    read_units: tuple[int, ...] = ()
-    write_units: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
 class Unit:
+    # The position of the region among the regions of its plan.
     index: int
     region: ParallelRegion
     footprints: tuple[Footprint, ...]
-
-
-def _integer(value: int) -> Literal:
-    return Literal(str(value), ScalarType.INTEGER)
 
 
 def _constant(expression: Expr) -> int | None:
@@ -98,7 +79,7 @@ def _constant(expression: Expr) -> int | None:
 def _add(left: Expr, right: Expr) -> Expr:
     a, b = _constant(left), _constant(right)
     if a is not None and b is not None:
-        return _integer(a + b)
+        return integer_of(a + b)
     if a == 0:
         return right
     if b == 0:
@@ -109,14 +90,14 @@ def _add(left: Expr, right: Expr) -> Expr:
 def _scale(expression: Expr, value: int) -> Expr:
     constant = _constant(expression)
     if constant is not None:
-        return _integer(constant * value)
+        return integer_of(constant * value)
     if value == 0:
-        return _integer(0)
+        return integer_of(0)
     if value == 1:
         return expression
     if value == -1:
         return Unary("-", expression)
-    return Binary("*", _integer(value), expression)
+    return Binary("*", integer_of(value), expression)
 
 
 def _safe_query(expression: Expr, parameters: frozenset[Symbol]) -> bool:
@@ -161,11 +142,10 @@ def _canonical(expression: Expr, parameters: frozenset[Symbol]) -> Expr:
     for symbol in parameters:
         for dimension in range(1, symbol.rank + 1):
             atoms[size_name(symbol, dimension)] = Size(symbol, dimension)
-    try:
-        value = affine_expression(expression, environment, {}, SourceLocation("<offload>"))
-    except CompilationError:
+    value = affine_expression(expression, environment, {})
+    if value is None:
         return expression
-    result: Expr = _integer(value.constant)
+    result: Expr = integer_of(value.constant)
     for name, coefficient in value.terms:
         result = _add(result, _scale(atoms[name], coefficient))
     return result
@@ -186,7 +166,7 @@ def _index_terms(
     if _safe_query(expression, parameters):
         return _IndexTerms({}, _canonical(expression, parameters))
     if isinstance(expression, Reference) and expression.symbol in iterators:
-        return _IndexTerms({iterators[expression.symbol]: 1}, _integer(0))
+        return _IndexTerms({iterators[expression.symbol]: 1}, integer_of(0))
     if isinstance(expression, Unary) and expression.operator in {"+", "-"}:
         value = _index_terms(expression.operand, iterators, parameters)
         if value is not None:
@@ -216,17 +196,15 @@ def _index_terms(
     return None
 
 
-def _access_box(access: ArrayAccess, unit: Unit, parameters: frozenset[Symbol]) -> Box | None:
-    loops = unit.region.loops
+def _access_box(access: ArrayAccess, loops: Sequence[Loop], parameters: frozenset[Symbol]) -> Box | None:
     iterators = {loop.iterator: axis for axis, loop in enumerate(loops)}
-    mappings, lower, upper, used_axes = list[AxisMapping](), list[Expr](), list[Expr](), set[int]()
+    lower, upper, used_axes = list[Expr](), list[Expr](), set[int]()
     for expression in access.indices:
         value = _index_terms(expression, iterators, parameters)
         if value is None or len(value.coefficients) > 1:
             return None
         coefficients, offset = value
         if not coefficients:
-            mapping = AxisMapping(None, 0, offset)
             lo = hi = offset
         else:
             ((axis, coefficient),) = coefficients.items()
@@ -245,45 +223,27 @@ def _access_box(access: ArrayAccess, unit: Unit, parameters: frozenset[Symbol]) 
             hi = _canonical(_add(_scale(hi, coefficient), offset), parameters)
             if not (_safe_query(lo, parameters) and _safe_query(hi, parameters)):
                 return None
-            mapping = AxisMapping(axis, coefficient, offset)
-        mappings.append(mapping)
         lower.append(lo)
         upper.append(hi)
-    return Box(tuple(lower), tuple(upper), tuple(mappings), (unit.index,))
-
-
-def _merge_boxes(boxes: Iterable[Box]) -> tuple[Box, ...]:
-    """One box for each section the boxes cover: boxes of the same bounds are one, whatever loops reach them."""
-    result: dict[tuple[tuple[Expr, ...], tuple[Expr, ...]], Box] = {}
-    for box in boxes:
-        key = (box.lower, box.upper)
-        previous = result.get(key)
-        active = set(box.active_units) | (set(previous.active_units) if previous is not None else set[int]())
-        result[key] = replace(box, active_units=tuple(sorted(active)))
-    return tuple(result.values())
+    return Box(tuple(lower), tuple(upper))
 
 
 def _merge_footprints(footprints: Iterable[Footprint]) -> tuple[Footprint, ...]:
+    """One footprint for each array, in the order of the arrays' ids; boxes of the same bounds are one."""
     by_symbol: dict[Symbol, list[Footprint]] = {}
     for footprint in footprints:
         by_symbol.setdefault(footprint.symbol, []).append(footprint)
-    result: list[Footprint] = []
-    for symbol, values in sorted(by_symbol.items(), key=lambda value: value[0].id):
-        reasons = dict.fromkeys(value.reason for value in values if value.reason)
-        result.append(
-            Footprint(
-                symbol,
-                _merge_boxes(box for value in values for box in value.reads),
-                _merge_boxes(box for value in values for box in value.writes),
-                any(value.full_read for value in values),
-                any(value.full_write for value in values),
-                all(value.exact for value in values),
-                "; ".join(reasons) or None,
-                tuple(sorted({index for value in values for index in value.read_units})),
-                tuple(sorted({index for value in values for index in value.write_units})),
-            )
+    return tuple(
+        Footprint(
+            symbol,
+            tuple(dict.fromkeys(box for value in values for box in value.reads)),
+            tuple(dict.fromkeys(box for value in values for box in value.writes)),
+            any(value.full_read for value in values),
+            any(value.full_write for value in values),
+            all(value.exact for value in values),
         )
-    return tuple(result)
+        for symbol, values in sorted(by_symbol.items(), key=lambda value: value[0].id)
+    )
 
 
 def _unit_footprints(unit: Unit, parameters: frozenset[Symbol]) -> Unit:
@@ -298,8 +258,7 @@ def _unit_footprints(unit: Unit, parameters: frozenset[Symbol]) -> Unit:
         access: ArrayAccess, kind: str, definitions: Mapping[Symbol, Expr], conditional: bool, unknown: bool
     ) -> None:
         access = resolve_definitions(access, definitions)
-        box = None if unknown else _access_box(access, unit, parameters)
-        reason = "retained-loop footprint" if unknown else "nonrectangular or non-affine physical subscript"
+        box = None if unknown else _access_box(access, unit.region.loops, parameters)
         is_read = kind == "read"
         if is_read and not conditional and not unknown and box and access in defined_points:
             return
@@ -311,9 +270,6 @@ def _unit_footprints(unit: Unit, parameters: frozenset[Symbol]) -> Unit:
                 full_read=is_read and box is None,
                 full_write=not is_read and box is None,
                 exact=box is not None and not conditional,
-                reason=reason if box is None else "conditional access upper bound" if conditional else None,
-                read_units=(unit.index,) if is_read else (),
-                write_units=(unit.index,) if not is_read else (),
             )
         )
         if not is_read and not conditional and not unknown and box and access not in defined_points:
@@ -385,35 +341,12 @@ def protected_scalar_inputs(region: ParallelRegion, parameters: frozenset[Symbol
     original native guards. This intentionally avoids reasoning about predicates
     or proving that a retained loop executes at least once.
     """
-    unconditional, protected = set[Symbol](), set[Symbol]()
+    def inputs(statements: Iterable[Statement]) -> set[Symbol]:
+        return {node.symbol for statement in statements for expression in read_expressions(statement)
+                for node in walk_expr(expression)
+                if isinstance(node, Reference) and node.symbol in parameters and not node.symbol.rank}
 
-    def reads(expression: Expr, guarded: bool) -> None:
-        target = protected if guarded else unconditional
-        target.update(
-            node.symbol for node in walk_expr(expression)
-            if isinstance(node, Reference) and node.symbol in parameters and not node.symbol.rank
-        )
-
-    def header(loop: Loop, guarded: bool) -> None:
-        for expression in loop.header_expressions():
-            reads(expression, guarded)
-
-    def visit(block: Block, guarded: bool = False) -> None:
-        for statement in block.statements:
-            if isinstance(statement, Assignment):
-                reads(statement.value, guarded)
-                if isinstance(statement.target, ArrayAccess):
-                    for index in statement.target.indices:
-                        reads(index, guarded)
-            elif isinstance(statement, If):
-                reads(statement.condition, guarded)
-                visit(statement.then_body, True)
-                visit(statement.else_body, True)
-            elif isinstance(statement, Loop):
-                header(statement, guarded)
-                visit(statement.body, True)
-
-    for loop in region.loops:
-        header(loop, False)
-    visit(region.body)
-    return {symbol for symbol in protected - unconditional if not symbol.by_value}
+    top = region.body.statements
+    # The statements inside the IF branches and loops of the top level: each walk starts at its top statement.
+    nested = [inner for statement in top for inner in islice(walk_statements(Block((statement,))), 1, None)]
+    return {symbol for symbol in inputs(nested) - inputs((*region.loops, *top)) if not symbol.by_value}

@@ -29,6 +29,7 @@ from compiler.ir import (
 )
 from compiler.ir.integers import constant_integer
 from compiler.ir.intrinsics import intrinsic_kind, intrinsic_type
+from compiler.ir.nodes import ARITHMETIC_OPERATORS, BINARY_OPERATORS, LOGICAL_OPERATORS, UNARY_OPERATORS
 
 from .effects import header_reads
 
@@ -66,41 +67,20 @@ def _expression_type(expression: Expr, location: SourceLocation | None) -> Scala
             raise CompilationError("intrinsic result type does not match its signature", location)
         return dtype
     if isinstance(expression, Unary):
-        if expression.operator not in {"+", "-", ".not."}:
+        if expression.operator not in UNARY_OPERATORS:
             raise CompilationError("unsupported unary operator " + expression.operator, location)
         dtype = _expression_type(expression.operand, location)
         if (expression.operator == ".not.") != (dtype is ScalarType.LOGICAL):
             raise CompilationError("invalid operand type for unary operator", location)
         return dtype
     if isinstance(expression, Binary):
-        if expression.operator not in {
-            "+",
-            "-",
-            "*",
-            "/",
-            "==",
-            "/=",
-            "<",
-            "<=",
-            ">",
-            ">=",
-            ".eq.",
-            ".ne.",
-            ".lt.",
-            ".le.",
-            ".gt.",
-            ".ge.",
-            ".and.",
-            ".or.",
-            ".eqv.",
-            ".neqv.",
-        }:
+        if expression.operator not in BINARY_OPERATORS:
             raise CompilationError("unsupported binary operator " + expression.operator, location)
         left, right = _expression_type(expression.left, location), _expression_type(expression.right, location)
-        logical = expression.operator in {".and.", ".or.", ".eqv.", ".neqv."}
+        logical = expression.operator in LOGICAL_OPERATORS
         if any((dtype is ScalarType.LOGICAL) != logical for dtype in (left, right)):
             raise CompilationError("invalid operand types for operator " + expression.operator, location)
-        if expression.operator not in {"+", "-", "*", "/"}:
+        if expression.operator not in ARITHMETIC_OPERATORS:
             return ScalarType.LOGICAL
         return (
             ScalarType.REAL

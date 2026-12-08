@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
 
+from compiler.analysis.effects import header_reads
 from compiler.ir import (
     Assignment,
     Block,
@@ -83,7 +84,7 @@ def _statement(
 
 def _loop(loop: Loop, live: frozenset[Symbol]) -> tuple[Loop | None, frozenset[Symbol]]:
     """The loop without its dead assignments, None where nothing is left of it, and what is read before it."""
-    header = frozenset().union(*(referenced_symbols(expression) for expression in loop.header_expressions()))
+    header = header_reads(loop)
     # What the body reads before it assigns it in one iteration may be what it assigned in the last.
     after = live | {loop.iterator}
     carried = frozenset[Symbol]()

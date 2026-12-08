@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from .nodes import Assignment, Block, Expr, Loop, SourceLocation, Symbol
@@ -97,6 +98,21 @@ class ConditionalRegion:
 class ExecutionPlan:
     steps: tuple[HostBlock | ParallelRegion | ConditionalRegion, ...]
     reports: tuple[str, ...] = ()
+
+    def map_regions(self, change: Callable[[ParallelRegion], tuple[ParallelRegion, Iterable[str]]]) -> ExecutionPlan:
+        """The plan with each region, those in its conditions too, as ``change`` makes it; what ``change`` says
+        of a region goes to the reports of the plan that holds the region."""
+        steps: list[HostBlock | ParallelRegion | ConditionalRegion] = []
+        reports = list(self.reports)
+        for step in self.steps:
+            if isinstance(step, ConditionalRegion):
+                step = replace(step, then_plan=step.then_plan.map_regions(change),
+                               else_plan=step.else_plan.map_regions(change))
+            elif isinstance(step, ParallelRegion):
+                step, notes = change(step)
+                reports.extend(notes)
+            steps.append(step)
+        return replace(self, steps=tuple(steps), reports=tuple(reports))
 
     @property
     def regions(self) -> tuple[ParallelRegion, ...]:

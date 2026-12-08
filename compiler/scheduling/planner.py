@@ -6,14 +6,10 @@ from collections.abc import Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from compiler.analysis.semantics import constant_integer
 from compiler.ir import (
     ArrayAccess,
     Assignment,
     Binary,
-    ConditionalRegion,
-    If,
-    Loop,
     ParallelRegion,
     Reference,
     RegionSchedule,
@@ -21,10 +17,12 @@ from compiler.ir import (
     referenced_symbols,
     walk_expr,
 )
+from compiler.ir.integers import constant_integer
+from compiler.ir.nodes import read_expressions, walk_statements
 
 if TYPE_CHECKING:
     from compiler.driver.options import CompilerOptions
-    from compiler.ir import Block, ExecutionPlan, Expr, FunctionIR, HostBlock, Symbol
+    from compiler.ir import Block, ExecutionPlan, Expr, Symbol
 
 
 def _coefficient(expression: Expr, iterator: Symbol) -> int | None:
@@ -56,21 +54,12 @@ def _coefficient(expression: Expr, iterator: Symbol) -> int | None:
 
 
 def _accesses(block: Block) -> Iterator[tuple[ArrayAccess, int]]:
-    for statement in block.statements:
-        if isinstance(statement, Assignment):
-            if isinstance(statement.target, ArrayAccess):
-                yield statement.target, 2
-                for subscript in statement.target.indices:
-                    yield from ((node, 1) for node in walk_expr(subscript) if isinstance(node, ArrayAccess))
-            yield from ((node, 1) for node in walk_expr(statement.value) if isinstance(node, ArrayAccess))
-        elif isinstance(statement, If):
-            yield from ((node, 1) for node in walk_expr(statement.condition) if isinstance(node, ArrayAccess))
-            yield from _accesses(statement.then_body)
-            yield from _accesses(statement.else_body)
-        elif isinstance(statement, Loop):
-            for expression in statement.header_expressions():
-                yield from ((node, 1) for node in walk_expr(expression) if isinstance(node, ArrayAccess))
-            yield from _accesses(statement.body)
+    """Every array access of the block with its weight: a written element counts twice, a read one once."""
+    for statement in walk_statements(block):
+        if isinstance(statement, Assignment) and isinstance(statement.target, ArrayAccess):
+            yield statement.target, 2
+        yield from ((node, 1) for expression in read_expressions(statement) for node in walk_expr(expression)
+                    if isinstance(node, ArrayAccess))
 
 
 def _axis_scores(region: ParallelRegion) -> tuple[tuple[int, ...], ...]:
@@ -90,28 +79,16 @@ def _axis_scores(region: ParallelRegion) -> tuple[tuple[int, ...], ...]:
     return tuple(scores)
 
 
-def schedule_plan(function: FunctionIR, plan: ExecutionPlan, *, options: CompilerOptions) -> ExecutionPlan:
+def schedule_plan(plan: ExecutionPlan, *, options: CompilerOptions) -> ExecutionPlan:
     """Attach schedules without changing source loops or their bound evaluation order."""
-    def schedule(current: ExecutionPlan) -> ExecutionPlan:
-        steps: list[HostBlock | ParallelRegion | ConditionalRegion] = []
-        reports = list(current.reports)
-        for step in current.steps:
-            if isinstance(step, ConditionalRegion):
-                steps.append(replace(step, then_plan=schedule(step.then_plan), else_plan=schedule(step.else_plan)))
-                continue
-            if not isinstance(step, ParallelRegion):
-                steps.append(step)
-                continue
-            scores = _axis_scores(step)
-            axes = tuple(reversed(range(len(step.loops))))
-            if options.resolved_schedule == "auto":
-                axes = tuple(sorted(axes, key=lambda axis: (scores[axis], axis), reverse=True))
-            steps.append(replace(step, schedule=RegionSchedule(axes)))
-            order = ",".join(step.loops[axis].iterator.name for axis in axes)
-            reports.append(
-                f"region {step.id}: {options.resolved_schedule} schedule fastest-first [{order}], "
-                f"locality scores={scores}, tiles=none"
-            )
-        return replace(current, steps=tuple(steps), reports=tuple(reports))
+    def schedule(region: ParallelRegion) -> tuple[ParallelRegion, tuple[str]]:
+        scores = _axis_scores(region)
+        axes = tuple(reversed(range(len(region.loops))))
+        if options.resolved_schedule == "auto":
+            axes = tuple(sorted(axes, key=lambda axis: (scores[axis], axis), reverse=True))
+        order = ",".join(region.loops[axis].iterator.name for axis in axes)
+        report = (f"region {region.id}: {options.resolved_schedule} schedule fastest-first [{order}], "
+                  f"locality scores={scores}, tiles=none")
+        return replace(region, schedule=RegionSchedule(axes)), (report,)
 
-    return schedule(plan)
+    return plan.map_regions(schedule)

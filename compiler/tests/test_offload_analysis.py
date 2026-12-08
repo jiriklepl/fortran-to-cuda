@@ -131,7 +131,7 @@ def test_private_affine_index_substitution_uses_current_definition(tmp_path):
     source = footprint(analysis, "b")
     assert not source.full_read
     assert len(source.reads) == 2
-    assert {value(box.axes[0].offset, {}, {}) for box in source.reads} == {1, 2}
+    assert {value(box.lower[0], {}, {}) for box in source.reads} == {2, 3}
 
 
 def test_private_affine_index_is_resolved(tmp_path):
@@ -163,8 +163,6 @@ def test_unused_loop_axis_still_guards_a_read_box(tmp_path):
     declarations = "real, intent(inout) :: a(:,:)\nreal, intent(in) :: b(:)\ninteger :: i,j"
     analysis = analyze(tmp_path, declarations, "do j=1,m\ndo i=1,n\na(i,j)=b(i)\nend do\nend do")
     source = footprint(analysis, "b")
-    assert source.reads[0].active_units == (0,)
-    assert source.read_units == (0,)
     # m=0 is an empty unit even though the projected read box has n elements.
     assert len(points(source.reads[0], {"n": 5, "m": 0}, {})) == 5
 

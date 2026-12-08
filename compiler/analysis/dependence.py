@@ -7,7 +7,7 @@ for proving independence; no value-based dependence removal or scheduling is don
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import reduce
@@ -40,24 +40,11 @@ from compiler.ir import (
     statement_reads,
     walk_expr,
 )
-from compiler.ir.integers import constant_integer, fits_integer
+from compiler.ir.integers import constant_integer, fits_integer, integer_of
+from compiler.ir.nodes import ARITHMETIC_OPERATORS, walk_statements
 
-from .effects import (
-    all_loops as _all_loops,
-)
-from .effects import (
-    assignments as _assignments,
-)
-from .effects import (
-    header_reads as _header_reads,
-)
-from .effects import (
-    mapped_prefix as _mapped_prefix,
-)
-from .effects import (
-    upward_reads as _upward_reads,
-)
-from .proof import ParallelizationError, ParallelProof
+from . import effects
+from .proof import ParallelizationError
 
 # The first letters of the names in the relations of a region: of the axis of a loop and of the term that orders
 # its iterations, of an event, of an array, and of a subscript that is not known.
@@ -102,28 +89,26 @@ class Affine:
 
 
 def affine_expression(
-    expression: Expr,
-    environment: Mapping[Symbol, Affine],
-    iterators: Mapping[Symbol, Affine],
-    location: SourceLocation,
-) -> Affine:
-    if isinstance(expression, Literal) and expression.dtype is ScalarType.INTEGER:
-        return Affine(int(expression.value))
+    expression: Expr, environment: Mapping[Symbol, Affine], iterators: Mapping[Symbol, Affine]
+) -> Affine | None:
+    """The value of an integer expression as affine in the parameters and the axes that ``environment`` and
+    ``iterators`` give its scalars; None where it has none."""
+    if isinstance(expression, Literal):
+        return Affine(int(expression.value)) if expression.dtype is ScalarType.INTEGER else None
     if isinstance(expression, Reference):
         if expression.symbol.dtype is not ScalarType.INTEGER or expression.symbol.rank:
-            raise CompilationError("Affine indices and bounds require integer scalar values", location)
-        value = iterators.get(expression.symbol, environment.get(expression.symbol))
-        if value is None:
-            raise CompilationError(f"'{expression.symbol.name}' is not a defined invariant affine integer", location)
-        return value
+            return None
+        return iterators.get(expression.symbol, environment.get(expression.symbol))
     if isinstance(expression, Size):
         return Affine.variable(size_name(expression.symbol, expression.dimension))
     if isinstance(expression, Unary) and expression.operator in {"+", "-"}:
-        value = affine_expression(expression.operand, environment, iterators, location)
-        return value.scale(-1 if expression.operator == "-" else 1)
-    if isinstance(expression, Binary) and expression.operator in {"+", "-", "*", "/"}:
-        left = affine_expression(expression.left, environment, iterators, location)
-        right = affine_expression(expression.right, environment, iterators, location)
+        value = affine_expression(expression.operand, environment, iterators)
+        return None if value is None else value.scale(-1 if expression.operator == "-" else 1)
+    if isinstance(expression, Binary) and expression.operator in ARITHMETIC_OPERATORS:
+        left = affine_expression(expression.left, environment, iterators)
+        right = None if left is None else affine_expression(expression.right, environment, iterators)
+        if left is None or right is None:
+            return None
         if expression.operator == "+":
             return left.add(right)
         if expression.operator == "-":
@@ -136,7 +121,14 @@ def affine_expression(
             return right.scale(left.constant)
         elif not right.terms:
             return left.scale(right.constant)
-    raise CompilationError("Unsupported non-affine array index or loop bound", location)
+    return None
+
+
+def free_affine(expression: Expr) -> Affine | None:
+    """The value of an integer expression as affine in the scalars it reads, each one a parameter of its own;
+    None where it has none."""
+    return affine_expression(
+        expression, {symbol: Affine.variable(value_name(symbol)) for symbol in referenced_symbols(expression)}, {})
 
 
 # The kinds of conflict between two accesses to one element, by which of them comes first.
@@ -212,19 +204,12 @@ class _Fact(NamedTuple):
 @dataclass(frozen=True)
 class _Event:
     origin: Assignment | Loop | If
-    coordinates: tuple[str, ...]
-    conditions: tuple[str, ...]
-    # The constraints of the loops around the event, without those of the branches it is in.
-    extent: tuple[str, ...]
-    order: tuple[str, ...]
-    order_conditions: tuple[str, ...]
+    # The loops and the branches around the event.
+    frame: _Frame
     reads: tuple[ArrayAccess, ...]
     writes: tuple[ArrayAccess, ...]
     environment: dict[Symbol, Affine]
     expressions: dict[Symbol, Expr]
-    active: dict[Symbol, Affine]
-    # What the branches around the event know of the elements of arrays.
-    facts: tuple[_Fact, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -312,10 +297,10 @@ class _AffineRegionModel:
                 relation = "=" if constraint.is_equality() else ">="
                 parts.append("(" + " + ".join([str(constant), *(f"{value}*{name}" for name, value in coefficients)])
                              + f" {relation} 0)")
-                total: Expr = Literal(str(constant), ScalarType.INTEGER)
+                total: Expr = integer_of(constant)
                 for name, value in coefficients:
-                    total = Binary("+", total, Binary("*", Literal(str(value), ScalarType.INTEGER), known[name]))
-                terms.append(Binary("==" if constraint.is_equality() else ">=", total, Literal("0", ScalarType.INTEGER)))
+                    total = Binary("+", total, Binary("*", integer_of(value), known[name]))
+                terms.append(Binary("==" if constraint.is_equality() else ">=", total, integer_of(0)))
             if not terms:
                 return None
             texts.append("(" + " and ".join(parts) + ")")
@@ -329,6 +314,13 @@ class _AffineRegionModel:
         for expression in expressions[1:]:
             condition = Binary(".or.", condition, expression)
         return "(" + " or ".join(texts) + ")", condition
+
+    def same_along(self, axis: int) -> bool:
+        """Whether every two instances that conflict have the same coordinate on the axis of a loop of the
+        prefix: that loop then carries no conflict, whatever loops run inside it."""
+        return all(piece.order_lt(isl.dim_type.in_, axis, isl.dim_type.out, axis).is_empty()
+                   and piece.order_gt(isl.dim_type.in_, axis, isl.dim_type.out, axis).is_empty()
+                   for _kind, relation in self.conflicts for piece in _pieces(relation))
 
     def require_unconditional(self) -> ParallelRegion:
         for kind, relation in self.conflicts:
@@ -390,19 +382,16 @@ def _scope(loop: Loop, live: AbstractSet[Symbol], depth: int) -> _Scope:
     ``live`` are the symbols that the statements after the nest read before
     they assign them: no scalar of the region may be one of them.
     """
-    loops, body = _mapped_prefix(loop)
+    loops, body = effects.mapped_prefix(loop)
     if depth < len(loops):
         # The prefix's inner loops run inside each parallel iteration, in their order.
         loops, body = loops[:depth], loops[depth - 1].body
-    assignments = tuple(_assignments(body))
+    assignments = tuple(effects.assignments(body))
     mapped = {item.iterator for item in loops}
     scalar_writes = {stmt.target.symbol for stmt in assignments if isinstance(stmt.target, Reference)}
-    private = scalar_writes | {item.iterator for item in _all_loops(body)}
+    private = scalar_writes | {item.iterator for item in effects.all_loops(body)}
     if scalar_writes & mapped:
         raise CompilationError("Assignments to induction variables are unsupported", loop.location)
-    for symbol in private:
-        if symbol.parameter:
-            raise CompilationError(f"Cannot privatize dummy argument '{symbol.name}'", loop.location)
     live_out = (private | mapped) & live
     if live_out:
         symbol = min(live_out, key=lambda s: s.id)
@@ -463,8 +452,7 @@ class _Frame:
     def event(self, origin: Assignment | Loop | If, reads: tuple[ArrayAccess, ...],
               writes: tuple[ArrayAccess, ...], scalars: _Scalars) -> _Event:
         """The event of a statement in this frame, with what is known of the scalars before it."""
-        return _Event(origin, self.coordinates, self.conditions, self.extent, self.order, self.order_conditions,
-                      reads, writes, dict(scalars.values), dict(scalars.definitions), dict(self.active), self.facts)
+        return _Event(origin, self, reads, writes, dict(scalars.values), dict(scalars.definitions))
 
 
 @dataclass
@@ -500,7 +488,7 @@ class _Scalars:
         values cannot be modeled as one affine substitution reused for every
         iteration of the loop.
         """
-        carried = block_writes(loop.body) & _upward_reads(loop.body)
+        carried = block_writes(loop.body) & effects.upward_reads(loop.body)
         changing = carried | {loop.iterator}
         return _Scalars(
             {symbol: value for symbol, value in self.values.items() if symbol not in carried},
@@ -521,15 +509,6 @@ class _Access(NamedTuple):
     # Their affine values; None where there is none.
     values: tuple[Affine | None, ...]
     active: Mapping[Symbol, Affine]
-
-
-def _affine_or_none(
-    expression: Expr, values: Mapping[Symbol, Affine], active: Mapping[Symbol, Affine], location: SourceLocation
-) -> Affine | None:
-    try:
-        return affine_expression(expression, values, active, location)
-    except CompilationError:
-        return None
 
 
 def _array_reads(expressions: Iterable[Expr]) -> tuple[ArrayAccess, ...]:
@@ -560,9 +539,11 @@ def _fixed(expression: Expr, start_values: AbstractSet[Symbol]) -> bool:
 
 
 # The relations of an affine predicate, by the operators that state them.
-_RELATIONS = {"==": "=", ".eq.": "=", "/=": "!=", "!=": "!=", ".ne.": "!=",
+_RELATIONS = {"==": "=", ".eq.": "=", "/=": "!=", ".ne.": "!=",
               "<": "<", ".lt.": "<", "<=": "<=", ".le.": "<=",
               ">": ">", ".gt.": ">", ">=": ">=", ".ge.": ">="}
+# The words of ISL for the logical operators of Fortran.
+_CONNECTIVES = {".and.": "and", ".or.": "or"}
 # The relation with its operands swapped, and the one that holds where it fails.
 _REVERSED = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
 _NEGATED = {"=": "!=", "!=": "=", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
@@ -605,40 +586,42 @@ class _EventModel:
                 self.captured.add(symbol)
 
     def affine_or_unknown(
-        self, expression: Expr, values: Mapping[Symbol, Affine], active: Mapping[Symbol, Affine],
-        location: SourceLocation
+        self, expression: Expr, values: Mapping[Symbol, Affine], active: Mapping[Symbol, Affine]
     ) -> Affine | None:
-        value = _affine_or_none(expression, values, active, location)
+        value = affine_expression(expression, values, active)
         if value is not None:
             self.parameters.update(name for name, _ in value.terms if not name.startswith(_AXIS))
         return value
 
     def affine_predicate(
-        self, expression: Expr, values: Mapping[Symbol, Affine], active: Mapping[Symbol, Affine],
-        location: SourceLocation
-    ) -> str:
-        """Exact integer predicates constrain the events in each branch.
+        self, expression: Expr, values: Mapping[Symbol, Affine], active: Mapping[Symbol, Affine]
+    ) -> str | None:
+        """Exact integer predicates constrain the events in each branch; None where the predicate is not one.
 
         Array/real/unknown predicates retain the enclosing domain. Predicate
         reads themselves are always evaluated in that enclosing domain.
         """
-        if isinstance(expression, Unary) and expression.operator.lower() in {".not.", "not"}:
-            return "not (" + self.affine_predicate(expression.operand, values, active, location) + ")"
+        if isinstance(expression, Unary) and expression.operator == ".not.":
+            operand = self.affine_predicate(expression.operand, values, active)
+            return None if operand is None else "not (" + operand + ")"
         if not isinstance(expression, Binary):
-            raise CompilationError("Non-affine predicate", location)
-        operator = expression.operator.lower()
-        if operator in {".and.", "and", ".or.", "or"}:
-            left = self.affine_predicate(expression.left, values, active, location)
-            right = self.affine_predicate(expression.right, values, active, location)
-            return "(" + left + ") " + ("and" if operator in {".and.", "and"} else "or") + " (" + right + ")"
-        relation = _RELATIONS.get(operator)
+            return None
+        if expression.operator in _CONNECTIVES:
+            left = self.affine_predicate(expression.left, values, active)
+            right = None if left is None else self.affine_predicate(expression.right, values, active)
+            if left is None or right is None:
+                return None
+            return "(" + left + ") " + _CONNECTIVES[expression.operator] + " (" + right + ")"
+        relation = _RELATIONS.get(expression.operator)
         if relation is None:
-            raise CompilationError("Non-affine predicate", location)
-        left = affine_expression(expression.left, values, active, location)
-        right = affine_expression(expression.right, values, active, location)
+            return None
+        lower = affine_expression(expression.left, values, active)
+        upper = None if lower is None else affine_expression(expression.right, values, active)
+        if lower is None or upper is None:
+            return None
         self.parameters.update(
-            name for value in (left, right) for name, _ in value.terms if not name.startswith(_AXIS))
-        return "(" + str(left) + ") " + relation + " (" + str(right) + ")"
+            name for value in (lower, upper) for name, _ in value.terms if not name.startswith(_AXIS))
+        return "(" + str(lower) + ") " + relation + " (" + str(upper) + ")"
 
     def axis(self, item: Loop, values: Mapping[Symbol, Affine], active: Mapping[Symbol, Affine],
              is_mapped: bool) -> _Axis:
@@ -654,7 +637,7 @@ class _EventModel:
         axes: list[str] = []
         bounds: list[Affine | None] = []
         for suffix, expression in (("lower", item.lower), ("upper", item.upper), ("step", item.step_expression())):
-            value = self.affine_or_unknown(expression, values, active, item.location)
+            value = self.affine_or_unknown(expression, values, active)
             if value is None and (
                     is_mapped or not (referenced_symbols(expression) & (set(active) | self.scope.private))):
                 name = f"b{self.region_id}_{axis}_{suffix}"
@@ -693,19 +676,11 @@ class _EventModel:
 
     def prefix(self, environment: Mapping[Symbol, Affine]) -> tuple[_Frame, set[Symbol]]:
         """The frame of one parallel iteration, and the loop variables that have their values in it."""
-        loops, mapped = self.scope.loops, self.scope.mapped
         frame = _Frame({})
-        available: set[Symbol] = set()
-        for item in loops:
-            if item is not loops[0] and _header_reads(item) & (mapped - available):
-                raise ParallelizationError("Nonrectangular mapped loop prefix", item.location)
-            for symbol in _header_reads(item):
-                if not symbol.rank and symbol not in self.defined and symbol not in available:
-                    raise CompilationError(f"Scalar '{symbol.name}' is read before definition", item.location)
-            self.captured.update(_header_reads(item))
+        for item in self.scope.loops:
+            self.captured.update(effects.header_reads(item))
             frame = frame.inside(item.iterator, self.axis(item, environment, frame.active, True))
-            available.add(item.iterator)
-        return frame, available
+        return frame, {item.iterator for item in self.scope.loops}
 
     def visit(self, block: Block, scalars: _Scalars, frame: _Frame) -> set[Symbol]:
         """Add the events of the block's statements; return the scalars that have a value after it."""
@@ -736,18 +711,15 @@ class _EventModel:
         scalars.drop_readers({symbol})
         scalars.definitions[symbol] = resolved
         if symbol.dtype is ScalarType.INTEGER:
-            value = self.affine_or_unknown(statement.value, scalars.values, frame.active, statement.location)
+            value = self.affine_or_unknown(statement.value, scalars.values, frame.active)
             if value is None:
                 scalars.values.pop(symbol, None)
             else:
                 scalars.values[symbol] = value
 
     def _branch(self, statement: If, scalars: _Scalars, frame: _Frame) -> None:
-        try:
-            predicate = self.affine_predicate(statement.condition, scalars.values, frame.active, statement.location)
-        except CompilationError:
-            predicate = None
-            self.conservative = True
+        predicate = self.affine_predicate(statement.condition, scalars.values, frame.active)
+        self.conservative |= predicate is None
         self.check_reads(referenced_symbols(statement.condition), scalars.available, statement.location)
         predicate_reads = _array_reads((statement.condition,))
         if predicate_reads:
@@ -755,30 +727,28 @@ class _EventModel:
         then_frame = frame.at("1").where(None if predicate is None else f"({predicate})")
         else_frame = frame.at("2").where(None if predicate is None else f"not ({predicate})")
         then_available = self.visit(
-            statement.then_body, scalars, then_frame.knowing(self.facts(statement.condition, True, scalars, frame, statement.location)))
+            statement.then_body, scalars, then_frame.knowing(self.facts(statement.condition, True, scalars, frame)))
         else_available = self.visit(
-            statement.else_body, scalars, else_frame.knowing(self.facts(statement.condition, False, scalars, frame, statement.location)))
+            statement.else_body, scalars, else_frame.knowing(self.facts(statement.condition, False, scalars, frame)))
         scalars.available.update(then_available & else_available)
         # Branch-local values cannot be substituted after the join.
         scalars.forget(block_writes(statement.then_body) | block_writes(statement.else_body))
 
-    def facts(self, condition: Expr, holds: bool, scalars: _Scalars, frame: _Frame,
-              location: SourceLocation) -> list[_Fact]:
+    def facts(self, condition: Expr, holds: bool, scalars: _Scalars, frame: _Frame) -> list[_Fact]:
         """What the condition says of elements of integer arrays where it ``holds``, or where it does not.
 
         A comparison of an element with an integer constant bounds the element's
         value. Where a conjunction holds, each of its terms does; where a
         disjunction fails, each of its terms fails. Other conditions say nothing.
         """
-        if isinstance(condition, Unary) and condition.operator.lower() in {".not.", "not"}:
-            return self.facts(condition.operand, not holds, scalars, frame, location)
+        if isinstance(condition, Unary) and condition.operator == ".not.":
+            return self.facts(condition.operand, not holds, scalars, frame)
         if not isinstance(condition, Binary):
             return []
-        operator = condition.operator.lower()
-        if operator in ({".and.", "and"} if holds else {".or.", "or"}):
-            return [*self.facts(condition.left, holds, scalars, frame, location),
-                    *self.facts(condition.right, holds, scalars, frame, location)]
-        relation = _RELATIONS.get(operator)
+        if condition.operator == (".and." if holds else ".or."):
+            return [*self.facts(condition.left, holds, scalars, frame),
+                    *self.facts(condition.right, holds, scalars, frame)]
+        relation = _RELATIONS.get(condition.operator)
         if relation is None:
             return []
         element, other = condition.left, condition.right
@@ -797,14 +767,13 @@ class _EventModel:
             relation = _NEGATED[relation]
         bounds = {"=": (value, value), "<": (None, value - 1), "<=": (None, value),
                   ">": (value + 1, None), ">=": (value, None)}.get(relation)
-        subscripts = tuple(_affine_or_none(index, scalars.values, frame.active, location)
-                           for index in element.indices)
+        subscripts = tuple(affine_expression(index, scalars.values, frame.active) for index in element.indices)
         if bounds is None or any(item is None for item in subscripts):
             return []
         return [_Fact(element.symbol, tuple(item for item in subscripts if item is not None), *bounds)]
 
     def _loop(self, statement: Loop, scalars: _Scalars, frame: _Frame) -> None:
-        self.check_reads(_header_reads(statement), scalars.available, statement.location)
+        self.check_reads(effects.header_reads(statement), scalars.available, statement.location)
         reads = _array_reads(statement.header_expressions())
         if reads:
             self.events.append(frame.at("0").event(statement, reads, (), scalars))
@@ -824,12 +793,11 @@ class _EventModel:
         """
         result: list[_Access] = []
         for index, event in enumerate(self.events):
-            active, location = event.active, event.origin.location
+            active = event.frame.active
             for kind, accesses in (("read", event.reads), ("write", event.writes)):
                 for access in accesses:
                     resolved = tuple(resolve_definitions(expr, event.expressions) for expr in access.indices)
-                    values = tuple(self.affine_or_unknown(expr, event.environment, active, location)
-                                   for expr in access.indices)
+                    values = tuple(self.affine_or_unknown(expr, event.environment, active) for expr in access.indices)
                     values = tuple(
                         value if value is not None or not _fixed(expression, start_values)
                         else self._unknown_value(expression)
@@ -839,7 +807,7 @@ class _EventModel:
                     # before constructing any ISL spaces.
                     for expression in resolved:
                         for node in walk_expr(expression):
-                            self.affine_or_unknown(node, event.environment, active, location)
+                            self.affine_or_unknown(node, event.environment, active)
                     result.append(_Access(index, kind, access.symbol, resolved, values, active))
         return result
 
@@ -868,23 +836,23 @@ class _Space:
                    tuple(f"{name} >= 0" for name in names if name.startswith(_SIZE)), tuple(assume), tuple(events))
 
     def domain(self, event: _Event) -> str:
-        return " and ".join((*event.conditions, *self.sizes, *self.assume)) or "true"
+        return " and ".join((*event.frame.conditions, *self.sizes, *self.assume)) or "true"
 
     def instance(self, index: int) -> str:
-        return f"{_EVENT}{index}[{','.join(self.events[index].coordinates)}]"
+        return f"{_EVENT}{index}[{','.join(self.events[index].frame.coordinates)}]"
 
     def union_map(self, parts: Iterable[str]) -> isl.UnionMap:
         return isl.UnionMap.read_from_str(isl.DEFAULT_CONTEXT, self.prefix + "{ " + "; ".join(parts) + " }")
 
     def points(self, index: int, constraint: str) -> isl.Set:
         """The points in the coordinates of the event at ``index`` that satisfy the constraint."""
-        coordinates = ",".join(self.events[index].coordinates)
+        coordinates = ",".join(self.events[index].frame.coordinates)
         return isl.Set.read_from_str(
             isl.DEFAULT_CONTEXT, self.prefix + "{ [" + coordinates + "] : " + constraint + " }")
 
     def runs(self, index: int) -> isl.Set:
         """The instances of an event that the loops around it run, whatever the branches it is in decide."""
-        constraint = " and ".join((*self.events[index].extent, *self.sizes)) or "true"
+        constraint = " and ".join((*self.events[index].frame.extent, *self.sizes)) or "true"
         return isl.Set.read_from_str(
             isl.DEFAULT_CONTEXT, self.prefix + "{ " + self.instance(index) + " : " + constraint + " }")
 
@@ -932,7 +900,7 @@ class _SignedAxis(NamedTuple):
 def _signed_axis(operand: Expr, access: _Access, space: _Space) -> _SignedAxis | None:
     """The axis that the operand follows in the access's event, if it is affine in exactly one."""
     event = space.events[access.event]
-    value = _affine_or_none(operand, event.environment, access.active, event.origin.location)
+    value = affine_expression(operand, event.environment, access.active)
     if value is None:
         return None
     axes = [name for name, _coefficient in value.terms if name.startswith(_AXIS)]
@@ -961,12 +929,12 @@ def _certified_tuples(
         by_symbol.setdefault(access.symbol, []).append(access)
     certified: dict[Symbol, list[tuple[Expr, ...]]] = {}
     for symbol, entries in by_symbol.items():
-        coordinates = events[entries[0].event].coordinates
+        coordinates = events[entries[0].event].frame.coordinates
         if (symbol.name.lower() in injective and coordinates
                 and all(any(value is None for value in entry.values)
                         and any(isinstance(node, ArrayAccess) for expression in entry.subscripts
                                 for node in walk_expr(expression))
-                        and events[entry.event].coordinates == coordinates for entry in entries)):
+                        and events[entry.event].frame.coordinates == coordinates for entry in entries)):
             tuples: list[tuple[Expr, ...]] = []
             for entry in entries:
                 if entry.subscripts not in tuples:
@@ -1014,7 +982,7 @@ def _facts_of(access: _Access, events: Sequence[_Event]) -> list[tuple[_Fact, tu
     if any(value is None for value in values):
         return []
     found: list[tuple[_Fact, tuple[Affine, ...]]] = []
-    for fact in events[access.event].facts:
+    for fact in events[access.event].frame.facts:
         if fact.mask.rank != len(values):
             continue
         offset = tuple(subscript.add(value.scale(-1)) for subscript, value in zip(
@@ -1044,7 +1012,7 @@ def _access_relation(
         if symbol in certified:
             # The coordinates and the tuple stand for the element; they are not its physical position.
             conservative = True
-            outputs = [*event.coordinates, str(certified[symbol].index(access.subscripts))]
+            outputs = [*event.frame.coordinates, str(certified[symbol].index(access.subscripts))]
         else:
             outputs = []
             for dimension, value in enumerate(access.values):
@@ -1068,13 +1036,14 @@ def _access_relation(
 
 def _schedule(space: _Space) -> isl.UnionMap:
     """When each instance of each event runs, as a point of one time that orders them all."""
-    width = max((len(event.order) for event in space.events), default=0)
-    return space.union_map(
-        f"{space.instance(index)} -> T[{','.join((*event.order, *('0' for _ in range(width - len(event.order)))))}]"
-        f" : {space.domain(event)}"
-        + (" and " + " and ".join(event.order_conditions) if event.order_conditions else "")
-        for index, event in enumerate(space.events)
-    )
+    width = max((len(event.frame.order) for event in space.events), default=0)
+    parts: list[str] = []
+    for index, event in enumerate(space.events):
+        order, conditions = event.frame.order, event.frame.order_conditions
+        time = ",".join((*order, *("0",) * (width - len(order))))
+        parts.append(f"{space.instance(index)} -> T[{time}] : {space.domain(event)}"
+                     + (" and " + " and ".join(conditions) if conditions else ""))
+    return space.union_map(parts)
 
 
 def _start_values(environment: Mapping[Symbol, Affine]) -> set[Symbol]:
@@ -1119,11 +1088,7 @@ def _region_model(
         *(str(conflicts[kind]) for kind in CONFLICT_KINDS),
         conservative=model.conservative or reads_wider or writes_wider,
     )
-    read_arrays = {access.symbol for event in model.events for access in event.reads}
-    read_arrays.update(
-        access.symbol for item in scope.loops
-        for access in _array_reads(item.header_expressions()))
-    write_arrays = {access.symbol for event in model.events for access in event.writes}
+    read_arrays, write_arrays = effects.array_effects(Block((loop,)))
     region = ParallelRegion(
         region_id,
         scope.loops,
@@ -1132,37 +1097,34 @@ def _region_model(
         tuple(sorted(model.captured - scope.private - scope.mapped, key=lambda s: s.id)),
         report,
         scope.body,
-        tuple(sorted(read_arrays, key=lambda s: s.id)),
-        tuple(sorted(write_arrays, key=lambda s: s.id)),
+        read_arrays,
+        write_arrays,
     )
     known = (*((value_name(symbol), Reference(symbol)) for symbol in sorted(start_values, key=lambda s: s.id)),
              *((name, expression) for expression, name in model.unknown.items()))
     return _AffineRegionModel(region, space.events, parallel, tuple(conflicts.items()), known, space)
 
 
-def _mapping(
-    region_id: int,
+def _region_under_condition(
+    model: _AffineRegionModel,
     loop: Loop,
     environment: Mapping[Symbol, Affine],
     defined: AbstractSet[Symbol],
     live: AbstractSet[Symbol],
     injective: AbstractSet[str],
-    depth: int,
-    conditional: bool,
 ) -> ParallelRegion:
-    """The region whose parallel iterations are those of ``depth`` loops of the prefix, if ``conditional`` also
-    under a condition on its starting values."""
-    model = _region_model(region_id, loop, environment, defined, live, injective=injective, depth=depth)
+    """The region of the model of the loop's whole prefix where its iterations are independent, else where they
+    are under a condition on its starting values."""
     try:
         return model.require_unconditional()
     except ParallelizationError as error:
-        condition = model.independence_condition() if conditional else None
+        condition = model.independence_condition()
         if condition is None:
             raise
         text, expression = condition
         try:
-            region = _region_model(region_id, loop, environment, defined, live, injective=injective,
-                                   assume=(text,), depth=depth).require_unconditional()
+            region = _region_model(model.region.id, loop, environment, defined, live, injective=injective,
+                                   assume=(text,), depth=len(model.region.loops)).require_unconditional()
         except ParallelizationError:
             raise error from None
         return replace(region, assumptions=(expression,))
@@ -1181,18 +1143,20 @@ def _interchanged(loops: Sequence[Loop], body: Block, outer: Sequence[int]) -> L
     for index in reversed(order):
         nest = replace(loops[index], body=body)
         body = Block((nest,))
-    return nest if nest is not None and len(_mapped_prefix(nest)[0]) == len(loops) else None
+    return nest if nest is not None and len(effects.mapped_prefix(nest)[0]) == len(loops) else None
 
 
-def _region(
+def prove_region(
     region_id: int,
     loop: Loop,
     environment: Mapping[Symbol, Affine],
     defined: AbstractSet[Symbol],
     later: Block,
+    *,
     injective: AbstractSet[str] = frozenset(),
 ) -> ParallelRegion:
-    """The region when its iterations are independent, if need be under a condition on its starting values.
+    """The region when its iterations are independent, if need be under a condition on its starting values;
+    where they are not, ParallelizationError with the evidence. The nest has passed semantic validation.
 
     Its parallel iterations are those of the loops of the nest's perfect
     prefix. Where they are not independent, those of some of the loops may
@@ -1213,26 +1177,24 @@ def _region(
     scalars are: a condition would mostly say that the other loops are too
     short to conflict, which a condition on the whole prefix already leaves
     out. What fails is reported for the whole prefix.
+
+    ``injective`` names arrays whose subscript tuple the caller guarantees to
+    address a different element in every iteration of a nest that uses it.
     """
-    loops, body = _mapped_prefix(loop)
-    live = _upward_reads(later)
+    loops, body = effects.mapped_prefix(loop)
+    live = effects.upward_reads(later)
+    model = _region_model(region_id, loop, environment, defined, live, injective=injective, depth=len(loops))
     try:
-        return _mapping(region_id, loop, environment, defined, live, injective, len(loops), True)
+        return _region_under_condition(model, loop, environment, defined, live, injective)
     except ParallelizationError as error:
         failure = error
     if len(loops) == 1:
         # The one loop alone is the whole prefix, which has just failed.
         raise failure
-    free: list[int] = []
-    for index in range(len(loops)):
-        alone = _interchanged(loops, body, (index,))
-        if alone is None:
-            continue
-        try:
-            _mapping(region_id, alone, environment, defined, live, injective, 1, False)
-        except ParallelizationError:
-            continue
-        free.append(index)
+    # A loop outside the others pairs the same instances as the prefix does, in another order: its iterations are
+    # independent where no two instances that conflict differ along its axis.
+    free = [index for index in range(len(loops))
+            if model.same_along(index) and _interchanged(loops, body, (index,)) is not None]
     if not free or (free[0] and len(free) < len(loops) - 1):
         raise failure
     # Loops that are each independent with the others inside are independent together: no two
@@ -1241,49 +1203,10 @@ def _region(
     if nest is None:
         raise failure
     try:
-        return _mapping(region_id, nest, environment, defined, live, injective, len(free), False)
+        return _region_model(region_id, nest, environment, defined, live, injective=injective,
+                             depth=len(free)).require_unconditional()
     except ParallelizationError:
         raise failure from None
-
-
-def prove_region(
-    region_id: int,
-    loop: Loop,
-    environment: Mapping[Symbol, Affine],
-    defined: AbstractSet[Symbol],
-    later: Block,
-    *,
-    injective: AbstractSet[str] = frozenset(),
-) -> ParallelProof:
-    """Query legality after semantic validation; carry failure evidence as data.
-
-    ``injective`` names arrays whose subscript tuple the caller guarantees to
-    address a different element in every iteration of a nest that uses it.
-    """
-    try:
-        return ParallelProof(region=_region(region_id, loop, environment, defined, later, injective))
-    except ParallelizationError as error:
-        return ParallelProof(failure=error.failure)
-
-
-def _statements_in(statement: Assignment | Loop | If) -> Iterator[Assignment | Loop | If]:
-    """The statement and every statement inside it."""
-    yield statement
-    if isinstance(statement, Loop):
-        bodies: tuple[Block, ...] = (statement.body,)
-    elif isinstance(statement, If):
-        bodies = (statement.then_body, statement.else_body)
-    else:
-        bodies = ()
-    for body in bodies:
-        for inner in body.statements:
-            yield from _statements_in(inner)
-
-
-def _header_values(loop: Loop) -> frozenset[Symbol]:
-    """The variables whose values the loop's header reads: not the arrays of which it takes an extent alone."""
-    return frozenset(node.symbol for expression in loop.header_expressions() for node in walk_expr(expression)
-                     if isinstance(node, (Reference, ArrayAccess)))
 
 
 def _cuts(count: int, joined: Iterable[tuple[int, int]]) -> set[int]:
@@ -1314,7 +1237,7 @@ def _scalar_parts(statements: Sequence[Assignment | Loop | If], cuts: set[int], 
         parts = _split(statements, cuts)
         blocks = [Block(tuple(statements[first:last + 1])) for first, last in parts]
         writes = [{symbol for symbol in block_writes(block) if not symbol.rank} for block in blocks]
-        reads = [{symbol for symbol in _upward_reads(block) if not symbol.rank} for block in blocks]
+        reads = [{symbol for symbol in effects.upward_reads(block) if not symbol.rank} for block in blocks]
         joined: list[tuple[int, int]] = []
         for symbol in set().union(*writes):
             writers = [index for index, written in enumerate(writes) if symbol in written]
@@ -1357,20 +1280,35 @@ def distribution(
     would read the header anew. No sum is reordered: what touches an element
     keeps its order, whatever part does it.
     """
-    body = _distributed_inner(loop, environment, defined, later, injective)
-    parts = _parts(replace(loop, body=body) if body is not None else loop, environment, defined, later, injective)
+    models: dict[int, _Places | None] = {}
+
+    def model_of(nest: Loop) -> _Places | None:
+        """The model of the nest and the places of its statements, worked out once for each nest."""
+        if id(nest) not in models:
+            models[id(nest)] = _model_and_places(nest, environment, defined, injective)
+        return models[id(nest)]
+
+    body = _distributed_inner(loop, later, model_of)
+    parts = _parts(replace(loop, body=body) if body is not None else loop, later, model_of)
     if parts is not None:
         return tuple(replace(loop, body=part) for part in parts)
     return (replace(loop, body=body),) if body is not None else None
 
 
+class _Places(NamedTuple):
+    """The model of a loop that runs its iterations in parallel, without what follows it, and per statement in
+    its body the index of the statement of the body it stands in and, inside a loop of the body, of the statement
+    of that loop's body."""
+
+    model: _AffineRegionModel
+    places: dict[int, tuple[int, int | None]]
+
+
 def _model_and_places(
     loop: Loop, environment: Mapping[Symbol, Affine], defined: AbstractSet[Symbol], injective: AbstractSet[str]
-) -> tuple[_AffineRegionModel, dict[int, tuple[int, int | None]]] | None:
-    """The model of the loop that runs its iterations in parallel, without what follows it, and per statement in
-    its body the index of the statement of the body it stands in and, inside a loop of the body, of the statement
-    of that loop's body. None where there is no model."""
-    if not loop.body.statements or block_writes(loop.body) & _header_values(loop):
+) -> _Places | None:
+    """The model of the loop and the places of the statements of its body; None where there is no model."""
+    if not loop.body.statements or block_writes(loop.body) & effects.header_values(loop):
         return None
     try:
         model = _region_model(-1, loop, environment, defined, frozenset(), injective=injective, depth=1)
@@ -1378,13 +1316,13 @@ def _model_and_places(
         return None
     places: dict[int, tuple[int, int | None]] = {}
     for index, statement in enumerate(loop.body.statements):
-        for node in _statements_in(statement):
+        for node in walk_statements(Block((statement,))):
             places[id(node)] = (index, None)
         if isinstance(statement, Loop):
             for inner, part in enumerate(statement.body.statements):
-                for node in _statements_in(part):
+                for node in walk_statements(Block((part,))):
                     places[id(node)] = (index, inner)
-    return model, places
+    return _Places(model, places)
 
 
 def _conflicting(model: _AffineRegionModel) -> Iterator[tuple[_Event, _Event, bool]]:
@@ -1398,44 +1336,33 @@ def _conflicting(model: _AffineRegionModel) -> Iterator[tuple[_Event, _Event, bo
             yield source, sink, not together.is_empty()
 
 
-def _parts(
-    loop: Loop,
-    environment: Mapping[Symbol, Affine],
-    defined: AbstractSet[Symbol],
-    later: Block,
-    injective: AbstractSet[str],
-) -> list[Block] | None:
+def _parts(loop: Loop, later: Block, model_of: Callable[[Loop], _Places | None]) -> list[Block] | None:
     """The parts of the loop's body, where there are two or more."""
     statements = loop.body.statements
     if len(statements) < 2:
         return None
-    found = _model_and_places(loop, environment, defined, injective)
+    found = model_of(loop)
     if found is None:
         return None
     model, places = found
     joined = [(places[id(sink.origin)][0], places[id(source.origin)][0])
               for source, sink, _together in _conflicting(model)
               if places[id(source.origin)][0] > places[id(sink.origin)][0]]
-    cuts = _scalar_parts(statements, _cuts(len(statements), joined), _upward_reads(later))
+    cuts = _scalar_parts(statements, _cuts(len(statements), joined), effects.upward_reads(later))
     if not cuts:
         return None
     return [Block(tuple(statements[first:last + 1])) for first, last in _split(statements, cuts)]
 
 
-def _distributed_inner(
-    loop: Loop,
-    environment: Mapping[Symbol, Affine],
-    defined: AbstractSet[Symbol],
-    later: Block,
-    injective: AbstractSet[str],
-) -> Block | None:
+def _distributed_inner(loop: Loop, later: Block, model_of: Callable[[Loop], _Places | None]) -> Block | None:
     """The loop's body with each loop of it split in one iteration of the loop; None where none is."""
     statements = loop.body.statements
     splittable = [index for index, statement in enumerate(statements) if isinstance(statement, Loop)
-                  and len(statement.body.statements) > 1 and not block_writes(statement.body) & _header_values(statement)]
+                  and len(statement.body.statements) > 1
+                  and not block_writes(statement.body) & effects.header_values(statement)]
     if not splittable:
         return None
-    found = _model_and_places(loop, environment, defined, injective)
+    found = model_of(loop)
     if found is None:
         return None
     model, places = found
@@ -1455,7 +1382,7 @@ def _distributed_inner(
         # What reads a scalar of this loop after it: the other statements of the body, its next iteration among
         # them, the header, and what follows the loop.
         others = Block(tuple(item for position, item in enumerate(statements) if position != index))
-        outside = block_reads(others) | _header_reads(loop) | _upward_reads(later)
+        outside = block_reads(others) | effects.header_reads(loop) | effects.upward_reads(later)
         cuts = _scalar_parts(inner, _cuts(len(inner), joined[index]), outside)
         if not cuts:
             rewritten.append(statement)

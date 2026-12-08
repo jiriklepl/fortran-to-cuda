@@ -13,5 +13,5 @@ def prepare_function(
     function: FunctionIR, *, options: CompilerOptions = DEFAULT_OPTIONS
 ) -> tuple[FunctionIR, ExecutionPlan]:
     function, plan = optimize_function(function, options=options)
-    plan = schedule_plan(function, plan, options=options)
+    plan = schedule_plan(plan, options=options)
     return function, plan_addressing(plan, options=options)

@@ -68,7 +68,7 @@ def _launch(region: ParallelRegion) -> list[str]:
 
 def _scheduled(rank: int = 2, **kwargs) -> tuple[FunctionIR, ExecutionPlan]:
     function, plan = _example(rank)
-    return function, schedule_plan(function, plan, options=CompilerOptions(**kwargs))
+    return function, schedule_plan(plan, options=CompilerOptions(**kwargs))
 
 
 def test_auto_schedule_favors_fortran_contiguity_and_source_option_preserves_order() -> None:
@@ -85,8 +85,8 @@ def test_auto_schedule_favors_fortran_contiguity_and_source_option_preserves_ord
 
 
 def test_unscheduled_plan_api_keeps_source_order() -> None:
-    function, plan = _example()
-    scheduled = schedule_plan(function, plan, options=CompilerOptions(schedule="source"))
+    _, plan = _example()
+    scheduled = schedule_plan(plan, options=CompilerOptions(schedule="source"))
     # The shared package records explicit plan provenance. Compare the actual
     # coordinate mapping and launch policy, independently of that metadata.
     assert generate_kernel(plan.regions[0]) == generate_kernel(scheduled.regions[0])
@@ -94,39 +94,39 @@ def test_unscheduled_plan_api_keeps_source_order() -> None:
 
 
 def test_writes_have_twice_the_locality_weight_of_reads() -> None:
-    function, plan = _example()
+    _, plan = _example()
     region = plan.regions[0]
     assignment = region.assignments[0]
     transposed = ArrayAccess(assignment.target.symbol, tuple(reversed(assignment.target.indices)))
     assignment = replace(assignment, value=transposed)
     region = replace(region, assignments=(assignment,), body=Block((assignment,)))
-    scheduled = schedule_plan(function, ExecutionPlan((region,)), options=CompilerOptions())
+    scheduled = schedule_plan(ExecutionPlan((region,)), options=CompilerOptions())
     assert scheduled.regions[0].schedule.axis_order == (0, 1)
     assert "((2, 1), (1, 2))" in scheduled.reports[0]
 
 
 def test_unknown_accesses_and_runtime_strides_receive_no_locality_credit() -> None:
-    function, plan = _example()
+    _, plan = _example()
     region = plan.regions[0]
     assignment = region.assignments[0]
     i, j = assignment.target.indices
     indirect = replace(assignment.target, indices=(Binary("*", i, i), j))
     assignment = replace(assignment, target=indirect)
     region = replace(region, assignments=(assignment,), body=Block((assignment,)))
-    scheduled = schedule_plan(function, ExecutionPlan((region,)), options=CompilerOptions())
+    scheduled = schedule_plan(ExecutionPlan((region,)), options=CompilerOptions())
     assert scheduled.regions[0].schedule.axis_order == (1, 0)
     stride = Symbol(99, "stride", ScalarType.INTEGER, parameter=True)
     region = replace(plan.regions[0], loops=tuple(replace(loop, step=Reference(stride)) for loop in region.loops))
-    scheduled = schedule_plan(function, ExecutionPlan((region,)), options=CompilerOptions())
+    scheduled = schedule_plan(ExecutionPlan((region,)), options=CompilerOptions())
     assert scheduled.regions[0].schedule.axis_order == (1, 0)
 
 
 def test_schedule_handles_conditional_branches_and_mixed_ranks() -> None:
-    function, plan = _example(3)
+    _, plan = _example(3)
     _, branch = _example(1)
     conditional = ConditionalRegion(_integer(1), branch, ExecutionPlan(()), LOCATION)
     nested = ExecutionPlan((*plan.steps, conditional))
-    scheduled = schedule_plan(function, nested, options=CompilerOptions())
+    scheduled = schedule_plan(nested, options=CompilerOptions())
     assert len(scheduled.regions) == 2
     assert scheduled.regions[1].schedule.axis_order == (0,)
 
@@ -162,12 +162,12 @@ def _compile_shared(tmp_path: Path, source: str, *, openmp: bool = False) -> cty
 
 
 def test_constant_integer_division_stride_receives_locality_credit() -> None:
-    function, plan = _example()
+    _, plan = _example()
     region = plan.regions[0]
     region = replace(
         region,
         loops=tuple(replace(loop, step=Binary("/", _integer(4), _integer(4))) for loop in region.loops),
     )
-    scheduled = schedule_plan(function, ExecutionPlan((region,)), options=CompilerOptions())
+    scheduled = schedule_plan(ExecutionPlan((region,)), options=CompilerOptions())
     assert scheduled.regions[0].schedule.axis_order == (0, 1)
     assert "((2, 0), (0, 2))" in scheduled.reports[0]

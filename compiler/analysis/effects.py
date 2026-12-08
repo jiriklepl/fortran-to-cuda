@@ -8,7 +8,6 @@ from compiler.ir import (
     ArrayAccess,
     Assignment,
     Block,
-    Expr,
     If,
     Loop,
     Reference,
@@ -18,31 +17,25 @@ from compiler.ir import (
     statement_reads,
     walk_expr,
 )
+from compiler.ir.nodes import block_read_expressions, walk_statements
 
 
 def header_reads(loop: Loop) -> frozenset[Symbol]:
     return frozenset().union(*(referenced_symbols(expression) for expression in loop.header_expressions()))
 
 
+def header_values(loop: Loop) -> frozenset[Symbol]:
+    """The variables whose values the loop's header reads: not the arrays of which it takes an extent alone."""
+    return frozenset(node.symbol for expression in loop.header_expressions() for node in walk_expr(expression)
+                     if isinstance(node, (Reference, ArrayAccess)))
+
+
 def all_loops(block: Block) -> Iterator[Loop]:
-    for statement in block.statements:
-        if isinstance(statement, Loop):
-            yield statement
-            yield from all_loops(statement.body)
-        elif isinstance(statement, If):
-            yield from all_loops(statement.then_body)
-            yield from all_loops(statement.else_body)
+    return (statement for statement in walk_statements(block) if isinstance(statement, Loop))
 
 
 def assignments(block: Block) -> Iterator[Assignment]:
-    for statement in block.statements:
-        if isinstance(statement, Assignment):
-            yield statement
-        elif isinstance(statement, If):
-            yield from assignments(statement.then_body)
-            yield from assignments(statement.else_body)
-        else:
-            yield from assignments(statement.body)
+    return (statement for statement in walk_statements(block) if isinstance(statement, Assignment))
 
 
 def mapped_prefix(loop: Loop) -> tuple[tuple[Loop, ...], Block]:
@@ -51,13 +44,7 @@ def mapped_prefix(loop: Loop) -> tuple[tuple[Loop, ...], Block]:
     written = block_writes(body)
     while len(body.statements) == 1 and isinstance(body.statements[0], Loop):
         inner = body.statements[0]
-        header_values = frozenset(
-            node.symbol
-            for expression in inner.header_expressions()
-            for node in walk_expr(expression)
-            if isinstance(node, (Reference, ArrayAccess))
-        )
-        if header_values & (written | {item.iterator for item in loops}):
+        if header_values(inner) & (written | {item.iterator for item in loops}):
             break
         loops.append(inner)
         body = inner.body
@@ -101,28 +88,7 @@ def upward_reads(block: Block) -> frozenset[Symbol]:
 
 def array_effects(block: Block) -> tuple[tuple[Symbol, ...], tuple[Symbol, ...]]:
     """Read data, excluding SIZE metadata; writes conservatively union branches."""
-    reads, writes = set[Symbol](), set[Symbol]()
-
-    def add_reads(expression: Expr) -> None:
-        reads.update(node.symbol for node in walk_expr(expression) if isinstance(node, ArrayAccess))
-
-    for statement in block.statements:
-        if isinstance(statement, Assignment):
-            add_reads(statement.value)
-            if isinstance(statement.target, ArrayAccess):
-                writes.add(statement.target.symbol)
-                for index in statement.target.indices:
-                    add_reads(index)
-        elif isinstance(statement, If):
-            add_reads(statement.condition)
-            for body in (statement.then_body, statement.else_body):
-                branch_reads, branch_writes = array_effects(body)
-                reads.update(branch_reads)
-                writes.update(branch_writes)
-        else:
-            for expression in statement.header_expressions():
-                add_reads(expression)
-            body_reads, body_writes = array_effects(statement.body)
-            reads.update(body_reads)
-            writes.update(body_writes)
+    reads = {node.symbol for expression in block_read_expressions(block) for node in walk_expr(expression)
+             if isinstance(node, ArrayAccess)}
+    writes = {statement.target.symbol for statement in assignments(block) if isinstance(statement.target, ArrayAccess)}
     return tuple(sorted(reads, key=lambda s: s.id)), tuple(sorted(writes, key=lambda s: s.id))

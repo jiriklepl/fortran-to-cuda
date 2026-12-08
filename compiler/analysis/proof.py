@@ -1,33 +1,17 @@
-"""Structured parallel-proof outcomes, apart from semantic errors."""
+"""Parallel-proof failures, apart from semantic errors."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
-from compiler.ir import CompilationError, ParallelRegion, SourceLocation
-
-
-@dataclass(frozen=True)
-class ProofFailure:
-    reason: str
-    location: SourceLocation
-    witness: str | None = None
-    conservative: bool = False
+from compiler.ir import CompilationError, SourceLocation
 
 
 class ParallelizationError(CompilationError):
+    """The iterations of a region are not proved independent: ``witness`` names two that conflict, and
+    ``conservative`` says whether the dependence model was wider than the source."""
+
     def __init__(
         self, reason: str, location: SourceLocation, *, witness: str | None = None, conservative: bool = False
     ):
-        self.failure = ProofFailure(reason, location, witness, conservative)
         super().__init__(reason, location)
-
-
-@dataclass(frozen=True)
-class ParallelProof:
-    region: ParallelRegion | None = None
-    failure: ProofFailure | None = None
-
-    @property
-    def proven(self) -> bool:
-        return self.region is not None
+        self.witness = witness
+        self.conservative = conservative

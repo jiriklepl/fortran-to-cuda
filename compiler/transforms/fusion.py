@@ -12,16 +12,15 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields, is_dataclass, replace
 from typing import NamedTuple, overload
 
-from compiler.analysis import Affine, ParallelizationError, affine_expression, build_execution_plan, plan_function
+from compiler.analysis import Affine, ParallelizationError, build_execution_plan, plan_function
+from compiler.analysis.dependence import free_affine
 from compiler.analysis.planning import ProofCache
-from compiler.analysis.semantics import constant_integer
 from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions
 from compiler.ir import (
     ArrayAccess,
     Assignment,
     Binary,
     Block,
-    CompilationError,
     ConditionalRegion,
     ExecutionPlan,
     Expr,
@@ -39,23 +38,22 @@ from compiler.ir import (
     statement_reads,
     walk_expr,
 )
-from compiler.ir.integers import INTEGER_MAX
+from compiler.ir.integers import INTEGER_MAX, constant_integer
 
 from .dead import without_dead_assignments
 
 
 @overload
-def _substitute(value: Block, bindings: Mapping[Symbol, Symbol | Expr]) -> Block: ...
+def _substitute(value: Block, bindings: Mapping[Symbol, Expr]) -> Block: ...
 @overload
-def _substitute(value: object, bindings: Mapping[Symbol, Symbol | Expr]) -> object: ...
-def _substitute(value: object, bindings: Mapping[Symbol, Symbol | Expr]) -> object:
-    """Rename identities or translate reads without putting expressions in declarations."""
+def _substitute(value: object, bindings: Mapping[Symbol, Expr]) -> object: ...
+def _substitute(value: object, bindings: Mapping[Symbol, Expr]) -> object:
+    """Translate the reads of the bound symbols into their expressions; the symbols themselves, as declarations
+    and loop variables name them, stay."""
     if isinstance(value, Reference):
-        mapped = bindings.get(value.symbol)
-        return Reference(mapped) if isinstance(mapped, Symbol) else mapped if mapped is not None else value
+        return bindings.get(value.symbol, value)
     if isinstance(value, Symbol):
-        mapped = bindings.get(value, value)
-        return mapped if isinstance(mapped, Symbol) else value
+        return value
     if isinstance(value, tuple):
         return tuple(_substitute(item, bindings) for item in value)
     if is_dataclass(value) and not isinstance(value, type):
@@ -91,13 +89,12 @@ def _domain_bindings(left: ParallelRegion, right: ParallelRegion) -> dict[Symbol
         # between two distant origins or generalize this to runtime trip counts.
         if stride != 1:
             return None
-        symbols = set[Symbol]().union(*(referenced_symbols(bound) for bound in bounds))
-        environment = {symbol: Affine.variable(f"s{symbol.id}") for symbol in symbols}
-        try:
-            widths = [affine_expression(loop.upper, environment, {}, loop.location).add(
-                affine_expression(loop.lower, environment, {}, loop.location).scale(-1)) for loop in (a, b)]
-        except CompilationError:
-            return None
+        widths: list[Affine] = []
+        for loop in (a, b):
+            upper, lower = free_affine(loop.upper), free_affine(loop.lower)
+            if upper is None or lower is None:
+                return None
+            widths.append(upper.add(lower.scale(-1)))
         if widths[0] != widths[1] or widths[0].terms or not 0 <= widths[0].constant <= INTEGER_MAX:
             return None
         # Shifted-origin reconstruction references a.lower and b.lower inside

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from enum import Enum
+from operator import attrgetter
 
 # The length a symbol's name in the generated code is kept within: the Fortran C interface allows 63 characters, of
 # which the "_handle" suffix that the names of arrays share takes seven.
@@ -87,6 +88,16 @@ class Reference:
 class ArrayAccess:
     symbol: Symbol
     indices: tuple[Expr, ...]
+
+
+# The operators of one operand, as the IR spells them.
+UNARY_OPERATORS = frozenset({"+", "-", ".not."})
+# The operators of two operands, but for the power: those of numbers, those of LOGICAL values, the comparisons, and
+# all of them.
+ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/"})
+LOGICAL_OPERATORS = frozenset({".and.", ".or.", ".eqv.", ".neqv."})
+COMPARISON_OPERATORS = frozenset({"==", "/=", "<", "<=", ">", ">=", ".eq.", ".ne.", ".lt.", ".le.", ".gt.", ".ge."})
+BINARY_OPERATORS = ARITHMETIC_OPERATORS | LOGICAL_OPERATORS | COMPARISON_OPERATORS
 
 
 @dataclass(frozen=True)
@@ -192,98 +203,86 @@ def referenced_symbols(expression: Expr) -> frozenset[Symbol]:
     return frozenset(node.symbol for node in walk_expr(expression) if isinstance(node, (Reference, ArrayAccess, Size)))
 
 
-def statement_reads(statement: Statement) -> frozenset[Symbol]:
+def walk_statements(block: Block) -> Iterator[Statement]:
+    """Every statement of the block and of the blocks inside it, in source order."""
+    for statement in block.statements:
+        yield statement
+        if isinstance(statement, If):
+            yield from walk_statements(statement.then_body)
+            yield from walk_statements(statement.else_body)
+        elif isinstance(statement, Loop):
+            yield from walk_statements(statement.body)
+
+
+def read_expressions(statement: Statement) -> tuple[Expr, ...]:
+    """The expressions that the statement itself reads, not those of its blocks: the value of an assignment and
+    the subscripts of its target, a condition, the header of a loop."""
     if isinstance(statement, Assignment):
-        result = referenced_symbols(statement.value)
-        if isinstance(statement.target, ArrayAccess):
-            for index in statement.target.indices:
-                result |= referenced_symbols(index)
-        return result
+        target = statement.target
+        return (statement.value, *target.indices) if isinstance(target, ArrayAccess) else (statement.value,)
     if isinstance(statement, If):
-        return (
-            referenced_symbols(statement.condition)
-            | block_reads(statement.then_body)
-            | block_reads(statement.else_body)
-        )
-    step_reads = referenced_symbols(statement.step) if not isinstance(statement.step, int) else frozenset[Symbol]()
-    return (
-        referenced_symbols(statement.lower)
-        | referenced_symbols(statement.upper)
-        | step_reads
-        | block_reads(statement.body)
-    )
+        return (statement.condition,)
+    return statement.header_expressions()
+
+
+def block_read_expressions(block: Block) -> Iterator[Expr]:
+    """The expressions that the statements of the block and of the blocks inside it read, in source order."""
+    return (expression for statement in walk_statements(block) for expression in read_expressions(statement))
+
+
+def statement_reads(statement: Statement) -> frozenset[Symbol]:
+    return block_reads(Block((statement,)))
 
 
 def block_reads(block: Block) -> frozenset[Symbol]:
-    result: frozenset[Symbol] = frozenset()
-    for statement in block.statements:
-        result |= statement_reads(statement)
-    return result
+    return frozenset[Symbol]().union(*map(referenced_symbols, block_read_expressions(block)))
 
 
 def block_sized(block: Block) -> frozenset[Symbol]:
     """The arrays of whose extents the statements make a value: a loop bound, a count, a condition."""
-    def expressions(statements: Block) -> Iterator[Expr]:
-        for statement in statements.statements:
-            if isinstance(statement, Assignment):
-                yield statement.value
-                if isinstance(statement.target, ArrayAccess):
-                    yield from statement.target.indices
-            elif isinstance(statement, If):
-                yield statement.condition
-                yield from expressions(statement.then_body)
-                yield from expressions(statement.else_body)
-            else:
-                yield from statement.header_expressions()
-                yield from expressions(statement.body)
-
-    return frozenset(node.symbol for expression in expressions(block) for node in walk_expr(expression)
+    return frozenset(node.symbol for expression in block_read_expressions(block) for node in walk_expr(expression)
                      if isinstance(node, Size))
 
 
 def block_writes(block: Block) -> frozenset[Symbol]:
-    result: frozenset[Symbol] = frozenset()
-    for statement in block.statements:
-        if isinstance(statement, Assignment):
-            result |= {statement.target.symbol}
-        elif isinstance(statement, If):
-            result |= block_writes(statement.then_body) | block_writes(statement.else_body)
-        else:
-            result |= {statement.iterator} | block_writes(statement.body)
-    return result
+    return frozenset(statement.target.symbol if isinstance(statement, Assignment) else statement.iterator
+                     for statement in walk_statements(block) if not isinstance(statement, If))
+
+
+def format_expr(expression: Expr, name: Callable[[Symbol], str] = attrgetter("cpp_name")) -> str:
+    """The expression as Fortran-like text, with every operation in parentheses and each symbol as ``name``
+    writes it."""
+    if isinstance(expression, Literal):
+        return expression.value
+    if isinstance(expression, Reference):
+        return name(expression.symbol)
+    if isinstance(expression, ArrayAccess):
+        return f"{name(expression.symbol)}({', '.join(format_expr(index, name) for index in expression.indices)})"
+    if isinstance(expression, Size):
+        return f"size({name(expression.symbol)}, {expression.dimension})"
+    if isinstance(expression, IntrinsicCall):
+        return f"{expression.name}({', '.join(format_expr(argument, name) for argument in expression.arguments)})"
+    if isinstance(expression, Unary):
+        return f"({expression.operator}{format_expr(expression.operand, name)})"
+    return f"({format_expr(expression.left, name)} {expression.operator} {format_expr(expression.right, name)})"
 
 
 def format_ir(function: FunctionIR) -> str:
-    def expression(expr: Expr) -> str:
-        if isinstance(expr, Literal):
-            return expr.value
-        if isinstance(expr, Reference):
-            return expr.symbol.cpp_name
-        if isinstance(expr, ArrayAccess):
-            return f"{expr.symbol.cpp_name}({', '.join(expression(i) for i in expr.indices)})"
-        if isinstance(expr, Size):
-            return f"size({expr.symbol.cpp_name}, {expr.dimension})"
-        if isinstance(expr, IntrinsicCall):
-            return f"{expr.name}({', '.join(expression(arg) for arg in expr.arguments)})"
-        if isinstance(expr, Unary):
-            return f"({expr.operator}{expression(expr.operand)})"
-        return f"({expression(expr.left)} {expr.operator} {expression(expr.right)})"
-
     def block(value: Block, depth: int) -> Iterator[str]:
         for statement in value.statements:
             prefix = "  " * depth
             if isinstance(statement, Assignment):
-                yield f"{prefix}{expression(statement.target)} = {expression(statement.value)}"
+                yield f"{prefix}{format_expr(statement.target)} = {format_expr(statement.value)}"
             elif isinstance(statement, If):
-                yield f"{prefix}if ({expression(statement.condition)}) then"
+                yield f"{prefix}if ({format_expr(statement.condition)}) then"
                 yield from block(statement.then_body, depth + 1)
                 if statement.else_body.statements:
                     yield prefix + "else"
                     yield from block(statement.else_body, depth + 1)
                 yield prefix + "end if"
             else:
-                step = str(statement.step) if isinstance(statement.step, int) else expression(statement.step)
-                yield f"{prefix}do {statement.iterator.cpp_name} = {expression(statement.lower)}, {expression(statement.upper)}, {step}"
+                step = str(statement.step) if isinstance(statement.step, int) else format_expr(statement.step)
+                yield f"{prefix}do {statement.iterator.cpp_name} = {format_expr(statement.lower)}, {format_expr(statement.upper)}, {step}"
                 yield from block(statement.body, depth + 1)
                 yield prefix + "end do"
 

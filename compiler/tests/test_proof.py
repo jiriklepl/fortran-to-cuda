@@ -65,12 +65,11 @@ def test_integer_guard_proves_periodic_halo_copy_only_on_disjoint_domain(guarded
             if guarded else assignment)
     loop = Loop(ITERATOR, ONE, three, Block((body,)), LOCATION)
     function = replace(function_with_assignment(POINT, ONE), body=Block((loop,)))
-    proof = query(function)
-    assert proof.proven
-    assert not proof.region.report.conservative
+    region = query(function)
+    assert not region.report.conservative
     # Without the guard in the source the region is independent only where the copies do not meet, which is
     # then a condition on the value it starts with.
-    assert bool(proof.region.assumptions) is not guarded
+    assert bool(region.assumptions) is not guarded
 
 
 def test_integer_guard_does_not_hide_conflicts_in_else_arm():
@@ -79,11 +78,10 @@ def test_integer_guard_does_not_hide_conflicts_in_else_arm():
     unsafe = Assignment(POINT, ArrayAccess(A, (Binary("-", Reference(ITERATOR), ONE),)), LOCATION)
     branch = If(Binary(">=", Reference(N), three), Block((safe,)), Block((unsafe,)), LOCATION)
     loop = Loop(ITERATOR, ONE, three, Block((branch,)), LOCATION)
-    proof = query(replace(function_with_assignment(POINT, ONE), body=Block((loop,))))
+    region = query(replace(function_with_assignment(POINT, ONE), body=Block((loop,))))
     # The other arm carries a value from iteration to iteration: the region is independent only for
     # values that never reach it.
-    assert proof.proven
-    assert proof.region.assumptions
+    assert region.assumptions
 
 
 def test_comment_before_if_keeps_original_branch_header(tmp_path):
@@ -115,12 +113,10 @@ end module
 def test_success_preserves_model_precision_and_existing_entry_points(indirect):
     value = ArrayAccess(SOURCE, (ArrayAccess(INDICES, (Reference(ITERATOR),)),)) if indirect else POINT
     function = function_with_assignment(POINT, value)
-    result = query(function)
-    assert result.proven
-    assert result.failure is None
+    region = query(function)
     plan = build_execution_plan(function)
-    assert result.region == plan.regions[0]
-    assert result.region.report.conservative is indirect
+    assert region == plan.regions[0]
+    assert region.report.conservative is indirect
     assert f"dependence model: {'conservative' if indirect else 'exact'}" in format_plan(plan)
 
 
@@ -136,19 +132,18 @@ def test_success_preserves_model_precision_and_existing_entry_points(indirect):
 )
 def test_conflicts_return_evidence_and_strict_compilation_still_rejects(target, value, kind, conservative):
     function = function_with_assignment(target, value)
-    result = query(function)
-    assert not result.proven
-    assert result.region is None
-    failure = result.failure
-    assert kind in failure.reason
+    with pytest.raises(ParallelizationError) as proof:
+        query(function)
+    failure = proof.value
+    assert kind in failure.message
     assert failure.location == LOCATION
     assert failure.witness
-    assert failure.witness in failure.reason
+    assert failure.witness in failure.message
     assert failure.conservative is conservative
     with pytest.raises(ParallelizationError) as error:
         build_execution_plan(function)
     assert isinstance(error.value, CompilationError)
-    assert error.value.failure == failure
+    assert vars(error.value) == vars(failure)
     assert str(LOCATION) in str(error.value)
 
 
@@ -168,7 +163,7 @@ def test_internal_errors_propagate(monkeypatch):
     def broken_region(*args, **kwargs):
         raise RuntimeError("proof engine failed")
 
-    monkeypatch.setattr(dependence, "_region", broken_region)
+    monkeypatch.setattr(dependence, "_region_model", broken_region)
     with pytest.raises(RuntimeError, match="proof engine failed"):
         query(function_with_assignment(POINT, ONE))
 
@@ -183,24 +178,20 @@ def conditional_function(target, *, predicate=None):
 
 def test_affine_branch_success_reports_exact_dependence_model():
     function = conditional_function(POINT)
-    proof = query(function)
-    assert proof.proven
-    assert not proof.region.report.conservative
+    assert not query(function).report.conservative
     assert "dependence model: exact" in format_plan(build_execution_plan(function))
 
 
 def test_affine_branch_excludes_a_conflict_that_cannot_execute():
     # Only i=1 writes. The exact predicate eliminates the spurious WAW witness.
     function = conditional_function(ArrayAccess(A, (ONE,)))
-    proof = query(function)
-    assert proof.proven
-    assert not proof.region.report.conservative
+    assert not query(function).report.conservative
 
 
 def test_branch_predicate_reads_remain_in_conservative_dependence_model():
     predicate = Binary(">", ArrayAccess(A, (Binary("-", Reference(ITERATOR), ONE),)), ONE)
-    proof = query(conditional_function(POINT, predicate=predicate))
-    assert not proof.proven
-    assert proof.failure.conservative
-    assert "RAW possible loop-carried conflict" in proof.failure.reason
-    assert proof.failure.witness
+    with pytest.raises(ParallelizationError) as proof:
+        query(conditional_function(POINT, predicate=predicate))
+    assert proof.value.conservative
+    assert "RAW possible loop-carried conflict" in proof.value.message
+    assert proof.value.witness

@@ -11,8 +11,8 @@ def test_conflict_is_rejected_with_a_witness(tmp_path):
     function = lower(tmp_path, "do i=1,n\na(i)=1\nenddo\ndo i=2,n\na(i)=a(i-1)+1\nenddo\ndo i=1,n\na(i)=a(i)*2\nenddo")
     with pytest.raises(ParallelizationError, match="RAW") as error:
         build_execution_plan(function)
-    assert error.value.failure.witness
-    assert not error.value.failure.conservative
+    assert error.value.witness
+    assert not error.value.conservative
 
 
 def test_initialized_recurrence_with_scalar_liveout_is_a_proof_failure(tmp_path):
