@@ -6,7 +6,11 @@ no arithmetic is reassociated, widened, or replaced with wrapping arithmetic.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Hashable
+from typing import NamedTuple
+
 from .nodes import (
+    ARITHMETIC_OPERATORS,
     ArrayAccess,
     Binary,
     CompilationError,
@@ -61,6 +65,51 @@ def truncated_quotient(left: int, right: int) -> int:
     """The quotient of INTEGER division, which truncates toward zero where Python's ``//`` rounds down."""
     quotient = abs(left) // abs(right)
     return -quotient if (left < 0) != (right < 0) else quotient
+
+
+class LinearTerms(NamedTuple):
+    """An INTEGER expression as a constant and integer multiples of terms, each a part whose value is not known."""
+
+    terms: dict[Hashable, int]
+    constant: int
+
+
+def _scaled(value: LinearTerms, factor: int) -> LinearTerms:
+    return LinearTerms({term: coefficient * factor for term, coefficient in value.terms.items() if coefficient * factor},
+                       value.constant * factor)
+
+
+def _sum(left: LinearTerms, right: LinearTerms) -> LinearTerms:
+    terms = dict(left.terms)
+    for term, coefficient in right.terms.items():
+        terms[term] = terms.get(term, 0) + coefficient
+    return LinearTerms({term: coefficient for term, coefficient in terms.items() if coefficient},
+                       left.constant + right.constant)
+
+
+def linear_terms(expression: Expr, leaf: Callable[[Expr], LinearTerms | None]) -> LinearTerms | None:
+    """An INTEGER expression as linear terms, to compare and cancel; None where a part of it has none.
+
+    Signs, sums, differences, products with a constant and quotients of constants combine the terms of their
+    operands; ``leaf`` gives those of every other part. This only reasons about values: nothing that runs is
+    reassociated.
+    """
+    if isinstance(expression, Unary) and expression.operator in {"+", "-"}:
+        operand = linear_terms(expression.operand, leaf)
+        return None if operand is None else _scaled(operand, -1 if expression.operator == "-" else 1)
+    if isinstance(expression, Binary) and expression.operator in ARITHMETIC_OPERATORS:
+        left = linear_terms(expression.left, leaf)
+        right = None if left is None else linear_terms(expression.right, leaf)
+        if left is not None and right is not None:
+            if expression.operator in {"+", "-"}:
+                return _sum(left, _scaled(right, -1) if expression.operator == "-" else right)
+            if expression.operator == "*" and not left.terms:
+                return _scaled(right, left.constant)
+            if expression.operator == "*" and not right.terms:
+                return _scaled(left, right.constant)
+            if expression.operator == "/" and not left.terms and not right.terms and right.constant:
+                return LinearTerms({}, truncated_quotient(left.constant, right.constant))
+    return leaf(expression)
 
 
 def constant_integer(expression: Expr, location: SourceLocation | None = None) -> int | None:

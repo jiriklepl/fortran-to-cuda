@@ -117,6 +117,17 @@ enddo"""), "evaluate")
     build_execution_plan(function)
 
 
+def test_section_bounds_cancel_once_products_with_constants_are_multiplied_out(tmp_path):
+    function = lower_file(source(tmp_path, "real(8)::g(3)", """do i=1,n
+g=a(2*(i+1):2*i+4)
+b(i)=sum(g)
+enddo"""), "evaluate")
+    accesses = [value for item in statements(function) for value in walk_expr(item.value)
+                if isinstance(value, ArrayAccess) and value.symbol is function.parameters[0]]
+    assert len(accesses) == 3
+    build_execution_plan(function)
+
+
 def test_scalar_helper_broadcast_is_evaluated_once(tmp_path):
     function = lower_file(source(tmp_path, "real(8)::g(3)", """do i=1,n
 g=[1.d0,2.d0,3.d0]+twice(a(i))
@@ -295,6 +306,15 @@ enddo"""), "evaluate")
     assert all(any(isinstance(part, Reference) and part.symbol.name == "i" for part in walk_expr(item.value))
                for item in steps)
     assert len(build_execution_plan(function).regions) == 1
+    # A point may be a multiple of the loop's variable.
+    function = lower_file(source(tmp_path, weights, """do i=2,n/2-1
+b(i)=0
+do ii=2*i-1,2*i+1
+b(i)=b(i)+w(ii-2*i)*a(ii)
+enddo
+enddo"""), "evaluate")
+    loop, = function.body.statements
+    assert not any(hasattr(item, "body") for item in loop.body.statements)
     # A loop from a point to a bound has no such number of iterations, nor has one around a variable that is
     # no loop's.
     for body in ("do i=2,n-1\ndo ii=i,n\nb(i)=b(i)+w(ii-i)*a(ii)\nenddo\nenddo",

@@ -40,8 +40,8 @@ from compiler.ir import (
     statement_reads,
     walk_expr,
 )
-from compiler.ir.integers import constant_integer, fits_integer, integer_of, truncated_quotient
-from compiler.ir.nodes import ARITHMETIC_OPERATORS, walk_statements
+from compiler.ir.integers import LinearTerms, constant_integer, fits_integer, integer_of, linear_terms
+from compiler.ir.nodes import walk_statements
 
 from . import effects
 from .proof import ParallelizationError
@@ -93,34 +93,19 @@ def affine_expression(
 ) -> Affine | None:
     """The value of an integer expression as affine in the parameters and the axes that ``environment`` and
     ``iterators`` give its scalars; None where it has none."""
-    if isinstance(expression, Literal):
-        return Affine(int(expression.value)) if expression.dtype is ScalarType.INTEGER else None
-    if isinstance(expression, Reference):
-        if expression.symbol.dtype is not ScalarType.INTEGER or expression.symbol.rank:
-            return None
-        return iterators.get(expression.symbol, environment.get(expression.symbol))
-    if isinstance(expression, Size):
-        return Affine.variable(size_name(expression.symbol, expression.dimension))
-    if isinstance(expression, Unary) and expression.operator in {"+", "-"}:
-        value = affine_expression(expression.operand, environment, iterators)
-        return None if value is None else value.scale(-1 if expression.operator == "-" else 1)
-    if isinstance(expression, Binary) and expression.operator in ARITHMETIC_OPERATORS:
-        left = affine_expression(expression.left, environment, iterators)
-        right = None if left is None else affine_expression(expression.right, environment, iterators)
-        if left is None or right is None:
-            return None
-        if expression.operator == "+":
-            return left.add(right)
-        if expression.operator == "-":
-            return left.add(right.scale(-1))
-        if expression.operator == "/":
-            if not left.terms and not right.terms and right.constant:
-                return Affine(truncated_quotient(left.constant, right.constant))
-        elif not left.terms:
-            return right.scale(left.constant)
-        elif not right.terms:
-            return left.scale(right.constant)
-    return None
+
+    def leaf(node: Expr) -> LinearTerms | None:
+        if isinstance(node, Literal):
+            return LinearTerms({}, int(node.value)) if node.dtype is ScalarType.INTEGER else None
+        if isinstance(node, Reference) and node.symbol.dtype is ScalarType.INTEGER and not node.symbol.rank:
+            value = iterators.get(node.symbol, environment.get(node.symbol))
+            return None if value is None else LinearTerms(dict(value.terms), value.constant)
+        if isinstance(node, Size):
+            return LinearTerms({size_name(node.symbol, node.dimension): 1}, 0)
+        return None
+
+    value = linear_terms(expression, leaf)
+    return None if value is None else Affine(value.constant, tuple(sorted(value.terms.items())))
 
 
 def free_affine(expression: Expr) -> Affine | None:

@@ -43,7 +43,7 @@ from compiler.ir import (
     Unary,
     walk_expr,
 )
-from compiler.ir.integers import constant_integer, integer_literal, integer_of
+from compiler.ir.integers import LinearTerms, constant_integer, integer_literal, integer_of, linear_terms
 from compiler.ir.intrinsics import (
     ARRAY_INQUIRIES,
     INTRINSICS,
@@ -69,8 +69,7 @@ _SCALARIZED_TOTAL = 4096
 # How deep helper calls may nest, and how many calls an entry may take in.
 _HELPER_DEPTH = 8
 _HELPER_CALLS = 128
-# The size of a bound expression of a fixed vector that is simplified: its depth and its terms.
-_BOUND_DEPTH = 64
+# The most terms of a bound expression of a fixed vector that is simplified.
 _BOUND_TERMS = 32
 # A private vector shorter than this is read at a run-time index by choosing among its elements.
 _SELECTED_ELEMENTS = 16
@@ -1321,30 +1320,26 @@ class _Lowerer:
             return None if terms else offset
         return value
 
-    def integer_affine(self, expression: Expr, location: SourceLocation,
-                       depth: int = 0) -> tuple[dict[Expr, int], int]:
-        """Cancel equal runtime origins without evaluating any runtime bound."""
-        if depth > _BOUND_DEPTH:
-            raise CompilationError("fixed vector bound expression exceeds its depth budget", location)
-        value = constant_integer(expression, location)
-        if value is not None:
-            return {}, value
-        if isinstance(expression, Unary) and expression.operator in {"+", "-"}:
-            terms, offset = self.integer_affine(expression.operand, location, depth + 1)
-            factor = -1 if expression.operator == "-" else 1
-            return {key: factor * value for key, value in terms.items()}, factor * offset
-        if isinstance(expression, Binary) and expression.operator in {"+", "-"}:
-            left, a = self.integer_affine(expression.left, location, depth + 1)
-            right, b = self.integer_affine(expression.right, location, depth + 1)
-            factor = -1 if expression.operator == "-" else 1
-            for key, value in right.items():
-                left[key] = left.get(key, 0) + factor * value
-                if not left[key]:
-                    del left[key]
-            if len(left) > _BOUND_TERMS:
-                raise CompilationError("fixed vector bound expression exceeds its term budget", location)
-            return left, a + factor * b
-        return {expression: 1}, 0
+    @staticmethod
+    def integer_affine(expression: Expr, location: SourceLocation) -> LinearTerms:
+        """An INTEGER expression as a constant and terms, so that equal runtime origins cancel.
+
+        A part whose value is known only when the code runs is a term of its
+        own; no runtime bound is evaluated.
+        """
+        # Every constant in the expression is checked once, as the INTEGER ABI has it.
+        constant_integer(expression, location)
+
+        def part(node: Expr) -> LinearTerms:
+            value = constant_integer(node, location)
+            return LinearTerms({node: 1}, 0) if value is None else LinearTerms({}, value)
+
+        value = linear_terms(expression, part)
+        # Every part has terms, and so has the expression.
+        assert value is not None
+        if len(value.terms) > _BOUND_TERMS:
+            raise CompilationError("fixed vector bound expression exceeds its term budget", location)
+        return value
 
     def vector_section(self, array: _Storage, subscripts: Sequence[Base | None], bindings: Mapping[str, _Storage],
                        location: SourceLocation) -> _FixedVector:
