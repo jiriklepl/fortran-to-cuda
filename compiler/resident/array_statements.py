@@ -500,7 +500,11 @@ def lower_array_statements(text: str, procedures: Iterable[str], sources: Sequen
 # The reductions of arrays that a nest may hold, with the keywords of their arguments.
 _REDUCTIONS: dict[str, tuple[str, ...]] = {"sum": ("array", "dim", "mask"), "dot_product": ("vector_a", "vector_b"),
                                            "count": ("mask", "dim", "kind"), "any": ("mask", "dim"),
-                                           "all": ("mask", "dim")}
+                                           "all": ("mask", "dim"), "maxval": ("array", "dim", "mask"),
+                                           "minval": ("array", "dim", "mask")}
+# The reductions whose result no order of the elements changes, with the operator of a ``!$fort reduction`` line
+# that says so; a sum is one where it adds integers.
+_ORDER_FREE = {"count": "+", "any": ".or.", "all": ".and.", "maxval": "max", "minval": "min"}
 # The words of a type's text that name no constant.
 _TYPE_WORDS = frozenset({"real", "integer", "double", "precision", "kind"})
 # The intrinsic functions whose result has the type of their arguments, element by element.
@@ -626,16 +630,31 @@ def _element_type(arguments: Iterable[Base], names: Names) -> str:
     raise Unchanged("the elements have no type of a declared variable" if literal else "the elements are no numbers")
 
 
-def _reduction(call: Base, names: Names, number: int, indent: str) -> _Written | None:
+def _reduction(call: Base, names: Names, number: int, indent: str, alone: bool = False) -> _Written | None:
     """The loops that compute an array reduction into a scalar, the ``number``-th of the source; None where the
-    front end takes it as it is, a SUM or DOT_PRODUCT of a short section of known extent."""
+    front end takes it as it is, a SUM or DOT_PRODUCT of a short section of known extent.
+
+    With ``alone`` the loops stand outside every nest and only accumulate: a
+    ``!$fort reduction`` line before them says so where no order of the
+    elements changes the result. A MAXVAL or MINVAL of reals passes over a
+    NaN element, as GNU Fortran's does; where its loops end on the value they
+    start from, the elements may have been NaNs and infinities alone, of which
+    the intrinsic gives a NaN or the infinity, and it is asked again. In a
+    nest, where that cannot be, it stays as it is.
+    """
     function = str(call.items[0]).lower()
-    arguments = _arguments(call, _REDUCTIONS[function])
+    keywords = _REDUCTIONS[function]
+    given = children_of(call.items[1])
+    if keywords[1] == "dim" and len(given) > 1 and kind_of(given[1]) != "Actual_Arg_Spec" \
+            and _logical(given[1], names):
+        # The form without DIM: a LOGICAL second argument is the mask.
+        keywords = tuple(keyword for keyword in keywords if keyword != "dim")
+    arguments = _arguments(call, keywords)
     if "dim" in arguments or "kind" in arguments:
         raise Unchanged(f"{function} with DIM or KIND gives no scalar of its own type")
     if function == "dot_product":
         parts = [arguments.get("vector_a"), arguments.get("vector_b")]
-    elif function == "sum":
+    elif function in {"sum", "maxval", "minval"}:
         parts = [arguments.get("array"), arguments.get("mask")]
     else:
         parts = [arguments.get("mask")]
@@ -655,11 +674,22 @@ def _reduction(call: Base, names: Names, number: int, indent: str) -> _Written |
     variables = [f"{value}_{axis}" for axis in range(1, len(ranges) + 1)]
     elements = [None if part is None else _elements_of(spaced(part), found, names, variables, ranges)
                 for part, found in zip(parts, operands, strict=True)]
-    if function == "sum":
-        first, adds = "0", f"{value} = {value} + ({elements[0]})"
-        if elements[1] is not None:
-            adds = f"if ({elements[1]}) {adds}"
-        declaration = f"{_element_type(parts[:1], names)} :: {value}"
+    again: list[str] = []
+    if function in {"sum", "maxval", "minval"}:
+        dtype = _element_type(parts[:1], names)
+        integer = normalized(dtype).startswith("integer")
+        first, adds = _accumulation(function, value, elements[0], integer)
+        taken = elements[1]
+        if function != "sum" and not integer:
+            if not alone:
+                raise Unchanged(f"{function} of reals in a nest: its loops cannot give the NaN or the infinity it gives "
+                                "where it takes no other element")
+            compared = f"({elements[0]}) == ({elements[0]})"
+            taken = compared if taken is None else f"({taken}) .and. {compared}"
+            again = wrapped(f"if ({value} == {first}) {value} = {spaced(call)}", indent)
+        if taken is not None:
+            adds = f"if ({taken}) {adds}"
+        declaration = f"{dtype} :: {value}"
     elif function == "dot_product":
         first, adds = "0", f"{value} = {value} + ({elements[0]}) * ({elements[1]})"
         declaration = f"{_element_type(parts, names)} :: {value}"
@@ -670,11 +700,41 @@ def _reduction(call: Base, names: Names, number: int, indent: str) -> _Written |
     else:
         first, adds, declaration = ".true.", f"if (.not. ({elements[0]})) {value} = .false.", f"logical :: {value}"
     lines = wrapped(f"{value} = {first}", indent)
+    operator = _ORDER_FREE.get(function) or ("+" if declaration.lower().startswith("integer") else None)
+    if alone and operator is not None:
+        lines.append(f"{indent}!$fort reduction({operator}: {value})\n")
     for depth, (variable, (low, high, step)) in enumerate(reversed(list(zip(variables, ranges, strict=True)))):
         lines += wrapped(f"do {variable} = {low}, {high}" + (f", {step}" if step else ""), indent + INDENT * depth)
     lines += wrapped(adds, indent + INDENT * len(ranges))
     lines += [indent + INDENT * depth + "end do\n" for depth in reversed(range(len(ranges)))]
-    return _Written(lines, variables, [declaration], [function])
+    return _Written([*lines, *again], variables, [declaration], [function])
+
+
+def _logical(node: Base, names: Names) -> bool:
+    """Whether an expression is LOGICAL: a comparison, a logical operation or constant, or a LOGICAL variable."""
+    kind = kind_of(node)
+    if kind == "Parenthesis":
+        return _logical(node.items[1], names)
+    if kind in {"Level_4_Expr", "And_Operand", "Or_Operand", "Equiv_Operand", "Logical_Literal_Constant"}:
+        return True
+    if kind in {"Name", "Part_Ref"}:
+        found = names.find(str(node if kind == "Name" else node.items[0]))
+        return found is not None and normalized(found.dtype).startswith("logical")
+    return False
+
+
+def _accumulation(function: str, value: str, element: str, integer: bool) -> tuple[str, str]:
+    """The first value of a SUM, MAXVAL or MINVAL and the statement that takes an element into it.
+
+    The first value is what GNU Fortran gives for no element: zero for SUM,
+    the negative number of the greatest magnitude of the type for MAXVAL
+    (one less than ``-huge`` for an INTEGER), ``huge`` for MINVAL.
+    """
+    if function == "sum":
+        return "0", f"{value} = {value} + ({element})"
+    if function == "maxval":
+        return f"-huge({value})" + (" - 1" if integer else ""), f"{value} = max({value}, ({element}))"
+    return f"huge({value})", f"{value} = min({value}, ({element}))"
 
 
 def _found(part: Base, names: Names) -> list[Base]:
@@ -691,13 +751,18 @@ def _outermost_reductions(value: Base) -> list[Base]:
     return [call for call in calls if not any(other is not call and call in walk(other) for other in calls)]
 
 
-def _section_statement(statement: Base, names: Names, numbers: Numbered, indent: str) -> _Written | None:
-    """What computes one assignment of a nest whose array operations the front end cannot take: the loops of its
-    reductions, then the statement, or the loops it stands for; None where it holds no such operation."""
+def _section_statement(statement: Base, names: Names, numbers: Numbered, indent: str, nested: bool = True
+                       ) -> _Written | None:
+    """What computes one assignment whose array operations the front end cannot take: the loops of its
+    reductions, then the statement, or, in a nest, the loops it stands for; None where it holds no such operation.
+
+    Outside every nest the loops of a reduction are nests of their own, and
+    an array assignment is ``lower_array_statements``'s.
+    """
     written = _Written([], [], [], [])
     text = spaced(statement)
     for call in _outermost_reductions(statement.items[2]):
-        reduced = _reduction(call, names, numbers.next, indent)
+        reduced = _reduction(call, names, numbers.next, indent, alone=not nested)
         if reduced is None:
             continue
         numbers.take()
@@ -707,6 +772,8 @@ def _section_statement(statement: Base, names: Names, numbers: Numbered, indent:
         text = text.replace(key, f"{Prefix.SECTION_LOOP}{numbers.taken}", 1)
         written = _Written([*written.lines, *reduced.lines], [*written.variables, *reduced.variables],
                            [*written.declarations, *reduced.declarations], [*written.loops, *reduced.loops])
+    if not nested:
+        return _Written([*written.lines, *wrapped(text, indent)], *written[1:]) if written.lines else None
     assignment = Fortran2003.Assignment_Stmt(text) if written.lines else statement
     target = assignment.items[0]
     sections: list[Base] = []
@@ -754,16 +821,26 @@ def lower_section_operations(text: str, procedures: Iterable[str], sources: Sequ
         end do
         rate = rate + fort_aop1 * dz(k)
 
-    SUM (with MASK), DOT_PRODUCT, COUNT, ANY and ALL of expressions that
-    combine sections element by element are written so, a SPREAD of a
-    section along a constant dimension among them. An array assignment of
-    run-time extent becomes the loops it stands for (see ``loop_nest``).
-    The assignments outside loops, and in loops that run around nests or
-    call procedures, are host code or those of ``lower_array_statements``. ``procedures`` are ``module::name``
-    values or globs, as in a selection; ``sources`` are the texts of the
-    project's other sources. Returns the new text and a record per statement
-    that holds such an operation: the ``loops`` it became, or the ``reason``
-    it stays as it is.
+    SUM, MAXVAL and MINVAL (each also with MASK), DOT_PRODUCT, COUNT, ANY
+    and ALL of expressions that combine sections element by element are
+    written so, a SPREAD of a section along a constant dimension among them.
+    MAXVAL and MINVAL start from what GNU Fortran gives for no element; one
+    of reals is written so outside nests only, where the intrinsic answers
+    the few cases its loops cannot (see ``_reduction``). An array assignment
+    of run-time extent becomes the loops it stands for (see ``loop_nest``).
+
+    Outside every nest (outside loops, and in loops that run around nests)
+    the loops of a reduction are a nest of their own, which accumulates a
+    scalar and nothing else (see ``compiler.resident.reductions``). Where no
+    order of the elements changes the result (MAXVAL, MINVAL, COUNT, ANY,
+    ALL, and a SUM or DOT_PRODUCT of integers), a ``!$fort reduction`` line
+    before the nest says so; the order of a sum of reals is the source's to
+    leave free. An array assignment there is ``lower_array_statements``'s,
+    and a loop that calls a procedure is host code. ``procedures`` are
+    ``module::name`` values or globs, as in a selection; ``sources`` are the
+    texts of the project's other sources. Returns the new text and a record
+    per statement that holds such an operation: the ``loops`` it became, or
+    the ``reason`` it stays as it is.
     """
     rewrite = Rewrite.of(text, procedures)
     if rewrite is None:
@@ -781,21 +858,22 @@ def lower_section_operations(text: str, procedures: Iterable[str], sources: Sequ
             kind = kind_of(node)
             condition, statement = (node.items[0], node.items[1]) if kind == "If_Stmt" else (None, node)
             # A statement of its own: not the action of a one-line IF (taken with it), WHERE or FORALL.
+            nested = id(node) not in outside
             if kind_of(statement) != "Assignment_Stmt" or getattr(node, "item", None) is None \
-                    or id(node) in outside or not _in_nest(node, execution):
+                    or nested and not _in_nest(node, execution):
                 continue
             first, last = line_span(node)
             indent = indent_of(lines[first - 1])
             taken = numbers.taken
             try:
                 written = _section_statement(statement, names, numbers,
-                                             indent + (INDENT if condition is not None else ""))
+                                             indent + (INDENT if condition is not None else ""), nested)
                 if written is not None and (getattr(node.item, "label", None) is not None
                                             or shares_lines(lines[first - 1:last])):
                     raise Unchanged("it is labelled or shares its line with another statement")
             except Unchanged as reason:
                 numbers.taken = taken
-                if _outermost_reductions(statement.items[2]) or any(
+                if _outermost_reductions(statement.items[2]) or nested and any(
                         kind_of(item) == "Subscript_Triplet" and any(item.items) for item in walk(statement)):
                     records.append({"procedure": scope.qualified, "line": first, "reason": str(reason)})
                 continue

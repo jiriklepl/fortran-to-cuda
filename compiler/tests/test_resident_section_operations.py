@@ -52,11 +52,12 @@ def body(text: str) -> str:
 def test_a_reduction_of_run_time_extent_is_a_loop_that_adds_the_elements_in_order():
     text, records = lower_section_operations(FLOWS, ["flows::rate"])
     assert records == [{"procedure": "flows::rate", "line": line, "loops": loops} for line, loops in (
-        (15, ["sum"]), (19, ["sum"]), (23, ["assignment"]), (24, ["count"]))]
+        (15, ["sum"]), (19, ["sum"]), (23, ["assignment"]), (24, ["count"]), (28, ["sum"]))]
     rate = body(text)
     # Each value is a scalar of the type of the elements, and each loop variable an integer.
     assert "  REAL(KIND = knd) :: fort_aop1\n  REAL(KIND = knd) :: fort_aop2\n  integer :: fort_aop4\n" in rate
-    assert "  integer :: fort_aop1_1, fort_aop2_1, fort_aop2_2, fort_aop3_1, fort_aop4_1\n" in rate
+    assert "  integer :: fort_aop1_1, fort_aop2_1, fort_aop2_2, fort_aop3_1, fort_aop4_1, fort_aop5_1, fort_aop5_2\n" \
+        in rate
     assert ("do k = 1, size(a, 2)\n  fort_aop1 = 0\n  do fort_aop1_1 = lbound(a,1), ubound(a,1)\n"
             "    fort_aop1 = fort_aop1 + (a(fort_aop1_1, k))\n  end do\n  r = r + fort_aop1 * dz(k)\nend do\n") in rate
     # A SPREAD of a section is its element at the position without the dimension it repeats along.
@@ -67,9 +68,12 @@ def test_a_reduction_of_run_time_extent_is_a_loop_that_adds_the_elements_in_orde
             "        u(fort_aop3_1, j, k) = u(fort_aop3_1, j, k) + 1\n      end do\n    end if\n") in rate
     assert ("    fort_aop4 = 0\n    do fort_aop4_1 = 1, nx\n      if (kinds(fort_aop4_1, j, k) > 0) fort_aop4 = fort_aop4 + 1\n"
             "    end do\n    n = fort_aop4\n") in rate
-    # The front end takes a section of three elements, and the statements outside loops stay as they are.
+    # The front end takes a section of three elements.
     assert "    w(1) = sum(w(1:3))\n" in rate
-    assert "r = r + mean + n + sum(a)\n" in rate
+    # Outside loops the sum is a nest of its own, which accumulates the scalar in the order of the source.
+    assert ("fort_aop5 = 0\ndo fort_aop5_2 = lbound(a,2), ubound(a,2)\n  do fort_aop5_1 = lbound(a,1), ubound(a,1)\n"
+            "    fort_aop5 = fort_aop5 + (a(fort_aop5_1, fort_aop5_2))\n  end do\nend do\n"
+            "r = r + mean + n + fort_aop5\n") in rate
 
 
 @pytest.mark.parametrize(("old", "new", "expected"), [
@@ -104,8 +108,124 @@ def test_what_the_loops_could_not_compute_as_the_statement_does_stays_with_its_r
 def test_a_loop_that_calls_a_procedure_is_host_code_and_keeps_its_statements():
     called = FLOWS.replace("  r = r + sum(a(:,k)) * dz(k)\n", "  r = r + sum(a(:,k)) * dz(k)\n  call note(r)\n")
     text, records = lower_section_operations(called, ["flows::rate"])
-    assert [record["line"] for record in records] == [20, 24, 25]
+    assert [record["line"] for record in records] == [20, 24, 25, 29]
     assert "  r = r + sum(a(:,k)) * dz(k)\n  call note(r)\n" in body(text)
+
+
+NORMS = """module norms
+implicit none
+integer, parameter :: knd = kind(1d0)
+real(knd), allocatable :: r(:,:,:), weight(:,:,:)
+integer, allocatable :: counts(:)
+contains
+real(knd) function maxabs(a) result(res)
+real(knd), intent(in) :: a(:,:,:)
+res = maxval(abs(a))
+end function
+subroutine solve(n, rnorm, low, total)
+integer, intent(in) :: n
+real(knd), intent(out) :: rnorm, low
+integer, intent(out) :: total
+integer :: it, i
+do it = 1, 10
+  do i = 1, n
+    r(i,1,1) = 2 * r(i,1,1)
+  end do
+  rnorm = max(maxval(abs(r(1:n,1:n,1:n))), minval(1 - weight, weight > 0))
+  low = sum(r)
+  if (rnorm < 1) total = sum(counts)
+end do
+end subroutine
+end module
+"""
+
+
+def test_maxval_and_minval_are_loops_that_start_from_what_no_element_gives():
+    text, records = lower_section_operations(NORMS, ["norms::*"])
+    assert records == [{"procedure": procedure, "line": line, "loops": loops} for procedure, line, loops in (
+        ("norms::maxabs", 9, ["maxval"]), ("norms::solve", 20, ["maxval", "minval"]), ("norms::solve", 21, ["sum"]),
+        ("norms::solve", 22, ["sum"]))]
+    # Outside every nest the loops are a nest of their own; no order of the elements changes their maximum.
+    assert ("res = maxval(abs(a))" not in text)
+    assert ("fort_aop1 = -huge(fort_aop1)\n!$fort reduction(max: fort_aop1)\n"
+            "do fort_aop1_3 = lbound(a,3), ubound(a,3)\n") in text
+    # A NaN element is passed over, as MAXVAL passes it over. Where the loops end on their first value, every
+    # element may have been a NaN or minus infinity, and MAXVAL gives a NaN or minus infinity: it is asked.
+    assert ("      if ((ABS(a(fort_aop1_1, fort_aop1_2, fort_aop1_3))) == (ABS(a(fort_aop1_1, fort_aop1_2, &\n"
+            "        fort_aop1_3)))) fort_aop1 = max(fort_aop1, (ABS(a(fort_aop1_1, fort_aop1_2, fort_aop1_3))))\n"
+            "    end do\n  end do\nend do\n"
+            "if (fort_aop1 == -huge(fort_aop1)) fort_aop1 = MAXVAL(ABS(a))\nres = fort_aop1\n") in text
+    # In a loop around nests, likewise. A LOGICAL second argument is the mask; a section runs over its bounds.
+    assert ("  fort_aop2 = -huge(fort_aop2)\n  !$fort reduction(max: fort_aop2)\n  do fort_aop2_3 = 1, n\n") in text
+    assert ("  fort_aop3 = huge(fort_aop3)\n  !$fort reduction(min: fort_aop3)\n"
+            "  do fort_aop3_3 = lbound(weight,3), ubound(weight,3)\n") in text
+    assert ("        if ((weight(fort_aop3_1, fort_aop3_2, fort_aop3_3) > 0) .and. (1 - weight(fort_aop3_1, fort_aop3_2, &\n"
+            "          fort_aop3_3)) == (1 - weight(fort_aop3_1, fort_aop3_2, fort_aop3_3))) fort_aop3 = min(fort_aop3, &\n"
+            "          (1 - weight(fort_aop3_1, fort_aop3_2, fort_aop3_3)))\n") in text
+    assert ("  if (fort_aop3 == huge(fort_aop3)) fort_aop3 = MINVAL(1 - weight, weight > 0)\n"
+            "  rnorm = MAX(fort_aop2, fort_aop3)\n") in text
+    # A sum of reals adds in the order of the source, which only the source can leave free; one of integers
+    # gives the same in any order.
+    assert "  fort_aop4 = 0\n  do fort_aop4_3" in text
+    assert "    fort_aop5 = 0\n    !$fort reduction(+: fort_aop5)\n    do fort_aop5_1" in text
+    assert "  if (rnorm < 1) then\n" in text
+    # The maximum of no INTEGER element is one less than -huge; integers have no NaN and no infinity.
+    integers = NORMS.replace("real(knd), allocatable :: r(:,:,:), weight", "integer, allocatable :: r(:,:,:), weight")
+    text = lower_section_operations(integers, ["norms::solve"])[0]
+    assert ("  fort_aop1 = -huge(fort_aop1) - 1\n  !$fort reduction(max: fort_aop1)\n  do fort_aop1_3 = 1, n\n"
+            "    do fort_aop1_2 = 1, n\n      do fort_aop1_1 = 1, n\n"
+            "        fort_aop1 = max(fort_aop1, (ABS(r(fort_aop1_1, fort_aop1_2, fort_aop1_3))))\n"
+            "      end do\n    end do\n  end do\n  fort_aop2 = huge(fort_aop2)\n") in text
+    assert "MAXVAL(" not in text
+
+
+def test_a_maxval_of_reals_in_a_nest_stays_and_one_of_integers_is_its_loops():
+    nested = NORMS.replace("    r(i,1,1) = 2 * r(i,1,1)\n", "    r(i,1,1) = maxval(abs(r(1:n,i,1:n)))\n")
+    assert nested != NORMS
+    # In a nest, the loops could not ask MAXVAL where they end on their first value.
+    text, records = lower_section_operations(nested, ["norms::solve"])
+    assert records[0] == {"procedure": "norms::solve", "line": 18, "reason": (
+        "maxval of reals in a nest: its loops cannot give the NaN or the infinity it gives where it takes no other "
+        "element")}
+    assert "    r(i,1,1) = maxval(abs(r(1:n,i,1:n)))\n" in text
+    integers = nested.replace("real(knd), allocatable :: r(:,:,:), weight", "integer, allocatable :: r(:,:,:), weight")
+    text, records = lower_section_operations(integers, ["norms::solve"])
+    assert records[0] == {"procedure": "norms::solve", "line": 18, "loops": ["maxval"]}
+    assert ("  do i = 1, n\n    fort_aop1 = -huge(fort_aop1) - 1\n    do fort_aop1_2 = 1, n\n"
+            "      do fort_aop1_1 = 1, n\n        fort_aop1 = max(fort_aop1, (ABS(r(fort_aop1_1, i, fort_aop1_2))))\n"
+            "      end do\n    end do\n    r(i, 1, 1) = fort_aop1\n  end do\n") in text
+
+
+@pytest.mark.parametrize(("old", "new", "reason"), [
+    # Along a dimension, the reduction is an array.
+    ("maxval(abs(a))", "maxval(abs(a), dim=1)", "maxval with DIM or KIND gives no scalar of its own type"),
+    ("maxval(abs(a))", "maxval(abs(a), 1)", "maxval with DIM or KIND gives no scalar of its own type"),
+    # A function of the elements that is not one element by element.
+    ("maxval(abs(a))", "maxval(abs(a) * norm2(a))", "the intrinsic norm2 is not applied element by element"),
+])
+def test_a_maxval_the_loops_could_not_compute_stays_with_its_reason(old, new, reason):
+    changed = NORMS.replace(old, new)
+    text, records = lower_section_operations(changed, ["norms::maxabs"])
+    assert records == [{"procedure": "norms::maxabs", "line": 9, "reason": reason}]
+    assert "res = " + new + "\n" in text
+
+
+def test_the_maximum_of_a_dummy_called_with_a_section_is_a_reduction_on_the_device(tmp_path):
+    fortran = fortran_compiler()
+    if fortran is None:
+        pytest.skip("gfortran is required")
+    source = tmp_path / "norms.f90"
+    source.write_text(NORMS)
+    project = ResidentProject(sources=(source,), selection=Selection(("norms::maxabs",)))
+    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+    # The nest of the maximum is rewritten as a reduction whose nests compile. Left on the host is the statement
+    # that asks MAXVAL where the loops end on their first value: it takes the array only where it runs.
+    assert [record["loops"] for record in prepared["section_operations"]] == [["maxval"]]
+    assert [(record["variables"], record.get("compiled")) for record in prepared["reductions"]] == [
+        (["fort_aop1"], True)]
+    assert prepared["selection"]["rejected"] == []
+    assert [(item["text"], item["arrays"]) for item in prepared["audit"]] == [
+        ("IF (fort_aop1 == - HUGE(fort_aop1)) fort_aop1 = MAXVAL(ABS(a))", ["a"])]
 
 
 PLANE = """module plane
