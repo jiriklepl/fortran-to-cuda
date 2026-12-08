@@ -161,7 +161,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, TypedDict, TypeVar
 
 import tomllib
 
@@ -184,6 +184,8 @@ from compiler.resident.project import prepare as prepare_project
 from compiler.resident.yields import Yield, compare, reasons_of, statements_of, yield_of
 
 _ACTIONS = {"before", "after", "replace"}
+_Value = TypeVar("_Value", str, bool, int)
+_Default = TypeVar("_Default")
 # The runtime's source that the ``phase`` and ``report`` edits call.
 PHASE_CLOCK = "phase_clock.f90"
 # What a build's directory holds: the copies of the inputs, the preparation, the runtime, the description's own
@@ -348,6 +350,21 @@ def _string(table: Mapping[str, Any], key: str, where: str) -> str:
     return value
 
 
+# What the value of a key may be, as a message says it.
+_KINDS = {str: "a string", bool: "true or false", int: "a whole number"}
+
+
+def _optional(table: Mapping[str, Any], key: str, kind: type[_Value], default: _Default, where: str
+              ) -> _Value | _Default:
+    """The value under a key, which is of ``kind``, or ``default`` where the key is absent."""
+    if key not in table:
+        return default
+    value = table[key]
+    if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+        raise ValueError(f"{where}: {key} is {_KINDS[kind]}")
+    return value
+
+
 def _dump(names: Sequence[str]) -> tuple[str, ...]:
     """The statements that write allocatable arrays out whole, where they are allocated.
 
@@ -409,12 +426,13 @@ def _edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
         raise ValueError(f"{where} needs one of " + ", ".join(_CONTENTS))
     if sum(key in table for key in _LOCATORS) > 1:
         raise ValueError(f"{where} locates its place in more than one way")
-    located = {key: table.get(key) for key in ("procedure", "at", "call", "module_end", "procedure_end")}
+    located = {key: _optional(table, key, str, None, where)
+               for key in ("procedure", "at", "call", "module_end", "procedure_end")}
+    file, function = _optional(table, "file", str, "", where), _optional(table, "function", bool, False, where)
     if "serial_reductions" in table:
         if "action" in table or any(key in table for key in _LOCATORS):
             raise ValueError(f"{where}: reductions are made serial in a file or in a procedure of it")
-        return Edit(table.get("file", ""), "replace", function=table.get("function", False), **located,
-                    serial=_strings(table, "serial_reductions", where))
+        return Edit(file, "replace", function=function, **located, serial=_strings(table, "serial_reductions", where))
     written = any(key in table for key in _WRITTEN)
     # A directive, and what goes at the end of a module, goes before its place unless the edit says otherwise.
     table = {"action": "before", **table} if "directive" in table or "module_end" in table else table
@@ -424,11 +442,11 @@ def _edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
         raise ValueError(f"{where} locates no place")
     if "module_end" in table and table["action"] != "before":
         raise ValueError(f"{where}: what goes at the end of a module goes before its END MODULE")
-    between = tuple(table["between"]) if "between" in table else None
+    between = _strings(table, "between", where) if "between" in table else None
     if between is not None and len(between) != 2:
         raise ValueError(f"{where}: between names two pieces of text")
-    return Edit(table.get("file", ""), table["action"], "" if written else (root / table["template"]).read_text(),
-                function=table.get("function", False), between=between, **located,
+    return Edit(file, table["action"], "" if written else (root / _string(table, "template", where)).read_text(),
+                function=function, between=(between[0], between[1]) if between else None, **located,
                 lines=_written(table, where) if written else (),
                 clock="phase" in table or "report" in table)
 
@@ -471,10 +489,11 @@ def load(path: Path) -> Application:
         if "sha256" in table and ("revision" in table or "clean" in table):
             raise ValueError(f"inputs.{name}: an archive has a digest, not a revision")
         where = f"inputs.{name}"
-        inputs[name] = Input(name, table.get("url"), table.get("revision"),
+        inputs[name] = Input(name, _optional(table, "url", str, None, where),
+                             _optional(table, "revision", str, None, where),
                              _strings(table, "copy", where) if "copy" in table else None,
                              _strings(table, "suffixes", where), _strings(table, "names", where),
-                             table.get("clean", False), table.get("sha256"))
+                             _optional(table, "clean", bool, False, where), _optional(table, "sha256", str, None, where))
     variants: dict[str, tuple[str, ...]] = {}
     for name, table in value.get("variants", {}).items():
         _keys(table, {"defines"}, f"variants.{name}")
@@ -489,7 +508,8 @@ def load(path: Path) -> Application:
             raise ValueError("assume names procedures and the conditions that usually hold when they run")
         assumptions.append(Assumption(_strings(table, "procedures", "assume"), _strings(table, "conditions", "assume")))
     selection = Selection(_strings(selected, "procedures", "selection"), inline, tuple(assumptions),
-                          selected.get("minimum_nests", 0), reach=_strings(selected, "reach", "selection"),
+                          _optional(selected, "minimum_nests", int, 0, "selection"),
+                          reach=_strings(selected, "reach", "selection"),
                           reorder_sums=_strings(selected, "reorder_sums", "selection"))
     build = value.get("build", {})
     _keys(build, {"fortran_options", "include", "extra", "resident", "libraries", "link", "resident_link", "cmake",

@@ -313,7 +313,15 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
                            ('[[edit]]\nfile = "solver:x.f90"\ncall = "f"\naction = "after"\ndirective = "close"\n',
                             "not described: solver"),
                            ('[[edit]]\nfile = "a.f90"\ncall = "f"\naction = "after"\ndirective = "enter budget"\n',
-                            "no residency directive: 'enter budget'")):
+                            "no residency directive: 'enter budget'"),
+                           ('[inputs.suite]\nclean = "no"\n', "inputs.suite: clean is true or false"),
+                           ('[selection]\nminimum_nests = "131"\n', "selection: minimum_nests is a whole number"),
+                           ('[[edit]]\nfile = "a.f90"\ncall = "f"\naction = "replace"\ntemplate = 3\n',
+                            "edit needs template, a string"),
+                           ('[[edit]]\nfile = "a.f90"\nbetween = "ab"\ndirective = "enter"\n',
+                            "edit: between is a list of strings"),
+                           ('[[edit]]\nfile = "a.f90"\ncall = "f"\nfunction = "yes"\ndirective = "enter"\n',
+                            "edit: function is true or false")):
         with pytest.raises(ValueError, match=message):
             load(write(wrong))
     (tmp_path / "bare.toml").write_text('sources = ["a.f90"]\nprogram = "a.f90"\n')
