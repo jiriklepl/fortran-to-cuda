@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+from functools import cache
 from hashlib import sha256
 from importlib.resources import files
 from typing import NamedTuple, NotRequired, TypedDict
@@ -76,7 +78,15 @@ def read_common_header() -> str:
 
 
 def read_scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
-    """Publish the common compiled runtime independently of numerical entries."""
+    """Publish the common compiled runtime independently of numerical entries: its files by name, and its
+    manifest, each the caller's own copy."""
+    outputs, manifest = _scoped_runtime()
+    return dict(outputs), deepcopy(manifest)
+
+
+@cache
+def _scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
+    """The runtime's files and manifest, read and hashed once in a process: every entry carries them."""
     outputs = {published: (numerical_source_prologue() if file.contract else "") + _runtime_file(file.name)
                for published, file in _RUNTIME_FILES.items()}
     hashes = {name: sha256(content.encode()).hexdigest() for name, content in outputs.items()}
