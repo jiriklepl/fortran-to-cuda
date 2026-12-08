@@ -390,15 +390,9 @@ def _returns_list(statements: Iterable[Base]) -> int:
 _RELATION = {">=": 0, ".GE.": 0, ">": 1, ".GT.": 1, "==": 0, ".EQ.": 0}
 
 
-def _exits(node: Base) -> list[Base]:
-    """EXIT statements that leave the loop ``node`` belongs to: those outside loops nested in it."""
-    found: list[Base] = []
-    for item in getattr(node, "content", None) or getattr(node, "items", None) or ():
-        if kind_of(item) == "Exit_Stmt":
-            found.append(item)
-        elif kind_of(item) not in _LOOPS and not isinstance(item, str):
-            found += _exits(item)
-    return found
+def _exits(nodes: Iterable[object]) -> list[Base]:
+    """The EXIT statements among ``nodes`` and inside them that leave the loop around them (see ``_leaving``)."""
+    return [leave for leave in _leaving(nodes) if kind_of(leave) == "Exit_Stmt"]
 
 
 def _trip_bound(statements: Sequence[Base], loop: Base, body: Sequence[Base]) -> int | None:
@@ -493,15 +487,14 @@ def _counted_loop(statements: Sequence[Base], lines: Sequence[str], number: int)
         for position, item in enumerate(body):
             first, last = line_span(item)
             text = lines[first - 1:last]
-            leaves = _exits(item)
+            leaves = _exits([item])
             if leaves:
                 if kind_of(item) == "Exit_Stmt":
                     text = [f"{indent}    {flag} = .false.\n"]
                 elif kind_of(item) == "If_Stmt" and kind_of(item.items[1]) == "Exit_Stmt":
                     text = [f"{indent}    if ({item.items[0]}) {flag} = .false.\n"]
                 elif kind_of(item) == "If_Construct" and all(
-                        not _exits_list(body_part) or (kind_of(body_part[-1]) == "Exit_Stmt"
-                                                       and len(_exits_list(body_part)) == 1)
+                        not _exits(body_part) or (kind_of(body_part[-1]) == "Exit_Stmt" and len(_exits(body_part)) == 1)
                         for _header, body_part in _branches(item)[0]):
                     text = list(text)
                     for leave in leaves:
@@ -748,10 +741,6 @@ def _left_loop(procedure: Base, statements: Sequence[Base], lines: Sequence[str]
                        *lines[tail[0] - 1:tail[1]]]
         return _Left(Edit(head[0], tail[1], replacement), used)
     return None
-
-
-def _exits_list(statements: Iterable[Base]) -> list[Base]:
-    return [leave for item in statements for leave in ([item] if kind_of(item) == "Exit_Stmt" else _exits(item))]
 
 
 def _reached(text: str, selected: Selected) -> tuple[dict[str, Procedure], set[str]]:

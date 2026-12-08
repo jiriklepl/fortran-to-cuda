@@ -483,6 +483,41 @@ end module
     assert records == [{"procedure": "m::inner", "reason": "a RETURN inside a loop or another construct cannot be taken out"}]
 
 
+def test_the_exit_of_a_loop_inside_a_loop_without_control_leaves_the_inner_loop_only():
+    text = """module m
+contains
+subroutine top(a)
+real(8), intent(inout) :: a(:)
+integer :: j
+do j = 1, size(a)
+call capped(a(j))
+end do
+end subroutine
+subroutine capped(x)
+real(8), intent(inout) :: x
+integer :: i, k
+i = 0
+do
+  i = i + 1
+  do k = 1, 4
+    if (x > k) exit
+    x = x + 1
+  end do
+  x = x / k
+  if (i >= 3) exit
+end do
+end subroutine
+end module
+"""
+    rewritten, records = prepare_helpers(text, ["m::top"])
+    assert records == [{"procedure": "m::capped", "loop": 14}]
+    capped = rewritten[rewritten.index("subroutine capped("):]
+    # The inner loop keeps its EXIT in the first iteration and in the counted loop over the others.
+    assert capped.count("    if (x > k) exit\n") == 2
+    assert "do fort_trip_1 = 2, 3" in capped
+    assert capped.count("if (i >= 3) fort_go_1 = .false.") == 2
+
+
 ROUGH = """module rough
 implicit none
 real(8) :: nu = 1d-5
