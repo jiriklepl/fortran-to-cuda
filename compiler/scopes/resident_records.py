@@ -153,6 +153,16 @@ class Rejection(TypedDict, total=False):
     runs: str
 
 
+class IndependentRecord(TypedDict):
+    """A loop of an entry whose OpenMP directive promised that the iterations of ``loops`` loops are independent:
+    the lines of its DO and END DO statements in the entry's source, and the names the directive made private."""
+
+    first_line: int
+    last_line: int
+    loops: int
+    private: list[str]
+
+
 class RegionRecord(TypedDict):
     """A region as its extraction reports it (``RegionExtraction.public``)."""
 
@@ -167,6 +177,7 @@ class RegionRecord(TypedDict):
     final_iterators: list[str]
     evaluated: NotRequired[dict[str, str]]
     valued: NotRequired[list[str]]
+    independent: NotRequired[list[IndependentRecord]]
 
 
 class EntryRegion(RegionRecord):

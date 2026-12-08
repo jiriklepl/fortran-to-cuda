@@ -19,6 +19,8 @@ class RegionReport:
     war: str
     waw: str
     conservative: bool = False
+    # Where the region's independence rests on the source's promise: the loop whose OpenMP directive made it.
+    promised_by: str | None = None
 
 
 @dataclass(frozen=True)

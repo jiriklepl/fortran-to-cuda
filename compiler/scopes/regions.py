@@ -22,9 +22,10 @@ from typing import Any, NamedTuple, TypeGuard
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base, walk
 
+from compiler.driver.options import IndependentLoop
 from compiler.frontend.component_bindings import component_access, references, source_scope_for
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
-from compiler.frontend.syntax import children_of, item_span, kind_of, part_of, required_part
+from compiler.frontend.syntax import children_of, item_span, kind_of, parse_fortran, part_of, required_part
 from compiler.ir import CompilationError
 from compiler.ir.integers import INTEGER_MAX, fits_integer
 from compiler.scopes.constant_parameters import ConstantParameters, outline_constants
@@ -59,6 +60,7 @@ from compiler.scopes.resident_records import RegionRecord
 from compiler.scopes.segments import (
     GROUP_CONSTRUCTS,
     IF_BRANCHES,
+    INDEPENDENT_MARKER,
     SEQUENCE_CONSTRUCTS,
     Group,
     collapsed_loops,
@@ -122,6 +124,8 @@ class RegionExtraction:
     evaluated: tuple[tuple[str, str], ...] = ()
     # The arrays of modules whose values the call reads on the host and passes, as the procedure names them.
     valued: tuple[str, ...] = ()
+    # The loops whose OpenMP directive promised that their iterations are independent, by their lines in ``source``.
+    independent: tuple[IndependentLoop, ...] = ()
 
     def write(self, directory: Path) -> Path:
         """Publish once, rejecting an accidental identity/content collision."""
@@ -145,6 +149,9 @@ class RegionExtraction:
             record["evaluated"] = dict(self.evaluated)
         if self.valued:
             record["valued"] = list(self.valued)
+        if self.independent:
+            record["independent"] = [{"first_line": loop.first, "last_line": loop.last, "loops": loop.loops,
+                                      "private": list(loop.private)} for loop in self.independent]
         return record
 
 
@@ -194,6 +201,39 @@ def _openmp_private(loop: Base) -> set[str]:
 def _openmp_collapsed(loop: Base) -> int:
     """How many loops, one directly inside the other, the ``!$fort private`` comment of the loop speaks of."""
     return max([1, *(collapsed_loops(text) for text in _do_line_comments(loop))])
+
+
+class _Promise(NamedTuple):
+    """What a loop's OpenMP directive promised: that the iterations of ``loops`` loops are independent."""
+
+    loops: int
+    # The names it made private.
+    private: tuple[str, ...]
+
+
+def _promise(loop: Base) -> _Promise | None:
+    """What the comment of the loop's DO statement says its OpenMP directive promised; None where it promised
+    nothing."""
+    text = " ".join(_do_line_comments(loop))
+    found = INDEPENDENT_MARKER.search(text)
+    return None if found is None else _Promise(int(found.group(1)), tuple(sorted(private_names(text))))
+
+
+def _promised_loops(source: str, promises: Sequence[_Promise | None]) -> tuple[IndependentLoop, ...]:
+    """The loops of an entry's ``source`` that come with a promise, each where it stands there.
+
+    ``promises`` stand for the loops of the region in their order, which are
+    the loops among the statements of the entry's procedure; none are found
+    where that does not hold.
+    """
+    procedure = walk(parse_fortran(source), F.Subroutine_Subprogram)[0]
+    loops = [node for node in children_of(part_of(procedure, "Execution_Part"))
+             if kind_of(node) == "Block_Nonlabel_Do_Construct"]
+    if len(loops) != len(promises):
+        return ()
+    return tuple(IndependentLoop(item_span(required_part(loop, "Nonlabel_Do_Stmt"))[0],
+                                 item_span(required_part(loop, "End_Do_Stmt"))[1], promise.loops, promise.private)
+                 for loop, promise in zip(loops, promises, strict=True) if promise is not None)
 
 
 def _validate_real_varargs(node: Base | None) -> None:
@@ -1081,8 +1121,12 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
     helper_sources = [line for qualified, helper in effects.helpers.items()
                       for line in rewriter.helper_source(qualified, helper)]
     source = _module_source(module, _ENTRY, parameters, declarations, body, helper_sources)
+    # A tile nest made a nest through the cells is no loop of the directive's: what it promised is not taken.
+    promises = [_promise(original) if loop is original else None
+                for (loop, _), original in zip(normalized, loops, strict=True)]
     return RegionExtraction(selection.span, source, module + "::" + _ENTRY, tuple(parameters),
                             tuple(sorted(interface.captures.values(), key=lambda item: item.root)),
                             frozenset(effects.writes), identity, runtime_guards=runtime_guards,
                             final_iterators=privacy.final_iterators, evaluated=interface.constants.evaluated,
-                            valued=tuple(sorted(effects.used[root].name for root in interface.module_values)))
+                            valued=tuple(sorted(effects.used[root].name for root in interface.module_values)),
+                            independent=_promised_loops(source, promises) if any(promises) else ())

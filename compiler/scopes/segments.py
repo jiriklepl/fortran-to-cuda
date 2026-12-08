@@ -130,10 +130,24 @@ def private_names(text: str) -> set[str]:
     return {name.strip().lower() for name in match.group(1).split(",") if name.strip()} if match else set()
 
 
+# The comment at the end of a DO statement for a promise of its OpenMP directive (see ``independent_marker``).
+INDEPENDENT_MARKER = re.compile(r"!\$fort\s+independent\s*\(\s*(\d+)\s*\)", re.IGNORECASE)
+
+
+def independent_marker(loops: int) -> str:
+    """The comment that ends a DO statement for an OpenMP PARALLEL DO that promised that the iterations of
+    ``loops`` loops, this one and the ones directly inside it, are independent of each other.
+
+    It goes at the very end of the line, after any comment there.
+    """
+    return f"!$fort independent({loops})"
+
+
 def is_residency_directive(node: Base) -> bool:
-    """A ``!$fort`` line, other than the ``private`` one a loop's OpenMP directive left, which says nothing of residency."""
+    """A ``!$fort`` line other than those a loop's OpenMP directive left, ``private`` and ``independent``, which
+    say nothing of residency."""
     text = str(node).lstrip().lower()
-    return text.startswith("!$fort") and not re.match(r"!\$fort\s+private\b", text)
+    return text.startswith("!$fort") and not re.match(r"!\$fort\s+(?:private|independent)\b", text)
 
 
 def grouped_nodes(nodes: Sequence[Base]) -> list[Group]:

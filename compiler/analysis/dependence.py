@@ -11,10 +11,12 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import reduce
+from types import MappingProxyType
 from typing import NamedTuple, overload
 
 import islpy as isl
 
+from compiler.driver.options import IndependentLoop
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -117,6 +119,8 @@ def free_affine(expression: Expr) -> Affine | None:
 
 # The kinds of conflict between two accesses to one element, by which of them comes first.
 CONFLICT_KINDS = ("RAW", "WAR", "WAW")
+# No loop of which the source promised that its iterations are independent (see ``prove_region``).
+NO_PROMISES: Mapping[int, IndependentLoop] = MappingProxyType({})
 
 
 def _event_index(relation: isl.Map, side: isl.dim_type) -> int:
@@ -139,6 +143,12 @@ def ordered_conflicts(reads: isl.UnionMap, writes: isl.UnionMap, schedule: isl.U
     }
     before = _order_of_pairs(schedule, meeting.values())
     return {kind: relation.intersect(before) for kind, relation in meeting.items()}
+
+
+def _differing(pairs: isl.Map, axes: Iterable[int]) -> isl.Map:
+    """The pairs of instances of a relation whose coordinates differ on one of the axes."""
+    return reduce(isl.Map.union, (pairs.order_lt(isl.dim_type.in_, axis, isl.dim_type.out, axis).union(
+        pairs.order_gt(isl.dim_type.in_, axis, isl.dim_type.out, axis)) for axis in axes))
 
 
 def _pieces(relation: isl.UnionMap) -> list[isl.Map]:
@@ -196,6 +206,14 @@ class _Event:
     expressions: dict[Symbol, Expr]
 
 
+class _Exact(NamedTuple):
+    """The parts of the relations that the accesses whose every subscript the model knows read and write; None
+    for a relation all of whose accesses are those."""
+
+    reads: tuple[str, ...] | None
+    writes: tuple[str, ...] | None
+
+
 @dataclass(frozen=True)
 class _AffineRegionModel:
     """Unaccepted original event model, never parallel-execution authority."""
@@ -205,6 +223,8 @@ class _AffineRegionModel:
     # The elements that the events read and write, when each instance runs, and the iteration it belongs to.
     reads: isl.UnionMap
     writes: isl.UnionMap
+    # What the accesses whose every subscript the model knows read and write; None where that is every access.
+    exact: _Exact | None
     schedule: isl.UnionMap
     parallel: isl.UnionMap
     conflicts: tuple[tuple[str, isl.UnionMap], ...]
@@ -311,6 +331,28 @@ class _AffineRegionModel:
         return all(piece.order_lt(isl.dim_type.in_, axis, isl.dim_type.out, axis).is_empty()
                    and piece.order_gt(isl.dim_type.in_, axis, isl.dim_type.out, axis).is_empty()
                    for _kind, relation in self.conflicts for piece in _pieces(relation))
+
+    def unpromised(self, loops: int) -> bool:
+        """Whether two parallel iterations conflict where a promise that the iterations of the first ``loops``
+        loops are independent does not say they do not.
+
+        The promise speaks of the conflicts that the model cannot decide: those
+        through an access with a subscript the model does not know, between two
+        iterations of those loops. A conflict between accesses whose subscripts
+        it knows stands, and so does one within an iteration of the promised
+        loops, between iterations of the loops inside them.
+        """
+        if self.exact is None:
+            return True
+        reads = self.reads if self.exact.reads is None else self.space.union_map(self.exact.reads)
+        writes = self.writes if self.exact.writes is None else self.space.union_map(self.exact.writes)
+        exact = ordered_conflicts(reads, writes, self.schedule)
+        if any(not self.apart(exact[kind]).is_empty() for kind in CONFLICT_KINDS):
+            return True
+        if loops >= len(self.region.loops):
+            return False
+        return any(not piece.subtract(_differing(piece, range(loops))).is_empty()
+                   for _kind, relation in self.conflicts for piece in _pieces(self.apart(relation)))
 
     def require_unconditional(self) -> ParallelRegion:
         for kind, relation in self.conflicts:
@@ -978,23 +1020,34 @@ def _facts_of(access: _Access, events: Sequence[_Event]) -> list[tuple[_Fact, tu
     return found
 
 
+class _Accessed(NamedTuple):
+    """The elements that the events read or write, and whether some address stands for more than its element."""
+
+    relation: isl.UnionMap
+    # The parts of the relation of the accesses whose every subscript the model knows; None where that is every
+    # access.
+    exact: tuple[str, ...] | None
+    wider: bool
+
+
 def _access_relation(
     kind: str, accesses: Sequence[_Access], space: _Space,
     squares: Mapping[tuple[Symbol, int], Mapping[int, str]], certified: Mapping[Symbol, Sequence[tuple[Expr, ...]]],
     known: Mapping[Symbol, tuple[_Known, ...]],
-) -> tuple[isl.UnionMap, bool]:
-    """The elements that the events read or write, and whether some address stands for more than its element.
+) -> _Accessed:
+    """The elements that the events read or write.
 
     Non-affine coordinates are conservatively unconstrained. An array of
     ``known`` has a coordinate more per array it names, the value of that
     array's element at the subscripts, as ``_known_values`` says.
     """
     conservative = False
-    parts: list[str] = []
+    parts, exact = list[str](), list[str]()
     for access in accesses:
         if access.kind != kind:
             continue
         event, symbol = space.events[access.event], access.symbol
+        unknown = False
         if symbol in certified:
             # The coordinates and the tuple stand for the element; they are not its physical position.
             conservative = True
@@ -1003,9 +1056,10 @@ def _access_relation(
             outputs = []
             for dimension, value in enumerate(access.values):
                 replacement = squares.get((symbol, dimension), {}).get(access.event)
-                conservative |= replacement is None and value is None
+                unknown |= replacement is None and value is None
                 outputs.append(replacement if replacement is not None
                                else str(value) if value is not None else f"{_ANY}{dimension}")
+            conservative |= unknown
         bounds: list[str] = []
         facts = _facts_of(access, space.events)
         for position, item in enumerate(known.get(symbol, ())):
@@ -1017,7 +1071,9 @@ def _access_relation(
                                    *((f"{name} <= {fact.high}",) if fact.high is not None else ())))
         domain = " and ".join((space.domain(event), *bounds))
         parts.append(f"{space.instance(access.event)} -> {_ARRAY}{symbol.id}[{','.join(outputs)}] : {domain}")
-    return space.union_map(parts), conservative
+        if not unknown:
+            exact.append(parts[-1])
+    return _Accessed(space.union_map(parts), None if len(exact) == len(parts) else tuple(exact), conservative)
 
 
 def _schedule(space: _Space) -> isl.UnionMap:
@@ -1058,8 +1114,9 @@ def _region_model(
     squares = _injective_squares(accesses, space)
     certified = _certified_tuples(accesses, model.events, injective)
     known = _known_values(accesses, model.events, set(certified))
-    reads, reads_wider = _access_relation("read", accesses, space, squares, certified, known)
-    writes, writes_wider = _access_relation("write", accesses, space, squares, certified, known)
+    read = _access_relation("read", accesses, space, squares, certified, known)
+    written = _access_relation("write", accesses, space, squares, certified, known)
+    reads, writes = read.relation, written.relation
     schedule = _schedule(space)
     parallel = space.union_map(
         f"{space.instance(index)} -> P[{','.join(iteration.coordinates)}] : {space.domain(event)}"
@@ -1071,7 +1128,7 @@ def _region_model(
         str(writes),
         str(schedule),
         *(str(conflicts[kind]) for kind in CONFLICT_KINDS),
-        conservative=model.conservative or reads_wider or writes_wider,
+        conservative=model.conservative or read.wider or written.wider,
     )
     read_arrays, write_arrays = effects.array_effects(Block((loop,)))
     region = ParallelRegion(
@@ -1087,8 +1144,9 @@ def _region_model(
     )
     known = (*((value_name(symbol), Reference(symbol)) for symbol in sorted(start_values, key=lambda s: s.id)),
              *((name, expression) for expression, name in model.unknown.items()))
-    return _AffineRegionModel(region, space.events, reads, writes, schedule, parallel, tuple(conflicts.items()), known,
-                              space)
+    exact = None if read.exact is None and written.exact is None else _Exact(read.exact, written.exact)
+    return _AffineRegionModel(region, space.events, reads, writes, exact, schedule, parallel, tuple(conflicts.items()),
+                              known, space)
 
 
 def _region_under_condition(model: _AffineRegionModel) -> ParallelRegion:
@@ -1134,6 +1192,7 @@ def prove_region(
     later: Block,
     *,
     injective: AbstractSet[str] = frozenset(),
+    promises: Mapping[int, IndependentLoop] = NO_PROMISES,
 ) -> ParallelRegion:
     """The region when its iterations are independent, if need be under a condition on its starting values;
     where they are not, ParallelizationError with the evidence. The nest has passed semantic validation.
@@ -1160,6 +1219,11 @@ def prove_region(
 
     ``injective`` names arrays whose subscript tuple the caller guarantees to
     address a different element in every iteration of a nest that uses it.
+    ``promises`` are the loops whose OpenMP directive promised their
+    iterations independent, by the line of their DO statement: where the
+    nest's loop is one, the promise answers for the conflicts the model
+    cannot decide (see ``_AffineRegionModel.unpromised``), first for all the
+    loops of the prefix, last for the promised loops alone.
     """
     loops, body = effects.mapped_prefix(loop)
     live = effects.upward_reads(later)
@@ -1168,25 +1232,104 @@ def prove_region(
         return _region_under_condition(model)
     except ParallelizationError as error:
         failure = error
-    if len(loops) == 1:
-        # The one loop alone is the whole prefix, which has just failed.
+    promise = _promise(loop, model, promises)
+    if promise is not None and not model.unpromised(min(promise.loops, len(loops))):
+        return _resting_on_promise(model.region, loop)
+    region = _fewer_loops(region_id, loop, environment, defined, live, injective, model)
+    if region is None and promise is not None and promise.loops < len(loops):
+        region = _promised_loops(region_id, loop, environment, defined, live, injective, promise.loops)
+    if region is None:
         raise failure
+    return region
+
+
+def _promise(loop: Loop, model: _AffineRegionModel, promises: Mapping[int, IndependentLoop]) -> IndependentLoop | None:
+    """The promise of independent iterations of the nest's loop, where it covers what the model holds.
+
+    It covers the statements of the loop, and those of the pure procedures
+    that they call, which the frontend inlines and which hold no OpenMP
+    construct to order the iterations: not those of a nest joined to it. An
+    array that the directive made private is each thread's own, which the
+    region's is not.
+    """
+    promise = promises.get(loop.location.line)
+    if promise is None or loop.location.call_stack:
+        return None
+    if any(not promise.first <= _line_in(event.origin.location, loop.location.path) <= promise.last
+           for event in model.events):
+        return None
+    arrays = {symbol.name.lower() for symbol in (*model.region.read_symbols, *model.region.write_symbols)}
+    return None if arrays & {name.lower() for name in promise.private} else promise
+
+
+# A call that the frontend inlined, as the location of the statements it brought keeps it: the caller, the path
+# and line of the call, and the callee.
+_INLINED_CALL = re.compile(r" at (?P<path>.+):(?P<line>\d+) -> ")
+
+
+def _line_in(location: SourceLocation, path: str) -> int:
+    """The line of the source at ``path`` that a statement stands for: its own, or that of the outermost call
+    through which it was inlined; 0 where that is in another source."""
+    if not location.call_stack:
+        return location.line if location.path == path else 0
+    call = _INLINED_CALL.search(location.call_stack[0])
+    return int(call.group("line")) if call is not None and call.group("path") == path else 0
+
+
+def _resting_on_promise(region: ParallelRegion, loop: Loop) -> ParallelRegion:
+    """The region, whose report says that its independence rests on the promise of the loop's directive."""
+    return replace(region, report=replace(region.report, promised_by=str(loop.location)))
+
+
+def _fewer_loops(
+    region_id: int,
+    loop: Loop,
+    environment: Mapping[Symbol, Affine],
+    defined: AbstractSet[Symbol],
+    live: AbstractSet[Symbol],
+    injective: AbstractSet[str],
+    model: _AffineRegionModel,
+) -> ParallelRegion | None:
+    """The region of the loops of the prefix that are independent with the others inside them, where there is
+    one; ``model`` is that of the whole prefix, which failed."""
+    loops, body = effects.mapped_prefix(loop)
+    if len(loops) == 1:
+        # The one loop alone is the whole prefix.
+        return None
     # A loop outside the others pairs the same instances as the prefix does, in another order: its iterations are
     # independent where no two instances that conflict differ along its axis.
     free = [index for index in range(len(loops))
             if model.same_along(index) and _interchanged(loops, body, (index,)) is not None]
     if not free or (free[0] and len(free) < len(loops) - 1):
-        raise failure
+        return None
     # Loops that are each independent with the others inside are independent together: no two
     # iterations that depend on each other differ in any of them.
     nest = loop if free == list(range(len(free))) else _interchanged(loops, body, free)
     if nest is None:
-        raise failure
+        return None
     try:
         return _region_model(region_id, nest, environment, defined, live, injective=injective,
                              depth=len(free)).require_unconditional()
     except ParallelizationError:
-        raise failure from None
+        return None
+
+
+def _promised_loops(
+    region_id: int,
+    loop: Loop,
+    environment: Mapping[Symbol, Affine],
+    defined: AbstractSet[Symbol],
+    live: AbstractSet[Symbol],
+    injective: AbstractSet[str],
+    depth: int,
+) -> ParallelRegion | None:
+    """The region of the first ``depth`` loops, those a promise covers, with the loops inside them in each of
+    their iterations, where the model or the promise answers for its independence."""
+    model = _region_model(region_id, loop, environment, defined, live, injective=injective, depth=depth)
+    try:
+        return model.require_unconditional()
+    except ParallelizationError:
+        return None if model.unpromised(depth) else _resting_on_promise(model.region, loop)
 
 
 def _cuts(count: int, joined: Iterable[tuple[int, int]]) -> set[int]:

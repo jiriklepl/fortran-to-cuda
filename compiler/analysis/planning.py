@@ -7,7 +7,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from itertools import count
 
-from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions
+from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions, IndependentLoop
 from compiler.ir import (
     Assignment,
     Block,
@@ -25,7 +25,7 @@ from compiler.ir import (
     block_writes,
 )
 
-from .dependence import Affine, affine_expression, distribution, prove_region, value_name
+from .dependence import NO_PROMISES, Affine, affine_expression, distribution, prove_region, value_name
 from .effects import all_loops, array_effects, upward_reads
 from .proof import ParallelizationError
 from .semantics import validate_block, validate_function
@@ -52,19 +52,22 @@ class ProofCache:
         later: Block,
         *,
         injective: AbstractSet[str] = frozenset(),
+        promises: Mapping[int, IndependentLoop] = NO_PROMISES,
     ) -> ParallelRegion:
         """What ``prove_region`` answers, the region or the ParallelizationError it raises, from an earlier answer
         to the same question where there is one."""
         # Of the statements after the nest only the scalars of the nest that they read matter.
         live = upward_reads(later) & block_writes(Block((loop,)))
-        key = (region_id, id(loop), frozenset(environment.items()), frozenset(defined), live, frozenset(injective))
+        key = (region_id, id(loop), frozenset(environment.items()), frozenset(defined), live, frozenset(injective),
+               frozenset(promises.values()))
         known = self._proofs.get(key)
         answer: ParallelRegion | ParallelizationError
         if known is not None:
             answer = known[1]
         else:
             try:
-                answer = prove_region(region_id, loop, environment, defined, later, injective=injective)
+                answer = prove_region(region_id, loop, environment, defined, later, injective=injective,
+                                      promises=promises)
             except ParallelizationError as error:
                 answer = error
             # A region that runs an inner loop of the nest outside starts at a loop made for it, and what joins
@@ -105,6 +108,7 @@ def _plan(
     validate_function(function)
     proofs = proofs or ProofCache()
     injective = frozenset(name.lower() for name in options.injective_arrays)
+    promises = {loop.first: loop for loop in options.independent_loops}
     environment = {
         symbol: Affine.variable(value_name(symbol))
         for symbol in function.parameters
@@ -160,7 +164,8 @@ def _plan(
             else:
                 region_id = next(next_region)
                 try:
-                    region = proofs.prove(region_id, statement, environment, defined, later, injective=injective)
+                    region = proofs.prove(region_id, statement, environment, defined, later, injective=injective,
+                                          promises=promises)
                 except ParallelizationError:
                     split = _split(statement, environment, defined, later) if distribute else None
                     if split is None:
@@ -217,6 +222,9 @@ def format_plan(plan: ExecutionPlan) -> str:
             lines.append(f"region {step.id}: {len(step.loops)} mapped dimensions, parallel legality PROVEN")
             lines.append(f"  retained sequential loops: {len(tuple(all_loops(step.body)))}")
             lines.append(f"  dependence model: {'conservative' if step.report.conservative else 'exact'}")
+            if step.report.promised_by is not None:
+                lines.append("  independence: promised by the OpenMP directive of the loop at "
+                             + step.report.promised_by)
             lines.append(f"  private: {', '.join(s.cpp_name for s in step.private_symbols) or '(none)'}")
             for name in ("domain", "schedule", "raw", "war", "waw"):
                 lines.append(

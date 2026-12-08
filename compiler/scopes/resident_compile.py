@@ -15,6 +15,8 @@ from compiler.scopes.resident_syntax import ID_LENGTH
 if TYPE_CHECKING:
     from concurrent.futures import Future, ProcessPoolExecutor
 
+    from compiler.driver.options import IndependentLoop
+
 # The threads of the host that an entry is compiled for unless the caller says how many.
 HOST_THREADS = 4
 # The level at which the entries are optimized, and the header that the sources of an entry share.
@@ -26,14 +28,16 @@ DEVICE_ENTRIES_FILE = "device-entries.json"
 
 
 def compile_resident_entry(source: str, entry: str, directory: Path, *, host_threads: int = HOST_THREADS,
-                           injective: tuple[str, ...] = ()) -> dict[str, Any]:
+                           injective: tuple[str, ...] = (), independent: tuple[IndependentLoop, ...] = ()
+                           ) -> dict[str, Any]:
     """Compile one entry for forced device placement and write its sources.
 
     The directory receives the entry's sources, the common header they
     include and ``compiler-report.json``; the scoped runtime they include as
     well is the one the application builds once (``compiler.runtime``).
     Returns the report; its ``scoped`` member is what a caller needs to bind
-    arguments and call the entry.
+    arguments and call the entry. ``independent`` are the loops whose OpenMP
+    directive promised their iterations independent.
     """
     from compiler.driver.kernel_entry import emit_kernel_entry
     from compiler.driver.options import CompilerOptions
@@ -43,7 +47,7 @@ def compile_resident_entry(source: str, entry: str, directory: Path, *, host_thr
         config = OffloadConfig(host_threads)
     except ValueError as error:
         raise CompilationError(str(error)) from error
-    options = CompilerOptions(opt_level=_OPT_LEVEL, injective_arrays=injective)
+    options = CompilerOptions(opt_level=_OPT_LEVEL, injective_arrays=injective, independent_loops=independent)
     report = emit_kernel_entry(Path(source).resolve(), entry, directory, options=options, offload_config=config,
                                common_header=_COMMON_HEADER, runtime=False)
     (directory / REPORT_FILE).write_text(json.dumps(report, indent=2) + "\n")
@@ -59,6 +63,8 @@ class _Job(NamedTuple):
     host_threads: int
     # The parameters of the arrays that the caller checks to be written at distinct elements.
     injective: tuple[str, ...]
+    # The loops whose OpenMP directive promised their iterations independent.
+    independent: tuple[IndependentLoop, ...] = ()
 
 
 # What came of it: the report and None, or None and why the entry does not compile.
@@ -69,7 +75,7 @@ def _attempt(job: _Job) -> _Outcome:
     """Compile one entry: its report and None, or None and why it does not compile."""
     try:
         return compile_resident_entry(job.source, job.entry, job.directory, host_threads=job.host_threads,
-                                      injective=job.injective), None
+                                      injective=job.injective, independent=job.independent), None
     except CompilationError as error:
         return None, str(error)
 
@@ -159,10 +165,14 @@ def _counts(item: Mapping[str, Any], opened: Collection[tuple[str, int, int]]) -
 
 def _job(region: Mapping[str, Any], directory: Path, host_threads: int) -> _Job:
     """What compiling a region's entry takes; its sources go to a directory of ``directory`` of their own."""
+    from compiler.driver.options import IndependentLoop
+
     checked = {requirement["resource"] for requirement in region.get("injective", ())}
     return _Job(region["input_path"], region["entry"], directory / region["source_identity"][:ID_LENGTH], host_threads,
                 tuple(parameter["name"] for parameter in region["parameters"]
-                      if parameter["rank"] and parameter["resource"] in checked))
+                      if parameter["rank"] and parameter["resource"] in checked),
+                tuple(IndependentLoop(item["first_line"], item["last_line"], item["loops"], tuple(item["private"]))
+                      for item in region.get("independent", ())))
 
 
 def _judge(report: dict[str, Any] | None, reason: str | None) -> dict[str, Any] | None:
