@@ -53,31 +53,31 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import NamedTuple, NotRequired, TypedDict
 
+from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     ancestors,
     index_of,
     kind_of,
-    parse_fortran,
     parse_fortran_once,
-    part_of,
     statement_of,
 )
-from compiler.resident.editing import Edit, apply_edits, comment_of, indent_of, wrapped
+from compiler.resident.editing import Edit, comment_of, indent_of, wrapped
 from compiler.resident.procedures import (
     LOOP,
     NEST_STATEMENTS,
     Loop,
+    Place,
     Procedure,
-    Selected,
+    Rewrite,
     line_span,
     names_in,
     normalized,
 )
 from compiler.scopes.segments import PRIVATE_MARKER, collapsed_loops, private_marker, private_names
 
-from .names import Modules, Names, subscripts_of
+from .names import Modules, Names, Unchanged, subscripts_of
 
 # How deep the least and the greatest of forms are opened to compare two forms, and how many scalars deep a
 # subscript is followed to the statements that give them their values.
@@ -95,16 +95,10 @@ class ScratchRecord(TypedDict):
     reason: NotRequired[str]
 
 
-class StripRecord(TypedDict):
+class StripRecord(Place):
     """A nest over strips at ``line`` whose ``loops`` were joined with the loops over their points."""
 
-    procedure: str
-    line: int
     loops: int
-
-
-class _Kept(Exception):
-    """Why something stays as it is."""
 
 
 class _Form:
@@ -153,7 +147,7 @@ class _Form:
                 kind, forms = self.choices[part]
                 result = result.plus(_choice(kind, [form.given(values) for form in forms]), factor)
             else:
-                raise _Kept(f"{part} is no sum of the loops' variables")
+                raise Unchanged(f"{part} is no sum of the loops' variables")
         return result
 
     def text(self) -> str:
@@ -239,11 +233,11 @@ class _Counted(NamedTuple):
 
 
 def _counted(node: Base) -> _Counted:
-    """How a DO construct counts; ``_Kept`` for one that does not."""
+    """How a DO construct counts; ``Unchanged`` for one that does not."""
     loop = Loop(node)
     limits = loop.limits
     if loop.variable is None or len(limits) not in {2, 3}:
-        raise _Kept("a loop does not count")
+        raise Unchanged("a loop does not count")
     return _Counted(loop.variable, limits[0], limits[1], limits[2] if len(limits) == 3 else None)
 
 
@@ -335,16 +329,16 @@ class _Producer:
         for loop in chain:
             counted = _counted(loop.node)
             if counted.step is not None:
-                raise _Kept("the nest that assigns it does not count by one")
+                raise Unchanged("the nest that assigns it does not count by one")
             self.loops.append(_Range(counted.variable, _form(counted.lower), _form(counted.upper)))
         statements = chain[-1].body()
         if any(kind_of(item) != "Assignment_Stmt" for item in statements):
-            raise _Kept("the nest that assigns it holds more than assignments")
+            raise Unchanged("the nest that assigns it holds more than assignments")
         self.variables = [variable for variable, _lower, _upper in self.loops]
         changed = _assigned(block)
         for _variable, lower, upper in self.loops:
             if (lower.names() | upper.names()) & changed:
-                raise _Kept("the bounds of the nest that assigns it change in the block")
+                raise Unchanged("the bounds of the nest that assigns it change in the block")
         # The scalars of the nest's statements: as sums of its variables where they are sums, and as text.
         sums: dict[str, _Form] = {}
         texts: dict[str, str] = {}
@@ -354,41 +348,41 @@ class _Producer:
             target, value = statement.items[0], statement.items[2]
             text = str(value)
             if "'" in text or '"' in text:
-                raise _Kept("the nest that assigns it holds a character constant")
+                raise Unchanged("the nest that assigns it holds a character constant")
             if texts:
                 text = _name_pattern(texts).sub(lambda match: "(" + texts[match.group(1).lower()] + ")", text)
             if kind_of(target) == "Name":
                 name = str(target).lower()
                 if name in self.scalars or name in self.variables or not names.own_scalar(name):
-                    raise _Kept(f"the nest that assigns it changes {name}")
+                    raise Unchanged(f"the nest that assigns it changes {name}")
                 self.scalars.add(name)
                 texts[name] = text
-                with suppress(_Kept):
+                with suppress(Unchanged):
                     sums[name] = _form(value).given(sums)
                 continue
             if kind_of(target) != "Part_Ref":
-                raise _Kept("the nest that assigns it assigns more than scalars and elements")
+                raise Unchanged("the nest that assigns it assigns more than scalars and elements")
             array = str(target.items[0]).lower()
             if array in self.elements:
-                raise _Kept(f"{array} is assigned twice")
+                raise Unchanged(f"{array} is assigned twice")
             places: list[_Place] = []
             for subscript in subscripts_of(target):
                 if kind_of(subscript) == "Subscript_Triplet":
-                    raise _Kept(f"{array} is assigned by sections")
+                    raise Unchanged(f"{array} is assigned by sections")
                 form = _form(subscript).given(sums)
                 counted = [variable for variable in self.variables if variable in form.terms]
                 if len(counted) != 1 or form.terms[counted[0]] != 1:
-                    raise _Kept(f"a subscript of {array} is not one variable of the loops and what is added to it")
+                    raise Unchanged(f"a subscript of {array} is not one variable of the loops and what is added to it")
                 added = form.plus(form.only(counted[0]), -1)
                 if added.names() & (changed | self.scalars):
-                    raise _Kept(f"a subscript of {array} changes in the block")
+                    raise Unchanged(f"a subscript of {array} changes in the block")
                 places.append(_Place(counted[0], added))
             if sorted(variable for variable, _added in places) != sorted(self.variables):
-                raise _Kept(f"{array} has no element for each iteration of the nest that assigns it")
+                raise Unchanged(f"{array} has no element for each iteration of the nest that assigns it")
             # What the element is made of may not change before it is read.
             used = set(names_in(parse_expression(text)))
             if used & (changed - set(self.variables)):
-                raise _Kept(f"what {array} is assigned from changes in the block")
+                raise Unchanged(f"what {array} is assigned from changes in the block")
             self.elements[array] = _Element(places, text)
 
     def bounds(self, variable: str) -> tuple[_Form, _Form]:
@@ -406,10 +400,10 @@ def _reads(producer: _Producer, array: str, reference: Base, top: Base, block: S
     places, text = producer.elements[array]
     subscripts = subscripts_of(reference)
     if len(subscripts) != len(places) or any(kind_of(item) == "Subscript_Triplet" for item in subscripts):
-        raise _Kept(f"{array} is read by more than its elements")
+        raise Unchanged(f"{array} is read by more than its elements")
     statement = statement_of(reference)
     if kind_of(statement) == "Nonlabel_Do_Stmt":
-        raise _Kept(f"{array} is read by the bounds of a loop")
+        raise Unchanged(f"{array} is read by the bounds of a loop")
     # The loops the read stands in, inside the block, and what the scalars before it are.
     loops: dict[str, tuple[_Form, _Form]] = {}
     node = statement
@@ -418,7 +412,7 @@ def _reads(producer: _Producer, array: str, reference: Base, top: Base, block: S
         if kind_of(node) == LOOP:
             counted = _counted(node)
             if counted.step is not None:
-                raise _Kept(f"a loop that reads {array} does not count by one")
+                raise Unchanged(f"a loop that reads {array} does not count by one")
             loops[counted.variable] = (_form(counted.lower), _form(counted.upper))
     changed = _assigned(block)
 
@@ -430,7 +424,7 @@ def _reads(producer: _Producer, array: str, reference: Base, top: Base, block: S
                      and normalized(item.items[0]) == name]
             before = [item for item in _before(place, top) if any(item is other for other in given)]
             if len(given) != 1 or len(before) != 1 or depth > _SCALARS_FOLLOWED:
-                raise _Kept(f"{name}, in a subscript of {array}, has no one value where it is read")
+                raise Unchanged(f"{name}, in a subscript of {array}, has no one value where it is read")
             known[name] = value(_form(given[0].items[2]), given[0], depth + 1)
         return form.given(known)
 
@@ -443,13 +437,13 @@ def _reads(producer: _Producer, array: str, reference: Base, top: Base, block: S
         if len(counted) == 1 and abs(index.terms[counted[0]]) == 1:
             first, last = (value(bound, _loop_of(statement, counted[0], top)) for bound in loops[counted[0]])
             if (first.names() | last.names()) & set(loops):
-                raise _Kept(f"a loop that reads {array} is bounded by another")
+                raise Unchanged(f"a loop that reads {array} is bounded by another")
             ends = {counted[0]: first}, {counted[0]: last}
             low, high = (index.given(end) for end in (ends if index.terms[counted[0]] == 1 else ends[::-1]))
         elif counted:
-            raise _Kept(f"a subscript of {array} is not one variable of the loops and what is added to it")
+            raise Unchanged(f"a subscript of {array} is not one variable of the loops and what is added to it")
         if not (_never_above(lower, low) and _never_above(high, upper)):
-            raise _Kept(f"{array} may be read where the nest before did not assign it")
+            raise Unchanged(f"{array} may be read where the nest before did not assign it")
         shifted[variable] = index.text()
     return _name_pattern(shifted).sub(lambda match: "(" + shifted[match.group(1).lower()] + ")", text)
 
@@ -459,15 +453,13 @@ def _loop_of(node: Base, variable: str, top: Base) -> Base:
         node = node.parent
         if kind_of(node) == LOOP and _counted(node).variable == variable:
             return node
-    raise _Kept("a loop is not found")
+    raise Unchanged("a loop is not found")
 
 
 def _scratch(scope: Procedure, lines: Sequence[str], names: Names) -> dict[str, int]:
     """The private arrays of run-time size that a procedure holds as it declares them, by the line of their loop."""
     found: dict[str, int] = {}
-    for node in walk(scope.node):
-        if kind_of(node) != LOOP:
-            continue
+    for node in walk(scope.node, Fortran2003.Block_Nonlabel_Do_Construct):
         first = line_span(Loop(node).statement)[1]
         for name in sorted(private_names(comment_of(lines[first - 1]))):
             declared = names.own.get(name)
@@ -518,8 +510,8 @@ class _Forwarding:
         self.assigning: dict[str, list[Base]] = {}
         self.nests: dict[int, _Assigning] = {}
         for array in sorted(scratch):
-            for statement in walk(execution):
-                if kind_of(statement) != "Assignment_Stmt" or names_in(statement.items[0])[:1] != [array]:
+            for statement in walk(execution, Fortran2003.Assignment_Stmt):
+                if names_in(statement.items[0])[:1] != [array]:
                     continue
                 if kind_of(statement.parent) != LOOP:
                     self.reasons[array] = "a statement outside the loops assigns it"
@@ -545,20 +537,20 @@ class _Forwarding:
     def _reads(self, nest: Base, arrays: Collection[str]) -> dict[int, _Rewritten]:
         """The statements that read what ``nest`` assigns, each with the defining expressions in place of the reads.
 
-        Raises ``_Kept`` where the nest has to stay.
+        Raises ``Unchanged`` where the nest has to stay.
         """
         block, later = _block(nest)
         if any(kind_of(item) in _PARTS for item in later):
-            raise _Kept("the nest that assigns it stands in a branch that others follow")
+            raise Unchanged("the nest that assigns it stands in a branch that others follow")
         producer = _Producer(nest, self.names, block)
         if sorted(producer.elements) != sorted(arrays):
-            raise _Kept("the nest that assigns it assigns other arrays too")
+            raise Unchanged("the nest that assigns it assigns other arrays too")
         for item in (nest, *later):
             for part in walk(item):
                 if getattr(part, "item", None) is not None and kind_of(part) not in _ACTIONS:
-                    raise _Kept(f"a {kind_of(part)} follows the nest that assigns it")
+                    raise Unchanged(f"a {kind_of(part)} follows the nest that assigns it")
                 if kind_of(part) == "Part_Ref" and not self.names.array(str(part.items[0])):
-                    raise _Kept(f"{str(part.items[0]).lower()} may be a function")
+                    raise Unchanged(f"{str(part.items[0]).lower()} may be a function")
         # Every use of the arrays that is this nest's: the assignment, and reads of elements in what follows.
         rewritten: dict[int, _Rewritten] = {}
         done: set[tuple[int, str]] = set()
@@ -568,20 +560,20 @@ class _Forwarding:
             array = str(name).lower()
             mine = self._owner(name, array)
             if mine is None:
-                raise _Kept(f"{array} is used where no nest of its block assigned it before")
+                raise Unchanged(f"{array} is used where no nest of its block assigned it before")
             if mine is not nest:
                 continue
             if any(part is nest for part in ancestors(name)):
                 if kind_of(name.parent) == "Part_Ref" and statement_of(name).items[0] is name.parent:
                     continue
-                raise _Kept(f"the nest that assigns {array} reads it")
+                raise Unchanged(f"the nest that assigns {array} reads it")
             top = next(item for item in later if any(part is item for part in (*ancestors(name), name)))
             if kind_of(name.parent) != "Part_Ref" or name.parent.items[0] is not name:
-                raise _Kept(f"{array} is used beyond the elements that the block reads after assigning them")
+                raise Unchanged(f"{array} is used beyond the elements that the block reads after assigning them")
             statement = statement_of(name)
             if kind_of(statement) == "Assignment_Stmt" and any(
                     part is statement.items[0] for part in (*ancestors(name), name)):
-                raise _Kept(f"{array} is assigned again")
+                raise Unchanged(f"{array} is assigned again")
             expression = _reads(producer, array, name.parent, top, block)
             if (id(statement), str(name.parent)) in done:
                 continue  # The same element, read a second time by the statement.
@@ -589,14 +581,14 @@ class _Forwarding:
             text = rewritten[id(statement)].text if id(statement) in rewritten else str(statement)
             found = re.compile(r"(?<![\w%])" + re.escape(str(name.parent)))
             if not found.search(text):
-                raise _Kept(f"a read of {array} is not found in its statement")
+                raise Unchanged(f"a read of {array} is not found in its statement")
             rewritten[id(statement)] = _Rewritten(
                 statement, found.sub(lambda _match, new=expression: "(" + new + ")", text))
         # Nothing else may depend on the nest: its scalars and variables get their values anew where they are read.
         for name in walk(self.execution):
             if kind_of(name) == "Name" and str(name).lower() in {*producer.scalars, *producer.variables} \
                     and not any(part is nest for part in ancestors(name)) and not _has_value(name, self.execution):
-                raise _Kept(f"{str(name).lower()} keeps its value from the nest that assigns it")
+                raise Unchanged(f"{str(name).lower()} keeps its value from the nest that assigns it")
         return rewritten
 
     def plans(self) -> list[_Plan]:
@@ -605,7 +597,7 @@ class _Forwarding:
         for nest, arrays in self.nests.values():
             try:
                 plans[id(nest)] = _Plan(nest, arrays, self._reads(nest, arrays))
-            except _Kept as kept:
+            except Unchanged as kept:
                 for array in arrays:
                     self.reasons.setdefault(array, str(kept))
         while True:
@@ -617,12 +609,10 @@ class _Forwarding:
                     self.reasons.setdefault(array, "another array of the nest that assigns it stays")
 
 
-def _forward(scope: Procedure, lines: Sequence[str], names: Names) -> tuple[list[Edit], list[ScratchRecord], set[str]]:
+def _forward(scope: Procedure, execution: Base, lines: Sequence[str], names: Names
+             ) -> tuple[list[Edit], list[ScratchRecord], set[str]]:
     """The edits that forward the scratch arrays of a procedure, a record for each array, and the arrays forwarded."""
-    execution = part_of(scope.node, "Execution_Part")
     changes: list[Edit] = []
-    if execution is None:
-        return changes, [], set()
     scratch = _scratch(scope, lines, names)
     forwarding = _Forwarding(execution, scratch, names)
     forwarded: set[str] = set()
@@ -648,15 +638,13 @@ def forward_scratch_arrays(text: str, procedures: Iterable[str], sources: Sequen
     that reach a procedure through USE statements are declared. Returns the
     new text and a record for each array (see the module).
     """
-    selected = Selected.of(procedures)
-    if PRIVATE_MARKER.search(text) is None or not selected.may_hold(text):
+    rewrite = Rewrite.of(text, procedures, PRIVATE_MARKER)
+    if rewrite is None:
         return text, []
-    modules = Modules(text, sources)
-    lines = text.splitlines(keepends=True)
-    changes: list[Edit] = []
+    modules, lines, changes = Modules(text, sources), rewrite.lines, rewrite.edits
     records: list[ScratchRecord] = []
-    for scope in selected.within(parse_fortran(text)):
-        found, noted, forwarded = _forward(scope, lines, Names(scope, modules))
+    for scope, execution in rewrite.procedures():
+        found, noted, forwarded = _forward(scope, execution, lines, Names(scope, modules))
         records += noted
         changes += found
         if forwarded:
@@ -668,7 +656,7 @@ def forward_scratch_arrays(text: str, procedures: Iterable[str], sources: Sequen
                     kept = private_names(lines[number - 1]) - forwarded
                     changes.append(Edit(number, number, [PRIVATE_MARKER.sub(
                         lambda _match, kept=kept: private_marker(kept), lines[number - 1])]))
-    return "".join(apply_edits(lines, changes, ties_by_text=True)), records
+    return rewrite.result(ties_by_text=True), records
 
 
 class _Strip(NamedTuple):
@@ -737,16 +725,14 @@ def _names_of(statement: Base) -> set[int]:
     return {id(name) for name in walk(statement) if kind_of(name) == "Name"}
 
 
-def _join(scope: Procedure, lines: Sequence[str], names: Names) -> tuple[list[Edit], list[StripRecord]]:
+def _join(scope: Procedure, execution: Base, lines: Sequence[str], names: Names
+          ) -> tuple[list[Edit], list[StripRecord]]:
     """The edits that join the loops over strips of a procedure with the loops over their points, and their records."""
-    execution = part_of(scope.node, "Execution_Part")
     changes: list[Edit] = []
     records: list[StripRecord] = []
-    if execution is None:
-        return changes, records
     # Joined nests that stand next to each other under one condition share its IF construct.
     opened: tuple[Base, str] | None = None
-    for top in [node for node in walk(execution) if kind_of(node) == LOOP]:
+    for top in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
         try:
             found = _strips(top, lines)
             if found is None:
@@ -766,7 +752,7 @@ def _join(scope: Procedure, lines: Sequence[str], names: Names) -> tuple[list[Ed
                    and (any(part is top for part in ancestors(name)) or not _has_value(name, execution))
                    for name in walk(execution)):
                 continue
-        except _Kept:
+        except Unchanged:
             continue
         first = line_span(top)[0]
         changes += [Edit(*line_span(statement), []) for statement in unread]
@@ -804,15 +790,13 @@ def join_strips(text: str, procedures: Iterable[str], sources: Sequence[str] = (
     sources, as for ``forward_scratch_arrays``. Returns the new text and a
     record for each nest that was joined (see the module).
     """
-    selected = Selected.of(procedures)
-    if PRIVATE_MARKER.search(text) is None or not selected.may_hold(text):
+    rewrite = Rewrite.of(text, procedures, PRIVATE_MARKER)
+    if rewrite is None:
         return text, []
     modules = Modules(text, sources)
-    lines = text.splitlines(keepends=True)
-    changes: list[Edit] = []
     records: list[StripRecord] = []
-    for scope in selected.within(parse_fortran(text)):
-        found, noted = _join(scope, lines, Names(scope, modules))
-        changes += found
+    for scope, execution in rewrite.procedures():
+        found, noted = _join(scope, execution, rewrite.lines, Names(scope, modules))
+        rewrite.edits += found
         records += noted
-    return "".join(apply_edits(lines, changes, ties_by_text=True)), records
+    return rewrite.result(ties_by_text=True), records

@@ -44,18 +44,18 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Collection, Iterable, Iterator, Sequence
-from typing import NamedTuple, NotRequired, TypedDict
+from itertools import takewhile
+from typing import NamedTuple, NotRequired
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import kind_of, parse_fortran, part_of
+from compiler.frontend.syntax import ancestors, kind_of
 from compiler.resident.editing import (
     INDENT,
     Edit,
     Numbered,
     Prefix,
-    apply_edits,
     indent_of,
     shares_lines,
     top_level_parts,
@@ -63,10 +63,10 @@ from compiler.resident.editing import (
 )
 from compiler.resident.procedures import (
     LOOP,
+    Kept,
     Loop,
-    Selected,
-    declarations_end,
-    heading_margin,
+    Place,
+    Rewrite,
     line_span,
     normalized,
     spaced,
@@ -93,20 +93,7 @@ class LoopNest(NamedTuple):
     arrays: list[str]
 
 
-class _ArrayStatementPlace(TypedDict):
-    """An array assignment outside loops: its procedure and first line."""
-
-    procedure: str
-    line: int
-
-
-class KeptArrayStatement(_ArrayStatementPlace):
-    """An array assignment that stays as it is, and why."""
-
-    reason: str
-
-
-class LoweredArrayStatement(_ArrayStatementPlace):
+class LoweredArrayStatement(Place):
     """An array assignment written as a loop nest: the prefix of its loop variables, its arrays and its text."""
 
     lowered: bool
@@ -115,7 +102,7 @@ class LoweredArrayStatement(_ArrayStatementPlace):
     text: str
 
 
-ArrayStatementRecord = KeptArrayStatement | LoweredArrayStatement
+ArrayStatementRecord = Kept | LoweredArrayStatement
 
 
 def _operands(node: Base | str, names: Names, found: list[Base], scalar_arrays: set[str] | None = None,
@@ -372,24 +359,20 @@ def lower_array_statements(text: str, procedures: Iterable[str], sources: Sequen
     array that is working storage of the procedure itself (a local array
     without ALLOCATABLE, SAVE or TARGET) is not looked at.
     """
-    selected = Selected.of(procedures)
-    if not selected.may_hold(text):
+    rewrite = Rewrite.of(text, procedures)
+    if rewrite is None:
         return text, []
-    lines = text.splitlines(keepends=True)
-    edits: list[Edit] = []
+    lines, edits = rewrite.lines, rewrite.edits
     records: list[ArrayStatementRecord] = []
     numbers = Numbered(Prefix.ARRAY_NEST)
     modules = Modules(text, sources)
-    for scope in selected.within(parse_fortran(text)):
-        execution = part_of(scope.node, "Execution_Part")
-        if execution is None:
-            continue
+    for scope, execution in rewrite.procedures():
         names = Names(scope, modules)
         own = {array for procedure, array in shaped if procedure == scope.qualified}
         added: list[str] = []
         for node, condition, statement in _assignments(execution.content):
             first, last = line_span(node)
-            record: _ArrayStatementPlace = {"procedure": scope.qualified, "line": first}
+            record: Place = {"procedure": scope.qualified, "line": first}
             indent = indent_of(lines[first - 1])
             try:
                 if getattr(node.item, "label", None) is not None or shares_lines(lines[first - 1:last]):
@@ -410,10 +393,8 @@ def lower_array_statements(text: str, procedures: Iterable[str], sources: Sequen
             added.extend(variables)
             records.append({**record, "lowered": True, "tag": f"{numbers.fresh()}_", "arrays": arrays,
                             "text": spaced(node)})
-        if added:
-            edits.append(Edit.after(declarations_end(scope.node),
-                                    wrapped("integer :: " + ", ".join(added), heading_margin(scope.node, lines))))
-    return "".join(apply_edits(lines, edits)), records
+        rewrite.declare(scope.node, [f"integer :: {', '.join(added)}"] if added else [], wrap=True)
+    return rewrite.result(), records
 
 
 # The reductions of arrays that a nest may hold, with the keywords of their arguments.
@@ -427,11 +408,9 @@ _TYPE_KEEPING = frozenset({"abs", "min", "max", "sqrt", "exp", "log", "log10", "
                            "modulo", "spread"})
 
 
-class SectionOperationRecord(TypedDict):
+class SectionOperationRecord(Place):
     """A statement in a nest that operates on sections of run-time extent: what became loops, or why it stays."""
 
-    procedure: str
-    line: int
     loops: NotRequired[list[str]]
     reason: NotRequired[str]
 
@@ -678,12 +657,7 @@ def _section_statement(statement: Base, names: Names, numbers: Numbered, indent:
 
 def _in_nest(node: Base, top: Base) -> bool:
     """Whether a statement stands in a loop below ``top`` that may be a nest: no loop around it calls anything."""
-    loops = []
-    above = node.parent
-    while above is not None and above is not top:
-        if kind_of(above) == LOOP:
-            loops.append(above)
-        above = above.parent
+    loops = [above for above in takewhile(lambda above: above is not top, ancestors(node)) if kind_of(above) == LOOP]
     return bool(loops) and not any(kind_of(item) == "Call_Stmt" for item in walk(loops[-1]))
 
 
@@ -718,18 +692,14 @@ def lower_section_operations(text: str, procedures: Iterable[str], sources: Sequ
     that holds such an operation: the ``loops`` it became, or the ``reason``
     it stays as it is.
     """
-    selected = Selected.of(procedures)
-    if not selected.may_hold(text):
+    rewrite = Rewrite.of(text, procedures)
+    if rewrite is None:
         return text, []
-    lines = text.splitlines(keepends=True)
-    edits: list[Edit] = []
+    lines, edits = rewrite.lines, rewrite.edits
     records: list[SectionOperationRecord] = []
     numbers = Numbered(Prefix.SECTION_LOOP)
     modules = Modules(text, sources)
-    for scope in selected.within(parse_fortran(text)):
-        execution = part_of(scope.node, "Execution_Part")
-        if execution is None:
-            continue
+    for scope, execution in rewrite.procedures():
         names = Names(scope, modules)
         outside = {id(item) for found in _assignments(execution.content) for item in (found[0], found[2])}
         integers: list[str] = []
@@ -765,9 +735,6 @@ def lower_section_operations(text: str, procedures: Iterable[str], sources: Sequ
             integers += written.variables
             declarations += written.declarations
             records.append({"procedure": scope.qualified, "line": first, "loops": written.loops})
-        margin = heading_margin(scope.node, lines)
-        added = [*(wrapped("integer :: " + ", ".join(integers), margin) if integers else []),
-                 *(line for declaration in declarations for line in wrapped(declaration, margin))]
-        if added:
-            edits.append(Edit.after(declarations_end(scope.node), added))
-    return "".join(apply_edits(lines, edits)), records
+        counters = [f"integer :: {', '.join(integers)}"] if integers else []
+        rewrite.declare(scope.node, [*counters, *declarations], wrap=True)
+    return rewrite.result(), records

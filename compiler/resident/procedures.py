@@ -6,19 +6,32 @@ lines of the text it was parsed from; none changes a tree.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from functools import cached_property, lru_cache
-from typing import Any, NamedTuple, TypeVar
+from typing import Any, NamedTuple, TypedDict, TypeVar
 
 from fparser.two.utils import Base
 
-from compiler.frontend.syntax import kind_of, parse_fortran, part_of, required_part
-from compiler.resident.editing import Edit, closing_parenthesis, margin_of
+from compiler.frontend.syntax import children_of, kind_of, parse_fortran, part_of, required_part
+from compiler.resident.editing import Edit, apply_edits, closing_parenthesis, margin_of, wrapped
 from compiler.resident.editing import renamed_lines as renamed_lines
 
 _Known = TypeVar("_Known")
+
+
+class Place(TypedDict):
+    """What the record of a pass is about: a statement or a construct of a procedure, by its first line."""
+
+    procedure: str
+    line: int
+
+
+class Kept(Place):
+    """What a pass leaves as it is, and why."""
+
+    reason: str
 
 
 class Declaration(NamedTuple):
@@ -270,7 +283,7 @@ class Loop:
     @property
     def variable(self) -> str | None:
         """The lower-case name of the variable the loop counts with, or None."""
-        return str(self.counter[0]).lower() if self.counter is not None else None
+        return do_variable(self.statement)
 
     @property
     def limits(self) -> list[Base]:
@@ -308,6 +321,12 @@ class Loop:
         return chain
 
 
+def do_variable(statement: Base) -> str | None:
+    """The lower-case name of the variable a DO statement counts with; None for one without control and a DO WHILE."""
+    control = statement.items[1]
+    return str(control.items[1][0]).lower() if control is not None and control.items[1] is not None else None
+
+
 def _extract_dimension(attrs: str) -> tuple[str | None, str]:
     """Return ``(bounds_text_or_None, attrs_without_dimension)`` using balanced parentheses."""
     match = re.search(r"dimension\s*\(", attrs)
@@ -337,20 +356,55 @@ def integer_variables(texts: Iterable[str]) -> dict[str, str]:
     return {name: dtype for name, dtype in types.items() if dtype.startswith("integer") and name not in conflicting}
 
 
+def entity_name(entity: Base) -> str:
+    """The lower-case name that an entity of a type declaration declares."""
+    return str(entity.items[0]).lower()
+
+
+class TypeDeclaration(NamedTuple):
+    """A type declaration statement: its type, its attributes and its entities, as the source writes them."""
+
+    statement: Base
+    dtype: str
+    attributes: list[str]
+    entities: list[Base]
+
+    @classmethod
+    def of(cls, statement: Base) -> TypeDeclaration:
+        dtype, attributes, entities = statement.items
+        return cls(statement, str(dtype), [str(item) for item in children_of(attributes)], list(entities.items))
+
+    def split(self, names: Container[str]) -> tuple[list[Base], list[Base]]:
+        """The entities whose names are not among ``names``, and those whose names are, each in source order."""
+        return ([entity for entity in self.entities if entity_name(entity) not in names],
+                [entity for entity in self.entities if entity_name(entity) in names])
+
+    def text(self, entities: Iterable[object], attributes: Iterable[str] | None = None) -> str:
+        """The statement that declares ``entities`` alone, with ``attributes`` in place of its own where given."""
+        listed = [self.dtype, *(self.attributes if attributes is None else attributes)]
+        return f"{', '.join(listed)} :: {', '.join(map(str, entities))}"
+
+    def written(self, indent: str, entities: Iterable[object], attributes: Iterable[str] | None = None) -> str:
+        """``text`` as a line of its own, indented by ``indent``."""
+        return indent + self.text(entities, attributes) + "\n"
+
+
+def type_declarations(node: Base) -> Iterator[TypeDeclaration]:
+    """The type declaration statements among the specifications of a procedure or a module."""
+    return (TypeDeclaration.of(statement) for statement in children_of(part_of(node, "Specification_Part"))
+            if kind_of(statement) == "Type_Declaration_Stmt")
+
+
 def declarations_of(node: Base) -> dict[str, Declaration]:
     """What the type declarations of a procedure or a module say of each entity, by its lower-case name."""
     found: dict[str, Declaration] = {}
-    specification = part_of(node, "Specification_Part")
-    for statement in (specification.content if specification is not None else ()):
-        if kind_of(statement) != "Type_Declaration_Stmt":
-            continue
-        dtype, attributes, entities = statement.items
-        attrs = str(attributes).lower() if attributes is not None else ""
-        shared, stripped = _extract_dimension(attrs)
-        for entity in entities.items:
+    for declaration in type_declarations(node):
+        shared, stripped = _extract_dimension(", ".join(declaration.attributes).lower())
+        for entity in declaration.entities:
             bounds = entity.items[1] if entity.items[1] is not None else shared
-            found[str(entity.items[0]).lower()] = Declaration(
-                str(dtype), stripped, None if bounds is None else normalized(bounds), entity.items[3] is not None)
+            found[entity_name(entity)] = Declaration(declaration.dtype, stripped,
+                                                     None if bounds is None else normalized(bounds),
+                                                     entity.items[3] is not None)
     return found
 
 
@@ -364,8 +418,7 @@ def visible_declarations(scope: Procedure) -> dict[str, Declaration]:
 
 def declarations_end(node: Base) -> int:
     """The last line of a procedure's heading and specifications: what is declared anew goes after it."""
-    specification = part_of(node, "Specification_Part")
-    ends = [span[1] for item in (specification.content if specification is not None else ())
+    ends = [span[1] for item in children_of(part_of(node, "Specification_Part"))
             if kind_of(item) != "Comment" and (span := optional_line_span(item)) is not None]
     return max([line_span(heading_of(node))[1], *ends])
 
@@ -375,10 +428,55 @@ def heading_margin(node: Base, lines: Sequence[str]) -> str:
     return margin_of(lines[line_span(heading_of(node))[1] - 1])
 
 
-def declare(node: Base, lines: Sequence[str], declarations: Iterable[str], margin: str | None = None) -> Edit:
-    """The edit that puts ``declarations``, each on a line, after the specifications of a procedure."""
+def declare(node: Base, lines: Sequence[str], declarations: Iterable[str], margin: str | None = None,
+            wrap: bool = False) -> Edit:
+    """The edit that puts ``declarations``, each on a line, after the specifications of a procedure; with ``wrap``,
+    one that is long goes on in the lines after it."""
     margin = heading_margin(node, lines) if margin is None else margin
-    return Edit.after(declarations_end(node), [margin + item + "\n" for item in declarations])
+    written = [line for item in declarations for line in wrapped(item, margin)] if wrap \
+        else [margin + item + "\n" for item in declarations]
+    return Edit.after(declarations_end(node), written)
+
+
+@dataclass
+class Rewrite:
+    """A pass over one source: the procedures it rewrites, and the edits it makes against the lines it parsed."""
+
+    text: str
+    selected: Selected
+    lines: list[str] = field(init=False)
+    edits: list[Edit] = field(default_factory=lambda: [])
+
+    def __post_init__(self) -> None:
+        self.lines = self.text.splitlines(keepends=True)
+
+    @classmethod
+    def of(cls, text: str, procedures: Selected | Iterable[str], marker: re.Pattern[str] | None = None
+           ) -> Rewrite | None:
+        """The pass over ``text``; None where it can hold no selected procedure, or no ``marker`` where one is given."""
+        selected = Selected.of(procedures)
+        if (marker is not None and marker.search(text) is None) or not selected.may_hold(text):
+            return None
+        return cls(text, selected)
+
+    @cached_property
+    def tree(self) -> Base:
+        return parse_fortran(self.text)
+
+    def procedures(self) -> Iterator[tuple[Procedure, Base]]:
+        """The selected procedures that have statements, each with its execution part."""
+        for scope in self.selected.within(self.tree):
+            if (execution := part_of(scope.node, "Execution_Part")) is not None:
+                yield scope, execution
+
+    def declare(self, node: Base, declarations: Sequence[str], margin: str | None = None, wrap: bool = False) -> None:
+        """Declare ``declarations``, if there are any, after the specifications of a procedure (see ``declare``)."""
+        if declarations:
+            self.edits.append(declare(node, self.lines, declarations, margin, wrap))
+
+    def result(self, ties_by_text: bool = False) -> str:
+        """The text with the edits applied (see ``apply_edits`` for ``ties_by_text``)."""
+        return "".join(apply_edits(self.lines, self.edits, ties_by_text=ties_by_text))
 
 
 def called(scope: Procedure, name: str, procedures: Mapping[str, _Known]) -> _Known | None:

@@ -74,6 +74,7 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    ancestors,
     children_of,
     item_span,
     kind_of,
@@ -98,18 +99,21 @@ from compiler.resident.procedures import (
     Loop,
     Procedure,
     Selected,
+    TypeDeclaration,
     called,
     declarations_of,
     declare,
+    entity_name,
     escaping_names,
     heading_of,
     line_span,
     names_in,
     optional_line_span,
     procedures_of,
+    type_declarations,
 )
 
-from .names import ELEMENTAL
+from .names import ELEMENTAL, Unchanged
 from .specialize import Decider, Folder
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
@@ -166,14 +170,10 @@ def _optional_dummies(scope: Procedure) -> tuple[list[str], set[str]]:
     own_name: Base = heading.items[1]
     dummies = [str(name).lower() for name in walk(heading.items[2], type(own_name))] \
         if len(heading.items) > 2 and heading.items[2] is not None else []
-    optional: set[str] = set()
-    specification = part_of(scope.node, "Specification_Part")
-    for statement in (specification.content if specification is not None else ()):
-        if kind_of(statement) == "Type_Declaration_Stmt" and statement.items[1] is not None \
-                and any(str(item).upper() == "OPTIONAL" for item in statement.items[1].items):
-            optional |= {str(entity.items[0]).lower() for entity in statement.items[2].items}
-        elif kind_of(statement) == "Optional_Stmt":
-            optional |= {str(name).lower() for name in walk(statement, type(own_name))}
+    optional = {entity_name(entity) for declaration in type_declarations(scope.node)
+                if "OPTIONAL" in map(str.upper, declaration.attributes) for entity in declaration.entities}
+    optional |= {str(name).lower() for statement in children_of(part_of(scope.node, "Specification_Part"))
+                 if kind_of(statement) == "Optional_Stmt" for name in walk(statement, type(own_name))}
     return dummies, optional & set(dummies)
 
 
@@ -210,10 +210,8 @@ def _copy(scope: Procedure, lines: list[str], name: str, absent: frozenset[str],
     header = text[:match.start()] + match.group(1) + name + match.group(2) + ", ".join(kept) + match.group(4) \
         + text[match.end():]
     output = [header if header.endswith("\n") else header + "\n"]
-    specification = part_of(scope.node, "Specification_Part")
-    statements = list(specification.content) if specification is not None else []
     covered = head_last
-    for statement in statements:
+    for statement in children_of(part_of(scope.node, "Specification_Part")):
         span = optional_line_span(statement) if kind_of(statement) != "Comment" else None
         if span is None:
             continue
@@ -221,18 +219,14 @@ def _copy(scope: Procedure, lines: list[str], name: str, absent: frozenset[str],
         covered = span[1]
         if kind_of(statement) == "Optional_Stmt":
             continue
-        if kind_of(statement) != "Type_Declaration_Stmt" or not (
-                {str(entity.items[0]).lower() for entity in statement.items[2].items} & (absent | optional)):
+        declaration = TypeDeclaration.of(statement) if kind_of(statement) == "Type_Declaration_Stmt" else None
+        if declaration is None or not declaration.split(absent | optional)[1]:
             output += lines[span[0] - 1:span[1]]
             continue
-        entities = [entity for entity in statement.items[2].items if str(entity.items[0]).lower() not in absent]
-        if not entities:
-            continue
-        attributes = [str(item) for item in (statement.items[1].items if statement.items[1] is not None else ())
-                      if str(item).upper() != "OPTIONAL"]
-        indent = indent_of(lines[span[0] - 1])
-        output.append(indent + str(statement.items[0]) + "".join(", " + item for item in attributes)
-                      + " :: " + ", ".join(str(entity) for entity in entities) + "\n")
+        entities = declaration.split(absent)[0]
+        if entities:
+            output.append(declaration.written(indent_of(lines[span[0] - 1]), entities,
+                                              [item for item in declaration.attributes if item.upper() != "OPTIONAL"]))
     # The statements, with present() of each dummy the constant it is here, and what that decides folded away.
     execution = part_of(scope.node, "Execution_Part")
     rest = lines[covered:last]
@@ -253,10 +247,10 @@ def _copy(scope: Procedure, lines: list[str], name: str, absent: frozenset[str],
     output += rest
     if kind_of(heading) == "Function_Stmt" and not re.search(r"(?i)\bresult\s*\(", header):
         # The result goes by the function's name: in the copy, by the copy's.
-        own = re.compile(r"(?i)(?<![\w%])" + re.escape(original) + r"(?!\w)")
+        own = name_pattern(original)
         output[1:] = [own.sub(name, code_of(line))
                       + comment_of(line) + "\n" for line in output[1:]]
-    used = re.compile(r"(?i)(?<![\w%])(" + "|".join(map(re.escape, sorted(absent))) + r")(?!\w)")
+    used = name_pattern(sorted(absent))
     if any(used.search(code_of(line)) for line in output[1:]):
         return None
     return output
@@ -615,12 +609,8 @@ def _element_assignments(scope: Procedure, lines: Sequence[str], inside_loops: b
         # One element of the array itself would be read after it was assigned.
         if any(str(reference.items[0]).lower() == str(target).lower() for reference in walk(value, Fortran2003.Part_Ref)):
             continue
-        if inside_loops:
-            above = statement.parent
-            while above is not None and kind_of(above) not in _LOOPS:
-                above = above.parent
-            if above is None:
-                continue
+        if inside_loops and not any(kind_of(above) in _LOOPS for above in ancestors(statement)):
+            continue
         first, last = item_span(statement)
         code = [code_of(line) for line in lines[first - 1:last]]
         if any(";" in line for line in code) or not code[0].lstrip().lower().startswith(str(target).lower()):
@@ -798,12 +788,13 @@ class _Versioning:
         self.lines, self.scopes, self.versions = lines, scopes, versions
         self.edits: list[Edit] = []
 
-    def version(self, callee: Procedure, absent: frozenset[str], optional: set[str]) -> str | None:
-        """The name of the version of ``callee`` without ``absent``; None where its statements name one of them.
+    def version(self, callee: Procedure, absent: frozenset[str], optional: set[str]) -> str:
+        """The name of the version of ``callee`` without ``absent``.
 
         A version that is not there yet is added right after the procedure.
-        Raises ValueError where what the absent dummies decide cannot be
-        folded away (see ``specialize.Folder``).
+        Raises ``Unchanged`` where its statements name one of them, and
+        ValueError where what the absent dummies decide cannot be folded away
+        (see ``specialize.Folder``).
         """
         key = (callee.qualified, absent)
         if key not in self.versions:
@@ -814,7 +805,7 @@ class _Versioning:
                 number += 1
             copy = _copy(callee, self.lines, f"{base}{Prefix.VERSION}{number}", absent, optional)
             if copy is None:
-                return None
+                raise Unchanged("the statements name an absent dummy")
             self.versions[key] = f"{base}{Prefix.VERSION}{number}"
             self.edits.append(Edit.after(line_span(callee.node)[1], ["\n", *copy]))
         return self.versions[key]
@@ -876,11 +867,8 @@ def _optional_versions(text: str, selected: Selected,
                 continue
             try:
                 version = versioning.version(callee, absent, optional)
-            except ValueError as error:
+            except (Unchanged, ValueError) as error:
                 records.append({**record, "reason": str(error)})
-                continue
-            if version is None:
-                records.append({**record, "reason": "the statements name an absent dummy"})
                 continue
             changed = re.sub(r"(?i)(\s*call\s+)" + re.escape(name) + r"\b",
                              lambda found, version=version: found.group(1) + version, lines[first - 1], count=1)
@@ -900,11 +888,8 @@ def _optional_versions(text: str, selected: Selected,
                     continue
                 try:
                     version = versioning.version(callee, absent, optional)
-                except ValueError as error:
+                except (Unchanged, ValueError) as error:
                     records.append({**record, "reason": str(error)})
-                    continue
-                if version is None:
-                    records.append({**record, "reason": "the statements name an absent dummy"})
                     continue
                 reference = name_pattern(name, r"(?=\s*\()")
                 changed = [reference.sub(version, code_of(line)) + comment_of(line) + "\n" for line in changed]
@@ -931,23 +916,19 @@ def _element_pointer(scope: Procedure, lines: Sequence[str]) -> Edit | None:
     rewritten per call. Returns (first, last, lines) or None.
     """
     execution = part_of(scope.node, "Execution_Part")
-    specification = part_of(scope.node, "Specification_Part")
     # A pointer that leaves the procedure, or that a procedure inside it names, points at what it is set to.
     dummies = escaping_names(scope.node) | {str(name).lower() for name in walk(
         part_of(scope.node, "Internal_Subprogram_Part") or (), Fortran2003.Name)}
     pointers: set[str] = set()
-    for statement in (specification.content if specification is not None else ()):
-        if kind_of(statement) == "Type_Declaration_Stmt" and statement.items[1] is not None:
-            attr_names = {str(item).upper() for item in statement.items[1].items}
-            if "POINTER" in attr_names and "SAVE" not in attr_names:
-                pointers |= {str(entity.items[0]).lower() for entity in statement.items[2].items
-                             if entity.items[1] is None and str(entity.items[0]).lower() not in dummies}
+    for declaration in type_declarations(scope.node):
+        attributes = {item.upper() for item in declaration.attributes}
+        if "POINTER" in attributes and "SAVE" not in attributes:
+            pointers |= {name for entity in declaration.entities
+                         if entity.items[1] is None and (name := entity_name(entity)) not in dummies}
     if execution is None or not pointers:
         return None
     opened: dict[str, list[_Pointed]] = {}
-    for loop in walk(execution):
-        if kind_of(loop) != LOOP:
-            continue
+    for loop in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
         opening = Loop(loop).statement
         if opening.items[1] is None:
             continue

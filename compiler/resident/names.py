@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import kind_of, parse_fortran, part_of, required_part
+from compiler.frontend.syntax import children_of, kind_of, parse_fortran, part_of, required_part
 from compiler.resident.editing import top_level_parts
 from compiler.resident.procedures import Declaration, Procedure, declarations_of, dummy_names, heading_of
 
@@ -59,16 +59,14 @@ def subscripts_of(reference: Base) -> list[Base]:
 
 def _shaped_elsewhere(node: Base) -> set[str]:
     """The lower-case names that statements of a scope give a shape or storage outside a type declaration."""
-    specification = part_of(node, "Specification_Part")
-    return {str(name).lower() for statement in (specification.content if specification is not None else ())
+    return {str(name).lower() for statement in children_of(part_of(node, "Specification_Part"))
             if kind_of(statement) in ELSEWHERE for name in walk(statement) if kind_of(name) == "Name"}
 
 
 def imports_of(node: Base) -> list[_Import]:
     """The USE statements of a scope."""
     found: list[_Import] = []
-    specification = part_of(node, "Specification_Part")
-    for statement in (specification.content if specification is not None else ()):
+    for statement in children_of(part_of(node, "Specification_Part")):
         if kind_of(statement) != "Use_Stmt":
             continue
         _nature, _colons, module, only, listed = statement.items

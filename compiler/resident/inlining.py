@@ -40,14 +40,13 @@ from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import kind_of, parse_fortran, part_of, required_part, statement_of
+from compiler.frontend.syntax import children_of, kind_of, part_of, required_part, statement_of
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     Code,
     Edit,
     Numbered,
     Prefix,
-    apply_edits,
     called_before,
     code_of,
     indent_of,
@@ -58,10 +57,11 @@ from compiler.resident.editing import (
 from compiler.resident.procedures import (
     Declaration,
     Procedure,
+    Rewrite,
     Selected,
     called,
     declarations_of,
-    declare,
+    do_variable,
     dummy_names,
     line_span,
     names_in,
@@ -71,6 +71,7 @@ from compiler.resident.procedures import (
 )
 
 from .configure import serialize_openmp
+from .names import Unchanged
 from .specialize import Conditions, Folder, visible_constants
 
 _NO_CONSTANTS: Mapping[str, int] = MappingProxyType({})
@@ -129,8 +130,7 @@ class _Callee:
         self.declared = declarations_of(node)
         # What its names stand for: its own declarations, then those of its hosts, the innermost first.
         self.visible = visible_declarations(scope)
-        specification = part_of(node, "Specification_Part")
-        kinds = {kind_of(item) for item in (specification.content if specification is not None else ())}
+        kinds = {kind_of(item) for item in children_of(part_of(node, "Specification_Part"))}
         if part_of(node, "Internal_Subprogram_Part") is not None or kinds - {
                 "Type_Declaration_Stmt", "Comment", "Implicit_Part"}:
             self.reason = "it has more than declarations and statements"
@@ -156,8 +156,8 @@ class _Callee:
                 self.reason = "it has a labelled statement"
             if kind == "Assignment_Stmt" and kind_of(item.items[0]) == "Name":
                 assigned.add(str(item.items[0]).lower())
-            if kind == "Nonlabel_Do_Stmt" and item.items[1] is not None and item.items[1].items[1] is not None:
-                assigned.add(str(item.items[1].items[1][0]).lower())
+            if kind == "Nonlabel_Do_Stmt" and (variable := do_variable(item)) is not None:
+                assigned.add(variable)
             if kind == "Call_Stmt":
                 # What a call changes is not visible here; the arguments could be the dummies.
                 passed.update(names_in(item.items[1]))
@@ -204,8 +204,9 @@ def _lower_bounds(name: str, declaration: Declaration, assumed: bool = False) ->
 
 
 def _placed(dummy: str, actual: Base, callee: _Callee, declared: Mapping[str, Declaration],
-            declaration: Declaration) -> _Placed | str:
-    """Where a dummy that takes its shape from ``actual`` has its elements, or why the call cannot say.
+            declaration: Declaration) -> _Placed:
+    """Where a dummy that takes its shape from ``actual`` has its elements; raises ``Unchanged`` where the call
+    cannot say.
 
     ``declaration`` is the dummy's, with its bounds in the caller's names.
     """
@@ -214,40 +215,40 @@ def _placed(dummy: str, actual: Base, callee: _Callee, declared: Mapping[str, De
     lowers = _lower_bounds(dummy, declaration, assumed=True)
     kind = kind_of(actual)
     if lowers is None or kind not in {"Name", "Part_Ref"}:
-        return refusal
+        raise Unchanged(refusal)
     base = str(actual if kind == "Name" else actual.items[0])
     mine = declared.get(base.lower())
     own = _lower_bounds(base, mine) if mine is not None else None
     if own is None:
-        return refusal
+        raise Unchanged(refusal)
     subscripts: list[str | None] = [None] * len(own)
     if kind == "Part_Ref":
         given = list(getattr(actual.items[1], "items", (actual.items[1],))) \
             if kind_of(actual.items[1]) == "Section_Subscript_List" else [actual.items[1]]
         if len(given) != len(own):
-            return refusal
+            raise Unchanged(refusal)
         for axis, item in enumerate(given):
             if kind_of(item) == "Subscript_Triplet":
                 if any(part is not None for part in item.items):
-                    return f"{value} is less than whole lines of {base}"
+                    raise Unchanged(f"{value} is less than whole lines of {base}")
             elif any((found := declared.get(name)) is not None and found.bounds is not None
                      for name in names_in(item)):
-                return f"a subscript of {value} names an array"
+                raise Unchanged(f"a subscript of {value} names an array")
             elif set(names_in(item)) & callee.assigned:
-                return f"the statements change what the argument {value} names"
+                raise Unchanged(f"the statements change what the argument {value} names")
             else:
                 subscripts[axis] = spaced(item)
     slots = [axis for axis, item in enumerate(subscripts) if item is None]
     if len(slots) != len(lowers):
-        return refusal
+        raise Unchanged(refusal)
     return _Placed(base, subscripts, [(lower, own[axis]) for lower, axis in zip(lowers, slots, strict=True)])
 
 
-def _resubscripted(lines: Sequence[str], sections: Mapping[str, _Placed]) -> list[str] | str:
+def _resubscripted(lines: Sequence[str], sections: Mapping[str, _Placed]) -> list[str]:
     """The statements with each reference to an array dummy written as the elements it stands for.
 
-    Returns the reason instead where a reference asks for the dummy's own
-    bounds, which the array it stands for does not have.
+    Raises ``Unchanged`` where a reference asks for the dummy's own bounds,
+    which the array it stands for does not have.
     """
     code = Code(lines)
     for dummy, placed in sections.items():
@@ -256,14 +257,14 @@ def _resubscripted(lines: Sequence[str], sections: Mapping[str, _Placed]) -> lis
             following = code.after(match.end())
             if code.masked[following:following + 1] != "(":
                 if called_before(code.masked, match.start()) in {"lbound", "ubound"}:
-                    return f"the bounds of {dummy} are asked for"
+                    raise Unchanged(f"the bounds of {dummy} are asked for")
                 code.change(match.start(), match.end(), whole)
                 continue
             closing = code.closing(following)
             given = [(first + following + 1, last + following + 1)
                      for first, last in top_level_parts(code.masked[following + 1:closing], ",")]
             if len(given) != len(placed.lowers):
-                return f"{dummy} is not given a subscript for each dimension"
+                raise Unchanged(f"{dummy} is not given a subscript for each dimension")
             code.change(match.start(), match.end(), placed.base)
             for (first, last), (lower, there) in zip(given, placed.lowers, strict=True):
                 if normalized(lower) == normalized(there):
@@ -367,8 +368,8 @@ def _argument_text(value: str) -> str:
     return value if re.fullmatch(r"[\w.+-]+", value) else f"({value})"
 
 
-def _arguments(arguments: Sequence[Base], callee: _Callee, declared: Mapping[str, Declaration]) -> _Arguments | str:
-    """What the arguments of a call are in the callee's statements, or why they cannot be written there.
+def _arguments(arguments: Sequence[Base], callee: _Callee, declared: Mapping[str, Declaration]) -> _Arguments:
+    """What the arguments of a call are in the callee's statements; raises ``Unchanged`` where they cannot be.
 
     The bounds of an array dummy may name scalar dummies: they are read in the
     caller's names, with each scalar dummy as the call gives it.
@@ -388,8 +389,6 @@ def _arguments(arguments: Sequence[Base], callee: _Callee, declared: Mapping[str
                 given.mapping[dummy] = value
                 continue
             placed = _placed(dummy, actual, callee, declared, declaration)
-            if isinstance(placed, str):
-                return placed
             if kind_of(actual) == "Name" and all(
                     normalized(lower) == normalized(there) for lower, there in placed.lowers):
                 # The whole array, with the dummy's lower bounds: every reference means the same.
@@ -397,7 +396,7 @@ def _arguments(arguments: Sequence[Base], callee: _Callee, declared: Mapping[str
             else:
                 given.sections[dummy] = placed
         elif set(names_in(actual)) & callee.assigned:
-            return f"the statements change what the argument {value} names"
+            raise Unchanged(f"the statements change what the argument {value} names")
         else:
             given.mapping[dummy] = _argument_text(value)
             if INTEGER_LITERAL.match(value):
@@ -413,8 +412,12 @@ class _Taken(NamedTuple):
 
 
 def _statements(callee: _Callee, given: _Arguments, number: int, indent: str, lines: Sequence[str],
-                constants: Mapping[str, int], integers: Mapping[str, str]) -> _Taken | str:
-    """The statements of a callee for one call, the ``number``-th taken in; or why they cannot be written for it."""
+                constants: Mapping[str, int], integers: Mapping[str, str]) -> _Taken:
+    """The statements of a callee for one call, the ``number``-th taken in.
+
+    Raises ``Unchanged``, or ValueError where what the call's constants
+    decide cannot be folded away, where they cannot be written for it.
+    """
     execution = required_part(callee.scope.node, "Execution_Part")
     if given.facts:
         folder = Folder(lines, Conditions(given.facts, visible_constants(constants, callee.visible)))
@@ -430,10 +433,7 @@ def _statements(callee: _Callee, given: _Arguments, number: int, indent: str, li
     body_lines = renamed_lines(body_lines, {**{name: fresh[name] for name in used}, **given.mapping})
     if given.sections:
         # After the names of the callee are those of the caller: the call's subscripts are the caller's.
-        rewritten = _resubscripted(body_lines, given.sections)
-        if isinstance(rewritten, str):
-            return rewritten
-        body_lines = rewritten
+        body_lines = _resubscripted(body_lines, given.sections)
     return _Taken(body_lines, [f"{callee.locals[name]} :: {fresh[name]}" for name in sorted(used)])
 
 
@@ -453,15 +453,13 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
     inlined = Selected.of(callees)
     if not inlined.may_hold(text):
         return text, []
-    lines = text.splitlines(keepends=True)
-    tree = parse_fortran(text)
-    available = {scope.qualified: _Callee(scope) for scope in inlined.within(tree)}
-    edits: list[Edit] = []
+    rewrite = Rewrite(text, Selected.of(callers))
+    lines, edits = rewrite.lines, rewrite.edits
+    available = {scope.qualified: _Callee(scope) for scope in inlined.within(rewrite.tree)}
     records: list[InlineRecord] = []
     numbers = Numbered(Prefix.INLINED)
-    for scope in Selected.of(callers).within(tree):
-        execution = part_of(scope.node, "Execution_Part")
-        if scope.qualified in available or execution is None:
+    for scope, execution in rewrite.procedures():
+        if scope.qualified in available:
             continue
         # A module's own arrays are whole arrays too; the caller's declarations come first.
         declared = visible_declarations(scope)
@@ -474,33 +472,28 @@ def inline_calls(text: str, callers: Iterable[str], callees: Iterable[str],
             first, last = line_span(statement_of(call))
             record: _CallPlace = {"caller": scope.qualified, "callee": callee.scope.qualified, "line": first}
             arguments = list(getattr(call.items[1], "items", ())) if call.items[1] is not None else []
-            given: _Arguments | str | None = callee.reason
-            if given is None and (not re.match(r"(?i)\s*call\b", lines[first - 1])
-                                  or code_of(lines[last - 1]).rstrip()[-1:] != ")"):
-                given = "the call is not a statement of its own"
-            if given is None and (len(arguments) != len(callee.dummies)
-                                  or any(kind_of(item) == "Actual_Arg_Spec" for item in arguments)):
-                given = "the arguments are not all given, by position"
-            if given is None:
-                given = _arguments(arguments, callee, declared)
-            if not isinstance(given, str) and not any(host is scope.node for host in callee.scope.hosts):
-                # A name of the callee's module that the caller declares for itself would mean the caller's.
-                captured = sorted(callee.free & set(declarations_of(scope.node)))
-                if captured:
-                    given = f"the caller declares {captured[0]} itself"
             try:
-                taken = given if isinstance(given, str) else _statements(
-                    callee, given, numbers.next, indent_of(lines[first - 1]), lines, constants, integers)
-            except ValueError as error:
-                # What the call's constants decide cannot be folded away where the callee's lines stand.
-                taken = str(error)
-            if isinstance(taken, str):
-                records.append({**record, "reason": taken})
+                if callee.reason is not None:
+                    raise Unchanged(callee.reason)
+                if not re.match(r"(?i)\s*call\b", lines[first - 1]) or code_of(lines[last - 1]).rstrip()[-1:] != ")":
+                    raise Unchanged("the call is not a statement of its own")
+                if len(arguments) != len(callee.dummies) \
+                        or any(kind_of(item) == "Actual_Arg_Spec" for item in arguments):
+                    raise Unchanged("the arguments are not all given, by position")
+                given = _arguments(arguments, callee, declared)
+                # A name of the callee's module that the caller declares for itself would mean the caller's.
+                captured = [] if any(host is scope.node for host in callee.scope.hosts) else sorted(
+                    callee.free & set(declarations_of(scope.node)))
+                if captured:
+                    raise Unchanged(f"the caller declares {captured[0]} itself")
+                taken = _statements(callee, given, numbers.next, indent_of(lines[first - 1]), lines, constants,
+                                    integers)
+            except (Unchanged, ValueError) as reason:
+                records.append({**record, "reason": str(reason)})
                 continue
             numbers.take()
             added += taken.declarations
             edits.append(Edit(first, last, taken.lines))
             records.append({**record, "inlined": True})
-        if added:
-            edits.append(declare(scope.node, lines, added))
-    return "".join(apply_edits(lines, edits)), records
+        rewrite.declare(scope.node, added)
+    return rewrite.result(), records

@@ -80,9 +80,10 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from dataclasses import dataclass, field
 from typing import NamedTuple, NotRequired, TypedDict
 
+from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import inside, kind_of, parse_fortran, parse_fortran_once, part_of, required_part
+from compiler.frontend.syntax import index_of, inside, kind_of, parse_fortran_once, part_of, required_part
 from compiler.resident.editing import (
     INDENT,
     Edit,
@@ -102,17 +103,23 @@ from compiler.resident.procedures import (
     LOOP,
     NEST_STATEMENTS,
     Counting,
+    Kept,
     Loop,
+    Place,
     Procedure,
+    Rewrite,
     Selected,
     declarations_end,
     declare,
+    do_variable,
+    entity_name,
     escaping_names,
     heading_of,
     line_span,
     names_in,
     normalized,
     procedures_of,
+    type_declarations,
 )
 from compiler.scopes.segments import REDUCTION_LINE, collapsed_loops, parse_license
 
@@ -222,15 +229,11 @@ def _declaration(name: str, scope: Base) -> _Declared | None:
             typed = prefix
         if result == name and typed is not None:
             return _Declared(str(typed), "", False)
-    specification = part_of(scope, "Specification_Part")
-    for node in (specification.content if specification is not None else ()):
-        if kind_of(node) != "Type_Declaration_Stmt":
-            continue
-        dtype, attributes, entities = node.items
-        for entity in entities.items:
-            if str(entity.items[0]).lower() == name:
-                attrs = str(attributes).lower() if attributes is not None else ""
-                return _Declared(str(dtype), attrs, entity.items[1] is not None or "dimension" in attrs)
+    for declaration in type_declarations(scope):
+        for entity in declaration.entities:
+            if entity_name(entity) == name:
+                attrs = ", ".join(declaration.attributes).lower()
+                return _Declared(declaration.dtype, attrs, entity.items[1] is not None or "dimension" in attrs)
     return None
 
 
@@ -312,20 +315,7 @@ class _Lowered(TypedDict):
     nests: int
 
 
-class _ReductionPlace(TypedDict):
-    """A nest that only accumulates scalars: its procedure and first line."""
-
-    procedure: str
-    line: int
-
-
-class KeptReduction(_ReductionPlace):
-    """A nest that stays as it is, and why."""
-
-    reason: str
-
-
-class RewrittenReduction(_ReductionPlace):
+class RewrittenReduction(Place):
     """A rewritten nest: the prefix of the names its rewrite introduced, and the variables it accumulates."""
 
     tag: str
@@ -337,7 +327,7 @@ class RewrittenReduction(_ReductionPlace):
     nests: NotRequired[int]
 
 
-ReductionRecord = KeptReduction | RewrittenReduction
+ReductionRecord = Kept | RewrittenReduction
 
 
 def _prefix(nest: Base, assigned: Collection[str]) -> tuple[list[Counting], Base]:
@@ -358,33 +348,48 @@ def _prefix(nest: Base, assigned: Collection[str]) -> tuple[list[Counting], Base
     return loops, innermost
 
 
-def _statements(nest: Base) -> Iterator[tuple[Base, str | None]]:
-    """The assignments, the DO statements and what else matters of a nest, in the order of the source.
+class _Scan(NamedTuple):
+    """What a nest is made of: the variables of its loops that count and its assignments, in the order of the source,
+    and the first reason it is none of such loops, conditions and assignments alone (None where it is)."""
 
-    Each comes with why a nest that holds it is none of loops, conditions
-    and assignments alone: a directive inside the nest, a statement of
-    another kind, a loop that does not count. None for an assignment and
-    for the statement of a loop that counts.
+    loop_variables: set[str]
+    assignments: list[Base]
+    reason: str | None
+
+    @property
+    def assigned(self) -> set[str]:
+        """The names the nest gives values: its loop variables, and the variable of each assignment's target."""
+        return self.loop_variables | {names_in(node.items[0])[0] for node in self.assignments}
+
+
+def _scan(nest: Base, names_only: bool = False) -> _Scan:
+    """What ``nest`` is made of; with ``names_only``, an assignment to an element or a field is a reason too.
+
+    A reason is a directive inside the nest, a statement of another kind
+    or a loop that does not count.
     """
     opening = line_span(nest)[0]
+    scan = _Scan(set(), [], None)
+    reasons: list[str] = []
     for node in walk(nest):
         kind = kind_of(node)
         if kind == "Comment":
             # A comment before the DO statement belongs to the construct, but not to the loop.
             if _DIRECTIVE.match(str(node)) and node.item is not None and node.item.span[0] > opening:
-                yield node, "a directive inside the nest"
+                reasons.append("a directive inside the nest")
         elif kind.endswith("_Stmt") and kind not in NEST_STATEMENTS:
-            yield node, "a statement other than assignments, IF and DO: " + kind
+            reasons.append("a statement other than assignments, IF and DO: " + kind)
         elif kind == "Nonlabel_Do_Stmt":
-            counts = node.items[1] is not None and node.items[1].items[1] is not None
-            yield node, None if counts else "a loop that is not counted"
+            if (variable := do_variable(node)) is None:
+                reasons.append("a loop that is not counted")
+            else:
+                scan.loop_variables.add(variable)
         elif kind == "Assignment_Stmt":
-            yield node, None
-
-
-def _mentions(nest: Base) -> Counter[str]:
-    """How often a nest names each name."""
-    return Counter(names_in(nest))
+            if names_only and kind_of(node.items[0]) != "Name":
+                reasons.append("an assignment to an array element or a field")
+            else:
+                scan.assignments.append(node)
+    return scan._replace(reason=reasons[0]) if reasons else scan
 
 
 def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private: Collection[str], lines: Sequence[str],
@@ -394,17 +399,11 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
     A sum of reals needs a stated order, or a procedure whose sums the description leaves in any order
     (``unordered``).
     """
+    scan = _scan(nest, names_only=True)
     assigned: dict[str, list[Base]] = {}
-    obstacle: str | None = None
-    for node, why in _statements(nest):
-        if why is not None:
-            obstacle = obstacle or why
-        elif kind_of(node) == "Assignment_Stmt":
-            if kind_of(node.items[0]) != "Name":
-                obstacle = obstacle or "an assignment to an array element or a field"
-            else:
-                assigned.setdefault(str(node.items[0]).lower(), []).append(node)
-    counts = _mentions(nest)
+    for node in scan.assignments:
+        assigned.setdefault(str(node.items[0]).lower(), []).append(node)
+    counts = Counter(names_in(nest))
     reductions: dict[str, str] = {}
     for name, statements in assigned.items():
         found = {_operator(statement, name) for statement in statements}
@@ -415,8 +414,8 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
             reductions[name] = operator
     if not reductions:
         return None
-    if obstacle is not None:
-        return obstacle
+    if scan.reason is not None:
+        return scan.reason
     described: dict[str, _Reduction] = {}
     for name, operator in reductions.items():
         (declaration, _), stated = _declared(name, scope), operators.get(name)
@@ -440,8 +439,7 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
         return "an assignment to a loop variable"
     body = (line_span(Loop(innermost).statement)[1] + 1, line_span(Loop(innermost).end)[0] - 1)
 
-    inner_variables = {str(statement.items[1].items[1][0]).lower() for statement in walk(innermost)
-                       if kind_of(statement) == "Nonlabel_Do_Stmt"} - {loops[-1].variable}
+    inner_variables = _scan(innermost).loop_variables - {loops[-1].variable}
     escaping = escaping_names(scope.node)
     temporaries: dict[str, str] = {}
     after = "".join(code_of(line) + "\n" for line in lines[line_span(nest)[1]:last_line])
@@ -484,7 +482,7 @@ def _following(nest: Base, procedure: Base) -> list[Base] | None:
         parent = getattr(node, "parent", None)
         if parent is None or Loop.of(parent) is not None or not hasattr(parent, "content"):
             return None
-        index = next(position for position, item in enumerate(parent.content) if item is node)
+        index = index_of(parent.content, node)
         if kind_of(parent) == "Execution_Part":
             return found + list(parent.content[index + 1:])
         for item in parent.content[index + 1:]:
@@ -783,11 +781,9 @@ def _margin(scope: Procedure, lines: Sequence[str]) -> str:
     return margin_of(lines[line_span(heading_of(scope.node))[0] - 1])
 
 
-class ElementSums(TypedDict):
+class ElementSums(Place):
     """A nest that sums into elements of arrays, and the arrays whose sums it now takes one outer iteration at a time."""
 
-    procedure: str
-    line: int
     arrays: list[str]
 
 
@@ -822,24 +818,20 @@ def _element_sums(nest: Base, scope: Procedure, summed: Collection[str] | None, 
     a statement other than assignments, IF and DO.
     """
     nothing: tuple[list[Counting], dict[str, _Summand]] = ([], {})
-    targets: set[str] = set()
+    scan = _scan(nest)
+    if scan.reason is not None:
+        return nothing
+    targets = scan.assigned
     sums: dict[str, list[Base]] = {}
-    for node, why in _statements(nest):
-        if why is not None:
-            return nothing
-        if kind_of(node) == "Nonlabel_Do_Stmt":
-            targets.add(str(node.items[1].items[1][0]).lower())
-            continue
+    for node in scan.assignments:
         target = node.items[0]
-        name = str(target.items[0] if kind_of(target) == "Part_Ref" else target).lower()
-        targets.add(names_in(target)[0] if kind_of(target) not in {"Name", "Part_Ref"} else name)
-        if kind_of(target) == "Part_Ref" and (summed is None or name in summed):
-            sums.setdefault(name, []).append(node)
+        if kind_of(target) == "Part_Ref" and (summed is None or str(target.items[0]).lower() in summed):
+            sums.setdefault(str(target.items[0]).lower(), []).append(node)
     loops, _ = _prefix(nest, targets)
     if len(loops) < 2 or not _DO_LINE.match(first_line):
         return nothing
     free = {loop.variable for loop in loops[:-1]}
-    counts = _mentions(nest)
+    counts = Counter(names_in(nest))
     found: dict[str, _Summand] = {}
     for name, statements in sums.items():
         elements = {normalized(statement.items[0]) for statement in statements}
@@ -953,22 +945,16 @@ def lower_element_sums(text: str, procedures: Iterable[str], *, unordered: Itera
     ``unordered`` are ``module::name`` values or globs, as in a selection.
     Returns the new text and a record per rewritten nest.
     """
-    lines = text.splitlines(keepends=True)
-    selected, unordered = Selected.of(procedures), Selected.of(unordered)
-    if not selected.may_hold(text) or not (unordered or any(REDUCTION_LINE.match(line) for line in lines)):
+    rewrite, unordered = Rewrite.of(text, procedures), Selected.of(unordered)
+    if rewrite is None or not (unordered or any(REDUCTION_LINE.match(line) for line in rewrite.lines)):
         return text, []
-    edits: list[Edit] = []
+    lines, edits = rewrite.lines, rewrite.edits
     records: list[ElementSums] = []
     numbers = Numbered(Prefix.ELEMENT_SUMS)
-    for scope in selected.within(parse_fortran(text)):
-        execution = part_of(scope.node, "Execution_Part")
-        if execution is None:
-            continue
+    for scope, execution in rewrite.procedures():
         declarations: list[str] = []
         free = scope.qualified in unordered
-        for nest in walk(execution):
-            if kind_of(nest) != LOOP:
-                continue
+        for nest in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
             first, last = line_span(nest)
             stated = marker_before(lines, first)
             if any(start <= first <= end for start, end, _ in edits) \
@@ -987,16 +973,13 @@ def lower_element_sums(text: str, procedures: Iterable[str], *, unordered: Itera
             declarations += summed.declarations
             edits.append(Edit(first if stated is None else stated[0] + 1, last, summed.lines))
             records.append({"procedure": scope.qualified, "line": first, "arrays": sorted(found)})
-        if declarations:
-            edits.append(declare(scope.node, lines, declarations, _margin(scope, lines)))
-    return "".join(apply_edits(lines, edits)), records
+        rewrite.declare(scope.node, declarations, _margin(scope, lines))
+    return rewrite.result(), records
 
 
-class ElementAccumulators(TypedDict):
+class ElementAccumulators(Place):
     """A nest that accumulated into ``elements`` that its loops do not choose, and now accumulates in scalars."""
 
-    procedure: str
-    line: int
     elements: list[str]
 
 
@@ -1012,21 +995,13 @@ def _accumulated_elements(nest: Base, scope: Procedure) -> dict[str, tuple[Base,
     volatile or asynchronous one); its subscripts name variables and
     constants.
     """
-    assigned: set[str] = set()
+    scan = _scan(nest)
+    if scan.reason is not None or any(kind_of(node.items[0]) not in {"Name", "Part_Ref"} for node in scan.assignments):
+        return None
+    assigned = scan.assigned
     written: dict[str, list[Base]] = {}
-    for node, why in _statements(nest):
-        if why is not None:
-            return None
-        if kind_of(node) == "Nonlabel_Do_Stmt":
-            assigned.add(str(node.items[1].items[1][0]).lower())
-            continue
-        target = node.items[0]
-        if kind_of(target) not in {"Name", "Part_Ref"}:
-            return None
-        name = str(target if kind_of(target) == "Name" else target.items[0]).lower()
-        assigned.add(name)
-        if kind_of(target) == "Part_Ref":
-            written.setdefault(name, []).append(target)
+    for target in (node.items[0] for node in scan.assignments if kind_of(node.items[0]) == "Part_Ref"):
+        written.setdefault(str(target.items[0]).lower(), []).append(target)
     found: dict[str, tuple[Base, str]] = {}
     for name, targets in written.items():
         element = targets[0]
@@ -1074,17 +1049,13 @@ def lower_element_accumulators(text: str, procedures: Iterable[str]) -> tuple[st
     ``module::name`` values or globs, as in a selection. Returns the new text
     and a record per nest.
     """
-    lines = text.splitlines(keepends=True)
-    selected = Selected.of(procedures)
-    if not selected.may_hold(text):
+    rewrite = Rewrite.of(text, procedures)
+    if rewrite is None:
         return text, []
-    edits: list[Edit] = []
+    lines, edits = rewrite.lines, rewrite.edits
     records: list[ElementAccumulators] = []
     numbers = Numbered(Prefix.ELEMENT_VALUE)
-    for scope in selected.within(parse_fortran(text)):
-        execution = part_of(scope.node, "Execution_Part")
-        if execution is None:
-            continue
+    for scope, execution in rewrite.procedures():
         declarations: list[str] = []
         for run, in_loop in _runs(execution):
             for nest in run:
@@ -1097,7 +1068,7 @@ def lower_element_accumulators(text: str, procedures: Iterable[str]) -> tuple[st
                 if not found:
                     continue
                 body = lines[first - 1:last]
-                counts = _mentions(nest)
+                counts = Counter(names_in(nest))
                 scalars: dict[str, str] = {}
                 for name, (element, _dtype) in sorted(found.items()):
                     scalar = f"{Prefix.ELEMENT_VALUE}{numbers.next + len(scalars)}"
@@ -1124,16 +1095,13 @@ def lower_element_accumulators(text: str, procedures: Iterable[str]) -> tuple[st
                     edits.append(Edit(start, last, [*loaded, *body, *stored]))
                     records.append({"procedure": scope.qualified, "line": first,
                                     "elements": [str(found[name][0]) for name in sorted(found)]})
-        if declarations:
-            edits.append(declare(scope.node, lines, declarations, _margin(scope, lines)))
-    return "".join(apply_edits(lines, edits)), records
+        rewrite.declare(scope.node, declarations, _margin(scope, lines))
+    return rewrite.result(), records
 
 
-class IterationSums(TypedDict):
+class IterationSums(Place):
     """A loop at ``line`` each of whose iterations sums into the scalars ``sums``, which the device now sums in parts."""
 
-    procedure: str
-    line: int
     sums: list[str]
 
 
@@ -1171,19 +1139,14 @@ def _iteration_sums(loop: Base, scope: Procedure, lines: Sequence[str], unordere
         return None
     first, nest, after = body[:nests[0]], body[nests[0]], body[nests[0] + 1:]
     # The nest holds loops, conditions and sums, and assigns nothing else.
+    scan = _scan(nest, names_only=True)
+    if scan.reason is not None:
+        return None
     sums: dict[str, list[Base]] = {}
-    assigned = {counting.variable}
-    for node, why in _statements(nest):
-        if why is not None:
-            return None
-        if kind_of(node) == "Nonlabel_Do_Stmt":
-            assigned.add(str(node.items[1].items[1][0]).lower())
-        elif kind_of(node.items[0]) != "Name":
-            return None
-        else:
-            sums.setdefault(str(node.items[0]).lower(), []).append(node)
-    counts = _mentions(nest)
-    assigned.update(sums)
+    for node in scan.assignments:
+        sums.setdefault(str(node.items[0]).lower(), []).append(node)
+    counts = Counter(names_in(nest))
+    assigned = {counting.variable, *scan.assigned}
     found: dict[str, _First] = {}
     for statement in first:
         # Before the nest stands the first value of each sum, which is the same for every term's order.
@@ -1219,13 +1182,10 @@ def _apart(nest: Base, firsts: Sequence[Base], after: Sequence[Base]) -> bool:
     """
     changed: set[str] = set()
     for statement in after:
-        for node, why in _statements(statement):
-            if why is not None:
-                return False
-            if kind_of(node) == "Nonlabel_Do_Stmt":
-                changed.add(str(node.items[1].items[1][0]).lower())
-            else:
-                changed.add(names_in(node.items[0])[0])
+        scan = _scan(statement)
+        if scan.reason is not None:
+            return False
+        changed |= scan.assigned
     read = set(names_in(nest)).union(*(names_in(first.items[2]) for first in firsts))
     return not changed & read
 
@@ -1312,21 +1272,15 @@ def lower_iteration_sums(text: str, procedures: Iterable[str], *, unordered: Ite
     two loops that only adds to them (under conditions or not), and whatever
     uses them. Returns the new text and a record per loop.
     """
-    lines = text.splitlines(keepends=True)
-    selected, unordered = Selected.of(procedures), Selected.of(unordered)
-    if not selected.may_hold(text):
+    rewrite, unordered = Rewrite.of(text, procedures), Selected.of(unordered)
+    if rewrite is None:
         return text, []
-    edits: list[Edit] = []
+    lines, edits = rewrite.lines, rewrite.edits
     records: list[IterationSums] = []
     numbers = Numbered(Prefix.ITERATION_SUMS)
-    for scope in selected.within(parse_fortran(text)):
-        execution = part_of(scope.node, "Execution_Part")
-        if execution is None:
-            continue
+    for scope, execution in rewrite.procedures():
         declarations: list[str] = []
-        for loop in walk(execution):
-            if kind_of(loop) != LOOP:
-                continue
+        for loop in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
             first, last = line_span(loop)
             if any(start <= first <= end for start, end, _ in edits) or marker_before(lines, first) is not None \
                     or not _DO_LINE.match(lines[first - 1]) or not _END_DO_LINE.match(lines[last - 1]):
@@ -1338,9 +1292,8 @@ def lower_iteration_sums(text: str, procedures: Iterable[str], *, unordered: Ite
             declarations += summed.declarations
             edits.append(Edit(first, last, summed.lines))
             records.append({"procedure": scope.qualified, "line": first, "sums": sorted(found.sums)})
-        if declarations:
-            edits.append(declare(scope.node, lines, declarations, _margin(scope, lines)))
-    return "".join(apply_edits(lines, edits)), records
+        rewrite.declare(scope.node, declarations, _margin(scope, lines))
+    return rewrite.result(), records
 
 
 _PLAIN_INTRINSICS = {"abs", "max", "min", "real", "int", "dble", "nint", "sqrt", "sign", "mod", "modulo", "kind"}
@@ -1386,9 +1339,7 @@ def _kept_values(scope: Procedure, lines: Sequence[str], nests: Sequence[tuple[B
     execution = required_part(scope.node, "Execution_Part")
     internal = part_of(scope.node, "Internal_Subprogram_Part")
     inner_names = set(names_in(internal)) if internal is not None else set()
-    loop_variables = {str(node.items[1].items[1][0]).lower() for node in walk(scope.node)
-                      if kind_of(node) == "Nonlabel_Do_Stmt" and node.items[1] is not None
-                      and node.items[1].items[1] is not None}
+    loop_variables = {do_variable(node) for node in walk(scope.node) if kind_of(node) == "Nonlabel_Do_Stmt"}
     first, last = line_span(scope.node)
     directives = " ".join(comment_of(line).lower() for line in lines[first - 1:last]
                           if "!$" in line and not REDUCTION_LINE.match(line))
@@ -1399,15 +1350,14 @@ def _kept_values(scope: Procedure, lines: Sequence[str], nests: Sequence[tuple[B
     escaping = escaping_names(scope.node)
     cells: dict[str, _Cell] = {}
     for name, dtype in sorted(accumulated.items()):
-        declared = [(node, entity) for node in (specification.content if specification is not None else ())
-                    if kind_of(node) == "Type_Declaration_Stmt" for entity in node.items[2].items
-                    if str(entity.items[0]).lower() == name]
+        declared = [(declaration, entity) for declaration in type_declarations(scope.node)
+                    for entity in declaration.entities if entity_name(entity) == name]
         if len(declared) != 1 or name in escaping or name in loop_variables or name in inner_names \
                 or _named(name, directives):
             continue
-        node, entity = declared[0]
-        span = line_span(node)
-        if node.items[1] is not None or any(item is not None for item in entity.items[1:]) or span[0] != span[1] \
+        declaration, entity = declared[0]
+        span = line_span(declaration.statement)
+        if declaration.attributes or any(item is not None for item in entity.items[1:]) or span[0] != span[1] \
                 or lines[span[0] - 1].rstrip().endswith("&"):
             continue
         # Its declaration is all the specifications say of it (no SAVE, COMMON, NAMELIST or EQUIVALENCE names it).
@@ -1516,25 +1466,21 @@ def _keep_on_device(text: str, kept: Mapping[str, Mapping[str, _Cell]]) -> str:
         lines[first - 1:last] = renamed_lines(lines[first - 1:last],
                                               {name: f"{cell.array}(1)" for name, cell in cells.items()})
         margin = _margin(scope, lines)
-        for node in required_part(scope.node, "Specification_Part").content:
-            if kind_of(node) != "Type_Declaration_Stmt":
-                continue
-            rest = [entity for entity in node.items[2].items if str(entity.items[0]).lower() not in cells]
-            mine = [cells[str(entity.items[0]).lower()] for entity in node.items[2].items
-                    if str(entity.items[0]).lower() in cells]
+        for declaration in type_declarations(scope.node):
+            rest, mine = declaration.split(cells)
             if mine:
-                edits.append(Edit(*line_span(node), [
-                    *([f"{margin}{node.items[0]} :: {', '.join(str(entity) for entity in rest)}\n"] if rest else []),
+                edits.append(Edit(*line_span(declaration.statement), [
+                    *([declaration.written(margin, rest)] if rest else []),
                     *(f"{margin}{dtype}, save, target :: {cell}(1)\n{margin}integer :: {cell}{_ONE}\n"
-                      for cell, dtype in mine)]))
+                      for cell, dtype in (cells[entity_name(entity)] for entity in mine))]))
         decided: list[tuple[int, int]] = []
         for construct in walk(execution):
             found = _decided_nests(construct, cells, execution, lines, line_span(scope.node)[1])
             if found is not None:
                 edits.append(_asked_in_nests(found, lines))
                 decided.append(found.span)
-        for statement in walk(execution):
-            if kind_of(statement) != "Assignment_Stmt" or kind_of(statement.items[0]) != "Name" \
+        for statement in walk(execution, Fortran2003.Assignment_Stmt):
+            if kind_of(statement.items[0]) != "Name" \
                     or str(statement.items[0]).lower() not in cells or not _plain(statement.items[2]) \
                     or kind_of(statement.parent) == "If_Stmt" or inside(statement, {LOOP}, execution):
                 continue
@@ -1637,7 +1583,7 @@ class _ProcedureReductions:
             accumulated: set[str] = set()
             for outer in run:
                 nest, info = self.analysed(outer, in_loop)
-                record: _ReductionPlace = {"procedure": self.scope.qualified, "line": line_span(nest)[0]}
+                record: Place = {"procedure": self.scope.qualified, "line": line_span(nest)[0]}
                 if isinstance(info, str):
                     self.records.append({**record, "reason": info})
                 if info is None or isinstance(info, str):
@@ -1789,18 +1735,14 @@ def lower_reductions(text: str, procedures: Iterable[str], *, unordered: Iterabl
     the prefix of the names the rewrite introduced, with ``variables``.
     ``!$fort reduction`` lines are consumed either way.
     """
-    lines = text.splitlines(keepends=True)
-    selected, unordered = Selected.of(procedures), Selected.of(unordered)
-    if not selected.may_hold(text):
+    rewrite, unordered = Rewrite.of(text, procedures), Selected.of(unordered)
+    if rewrite is None:
         return text, []
-    edits: list[Edit] = []
+    lines, edits = rewrite.lines, rewrite.edits
     records: list[ReductionRecord] = []
     kept_values: dict[str, dict[str, _Cell]] = {}
     numbers = Numbered(Prefix.REDUCTION)
-    for scope in selected.within(parse_fortran(text)):
-        execution = part_of(scope.node, "Execution_Part")
-        if execution is None:
-            continue
+    for scope, execution in rewrite.procedures():
         procedure = _ProcedureReductions(scope, execution, lines, scope.qualified in unordered)
         # A value that only nests use after the nest that accumulates it stays on the device.
         cells = _kept_values(scope, lines, procedure.accumulating(), sum(len(item) for item in kept_values.values()))
@@ -1809,15 +1751,11 @@ def lower_reductions(text: str, procedures: Iterable[str], *, unordered: Iterabl
         procedure.rewrite(cells, numbers)
         edits += procedure.edits
         records += procedure.records
-    # A stated order is used or not; either way the line has done its work.
+    # A stated order is used or not; either way the line has done its work. A marker line inside a replaced nest
+    # cannot occur: nests with directives are not rewritten.
     replaced = [(first, last) for first, last, _ in edits if last >= first]
     for index, line in enumerate(lines):
         if REDUCTION_LINE.match(line) and not any(first <= index + 1 <= last for first, last in replaced):
             edits.append(Edit(index + 1, index + 1, ["\n"]))
-    for first, last, _replacement in edits:
-        if any(first <= other_first <= last and (other_first, other_last) != (first, last)
-               for other_first, other_last, _ in edits if other_last >= other_first):
-            # A marker line inside a replaced nest cannot occur: nests with directives are not rewritten.
-            raise ValueError("Overlapping reduction rewrites")
-    text = "".join(apply_edits(lines, edits))
+    text = rewrite.result()
     return (_keep_on_device(text, kept_values) if kept_values else text), records

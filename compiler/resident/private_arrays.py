@@ -60,20 +60,19 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import kind_of, parse_fortran, part_of
+from compiler.frontend.syntax import kind_of, part_of
 from compiler.resident.editing import (
     INDENT,
     Code,
     Edit,
     Numbered,
     Prefix,
-    apply_edits,
     called_before,
     comment_of,
     indent_of,
@@ -87,16 +86,17 @@ from compiler.resident.procedures import (
     NEST_STATEMENTS,
     Loop,
     Procedure,
+    Rewrite,
     Selected,
-    declarations_end,
     declarations_of,
+    do_variable,
     dummy_names,
     heading_margin,
     line_span,
     names_in,
     normalized,
-    procedures_of,
     spaced,
+    type_declarations,
 )
 from compiler.scopes.segments import PRIVATE_MARKER, private_marker, private_names
 
@@ -172,9 +172,8 @@ def _changed(nodes: Iterable[Base], names: Names) -> set[str]:
             kind = kind_of(item)
             if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
                 found.update(names_in(item.items[0])[:1])
-            elif kind == "Nonlabel_Do_Stmt":
-                if item.items[1] is not None and item.items[1].items[1]:
-                    found.add(str(item.items[1].items[1][0]).lower())
+            elif kind == "Nonlabel_Do_Stmt" and (variable := do_variable(item)) is not None:
+                found.add(variable)
             elif kind in {"Call_Stmt", "Read_Stmt", "Allocate_Stmt", "Deallocate_Stmt", "Nullify_Stmt", "Inquire_Stmt",
                           "Function_Reference"}:
                 found.update(names_in(item))
@@ -240,14 +239,6 @@ def _stable(text: str, names: Names, own: Collection[str], changed: Collection[s
     return all((declared := names.find(name)) is not None and (
         "parameter" in declared.attributes or (name in own and name not in changed))
         for name in _identifiers(rest, names))
-
-
-def _selected(tree: Base, selected: Container[str]) -> Iterator[tuple[Procedure, Base]]:
-    """The selected procedures of a tree that have statements, each with its execution part."""
-    for scope in procedures_of(tree):
-        execution = part_of(scope.node, "Execution_Part")
-        if execution is not None and scope.qualified in selected:
-            yield scope, execution
 
 
 class _Private:
@@ -345,24 +336,18 @@ def _declared_bounds(private: _Private, chosen: Mapping[str, list[_Dimension]], 
 def _redeclared(private: _Private, chosen: Mapping[str, list[_Dimension]]) -> list[Edit]:
     """The edits that declare the chosen arrays allocatable, with a dimension more for each loop that carries them."""
     edits: list[Edit] = []
-    specification = private.specification
-    for statement in (specification.content if specification is not None else ()):
-        if kind_of(statement) != "Type_Declaration_Stmt":
-            continue
-        dtype, attributes, entities = statement.items
-        mine = [entity for entity in entities.items if str(entity.items[0]).lower() in chosen]
+    for declaration in type_declarations(private.scope.node):
+        others, mine = declaration.split(chosen)
         if not mine:
             continue
-        first, last = line_span(statement)
+        first, last = line_span(declaration.statement)
         indent = indent_of(private.lines[first - 1])
-        others = [str(entity) for entity in entities.items if entity not in mine]
-        replacement = wrapped(f"{dtype}{', ' + str(attributes) if attributes is not None else ''} :: "
-                              + ", ".join(others), indent) if others else []
+        replacement = wrapped(declaration.text(others), indent) if others else []
         for entity in mine:
             name = str(entity.items[0])
             rank = len(chosen[name.lower()]) + next(
                 len(Loop(loop).chain()) for loop, marked in private.loops if name.lower() in marked)
-            replacement += [f"{indent}{dtype}, allocatable :: {name}({', '.join([':'] * rank)})\n"]
+            replacement.append(declaration.written(indent, [f"{name}({', '.join([':'] * rank)})"], ["allocatable"]))
         edits.append(Edit(first, last, replacement))
     return edits
 
@@ -390,12 +375,12 @@ def _extend(text: str, selected: Selected, modules: Modules, refused: dict[str, 
 
     An array that cannot get them is noted in ``refused`` with the reason.
     """
-    lines = text.splitlines(keepends=True)
-    edits: list[Edit] = []
+    rewrite = Rewrite(text, selected)
+    lines, edits = rewrite.lines, rewrite.edits
     plans: dict[str, _Plan] = {}
     records: list[PrivateArrayRecord] = []
     numbers = Numbered(Prefix.PRIVATE_BOUND)
-    for scope, execution in _selected(parse_fortran(text), selected):
+    for scope, execution in rewrite.procedures():
         marked_loops = list(_marked_loops(execution.content, lines))
         if not marked_loops:
             continue
@@ -419,8 +404,7 @@ def _extend(text: str, selected: Selected, modules: Modules, refused: dict[str, 
         if taken:
             first = line_span(next(item for item in execution.content if kind_of(item) != "Comment"))[0]
             edits.append(Edit.before(first, [f"{margin}{name} = {bound}\n" for bound, name in taken.items()]))
-            edits.append(Edit.after(declarations_end(scope.node),
-                                    wrapped("integer :: " + ", ".join(taken.values()), margin)))
+            rewrite.declare(scope.node, [f"integer :: {', '.join(taken.values())}"], margin, wrap=True)
         edits += _redeclared(private, chosen)
         for loop, marked in private.loops:
             mine = sorted(name for name in chosen if name in marked)
@@ -445,7 +429,7 @@ def _extend(text: str, selected: Selected, modules: Modules, refused: dict[str, 
                               [*allocations, *rewritten, *(f"{indent}deallocate({name})\n" for name in mine)]))
             records += [{"procedure": scope.qualified, "array": name, "line": first, "expanded": True,
                          "loops": len(chain)} for name in mine]
-    return "".join(apply_edits(lines, edits)), plans, records
+    return rewrite.result(), plans, records
 
 
 def _nests(execution: Base, plan: _Plan, lines: Sequence[str]) -> list[Base]:
@@ -456,10 +440,10 @@ def _nests(execution: Base, plan: _Plan, lines: Sequence[str]) -> list[Base]:
 
 def _lowered(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
     """Write the array assignments that name an expanded array as their loops."""
-    lines = text.splitlines(keepends=True)
-    edits: list[Edit] = []
+    rewrite = Rewrite(text, Selected.of(plans))
+    lines, edits = rewrite.lines, rewrite.edits
     numbers = Numbered(Prefix.PRIVATE_NEST)
-    for scope, execution in _selected(parse_fortran(text), plans):
+    for scope, execution in rewrite.procedures():
         plan = plans[scope.qualified]
         names = Names(scope, modules)
         added: list[str] = []
@@ -491,29 +475,25 @@ def _lowered(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
                     nest = [*wrapped(f"if ({condition}) then", indent), *nest, indent + "end if\n"]
                 edits.append(Edit(first, last, nest))
                 added += variables
-        if added:
-            edits.append(Edit.after(declarations_end(scope.node),
-                                    wrapped("integer :: " + ", ".join(added), heading_margin(scope.node, lines))))
-    return "".join(apply_edits(lines, edits))
+        rewrite.declare(scope.node, [f"integer :: {', '.join(added)}"] if added else [], wrap=True)
+    return rewrite.result()
 
 
 def _integers(text: str, plans: dict[str, _Plan]) -> str:
     """Keep the expanded LOGICAL arrays as INTEGER ones and zeros."""
     if not any(logical for plan in plans.values() for logical in plan.arrays.values()):
         return text
-    lines = text.splitlines(keepends=True)
-    edits: list[Edit] = []
-    for scope, execution in _selected(parse_fortran(text), plans):
+    rewrite = Rewrite(text, Selected.of(plans))
+    lines, edits = rewrite.lines, rewrite.edits
+    for scope, execution in rewrite.procedures():
         logical = {name for name, is_logical in plans[scope.qualified].arrays.items() if is_logical}
         if not logical:
             continue
-        specification = part_of(scope.node, "Specification_Part")
-        for statement in (specification.content if specification is not None else ()):
-            if kind_of(statement) == "Type_Declaration_Stmt" and any(
-                    str(entity.items[0]).lower() in logical for entity in statement.items[2].items):
-                first, last = line_span(statement)
-                edits.append(Edit(first, last, [f"{indent_of(lines[first - 1])}integer, allocatable :: " + ", ".join(
-                    str(entity) for entity in statement.items[2].items) + "\n"]))
+        for declaration in type_declarations(scope.node):
+            if declaration.split(logical)[1]:
+                first, last = line_span(declaration.statement)
+                entities = ", ".join(map(str, declaration.entities))
+                edits.append(Edit(first, last, [f"{indent_of(lines[first - 1])}integer, allocatable :: {entities}\n"]))
         for loop in _nests(execution, plans[scope.qualified], lines):
             elements = {id(item.items[0]) for item in walk(loop) if kind_of(item) == "Part_Ref" and not any(
                 kind_of(subscript) == "Subscript_Triplet" for subscript in subscripts_of(item))}
@@ -543,7 +523,7 @@ def _integers(text: str, plans: dict[str, _Plan]) -> str:
                     code.change(match.start(), match.start(), "(", 1)
                     code.change(closing + 1, closing + 1, " /= 0)", 1)
             edits.append(Edit(first, last, code.lines()))
-    return "".join(apply_edits(lines, edits))
+    return rewrite.result()
 
 
 class _Uses:
@@ -688,9 +668,9 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
     A statement that then stands alone in the loops under a condition that
     stays the same while they run takes the condition outside them.
     """
-    lines = text.splitlines(keepends=True)
-    edits: list[Edit] = []
-    for scope, execution in _selected(parse_fortran(text), plans):
+    rewrite = Rewrite(text, Selected.of(plans))
+    lines, edits = rewrite.lines, rewrite.edits
+    for scope, execution in rewrite.procedures():
         plan = plans[scope.qualified]
         names = Names(scope, modules)
         for loop, depth in zip(_nests(execution, plan, lines), plan.depths, strict=True):
@@ -742,7 +722,7 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
                 else:
                     replacement += opening + lines[begin - 1:end] + closing
             edits.append(Edit(first, last, replacement))
-    return "".join(apply_edits(lines, edits))
+    return rewrite.result()
 
 
 def expand_private_arrays(text: str, procedures: Iterable[str],

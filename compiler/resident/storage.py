@@ -10,33 +10,36 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from hashlib import sha256
-from typing import NamedTuple, TypedDict
+from typing import NamedTuple
 
+from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import item_span, kind_of, parse_fortran, part_of
+from compiler.frontend.syntax import ancestors, item_span, kind_of, parse_fortran
 from compiler.resident.editing import Edit, apply_edits, indent_of
 from compiler.resident.procedures import (
     LOOP,
-    Selected,
+    Place,
+    Rewrite,
+    TypeDeclaration,
     dummy_names,
+    entity_name,
     escaping_names,
     heading_of,
     line_span,
     optional_line_span,
     procedures_of,
+    type_declarations,
 )
 from compiler.scopes.segments import private_names
 
 from .anchors import split_top_level_args
 
 
-class KeptArray(TypedDict):
-    """An automatic array of a selected procedure that now lives from call to call."""
+class KeptArray(Place):
+    """An automatic array of a selected procedure that now lives from call to call, at the line of its declaration."""
 
-    procedure: str
     array: str
-    line: int
 
 
 def allocation_lines(name: str, stale: str, shape: str) -> list[str]:
@@ -55,6 +58,8 @@ def allocation_lines(name: str, stale: str, shape: str) -> list[str]:
 
 # The last dimension of an array of assumed size: ``*`` or ``lower:*``.
 _ASSUMED_SIZE = re.compile(r"\s*(?:[^:]*:)?\s*\*\s*")
+# The attributes of a declaration whose arrays are no automatic arrays of their own procedure.
+_NOT_AUTOMATIC = re.compile(r"(?i)(allocatable|pointer|save|parameter|target|intent|optional|value|dimension)\b")
 
 
 def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Collection[str] = ()
@@ -81,17 +86,15 @@ def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Colle
     PURE or ELEMENTAL procedure keeps its arrays as they are, since each of
     its calls needs its own. Returns the new text and a record per array.
     """
-    selected = Selected.of(procedures)
-    if not selected.may_hold(text):
+    rewrite = Rewrite.of(text, procedures)
+    if rewrite is None:
         return text, []
     known = {name.lower() for name in constants}
-    lines = text.splitlines(keepends=True)
-    changes: list[Edit] = []
+    lines, changes = rewrite.lines, rewrite.edits
     records: list[KeptArray] = []
-    for scope in selected.within(parse_fortran(text)):
+    for scope, execution in rewrite.procedures():
         heading = heading_of(scope.node)
-        specification, execution = part_of(scope.node, "Specification_Part"), part_of(scope.node, "Execution_Part")
-        if specification is None or execution is None or kind_of(heading) == "Program_Stmt" \
+        if kind_of(heading) == "Program_Stmt" \
                 or re.search(r"(?i)\b(recursive|pure|elemental)\b", str(heading.items[0] or "")):
             continue
         # The dummies and the result of a function are the caller's: they stay as they are.
@@ -101,18 +104,13 @@ def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Colle
         in_loops = {str(name).lower() for loop in walk(execution) if kind_of(loop) == LOOP
                     for name in walk(loop) if kind_of(name) == "Name"}
         opening: list[str] = []
-        for statement in specification.content:
-            if kind_of(statement) != "Type_Declaration_Stmt" or optional_line_span(statement) is None:
-                continue
-            dtype, attributes, entities = statement.items
-            attrs = [str(item) for item in (attributes.items if attributes is not None else ())]
-            if not re.match(r"(?i)real\b", str(dtype)) or any(re.match(
-                    r"(?i)(allocatable|pointer|save|parameter|target|intent|optional|value|dimension)\b", item)
-                    for item in attrs):
+        for declaration in type_declarations(scope.node):
+            if optional_line_span(declaration.statement) is None or not re.match(r"(?i)real\b", declaration.dtype) \
+                    or any(_NOT_AUTOMATIC.match(item) for item in declaration.attributes):
                 continue
             kept: list[str] = []
             moved: list[tuple[str, list[str]]] = []
-            for entity in entities.items:
+            for entity in declaration.entities:
                 name = str(entity.items[0]).lower()
                 bounds = split_top_level_args(str(entity.items[1])) if entity.items[1] is not None else []
                 fixed = all(name_ in known for item in bounds for name_ in re.findall(r"(?i)(?<![\w.])[a-z]\w*", item))
@@ -124,12 +122,12 @@ def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Colle
                         item if ":" in item else "1:" + item).split(":", 1)) for item in bounds]))
             if not moved:
                 continue
-            start, end = line_span(statement)
+            start, end = line_span(declaration.statement)
             indent = indent_of(lines[start - 1])
-            prefix = indent + str(dtype) + "".join(", " + item for item in attrs)
-            declared = [prefix + " :: " + ", ".join(kept) + "\n"] if kept else []
+            declared = [declaration.written(indent, kept)] if kept else []
             for name, bounds in moved:
-                declared.append(f"{prefix}, allocatable, save :: {name}({', '.join(':' * len(bounds))})\n")
+                declared.append(declaration.written(indent, [f"{name}({', '.join(':' * len(bounds))})"],
+                                                    [*declaration.attributes, "allocatable", "save"]))
                 lower = ", ".join(item.split(":", 1)[0] for item in bounds)
                 upper = ", ".join(item.split(":", 1)[1] for item in bounds)
                 stale = f"any(lbound({name}) /= [{lower}]) .or. any(ubound({name}) /= [{upper}])"
@@ -139,7 +137,7 @@ def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Colle
         if opening:
             begin = min(span[0] for item in execution.content if (span := optional_line_span(item)) is not None)
             changes.append(Edit.before(begin, opening))
-    return "".join(apply_edits(lines, changes)), records
+    return rewrite.result(), records
 
 
 def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
@@ -218,19 +216,15 @@ def _indent(node: Base, lines: Sequence[str]) -> str:
 
 def _lent_declaration(node: Base, names: Collection[str], lines: Sequence[str], _procedure: str) -> _Lent | None:
     """The declaration with the lent arrays of it as contiguous pointers; None where it declares none."""
-    dtype, attributes, entities = node.items
-    mine = [entity for entity in entities.items if str(entity.items[0]).lower() in names]
+    declaration = TypeDeclaration.of(node)
+    others, mine = declaration.split(names)
     if not mine:
         return None
-    attrs = [item.strip() for item in re.split(r",(?![^()]*\))", str(attributes))] if attributes else []
-    kept = ", ".join([str(dtype), *attrs])
-    lent = ", ".join([str(dtype), *(item for item in attrs if item.lower() not in {"allocatable", "target"}),
-                      "POINTER", "CONTIGUOUS"])
-    others = [str(entity) for entity in entities.items if entity not in mine]
+    lent = [item for item in declaration.attributes if item.lower() not in {"allocatable", "target"}]
     indent = _indent(node, lines)
-    replacement = [f"{indent}{kept} :: {', '.join(others)}\n"] if others else []
-    replacement.append(f"{indent}{lent} :: {', '.join(str(entity) for entity in mine)}\n")
-    return _Lent("".join(replacement), {str(entity.items[0]).lower() for entity in mine})
+    replacement = [declaration.written(indent, others)] if others else []
+    replacement.append(declaration.written(indent, mine, [*lent, "POINTER", "CONTIGUOUS"]))
+    return _Lent("".join(replacement), {entity_name(entity) for entity in mine})
 
 
 def _lent_allocation(node: Base, names: Collection[str], lines: Sequence[str], procedure: str) -> _Lent | None:
@@ -271,6 +265,8 @@ _LENDERS: dict[str, Callable[[Base, Collection[str], Sequence[str], str], _Lent 
 _PROCEDURES = {"Subroutine_Subprogram", "Function_Subprogram"}
 # The description of a procedure in an interface block.
 _BODIES = {"Subroutine_Body", "Function_Body"}
+# What a declaration's entities belong to.
+_OWNERS = {"Module", "Derived_Type_Def", "Main_Program", *_PROCEDURES, *_BODIES}
 
 
 def _describes_external(body: Base) -> bool:
@@ -284,9 +280,7 @@ def _describes_external(body: Base) -> bool:
     if str(block.content[0]).lower().startswith("abstract"):
         return False
     heading = next(item for item in body.content if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"})
-    host = block.parent
-    while host is not None and kind_of(host) not in _PROCEDURES | _BODIES:
-        host = getattr(host, "parent", None)
+    host = next((node for node in ancestors(block) if kind_of(node) in _PROCEDURES | _BODIES), None)
     return host is None or str(heading.items[1]).lower() not in dummy_names(host)
 
 
@@ -306,19 +300,14 @@ def addressable_arrays(text: str, *, own: bool = True) -> str:
     tree = parse_fortran(text)
     lines = text.splitlines(keepends=True)
     changes: list[Edit] = []
-    for node in walk(tree):
-        if kind_of(node) != "Type_Declaration_Stmt":
-            continue
+    for node in walk(tree, Fortran2003.Type_Declaration_Stmt):
         dtype, attributes, entities = node.items
         attrs = str(attributes).lower()
         if (not re.match(r"(?i)^(real|integer|logical|type\s*\()", str(dtype))
                 or re.search(r"\b(target|parameter|pointer)\b", attrs)):
             continue
         is_array = "dimension" in attrs or any(entity.items[1] is not None for entity in entities.items)
-        parent = node.parent
-        while parent is not None and kind_of(parent) not in {
-                "Module", "Derived_Type_Def", "Main_Program", *_PROCEDURES, *_BODIES}:
-            parent = getattr(parent, "parent", None)
+        parent = next((item for item in ancestors(node) if kind_of(item) in _OWNERS), None)
         if not is_array or parent is None or kind_of(parent) == "Derived_Type_Def":
             continue
         if kind_of(parent) in {"Module", "Main_Program"}:

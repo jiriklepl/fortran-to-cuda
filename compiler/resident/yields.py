@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
 from typing import Any, TypedDict
 
@@ -116,38 +116,39 @@ def compare(before: Yield, found: Yield, reasons: Mapping[str, list[str]],
     """
     worse: list[str] = []
     better: list[str] = []
-    for procedure in sorted({*before["host"], *found["host"]}):
-        now, earlier = found["host"].get(procedure, 0), before["host"].get(procedure, 0)
-        if now != earlier:
-            why = "; ".join(reasons.get(procedure, ())[:3])
-            (worse if now > earlier else better).append(
-                f"{procedure}: {now} loop nests stay on the host, {earlier} before"
-                + (f" ({why})" if why and now > earlier else ""))
-    for procedure in sorted({*before["sequential"], *found["sequential"]}):
-        now, earlier = found["sequential"].get(procedure, 0), before["sequential"].get(procedure, 0)
-        if now != earlier:
-            # A loop that no longer runs its iterations at once costs time and nothing else: no nest is lost.
-            (worse if now > earlier else better).append(
-                f"{procedure}: entries run {now} loops one iteration after another, {earlier} before")
-    for procedure in sorted({*before["accesses"], *found["accesses"]}):
-        now, earlier = found["accesses"].get(procedure, 0), before["accesses"].get(procedure, 0)
-        if now != earlier:
-            # A yield keeps their number, not their text: which are new is for the reader to tell.
-            shown = "".join(f"\n      {statement}" for statement in statements.get(procedure, ())[:12])
-            (worse if now > earlier else better).append(
-                f"{procedure}: {now} host statements take arrays from the device, {earlier} before"
-                + (shown if now > earlier else ""))
+
+    def counted(now: Mapping[str, int], earlier: Mapping[str, int], sentence: str, detail: Callable[[str], str]
+                ) -> None:
+        """A ``sentence`` for each procedure whose count differs, and its ``detail`` where the count grew."""
+        for procedure in sorted({*now, *earlier}):
+            count, before_count = now.get(procedure, 0), earlier.get(procedure, 0)
+            if count != before_count:
+                (worse if count > before_count else better).append(
+                    f"{procedure}: " + sentence.format(now=count, earlier=before_count)
+                    + (detail(procedure) if count > before_count else ""))
+
+    def why(procedure: str) -> str:
+        listed = "; ".join(reasons.get(procedure, ())[:3])
+        return f" ({listed})" if listed else ""
+
+    def shown(procedure: str) -> str:
+        # A yield keeps their number, not their text: which are new is for the reader to tell.
+        return "".join(f"\n      {statement}" for statement in statements.get(procedure, ())[:12])
+
+    counted(found["host"], before["host"], "{now} loop nests stay on the host, {earlier} before", why)
+    # A loop that no longer runs its iterations at once costs time and nothing else: no nest is lost.
+    counted(found["sequential"], before["sequential"],
+            "entries run {now} loops one iteration after another, {earlier} before", lambda _procedure: "")
+    counted(found["accesses"], before["accesses"],
+            "{now} host statements take arrays from the device, {earlier} before", shown)
     for key, effect in (("leaves", "end the stay on the device"), ("publishes", "bring every value back")):
         # By procedure and number, like the others: a statement whose text changed, such as a call with one
         # more argument, is the statement it was. Where there are more, those not seen before are shown.
         now, earlier = (Counter(statement.split(": ", 1)[0] for statement in yielded[key])
                         for yielded in (found, before))
-        unseen = Counter(found[key]) - Counter(before[key])
-        for procedure in sorted({*now, *earlier}):
-            if now[procedure] != earlier[procedure]:
-                shown = "".join(f"\n      {statement.split(': ', 1)[1]}" for statement in sorted(unseen.elements())
-                                if statement.split(": ", 1)[0] == procedure)
-                (worse if now[procedure] > earlier[procedure] else better).append(
-                    f"{procedure}: {now[procedure]} host statements {effect}, {earlier[procedure]} before"
-                    + (shown if now[procedure] > earlier[procedure] else ""))
+        unseen = sorted((Counter(found[key]) - Counter(before[key])).elements())
+        counted(now, earlier, "{now} host statements " + effect + ", {earlier} before",
+                lambda procedure, unseen=unseen: "".join(
+                    f"\n      {statement.split(': ', 1)[1]}" for statement in unseen
+                    if statement.split(": ", 1)[0] == procedure))
     return worse, better
