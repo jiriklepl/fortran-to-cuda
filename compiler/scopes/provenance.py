@@ -24,5 +24,4 @@ class Provenance:
                 "records": [self.records[key] for key in sorted(self.records)], "unknown": "unknown",
                 "semantics": "actual API submission and completed coherence commits; no physical execution timestamps",
                 "batch_worker_attribution": "unavailable unless the individual implementation is explicitly tagged",
-                "initial_context_creation": "unknown until the original source coordinator binds its owner",
                 "execution_error_attribution": "unavailable; existing numerical error reporting is unchanged"}
