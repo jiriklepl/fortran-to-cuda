@@ -918,10 +918,9 @@ def _element_pointer(scope: Procedure, lines: Sequence[str]) -> Edit | None:
         return None
     opened: dict[str, list[_Pointed]] = {}
     for loop in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
-        opening = Loop(loop).statement
-        if opening.items[1] is None:
+        variable = Loop(loop).variable
+        if variable is None:
             continue
-        variable = str(opening.items[1].items[1][0]).lower()
         for statement in loop.content:
             if kind_of(statement) == "Pointer_Assignment_Stmt" and str(statement.items[0]).lower() in pointers:
                 target = statement.items[2]

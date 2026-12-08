@@ -518,6 +518,34 @@ end module
     assert capped.count("if (i >= 3) fort_go_1 = .false.") == 2
 
 
+def test_a_do_while_loop_beside_a_pointer_at_the_elements_of_a_list_is_no_loop_over_them():
+    text = """module m
+type point
+  real(8) :: v
+end type
+type(point), allocatable, target :: points(:)
+contains
+subroutine top(n)
+integer, intent(in) :: n
+integer :: i
+type(point), pointer :: p
+i = 0
+do while (i < n)
+  i = i + 1
+end do
+do i = 1, size(points)
+  p => points(i)
+  p%v = 2 * p%v
+end do
+end subroutine
+end module
+"""
+    rewritten, records = prepare_helpers(text, ["m::top"])
+    assert records == [{"procedure": "m::top", "pointer": 16}]
+    assert "  points(i)%v = 2 * points(i)%v\n" in rewritten
+    assert "=>" not in rewritten
+
+
 ROUGH = """module rough
 implicit none
 real(8) :: nu = 1d-5
