@@ -689,7 +689,8 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> tuple[PassRecord
     # A loop each of whose iterations sums the terms of a nest into a scalar keeps the sums of all its
     # iterations in an array, so that the device can sum them in parts like the sums below.
     # A nest that accumulates into an element that its loops do not choose accumulates in a scalar instead.
-    element_accumulators = sources.each(lambda _original, text: lower_element_accumulators(text, selected))
+    element_accumulators = sources.each(lambda original, text: lower_element_accumulators(
+        text, selected, sources.others(original)))
     # Sums of reals are taken where the source or the description leaves their order free.
     unordered = selection.reorder_sums
     iteration_sums = sources.each(lambda _original, text: lower_iteration_sums(text, selected, unordered=unordered))

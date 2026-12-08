@@ -144,3 +144,114 @@ def test_the_device_sums_the_faces_as_the_host_does(tmp_path):
     assert outputs[0].stdout == outputs[1].stdout
     assert any(line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
                for line in outputs[0].stderr.splitlines())
+
+
+# The mean of a field over the cells a mask marks, summed as an OpenMP reduction over a small array.
+MEAN = """module grid
+implicit none
+integer, parameter :: knd = 8
+integer :: nx = 6, ny = 5, nz = 4
+real(knd), allocatable :: dz(:)
+logical, allocatable :: active(:,:,:)
+end module
+
+module masked
+use grid
+implicit none
+contains
+subroutine remove_mean(a)
+real(knd), contiguous, intent(inout) :: a(-1:,-1:,-1:)
+integer :: i, j, k
+real(knd) :: s(2)
+s = 0
+!$omp parallel do private(i,j,k) reduction(+:s)
+do k = 1, nz
+  do j = 1, ny
+    do i = 1, nx
+      if (active(i,j,k)) s = s + [a(i,j,k) * dz(k), dz(k)]
+    end do
+  end do
+end do
+!$omp end parallel do
+!$omp parallel do private(i,j,k)
+do k = 1, nz
+  do j = 1, ny
+    do i = 1, nx
+      if (active(i,j,k)) a(i,j,k) = a(i,j,k) - s(1) / s(2)
+    end do
+  end do
+end do
+!$omp end parallel do
+end subroutine
+end module
+"""
+DIRECTIVE = "!$omp parallel do private(i,j,k) reduction(+:s)"
+
+
+def test_a_small_array_that_a_nest_sums_into_whole_gets_a_scalar_for_each_element():
+    text = MEAN.replace(DIRECTIVE, "!$fort reduction(+: s) private(i, j, k)")
+    text, records = lower_element_accumulators(text, ["masked::remove_mean"])
+    assert records == [{"procedure": "masked::remove_mean", "line": 19, "elements": ["s(1)", "s(2)"]}]
+    assert ("fort_elt1 = s(1)\nfort_elt2 = s(2)\n"
+            "!$fort reduction(+: s) private(i, j, k) reduction(+: fort_elt1) reduction(+: fort_elt2)\n") in text
+    assert ("      if (active(i,j,k)) then\n"
+            "        fort_elt1 = fort_elt1 + (a(i, j, k) * dz(k))\n"
+            "        fort_elt2 = fort_elt2 + (dz(k))\n"
+            "      end if\n") in text
+    assert "end do\ns(1) = fort_elt1\ns(2) = fort_elt2\n" in text
+    # The nest then only accumulates scalars, in the order the directive leaves free.
+    rewritten, = (record for record in lower_reductions(text, ["masked::remove_mean"])[1] if "tag" in record)
+    assert rewritten["variables"] == ["fort_elt1", "fort_elt2"]
+
+
+def test_a_small_array_that_a_nest_sums_into_element_by_element_gets_a_scalar_for_each_element():
+    text = MEAN.replace(DIRECTIVE, "!$fort reduction(+: s)").replace(
+        "if (active(i,j,k)) s = s + [a(i,j,k) * dz(k), dz(k)]",
+        "s(2) = s(2) + dz(k)\n      s(1) = s(1) + a(i,j,k) * dz(k)")
+    text, records = lower_element_accumulators(text, ["masked::remove_mean"])
+    assert [record["elements"] for record in records] == [["s(1)", "s(2)"]]
+    assert "      fort_elt2 = fort_elt2 + dz(k)\n      fort_elt1 = fort_elt1 + a(i,j,k) * dz(k)\n" in text
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    # More elements than a small array has, and bounds that are no constants.
+    ("real(knd) :: s(2)", "real(knd) :: s(17)"),
+    ("real(knd) :: s(2)", "real(knd) :: s(nx)"),
+    # A value that is not one value, or not one for each element.
+    ("[a(i,j,k) * dz(k), dz(k)]", "[a(i,j:j,k) * dz(k), dz(k)]"),
+    ("[a(i,j,k) * dz(k), dz(k)]", "[a(i,j,k) * dz(k), dz(k), 1._knd]"),
+    ("[a(i,j,k) * dz(k), dz(k)]", "[a(i,j,k) * dz(k), dz]"),
+    # The nest reads the array, or assigns it without accumulating it.
+    ("if (active(i,j,k)) s = s", "if (active(i,j,k) .and. s(1) > 0) s = s"),
+    ("s = s + [a(i,j,k) * dz(k), dz(k)]", "s = [a(i,j,k) * dz(k), dz(k)] * s(1)"),
+    ("s = s + [a(i,j,k) * dz(k), dz(k)]", "s = [a(i,j,k) * dz(k), dz(k)]"),
+    # Two elements that a variable chooses.
+    ("if (active(i,j,k)) s = s + [a(i,j,k) * dz(k), dz(k)]", "s(nx) = s(nx) + dz(k)\n      s(ny) = s(ny) + dz(k)"),
+    # The array may have other names.
+    ("real(knd) :: s(2)", "real(knd), target :: s(2)"),
+])
+def test_a_nest_that_does_more_with_a_small_array_stays_as_it_is(old, new):
+    text = MEAN.replace(DIRECTIVE, "!$fort reduction(+: s)")
+    assert text.count(old) == 1
+    changed = text.replace(old, new)
+    assert lower_element_accumulators(changed, ["masked::remove_mean"]) == (changed, [])
+
+
+@pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
+def test_an_openmp_reduction_over_a_small_array_becomes_an_entry(tmp_path):
+    source = tmp_path / "mean.f90"
+    source.write_text(MEAN)
+    prepared = prepare(ResidentProject((source,), Selection(("masked::remove_mean",))), tmp_path / "prepared",
+                       fortran=required_fortran())
+    assert prepared["selection"]["rejected"] == []
+    assert [record["elements"] for record in prepared["element_accumulators"]] == [["s(1)", "s(2)"]]
+    reduction, = prepared["reductions"]
+    assert reduction["variables"] == ["fort_elt1", "fort_elt2"]
+    assert reduction["compiled"]
+    # Without the clause the order of the sum is not free: the nest stays on the host.
+    source.write_text(MEAN.replace(DIRECTIVE, "!$omp parallel do private(i,j,k)"))
+    prepared = prepare(ResidentProject((source,), Selection(("masked::remove_mean",))), tmp_path / "unordered",
+                       fortran=required_fortran())
+    assert [record["reason"] for record in prepared["reductions"]] == [
+        "the sum fort_elt1 depends on the order of its terms; a reduction(+: fort_elt1) directive, an OpenMP "
+        "clause or the description's reorder_sums says the order is free"]

@@ -15,7 +15,7 @@ from typing import Any, NamedTuple, TypedDict, TypeVar
 from fparser.two.utils import Base
 
 from compiler.frontend.syntax import children_of, kind_of, parse_fortran, part_of, required_part
-from compiler.resident.editing import Edit, apply_edits, closing_parenthesis, margin_of, wrapped
+from compiler.resident.editing import INTEGER_LITERAL, Edit, apply_edits, closing_parenthesis, margin_of, wrapped
 
 _Known = TypeVar("_Known")
 
@@ -31,6 +31,22 @@ class Kept(Place):
     """What a pass leaves as it is, and why."""
 
     reason: str
+
+
+# The most elements of an array that a pass writes element by element: a small matrix, or a few sums at once.
+SMALL_ARRAY_ELEMENTS = 16
+
+
+def constant_bounds(text: str | None) -> tuple[tuple[int, int], ...] | None:
+    """The bounds of an array declared with integer literals, per axis; None for any other declaration."""
+    bounds: list[tuple[int, int]] = []
+    for axis in (text or ":").split(","):
+        lower, colon, upper = axis.partition(":")
+        lower, upper = (lower, upper) if colon else ("1", lower)
+        if not INTEGER_LITERAL.match(lower.strip()) or not INTEGER_LITERAL.match(upper.strip()):
+            return None
+        bounds.append((int(lower), int(upper)))
+    return tuple(bounds)
 
 
 class Declaration(NamedTuple):

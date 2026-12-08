@@ -74,16 +74,19 @@ many threads, twice. The order is fixed, and it is the same on the host.
 """
 from __future__ import annotations
 
+import copy
+import math
 import re
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import product
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, NoMatchError, walk
 
-from compiler.frontend.syntax import index_of, inside, kind_of, parse_fortran_once, part_of, required_part
+from compiler.frontend.syntax import children_of, index_of, inside, kind_of, parse_fortran_once, part_of, required_part
 from compiler.resident.editing import (
     INDENT,
     Edit,
@@ -98,10 +101,13 @@ from compiler.resident.editing import (
     name_pattern,
     renamed_lines,
     split_comment,
+    top_level_parts,
 )
+from compiler.resident.names import ELEMENTAL, Modules, Names, subscripts_of
 from compiler.resident.procedures import (
     LOOP,
     NEST_STATEMENTS,
+    SMALL_ARRAY_ELEMENTS,
     Counting,
     Kept,
     Loop,
@@ -109,7 +115,9 @@ from compiler.resident.procedures import (
     Procedure,
     Rewrite,
     Selected,
+    constant_bounds,
     declarations_end,
+    declarations_of,
     declare,
     do_variable,
     entity_name,
@@ -984,42 +992,201 @@ class ElementAccumulators(Place):
 
 
 _NO_PLAIN_ARRAY = re.compile(r"\b(pointer|target|volatile|asynchronous)\b")
+# What stands in for an element in a copy of a statement that is asked whether it accumulates the element.
+_PROBE = f"{Prefix.ELEMENT_VALUE}_probe"
+# What an expression of one value is made of besides names, elements and intrinsic functions.
+_ONE_VALUE = frozenset({"Level_2_Expr", "Level_2_Unary_Expr", "Add_Operand", "Mult_Operand", "Parenthesis",
+                        "Level_3_Expr", "Level_4_Expr", "And_Operand", "Or_Operand", "Equiv_Operand",
+                        "Actual_Arg_Spec_List", "Real_Literal_Constant", "Int_Literal_Constant",
+                        "Logical_Literal_Constant", "Signed_Real_Literal_Constant", "Signed_Int_Literal_Constant"})
 
 
-def _accumulated_elements(nest: Base, scope: Procedure) -> dict[str, tuple[Base, str]] | None:
-    """Of each array whose one element ``nest`` assigns, where nothing the nest assigns chooses the element, that
-    element and the array's type text; None where the nest holds anything else that a nest of scalars would not.
+class _Accumulated(NamedTuple):
+    """An array whose elements a nest accumulates into: the elements, each as the nest names it, the array's type
+    text, and the edits that write each assignment to the whole array as the assignments to its elements."""
+
+    elements: list[str]
+    dtype: str
+    whole: list[Edit]
+
+
+class _NotElementwise(Exception):
+    """An expression that does not give each element of a small array a value of its own."""
+
+
+def _one_value(node: object, names: Names) -> bool:
+    """Whether an expression is one value: of constants, scalar variables, elements of arrays at scalar subscripts
+    and elemental intrinsic functions of those."""
+    if isinstance(node, (tuple, list)):
+        return all(_one_value(item, names) for item in node)
+    if not isinstance(node, Base):
+        return True
+    kind = kind_of(node)
+    if kind == "Name":
+        found = names.find(str(node))
+        return found is not None and found.bounds is None
+    if kind == "Part_Ref":
+        found = names.find(str(node.items[0]))
+        subscripts = subscripts_of(node)
+        return found is not None and found.bounds is not None \
+            and len(top_level_parts(found.bounds, ",")) == len(subscripts) \
+            and all(kind_of(item) != "Subscript_Triplet" and _one_value(item, names) for item in subscripts)
+    if kind == "Intrinsic_Function_Reference":
+        return str(node.items[0]).lower() in ELEMENTAL and _one_value(node.items[1], names)
+    if kind == "Actual_Arg_Spec":
+        return _one_value(node.items[1], names)
+    return kind in _ONE_VALUE and _one_value(node.items, names)
+
+
+def _at_place(value: object, name: str, place: str, index: int, extent: int, names: Names) -> object:
+    """An expression of the whole small array ``name`` as the expression of its element at ``place``.
+
+    The array stands for that element, an array constructor of ``extent``
+    values for its ``index``-th value, and one value for itself.
+    """
+    if isinstance(value, (tuple, list)):
+        return type(value)(_at_place(item, name, place, index, extent, names) for item in value)
+    if not isinstance(value, Base):
+        return value
+    kind = kind_of(value)
+    if kind == "Name" and str(value).lower() == name:
+        return Fortran2003.Part_Ref(f"{name}({place})")
+    if kind == "Array_Constructor":
+        listed = value.items[1]
+        values = children_of(listed) if kind_of(listed) == "Ac_Value_List" else (listed,)
+        if len(values) != extent or not all(_one_value(item, names) for item in values):
+            raise _NotElementwise
+        return Fortran2003.Parenthesis(f"({values[index]})")
+    if _one_value(value, names):
+        return value
+    if kind in _ONE_VALUE or kind == "Intrinsic_Function_Reference" and str(value.items[0]).lower() in ELEMENTAL:
+        result = copy.copy(value)
+        result.items = _at_place(value.items, name, place, index, extent, names)
+        return result
+    raise _NotElementwise
+
+
+def _condition(statement: Base, lines: Sequence[str]) -> str:
+    """The condition of an IF statement as its line spells it, or as the tree does where it takes several lines."""
+    first, last = line_span(statement)
+    code = code_of(lines[first - 1])
+    opening = code.find("(")
+    closing = closing_parenthesis(code, opening) if first == last and opening >= 0 else None
+    return code[opening + 1:closing] if closing is not None else str(statement.items[0])
+
+
+def _accumulates(statement: str, name: str, element: str) -> bool:
+    """Whether an assignment, as text, accumulates ``element`` of the array ``name`` and names the array no other
+    way."""
+    replaced, count = _replaced_element([statement], name, element, _PROBE)
+    if count != 2 or name_pattern(name).search(replaced[0]):
+        return False
+    try:
+        probe = Fortran2003.Assignment_Stmt(replaced[0].strip())
+    except NoMatchError:
+        return False
+    return kind_of(probe.items[0]) == "Name" and _OPERATORS.get(_operator(probe, _PROBE) or "") is not None
+
+
+def _small_array(name: str, assignments: Sequence[Base], mentions: int, scope: Procedure, names: Names,
+                 lines: Sequence[str]) -> _Accumulated | None:
+    """A small array of constant bounds that a nest accumulates into element by element, or whole; None where the
+    nest does anything else with it.
+
+    The nest assigns elements at integer constants, each the accumulation of
+    the element (``s(2) = s(2) + x``), and the whole array, each element the
+    accumulation of itself (``s = s + [x, y]``, ``s = max(s, x)``), and
+    names the array nowhere else: ``mentions`` is how often it names it.
+    """
+    declared = declarations_of(scope.node).get(name)
+    bounds = constant_bounds(declared.bounds) if declared is not None else None
+    if bounds is None or not 1 <= math.prod(upper - lower + 1 for lower, upper in bounds) <= SMALL_ARRAY_ELEMENTS \
+            or sum(names_in(node).count(name) for node in assignments) != mentions:
+        return None
+    # The elements in array element order: the first subscript runs fastest.
+    places = [",".join(map(str, reversed(item)))
+              for item in product(*(range(lower, upper + 1) for lower, upper in reversed(bounds)))]
+    used: set[str] = set()
+    whole: list[Edit] = []
+    for node in assignments:
+        target = node.items[0]
+        if kind_of(target) == "Part_Ref":
+            subscripts = [normalized(item) for item in subscripts_of(target)]
+            place = ",".join(subscripts)
+            if place not in places or not _accumulates(str(node), name, f"{name}({place})"):
+                return None
+            used.add(place)
+            continue
+        statement = node.parent if kind_of(node.parent) == "If_Stmt" else node
+        first, last = line_span(statement)
+        margin = indent_of(lines[first - 1])
+        if any(";" in code_of(line) for line in lines[first - 1:last]):
+            return None
+        try:
+            assigned = [f"{name}({place}) = {_at_place(node.items[2], name, place, index, len(places), names)}"
+                        for index, place in enumerate(places)]
+        except _NotElementwise:
+            return None
+        if not all(_accumulates(text, name, f"{name}({place})") for text, place in zip(assigned, places, strict=True)):
+            return None
+        if statement is node:
+            written = [margin + text + "\n" for text in assigned]
+        else:
+            written = [f"{margin}if ({_condition(statement, lines)}) then\n",
+                       *(margin + INDENT + text + "\n" for text in assigned), f"{margin}end if\n"]
+        whole.append(Edit(first, last, written))
+        used.update(places)
+    return _Accumulated([f"{name}({place})" for place in places if place in used], declared.dtype, whole)
+
+
+def _accumulated_elements(nest: Base, scope: Procedure, names: Names, lines: Sequence[str]
+                          ) -> dict[str, _Accumulated] | None:
+    """Of each array whose elements ``nest`` assigns that the nest's loops do not choose, those elements and how
+    the nest comes to name them alone; None where the nest holds anything else that a nest of scalars would not.
 
     The array is the procedure's own, a local or a dummy, so that nothing
     the nest calls can reach it, and it is a plain one (no pointer, target,
-    volatile or asynchronous one); its subscripts name variables and
-    constants.
+    volatile or asynchronous one). The nest assigns one element of it, whose
+    subscripts name variables and constants that the nest does not assign;
+    or it is a small array of constant bounds (``SMALL_ARRAY_ELEMENTS``
+    elements at most) that the nest accumulates into element by element,
+    each element at integer constants, or whole (see ``_small_array``).
     """
     scan = _scan(nest)
     if scan.reason is not None or any(kind_of(node.items[0]) not in {"Name", "Part_Ref"} for node in scan.assignments):
         return None
     assigned = scan.assigned
     written: dict[str, list[Base]] = {}
-    for target in (node.items[0] for node in scan.assignments if kind_of(node.items[0]) == "Part_Ref"):
-        written.setdefault(str(target.items[0]).lower(), []).append(target)
-    found: dict[str, tuple[Base, str]] = {}
-    for name, targets in written.items():
-        element = targets[0]
+    for node in scan.assignments:
+        target = node.items[0]
+        name = str(target.items[0] if kind_of(target) == "Part_Ref" else target).lower()
+        declaration = _declared(name, scope)[0]
+        if kind_of(target) == "Part_Ref" or declaration is not None and declaration.array:
+            written.setdefault(name, []).append(node)
+    counts = Counter(names_in(nest))
+    found: dict[str, _Accumulated] = {}
+    for name, nodes in written.items():
         declaration, depth = _declared(name, scope)
-        listed = element.items[1]
-        subscripts = listed.items if kind_of(listed) == "Section_Subscript_List" else (listed,)
-        if len({normalized(target) for target in targets}) != 1 or declaration is None or depth != 0 \
-                or not declaration.array or _NO_PLAIN_ARRAY.search(declaration.attributes) \
-                or _category(declaration.dtype) is None \
-                or any(kind_of(item) == "Subscript_Triplet" or not _plain(item) for item in subscripts) \
-                or set(names_in(listed)) & assigned:
+        if declaration is None or depth != 0 or not declaration.array or _NO_PLAIN_ARRAY.search(declaration.attributes) \
+                or _category(declaration.dtype) is None:
             return None
-        found[name] = (element, declaration.dtype)
+        targets = [node.items[0] for node in nodes]
+        listed = targets[0].items[1] if kind_of(targets[0]) == "Part_Ref" else None
+        if listed is not None and len({normalized(target) for target in targets}) == 1 \
+                and not any(kind_of(item) == "Subscript_Triplet" or not _plain(item) for item in subscripts_of(targets[0])) \
+                and not set(names_in(listed)) & assigned:
+            found[name] = _Accumulated([str(targets[0])], declaration.dtype, [])
+            continue
+        small = _small_array(name, nodes, counts[name], scope, names, lines)
+        if small is None:
+            return None
+        found[name] = small
     return found
 
 
-def lower_element_accumulators(text: str, procedures: Iterable[str]) -> tuple[str, list[ElementAccumulators]]:
-    """Let the nests of the selected procedures that accumulate into an element accumulate in a scalar instead.
+def lower_element_accumulators(text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+                               ) -> tuple[str, list[ElementAccumulators]]:
+    """Let the nests of the selected procedures that accumulate into elements accumulate in scalars instead.
 
     A nest such as::
 
@@ -1041,13 +1208,18 @@ def lower_element_accumulators(text: str, procedures: Iterable[str]) -> tuple[st
         flux(west) = fort_elt1
 
     which computes the same values in the same order, and is a nest that
-    only accumulates scalars (see ``lower_reductions``). That is done for a
-    nest that assigns nothing but scalars and such elements, each array
-    mentioned only as its one element, where ``lower_reductions`` looks at
-    it: a nest in no loop, or one under a ``!$fort reduction`` directive,
-    which then names the scalar of each array it names. ``procedures`` are
-    ``module::name`` values or globs, as in a selection. Returns the new text
-    and a record per nest.
+    only accumulates scalars (see ``lower_reductions``). A small array of
+    constant bounds that the nest accumulates into whole, as an OpenMP
+    reduction over an array does (``s = s + [a(i) * dz, dz]``), or element
+    by element, gets a scalar for each element: the nest accumulates each of
+    them, one assignment for each. That is done for a nest that assigns
+    nothing but scalars and such elements (see ``_accumulated_elements``),
+    where ``lower_reductions`` looks at it: a nest in no loop, or one under
+    a ``!$fort reduction`` directive, which then names the scalars of each
+    array it names. ``procedures`` are ``module::name`` values or globs, as
+    in a selection; ``sources`` the texts of the project's other sources,
+    for what the names of a module stand for. Returns the new text and a
+    record per nest.
     """
     rewrite = Rewrite.of(text, procedures)
     if rewrite is None:
@@ -1055,8 +1227,10 @@ def lower_element_accumulators(text: str, procedures: Iterable[str]) -> tuple[st
     lines, edits = rewrite.lines, rewrite.edits
     records: list[ElementAccumulators] = []
     numbers = Numbered(Prefix.ELEMENT_VALUE)
+    modules = Modules(text, sources)
     for scope, execution in rewrite.procedures():
         declarations: list[str] = []
+        names = Names(scope, modules)
         for run, in_loop in _runs(execution):
             for nest in run:
                 first, last = line_span(nest)
@@ -1064,37 +1238,41 @@ def lower_element_accumulators(text: str, procedures: Iterable[str]) -> tuple[st
                 if (in_loop and stated is None) or not _DO_LINE.match(lines[first - 1]) \
                         or not _END_DO_LINE.match(lines[last - 1]):
                     continue
-                found = _accumulated_elements(nest, scope)
+                found = _accumulated_elements(nest, scope, names, lines)
                 if not found:
                     continue
-                body = lines[first - 1:last]
-                counts = Counter(names_in(nest))
+                # The assignments to a whole small array are those of its elements first.
+                body = apply_edits(lines[first - 1:last], [Edit(edit.first - first + 1, edit.last - first + 1, edit.lines)
+                                                         for item in found.values() for edit in item.whole])
                 scalars: dict[str, str] = {}
-                for name, (element, _dtype) in sorted(found.items()):
-                    scalar = f"{Prefix.ELEMENT_VALUE}{numbers.next + len(scalars)}"
-                    body, replaced = _replaced_element(body, name, str(element), scalar)
-                    if replaced != counts[name]:
+                for name, accumulated in sorted(found.items()):
+                    for element in accumulated.elements:
+                        scalars[element] = f"{Prefix.ELEMENT_VALUE}{numbers.next + len(scalars)}"
+                        body, _replaced = _replaced_element(body, name, element, scalars[element])
+                    # Each mention of the array was one of these elements.
+                    if any(name_pattern(name).search(code_of(line)) for line in body):
                         break
-                    scalars[name] = scalar
                 else:
                     numbers.take(len(scalars))
                     indent = indent_of(lines[first - 1])
-                    loaded = [f"{indent}{scalars[name]} = {found[name][0]}\n" for name in sorted(found)]
-                    stored = [f"{indent}{found[name][0]} = {scalars[name]}\n" for name in sorted(found)]
-                    declarations += [f"{found[name][1]} :: {scalars[name]}" for name in sorted(found)]
+                    loaded = [f"{indent}{scalars[element]} = {element}\n" for element in scalars]
+                    stored = [f"{indent}{element} = {scalars[element]}\n" for element in scalars]
+                    declarations += [f"{found[name].dtype} :: {scalars[element]}"
+                                     for name in sorted(found) for element in found[name].elements]
                     start = first
                     if stated is not None:
                         # The directive stands right before the nest, and says of each scalar what it says of
                         # the array.
                         operators = parse_license(stated[1].group(0))[0]
-                        clauses = "".join(f" reduction({operators[name]}: {scalars[name]})"
-                                          for name in sorted(found) if name in operators)
+                        clauses = "".join(f" reduction({operators[name]}: {scalars[element]})"
+                                          for name in sorted(found) if name in operators
+                                          for element in found[name].elements)
                         start = stated[0] + 1
                         body = [lines[stated[0]].rstrip("\n") + clauses + "\n", *lines[stated[0] + 1:first - 1],
                                 *body]
                     edits.append(Edit(start, last, [*loaded, *body, *stored]))
                     records.append({"procedure": scope.qualified, "line": first,
-                                    "elements": [str(found[name][0]) for name in sorted(found)]})
+                                    "elements": [element for name in sorted(found) for element in found[name].elements]})
         rewrite.declare(scope.node, declarations, _margin(scope, lines))
     return rewrite.result(), records
 

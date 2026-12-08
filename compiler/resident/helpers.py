@@ -97,11 +97,13 @@ from compiler.resident.editing import (
 )
 from compiler.resident.procedures import (
     LOOP,
+    SMALL_ARRAY_ELEMENTS,
     Loop,
     Procedure,
     Selected,
     TypeDeclaration,
     called,
+    constant_bounds,
     declarations_of,
     declare,
     entity_name,
@@ -517,23 +519,9 @@ def _counted_loop(statements: Sequence[Base], lines: Sequence[str], number: int)
     return None
 
 
-# The most elements an array assignment written element by element may have.
-_ELEMENTS = 16
 _OPERATIONS = {"Level_2_Expr", "Level_2_Unary_Expr", "Add_Operand", "Mult_Operand", "Parenthesis", "Level_3_Expr",
                "Actual_Arg_Spec_List", "Actual_Arg_Spec", "Real_Literal_Constant", "Int_Literal_Constant",
                "Signed_Real_Literal_Constant", "Signed_Int_Literal_Constant", "Intrinsic_Name"}
-
-
-def _constant_bounds(text: str | None) -> tuple[tuple[int, int], ...] | None:
-    """The bounds of an array declared with integer literals, per axis; None for any other declaration."""
-    bounds: list[tuple[int, int]] = []
-    for axis in (text or ":").split(","):
-        lower, colon, upper = axis.partition(":")
-        lower, upper = (lower, upper) if colon else ("1", lower)
-        if not _INTEGER.fullmatch(lower.strip()) or not _INTEGER.fullmatch(upper.strip()):
-            return None
-        bounds.append((int(lower), int(upper)))
-    return tuple(bounds)
 
 
 def _at_element(value: object, arrays: Collection[str], subscripts: str) -> object:
@@ -563,7 +551,7 @@ def _element_assignments(scope: Procedure, lines: Sequence[str], inside_loops: b
         return None
     declared = declarations_of(scope.node)
     shapes = {name: bounds for name, item in declared.items()
-              if item.bounds is not None and (bounds := _constant_bounds(item.bounds)) is not None}
+              if item.bounds is not None and (bounds := constant_bounds(item.bounds)) is not None}
     scalars = {name for name, item in declared.items() if item.bounds is None}
 
     def elemental(value: object, bounds: tuple[tuple[int, int], ...]) -> bool:
@@ -598,7 +586,7 @@ def _element_assignments(scope: Procedure, lines: Sequence[str], inside_loops: b
         if bounds is None or len(bounds) < 2 or getattr(statement, "item", None) is None:
             continue
         extents = [upper - lower + 1 for lower, upper in bounds]
-        if not 1 <= math.prod(extents) <= _ELEMENTS or not elemental(value, bounds):
+        if not 1 <= math.prod(extents) <= SMALL_ARRAY_ELEMENTS or not elemental(value, bounds):
             continue
         # One element of the array itself would be read after it was assigned.
         if any(str(reference.items[0]).lower() == str(target).lower() for reference in walk(value, Fortran2003.Part_Ref)):
