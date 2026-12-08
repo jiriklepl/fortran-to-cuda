@@ -8,7 +8,7 @@ and with it why a statement stays as it is.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from functools import cached_property
 from typing import NamedTuple
 
@@ -16,7 +16,15 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import children_of, kind_of, parse_fortran, part_of, required_part
 from compiler.resident.editing import top_level_parts
-from compiler.resident.procedures import Declaration, Procedure, declarations_of, dummy_names, heading_of
+from compiler.resident.procedures import (
+    Declaration,
+    Procedure,
+    component_declarations,
+    declarations_of,
+    dummy_names,
+    heading_of,
+    normalized,
+)
 
 # Intrinsic functions whose result for arrays is the function of each element.
 ELEMENTAL = frozenset({
@@ -30,6 +38,10 @@ ELSEWHERE = frozenset({"Dimension_Stmt", "Allocatable_Stmt", "Pointer_Stmt", "Ta
 _MODULE_LINE = re.compile(r"(?im)^[ \t]*module[ \t]+(\w+)[ \t]*(?:!.*)?$")
 # What makes a variable more than storage of one call of its procedure.
 _LASTING = re.compile(r"\b(allocatable|pointer|target|save)\b")
+# The type of an object of a derived type, as a normalized declaration writes it, with the name of the type.
+_DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
+# Where a name is declared: in a module, by its name, or in the procedure or its hosts (None), and its declaration.
+Located = tuple[str | None, Declaration]
 
 
 class _Import(NamedTuple):
@@ -40,12 +52,21 @@ class _Import(NamedTuple):
     names: dict[str, str]
 
 
+class DerivedType(NamedTuple):
+    """What a derived type declares of its components, and the lower-case name of the type it extends, if any."""
+
+    components: dict[str, Declaration]
+    parent: str | None
+
+
 class _Module(NamedTuple):
-    """What a module offers: its declarations, its USE statements, and the names given a shape or storage elsewhere."""
+    """What a module offers: its declarations, its USE statements, the names given a shape or storage elsewhere,
+    and its derived types."""
 
     declarations: dict[str, Declaration]
     imports: list[_Import]
     elsewhere: set[str]
+    types: dict[str, DerivedType]
 
 
 class Unchanged(Exception):
@@ -61,6 +82,19 @@ def _shaped_elsewhere(node: Base) -> set[str]:
     """The lower-case names that statements of a scope give a shape or storage outside a type declaration."""
     return {str(name).lower() for statement in children_of(part_of(node, "Specification_Part"))
             if kind_of(statement) in ELSEWHERE for name in walk(statement) if kind_of(name) == "Name"}
+
+
+def types_of(node: Base) -> dict[str, DerivedType]:
+    """The derived types that the specifications of a scope define, by lower-case name."""
+    found: dict[str, DerivedType] = {}
+    for definition in children_of(part_of(node, "Specification_Part")):
+        if kind_of(definition) != "Derived_Type_Def":
+            continue
+        statement = required_part(definition, "Derived_Type_Stmt")
+        extended = re.search(r"(?i)\bextends\s*\(\s*(\w+)\s*\)", str(statement.items[0] or ""))
+        found[str(statement.items[1]).lower()] = DerivedType(component_declarations(definition),
+                                                             extended[1].lower() if extended else None)
+    return found
 
 
 def imports_of(node: Base) -> list[_Import]:
@@ -112,33 +146,65 @@ class Modules:
                              and str(required_part(item, "Module_Stmt").items[1]).lower() == module), None)
                 if node is None:
                     continue
-                self.read[module] = _Module(declarations_of(node), imports_of(node), _shaped_elsewhere(node))
+                self.read[module] = _Module(declarations_of(node), imports_of(node), _shaped_elsewhere(node),
+                                            types_of(node))
                 break
         return self.read[module]
 
     def find(self, module: str, name: str, seen: tuple[str, ...] = ()) -> Declaration | None:
         """The declaration of ``name`` as ``module`` offers it, its own or one it passes on; None if unknown."""
-        entry = self._module(module)
-        if entry is None or module in seen:
-            return None
-        declarations, imports, elsewhere = entry
-        if name in elsewhere:
-            return None
-        if name in declarations:
-            return declarations[name]
-        return self.through(imports, name, (*seen, module))
+        found = self.locate(module, name, seen)
+        return None if found is None else found[1]
 
     def through(self, imports: Iterable[_Import], name: str, seen: tuple[str, ...] = ()) -> Declaration | None:
-        for module, only, names in imports:
-            if name in names:
-                found = self.find(module, names[name], seen)
-            elif only or name in names.values():
-                continue  # Not on the list, or renamed away.
-            else:
-                found = self.find(module, name, seen)
+        found = self.locate_through(imports, name, seen)
+        return None if found is None else found[1]
+
+    def locate(self, module: str, name: str, seen: tuple[str, ...] = ()) -> tuple[str, Declaration] | None:
+        """The declaration of ``name`` as ``module`` offers it, with the module that declares it; None if unknown."""
+        entry = self._module(module)
+        if entry is None or module in seen or name in entry.elsewhere:
+            return None
+        if name in entry.declarations:
+            return module, entry.declarations[name]
+        return self.locate_through(entry.imports, name, (*seen, module))
+
+    def locate_through(self, imports: Iterable[_Import], name: str, seen: tuple[str, ...] = ()
+                       ) -> tuple[str, Declaration] | None:
+        """``locate`` of ``name`` in the modules that USE statements bring it from."""
+        for module, there in _sources(imports, name):
+            found = self.locate(module, there, seen)
             if found is not None:
                 return found
         return None
+
+    def derived_type(self, module: str, name: str, seen: tuple[str, ...] = ()) -> tuple[str, DerivedType] | None:
+        """The derived type of ``name`` as ``module`` offers it, with the module that defines it; None if unknown."""
+        entry = self._module(module)
+        if entry is None or module in seen:
+            return None
+        if name in entry.types:
+            return module, entry.types[name]
+        return self.derived_type_through(entry.imports, name, (*seen, module))
+
+    def derived_type_through(self, imports: Iterable[_Import], name: str, seen: tuple[str, ...] = ()
+                             ) -> tuple[str, DerivedType] | None:
+        """``derived_type`` of ``name`` in the modules that USE statements bring it from."""
+        for module, there in _sources(imports, name):
+            found = self.derived_type(module, there, seen)
+            if found is not None:
+                return found
+        return None
+
+
+def _sources(imports: Iterable[_Import], name: str) -> Iterator[tuple[str, str]]:
+    """The modules that USE statements may bring a name from, each with the name there."""
+    for module, only, names in imports:
+        if name in names:
+            yield module, names[name]
+        elif not only and name not in names.values():
+            # Not on the list, or renamed away.
+            yield module, name
 
 
 class Names:
@@ -159,18 +225,59 @@ class Names:
         self.program = kind_of(heading) == "Program_Stmt"
         # A main program has no arguments.
         self.dummies = set(dummy_names(scope.node))
+        self.types: dict[str, DerivedType] = {}
         for node in (*reversed(scope.hosts), scope.node):
             self.declared.update(declarations_of(node))
             self.elsewhere |= _shaped_elsewhere(node)
+            self.types.update(types_of(node))
 
     def find(self, name: str) -> Declaration | None:
         """The declaration of ``name``, or None when the sources do not say."""
+        found = self.locate(name)
+        return None if found is None else found[1]
+
+    def locate(self, name: str) -> Located | None:
+        """The declaration of ``name`` with the module that declares it (None for the procedure and its hosts), or
+        None when the sources do not say."""
         name = name.lower()
         if name in self.elsewhere:
             return None
         if name in self.declared:
-            return self.declared[name]
-        return self.modules.through(self.imports, name)
+            return None, self.declared[name]
+        return self.modules.locate_through(self.imports, name)
+
+    def component(self, path: Sequence[str]) -> Located | None:
+        """``locate`` of what a path of names selects: a variable (``a``) or a component of one (``object%a``).
+
+        A component is declared where its type, or a type that it extends, is defined.
+        """
+        found = self.locate(path[0])
+        for name in path[1:]:
+            typed = _DERIVED.fullmatch(normalized(found[1].dtype)) if found is not None else None
+            found = self._component(found[0], typed[1], name) if found is not None and typed is not None else None
+        return found
+
+    def _component(self, module: str | None, type_name: str | None, name: str) -> Located | None:
+        """``locate`` of the component ``name`` of a derived type that a module offers or the procedure sees."""
+        seen: set[tuple[str | None, str]] = set()
+        while type_name is not None and (module, type_name) not in seen:
+            seen.add((module, type_name))
+            defined = self._derived_type(module, type_name)
+            if defined is None:
+                return None
+            module, derived = defined
+            if name in derived.components:
+                return module, derived.components[name]
+            type_name = derived.parent
+        return None
+
+    def _derived_type(self, module: str | None, name: str) -> tuple[str | None, DerivedType] | None:
+        """The derived type of ``name`` as a module offers it, or as the procedure and its hosts see it (None)."""
+        if module is not None:
+            return self.modules.derived_type(module, name)
+        if name in self.types:
+            return None, self.types[name]
+        return self.modules.derived_type_through(self.imports, name)
 
     def array(self, name: str) -> bool:
         found = self.find(name)

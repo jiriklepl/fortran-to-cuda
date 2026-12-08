@@ -34,6 +34,7 @@ from compiler.resident.reductions import (
     lower_element_sums,
     lower_iteration_sums,
     lower_reductions,
+    lower_scattered_sums,
     original_marker,
     switch,
 )
@@ -129,6 +130,7 @@ class PreparedProject(TypedDict):
     array_statements: list[dict[str, Any]]
     reductions: list[dict[str, Any]]
     element_sums: list[dict[str, Any]]
+    scattered_sums: list[dict[str, Any]]
     iteration_sums: list[dict[str, Any]]
     element_accumulators: list[dict[str, Any]]
     private_arrays: list[dict[str, Any]]
@@ -631,6 +633,7 @@ class PassRecords:
     element_accumulators: list[dict[str, Any]]
     iteration_sums: list[dict[str, Any]]
     element_sums: list[dict[str, Any]]
+    scattered_sums: list[dict[str, Any]]
     reductions: list[dict[str, Any]]
 
 
@@ -697,10 +700,15 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> tuple[PassRecord
     # A nest that sums into elements of an array, in an order the source left free, sums one iteration of its
     # outer loops at a time first, so that only its innermost loop is left to run inside each parallel iteration.
     element_sums = sources.each(lambda _original, text: lower_element_sums(text, selected, unordered=unordered))
+    # A nest that sums into elements that its own values choose, in an order the source left free, sums into a
+    # copy of the arrays for each of many slots first, so that the slots can run at once.
+    scattered_sums = sources.each(lambda original, text: lower_scattered_sums(
+        text, selected, unordered=unordered, sources=sources.others(original)))
     # Nests that only accumulate scalars get a form whose partial results the device can store.
     reductions = sources.each(lambda _original, text: lower_reductions(text, selected, unordered=unordered))
     return PassRecords(inlined, associations, automatic, private_arrays, strips, helpers, section_operations,
-                       array_statements, element_accumulators, iteration_sums, element_sums, reductions), selection
+                       array_statements, element_accumulators, iteration_sums, element_sums, scattered_sums,
+                       reductions), selection
 
 
 def _without(records: Iterable[Mapping[str, Any]], keys: Collection[str]) -> list[dict[str, Any]]:
@@ -732,8 +740,8 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     ``reductions``, the loop nests that only
     accumulate scalars, each with ``compiled`` or the ``reason`` it stays on
     the host (see ``compiler.resident.reductions``), with ``element_accumulators``,
-    ``iteration_sums`` and ``element_sums``, the nests those passes wrote
-    before; ``private_arrays``, the
+    ``iteration_sums``, ``element_sums`` and ``scattered_sums``, the nests those
+    passes wrote before; ``private_arrays``, the
     arrays of run-time size that a loop's OpenMP directive made private, each
     ``expanded`` over the loops of a nest (see
     ``compiler.resident.private_arrays``), ``forwarded`` to where it is read
@@ -799,6 +807,7 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
               "array_statements": _without(passes.array_statements, {"tag", "arrays", "text"}),
               "reductions": _without(passes.reductions, {"tag"}),
               "element_sums": _without(passes.element_sums, ()),
+              "scattered_sums": _without(passes.scattered_sums, ()),
               "iteration_sums": _without(passes.iteration_sums, ()),
               "element_accumulators": _without(passes.element_accumulators, ()),
               "private_arrays": _without(passes.private_arrays, ()), "strips": _without(passes.strips, ()),

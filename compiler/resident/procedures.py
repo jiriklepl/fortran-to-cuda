@@ -423,6 +423,23 @@ def declarations_of(node: Base) -> dict[str, Declaration]:
     return found
 
 
+def component_declarations(definition: Base) -> dict[str, Declaration]:
+    """What the component definitions of a derived type say of each component, by its lower-case name."""
+    found: dict[str, Declaration] = {}
+    # A comment or an empty line ends one part of the components and begins another.
+    for statement in (item for part in children_of(definition) if kind_of(part) == "Component_Part"
+                      for item in children_of(part)):
+        if kind_of(statement) != "Data_Component_Def_Stmt":
+            continue
+        dtype, attributes, entities = statement.items
+        shared, stripped = _extract_dimension(str(attributes or "").lower())
+        for entity in children_of(entities):
+            bounds = entity.items[1] if entity.items[1] is not None else shared
+            found[entity_name(entity)] = Declaration(
+                str(dtype), stripped, None if bounds is None else normalized(bounds), entity.items[3] is not None)
+    return found
+
+
 def visible_declarations(scope: Procedure) -> dict[str, Declaration]:
     """What type declarations say of the names of a procedure: its own, then its hosts', the innermost first."""
     declared: dict[str, Declaration] = {}

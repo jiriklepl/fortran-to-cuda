@@ -50,6 +50,8 @@ class Prefix:
     REDUCTION = "fort_red"
     # The partial sums of a nest that sums into elements, and the sums of the iterations of a loop.
     ELEMENT_SUMS = "fort_sum"
+    # All that the rewrite of a nest declares which sums into elements that its values choose.
+    SCATTERED_SUMS = "fort_sct"
     ITERATION_SUMS = "fort_acc"
     # The scalar that a nest accumulates in, in place of an element that its loops do not choose.
     ELEMENT_VALUE = "fort_elt"

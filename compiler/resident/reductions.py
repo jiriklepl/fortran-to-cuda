@@ -447,12 +447,32 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
         return "an assignment to a loop variable"
     body = (line_span(Loop(innermost).statement)[1] + 1, line_span(Loop(innermost).end)[0] - 1)
 
-    inner_variables = _scan(innermost).loop_variables - {loops[-1].variable}
+    temporaries = _private_scalars(nest, scope, assigned, (innermost, loops[-1].variable), private, lines, last_line,
+                                   accumulated=described)
+    if isinstance(temporaries, str):
+        return temporaries
+    return _Nest(loops, body, described, temporaries)
+
+
+def _private_scalars(nest: Base, scope: Procedure, assigned: Collection[str], innermost: tuple[Base, str],
+                     private: Collection[str], lines: Sequence[str], last_line: int, *,
+                     accumulated: Collection[str] = ()) -> dict[str, str] | str:
+    """The scalars that the rewrite of a nest computes in copies of its own, each with its type text; or why one
+    of them cannot be.
+
+    They are the scalars the nest ``assigned`` and the variables of the
+    loops in the innermost prefix loop, given with its own variable, but the
+    ``accumulated`` ones. Each is the procedure's own and not read after the
+    nest, or a ``private`` clause names it, and no iteration reads what one
+    before it left.
+    """
+    loop, variable = innermost
+    inner_variables = _scan(loop).loop_variables - {variable}
     escaping = escaping_names(scope.node)
     temporaries: dict[str, str] = {}
     after = "".join(code_of(line) + "\n" for line in lines[line_span(nest)[1]:last_line])
     following = _following(nest, scope.node)
-    for name in sorted((set(assigned) | inner_variables) - set(described)):
+    for name in sorted((set(assigned) | inner_variables) - set(accumulated)):
         declaration, depth = _declared(name, scope)
         if declaration is None or declaration.array or _category(declaration.dtype) is None:
             return f"no scalar declaration of {name} in the procedure, its host or its module"
@@ -464,12 +484,11 @@ def _analyse(nest: Base, scope: Procedure, operators: Mapping[str, str], private
                     else name_pattern(name).search(after):
                 return f"{name} is read after the nest and no private clause names it"
         temporaries[name] = declaration.dtype
-    carried = _read_first(Loop(innermost).body(), set(temporaries), set())
+    carried = _read_first(Loop(loop).body(), set(temporaries), set())
     if carried is not None:
         # Each iteration computes in copies of its own: none sees the value an iteration before it left.
         return f"{carried} carries a value from one iteration to the next"
-
-    return _Nest(loops, body, described, temporaries)
+    return temporaries
 
 
 # The statements that end the part of a construct a statement stands in: what runs next follows the construct.
@@ -985,6 +1004,353 @@ def lower_element_sums(text: str, procedures: Iterable[str], *, unordered: Itera
     return rewrite.result(), records
 
 
+class ScatteredSums(Place):
+    """A nest that sums into elements of ``arrays`` that its values choose, now into copies of the arrays first."""
+
+    arrays: list[str]
+
+
+# A nest that sums into elements that its values choose gives each of up to so many device threads every so
+# many-th iteration and a copy of each array of its own. Where an array has more elements than this, the copies
+# would take more than 8 MiB (of reals of eight bytes): the nest runs as it is.
+SCATTER_SLOTS = 256
+SCATTER_ELEMENTS = 4096
+# The words of a type text that name no constant.
+_TYPE_WORDS = frozenset({"real", "integer", "double", "precision", "kind", "len"})
+
+
+class _Target(NamedTuple):
+    """An array that a nest sums into at elements its values choose: the type text of its elements, how many sums
+    the nest has of it, and whether it is allocatable."""
+
+    dtype: str
+    sums: int
+    allocatable: bool
+
+
+class _Scattered(NamedTuple):
+    """A nest that sums into arrays at elements that its values choose: its prefix loops, the lines of the body of
+    the innermost, the arrays by their names as the nest writes them (``a``, ``object%a``), and the scalars it
+    assigns, each with its type text."""
+
+    loops: list[Counting]
+    body: tuple[int, int]
+    arrays: dict[str, _Target]
+    temporaries: dict[str, str]
+
+
+def _element_path(target: Base) -> list[str] | None:
+    """The names of the array whose element ``target`` is (``a(s)``, ``object%a(s)``), outermost first; None for
+    any other target."""
+    if kind_of(target) == "Part_Ref":
+        return [str(target.items[0]).lower()] if kind_of(target.items[0]) == "Name" else None
+    if kind_of(target) != "Data_Ref":
+        return None
+    *path, last = target.items
+    if any(kind_of(part) != "Name" for part in path) or kind_of(last) != "Part_Ref":
+        return None
+    return [*(str(part).lower() for part in path), str(last.items[0]).lower()]
+
+
+def _chosen(subscript: Base, computed: Collection[str]) -> bool:
+    """Whether a subscript is a value of the nest's: it names a scalar the nest computes, or reads an element."""
+    return bool(set(names_in(subscript)) & set(computed)) \
+        or any(kind_of(node) in {"Part_Ref", "Data_Ref"} for node in walk(subscript))
+
+
+def _type_here(dtype: str, names: Names, module: str | None) -> bool:
+    """Whether the type text of a declaration in ``module`` (None: the procedure or its hosts) means the same in the
+    procedure: every name in it is a constant that the procedure sees as the module does."""
+    for word in re.findall(r"[a-z_]\w*", dtype.lower()):
+        if word in _TYPE_WORDS:
+            continue
+        here = names.locate(word)
+        there = here if module is None else names.modules.locate(module, word)
+        if here is None or here != there or "parameter" not in here[1].attributes:
+            return False
+    return True
+
+
+# What lets an array, or the object that holds it, be reached by another name or be absent.
+_NOT_PLAIN = re.compile(r"\b(pointer|target|volatile|asynchronous|optional)\b")
+# What calls a procedure in an expression besides a reference with subscripts: one without arguments, which the
+# parser takes for a structure constructor, and defined operations.
+_CALLS = frozenset({"Function_Reference", "Structure_Constructor", "Expr", "Level_1_Expr"})
+
+
+def _data_only(nest: Base, names: Names) -> bool:
+    """Whether each reference of ``nest`` with subscripts or components is to an element or a component of a
+    variable that the procedure sees, and the nest has no defined operation: it calls no procedure but intrinsic
+    ones, so that nothing it calls reaches what it sums into."""
+    for node in walk(nest):
+        kind = kind_of(node)
+        if kind in _CALLS:
+            return False
+        if kind == "Data_Ref":
+            parts = node.items
+            if any(kind_of(part) not in {"Name", "Part_Ref"} for part in parts) or names.component(
+                    [str(part.items[0] if kind_of(part) == "Part_Ref" else part).lower() for part in parts]) is None:
+                return False
+        elif kind == "Part_Ref" and (kind_of(node.parent) != "Data_Ref" or node.parent.items[0] is node):
+            located = names.locate(str(node.items[0]))
+            if located is None or located[1].bounds is None:
+                return False
+    return True
+
+
+def _scattered(nest: Base, scope: Procedure, names: Names, operators: Mapping[str, str], private: Collection[str],
+               lines: Sequence[str], last_line: int, unordered: bool) -> _Scattered | None:
+    """What a nest sums into elements that its values choose; None for any other nest.
+
+    The nest holds assignments, IF and DO alone, calls no procedure but
+    intrinsic ones (see ``_data_only``), and its prefix loops count with
+    default integers. Each array that it assigns elements of is a variable,
+    or an array component of one object that is neither an array nor
+    allocatable, of rank one, of a size that it knows (no assumed size), and
+    of REAL or default INTEGER elements. Neither the array nor the object is
+    a pointer, a target, volatile, asynchronous or optional, and the nest
+    names them only as ``a(s) = a(s) + x``, ``a(s) = x + a(s)`` or
+    ``a(s) = a(s) - x``; the subscript of at least one of them is a value of
+    the nest's: it names a scalar the nest computes (``k = points(l)%zk``)
+    or reads an element (``a(idx(i))``). Every other scalar the nest assigns
+    is its own for one iteration (see ``_private_scalars``). A sum takes its
+    terms in any order only where the directive names its array with ``+``,
+    or where the description leaves the order free (``unordered``).
+    """
+    scan = _scan(nest)
+    if scan.reason is not None:
+        return None
+    sums: dict[str, list[Base]] = {}
+    scalars: set[str] = set()
+    for node in scan.assignments:
+        target = node.items[0]
+        if kind_of(target) == "Name":
+            scalars.add(str(target).lower())
+            continue
+        path = _element_path(target)
+        if path is None:
+            return None
+        sums.setdefault("%".join(path), []).append(node)
+    loops, innermost = _prefix(nest, scan.assigned)
+    variables = {loop.variable for loop in loops}
+    if not sums or not loops or variables & scalars:
+        return None
+    # The form of the sums first; what the names stand for, which may take reading other sources, after.
+    computed = scan.assigned - variables
+    mentions: Counter[str] = Counter()
+    chosen = False
+    for array, statements in sums.items():
+        holder = array.split("%")[0]
+        elements = [subscripts_of(node.items[0] if holder == array else node.items[0].items[-1])
+                    for node in statements]
+        if any(len(subscripts) != 1 or kind_of(subscripts[0]) == "Subscript_Triplet" for subscripts in elements) \
+                or not all(_adds_to(statement, holder) for statement in statements):
+            return None
+        chosen = chosen or any(_chosen(subscripts[0], computed) for subscripts in elements)
+        mentions[holder] += 2 * len(statements)
+    # Every mention of an array, or of the object that holds it, is one of its sums.
+    counts = Counter(names_in(nest))
+    if not chosen or any(counts[name] != count for name, count in mentions.items()):
+        return None
+    for variable in variables:
+        # The rewrite counts with default integers, as the loops do.
+        declared = _declared(variable, scope)[0]
+        if declared is None or _category(declared.dtype) != "integer":
+            return None
+    arrays: dict[str, _Target] = {}
+    for array, statements in sums.items():
+        path = array.split("%")
+        located, holder = names.component(path), names.locate(path[0])
+        if located is None or holder is None or located[1].bounds is None or "*" in located[1].bounds \
+                or len(top_level_parts(located[1].bounds, ",")) != 1 \
+                or _NOT_PLAIN.search(f"{located[1].attributes} {holder[1].attributes}") \
+                or len(path) > 1 and (holder[1].bounds is not None or "allocatable" in holder[1].attributes):
+            return None
+        module, declaration = located
+        if _category(declaration.dtype) not in {"real", "integer"} \
+                or not _type_here(declaration.dtype, names, module) \
+                or not unordered and not (len(path) == 1 and operators.get(array) == "+"):
+            return None
+        arrays[array] = _Target(declaration.dtype, len(statements), "allocatable" in declaration.attributes)
+    if not _data_only(nest, names):
+        return None
+    temporaries = _private_scalars(nest, scope, scalars, (innermost, loops[-1].variable), private, lines, last_line)
+    if isinstance(temporaries, str):
+        return None
+    body = (line_span(Loop(innermost).statement)[1] + 1, line_span(Loop(innermost).end)[0] - 1)
+    return _Scattered(loops, body, arrays, temporaries)
+
+
+def _with_slot(lines: Sequence[str], array: str, copy: str, slot: str) -> tuple[list[str], int]:
+    """``lines`` with each element of ``array`` (``a(s)``, ``object%a(s)``) written as ``copy(s, slot)``, and how
+    many there were."""
+    pattern = re.compile(r"(?i)(?<![\w%])" + r"\s*%\s*".join(map(re.escape, array.split("%"))) + r"\s*\(")
+    replaced = 0
+    result: list[str] = []
+    for line in lines:
+        code, comment = split_comment(line)
+        cursor, parts = 0, []
+        for match in pattern.finditer(code):
+            if match.start() < cursor:
+                continue
+            closing = closing_parenthesis(code, match.end() - 1)
+            if closing is None:
+                continue
+            parts += [code[cursor:match.start()], f"{copy}({code[match.end():closing]}, {slot})"]
+            cursor = closing + 1
+            replaced += 1
+        result.append("".join(parts) + code[cursor:] + comment + "\n")
+    return result, replaced
+
+
+def _summed_in_copies(nest: Base, found: _Scattered, tag: str, lines: Sequence[str]) -> _Summed | None:
+    """The lines that take the place of a nest that sums into elements its values choose, with their declarations.
+
+    ``tag`` begins the names they introduce. A nest gives each of up to
+    ``SCATTER_SLOTS`` slots every so many-th iteration, in the order of the
+    source, and its own copy of each array, which it sets to zero first;
+    then a nest adds the copies of each element to the element, slot after
+    slot. None where an element is written over several lines.
+    """
+    first, last = line_span(nest)
+    original = lines[first - 1:last]
+    indent = indent_of(original[0])
+    loops = found.loops
+    copies = {name: f"{tag}v_{name}" for name in (*found.temporaries, *(loop.variable for loop in loops))}
+    partials = {array: f"{tag}p{index}" for index, array in enumerate(found.arrays, 1)}
+    body = renamed_lines(lines[found.body[0] - 1:found.body[1]], copies)
+    for array, partial in partials.items():
+        body, replaced = _with_slot(body, array, partial, f"{tag}slot")
+        if replaced != 2 * found.arrays[array].sums:
+            return None
+
+    def put(depth: int, items: Iterable[str]) -> list[str]:
+        return [indent + INDENT * depth + item + "\n" for item in items]
+
+    axes = list(enumerate(loops, 1))
+    declarations = [
+        f"logical :: {tag}on", f"{_WIDE} :: {tag}wide",
+        f"integer :: {tag}slot, {tag}t, {tag}o, {tag}e, {tag}total, {tag}used",
+        *(f"integer :: {tag}l{axis}, {tag}s{axis}, {tag}n{axis}, {copies[loop.variable]}" for axis, loop in axes),
+        *(f"{dtype} :: {copies[name]}" for name, dtype in found.temporaries.items()),
+        *(f"{found.arrays[array].dtype}, allocatable, save :: {partial}(:, :)" for array, partial in partials.items())]
+    text = put(0, [item for axis, loop in axes for item in (
+        f"{tag}l{axis} = {loop.lower}", f"{tag}s{axis} = {loop.step}",
+        f"{tag}n{axis} = max(0, (({loop.upper}) - {tag}l{axis} + {tag}s{axis}) / {tag}s{axis})")])
+    text += put(0, [f"{tag}wide = " + " * ".join([f"int({tag}n1, kind({tag}wide))",
+                                                  *(f"{tag}n{axis}" for axis, _loop in axes[1:])]),
+                    # One default integer counts the iterations, and the copies of an array are a few MiB at most.
+                    # The bounds of an array are asked for only where the nest runs and the array is allocated.
+                    f"{tag}on = {tag}wide > 0 .and. {tag}wide <= huge({tag}total)",
+                    *(f"if ({tag}on) {tag}on = allocated({array})" for array in partials
+                      if found.arrays[array].allocatable),
+                    f"if ({tag}on) {tag}on = "
+                    + " .and. ".join(f"size({array}) <= {SCATTER_ELEMENTS}" for array in partials),
+                    f"if ({tag}on) then", f"  {tag}total = int({tag}wide)",
+                    f"  {tag}used = min({SCATTER_SLOTS}, {tag}total)"])
+    for array, partial in partials.items():
+        text += put(1, allocation_lines(
+            partial, f"lbound({partial}, 1) > lbound({array}, 1) .or. ubound({partial}, 1) < ubound({array}, 1)",
+            f"lbound({array}, 1):ubound({array}, 1), {SCATTER_SLOTS}"))
+        text += put(1, [f"do {tag}slot = 1, {tag}used", f"  do {tag}e = lbound({array}, 1), ubound({array}, 1)",
+                        f"    {partial}({tag}e, {tag}slot) = 0", "  end do", "end do"])
+    # Each slot takes every SCATTER_SLOTS-th iteration of all the loops, in their order.
+    text += put(1, [f"do {tag}slot = 1, {tag}used", f"  do {tag}t = {tag}slot, {tag}total, {SCATTER_SLOTS}"])
+    if len(loops) == 1:
+        text += put(3, [f"{copies[loops[0].variable]} = {tag}l1 + ({tag}t - 1) * {tag}s1"])
+    else:
+        text += put(3, [f"{tag}o = {tag}t - 1"])
+        for axis in range(len(loops), 1, -1):
+            variable = copies[loops[axis - 1].variable]
+            text += put(3, [f"{variable} = {tag}l{axis} + mod({tag}o, {tag}n{axis}) * {tag}s{axis}",
+                            f"{tag}o = {tag}o / {tag}n{axis}"])
+        text += put(3, [f"{copies[loops[0].variable]} = {tag}l1 + {tag}o * {tag}s1"])
+    text += body
+    text += put(1, ["  end do", "end do"])
+    for array, partial in partials.items():
+        text += put(1, [f"do {tag}e = lbound({array}, 1), ubound({array}, 1)", f"  do {tag}slot = 1, {tag}used",
+                        f"    {array}({tag}e) = {array}({tag}e) + {partial}({tag}e, {tag}slot)", "  end do", "end do"])
+    # A completed DO leaves its variable one step past the last iteration.
+    text += put(1, [f"{loop.variable} = {tag}l{axis} + {tag}n{axis} * {tag}s{axis}" for axis, loop in axes])
+    text += [*put(0, ["else"]), *original, *put(0, ["end if"])]
+    return _Summed(text, declarations)
+
+
+def lower_scattered_sums(text: str, procedures: Iterable[str], *, unordered: Iterable[str] = (),
+                         sources: Sequence[str] = ()) -> tuple[str, list[ScatteredSums]]:
+    """Let the nests of the selected procedures that sum into elements that their values choose sum into copies.
+
+    A nest such as::
+
+        do l = 1, size(points)
+          k = points(l)%zk
+          profile(k) = profile(k) + points(l)%flux * dz(k)
+        end do
+
+    sums into an element that a value it computes chooses, which several
+    iterations may share: as an entry, it would run its iterations one
+    after another. Where the order of the sums is free, it becomes::
+
+        allocate a copy of profile for each of up to SCATTER_SLOTS slots, set them to zero
+        do slot = 1, used                      ! each slot takes every SCATTER_SLOTS-th iteration
+          do t = slot, iterations, SCATTER_SLOTS
+            l = 1 + (t - 1)
+            k = points(l)%zk
+            copies(k, slot) = copies(k, slot) + points(l)%flux * dz(k)
+          end do
+        end do
+        do e = lbound(profile, 1), ubound(profile, 1)
+          do slot = 1, used                    ! the copies of an element, slot after slot
+            profile(e) = profile(e) + copies(e, slot)
+          end do
+        end do
+
+    whose nests run their outer loops at once. The copies are an
+    allocatable array that the procedure saves, allocated anew only when
+    the array leaves its bounds. The order of each sum is fixed, the same on
+    the host and on the device: by slot, and within a slot in the order of
+    the source. It is not the source's order, so a sum is taken only where
+    a ``!$fort reduction(+: profile)`` directive (or an OpenMP clause) says
+    the order is free, or in the procedures ``unordered`` names, whose sums
+    the description leaves in any order, for a nest in no loop. An array
+    that is not allocated, or has more than ``SCATTER_ELEMENTS`` elements,
+    keeps the nest as it is, which runs then; so does a nest of no
+    iterations. See ``_scattered`` for the nests taken. ``procedures`` and
+    ``unordered`` are ``module::name`` values or globs, as in a selection;
+    ``sources`` the texts of the project's other sources, for what the names
+    of a module stand for. Returns the new text and a record per nest.
+    """
+    rewrite, unordered = Rewrite.of(text, procedures), Selected.of(unordered)
+    if rewrite is None:
+        return text, []
+    lines, edits = rewrite.lines, rewrite.edits
+    records: list[ScatteredSums] = []
+    numbers = Numbered(Prefix.SCATTERED_SUMS)
+    modules = Modules(text, sources)
+    for scope, execution in rewrite.procedures():
+        declarations: list[str] = []
+        names = Names(scope, modules)
+        last_line = line_span(scope.node.content[-1])[1]
+        for nest in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
+            first, last = line_span(nest)
+            stated = marker_before(lines, first)
+            if any(start <= first <= end for start, end, _ in edits) or not _DO_LINE.match(lines[first - 1]) \
+                    or not _END_DO_LINE.match(lines[last - 1]) or stated is None and inside(nest, {LOOP}, execution):
+                continue
+            operators, private = parse_license(stated[1].group(0)) if stated is not None else ({}, set())
+            found = _scattered(nest, scope, names, operators, private, lines, last_line, scope.qualified in unordered)
+            written = _summed_in_copies(nest, found, f"{Prefix.SCATTERED_SUMS}{numbers.next}_", lines) \
+                if found is not None else None
+            if found is None or written is None:
+                continue
+            numbers.take()
+            declarations += written.declarations
+            edits.append(Edit(first if stated is None else stated[0] + 1, last, written.lines))
+            records.append({"procedure": scope.qualified, "line": first, "arrays": sorted(found.arrays)})
+        rewrite.declare(scope.node, declarations, _margin(scope, lines))
+    return rewrite.result(), records
+
+
 class ElementAccumulators(Place):
     """A nest that accumulated into ``elements`` that its loops do not choose, and now accumulates in scalars."""
 
@@ -1167,13 +1533,14 @@ def _accumulated_elements(nest: Base, scope: Procedure, names: Names, lines: Seq
     found: dict[str, _Accumulated] = {}
     for name, nodes in written.items():
         declaration, depth = _declared(name, scope)
-        if declaration is None or depth != 0 or not declaration.array or _NO_PLAIN_ARRAY.search(declaration.attributes) \
-                or _category(declaration.dtype) is None:
+        if declaration is None or depth != 0 or not declaration.array \
+                or _NO_PLAIN_ARRAY.search(declaration.attributes) or _category(declaration.dtype) is None:
             return None
         targets = [node.items[0] for node in nodes]
         listed = targets[0].items[1] if kind_of(targets[0]) == "Part_Ref" else None
         if listed is not None and len({normalized(target) for target in targets}) == 1 \
-                and not any(kind_of(item) == "Subscript_Triplet" or not _plain(item) for item in subscripts_of(targets[0])) \
+                and not any(kind_of(item) == "Subscript_Triplet" or not _plain(item)
+                            for item in subscripts_of(targets[0])) \
                 and not set(names_in(listed)) & assigned:
             found[name] = _Accumulated([str(targets[0])], declaration.dtype, [])
             continue
@@ -1242,8 +1609,9 @@ def lower_element_accumulators(text: str, procedures: Iterable[str], sources: Se
                 if not found:
                     continue
                 # The assignments to a whole small array are those of its elements first.
-                body = apply_edits(lines[first - 1:last], [Edit(edit.first - first + 1, edit.last - first + 1, edit.lines)
-                                                         for item in found.values() for edit in item.whole])
+                shifted = [Edit(edit.first - first + 1, edit.last - first + 1, edit.lines)
+                           for item in found.values() for edit in item.whole]
+                body = apply_edits(lines[first - 1:last], shifted)
                 scalars: dict[str, str] = {}
                 for name, accumulated in sorted(found.items()):
                     for element in accumulated.elements:
@@ -1257,22 +1625,21 @@ def lower_element_accumulators(text: str, procedures: Iterable[str], sources: Se
                     indent = indent_of(lines[first - 1])
                     loaded = [f"{indent}{scalars[element]} = {element}\n" for element in scalars]
                     stored = [f"{indent}{element} = {scalars[element]}\n" for element in scalars]
-                    declarations += [f"{found[name].dtype} :: {scalars[element]}"
-                                     for name in sorted(found) for element in found[name].elements]
+                    elements = [(name, element) for name in sorted(found) for element in found[name].elements]
+                    declarations += [f"{found[name].dtype} :: {scalars[element]}" for name, element in elements]
                     start = first
                     if stated is not None:
                         # The directive stands right before the nest, and says of each scalar what it says of
                         # the array.
                         operators = parse_license(stated[1].group(0))[0]
                         clauses = "".join(f" reduction({operators[name]}: {scalars[element]})"
-                                          for name in sorted(found) if name in operators
-                                          for element in found[name].elements)
+                                          for name, element in elements if name in operators)
                         start = stated[0] + 1
                         body = [lines[stated[0]].rstrip("\n") + clauses + "\n", *lines[stated[0] + 1:first - 1],
                                 *body]
                     edits.append(Edit(start, last, [*loaded, *body, *stored]))
                     records.append({"procedure": scope.qualified, "line": first,
-                                    "elements": [element for name in sorted(found) for element in found[name].elements]})
+                                    "elements": [element for _name, element in elements]})
         rewrite.declare(scope.node, declarations, _margin(scope, lines))
     return rewrite.result(), records
 
