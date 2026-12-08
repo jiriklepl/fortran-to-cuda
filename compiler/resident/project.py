@@ -22,6 +22,7 @@ from compiler.resident.array_statements import lower_array_statements, lower_sec
 from compiler.resident.associations import expand_associations
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
 from compiler.resident.configure import configure_sources
+from compiler.resident.copies import write_copies
 from compiler.resident.directives import expand_directives, stay_holders
 from compiler.resident.files import distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers
@@ -138,6 +139,7 @@ class PreparedProject(TypedDict):
     automatic: list[dict[str, Any]]
     followed: list[str]
     temporaries: list[dict[str, str]]
+    copies: list[dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -749,9 +751,13 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     it is; ``strips``, the nests whose loops over strips were joined with the
     loops over a strip's points (ibid.); ``automatic``, the automatic arrays
     that now live from call to call (see ``storage.keep_automatic_arrays``);
-    and ``temporaries``, the
+    ``temporaries``, the
     arrays a selected procedure allocates and deallocates in each call, whose
-    storage the domain lends instead (see ``storage.lend_storage``).
+    storage the domain lends instead (see ``storage.lend_storage``); and
+    ``copies``, the dummies declared CONTIGUOUS and the calls that manage
+    temporaries of their own, or before which the stay on the device ends,
+    where a call would hand a procedure that sees to its arrays a copy (see
+    ``compiler.resident.copies``).
     The directory must not exist. The entries are compiled ``jobs`` at a time,
     which changes nothing of what is written.
     """
@@ -793,14 +799,17 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
         spliced = splice_resident_entries(host.packages, directory / SPLICED, native=project.native,
                                           host=host.accessed, kept=host.kept)
         texts, touched, added = _final_texts(project, sources, spliced, host.temporaries, lowered)
-        records, directives = _write_sources(project, directory / SOURCES, texts, touched, added, pool)
+        # What stands in for the copies that calls would hand procedures that see to their arrays.
+        copies = write_copies(texts, sources.files, extracted["copies"], host.findings)
+        records, directives = _write_sources(project, directory / SOURCES, texts, touched | copies.changed, added,
+                                             pool)
 
     summary = _summary(host.packages[0] if selection.native_rejections else package)
     result: PreparedProject
     result = {"version": 1, "kind": "resident_application", "defines": list(project.defines),
               "sources": records,
               "entries": [item["directory"] for package in host.packages for item in package["entries"]],
-              "selection": summary, "directives": directives, "audit": host.findings, "inlined": passes.inlined,
+              "selection": summary, "directives": directives, "audit": copies.audit, "inlined": passes.inlined,
               "associations": _without(passes.associations, ()),
               "helpers": _without(passes.helpers, ()),
               "section_operations": _without(passes.section_operations, ()),
@@ -813,7 +822,8 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
               "private_arrays": _without(passes.private_arrays, ()), "strips": _without(passes.strips, ()),
               "automatic": _without(passes.automatic, ()),
               "followed": followed,
-              "temporaries": [{"procedure": item["procedure"], "name": item["name"]} for item in host.temporaries]}
+              "temporaries": [{"procedure": item["procedure"], "name": item["name"]} for item in host.temporaries],
+              "copies": copies.records}
     write_record(directory / PACKAGES, host.packages)
     write_record(directory / PREPARED, result)
     return result

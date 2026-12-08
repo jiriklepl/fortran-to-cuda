@@ -22,6 +22,7 @@ from compiler.scopes.resident_compile import (
     compile_resident_entry,
     compiling_pool,
 )
+from compiler.scopes.resident_copies import copied_calls
 from compiler.scopes.resident_export import (
     Exported,
     ExportSetting,
@@ -39,6 +40,7 @@ from compiler.scopes.resident_followed import (
     followed_procedures,
     held_procedures,
     host_procedure_records,
+    launching_procedures,
     reached_selection,
     stay_spans,
 )
@@ -200,6 +202,10 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
     and count only where none of those loops compiled as an entry (see
     ``compile_resident_entries``). An entry that such a loop shares with other
     nests is marked the same way, with each of its nests as the alternative.
+
+    ``copies`` lists the calls that would hand the selected and the followed
+    procedures copies of arrays, with the dummies to declare CONTIGUOUS and
+    the temporaries that calls manage instead (see ``copied_calls``).
     """
     paths = tuple(paths)
     stays = stays or Stays()
@@ -243,12 +249,15 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
         return {"source_inputs": analysis.sources, "entries": export.entries, "rejected": export.rejected,
                 "host_statements": export.host_statements}
 
+    # Calls that would hand the procedures that see to their arrays copies, and what stands in for the copies.
+    copies = copied_calls(facts, {*resolved_procedures, *followed},
+                          launching if follow else launching_procedures(facts, resolved_procedures), host_procedures)
     return {"version": 2, "kind": "caller_owned_resident_entries", "source_inputs": analysis.sources,
             "entries": [item for export in exports for item in export.entries],
             "rejected": [item for export in exports for item in export.rejected],
             "host_statements": [item for export in exports for item in export.host_statements],
             "temporaries": temporaries, "retry": retry, "followed": followed, "reaching": reaching,
-            "callees": _callees_of(facts, {*resolved_procedures, *followed}),
+            "callees": _callees_of(facts, {*resolved_procedures, *followed}), "copies": copies,
             "forwarders": {name: {**record, "outside": {
                 root: {key: value for key, value in item.items() if key != "binding"}
                 for root, item in record["outside"].items()}} for name, record in sorted(host_procedures.items())}}
