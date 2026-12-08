@@ -16,7 +16,6 @@ from compiler.resident.procedures import Selected
 from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
-    pass_scalars_by_value,
 )
 
 STEP = """module stepping
@@ -191,7 +190,7 @@ def test_an_entry_checks_what_the_loop_bounds_do_not_show(tmp_path):
     source = tmp_path / "halo.f90"
     source.write_text(HALO)
     exported = export_resident_entries([source], ["halo::wrap"], tmp_path / "exported")
-    entry, = pass_scalars_by_value(exported, tmp_path / "values")["entries"]
+    entry, = exported["entries"]
     # Whether the copied cells meet depends on nx, which the bounds do not constrain. The entry is
     # compiled for the values of nx for which they do not, and declines the others.
     report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "entry")
@@ -222,7 +221,7 @@ def test_a_whole_section_that_an_if_statement_assigns_becomes_a_loop_inside_an_i
     source = tmp_path / "columns.f90"
     source.write_text(GUARDED_SECTION)
     exported = export_resident_entries([source], ["columns::clear"], tmp_path / "exported")
-    entry, = pass_scalars_by_value(exported, tmp_path / "values")["entries"]
+    entry, = exported["entries"]
     text = Path(entry["input_path"]).read_text()
     assert "IF (b((j) - fort_region_lb_b_1 + 1) > 0) THEN\n    DO fort_section_index_1 = " in text
     report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "entry")
@@ -254,7 +253,7 @@ def test_two_arrays_that_their_modules_name_alike_are_given_to_an_entry_under_na
     source = tmp_path / "step.f90"
     source.write_text(RENAMED)
     exported = export_resident_entries([source], ["step::copy"], tmp_path / "exported")
-    entry, = pass_scalars_by_value(exported, tmp_path / "values")["entries"]
+    entry, = exported["entries"]
     text = Path(entry["input_path"]).read_text()
     # The array that the procedure calls v is other's u: it gets a name of its own, and the nest reads it.
     assert "real(8), intent(in) :: fort_region_capture_2(:)\n" in text

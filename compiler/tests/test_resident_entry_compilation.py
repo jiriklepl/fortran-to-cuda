@@ -14,7 +14,6 @@ from compiler.scopes.resident_entries import (
     compile_resident_entry,
     compiling_pool,
     export_resident_entries,
-    pass_scalars_by_value,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -113,22 +112,13 @@ def test_an_entry_needs_a_positive_thread_budget(tmp_path):
     assert not (tmp_path / "invalid").exists()
 
 
-def test_lower_bounds_and_scalars_that_are_always_there_become_value_arguments(tmp_path):
-    exported = export(tmp_path, ("fields::step",))
-    rewritten = pass_scalars_by_value(exported, tmp_path / "values")
-    entry, = rewritten["entries"]
-    original, = exported["entries"]
-    assert entry["value_inputs"] == ["fort_region_lb_a_1", "dx", "nx"]
-    assert Path(entry["input_path"]).parent == tmp_path / "values"
-    assert entry["original_numerical_input"]["path"] == original["input_path"]
+def test_lower_bounds_and_scalars_that_are_always_there_are_value_arguments(tmp_path):
+    entry, = export(tmp_path, ("fields::step",))["entries"]
     text = Path(entry["input_path"]).read_text()
     assert "integer, value, intent(in) :: fort_region_lb_a_1" in text
     assert "integer, value, intent(in) :: nx" in text
     assert "real(8), value, intent(in) :: dx" in text
-    # Applying the pass to its own output changes nothing.
-    again, = pass_scalars_by_value(rewritten, tmp_path / "again")["entries"]
-    assert Path(again["input_path"]).read_text() == text
-    # The rewritten entry still compiles and takes the scalars by value.
+    # The entry compiles and takes the scalars by value.
     report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "entry")
     passing = {item["name"]: item["passing"] for item in report["scoped"]["scalar_parameters"]}
     assert passing == {"fort_region_lb_a_1": "value", "dx": "value", "nx": "value"}
@@ -253,7 +243,7 @@ def test_a_constant_of_a_called_procedure_is_evaluated_where_the_entry_is_called
     source.write_text(CONSTANTS)
     exported = export_resident_entries([source], ["sgs::model"], tmp_path / "exported")
     assert not exported["rejected"]
-    entry, = pass_scalars_by_value(exported, tmp_path / "values")["entries"]
+    entry, = exported["entries"]
     # Only Fortran evaluates ACOS: the call passes each constant as its initializer, in the constant's type.
     assert entry["spelled"] == {"sgs::third::pi_s": "real(ACOS(- 1._8), 8)",
                                 "sgs::third::third_pi": "real(real(ACOS(- 1._8), 8) / 3, 8)"}
@@ -301,7 +291,7 @@ def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
     source.write_text(BRANCHES)
     exported = export_resident_entries([source], ["sgs::model"], tmp_path / "exported")
     assert not exported["rejected"]
-    entry, = pass_scalars_by_value(exported, tmp_path / "values")["entries"]
+    entry, = exported["entries"]
     text = Path(entry["input_path"]).read_text()
     # Nothing stands between the two loops, so both of them run in parallel.
     assert "DO j = 1, m\n  !$fort private(i, j, d)\n  DO i = 1, n\n" in text
@@ -312,7 +302,7 @@ def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
     partly = tmp_path / "partly.f90"
     partly.write_text(BRANCHES.replace("    else\n      d = 0\n", ""))
     exported = export_resident_entries([partly], ["sgs::model"], tmp_path / "partly")
-    entry, = pass_scalars_by_value(exported, tmp_path / "partly-values")["entries"]
+    entry, = exported["entries"]
     assert "DO j = 1, m\nd = 0\n  !$fort private(i, j, d)\n  DO i = 1, n\n" in Path(entry["input_path"]).read_text()
     report = compile_resident_entry(entry["input_path"], entry["entry"], tmp_path / "partly-entry")
     assert "schedule fastest-first [j]" in report["execution_plan"]
@@ -395,7 +385,7 @@ def test_a_short_array_of_limits_that_nests_only_read_reaches_them_whatever_read
         source.write_text(LIMITS.format(then=then))
         exported = export_resident_entries([source], ["limits::sweep"], directory / "exported")
         assert not exported["rejected"]
-        entry, = pass_scalars_by_value(exported, directory / "values")["entries"]
+        entry, = exported["entries"]
         report = compile_resident_entry(entry["input_path"], entry["entry"], directory / "entry")
         return Path(entry["input_path"]).read_text(), re.findall(r"schedule fastest-first \[(.*?)\]",
                                                                  report["execution_plan"])
@@ -415,3 +405,17 @@ def test_a_short_array_of_limits_that_nests_only_read_reaches_them_whatever_read
     assert "      DO i = fort_fixed_3 + 1, " in text
     assert "    DO i = 1, fort_fixed_3\n" in text
     assert schedules == ["j,k", "i,j,k"]
+
+
+def test_the_trace_ids_of_an_entry_are_the_same_wherever_it_stands(tmp_path):
+    entry, = export(tmp_path, ("fields::step",))["entries"]
+    ids = []
+    for place in ("one", "two"):
+        (tmp_path / place).mkdir()
+        source = tmp_path / place / Path(entry["input_path"]).name
+        source.write_text(Path(entry["input_path"]).read_text())
+        compile_resident_entry(str(source), entry["entry"], tmp_path / place / "entry")
+        text = (tmp_path / place / "entry" / "shared_entry.cu").read_text()
+        ids.append(re.findall(r"TracePosition \w+\(fort_context, (\"\w+\".*?)\);", text))
+    assert ids[0]
+    assert ids[0] == ids[1]

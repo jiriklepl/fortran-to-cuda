@@ -2,11 +2,9 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
-from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -25,49 +23,6 @@ _COMMON_HEADER = "runtime.hpp"
 # What the directory of an entry and that of the compiled entries are given besides sources.
 REPORT_FILE = "compiler-report.json"
 DEVICE_ENTRIES_FILE = "device-entries.json"
-
-
-def pass_scalars_by_value(extracted: Mapping[str, Any], directory: Path) -> dict[str, Any]:
-    """Rewrite exported entries so that the scalar inputs that can be read early are passed by VALUE.
-
-    Those are the lower bounds of the bound arrays, which the caller evaluates
-    after it binds the reached allocation, and the INTEGER and REAL scalars
-    whose storage always exists (``readable_scalars`` of the export). Other
-    scalar inputs keep the reference ABI, which reads one only where the
-    original statements would; a nest in which only a branch reads such a
-    scalar stays on the host. Returns the export with the rewritten paths.
-    """
-    directory = directory.resolve()
-    directory.mkdir(parents=True, exist_ok=False)
-    entries: list[dict[str, Any]] = []
-    for original in extracted["entries"]:
-        bounds = {parameter["name"] for parameter in original["parameters"]
-                  if parameter["lower_bound_dimension"] is not None}
-        source = Path(original["input_path"])
-        text = source.read_text()
-        values: list[str] = []
-        for name in (*sorted(bounds), *original.get("readable_scalars", ())):
-            pattern = (
-                r"(?im)^([ \t]*(?:integer(?:\s*\([^)]+\))?|real(?:\s*\([^)]+\))?|double\s+precision"
-                r"|logical(?:\s*\([^)]+\))?)"
-                r"(?:(?!\bvalue\b)[^\n])*?),\s*intent\s*\(\s*in\s*\)\s*::\s*("
-                + re.escape(name)
-                + r")\s*$"
-            )
-            if re.search(rf"(?im)^[ \t]*[^\n]*\bvalue\b[^\n]*::\s*{re.escape(name)}\s*$", text):
-                values.append(name)
-                continue
-            text, count = re.subn(pattern, r"\1, value, intent(in) :: \2", text)
-            if count == 1:
-                values.append(name)
-            elif name in bounds:
-                raise CompilationError("Unexpected resident scalar declaration: " + name)
-        path = directory / source.name
-        path.write_text(text)
-        entries.append({**original, "input_path": str(path), "value_inputs": values,
-                        "original_numerical_input": {"path": str(source.resolve()),
-                                                     "sha256": sha256(source.read_bytes()).hexdigest()}})
-    return {**extracted, "entries": entries}
 
 
 def compile_resident_entry(source: str, entry: str, directory: Path, *, host_threads: int = HOST_THREADS,

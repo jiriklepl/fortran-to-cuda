@@ -331,7 +331,7 @@ def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_proc
             "          .true.,origin='walls::viscs::points%mean', &\n"
             "          extent=size(points(lbound(points,1))%mean,kind=c_size_t))") in text
     assert "lbound(points(lbound(points,1))%mean,1)" in text
-    entry = Path(prepared["entries"][0]).parent.parent / "values"
+    entry = Path(prepared["entries"][0]).parent.parent / "extracted"
     region = next(entry.glob("*.f90")).read_text()
     # The entry takes the field as an array of two axes, and the whole vector as a section along the first.
     assert region.count("(:,:)") == 1
@@ -352,7 +352,7 @@ def test_a_flag_stands_for_a_logical_field_that_a_call_hands_with_the_dummys_key
                        tmp_path / "prepared", fortran=required_fortran())
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
-    entry = Path(prepared["entries"][0]).parent.parent / "values"
+    entry = Path(prepared["entries"][0]).parent.parent / "extracted"
     region = next(entry.glob("*.f90")).read_text()
     assert "seen=fort_region_flag_0" in region.replace("&", "").replace(" ", "").replace("\n", "")
 

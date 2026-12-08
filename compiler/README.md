@@ -1042,10 +1042,8 @@ steps, all in `compiler.scopes`:
   named procedures into small entry modules. It decides the entry boundaries
   and records, for each entry, its source span, its parameters and the
   original variables they stand for. Spans it cannot extract are listed as
-  rejections.
-- `resident_entries.pass_scalars_by_value` rewrites exported entries so that
-  lower-bound parameters, and scalars the caller names as defined before any
-  entry runs, are `VALUE` arguments.
+  rejections. Lower-bound parameters, and scalars defined before any entry
+  runs, are `VALUE` arguments of the entry it writes.
 - `resident_entries.compile_resident_entries` compiles every exported entry
   for forced device placement, in process, and writes its sources next to a
   `compiler-report.json`. An entry the compiler rejects, or one that would

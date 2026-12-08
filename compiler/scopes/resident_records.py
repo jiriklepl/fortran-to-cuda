@@ -185,12 +185,8 @@ class EntryRegion(RegionRecord):
     spelled: NotRequired[dict[str, str]]
     imports: NotRequired[list[ModuleImport]]
     observed: NotRequired[list[str]]
-    readable_scalars: list[str]
     alternative_of: NotRequired[LineSpans]
     descends: NotRequired[bool]
-    # What ``pass_scalars_by_value`` adds.
-    value_inputs: NotRequired[list[str]]
-    original_numerical_input: NotRequired[dict[str, str]]
 
 
 class Temporary(TypedDict):

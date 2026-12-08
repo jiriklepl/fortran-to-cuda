@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.scopes.resident_entries import compile_resident_entry, export_resident_entries, pass_scalars_by_value
+from compiler.scopes.resident_entries import compile_resident_entry, export_resident_entries
 from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
 pytestmark = pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
@@ -244,7 +244,7 @@ def test_a_short_module_array_that_nests_only_read_is_given_to_the_entry_as_its_
     # Should an entry elsewhere keep it, its values come back before the call reads them.
     assert "call resident%observe([resident%held(kinds)])" in first
     # In the entry it is an array of the entry's own that every iteration fills, also for what the nest calls.
-    region = next(text for text in map(Path.read_text, (tmp_path / "prepared/values").glob("*.f90"))
+    region = next(text for text in map(Path.read_text, (tmp_path / "prepared/extracted").glob("*.f90"))
                   if "kinds" in text)
     assert "integer :: kinds(1:2)\n" in region
     assert "kinds(1) = fort_region_value_1\nkinds(2) = fort_region_value_2\n" in region
@@ -282,7 +282,7 @@ def test_the_values_of_a_module_array_are_set_where_all_the_loops_can_still_run_
     source.write_text(LIMITS.replace("BOUND", bound))
     exported = export_resident_entries([source], ["m::s"], tmp_path / "exported")
     assert not exported["rejected"]
-    entry, = pass_scalars_by_value(exported, tmp_path / "values")["entries"]
+    entry, = exported["entries"]
     text = Path(entry["input_path"]).read_text()
     values = "kinds(1) = fort_region_value_1\n"
     # A statement between two loops leaves the outer one alone to run in parallel: the values are set in the

@@ -9,7 +9,6 @@ from compiler.scopes.resident_entries import (
     compile_resident_entries,
     compile_resident_entry,
     export_resident_entries,
-    pass_scalars_by_value,
 )
 from compiler.scopes.resident_splice import entry_call_block
 from compiler.tests.resident_application_support import required_fortran
@@ -198,8 +197,7 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
 
 def test_the_check_is_what_lets_the_scatter_run_on_the_device(exported, tmp_path):
     directory, export = exported
-    valued = pass_scalars_by_value(export, tmp_path / "values")
-    by_procedure = {entry["procedure"].split("::")[1]: entry for entry in valued["entries"]
+    by_procedure = {entry["procedure"].split("::")[1]: entry for entry in export["entries"]
                     if entry["procedure"] != "walls::two_lists"}
     plain = by_procedure["by_index"]
     with pytest.raises(CompilationError, match="Cannot parallelize"):
@@ -220,7 +218,7 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(exported, tmp_path
         compile_resident_entry(mixed["input_path"], mixed["entry"], tmp_path / "mixed", injective=["a"])
     # Compiling a whole export passes the assumption exactly where a requirement was recorded, so a
     # nest whose subscripts the caller cannot check stays rejected.
-    package = compile_resident_entries(valued, tmp_path / "entries")
+    package = compile_resident_entries(export, tmp_path / "entries")
     compiled = {item["region"]["procedure"] for item in package["entries"]}
     assert {"walls::correct", "walls::relax", "walls::by_index", "walls::pair", "walls::computed"} <= compiled
     rejected = {item["procedure"] for item in package["rejected"]}

@@ -90,12 +90,14 @@ class EntryIdentity:
             identity += ":numerical-environment:nearest-nontrapping-v1"
         numerical = sha256(identity.encode()).hexdigest()
         name = "fort_shared_" + numerical[:_NAME_DIGITS]
+        # The trace ids name the source by its file name: like the entry's name, they do not depend on where
+        # it was compiled.
         provenance = Provenance()
-        procedure_id = provenance.add("procedure", procedure=procedure, source=function.source,
-                                      numerical_identity=numerical)
+        source = Path(function.source).name
+        procedure_id = provenance.add("procedure", procedure=procedure, source=source, numerical_identity=numerical)
         implementations = {
             (region.id, backend): provenance.add(
-                "implementation", procedure_id=procedure_id, procedure=procedure, source=function.source,
+                "implementation", procedure_id=procedure_id, procedure=procedure, source=source,
                 region=region.id, backend=backend, numerical_identity=numerical)
             for region in plan.regions for backend in _BACKENDS}
         return cls(name, "cpp_" + name, procedure_id, implementations, provenance)

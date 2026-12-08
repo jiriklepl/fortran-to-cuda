@@ -14,7 +14,6 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from itertools import count
 from pathlib import Path
 from typing import Any, NamedTuple, NotRequired, TypedDict
 
@@ -45,7 +44,6 @@ from compiler.scopes.resident_entries import (
     compiling_pool,
     export_resident_entries,
     host_statement_id,
-    pass_scalars_by_value,
     reached_procedures,
 )
 from compiler.scopes.resident_splice import bound_fields, bound_resources, may_be_kept, splice_resident_entries
@@ -54,10 +52,9 @@ from compiler.scopes.resident_splice import bound_fields, bound_resources, may_b
 # plain file name.
 EditedTexts = Mapping[Path | str, str] | Mapping[Path, str] | Mapping[str, str]
 # What a preparation writes into its directory: the preprocessed sources, those a pass changed, the exported
-# regions, those regions with scalars passed by value (and those of each retry, numbered), the compiled
-# entries, the sources with the entry calls, the resident sources, and its record.
+# regions, the compiled entries, the sources with the entry calls, the resident sources, and its record.
 CONFIGURED, REWRITTEN, EXTRACTED, SPLICED, SOURCES = "configured", "rewritten", "extracted", "spliced", "sources"
-VALUES, ENTRIES = "values", "entries"
+ENTRIES = "entries"
 # Where a selection that reaches from procedures is configured once with those alone, to find what they reach.
 REACH = "reach"
 PREPARED = "prepared.json"
@@ -604,13 +601,10 @@ def _compile(selected: Selected, extracted: Mapping[str, Any], directory: Path, 
     """Compile the entries of the selected procedures (see ``compile_resident_entries``)."""
     group = {**extracted, "entries": [item for item in extracted["entries"] if item["procedure"] in selected],
              "rejected": [item for item in extracted["rejected"] if item["procedure"] in selected]}
-    group = pass_scalars_by_value(group, directory / VALUES)
-    retried = count(1)
 
-    def expand(region: Mapping[str, Any]) -> dict[str, Any]:
+    def expand(region: Mapping[str, Any]) -> Mapping[str, Any]:
         """The nests of an entry that did not compile, each exported as an entry of its own."""
-        more = extracted["retry"](region["procedure"], region["first_line"], region["last_line"])
-        return pass_scalars_by_value(more, directory / f"{VALUES}-{next(retried)}")
+        return extracted["retry"](region["procedure"], region["first_line"], region["last_line"])
 
     return compile_resident_entries(group, directory / ENTRIES, host_threads=host_threads, expand=expand, pool=pool)
 

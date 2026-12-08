@@ -21,7 +21,6 @@ from compiler.scopes.resident_compile import (
     compile_resident_entries,
     compile_resident_entry,
     compiling_pool,
-    pass_scalars_by_value,
 )
 from compiler.scopes.resident_export import (
     Exported,
@@ -47,8 +46,7 @@ from compiler.scopes.resident_records import RetriedExport, Temporary
 from compiler.scopes.resident_temporaries import _temporaries
 
 __all__ = ["_BoundProcedures", "compile_resident_entries", "compile_resident_entry", "compiling_pool",
-           "export_resident_entries", "followed_procedures", "host_statement_id", "reached_procedures",
-           "pass_scalars_by_value"]
+           "export_resident_entries", "followed_procedures", "host_statement_id", "reached_procedures"]
 
 # A main program, or a procedure inside one, as a selection names it: the program is the first group.
 _PROGRAM = re.compile(r"(\$program::[a-z][a-z0-9_]*)(?:::|$)")

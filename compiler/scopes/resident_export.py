@@ -229,7 +229,6 @@ class _Extract:
     imports: list[ModuleImport]
     # The constants evaluated at the call, by resource.
     evaluated: dict[str, str]
-    readable: list[str]
 
 
 class _ProcedureScan:
@@ -523,7 +522,8 @@ class _SelectedProcedure(_ProcedureScan):
         surroundings = original_region_context(self.routine, selected, self.spans)
         extracted = extract_region(self.analysis, self.routine, selected,
                                    preceding=surroundings.preceding, following=surroundings.following,
-                                   cyclic_following=surroundings.cyclic_following, spans=self.spans)
+                                   cyclic_following=surroundings.cyclic_following, spans=self.spans,
+                                   readable=lambda parameter: readable_scalar(self.analysis, self.routine, parameter))
         if any(binding.root in sectioned for binding in extracted.bindings):
             return None
         path = extracted.write(self.setting.directory)
@@ -532,12 +532,7 @@ class _SelectedProcedure(_ProcedureScan):
         lists_as_bound(fields, selected, public["written_resources"])
         self._annotate_resources(public["resources"], group, sections, fields)
         imports = self.unnamed(public["resources"])
-        # A constant evaluated at the call is a value like any other that is always there.
-        evaluated = dict(extracted.evaluated)
-        readable = sorted(parameter.name for parameter in extracted.parameters
-                          if parameter.resource in evaluated
-                          or readable_scalar(self.analysis, self.routine, parameter))
-        return _Extract(extracted, path, public, imports, evaluated, readable)
+        return _Extract(extracted, path, public, imports, dict(extracted.evaluated))
 
     def _annotate_resources(self, resources: Iterable[ResourceRecord], group: _Group,
                             sections: Mapping[str, PartRecord], fields: Mapping[str, ComponentAccess]) -> None:
@@ -669,7 +664,6 @@ class _SelectedProcedure(_ProcedureScan):
                 # Arrays whose elements the call reads on the host: their values must be there.
                 **({"observed": sorted({*(arrays_named[root] for root in fixed), *extracted.valued})}
                    if fixed or extracted.valued else {}),
-                "readable_scalars": extract.readable,
                 **as_alternative(group.outer)}
 
     def descend(self, loop: Base, outer: Outer) -> bool:

@@ -942,23 +942,32 @@ def _region_identity(analysis: SourceEffects, routine: Routine, selection: _Sele
                    + ("\0" + constants.identity if constants.identity else "")).encode()).hexdigest()
 
 
-def _interface_declarations(routine: Routine, interface: Interface, writes: AbstractSet[str]
-                            ) -> tuple[list[Parameter], list[str]]:
-    """The parameters of an entry, and the declarations of its constants, its parameters and its own variables."""
+def _interface_declarations(routine: Routine, interface: Interface, writes: AbstractSet[str],
+                            readable: Callable[[Parameter], bool]) -> tuple[list[Parameter], list[str]]:
+    """The parameters of an entry, and the declarations of its constants, its parameters and its own variables.
+
+    The lower bounds of the arrays come by VALUE: the caller evaluates them once it has bound the arrays. So does
+    a scalar that the entry only reads where the caller can read it wherever the region is reached
+    (``readable``), and a constant that the caller evaluates. Any other scalar comes by reference, which reads it
+    only where the original statements would.
+    """
     parameters: list[Parameter] = []
     declarations = list(interface.constants.declarations)
+    evaluated = dict(interface.constants.evaluated)
     for binding in sorted(interface.captures.values(), key=lambda item: item.root):
         name = interface.capture_names[binding.root]
-        parameters.append(Parameter(name, binding.root, binding.rank))
+        parameter = Parameter(name, binding.root, binding.rank)
+        parameters.append(parameter)
         dtype = numerical_type(binding)
         shape = "(" + ",".join(":" for _ in range(binding.rank)) + ")" if binding.rank else ""
         intent = "inout" if binding.root in writes else "in"
-        declarations.append(f"{dtype}, intent({intent}) :: {name}{shape}")
+        by_value = intent == "in" and not binding.rank and (binding.root in evaluated or readable(parameter))
+        declarations.append(f"{dtype}{', value' if by_value else ''}, intent({intent}) :: {name}{shape}")
         if binding.rank:
             for axis in range(1, binding.rank + 1):
                 lower = interface.lowers[name, axis]
                 parameters.append(Parameter(lower, binding.root, 0, axis))
-                declarations.append(f"integer, intent(in) :: {lower}")
+                declarations.append(f"integer, value, intent(in) :: {lower}")
     declarations += [f"{numerical_type(binding)} :: {binding.name}" +
                      ("(" + ",".join(fixed_shape(routine, binding)) + ")" if binding.rank else "")
                      for binding in sorted(interface.private.values(), key=lambda item: item.name)]
@@ -1045,10 +1054,12 @@ def _module_source(module: str, procedure: str, parameters: Sequence[Parameter],
 
 def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, ...], *, preceding: Sequence[Base] = (),
                    following: Sequence[Base] = (), cyclic_following: Sequence[Base] = (),
-                   spans: Callable[[Base], tuple[int, int]] = statement_span) -> RegionExtraction:
+                   spans: Callable[[Base], tuple[int, int]] = statement_span,
+                   readable: Callable[[Parameter], bool] = lambda _parameter: False) -> RegionExtraction:
     """Construct a bounded candidate from serial counted loops of the original procedure.
 
-    ``spans`` gives the source lines of a node (see ``segments.Spans``).
+    ``spans`` gives the source lines of a node (see ``segments.Spans``), and ``readable`` whether the caller can
+    read a scalar input wherever the region is reached, which the entry then takes by VALUE.
     """
     _check_routine(analysis, routine)
     selection = _select(routine, node, spans)
@@ -1062,7 +1073,7 @@ def extract_region(analysis: SourceEffects, routine: Routine, node: tuple[Base, 
     rewriter = Rewriter(analysis, routine, effects.bodies, interface)
     identity = _region_identity(analysis, routine, selection, effects.helpers, interface.constants)
     module = _MODULE_PREFIX + identity[:_IDENTITY_DIGITS]
-    parameters, declarations = _interface_declarations(routine, interface, effects.writes)
+    parameters, declarations = _interface_declarations(routine, interface, effects.writes, readable)
     normalized = [_untile(analysis, routine, loop, effects.helpers) for loop in loops]
     runtime_guards = tuple(dict.fromkeys(guard for _, guards in normalized for guard in guards))
     body: list[str] = []
