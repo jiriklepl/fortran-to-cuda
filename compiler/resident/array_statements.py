@@ -35,7 +35,10 @@ elements it also assigns, so a statement is rewritten only when
 * an allocatable array that is assigned as a whole keeps its shape: it also
   appears on the right as a whole, or the right-hand side is a scalar, or the
   source declares it with its bounds and the preparation made it allocatable
-  (see ``storage.keep_automatic_arrays``).
+  (see ``storage.keep_automatic_arrays``). Otherwise the assignment gives the
+  array the shape of the right-hand side, allocating it anew where it has
+  another or none: the nest runs where the array is allocated with that
+  shape already, and the statement as it stands where it is not.
 
 Anything else stays as it is, with the reason in the record.
 """
@@ -49,7 +52,7 @@ from typing import NamedTuple, NotRequired
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import ancestors, kind_of
+from compiler.frontend.syntax import ancestors, children_of, kind_of
 from compiler.resident.editing import (
     INDENT,
     Edit,
@@ -73,6 +76,7 @@ from compiler.resident.procedures import (
 
 from .forms import Form, strict_form
 from .names import ELEMENTAL, Modules, Names, Unchanged, subscripts_of
+from .specialize import Decider
 
 _OPERATIONS = frozenset({"Level_2_Expr", "Level_2_Unary_Expr", "Add_Operand", "Mult_Operand", "Parenthesis",
                          "Level_4_Expr", "And_Operand", "Or_Operand", "Equiv_Operand"})
@@ -86,20 +90,24 @@ class _Section(NamedTuple):
 
 
 class LoopNest(NamedTuple):
-    """The loop nest of an array assignment: its lines, its loop variables and the arrays it names."""
+    """The loop nest of an array assignment: its lines, its loop variables and the arrays it names, and whether it
+    runs only where the assigned array has the shape the statement gives it (see ``_where_shaped``)."""
 
     lines: list[str]
     variables: list[str]
     arrays: list[str]
+    where_shaped: bool = False
 
 
 class LoweredArrayStatement(Place):
-    """An array assignment written as a loop nest: the prefix of its loop variables, its arrays and its text."""
+    """An array assignment written as a loop nest: the prefix of its loop variables, its arrays and its text, and
+    whether the nest runs only where the assigned array has the shape the statement gives it."""
 
     lowered: bool
     tag: str
     arrays: list[str]
     text: str
+    where_shaped: NotRequired[bool]
 
 
 ArrayStatementRecord = Kept | LoweredArrayStatement
@@ -193,15 +201,19 @@ def _position(variable: str, target: _Section, source: _Section) -> str:
     return f"({source.first}) + {steps} * ({source.step or 1})"
 
 
-def loop_nest(statement: Base, names: Names, number: int, indent: str,
-              prefix: str = Prefix.ARRAY_NEST, shaped: Collection[str] = ()) -> LoopNest | None:
+def loop_nest(statement: Base, names: Names, number: int, indent: str, prefix: str = Prefix.ARRAY_NEST,
+              shaped: Collection[str] = (), otherwise: Sequence[str] | None = None) -> LoopNest | None:
     """The loop nest for one array assignment, or None when the statement assigns no array of this file.
 
     Its loop variables are ``<prefix><number>_<dimension>``. ``shaped`` are the
     allocatable arrays whose shape no assignment changes. A WHERE statement
     assigns where its mask holds: the nest asks the mask of each element.
     The mask is evaluated before any element is assigned, so it may read of
-    the assigned array only the element that is assigned.
+    the assigned array only the element that is assigned. An allocatable
+    array assigned as a whole may get the shape of the right-hand side
+    anew: given the lines of the statement as it stands (``otherwise``),
+    the nest runs where the array has that shape and the statement where
+    it does not (see ``_where_shaped``); without them it stays.
     """
     mask = None
     if kind_of(statement) == "Where_Stmt":
@@ -240,8 +252,9 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str,
         if own == name and normalized(operand) != normalized(target):
             raise Unchanged(f"it reads other elements of {name} than it assigns")
     # An assignment under a mask keeps the shape of what it assigns.
-    if mask is None and whole and names.allocatable(name) and name not in shaped and operands \
-            and not any(normalized(item) == name for item in operands):
+    reshaping = mask is None and whole and names.allocatable(name) and name not in shaped and bool(operands) \
+        and not any(normalized(item) == name for item in operands)
+    if reshaping and otherwise is None:
         raise Unchanged(f"it may give {name} a new shape")
     ranges = _sections(target, names)
     variables = [f"{prefix}{number}_{axis}" for axis in range(1, len(ranges) + 1)]
@@ -249,14 +262,94 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str,
     assigned = f"{_element(target, variables)} = {text}"
     if mask is not None:
         assigned = f"if ({_elements_of(spaced(mask), masking, names, variables, ranges)}) {assigned}"
+    inner = indent + INDENT if reshaping else indent
     lines: list[str] = []
     for depth, (variable, (first, last, step)) in enumerate(reversed(list(zip(variables, ranges, strict=True)))):
-        lines += wrapped(f"do {variable} = {first}, {last}" + (f", {step}" if step else ""), indent + INDENT * depth)
-    lines += wrapped(assigned, indent + INDENT * len(ranges))
-    lines += [indent + INDENT * depth + "end do\n" for depth in reversed(range(len(ranges)))]
+        lines += wrapped(f"do {variable} = {first}, {last}" + (f", {step}" if step else ""), inner + INDENT * depth)
+    lines += wrapped(assigned, inner + INDENT * len(ranges))
+    lines += [inner + INDENT * depth + "end do\n" for depth in reversed(range(len(ranges)))]
+    if reshaping and otherwise is not None:
+        flag = f"{prefix}{number}_fit"
+        lines = _where_shaped(str(target), _extents(operands[0], names), flag, indent, lines, otherwise)
+        variables.append(flag)
     arrays = sorted({name, *(str(item if kind_of(item) == "Name" else item.items[0]).lower()
                              for item in (*operands, *masking))})
-    return LoopNest(lines, variables, arrays)
+    return LoopNest(lines, variables, arrays, reshaping)
+
+
+class _Allocated(Decider):
+    """Decides conditions for the case that an array is allocated."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def atom(self, node: Base) -> bool | None:
+        asked = kind_of(node) == "Intrinsic_Function_Reference" and str(node.items[0]).lower() == "allocated" \
+            and [str(item).lower() for item in children_of(node.items[1])] == [self.name]
+        return True if asked else None
+
+
+def _allocates(node: Base, name: str, top: Base) -> bool:
+    """Whether a statement runs only where the array ``name`` is not allocated: a condition of the IF statement it
+    is, or of the branch of an IF construct below ``top`` that it stands in, does not hold where it is.
+
+    There an assignment to the whole array allocates it every time, and a
+    nest that runs only where it is allocated would never run.
+    """
+    decider = _Allocated(name)
+    if kind_of(node) == "If_Stmt" and decider.decide(node.items[0]) is False:
+        return True
+    for child, construct in zip((node, *ancestors(node)), ancestors(node), strict=False):
+        if construct is top:
+            break
+        if kind_of(construct) != "If_Construct":
+            continue
+        place = next(index for index, item in enumerate(construct.content) if item is child)
+        header = next((item for item in reversed(construct.content[:place])
+                       if kind_of(item) in {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt"}), None)
+        if header is not None and kind_of(header) != "Else_Stmt" and decider.decide(header.items[0]) is False:
+            return True
+    return False
+
+
+def _deeper(lines: Sequence[str]) -> list[str]:
+    """Lines of a statement one level deeper; as they are where a character constant may go on in the next."""
+    return list(lines) if any("'" in line or '"' in line for line in lines) else [INDENT + line for line in lines]
+
+
+def _extents(reference: Base, names: Names) -> list[str]:
+    """The extent of each dimension that an array-valued reference runs over, from the array's bounds."""
+    name = str(reference if kind_of(reference) == "Name" else reference.items[0])
+    if kind_of(reference) == "Name":
+        return [f"size({name},{axis})" for axis in range(1, names.rank(name) + 1)]
+    extents: list[str] = []
+    for axis, item in enumerate(subscripts_of(reference), 1):
+        if kind_of(item) != "Subscript_Triplet":
+            continue
+        first, last, step = item.items
+        if first is None and last is None and step is None:
+            extents.append(f"size({name},{axis})")
+            continue
+        low = f"lbound({name},{axis})" if first is None else str(first)
+        high = f"ubound({name},{axis})" if last is None else str(last)
+        extents.append(f"max(0, ({high}) - ({low}) + 1)" if step is None
+                       else f"max(0, (({high}) - ({low}) + ({step})) / ({step}))")
+    return extents
+
+
+def _where_shaped(name: str, extents: Sequence[str], flag: str, indent: str, nest: Sequence[str],
+                  otherwise: Sequence[str]) -> list[str]:
+    """The nest of an assignment to the whole of an allocatable array, where the array has the shape that the
+    right-hand side gives it already, and the statement ``otherwise``: it allocates the array anew.
+
+    The extents are asked of the array only where it is allocated, and of
+    the right-hand side through the bounds of its arrays, so that the
+    question reads no value of either.
+    """
+    fits = " .and. ".join(f"size({name},{axis}) == {extent}" for axis, extent in enumerate(extents, 1))
+    return [f"{indent}{flag} = 0\n", *wrapped(f"if (allocated({name})) then", indent),
+            *wrapped(f"if ({fits}) {flag} = 1", indent + INDENT), f"{indent}end if\n",
+            *wrapped(f"if ({flag} == 1) then", indent), *nest, f"{indent}else\n", *otherwise, f"{indent}end if\n"]
 
 
 def _elements_of(text: str, operands: Sequence[Base], names: Names, variables: Sequence[str],
@@ -374,25 +467,32 @@ def lower_array_statements(text: str, procedures: Iterable[str], sources: Sequen
             first, last = line_span(node)
             record: Place = {"procedure": scope.qualified, "line": first}
             indent = indent_of(lines[first - 1])
+            # Where the statement may give the array a new shape, it runs as it stands, a level deeper; where it can
+            # only allocate the array, it stays as it is.
+            inner = indent + (INDENT if condition is not None else "")
+            otherwise = wrapped(spaced(statement), inner + INDENT) if condition is not None \
+                else _deeper(lines[first - 1:last])
+            target = statement.items[1].items[0] if kind_of(statement) == "Where_Stmt" else statement.items[0]
+            if kind_of(target) == "Name" and _allocates(node, str(target).lower(), execution):
+                otherwise = None
             try:
                 if getattr(node.item, "label", None) is not None or shares_lines(lines[first - 1:last]):
                     if loop_nest(statement, names, 0, indent, shaped=own) is None:
                         continue
                     raise Unchanged("it is labelled or shares its line with another statement")
-                made = loop_nest(statement, names, numbers.next, indent + (INDENT if condition is not None else ""),
-                                 shaped=own)
+                made = loop_nest(statement, names, numbers.next, inner, shaped=own, otherwise=otherwise)
             except Unchanged as reason:
                 records.append({**record, "reason": str(reason)})
                 continue
             if made is None:
                 continue
-            nest, variables, arrays = made
+            nest = made.lines
             if condition is not None:
                 nest = [*wrapped(f"if ({condition}) then", indent), *nest, indent + "end if\n"]
             edits.append(Edit(first, last, nest))
-            added.extend(variables)
-            records.append({**record, "lowered": True, "tag": f"{numbers.fresh()}_", "arrays": arrays,
-                            "text": spaced(node)})
+            added.extend(made.variables)
+            records.append({**record, "lowered": True, "tag": f"{numbers.fresh()}_", "arrays": made.arrays,
+                            "text": spaced(node), **({"where_shaped": True} if made.where_shaped else {})})
         rewrite.declare(scope.node, [f"integer :: {', '.join(added)}"] if added else [], wrap=True)
     return rewrite.result(), records
 

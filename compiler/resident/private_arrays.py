@@ -470,7 +470,7 @@ def _lowered(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
                 if made is None:
                     continue
                 numbers.take()
-                nest, variables, _arrays = made
+                nest, variables = made.lines, made.variables
                 if condition is not None:
                     nest = [*wrapped(f"if ({condition}) then", indent), *nest, indent + "end if\n"]
                 edits.append(Edit(first, last, nest))
