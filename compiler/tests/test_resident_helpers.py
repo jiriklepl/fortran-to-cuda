@@ -700,9 +700,10 @@ def test_an_associate_construct_that_only_names_variables_is_written_out():
     text, records = prepare_helpers(ASSOCIATED, ["sources::add"])
     assert sorted(key for record in records for key in record if key not in {"procedure", "line"}) == [
         "associate", "associate"]
-    # The inner construct first: its names stand for components that are called the same.
-    assert "temperature(volumes(i) % xi, volumes(i) % zk) = temperature(volumes(i) % xi, volumes(i) % zk) " \
-        "+ volumes(i) % flux" in " ".join(text.split()).replace("volumes(i) % xi,", "volumes(i) % xi,")
+    # The outer construct first, then the inner one, whose selectors it names: the inner names stand for
+    # components that are called the same.
+    assert "temperature(volumes(i)%xi, volumes(i)%zk) = temperature(volumes(i)%xi, volumes(i)%zk) " \
+        "+ volumes(i) % flux" in text
     # A statement that changes what a selector reads would move the name, and a section is no variable with
     # the bounds its name has: both constructs stay.
     assert "associate (first => temperature(k, 1))" in text
@@ -735,7 +736,7 @@ end module
 """
     text, records = prepare_helpers(source, ["m::s"])
     assert {"procedure": "m::s", "associate": 11} in records
-    assert "  obj % total = obj % total + obj % a(i)\n  out = f(v=obj % total)\n" in text
+    assert "  obj%total = obj%total + obj%a(i)\n  out = f(v=obj%total)\n" in text
 
 
 CHANGES_THROUGH_A_CALL = """module tally

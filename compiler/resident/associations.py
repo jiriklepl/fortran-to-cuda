@@ -18,15 +18,18 @@ means, and a loop nest of that form can become an entry. A construct in the
 body of a loop is written so when each of its selectors is a variable whose
 subscripts are scalars (a name, an element, or a path of components through
 elements) and nothing in the construct changes which variable a selector
-designates: no name in its subscripts is changed, and its base is not
-allocated, deallocated or pointed elsewhere. The associate name then stands
-for the same variable wherever it is used. A construct with another selector
-(a section, an expression) stays as it is.
+designates: no name in its subscripts is changed, by its own name or by
+an associate name that stands for it, and its base is not allocated,
+deallocated or pointed elsewhere. The associate name then stands for the
+same variable wherever it is used. A construct with another selector (a
+section, an expression) stays as it is. The procedures that the selected
+ones call get the same rewrite of every construct, in a loop or not
+(``written_out``, see ``compiler.resident.helpers``).
 """
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable, Iterator, Sequence
 from typing import TypedDict
 
 from fparser.two.Fortran2003 import (
@@ -45,9 +48,9 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import children_of, kind_of, parse_fortran
-from compiler.resident.editing import Edit, apply_edits
-from compiler.resident.procedures import Loop, Selected, line_span, spaced
+from compiler.frontend.syntax import children_of, index_of, inside, kind_of, parse_fortran, required_part
+from compiler.resident.editing import Edit, apply_edits, outside_literals
+from compiler.resident.procedures import LOOP, Selected, line_span, spaced
 
 # The statements by which the body of a construct may change a name: what it assigns, a loop's variable, what a
 # call may change through its arguments, and what an input statement reads into.
@@ -85,11 +88,10 @@ def expand_associations(text: str, procedures: Iterable[str]) -> tuple[str, list
         lines = text.splitlines(keepends=True)
         edit = None
         for scope in selected.within(parse_fortran(text)):
-            for construct in walk(scope.node, Associate_Construct):
+            for construct, reason in _looked_at(scope.node, in_loops_only=True):
                 first = line_span(construct)[0]
-                if not _in_loop(construct, scope.node) or (scope.qualified, first) in kept:
+                if (scope.qualified, first) in kept:
                     continue
-                reason = _why_kept(construct)
                 if reason is not None:
                     kept.add((scope.qualified, first))
                     records.append({"procedure": scope.qualified, "line": first + removed, "reason": reason})
@@ -109,19 +111,28 @@ def expand_associations(text: str, procedures: Iterable[str]) -> tuple[str, list
         removed += dropped
 
 
-def _in_loop(construct: Base, procedure: Base) -> bool:
-    """Whether a construct stands in the body of a loop of the procedure."""
-    node = getattr(construct, "parent", None)
-    while node is not None and node is not procedure:
-        if Loop.of(node) is not None:
-            return True
-        node = getattr(node, "parent", None)
-    return False
+def _looked_at(top: Base, in_loops_only: bool) -> Iterator[tuple[Base, str | None]]:
+    """The ASSOCIATE constructs in ``top``, the outer first, each with why it stays (None where it may be written
+    out); with ``in_loops_only``, those in the body of a loop below ``top``."""
+    for construct in walk(top, Associate_Construct):
+        if not in_loops_only or inside(construct, {LOOP}, top):
+            yield construct, _why_kept(construct)
+
+
+def written_out(top: Base, lines: Sequence[str]) -> Edit | None:
+    """The edit that writes out the first ASSOCIATE construct in ``top`` that may be written out, or None."""
+    construct = next((construct for construct, reason in _looked_at(top, in_loops_only=False) if reason is None), None)
+    return None if construct is None else Edit(*line_span(construct), _written_out(construct, lines))
 
 
 def _associations(construct: Base) -> list[tuple[Base, Base]]:
     """The ``(associate name, selector)`` pairs of a construct."""
-    return [(item.items[0], item.items[2]) for item in children_of(construct.content[0].items[1])]
+    return [(item.items[0], item.items[2]) for item in children_of(_opening(construct).items[1])]
+
+
+def _opening(construct: Base) -> Base:
+    """The ASSOCIATE statement of a construct: comments before it belong to the construct too."""
+    return required_part(construct, "Associate_Stmt")
 
 
 def _why_kept(construct: Base) -> str | None:
@@ -134,8 +145,11 @@ def _why_kept(construct: Base) -> str | None:
         subscripted.update(str(item).lower() for subscripts in walk(selector, Section_Subscript_List)
                            for item in walk(subscripts, Name))
         bases.add(_base(selector))
-    for statement in construct.content[1:-1]:
-        changed = {name for item in walk(statement, _CHANGING) for name in _changed_names(item)} & subscripted
+    # What a statement changes through an associate name, it changes in the variable the selector starts from.
+    selected_bases = {str(name).lower(): _base(selector) for name, selector in _associations(construct)}
+    for statement in construct.content[index_of(construct.content, _opening(construct)) + 1:-1]:
+        changed = {name for item in walk(statement, _CHANGING) for name in _changed_names(item)}
+        changed = (changed | {selected_bases[name] for name in changed if name in selected_bases}) & subscripted
         if changed:
             return f"the construct changes {', '.join(sorted(changed))}, which a selector's subscripts read"
         moved = {_base(item.items[0]) if kind_of(item) == "Pointer_Assignment_Stmt" else name
@@ -169,51 +183,33 @@ def _changed_names(statement: Base) -> set[str]:
     if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
         return {_base(statement.items[0])}
     if kind in {"Nonlabel_Do_Stmt", "Label_Do_Stmt"}:
+        # The variable of a loop that counts, and its bounds: no name for a loop without control or a DO WHILE.
         control = statement.items[-1]
-        return {str(control.items[0]).lower()} if kind_of(control) == "Loop_Control" and control.items[0] else set()
+        counted = control.items[1] if kind_of(control) == "Loop_Control" else None
+        return {str(counted[0]).lower()} if counted else set()
     return {str(item).lower() for item in walk(statement, Name)}
 
 
-def _written_out(construct: Base, lines: list[str]) -> list[str]:
-    """The lines of a construct's body with each associate name replaced by its selector."""
-    body_first = line_span(construct.content[0])[1] + 1
+def _written_out(construct: Base, lines: Sequence[str]) -> list[str]:
+    """The lines of a construct's body with each associate name replaced by its selector.
+
+    An OpenMP directive is code (see ``editing.split_comment``): a name it
+    holds is written out too, as no associate name is left for it to name.
+    """
+    body_first = line_span(_opening(construct))[1] + 1
     body_last = line_span(construct.content[-1])[0] - 1
     # A selector is a variable, without strings: its components are spelled together.
     replacements = {str(name).lower(): re.sub(r"\s*%\s*", "%", spaced(selector))
                     for name, selector in _associations(construct)}
-    # A name of its own: not a component, nor the associate name of an inner construct.
-    pattern = re.compile(r"(?<![%\w])(" + "|".join(map(re.escape, replacements)) + r")(?!\w)(?!\s*=>)", re.IGNORECASE)
+    # A name of its own: not a component (after ``%``, with blanks or without), nor the associate name of an inner
+    # construct.
+    pattern = re.compile(r"(%\s*)?(?<![%\w])(" + "|".join(map(re.escape, replacements)) + r")(?!\w)(?!\s*=>)",
+                         re.IGNORECASE)
 
     def replaced(match: re.Match[str]) -> str:
         # The keyword of an argument (``f(x, p = 1)``) is no use of the name.
         before, after = match.string[:match.start()].rstrip(), match.string[match.end():].lstrip()
-        if before.endswith(("(", ",")) and after.startswith("=") and not after.startswith("=="):
-            return match.group(0)
-        return replacements[match.group(1).lower()]
+        keyword = before.endswith(("(", ",")) and after.startswith("=") and not after.startswith("==")
+        return match.group(0) if match.group(1) or keyword else replacements[match.group(2).lower()]
 
-    written: list[str] = []
-    for line in lines[body_first - 1:body_last]:
-        code, comment = _split_comment(line)
-        written.append(_outside_strings(code, lambda part: pattern.sub(replaced, part)) + comment)
-    return written
-
-
-def _split_comment(line: str) -> tuple[str, str]:
-    """A line's code and what follows it: its comment and its end, outside character literals."""
-    quote = None
-    for position, character in enumerate(line):
-        if quote is not None:
-            if character == quote:
-                quote = None
-        elif character in "'\"":
-            quote = character
-        elif character == "!":
-            return line[:position], line[position:]
-    code = line.rstrip("\n")
-    return code, line[len(code):]
-
-
-def _outside_strings(code: str, change: Callable[[str], str]) -> str:
-    """``code`` with ``change`` applied to its parts outside character literals."""
-    parts = re.split(r"('(?:[^']|'')*'|\"(?:[^\"]|\"\")*\")", code)
-    return "".join(part if index % 2 else change(part) for index, part in enumerate(parts))
+    return [outside_literals(line, lambda code: pattern.sub(replaced, code)) for line in lines[body_first - 1:body_last]]

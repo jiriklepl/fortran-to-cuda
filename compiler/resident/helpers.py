@@ -29,8 +29,9 @@ prepared source and only there:
   selected ones.
 * An ASSOCIATE construct that only names variables (an array, an element, a
   component, none of which its statements can change the place of) is
-  written out: its statements name the variables themselves. That is done in
-  the selected procedures as well.
+  written out: its statements name the variables themselves (see
+  ``associations.written_out``). That is done in the selected procedures as
+  well.
 * A counted loop that an EXIT or a CYCLE leaves becomes one that runs every
   iteration to its end: ``if (c) cycle`` becomes ``if (.not. (c)) then``
   around the statements that follow; an EXIT clears a flag that guards the
@@ -107,12 +108,12 @@ from compiler.resident.procedures import (
     escaping_names,
     heading_of,
     line_span,
-    names_in,
     optional_line_span,
     procedures_of,
     type_declarations,
 )
 
+from .associations import written_out
 from .names import ELEMENTAL, Unchanged
 from .specialize import Decider, Folder
 
@@ -955,80 +956,6 @@ def _element_pointer(scope: Procedure, lines: Sequence[str]) -> Edit | None:
     return None
 
 
-def _associate(scope: Procedure, lines: Sequence[str]) -> Edit | None:
-    """An edit that writes out one ASSOCIATE construct of the procedure, or None.
-
-    Each associate name stands for a variable: a whole array, an element or
-    a component, with no section among its subscripts. The statements of the
-    construct give no selector's name another place and hand none to a
-    procedure, and store nothing in what a selector's subscripts read, by its
-    own name or by an associate name: the variable is the same at every
-    statement, and each statement can name it as the selector does. The
-    innermost construct is written out first. Returns (first, last, lines)
-    or None.
-    """
-    execution = part_of(scope.node, "Execution_Part")
-    for construct in walk(execution) if execution is not None else ():
-        if kind_of(construct) != "Associate_Construct" or any(
-                kind_of(item) == "Associate_Construct" for item in walk(construct.content[1:])):
-            continue
-        opening, closing = construct.content[0], construct.content[-1]
-        if kind_of(opening) != "Associate_Stmt" or kind_of(closing) != "End_Associate_Stmt":
-            continue
-        associations = [(str(item.items[0]).lower(), item.items[2]) for item in children_of(opening.items[1])]
-        body = construct.content[1:-1]
-        # A component may be called like an associate name: it is none of the names a selector reads.
-        named = {name for _name, selector in associations for name in names_in(selector)}
-        # The names a selector reads to say which element it means.
-        indices = {name for _name, selector in associations for part in walk(selector)
-                   if kind_of(part) == "Part_Ref" for name in names_in(part.items[1])}
-        changed: set[str] = set()
-        stored: set[str] = set()
-        for item in walk(body):
-            kind = kind_of(item)
-            if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
-                target = item.items[0]
-                while kind_of(target) in {"Part_Ref", "Data_Ref"}:
-                    target = target.items[0]
-                stored.add(str(target).lower())
-                # An element or a component of what a selector names stays where it is; the name itself may not move.
-                if kind == "Pointer_Assignment_Stmt" or kind_of(item.items[0]) == "Name":
-                    changed.add(str(target).lower())
-            elif kind == "Loop_Control" and item.items[1]:
-                changed.add(str(item.items[1][0]).lower())
-            elif kind in {"Call_Stmt", "Allocate_Stmt", "Deallocate_Stmt", "Read_Stmt"}:
-                changed |= {str(name).lower() for name in walk(item, Fortran2003.Name)}
-        # What a statement stores through an associate name, it stores in what the selector names.
-        stored |= changed
-        stored |= {name for alias, selector in associations if alias in stored for name in names_in(selector)}
-        names = {name for name, _selector in associations}
-        if any(kind_of(selector) not in {"Name", "Part_Ref", "Data_Ref"} or any(
-                kind_of(part) in {"Subscript_Triplet", "Intrinsic_Function_Reference"} for part in walk(selector))
-               for _name, selector in associations) or named & (changed | names) or indices & stored:
-            continue
-        first, last = line_span(opening)[0], line_span(closing)[1]
-        start, stop = line_span(opening)[1], line_span(closing)[0]
-        code = code_of(lines[first - 1])
-        if not re.match(r"(?i)\s*associate\b", code) or not re.match(r"(?i)\s*end\s*associate\b", lines[stop - 1]):
-            continue
-        written = {name: str(selector) for name, selector in associations}
-        # A name after ``%`` is a component, and one before ``=`` in a list of arguments a keyword; one before
-        # ``=`` at the start of a statement is what the statement assigns.
-        pattern = re.compile(r"(?i)(%\s*)?(?<!\w)(" + "|".join(map(re.escape, sorted(written))) + r")(?!\w)")
-
-        def write(found: re.Match[str], written: Mapping[str, str] = written) -> str:
-            text = found.string
-            keyword = re.match(r"\s*=[^=]", text[found.end():]) is not None \
-                and text[:found.start()].rstrip()[-1:] in {"(", ","}
-            return found.group(0) if found.group(1) or keyword else written[found.group(2).lower()]
-
-        def named_out(code: str, pattern: re.Pattern[str] = pattern) -> str:
-            return pattern.sub(write, code)
-
-        return Edit(first, last, [outside_literals(line, named_out) for line in lines[start:stop - 1]])
-    return None
-
-
 def _select_case(scope: Procedure, lines: Sequence[str]) -> Edit | None:
     """An edit that writes one SELECT CASE construct of the procedure as an IF construct, or None.
 
@@ -1166,7 +1093,7 @@ def _cases_rule(step: _Step) -> _Rewrite | None:
 
 
 def _associate_rule(step: _Step) -> _Rewrite | None:
-    found = _associate(step.scope, step.lines)
+    found = written_out(step.execution, step.lines) if step.execution is not None else None
     return None if found is None else _Rewrite([found], {"procedure": step.scope.qualified, "associate": found.first})
 
 

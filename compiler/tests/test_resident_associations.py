@@ -73,6 +73,28 @@ def test_a_keyword_and_a_string_are_no_uses_of_a_name():
     assert "        call report(a(j), p = 1, label = 'p')\n" in text
 
 
+def test_a_comment_before_a_construct_stays_before_its_statements():
+    text, records = written("""    do j = 1, n
+      ! The weight of the point.
+      associate(w => a(j))
+        w = 2 * w
+      end associate
+    end do
+""")
+    assert "      ! The weight of the point.\n        a(j) = 2 * a(j)\n    end do\n" in text
+    assert records == [{"procedure": "lists::step", "line": 16, "names": ["w"]}]
+
+
+def test_a_component_after_a_blank_is_no_use_of_a_name():
+    text, _records = written("""    do j = 1, n
+      associate(p => points(j), k => m)
+        p % k = k
+      end associate
+    end do
+""")
+    assert "        points(j) % k = m\n" in text
+
+
 @pytest.mark.parametrize(("body", "reason"), [
     ("""    do j = 1, n
       associate(c => b(:, j))
@@ -93,6 +115,21 @@ def test_a_keyword_and_a_string_are_no_uses_of_a_name():
       end associate
     end do
 """, "the construct gives a other storage"),
+    ("""    do j = 1, n
+      associate(c => m, w => a(m))
+        c = c + 1
+        w = 0
+      end associate
+    end do
+""", "the construct changes m, which a selector's subscripts read"),
+    ("""    do m = 1, n
+      associate(p => points(j))
+        do j = 1, 2
+          p%k = 0
+        end do
+      end associate
+    end do
+""", "the construct changes j, which a selector's subscripts read"),
 ])
 def test_a_construct_whose_names_could_mean_other_variables_stays(body, reason):
     text, records = written(body)
