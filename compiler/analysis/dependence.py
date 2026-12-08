@@ -202,6 +202,10 @@ class _AffineRegionModel:
 
     region: ParallelRegion
     events: tuple[_Event, ...]
+    # The elements that the events read and write, when each instance runs, and the iteration it belongs to.
+    reads: isl.UnionMap
+    writes: isl.UnionMap
+    schedule: isl.UnionMap
     parallel: isl.UnionMap
     conflicts: tuple[tuple[str, isl.UnionMap], ...]
     # What a parameter of the relations stands for, where that is a value known when the region starts.
@@ -220,7 +224,7 @@ class _AffineRegionModel:
         involved = self.parallel.intersect_domain(relation.domain().union(relation.range()))
         return relation.subtract(involved.apply_range(involved.reverse()))
 
-    def independence_condition(self) -> tuple[str, Expr] | None:
+    def independence_condition(self) -> tuple[isl.Set, Expr] | None:
         """A condition on the values the region starts with under which no iteration conflicts with another.
 
         The conflict relations say for which parameter values two iterations
@@ -231,9 +235,9 @@ class _AffineRegionModel:
         in a conflict does not run, because a loop around it has no iteration:
         such a condition would only say that the region does not do the work
         that conflicts.
-        Returns the condition in ISL syntax and as an expression, or None when
-        nothing is left, or when the condition needs a value that is not known
-        when the region starts.
+        Returns the condition as a set of parameter values and as an expression,
+        or None when nothing is left, or when the condition needs a value that
+        is not known when the region starts.
         """
         conflicting, parties = None, set[int]()
         for _kind, relation in self.conflicts:
@@ -258,7 +262,7 @@ class _AffineRegionModel:
         apart = [item for item in apart if not item.is_empty()]
         # Per statement of a conflict, the instances that the loops around it run.
         runs = [self.space.runs(index) for index in sorted(parties)]
-        texts, expressions = list[str](), list[Expr]()
+        cases, expressions = list[isl.Set](), list[Expr]()
         for basic in free.get_basic_sets():
             case = isl.Set.from_basic_set(basic)
             if any(item.intersect_params(case).is_empty() for item in apart):
@@ -266,7 +270,7 @@ class _AffineRegionModel:
             if any(instances.intersect_params(case).is_empty() for instances in runs):
                 continue
             names = [basic.get_dim_name(isl.dim_type.param, index) for index in range(basic.dim(isl.dim_type.param))]
-            parts, terms = list[str](), list[Expr]()
+            terms = list[Expr]()
             for constraint in basic.get_constraints():
                 if basic.dim(isl.dim_type.div) and constraint.involves_dims(isl.dim_type.div, 0, basic.dim(isl.dim_type.div)):
                     return None
@@ -278,26 +282,28 @@ class _AffineRegionModel:
                 constant = constraint.get_constant_val().to_python()
                 if not fits_integer(constant) or any(not fits_integer(value) for _name, value in coefficients):
                     return None
-                relation = "=" if constraint.is_equality() else ">="
-                parts.append("(" + " + ".join([str(constant), *(f"{value}*{name}" for name, value in coefficients)])
-                             + f" {relation} 0)")
                 total: Expr = integer_of(constant)
                 for name, value in coefficients:
                     total = Binary("+", total, Binary("*", integer_of(value), known[name]))
                 terms.append(Binary("==" if constraint.is_equality() else ">=", total, integer_of(0)))
             if not terms:
                 return None
-            texts.append("(" + " and ".join(parts) + ")")
-            expression = terms[0]
-            for term in terms[1:]:
-                expression = Binary(".and.", expression, term)
-            expressions.append(expression)
+            cases.append(case)
+            expressions.append(reduce(lambda left, right: Binary(".and.", left, right), terms))
         if not expressions:
             return None
-        condition = expressions[0]
-        for expression in expressions[1:]:
-            condition = Binary(".or.", condition, expression)
-        return "(" + " or ".join(texts) + ")", condition
+        return (reduce(isl.Set.union, cases),
+                reduce(lambda left, right: Binary(".or.", left, right), expressions))
+
+    def report_within(self, condition: isl.Set) -> RegionReport:
+        """The report of the region where its starting values satisfy the condition: its relations restricted to
+        those values."""
+        def within(relation: isl.UnionSet | isl.UnionMap) -> str:
+            return str(relation.intersect_params(condition))
+
+        return RegionReport(within(self.parallel.domain()), within(self.reads), within(self.writes),
+                            within(self.schedule), *(within(relation) for _kind, relation in self.conflicts),
+                            conservative=self.region.report.conservative)
 
     def same_along(self, axis: int) -> bool:
         """Whether every two instances that conflict have the same coordinate on the axis of a loop of the
@@ -807,18 +813,16 @@ class _Space:
     prefix: str
     # That the extents of arrays are not negative.
     sizes: tuple[str, ...]
-    # What the caller assumes of the parameters.
-    assume: tuple[str, ...]
     events: tuple[_Event, ...]
 
     @classmethod
-    def of(cls, parameters: AbstractSet[str], events: Sequence[_Event], assume: Sequence[str]) -> _Space:
+    def of(cls, parameters: AbstractSet[str], events: Sequence[_Event]) -> _Space:
         names = sorted(parameters)
         return cls(f"[{','.join(names)}] -> " if names else "",
-                   tuple(f"{name} >= 0" for name in names if name.startswith(_SIZE)), tuple(assume), tuple(events))
+                   tuple(f"{name} >= 0" for name in names if name.startswith(_SIZE)), tuple(events))
 
     def domain(self, event: _Event) -> str:
-        return " and ".join((*event.frame.conditions, *self.sizes, *self.assume)) or "true"
+        return " and ".join((*event.frame.conditions, *self.sizes)) or "true"
 
     def instance(self, index: int) -> str:
         return f"{_EVENT}{index}[{','.join(self.events[index].frame.coordinates)}]"
@@ -1042,7 +1046,6 @@ def _region_model(
     live: AbstractSet[Symbol],
     *,
     injective: AbstractSet[str] = frozenset(),
-    assume: Sequence[str] = (),
     depth: int,
 ) -> _AffineRegionModel:
     scope = _scope(loop, live, depth)
@@ -1051,7 +1054,7 @@ def _region_model(
     model.visit(scope.body, _Scalars(dict(environment), {}, available), iteration)
     start_values = _start_values(environment)
     accesses = model.accesses(start_values)
-    space = _Space.of(model.parameters, model.events, assume)
+    space = _Space.of(model.parameters, model.events)
     squares = _injective_squares(accesses, space)
     certified = _certified_tuples(accesses, model.events, injective)
     known = _known_values(accesses, model.events, set(certified))
@@ -1084,32 +1087,27 @@ def _region_model(
     )
     known = (*((value_name(symbol), Reference(symbol)) for symbol in sorted(start_values, key=lambda s: s.id)),
              *((name, expression) for expression, name in model.unknown.items()))
-    return _AffineRegionModel(region, space.events, parallel, tuple(conflicts.items()), known, space)
+    return _AffineRegionModel(region, space.events, reads, writes, schedule, parallel, tuple(conflicts.items()), known,
+                              space)
 
 
-def _region_under_condition(
-    model: _AffineRegionModel,
-    loop: Loop,
-    environment: Mapping[Symbol, Affine],
-    defined: AbstractSet[Symbol],
-    live: AbstractSet[Symbol],
-    injective: AbstractSet[str],
-) -> ParallelRegion:
-    """The region of the model of the loop's whole prefix where its iterations are independent, else where they
-    are under a condition on its starting values."""
+def _region_under_condition(model: _AffineRegionModel) -> ParallelRegion:
+    """The model's region where its iterations are independent, else where they are under a condition on its
+    starting values.
+
+    The condition allows no parameter values for which a conflict pairs two
+    iterations, and that is all that restricting the model to those values
+    changes: the region is the model's, its report the model's relations
+    under the condition.
+    """
     try:
         return model.require_unconditional()
-    except ParallelizationError as error:
+    except ParallelizationError:
         condition = model.independence_condition()
         if condition is None:
             raise
-        text, expression = condition
-        try:
-            region = _region_model(model.region.id, loop, environment, defined, live, injective=injective,
-                                   assume=(text,), depth=len(model.region.loops)).require_unconditional()
-        except ParallelizationError:
-            raise error from None
-        return replace(region, assumptions=(expression,))
+        cases, expression = condition
+        return replace(model.region, report=model.report_within(cases), assumptions=(expression,))
 
 
 def _interchanged(loops: Sequence[Loop], body: Block, outer: Sequence[int]) -> Loop | None:
@@ -1167,7 +1165,7 @@ def prove_region(
     live = effects.upward_reads(later)
     model = _region_model(region_id, loop, environment, defined, live, injective=injective, depth=len(loops))
     try:
-        return _region_under_condition(model, loop, environment, defined, live, injective)
+        return _region_under_condition(model)
     except ParallelizationError as error:
         failure = error
     if len(loops) == 1:

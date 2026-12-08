@@ -14,7 +14,7 @@ conservative boxes: uploading the write boxes preserves holes.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from itertools import islice
 from typing import NamedTuple
 
@@ -244,7 +244,8 @@ def _merge_footprints(footprints: Iterable[Footprint]) -> tuple[Footprint, ...]:
     )
 
 
-def _unit_footprints(unit: Unit, parameters: frozenset[Symbol]) -> Unit:
+def _unit_footprints(region: ParallelRegion, parameters: frozenset[Symbol]) -> Unit:
+    """The region with the footprints of the arrays it reads and writes."""
     accesses: list[Footprint] = []
     # A same-point read after an unconditional assignment in this iteration
     # consumes the value just produced by the kernel, not an incoming replica.
@@ -256,7 +257,7 @@ def _unit_footprints(unit: Unit, parameters: frozenset[Symbol]) -> Unit:
         access: ArrayAccess, kind: str, definitions: Mapping[Symbol, Expr], conditional: bool, unknown: bool
     ) -> None:
         access = resolve_definitions(access, definitions)
-        box = None if unknown else _access_box(access, unit.region.loops, parameters)
+        box = None if unknown else _access_box(access, region.loops, parameters)
         is_read = kind == "read"
         if is_read and not conditional and not unknown and box and access in defined_points:
             return
@@ -301,7 +302,7 @@ def _unit_footprints(unit: Unit, parameters: frozenset[Symbol]) -> Unit:
                     if (
                         symbol.dtype is ScalarType.INTEGER
                         and _index_terms(
-                            value, {loop.iterator: axis for axis, loop in enumerate(unit.region.loops)}, parameters
+                            value, {loop.iterator: axis for axis, loop in enumerate(region.loops)}, parameters
                         )
                         is not None
                     ):
@@ -326,8 +327,8 @@ def _unit_footprints(unit: Unit, parameters: frozenset[Symbol]) -> Unit:
                 defined_points.clear()
         return definitions
 
-    visit(unit.region.body, {})
-    return replace(unit, footprints=_merge_footprints(accesses))
+    visit(region.body, {})
+    return Unit(region, _merge_footprints(accesses))
 
 
 def protected_scalar_inputs(region: ParallelRegion, parameters: frozenset[Symbol]) -> set[Symbol]:

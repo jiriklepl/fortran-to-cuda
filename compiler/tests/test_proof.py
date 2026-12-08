@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+import islpy as isl
 import pytest
 
 from compiler.analysis import (
@@ -82,6 +83,34 @@ def test_integer_guard_does_not_hide_conflicts_in_else_arm():
     # The other arm carries a value from iteration to iteration: the region is independent only for
     # values that never reach it.
     assert region.assumptions
+
+
+def halo_copy(*before):
+    """The function whose loop over three points runs ``before`` and copies ``a(i)`` to ``a(n + i)``."""
+    three = Literal("3", ScalarType.INTEGER)
+    copy = Assignment(ArrayAccess(A, (Binary("+", Reference(N), Reference(ITERATOR)),)), POINT, LOCATION)
+    loop = Loop(ITERATOR, ONE, three, Block((*before, copy)), LOCATION)
+    return replace(function_with_assignment(POINT, ONE), body=Block((loop,)))
+
+
+def test_region_independent_only_under_a_condition_reports_its_relations_under_it():
+    region = query(halo_copy())
+    assert region.assumptions
+    # The copies meet where n is 1 or 2 away from 0: the region runs for no such n, and its report shows none.
+    domain = isl.UnionSet.read_from_str(isl.DEFAULT_CONTEXT, region.report.domain)
+    for n, runs in ((-2, False), (-1, False), (1, False), (2, False), (3, True)):
+        where = isl.Set.read_from_str(isl.DEFAULT_CONTEXT, f"[p3] -> {{ : p3 = {n} }}")
+        assert domain.intersect_params(where).is_empty() is not runs
+    for kind in ("raw", "war", "waw"):
+        assert isl.UnionMap.read_from_str(isl.DEFAULT_CONTEXT, getattr(region.report, kind)).is_empty()
+
+
+def test_scalar_failure_stands_where_a_condition_would_separate_the_copies():
+    # Without the carried scalar the region is independent under a condition on n, as above.
+    carried = Assignment(Reference(TEMP), Binary("+", Reference(TEMP), ONE), LOCATION)
+    with pytest.raises(ParallelizationError, match="before its per-iteration definition") as error:
+        query(halo_copy(carried))
+    assert "conflict" not in error.value.message
 
 
 def test_comment_before_if_keeps_original_branch_header(tmp_path):

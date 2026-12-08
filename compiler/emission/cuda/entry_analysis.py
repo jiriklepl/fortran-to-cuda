@@ -152,7 +152,7 @@ class EntryAnalysis:
             raise CompilationError("shared numerical entries require read-only scalar parameters")
         invariants: dict[int, frozenset[Symbol]] = {}
         _collect_invariants(plan, function.parameters, invariants)
-        units = {region.id: _unit_footprints(Unit(region, ()), invariants[region.id]) for region in plan.regions}
+        units = {region.id: _unit_footprints(region, invariants[region.id]) for region in plan.regions}
         protected = {region.id: protected_scalar_inputs(region, frozenset(function.parameters))
                      for region in plan.regions}
         protected_footprints = {

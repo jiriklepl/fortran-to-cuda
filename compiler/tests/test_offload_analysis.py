@@ -10,7 +10,7 @@ from compiler.analysis import build_execution_plan
 from compiler.driver.options import CompilerOptions
 from compiler.frontend import lower_file
 from compiler.ir import Binary, CompilationError, IntrinsicCall, Literal, Reference, Size, Unary
-from compiler.offload.analysis import Unit, _unit_footprints
+from compiler.offload.analysis import _unit_footprints
 
 
 def analyze(tmp_path, declarations, body):
@@ -26,7 +26,7 @@ def analyze(tmp_path, declarations, body):
     function = lower_file(source, "work")
     plan = build_execution_plan(function, options=CompilerOptions(opt_level=0))
     parameters = frozenset(function.parameters)
-    return SimpleNamespace(units=tuple(_unit_footprints(Unit(region, ()), parameters) for region in plan.regions))
+    return SimpleNamespace(units=tuple(_unit_footprints(region, parameters) for region in plan.regions))
 
 
 def value(expression, scalars, dimensions):

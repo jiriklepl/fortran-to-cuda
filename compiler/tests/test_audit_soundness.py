@@ -18,7 +18,7 @@ from compiler.frontend.component_bindings import register_associates, source_sco
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import parse_fortran
 from compiler.ir import Assignment, CompilationError, Literal, Reference, ScalarType, Unary, format_ir
-from compiler.offload.analysis import Unit, _unit_footprints
+from compiler.offload.analysis import _unit_footprints
 from compiler.offload.config import OffloadConfig
 from compiler.resident.array_statements import lower_array_statements
 from compiler.resident.build import Executable, ObjectLibrary, cmake_lists, cmake_path
@@ -700,7 +700,7 @@ end module
 """,
     )
     plan_abs = build_execution_plan(fn_abs)
-    unit_abs = _unit_footprints(Unit(plan_abs.regions[0], ()), frozenset(fn_abs.parameters))
+    unit_abs = _unit_footprints(plan_abs.regions[0], frozenset(fn_abs.parameters))
     assert unit_abs.footprints[0].full_write is True
 
 
