@@ -39,6 +39,7 @@ from compiler.resident.reductions import (
 )
 from compiler.resident.specialize import integer_parameters, specialize
 from compiler.resident.storage import addressable_arrays, keep_automatic_arrays, lend_storage
+from compiler.scopes.reach import closure, inverse
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
     compiling_pool,
@@ -233,15 +234,9 @@ class ResidentProject:
 
 def _launching(packages: Sequence[Mapping[str, Any]], calls: Mapping[str, Iterable[str]]) -> set[str]:
     """The procedures with entries, and those that call one of them in turn, by the ``calls`` of each."""
-    found = {item["region"]["procedure"] for package in packages for item in package["entries"]}
-    grown = True
-    while grown:
-        grown = False
-        for name, called in calls.items():
-            if name not in found and not found.isdisjoint(called):
-                found.add(name)
-                grown = True
-    return found
+    callers = inverse(calls)
+    return set(closure({item["region"]["procedure"] for package in packages for item in package["entries"]},
+                       lambda name: callers.get(name, ())))
 
 
 class HostAudit:
