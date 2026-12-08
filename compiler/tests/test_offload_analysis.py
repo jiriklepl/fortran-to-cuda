@@ -26,8 +26,7 @@ def analyze(tmp_path, declarations, body):
     function = lower_file(source, "work")
     plan = build_execution_plan(function, options=CompilerOptions(opt_level=0))
     parameters = frozenset(function.parameters)
-    return SimpleNamespace(units=tuple(_unit_footprints(Unit(index, region, ()), parameters)
-                                       for index, region in enumerate(plan.regions)))
+    return SimpleNamespace(units=tuple(_unit_footprints(Unit(region, ()), parameters) for region in plan.regions))
 
 
 def value(expression, scalars, dimensions):

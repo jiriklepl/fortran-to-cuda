@@ -700,7 +700,7 @@ end module
 """,
     )
     plan_abs = build_execution_plan(fn_abs)
-    unit_abs = _unit_footprints(Unit(0, plan_abs.regions[0], ()), frozenset(fn_abs.parameters))
+    unit_abs = _unit_footprints(Unit(plan_abs.regions[0], ()), frozenset(fn_abs.parameters))
     assert unit_abs.footprints[0].full_write is True
 
 

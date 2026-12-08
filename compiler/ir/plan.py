@@ -35,7 +35,6 @@ CUDA_BLOCK_THREADS = 256
 @dataclass(frozen=True)
 class RegionSchedule:
     axis_order: tuple[int, ...]
-    tile_sizes: tuple[int, ...] = ()
     cuda_threads: int = CUDA_BLOCK_THREADS
 
 

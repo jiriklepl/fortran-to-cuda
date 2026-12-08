@@ -523,9 +523,7 @@ def _fixed(expression: Expr, start_values: AbstractSet[Symbol]) -> bool:
 
 
 # The relations of an affine predicate, by the operators that state them.
-_RELATIONS = {"==": "=", ".eq.": "=", "/=": "!=", ".ne.": "!=",
-              "<": "<", ".lt.": "<", "<=": "<=", ".le.": "<=",
-              ">": ">", ".gt.": ">", ">=": ">=", ".ge.": ">="}
+_RELATIONS = {"==": "=", "/=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
 # The words of ISL for the logical operators of Fortran.
 _CONNECTIVES = {".and.": "and", ".or.": "or"}
 # The relation with its operands swapped, and the one that holds where it fails.

@@ -75,6 +75,8 @@ _BOUND_TERMS = 32
 _SELECTED_ELEMENTS = 16
 # The largest constant INTEGER exponent of a power that is expanded into products.
 _POWER = 16
+# The comparisons that Fortran also spells with letters, each with the one spelling the IR has for it.
+_COMPARISONS = {".eq.": "==", ".ne.": "/=", ".lt.": "<", ".le.": "<=", ".gt.": ">", ".ge.": ">="}
 # The intrinsics that take any number of arguments.
 _EXTREMA = frozenset({"min", "max"})
 # The subprograms a module or a procedure contains.
@@ -1666,6 +1668,7 @@ class _Lowerer:
         if len(items) == 3:
             left_node, operator, right_node = items
             operator = str(operator).lower()
+            operator = _COMPARISONS.get(operator, operator)
             if operator == "**":
                 return self.power(left_node, right_node, bindings, location)
             if operator in BINARY_OPERATORS:

@@ -50,7 +50,6 @@ class PrivateArrayOrigin:
     group_id: int
     bounds: tuple[tuple[int, int], ...]
     element_offset: int
-    schema_version: int = 1
 
 
 @dataclass(frozen=True)
@@ -96,7 +95,7 @@ UNARY_OPERATORS = frozenset({"+", "-", ".not."})
 # all of them.
 ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/"})
 LOGICAL_OPERATORS = frozenset({".and.", ".or.", ".eqv.", ".neqv."})
-COMPARISON_OPERATORS = frozenset({"==", "/=", "<", "<=", ">", ">=", ".eq.", ".ne.", ".lt.", ".le.", ".gt.", ".ge."})
+COMPARISON_OPERATORS = frozenset({"==", "/=", "<", "<=", ">", ">="})
 BINARY_OPERATORS = ARITHMETIC_OPERATORS | LOGICAL_OPERATORS | COMPARISON_OPERATORS
 
 

@@ -66,7 +66,7 @@ def region(*, body=None, lower=None, upper=None, step=1):
         (A, N),
         RegionReport("", "", "", "", "", "", ""),
         body,
-        schedule=RegionSchedule((0,), (4,)),
+        schedule=RegionSchedule((0,)),
     )
 
 

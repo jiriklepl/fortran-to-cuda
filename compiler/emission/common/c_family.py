@@ -64,8 +64,7 @@ def wide_iterator_name(symbol: Symbol) -> str:
 
 
 # The C operators of the Fortran ones that C spells differently, and the binary operators of C++ code.
-C_OPERATORS = {".and.": "&&", ".or.": "||", ".eqv.": "==", ".neqv.": "!=", "/=": "!=", ".eq.": "==", ".ne.": "!=",
-               ".lt.": "<", ".le.": "<=", ".gt.": ">", ".ge.": ">="}
+C_OPERATORS = {".and.": "&&", ".or.": "||", ".eqv.": "==", ".neqv.": "!=", "/=": "!="}
 _C_BINARY = frozenset({"+", "-", "*", "/", "<", ">", "<=", ">=", "==", "!=", "&&", "||"})
 
 

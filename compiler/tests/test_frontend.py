@@ -12,6 +12,7 @@ from compiler.ir import (
     Assignment,
     Binary,
     CompilationError,
+    If,
     Literal,
     Loop,
     Reference,
@@ -390,6 +391,21 @@ def test_assumed_shape_arrays_support_declared_ranks(
     assert isinstance(target, ArrayAccess)
     assert len(target.indices) == rank
     assert target.symbol is array
+
+
+@pytest.mark.parametrize(
+    ("written", "operator"),
+    [(".eq.", "=="), (".NE.", "/="), (".lt.", "<"), (".le.", "<="), (".gt.", ">"), (".ge.", ">="), (">=", ">=")],
+)
+def test_comparisons_have_one_spelling_in_the_ir(tmp_path: Path, written: str, operator: str) -> None:
+    path = source_file(
+        tmp_path,
+        one_routine("real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n", f"if (n {written} 2) a(1)=1.0_knd"),
+    )
+    branch = lower_file(path, "entry").body.statements[0]
+    assert isinstance(branch, If)
+    assert isinstance(branch.condition, Binary)
+    assert branch.condition.operator == operator
 
 
 @pytest.mark.parametrize("stride", ["2", "-2", "+3", "n", "n+1", "size(a,1)", "n-n"])

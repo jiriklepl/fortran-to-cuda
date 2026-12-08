@@ -63,8 +63,6 @@ class Footprint:
 
 @dataclass(frozen=True)
 class Unit:
-    # The position of the region among the regions of its plan.
-    index: int
     region: ParallelRegion
     footprints: tuple[Footprint, ...]
 
