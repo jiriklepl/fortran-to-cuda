@@ -60,6 +60,8 @@ def fixed_elements(analysis: SourceEffects, routine: Routine, nodes: Sequence[Ba
     # References under a condition, and the elements that stand under none, by their text.
     guarded: dict[str, list[Base]] = {}
     reached: dict[str, set[str]] = {}
+    # The nodes themselves, by identity: a piece of source equal to one of them is another.
+    tops = {id(node) for node in nodes}
     for node in nodes:
         for reference in walk(node, Part_Ref):
             binding = analysis._binding(routine.scope, reference.items[0]) \
@@ -74,7 +76,7 @@ def fixed_elements(analysis: SourceEffects, routine: Routine, nodes: Sequence[Ba
                     and not scalar.rank and scalar.dtype == "integer"))
                 for part in parts for item in walk(part))
             above, conditional = reference.parent, False
-            while above is not None and above not in nodes:
+            while above is not None and id(above) not in tops:
                 conditional = conditional or kind_of(above) in CONDITIONAL
                 above = getattr(above, "parent", None)
             if fixed and above is not None and conditional:

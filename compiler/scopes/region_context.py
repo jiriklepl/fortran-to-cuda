@@ -63,7 +63,10 @@ def original_region_context(routine: Routine, sources: Sequence[Base], spans: Sp
                     if item_kind == "Comment":
                         return
                     if item_kind == "Nonlabel_Do_Stmt":
-                        if "while" in str(item).lower():
+                        # A DO WHILE asks its condition again before every iteration; a counted DO reads its
+                        # bounds once.
+                        control = item.items[1]
+                        if control is not None and control.items[0] is not None:
                             cyclic.append(item)
                         return
                     if item_high < first:
