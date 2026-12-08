@@ -194,6 +194,23 @@ end function"""), "evaluate")
     assert function.requires_numerical_environment
 
 
+@pytest.mark.parametrize(("work", "floating"), [
+    ("do k=1,m\nif (x(k)>0.0d0) value=value+1\nenddo", True),
+    ("do k=1,m\nvalue=value+k\nenddo", False),
+])
+def test_integer_vector_helper_loops_carry_the_float_environment_of_their_bodies(tmp_path, work, floating):
+    function = lower_file(source(tmp_path, "integer::g(3)",
+        "g=[1,2,3]+count_values(a,n)\nb(1)=g(1)", helpers=f"""contains
+pure function count_values(x,m) result(value)
+real(8),intent(in)::x(:)
+integer,intent(in)::m
+integer::value,k
+value=0
+{work}
+end function"""), "evaluate")
+    assert function.requires_numerical_environment is floating
+
+
 @pytest.mark.parametrize("precision", [4, 8])
 @pytest.mark.parametrize("intrinsic", ["min", "max"])
 def test_real_vector_varargs_require_proven_native_nan_ordering(tmp_path, precision, intrinsic):

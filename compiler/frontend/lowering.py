@@ -54,6 +54,14 @@ from compiler.ir.intrinsics import (
     model_inquiry,
 )
 from compiler.ir.kinds import DEFAULT_KIND, KIND_OF, REAL_TYPES, promoted
+from compiler.ir.nodes import (
+    ARITHMETIC_OPERATORS,
+    BINARY_OPERATORS,
+    LOGICAL_OPERATORS,
+    UNARY_OPERATORS,
+    read_expressions,
+    walk_statements,
+)
 
 # The most elements a fixed array, vector or unrolled loop is expanded into, and the most for all of an entry's.
 SCALARIZED_ELEMENTS = 256
@@ -68,11 +76,6 @@ _BOUND_TERMS = 32
 _SELECTED_ELEMENTS = 16
 # The largest constant INTEGER exponent of a power that is expanded into products.
 _POWER = 16
-# The operators of two operands, but for the power: those of numbers, those of LOGICAL values, and all of them.
-_ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/"})
-_LOGICAL_OPERATORS = frozenset({".and.", ".or.", ".eqv.", ".neqv."})
-_BINARY_OPERATORS = _ARITHMETIC_OPERATORS | _LOGICAL_OPERATORS | {
-    "==", "/=", "<", "<=", ">", ">=", ".eq.", ".ne.", ".lt.", ".le.", ".gt.", ".ge."}
 # The intrinsics that take any number of arguments.
 _EXTREMA = frozenset({"min", "max"})
 # The subprograms a module or a procedure contains.
@@ -1265,17 +1268,10 @@ class _Lowerer:
                    for item in walk_expr(expression))
 
     def has_floating_work(self, statements: Iterable[Statement]) -> bool:
-        for statement in statements:
-            if isinstance(statement, Assignment):
-                if self.has_floating_value(statement.value) or self.has_floating_value(statement.target):
-                    return True
-            elif isinstance(statement, Loop):
-                bounds = statement.header_expressions()
-                if any(self.has_floating_value(bound) for bound in bounds) or self.has_floating_work(statement.body.statements):
-                    return True
-            elif isinstance(statement, If) and (self.has_floating_value(statement.condition)
-                    or self.has_floating_work(statement.then_body.statements)
-                    or self.has_floating_work(statement.else_body.statements)):
+        """Whether the statements, or those in their blocks, read or define a REAL value."""
+        for statement in walk_statements(Block(tuple(statements))):
+            defined = (statement.target,) if isinstance(statement, Assignment) else ()
+            if any(self.has_floating_value(expression) for expression in (*read_expressions(statement), *defined)):
                 return True
         return False
 
@@ -1670,14 +1666,14 @@ class _Lowerer:
                 return self.function_call(node, location)
             return self.intrinsic(node, bindings, location)
         items = getattr(node, "items", ())
-        if len(items) == 2 and str(items[0]).upper() in {"+", "-", ".NOT."}:
+        if len(items) == 2 and str(items[0]).lower() in UNARY_OPERATORS:
             return self.unary(str(items[0]).lower(), items[1], bindings, location)
         if len(items) == 3:
             left_node, operator, right_node = items
             operator = str(operator).lower()
             if operator == "**":
                 return self.power(left_node, right_node, bindings, location)
-            if operator in _BINARY_OPERATORS:
+            if operator in BINARY_OPERATORS:
                 return self.binary(operator, left_node, right_node, bindings, location)
         raise CompilationError(f"unsupported expression {kind}: {node}", location)
 
@@ -1778,7 +1774,7 @@ class _Lowerer:
     def binary(self, operator: str, left_node: Base, right_node: Base, bindings: Mapping[str, _Storage],
                location: SourceLocation) -> _Value:
         left, right = self.operands(left_node, right_node, bindings, location)
-        logical_operator = operator in _LOGICAL_OPERATORS
+        logical_operator = operator in LOGICAL_OPERATORS
         if any((self.dtype(operand) is ScalarType.LOGICAL) != logical_operator for operand in (left, right)):
             raise CompilationError("invalid operand types for operator " + operator, location)
         dtype = self.dtype(Binary(operator, left, right))
@@ -1812,7 +1808,7 @@ class _Lowerer:
             return ScalarType.INTEGER
         if isinstance(expression, Unary):
             return self.dtype(expression.operand)
-        if expression.operator not in _ARITHMETIC_OPERATORS:
+        if expression.operator not in ARITHMETIC_OPERATORS:
             return ScalarType.LOGICAL
         return promoted(self.dtype(expression.left), self.dtype(expression.right))
 
