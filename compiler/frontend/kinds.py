@@ -7,7 +7,7 @@ from typing import NamedTuple
 from fparser.two.utils import Base
 
 from compiler.frontend.arguments import sole_actual
-from compiler.frontend.syntax import kind_of
+from compiler.frontend.syntax import declared_type, kind_of
 from compiler.frontend.uses import use_statement
 from compiler.ir import Binary, CompilationError, ScalarType, SourceLocation, Unary
 from compiler.ir.integers import constant_integer, integer_of
@@ -16,9 +16,8 @@ from compiler.ir.kinds import DEFAULT_KIND, DOUBLE_KIND, REAL_OF_KIND
 # The kind constants that the intrinsic modules export, by module.
 INTRINSIC_KINDS = {"iso_fortran_env": {"int32": 4, "int64": 8, "real32": 4, "real64": 8},
                    "iso_c_binding": {"c_float": 4, "c_double": 8}}
-# The types a declaration without a kind selector declares.
-_DEFAULT_TYPES = {"INTEGER": ScalarType.INTEGER, "LOGICAL": ScalarType.LOGICAL, "REAL": ScalarType.REAL32,
-                  "DOUBLE PRECISION": ScalarType.REAL}
+# The scalar types of INTEGER and LOGICAL declarations, by type and kind: those of the default kind.
+_SCALAR_TYPES = {("integer", DEFAULT_KIND): ScalarType.INTEGER, ("logical", DEFAULT_KIND): ScalarType.LOGICAL}
 # The names of the types of numbers and truth values, as the bindings of the sources have them.
 PLAIN_TYPES = frozenset({"real", "integer", "logical"})
 # The types an entry takes as arrays and scalar values, each with its kind: REAL of either kind and default INTEGER.
@@ -154,11 +153,10 @@ class KindScope:
 def scalar_type(spec: Base, kinds: KindScope, location: SourceLocation) -> ScalarType | None:
     """The scalar type that an ``Intrinsic_Type_Spec`` declares, or None where lowering has none for it.
 
-    The kind of a REAL is evaluated by ``kinds``; one that cannot be evaluated,
-    or is not a supported one, raises ``CompilationError`` at ``location``.
-    Other types are supported without a kind selector only.
+    The kind selector is evaluated by ``kinds``; one that cannot be evaluated,
+    or a REAL kind that is not a supported one, raises ``CompilationError`` at
+    ``location``. INTEGER and LOGICAL are supported in the default kind, with
+    or without a selector that says so.
     """
-    name, selector = spec.items
-    if str(name).upper() == "REAL" and selector is not None:
-        return kinds.real_type(selector.items[1], location)
-    return _DEFAULT_TYPES.get(str(name).upper()) if selector is None else None
+    dtype, kind = declared_type(spec, kinds, location)
+    return kinds.real_type(kind, location) if dtype == "real" else _SCALAR_TYPES.get((dtype, kind))

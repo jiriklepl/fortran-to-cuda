@@ -1094,7 +1094,8 @@ end module example
 ```
 
 - Default `integer` (signed 32-bit), default `real` (binary32), and resolved REAL kinds 4 and 8
-  scalars and assumed-shape dummy arrays. Array rank and loop nesting depth
+  scalars and assumed-shape dummy arrays; INTEGER and LOGICAL may name their default kind (`integer(4)`,
+  `integer(kind=int32)`, `logical(4)`). Array rank and loop nesting depth
   follow native Fortran language/compiler limits.
   Integer literal tokens must fit before applying unary signs: `-2147483648`
   rejects, while `(-2147483647-1)` is valid. Constant integer operations check
