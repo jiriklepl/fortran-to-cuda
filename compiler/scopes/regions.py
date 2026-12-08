@@ -631,8 +631,11 @@ def _collect_call_writes(analysis: SourceEffects, routine: Routine, effects: _Ef
 
 
 def _check_scalar_writes(routine: Routine, effects: _Effects) -> None:
-    """Require that the scalars the region sets are plain numeric or LOGICAL variables of the procedure's own."""
-    for root in effects.scalar_writes:
+    """Require that the scalars the region sets are plain numeric or LOGICAL variables of the procedure's own.
+
+    The scalars are asked in alphabetical order, so that a refusal names the same one in every run.
+    """
+    for root in sorted(effects.scalar_writes):
         binding = effects.used[root]
         if not _own(routine, root) or "save" in binding.attributes or binding.rank:
             raise CompilationError("inline scalar effects must remain in the original owner: " + root)
@@ -686,7 +689,7 @@ def _undefined_scalars(analysis: SourceEffects, routine: Routine, loops: Sequenc
     """
     undefined: dict[int, list[Binding]] = {}
     for loop in loops:
-        for root in effects.scalar_writes & upward_reads(analysis, routine, (loop,)):
+        for root in sorted(effects.scalar_writes & upward_reads(analysis, routine, (loop,))):
             if effects.used[root].name.lower() in private[id(loop)]:
                 undefined.setdefault(id(loop), []).append(effects.used[root])
     if effects.scalar_writes & upward_reads(analysis, routine, loops) - {binding.root for items in undefined.values()
@@ -700,10 +703,11 @@ def _check_local_arrays(analysis: SourceEffects, routine: Routine, loops: Sequen
                         read_after: Callable[[], set[str]]) -> None:
     """Require that the region can keep the procedure's fixed arrays as its own, and note those without values.
 
-    ``read_after`` gives the arrays that what follows the region may read.
+    ``read_after`` gives the arrays that what follows the region may read. The arrays are asked in alphabetical
+    order, so that a refusal names the same one in every run.
     """
     live: set[str] | None = None
-    for root in effects.local_arrays:
+    for root in sorted(effects.local_arrays):
         binding = effects.used[root]
         fixed_bounds(routine, binding)
         if binding.attributes & _UNCERTAIN_OR_VALUE:
