@@ -140,3 +140,58 @@ end module
     exported = export_resident_entries([source], ["m::step"], tmp_path / "entries")
     assert not exported["entries"]
     assert [(item["first_line"], item["last_line"]) for item in exported["rejected"]] == [(9, 16)]
+
+
+# A nest that keeps two arrays of the procedure, tmp and perm, to itself: what follows must not read them.
+PRIVATE_ARRAYS = """module m
+contains
+subroutine apply(f)
+interface
+subroutine f()
+end subroutine
+end interface
+call f()
+end subroutine
+subroutine step(a, n{dummies})
+integer, intent(in) :: n
+real(8), intent(inout) :: a(n)
+{declarations}
+integer :: i
+real(8) :: tmp(2)
+integer :: perm(3)
+do i = 1, n
+tmp(1) = a(i)
+perm(1) = 1
+a(i) = tmp(1) * 2 + perm(1)
+end do
+{after}
+end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize(("dummies", "declarations", "after"), [
+    # perm in the subscript of an element that is assigned.
+    ("", "", "a(perm(1)) = 0"),
+    # tmp in a procedure of the host that a statement calls.
+    ("", "", "a(1) = first()\ncontains\nreal(8) function first()\nfirst = tmp(1)\nend function"),
+    # Any variable of the procedure in a procedure that a call hands on.
+    (", callback", "external :: callback", "call apply(callback)"),
+])
+def test_an_array_of_the_procedure_that_what_follows_may_read_is_live(tmp_path, dummies, declarations, after):
+    source = tmp_path / "input.f90"
+    source.write_text(PRIVATE_ARRAYS.format(dummies=dummies, declarations=declarations, after=after))
+    exported = export_resident_entries([source], ["m::step"], tmp_path / "entries")
+    assert not exported["entries"]
+    assert [item["reason"] for item in exported["rejected"]] == ["inline private array is live after the region"]
+
+
+@pytest.mark.parametrize("after", ["a(1) = 0",
+                                   "if (n > 0) then\ntmp = 0\nelse\ntmp = 1\nend if\na(1) = tmp(1) + n"])
+def test_an_array_that_what_follows_sets_before_it_reads_it_is_no_longer_live(tmp_path, after):
+    # Each branch of the IF sets tmp whole: what reads it afterwards reads that.
+    source = tmp_path / "input.f90"
+    source.write_text(PRIVATE_ARRAYS.format(dummies="", declarations="", after=after))
+    exported = export_resident_entries([source], ["m::step"], tmp_path / "entries")
+    assert len(exported["entries"]) == 1
+    assert not exported["rejected"]

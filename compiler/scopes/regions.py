@@ -29,7 +29,7 @@ from compiler.ir import CompilationError
 from compiler.ir.integers import INTEGER_MAX, fits_integer
 from compiler.scopes.constant_parameters import ConstantParameters, outline_constants
 from compiler.scopes.helper_closure import handed_on, helper_actuals, helper_closure, host_only, intrinsic_shadowed
-from compiler.scopes.liveness import loop_control, upward_array_reads, upward_reads
+from compiler.scopes.liveness import loop_control, upward_reads
 from compiler.scopes.numerical import (
     DEFAULT_INTEGER,
     DEFAULT_LOGICAL,
@@ -699,14 +699,12 @@ def _undefined_scalars(analysis: SourceEffects, routine: Routine, loops: Sequenc
 
 
 def _check_local_arrays(analysis: SourceEffects, routine: Routine, loops: Sequence[Base], effects: _Effects,
-                        privacy: _Privacy, private: Mapping[int, AbstractSet[str]],
-                        read_after: Callable[[], set[str]]) -> None:
+                        privacy: _Privacy, private: Mapping[int, AbstractSet[str]], live: AbstractSet[str]) -> None:
     """Require that the region can keep the procedure's fixed arrays as its own, and note those without values.
 
-    ``read_after`` gives the arrays that what follows the region may read. The arrays are asked in alphabetical
+    ``live`` holds the variables that what follows the region may read. The arrays are asked in alphabetical
     order, so that a refusal names the same one in every run.
     """
-    live: set[str] | None = None
     for root in sorted(effects.local_arrays):
         binding = effects.used[root]
         fixed_bounds(routine, binding)
@@ -716,15 +714,13 @@ def _check_local_arrays(analysis: SourceEffects, routine: Routine, loops: Sequen
             raise CompilationError("unsupported inline private array type: " + root)
         # What the region gives an array would be lost to what reads the array afterwards. An array it only
         # reads keeps the procedure's values whatever the region does with its own copy.
-        if root in effects.written_locals and binding.name.lower() not in privacy.openmp_private:
-            live = read_after() if live is None else live
-            if root in live:
-                raise CompilationError("inline private array is live after the region")
+        if root in effects.written_locals and binding.name.lower() not in privacy.openmp_private and root in live:
+            raise CompilationError("inline private array is live after the region")
         for loop in loops:
             # An array the loop's OpenMP directive made private has no values when an iteration starts either:
             # each iteration gives it some where it may be read before it is set.
             if binding.name.lower() in private[id(loop)] and binding not in privacy.undefined.get(id(loop), ()) \
-                    and root in upward_array_reads(analysis, routine, (loop,)):
+                    and root in upward_reads(analysis, routine, (loop,)):
                 privacy.undefined.setdefault(id(loop), []).append(binding)
 
 
@@ -751,15 +747,16 @@ def _privacy(analysis: SourceEffects, routine: Routine, loops: Sequence[Base], e
     following_analysis._native_metadata = True
     # The result of a function is read where the function returns.
     returned = _result_roots(analysis, routine)
-    live_scalars = (upward_reads(following_analysis, routine, following)
-                    | upward_reads(following_analysis, routine, cyclic_following) | returned)
+    live = (upward_reads(following_analysis, routine, following)
+            | upward_reads(following_analysis, routine, cyclic_following) | returned)
     # Nor has such a scalar a value after its loop: what follows does not read the region's. That holds for a
     # scalar that each loop which names it makes private; one that a loop shares keeps the value it leaves.
     openmp_private = set[str]().union(*private.values())
     named = {id(loop): {str(name).lower() for name in walk(loop, F.Name)} for loop in loops}
     private_everywhere = {name for name in openmp_private
                           if all(name in private[id(loop)] for loop in loops if name in named[id(loop)])}
-    live_scalars -= {root for root in effects.scalar_writes if effects.used[root].name.lower() in private_everywhere}
+    live_scalars = live - {root for root in effects.scalar_writes
+                           if effects.used[root].name.lower() in private_everywhere}
     final_iterators: tuple[str, ...] = ()
     if effects.scalar_writes & live_scalars:
         only_counted = effects.iterators - effects.assigned_scalars
@@ -767,9 +764,7 @@ def _privacy(analysis: SourceEffects, routine: Routine, loops: Sequence[Base], e
             analysis, routine, loops, effects.scalar_writes & live_scalars, only_counted,
             (effects.scalar_writes - only_counted) | effects.writes | effects.written_locals)
     privacy = _Privacy(openmp_private, undefined, final_iterators)
-    _check_local_arrays(analysis, routine, loops, effects, privacy, private,
-                        lambda: (upward_array_reads(following_analysis, routine, following)
-                                 | upward_array_reads(following_analysis, routine, cyclic_following) | returned))
+    _check_local_arrays(analysis, routine, loops, effects, privacy, private, live)
     return privacy
 
 

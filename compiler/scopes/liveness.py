@@ -22,26 +22,25 @@ from compiler.scopes.helper_closure import helper_actuals, helper_of
 from compiler.scopes.segments import IF_PARTS, loop_body, loop_iterator
 
 
-def _named(analysis: SourceEffects, routine: Routine, node: Base, arrays: bool) -> set[str]:
-    """Roots of the scalars, or of the arrays, that ``node`` may read.
+def _named(analysis: SourceEffects, routine: Routine, node: Base) -> set[str]:
+    """Roots of the variables that ``node`` names.
 
     Where the statement uses something its references cannot be resolved for
     (an object whose association is uncertain, say), every name in it counts:
     more than it reads, which is the safe side for liveness.
     """
     try:
-        return {binding.root for binding, _ in references(analysis, routine.scope, node)
-                if bool(binding.rank) == arrays}
+        return {binding.root for binding, _ in references(analysis, routine.scope, node)}
     except CompilationError:
         found = (analysis._binding(routine.scope, name) for name in walk(node, F.Name))
-        return {binding.root for binding in found if binding is not None and bool(binding.rank) == arrays}
+        return {binding.root for binding in found if binding is not None}
 
 
-def _scalar_reads(analysis: SourceEffects, routine: Routine, node: Base) -> set[str]:
-    """Roots of the scalars that ``node`` may read, itself or through a procedure of the host that it names."""
-    result = _named(analysis, routine, node, False)
+def _reads(analysis: SourceEffects, routine: Routine, node: Base) -> set[str]:
+    """Roots of the variables that ``node`` may read, itself or through a procedure of the host that it names."""
+    result = _named(analysis, routine, node)
     # Passing a lexical procedure to a native call may expose its captures even
-    # though no scalar occurs in the actual argument text.
+    # though no variable occurs in the actual argument text.
     for name in walk(node, F.Name):
         helper = helper_of(analysis, routine, name)
         if helper is not None:
@@ -64,7 +63,7 @@ def _host_associated_reads(analysis: SourceEffects, routine: Routine, helper: Ro
     if helper.qualified in active or len(active) >= analysis.depth_limit:
         raise CompilationError('inline scalar liveness needs a bounded nonrecursive lexical closure')
     active = active | {helper.qualified}
-    roots = {binding.root for binding in routine.scope.bindings.values() if not binding.rank}
+    roots = {binding.root for binding in routine.scope.bindings.values()}
     found: set[str] = set()
     children: dict[str, Routine] = {}
     for part in (part_of(helper.scope.node, 'Specification_Part'), helper.execution):
@@ -141,12 +140,18 @@ def _defined(analysis: SourceEffects, routine: Routine, name: Base | str, at: Ba
 
 
 def upward_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> set[str]:
-    """Conservative scalar liveness, including original DO final values."""
-    return exposed_reads(analysis, routine, nodes)[0]
+    """The variables, scalars and arrays, that statements may read before they set them; a DO variable that a
+    loop leaves is set."""
+    return _exposed(analysis, routine, nodes)[0]
 
 
-def exposed_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> tuple[set[str], set[str]]:
-    """The scalars statements may read before they set them, and those they set whichever way they run."""
+def _exposed(analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> tuple[set[str], set[str]]:
+    """The variables statements may read before they set them, and those they set whichever way they run.
+
+    An array counts as set where it is assigned whole or a helper's INTENT(OUT) or INTENT(INOUT) dummy is
+    associated with it whole; setting its elements does not set it. The numerical frontend separately proves
+    every element a region uses.
+    """
     defined: set[str] = set()
     reads: set[str] = set()
     for node in nodes:
@@ -155,20 +160,23 @@ def exposed_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Bas
             continue
         if kind == "Assignment_Stmt":
             target, _, value = node.items
-            own = _scalar_reads(analysis, routine, value)
-            if kind_of(target) != "Name":
-                own |= _scalar_reads(analysis, routine, target)
+            own = _reads(analysis, routine, value)
+            if kind_of(target) == "Part_Ref":
+                # An element or a section reads its subscripts, and no value of the array it is a part of.
+                own |= _reads(analysis, routine, target.items[1])
+            elif kind_of(target) != "Name":
+                own |= _reads(analysis, routine, target)
             reads |= own - defined
             binding = _defined(analysis, routine, target, node) if kind_of(target) == "Name" else None
-            if binding and not binding.rank:
+            if binding:
                 defined.add(binding.root)
         elif kind == "Block_Nonlabel_Do_Construct" and not _counted(node):
             # A loop that does not count may run any number of times: what it names counts as read, and it
             # sets nothing for sure.
-            reads |= _scalar_reads(analysis, routine, node) - defined
+            reads |= _reads(analysis, routine, node) - defined
         elif kind == "Block_Nonlabel_Do_Construct":
             name, bounds = loop_iterator(node)
-            reads |= set[str]().union(*(_scalar_reads(analysis, routine, bound) for bound in bounds)) - defined
+            reads |= set[str]().union(*(_reads(analysis, routine, bound) for bound in bounds)) - defined
             index = _defined(analysis, routine, name, node)
             if index:
                 defined.add(index.root)
@@ -176,7 +184,7 @@ def exposed_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Bas
         elif kind == "Call_Stmt":
             helper, actuals = helper_actuals(analysis, routine, node, allow_omitted_optional=True)
             if helper is None:
-                reads |= _scalar_reads(analysis, routine, node) - defined
+                reads |= _reads(analysis, routine, node) - defined
                 continue
             reads |= _host_associated_reads(analysis, routine, helper) - defined
             outputs: set[str] = set()
@@ -188,19 +196,18 @@ def exposed_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Bas
                     # Native continuations can take procedure arguments. This
                     # is liveness, not a numerical-callee proof: retain every
                     # possible actual/callback capture and infer no definition.
-                    reads |= _scalar_reads(analysis, routine, actual) - defined
+                    reads |= _reads(analysis, routine, actual) - defined
                     if kind_of(actual) != "Name" or helper_of(analysis, routine, actual) is None:
                         # A dynamic callback may capture any original local;
                         # a later coherent native fallback cannot reconstruct
                         # a loop iterator discarded by an earlier GPU worker.
-                        reads |= {value.root for value in routine.scope.bindings.values()
-                                  if not value.rank} - defined
+                        reads |= {value.root for value in routine.scope.bindings.values()} - defined
                     continue
                 target = _defined(analysis, routine, actual, node) if kind_of(actual) == "Name" else None
                 if binding.intent != "out" or kind_of(actual) != "Name":
                     # An element or a section that the call defines still reads its subscripts.
-                    reads |= _scalar_reads(analysis, routine, actual) - defined
-                if binding.intent in {"out", "inout"} and target and not target.rank:
+                    reads |= _reads(analysis, routine, actual) - defined
+                if binding.intent in {"out", "inout"} and target:
                     outputs.add(target.root)
             defined |= outputs
         elif kind == "If_Construct":
@@ -209,11 +216,11 @@ def exposed_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Bas
             for child in children_of(node):
                 if kind_of(child) in IF_PARTS:
                     if kind_of(child) != "If_Then_Stmt":
-                        exposed, known = exposed_reads(analysis, routine, body)
+                        exposed, known = _exposed(analysis, routine, body)
                         reads |= exposed - defined
                         branches.append(known)
                     body = []
-                    reads |= _scalar_reads(analysis, routine, child) - defined
+                    reads |= _reads(analysis, routine, child) - defined
                 else:
                     body.append(child)
             # What one branch sets is set after the IF only where one of the branches always runs and each
@@ -221,73 +228,7 @@ def exposed_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Bas
             if any(kind_of(child) == "Else_Stmt" for child in children_of(node)):
                 defined |= set.intersection(*branches)
         else:
-            # Unknown calls can read any referenced scalar; their conditional
+            # Unknown calls can read any referenced variable; their conditional
             # writes do not establish a subsequent definition.
-            reads |= _scalar_reads(analysis, routine, node) - defined
+            reads |= _reads(analysis, routine, node) - defined
     return reads, defined
-
-
-def upward_array_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]) -> set[str]:
-    """Whole-private-array liveness across original following operations."""
-    return exposed_array_reads(analysis, routine, nodes)[0]
-
-
-def exposed_array_reads(analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
-                        ) -> tuple[set[str], set[str]]:
-    """The arrays statements may read before they define them whole, and those they define whichever way they run.
-
-    A helper INTENT(OUT) defines a new private value before its later reads.
-    Element writes alone do not establish a complete array definition here.
-    The numerical frontend separately proves every used output element.
-    """
-    def reads(node: Base) -> set[str]:
-        return _named(analysis, routine, node, True)
-    defined: set[str] = set()
-    incoming: set[str] = set()
-    for node in nodes:
-        kind = kind_of(node)
-        if kind == "Comment":
-            continue
-        if kind == "Call_Stmt":
-            helper, actuals = helper_actuals(analysis, routine, node, allow_omitted_optional=True)
-            if helper is None:
-                incoming |= reads(node) - defined
-                continue
-            outputs: set[str] = set()
-            for formal, actual in zip(helper.arguments, actuals, strict=True):
-                if actual is None:
-                    continue
-                parameter = helper.scope.bindings.get(formal)
-                binding = analysis._binding(routine.scope, actual) if kind_of(actual) == "Name" else None
-                if parameter is None or parameter.intent != "out" or kind_of(actual) != "Name":
-                    # An element or a section that the call defines still reads the arrays of its subscripts.
-                    incoming |= reads(actual) - defined
-                if parameter and parameter.intent == "out" and binding and binding.rank:
-                    outputs.add(binding.root)
-            defined |= outputs
-        elif kind == "Assignment_Stmt":
-            target, _, value = node.items
-            incoming |= reads(value) - defined
-            if kind_of(target) == "Name":
-                binding = analysis._binding(routine.scope, target)
-                if binding and binding.rank:
-                    defined.add(binding.root)
-        elif kind == "Block_Nonlabel_Do_Construct" and not _counted(node):
-            incoming |= reads(node) - defined
-        elif kind == "Block_Nonlabel_Do_Construct":
-            _, bounds = loop_iterator(node)
-            incoming |= set[str]().union(*(reads(bound) for bound in bounds)) - defined
-            incoming |= upward_array_reads(analysis, routine, loop_body(node)) - defined
-        elif kind == "If_Construct":
-            branch: list[Base] = []
-            for child in children_of(node):
-                if kind_of(child) in IF_PARTS:
-                    incoming |= upward_array_reads(analysis, routine, branch) - defined
-                    branch = []
-                    incoming |= reads(child) - defined
-                else:
-                    branch.append(child)
-            incoming |= upward_array_reads(analysis, routine, branch) - defined
-        else:
-            incoming |= reads(node) - defined
-    return incoming, defined
