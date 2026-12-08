@@ -244,10 +244,10 @@ def test_only_the_final_axis_uses_the_quotient_and_launch_policy_is_preserved():
         assert f"fort_internal_index % fort_internal_extent{final}" not in kernel
         for axis in order[:-1]:
             assert f"fort_internal_index % fort_internal_extent{axis}" in kernel
-        launch = "\n".join(generate_launch(region))
+        # The product of the extents is checked where the bounds are evaluated (see the test above).
+        launch = "\n".join(generate_launch(region, stream="stream", error_check="check();", launch_record="record();"))
         assert "constexpr unsigned int fort_internal_threads = 256;" in launch
         assert "fort_internal_needed_blocks > 65535 ? 65535" in launch
-        assert "Iteration size product overflows size_t" in launch
 
 
 @pytest.mark.cuda

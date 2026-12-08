@@ -16,16 +16,6 @@
     #define CUDA_CALLABLE
 #endif
 
-#define CUCH(call) \
-    do { \
-        cudaError_t err = call; \
-        if (err != cudaSuccess) { \
-            std::cerr << "CUDA error in " << __FILE__ << ":" << __LINE__ << ": " \
-                      << cudaGetErrorString(err) << " (" << err << ")" << std::endl; \
-            std::exit(EXIT_FAILURE); \
-        } \
-    } while (0)
-
 namespace generated_kernels::indexing {
 
 template <size_t Step, size_t N>

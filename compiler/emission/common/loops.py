@@ -128,11 +128,3 @@ def sequential_block(
         )
         lines.extend(indent(["}"], depth))
     return lines
-
-
-def mapped_snapshots(region: ParallelRegion) -> list[str]:
-    lines: list[str] = []
-    for dimension, loop in enumerate(region.loops):
-        active = " && ".join(f"{extent_name(previous)} > 0" for previous in range(dimension))
-        lines.extend(loop_snapshot(loop, str(dimension), active or None))
-    return lines

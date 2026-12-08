@@ -308,7 +308,7 @@ class EntryBody:
             pointer = f"static_cast<{cpp_type(symbol)} *>(fort_access.device({handle_name(symbol)}))"
             body += [f"if (fort_gpu) {device_name(symbol)} = {pointer};"]
         launch = generate_launch(
-            step, stream="static_cast<cudaStream_t>(fort_gpu_call.stream)", prepared_bounds=True,
+            step, stream="static_cast<cudaStream_t>(fort_gpu_call.stream)",
             error_check='if (const auto error = cudaGetLastError(); error != cudaSuccess) return fort_scope_execution_error(fort_context, cudaGetErrorString(error));',
             launch_record="FORT_SHARED_CHECK(fort_scope_note_launch(fort_context));")
         return [*body, "fort_access.executing();", "fort_entry_work_started=true;", "if (fort_gpu) {",

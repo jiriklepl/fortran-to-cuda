@@ -13,6 +13,7 @@ import pytest
 
 from compiler.driver.options import CompilerOptions
 from compiler.emission.common.resources import read_common_header
+from compiler.emission.common.schedules import checked_product
 from compiler.emission.cuda.kernels import generate_kernel, generate_launch
 from compiler.ir import (
     ArrayAccess,
@@ -61,6 +62,10 @@ def _example(rank: int = 2, bounds: tuple[tuple[int, int, int], ...] | None = No
     return function, ExecutionPlan((region,))
 
 
+def _launch(region: ParallelRegion) -> list[str]:
+    return generate_launch(region, stream="stream", error_check="check();", launch_record="record();")
+
+
 def _scheduled(rank: int = 2, **kwargs) -> tuple[FunctionIR, ExecutionPlan]:
     function, plan = _example(rank)
     return function, schedule_plan(function, plan, options=CompilerOptions(**kwargs))
@@ -85,7 +90,7 @@ def test_unscheduled_plan_api_keeps_source_order() -> None:
     # The shared package records explicit plan provenance. Compare the actual
     # coordinate mapping and launch policy, independently of that metadata.
     assert generate_kernel(plan.regions[0]) == generate_kernel(scheduled.regions[0])
-    assert generate_launch(plan.regions[0]) == generate_launch(scheduled.regions[0])
+    assert _launch(plan.regions[0]) == _launch(scheduled.regions[0])
 
 
 def test_writes_have_twice_the_locality_weight_of_reads() -> None:
@@ -128,10 +133,10 @@ def test_schedule_handles_conditional_branches_and_mixed_ranks() -> None:
 
 def test_cuda_launch_is_bounded_and_products_are_checked() -> None:
     _, plan = _scheduled()
-    launch = "\n".join(generate_launch(plan.regions[0]))
+    launch = "\n".join(_launch(plan.regions[0]))
     kernel = "\n".join(generate_kernel(plan.regions[0]))
     assert "fort_internal_needed_blocks > 65535 ? 65535" in launch
-    assert "overflows size_t" in launch
+    assert "overflows size_t" in "\n".join(checked_product("fort_internal_total", ("extent0", "extent1")))
     assert "while (fort_internal_" in kernel
     assert "gridDim.x" in kernel
 

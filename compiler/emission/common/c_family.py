@@ -63,17 +63,24 @@ def wide_iterator_name(symbol: Symbol) -> str:
     return f"fort_internal_wide{symbol.id}"
 
 
-# The C operators of the Fortran ones that C spells differently.
+# The C operators of the Fortran ones that C spells differently, and the binary operators of C++ code.
 C_OPERATORS = {".and.": "&&", ".or.": "||", ".eqv.": "==", ".neqv.": "!=", "/=": "!=", ".eq.": "==", ".ne.": "!=",
                ".lt.": "<", ".le.": "<=", ".gt.": ">", ".ge.": ">="}
+_C_BINARY = frozenset({"+", "-", "*", "/", "<", ">", "<=", ">=", "==", "!=", "&&", "||"})
+
+
+def _wide_literal(value: str) -> str:
+    """An INTEGER literal as a ``long long``. Signed literals can occur in manually constructed IR: parentheses keep
+    a surrounding unary minus from becoming C++ decrement."""
+    number = integer_literal(value)
+    return f"({number}LL)" if number < 0 else f"{number}LL"
 
 
 def render_wide_condition(expression: Expr) -> str:
     """Render an integer/boolean assumption expression with 64-bit signed arithmetic to avoid 32-bit overflow."""
     if isinstance(expression, Literal):
         if expression.dtype is ScalarType.INTEGER:
-            value = integer_literal(expression.value)
-            return f"({value}LL)" if value < 0 else f"{value}LL"
+            return _wide_literal(expression.value)
         return render_expression(expression)
     if isinstance(expression, (Reference, Size, ArrayAccess)):
         return f"static_cast<long long>({render_expression(expression)})"
@@ -82,7 +89,7 @@ def render_wide_condition(expression: Expr) -> str:
         return f"({operator}({render_wide_condition(expression.operand)}))"
     if isinstance(expression, Binary):
         operator = C_OPERATORS.get(expression.operator, expression.operator)
-        if operator in {"&&", "||", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/"}:
+        if operator in _C_BINARY:
             return f"({render_wide_condition(expression.left)} {operator} {render_wide_condition(expression.right)})"
     return f"static_cast<long long>({render_expression(expression)})"
 
@@ -99,7 +106,9 @@ def query_expression(expression: Expr) -> str:
         return f"({expression.operator}{query_expression(expression.operand)})"
     if isinstance(expression, Binary):
         left, right = query_expression(expression.left), query_expression(expression.right)
-        return f"offload::quotient({left}, {right})" if expression.operator == "/" else f"({left} {expression.operator} {right})"
+        if expression.operator == "/":
+            return f"offload::quotient({left}, {right})"
+        return f"({left} {expression.operator} {right})"
     if isinstance(expression, IntrinsicCall) and expression.name.lower() in {"min", "max"}:
         name = "offload::least" if expression.name.lower() == "min" else "offload::greatest"
         return f"{name}({{{', '.join(query_expression(v) for v in expression.arguments)}}})"
@@ -109,10 +118,7 @@ def query_expression(expression: Expr) -> str:
 def _wide_expression(expression: Expr, addressing: RegionAddressing) -> str:
     """Render a proved subscript in one signed wide type, preserving its tree."""
     if isinstance(expression, Literal) and expression.dtype is ScalarType.INTEGER:
-        value = integer_literal(expression.value)
-        # Signed literals can occur in manually constructed IR. Parentheses
-        # prevent a surrounding unary minus from becoming C++ decrement.
-        return f"({value}LL)" if value < 0 else f"{value}LL"
+        return _wide_literal(expression.value)
     if isinstance(expression, Reference) and expression.symbol in addressing.wide_iterators:
         return wide_iterator_name(expression.symbol)
     if isinstance(expression, (Reference, Size, ArrayAccess)):
@@ -193,14 +199,13 @@ def render_expression(expression: Expr, *, addressing: RegionAddressing | None =
         return f"({operator}({render_expression(expression.operand, addressing=addressing)}))"
     if isinstance(expression, Binary):
         operator = C_OPERATORS.get(expression.operator, expression.operator)
-        if operator not in {"+", "-", "*", "/", "<", ">", "<=", ">=", "==", "!=", "&&", "||"}:
+        if operator not in _C_BINARY:
             raise CompilationError(f"unsupported emission operator: {expression.operator}")
-        if (operator == "/" and referenced_symbols(expression.right)
-                and expression_type(expression, None) in {ScalarType.REAL, ScalarType.REAL32}):
-            left = render_expression(expression.left, addressing=addressing)
-            right = render_expression(expression.right, addressing=addressing)
-            return f"::generated_kernels::numeric::divide({left}, {right})"
-        return f"({render_expression(expression.left, addressing=addressing)} {operator} {render_expression(expression.right, addressing=addressing)})"
+        divide = (operator == "/" and referenced_symbols(expression.right)
+                  and expression_type(expression, None) in {ScalarType.REAL, ScalarType.REAL32})
+        left = render_expression(expression.left, addressing=addressing)
+        right = render_expression(expression.right, addressing=addressing)
+        return f"::generated_kernels::numeric::divide({left}, {right})" if divide else f"({left} {operator} {right})"
     raise CompilationError(f"unsupported IR expression: {type(expression).__name__}")
 
 

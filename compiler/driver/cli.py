@@ -28,63 +28,33 @@ def _parse_args() -> argparse.Namespace:
         prog="python -m compiler",
         description="Generate CUDA / C++ / Fortran code from a Fortran stencil kernel.",
     )
-    parser.add_argument(
-        "--input",
-        "-i",
-        metavar="FILE",
-        help="Input Fortran source file.",
-    )
-    parser.add_argument(
-        "--kernel",
-        "-k",
-        metavar="NAME",
-        help="Entry subroutine name or module::name (case-insensitive); required unless listing candidates.",
-    )
-    parser.add_argument(
-        "--list-candidates",
-        action="store_true",
-        help="Check every module subroutine and report generation eligibility without writing outputs.",
-    )
+    parser.add_argument("--input", "-i", metavar="FILE", help="Input Fortran source file.")
+    parser.add_argument("--kernel", "-k", metavar="NAME",
+                        help="Entry subroutine name or module::name (case-insensitive); required unless listing "
+                             "candidates.")
+    parser.add_argument("--list-candidates", action="store_true",
+                        help="Check every module subroutine and report generation eligibility without writing outputs.")
     parser.add_argument("--emit-scoped-runtime", action="store_true",
                         help="Emit the versioned common memory runtime and build manifest; no input required.")
-    parser.add_argument(
-        "--json", action="store_true", help="Print candidate eligibility or generation results as JSON."
-    )
-    parser.add_argument(
-        "--output-dir",
-        "-o",
-        default=".",
-        metavar="DIR",
-        help="Directory for all generated output files (default: current directory).",
-    )
-    parser.add_argument(
-        "--common-header",
-        default="common_functions.cuh",
-        metavar="FILE",
-        help="Common functions header output filename (default: common_functions.cuh).",
-    )
-    parser.add_argument(
-        "--opt-level",
-        type=int,
-        choices=(0, 1),
-        default=1,
-        help="Optimization level: 0 retains source passes; 1 enables checked scalar motion, fusion, and addressing (default).",
-    )
-    parser.add_argument(
-        "--schedule", choices=("source", "auto"), help="Axis policy (default: auto at level 1, source at 0)."
-    )
-    parser.add_argument(
-        "--indexing",
-        choices=("source", "auto"),
-        help="Array addressing: source INTEGER arithmetic or proved wide indices (default: auto at level 1, source at 0).",
-    )
-    parser.add_argument(
-        "--verbose",
-        "-v",
-        action="store_true",
-        help="Print normalized IR, transformations, schedules, addressing proofs, ordered regions, legality, and memory operations.",
-    )
-    parser.add_argument("--host-threads", type=int, default=4, help="Total host-thread budget, including GPU coordination.")
+    parser.add_argument("--json", action="store_true",
+                        help="Print candidate eligibility or generation results as JSON.")
+    parser.add_argument("--output-dir", "-o", default=".", metavar="DIR",
+                        help="Directory for all generated output files (default: current directory).")
+    parser.add_argument("--common-header", default="common_functions.cuh", metavar="FILE",
+                        help="Common functions header output filename (default: common_functions.cuh).")
+    parser.add_argument("--opt-level", type=int, choices=(0, 1), default=1,
+                        help="Optimization level: 0 retains source passes; 1 enables checked scalar motion, fusion, "
+                             "and addressing (default).")
+    parser.add_argument("--schedule", choices=("source", "auto"),
+                        help="Axis policy (default: auto at level 1, source at 0).")
+    parser.add_argument("--indexing", choices=("source", "auto"),
+                        help="Array addressing: source INTEGER arithmetic or proved wide indices (default: auto at "
+                             "level 1, source at 0).")
+    parser.add_argument("--verbose", "-v", action="store_true",
+                        help="Print normalized IR, transformations, schedules, addressing proofs, ordered regions, "
+                             "legality, and memory operations.")
+    parser.add_argument("--host-threads", type=int, default=4,
+                        help="Total host-thread budget, including GPU coordination.")
     args = parser.parse_args()
     if args.emit_scoped_runtime:
         if args.input or args.kernel or args.list_candidates:

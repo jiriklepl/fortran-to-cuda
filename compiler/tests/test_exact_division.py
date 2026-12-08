@@ -44,6 +44,8 @@ def test_cuda_exact_division_matches_original_bits_across_exponents_and_special_
 #include <cstring>
 #include <vector>
 #include <cstdio>
+#define CUCH(call) do { const cudaError_t status = (call); if (status != cudaSuccess) { \
+    std::fprintf(stderr, "%s: %s\n", #call, cudaGetErrorString(status)); std::exit(EXIT_FAILURE); } } while (0)
 template<class T> __global__ void evaluate(const T* a,const T* b,T* reference,T* candidate,int n) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<n) {

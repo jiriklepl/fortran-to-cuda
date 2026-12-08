@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from compiler.emission.common.abi import abi_arguments
 from compiler.emission.common.c_family import cpp_declaration, cpp_type, indent
-from compiler.emission.common.loops import mapped_coordinates, mapped_snapshots, sequential_block
+from compiler.emission.common.loops import mapped_coordinates, sequential_block
 from compiler.emission.common.names import device_name, extent_name, lower_name, ordinal_name, stride_name
-from compiler.emission.common.schedules import checked_product, region_schedule
+from compiler.emission.common.schedules import region_schedule
 from compiler.emission.common.symbols import region_symbols
 
 if TYPE_CHECKING:
@@ -179,45 +179,28 @@ def generate_group_kernel(regions: Sequence[ParallelRegion]) -> list[str]:
     return lines
 
 
-def launch_bounds(region: ParallelRegion) -> list[str]:
-    """Capture protected bounds and checked work dimensions in source order."""
+def generate_launch(region: ParallelRegion, *, stream: str, error_check: str, launch_record: str) -> list[str]:
+    """Launch the region's kernel on ``stream`` for the ``fort_internal_total`` points its bounds count; then
+    ``error_check`` and ``launch_record``."""
     schedule = region_schedule(region)
-    lines = mapped_snapshots(region)
-    total_factors = tuple(extent_name(axis) for axis in schedule.axis_order)
-    lines.extend(checked_product("fort_internal_total", total_factors))
-    return lines
-
-
-def generate_launch(
-    region: ParallelRegion, *, stream: str | None = None,
-    prepared_bounds: bool = False, error_check: str | None = None, launch_record: str | None = None,
-) -> list[str]:
-    schedule = region_schedule(region)
-    lines = ["{", f"    // Scheduled parallel region {region.id}."]
-    if not prepared_bounds:
-        lines.extend(indent(launch_bounds(region)))
     blocks = needed_blocks("fort_internal_total", "fort_internal_threads")
-    lines.extend(
-        [
-            "    if (fort_internal_total > 0) {",
-            f"        constexpr unsigned int fort_internal_threads = {schedule.cuda_threads};",
-            f"        const std::size_t fort_internal_needed_blocks = {blocks};",
-            "        const unsigned int fort_internal_blocks = static_cast<unsigned int>(",
-            f"            {grid_blocks('fort_internal_needed_blocks')});",
-        ]
-    )
     arguments = [argument.value for argument in kernel_arguments(region)]
-    configuration = "fort_internal_blocks, fort_internal_threads" + (f", 0, {stream}" if stream else "")
-    lines.append(f"            {kernel_name(region)}<<<{configuration}>>>(")
-    lines.extend(
-        indent([argument + ("," if index < len(arguments) - 1 else "") for index, argument in enumerate(arguments)], 4)
-    )
-    lines.append("            );")
-    lines.append("        " + (error_check or "CUCH(cudaGetLastError());"))
-    if launch_record:
-        lines.append("        " + launch_record)
-    lines.extend(["    }", "}"])
-    return lines
+    return [
+        "{",
+        f"    // Scheduled parallel region {region.id}.",
+        "    if (fort_internal_total > 0) {",
+        f"        constexpr unsigned int fort_internal_threads = {schedule.cuda_threads};",
+        f"        const std::size_t fort_internal_needed_blocks = {blocks};",
+        "        const unsigned int fort_internal_blocks = static_cast<unsigned int>(",
+        f"            {grid_blocks('fort_internal_needed_blocks')});",
+        f"            {kernel_name(region)}<<<fort_internal_blocks, fort_internal_threads, 0, {stream}>>>(",
+        *indent([argument + ("," if index < len(arguments) - 1 else "") for index, argument in enumerate(arguments)], 4),
+        "            );",
+        "        " + error_check,
+        "        " + launch_record,
+        "    }",
+        "}",
+    ]
 
 
 def generate_cpu_worker(region: ParallelRegion, signature: str, name: str) -> list[str]:

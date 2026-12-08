@@ -155,6 +155,23 @@ class _Arguments:
         ]
 
 
+def _kernel_descriptor(kernel: str, function: str, *, blocks: str, points: str, threads: int, parameters: str,
+                       count: int) -> list[str]:
+    """Fill the launch descriptor ``kernel``: ``function`` with the ``count`` arguments of ``parameters``, on
+    enough blocks of ``threads`` threads for ``points`` points, counted in ``blocks``."""
+    return [
+        f"{kernel}.version = FORT_SCOPE_GRAPH_ABI_VERSION;",
+        f"{kernel}.function = reinterpret_cast<const void *>({function});",
+        f"const std::size_t {blocks} = {needed_blocks(points, threads)};",
+        f"{kernel}.grid[0] = static_cast<unsigned int>({grid_blocks(blocks)});",
+        f"{kernel}.grid[1] = {kernel}.grid[2] = 1;",
+        f"{kernel}.block[0] = {threads};",
+        f"{kernel}.block[1] = {kernel}.block[2] = 1;",
+        f"{kernel}.arguments = {parameters};",
+        f"{kernel}.argument_count = {count};",
+    ]
+
+
 def _attempt(
     attempt: Sequence[str], *, condition: str, accepted: Sequence[str], fallback: Sequence[str], queued_flag: bool
 ) -> list[str]:
@@ -206,7 +223,6 @@ def generate_queued_task(
     """
     prefix = "fort_graph_0"
     arguments = kernel_arguments(region)
-    schedule = region_schedule(region)
     values = _Arguments(arrays)
     code = [
         "if (fort_internal_total) {",
@@ -215,15 +231,9 @@ def generate_queued_task(
         f"    auto &{prefix}_task = fort_graph_tasks[fort_graph_count++];",
         f"    {prefix}_task.bindings = {prefix}_bindings;",
         f"    {prefix}_task.binding_count = {prefix}_binding_count;",
-        f"    {prefix}_task.kernel.version = FORT_SCOPE_GRAPH_ABI_VERSION;",
-        f"    {prefix}_task.kernel.function = reinterpret_cast<const void *>({kernel_name(region)});",
-        f"    const std::size_t {prefix}_blocks = {needed_blocks('fort_internal_total', schedule.cuda_threads)};",
-        f"    {prefix}_task.kernel.grid[0] = static_cast<unsigned int>({grid_blocks(prefix + '_blocks')});",
-        f"    {prefix}_task.kernel.grid[1] = {prefix}_task.kernel.grid[2] = 1;",
-        f"    {prefix}_task.kernel.block[0] = {schedule.cuda_threads};",
-        f"    {prefix}_task.kernel.block[1] = {prefix}_task.kernel.block[2] = 1;",
-        f"    {prefix}_task.kernel.arguments = {prefix}_parameters;",
-        f"    {prefix}_task.kernel.argument_count = {len(arguments)};",
+        *indent(_kernel_descriptor(f"{prefix}_task.kernel", kernel_name(region), blocks=f"{prefix}_blocks",
+                                   points="fort_internal_total", threads=region_schedule(region).cuda_threads,
+                                   parameters=f"{prefix}_parameters", count=len(arguments))),
         *indent(values.assign(prefix, arguments)),
     ]
     attempt = [
@@ -298,16 +308,10 @@ def generate_merged_launch(
         "const std::size_t fort_graph_argument_sizes[] = {"
         + ", ".join(f"sizeof({value})" for value in all_arguments) + "};",
         "fort_scope_kernel_v1 fort_graph_kernel{};",
-        "fort_graph_kernel.version = FORT_SCOPE_GRAPH_ABI_VERSION;",
-        f"fort_graph_kernel.function = reinterpret_cast<const void *>({group_kernel_name(regions)});",
         # Every thread strides through each member, so the largest member sizes the grid.
-        f"const std::size_t fort_graph_blocks = {needed_blocks('fort_graph_points', block)};",
-        f"fort_graph_kernel.grid[0] = static_cast<unsigned int>({grid_blocks('fort_graph_blocks')});",
-        "fort_graph_kernel.grid[1] = fort_graph_kernel.grid[2] = 1;",
-        f"fort_graph_kernel.block[0] = {block};",
-        "fort_graph_kernel.block[1] = fort_graph_kernel.block[2] = 1;",
-        "fort_graph_kernel.arguments = fort_graph_parameters;",
-        f"fort_graph_kernel.argument_count = {len(all_arguments)};",
+        *_kernel_descriptor("fort_graph_kernel", group_kernel_name(regions), blocks="fort_graph_blocks",
+                            points="fort_graph_points", threads=block, parameters="fort_graph_parameters",
+                            count=len(all_arguments)),
         f"FORT_SHARED_CHECK(fort_scope_graph_enqueue_members_v1(fort_context, {group_key}ULL, &fort_graph_kernel, "
         "fort_graph_argument_sizes, fort_graph_members, fort_graph_count));",
         "fort_graph_queued = true;",
