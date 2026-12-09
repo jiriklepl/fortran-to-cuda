@@ -57,6 +57,9 @@ struct UploadReader {
     Region sections;
     std::shared_ptr<Completion> completion;
 };
+struct AccessState {
+    Region initialized, host_current, device_current;
+};
 struct Buffer {
     fort_buffer_t handle;
     uint64_t identity, generation;
@@ -67,21 +70,56 @@ struct Buffer {
     std::vector<size_t> extents, strides;
     std::vector<int64_t> lower;
     Region initialized, host_current, device_current;
+    // The queue's part of the buffer: the bindings it holds for it, how many of them change its coherence
+    // state, and the state once all of them have run. `after` is worked out when a binding first needs it and
+    // again only after the buffer itself changed.
+    size_t queued = 0, queued_changes = 0;
+    AccessState after;
+    bool after_fresh = false;
+    // Every element is defined and current on the device: device work then changes the state only by
+    // writing where the host has a current copy too.
+    bool device_whole = false;
+    // Its place among the resources of the submission that is being prepared.
+    uint64_t submission = 0;
+    size_t resource = 0;
+    // The last request for device storage that named it.
+    uint64_t reservation = 0;
     Region unfenced_uploads;
     std::vector<UploadReader> upload_readers;
     std::optional<Prepared> prepared;
     Box full() const { return {Coordinates(extents.size()), Coordinates(extents)}; }
 };
+// The coherence state of the buffer changed: what was worked out from it no longer holds.
+void changed(Buffer &b) {
+    const Box all = b.full();
+    const auto whole = [&](const Region &region) {
+        return region.size()==1 && region[0].lo==all.lo && region[0].hi==all.hi;
+    };
+    b.after_fresh = false;
+    b.device_whole = whole(b.initialized) && whole(b.device_current);
+}
+// Device work with these effects leaves the coherence state of the buffer as it is.
+bool keeps_state(Buffer &b, const Effects &e) {
+    if (b.device_whole && (e.writes.empty() || b.host_current.empty())) return true;
+    return device_effects_keep_state(b,e);
+}
 struct QueuedBinding {
     fort_buffer_t buffer;
     std::shared_ptr<const Effects> effects;
+    // The buffer: it stays where it is while work is queued for it.
+    Buffer *resource = nullptr;
+    // It changed the coherence state its buffer had after the work queued before it.
+    bool changes = false;
 };
 struct BoundEffects { fort_buffer_t buffer; Effects effects; };
-// The bindings of the members of one launch, and what they come to for each buffer. The lists are kept, so
-// that a list at the same address is the same list.
-struct UnitedEffects {
-    std::vector<QueuedBinding> members;
+// What a launch does to its buffers: the effects of its members, united by buffer. An entry comes with the same
+// bindings call after call, so this is worked out once for each list of them: `key` holds the words of the
+// list (see launch_plan).
+struct LaunchPlan {
+    std::vector<size_t> key;
     std::vector<QueuedBinding> bindings;
+    // One bit per buffer handle, modulo 64: tasks with disjoint sets share no buffer.
+    uint64_t buffers = 0;
 };
 struct QueuedTask {
     uint64_t key;
@@ -159,15 +197,12 @@ struct Context {
     fort_scope_completion_stats_v1 completion_stats{};
     fort_scope_graph_queue_stats_v1 queue_stats{};
     fort_scope_residency_stats_v1 residency_stats{};
-    uint64_t residency_clock = 0;
+    uint64_t residency_clock = 0, submissions_prepared = 0, reservations = 0;
     std::vector<std::unique_ptr<QueuedTask>> commands;
     // Device threads of the queued launches, and how many the queue holds back at most. A queue saves
     // host time per launch, but the device waits for what is held back: once that is more than a
     // moment of device work it is submitted. Zero holds back any amount.
     uint64_t queued_work = 0, queue_work_limit = uint64_t{1} << 18;
-    // The state each buffer will have once the queued commands have run. An
-    // entry is rebuilt on demand, from the commands that touch its buffer.
-    struct VirtualBuffer { uint64_t epoch; Buffer state; };
     // Section lists repeat from one call of an entry to the next. Parsing
     // normalizes them with the region algebra, so each distinct list of each
     // array shape is parsed once.
@@ -175,11 +210,9 @@ struct Context {
     std::unordered_map<uint64_t,std::vector<ParsedAccess>> parsed_accesses;
     size_t parsed_access_count = 0;
     std::vector<size_t> parsed_access_key;
-    // What the members of a launch do to their buffers together, by the lists the members came with.
-    std::unordered_map<uint64_t,std::vector<UnitedEffects>> united_effects;
-    size_t united_effect_count = 0;
-    std::unordered_map<fort_buffer_t,VirtualBuffer> virtual_buffers;
-    uint64_t virtual_epoch = 1, virtual_checked = 0;
+    std::unordered_map<uint64_t,std::vector<LaunchPlan>> launch_plans;
+    size_t launch_plan_count = 0;
+    std::vector<size_t> launch_plan_key;
     std::vector<Buffer *> unfenced_upload_buffers;
     std::deque<std::shared_ptr<Completion>> completions;
     std::weak_ptr<Completion> tail_completion;
@@ -190,8 +223,6 @@ struct Context {
     cudaMemPool_t pool = nullptr;
 #endif
 };
-enum class Change { None, State };
-void invalidate(Context &c, Change change) noexcept;
 void drain_accesses(Context &c,const fort_scope_plan_binding *bindings,size_t count);
 void drain_resources(Context &c,const fort_buffer_t *buffers,size_t count);
 void flush_commands(Context &c,const std::vector<bool> *selected=nullptr,bool conflict=false);
@@ -604,33 +635,37 @@ Effects effects(const Buffer &b, const fort_scope_access *access) {
     require(difference(e.overwrites, e.writes, budget).empty(), FORT_SCOPE_ARGUMENT, "must-overwrite exceeds may-write sections");
     return e;
 }
+// Append the words of an access to an array of this rank: equal words, equal access. False for a list that
+// cannot be read as words: it takes the parser's own diagnostics.
+bool access_words(std::vector<size_t> &key, size_t rank, const fort_scope_access *access) {
+    if (!access || (access->flags & ~7U)) return false;
+    key.push_back(access->flags);
+    const std::pair<const fort_scope_section *,size_t> lists[] = {
+        {access->reads,access->read_count},{access->writes,access->write_count},
+        {access->overwrites,access->overwrite_count}};
+    for (const auto &list : lists) {
+        if (list.second > rectangle_limit || (list.second && !list.first)) return false;
+        key.push_back(list.second);
+        for (size_t i=0; i<list.second; ++i) {
+            if (!list.first[i].lower || !list.first[i].upper) return false;
+            key.insert(key.end(),list.first[i].lower,list.first[i].lower+rank);
+            key.insert(key.end(),list.first[i].upper,list.first[i].upper+rank);
+        }
+    }
+    return true;
+}
+uint64_t hash_words(const std::vector<size_t> &key) noexcept {
+    uint64_t hash = 1469598103934665603ULL;
+    for (const auto word : key) hash = (hash^word)*1099511628211ULL;
+    return hash;
+}
 std::shared_ptr<const Effects> parsed_effects(Context &c, const Buffer &b, const fort_scope_access *access) {
     auto &key = c.parsed_access_key;
     key.clear();
-    // A list that cannot be read as a key takes the parser's own diagnostics.
-    bool readable = access && !(access->flags & ~7U);
-    if (readable) {
-        key.push_back(b.extents.size());
-        key.insert(key.end(),b.extents.begin(),b.extents.end());
-        key.push_back(access->flags);
-        const std::pair<const fort_scope_section *,size_t> lists[] = {
-            {access->reads,access->read_count},{access->writes,access->write_count},
-            {access->overwrites,access->overwrite_count}};
-        for (const auto &list : lists) {
-            readable = readable && list.second <= rectangle_limit && (!list.second || list.first);
-            if (!readable) break;
-            key.push_back(list.second);
-            for (size_t i=0; i<list.second && readable; ++i) {
-                readable = list.first[i].lower && list.first[i].upper;
-                if (!readable) break;
-                key.insert(key.end(),list.first[i].lower,list.first[i].lower+b.extents.size());
-                key.insert(key.end(),list.first[i].upper,list.first[i].upper+b.extents.size());
-            }
-        }
-    }
-    if (!readable) return std::make_shared<const Effects>(effects(b,access));
-    uint64_t hash = 1469598103934665603ULL;
-    for (const auto word : key) hash = (hash^word)*1099511628211ULL;
+    key.push_back(b.extents.size());
+    key.insert(key.end(),b.extents.begin(),b.extents.end());
+    if (!access_words(key,b.extents.size(),access)) return std::make_shared<const Effects>(effects(b,access));
+    const uint64_t hash = hash_words(key);
     auto &bucket = c.parsed_accesses[hash];
     for (const auto &entry : bucket) if (entry.key == key) return entry.effects;
     auto parsed = std::make_shared<const Effects>(effects(b,access));
@@ -651,6 +686,7 @@ void reconcile(Context &c, Buffer &b, bool device) {
     if (!device) wait(c);
     auto &chosen = device ? b.device_current : b.host_current;
     chosen = physical;
+    changed(b);
     ++c.stats.reconciliations;
     trace(c, device ? "reconcile_device" : "reconcile_host", &b);
 }
@@ -663,13 +699,11 @@ void ensure_physical(Context &c, Buffer &b, const Region &requested, bool device
         auto updated = unite(chosen, missing, budget);
         copy_region(c, b, missing, device);
         chosen = std::move(updated);
+        changed(b);
     } catch (const Fragmented &) {
         reconcile(c, b, device);
     }
 }
-struct AccessState {
-    Region initialized, host_current, device_current;
-};
 struct AccessPreparation {
     Buffer *resource;
     AccessState state;
@@ -783,6 +817,7 @@ void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepa
         auto &b = *item.resource;
         b.host_current = std::move(item.state.host_current);
         b.device_current = std::move(item.state.device_current);
+        changed(b);
         b.prepared = std::move(item.prepared);
         if (item.reconciled) {
             ++c.stats.reconciliations;
@@ -866,11 +901,13 @@ void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels
                    const fort_scoped::graphs::ArgumentValues *const *values) {
     struct Resource {
         Buffer *actual;
-        AccessState state;
+        // What the steps so far make of the buffer's state: none while they change nothing.
+        std::optional<AccessState> state;
         std::vector<Region> uploads;
         size_t reconciliations = 0;
     };
     std::vector<Resource> resources;
+    const uint64_t submission = ++c.submissions_prepared;
     // Each step sees preceding writes, but none of those definitions become
     // externally visible before the entire group has been submitted safely.
     for (size_t i=0; i<count; ++i) {
@@ -879,28 +916,28 @@ void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels
             const auto handle = task_bindings[j].buffer;
             for (size_t k=0; k<j; ++k)
                 require(task_bindings[k].buffer != handle,FORT_SCOPE_ALIAS,"graph task repeats a canonical buffer");
-            auto found = std::find_if(resources.begin(),resources.end(),[&](const Resource &resource) {
-                return resource.actual->handle == handle;
-            });
-            if (found == resources.end()) {
-                auto &b = buffer(c,handle);
+            auto &b = *task_bindings[j].resource;
+            if (b.submission != submission) {
                 require(!b.prepared,FORT_SCOPE_STATE,"graph resource access already prepared");
-                resources.push_back({&b,{b.initialized,b.host_current,b.device_current},{},0});
-                found = resources.end()-1;
+                b.submission = submission; b.resource = resources.size();
+                resources.push_back({&b,std::nullopt,{},0});
             }
-            auto &resource = *found;
+            auto &resource = resources[b.resource];
             const Effects &e = *task_bindings[j].effects;
-            if (device_effects_keep_state(resource.state,e)) continue;
-            auto prepared = prepare_state(resource.actual,resource.state,e,true);
+            if (resource.state ? device_effects_keep_state(*resource.state,e) : keeps_state(b,e)) continue;
+            if (!resource.state)
+                resource.state.emplace(AccessState{resource.actual->initialized,resource.actual->host_current,
+                                                   resource.actual->device_current});
+            auto prepared = prepare_state(resource.actual,*resource.state,e,true);
             for (auto &parts : prepared.copies) {
                 Budget budget;
                 require(difference(parts,resource.actual->host_current,budget).empty(),FORT_SCOPE_STATE,
                         "graph external requirement has no current host source");
                 resource.uploads.push_back(std::move(parts));
             }
-            resource.state.initialized = std::move(prepared.prepared.initialized);
-            resource.state.device_current = std::move(prepared.prepared.current);
-            resource.state.host_current = std::move(prepared.prepared.opposite);
+            resource.state->initialized = std::move(prepared.prepared.initialized);
+            resource.state->device_current = std::move(prepared.prepared.current);
+            resource.state->host_current = std::move(prepared.prepared.opposite);
             if (prepared.reconciled) ++resource.reconciliations;
         }
     }
@@ -920,64 +957,66 @@ void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels
     submit_graph(c,key,kernels,count,positions,values);
     for (auto &resource : resources) {
         auto &b = *resource.actual;
-        b.initialized = std::move(resource.state.initialized);
-        b.host_current = std::move(resource.state.host_current);
-        b.device_current = std::move(resource.state.device_current);
+        if (resource.state) {
+            b.initialized = std::move(resource.state->initialized);
+            b.host_current = std::move(resource.state->host_current);
+            b.device_current = std::move(resource.state->device_current);
+            changed(b);
+        }
         c.stats.reconciliations += resource.reconciliations;
         trace(c,"device_commit",&b);
     }
 #endif
 }
-void apply_queued(Buffer &state,const QueuedBinding &binding) {
+void apply_queued(AccessState &state,const QueuedBinding &binding) {
     if (device_effects_keep_state(state,*binding.effects)) return;
-    auto prepared=prepare_state(&state,state,*binding.effects,true);
+    auto prepared=prepare_state(nullptr,state,*binding.effects,true);
     state.initialized=std::move(prepared.prepared.initialized);
     state.device_current=std::move(prepared.prepared.current);
     state.host_current=std::move(prepared.prepared.opposite);
 }
-void forget_virtual(Context &c) noexcept {
-    ++c.virtual_epoch;
-}
-// A queued command never coexists with an unfinished access to its buffers.
-void refresh_virtual(Context &c) {
-    if (c.virtual_checked==c.virtual_epoch) return;
-    for (const auto &task : c.commands) for (const auto &binding : task->bindings)
-        require(!buffer(c,binding.buffer).prepared,FORT_SCOPE_STATE,"queued resource already prepared");
-    c.virtual_checked=c.virtual_epoch;
-}
-// The state of one buffer after the queued commands, or nullptr when none of
-// them touches it and `create` is false.
-Buffer *virtual_state(Context &c,fort_buffer_t handle,bool create=false) {
-    auto found=c.virtual_buffers.find(handle);
-    if (found!=c.virtual_buffers.end() && found->second.epoch==c.virtual_epoch) return &found->second.state;
-    const auto touches=[&](const std::unique_ptr<QueuedTask> &task) {
-        return (task->buffers&buffer_bit(handle)) &&
-            std::any_of(task->bindings.begin(),task->bindings.end(),[&](const QueuedBinding &binding) {
-                return binding.buffer==handle;
-            });
-    };
-    if (!create && std::none_of(c.commands.begin(),c.commands.end(),touches)) return nullptr;
-    const auto &actual=buffer(c,handle);
-    require(!actual.prepared,FORT_SCOPE_STATE,"queued resource already prepared");
-    // A stale entry is overwritten in place, which reuses its storage. It has
-    // no valid epoch until every queued effect has been applied.
-    if (found==c.virtual_buffers.end()) found=c.virtual_buffers.emplace(handle,Context::VirtualBuffer{0,actual}).first;
-    else { found->second.epoch=0; found->second.state=actual; }
-    auto &state=found->second.state;
-    const uint64_t bit=buffer_bit(handle);
+// The state the buffer has once the work queued for it has run.
+AccessState &after_queue(Context &c,Buffer &b) {
+    if (b.after_fresh) return b.after;
+    // Assigned in place, which reuses the storage of the regions.
+    b.after.initialized=b.initialized; b.after.host_current=b.host_current; b.after.device_current=b.device_current;
+    const uint64_t bit=buffer_bit(b.handle);
     for (const auto &task : c.commands) if (task->buffers&bit)
-        for (const auto &binding : task->bindings) if (binding.buffer==handle) apply_queued(state,binding);
-    found->second.epoch=c.virtual_epoch;
-    return &state;
+        for (const auto &binding : task->bindings) if (binding.buffer==b.handle) apply_queued(b.after,binding);
+    b.after_fresh=true;
+    return b.after;
 }
-// A buffer that is gone, with what the queue kept of its state.
+// The queue takes the task: each buffer's state after the queue now includes it. Work that changes nothing of
+// a buffer no queued work changes either is not simulated at all: resident arrays are in that state between
+// host accesses. A task that cannot be taken leaves no trace.
+void apply_queued(Context &c,QueuedTask &task) {
+    size_t taken=0;
+    try {
+        for (auto &binding : task.bindings) {
+            auto &b=*binding.resource;
+            binding.changes=b.queued_changes ? !device_effects_keep_state(after_queue(c,b),*binding.effects)
+                                             : !keeps_state(b,*binding.effects);
+            if (binding.changes) apply_queued(after_queue(c,b),binding);
+            ++b.queued; b.queued_changes+=binding.changes; ++taken;
+        }
+    } catch (...) {
+        for (size_t i=0; i<taken; ++i) {
+            auto &b=*task.bindings[i].resource;
+            --b.queued; b.queued_changes-=task.bindings[i].changes; b.after_fresh=false;
+        }
+        throw;
+    }
+}
+// The queue gives up the task: submitted, withdrawn or cancelled.
+void unqueue(const QueuedTask &task) noexcept {
+    for (const auto &binding : task.bindings) {
+        auto &b=*binding.resource;
+        --b.queued; b.queued_changes-=binding.changes; b.after_fresh=false;
+    }
+}
 void forget_buffer(Context &c,fort_buffer_t handle) {
     c.identities.erase(buffer(c,handle).identity);
-    c.virtual_buffers.erase(handle);
     c.buffers.erase(handle);
-}
-void apply_queued(Context &c,const QueuedTask &task) {
-    for (const auto &binding : task.bindings) apply_queued(*virtual_state(c,binding.buffer,true),binding);
 }
 bool conflicts(const Effects &earlier,const Effects &later) {
     return overlaps(earlier.writes,later.reads) || overlaps(earlier.writes,later.writes) ||
@@ -1014,7 +1053,8 @@ void flush_commands(Context &c,const std::vector<bool> *selected,bool conflict) 
     // Diagnostic allocation failure loses attribution, never numerical work.
     execute_graph(c,key?key:1,kernels.data(),tasks.data(),tasks.size(),{positions.get(),&unknown},values.data());
     // No numerical work is replayable once submit has succeeded. Remove it
-    // before any later source operation can query virtual definitions.
+    // before any later source operation can ask for the state after the queue.
+    for (const auto *task : tasks) unqueue(*task);
     if (!selected) c.commands.clear();
     else {
         size_t index=0;
@@ -1031,7 +1071,6 @@ void flush_commands(Context &c,const std::vector<bool> *selected,bool conflict) 
         const auto work=launch_work(command->kernel);
         c.queued_work=work>std::numeric_limits<uint64_t>::max()-c.queued_work ? std::numeric_limits<uint64_t>::max() : c.queued_work+work;
     }
-    invalidate(c,Change::State);
     trace(c,"queue_flush",nullptr,tasks.size());
 }
 // Submit the selected queued commands and their dependency ancestors, in their original relative order.
@@ -1074,10 +1113,60 @@ void drain_resources(Context &c,const fort_buffer_t *handles,size_t count) {
             for (size_t k=0; k<count; ++k) if (queued.buffer==handles[k]) selected[i]=true;
     flush_with_ancestors(c,selected);
 }
-// A queued launch runs its members concurrently: each member is a part of the
-// kernel with its own effects. The launch is accepted only when no member
-// depends on another, judged on the actual sections, and then carries the
-// union of their effects. One member is the ordinary single task.
+// What the members of a launch come to for each buffer. Each member is a part of the kernel with its own
+// effects; the launch is accepted only when no member depends on another, judged on the actual sections, and
+// then carries the union of their effects. One member is the ordinary single task.
+const LaunchPlan &launch_plan(Context &c,const fort_scope_graph_member_v1 *members,size_t member_count) {
+    auto &key=c.launch_plan_key;
+    key.clear();
+    key.push_back(member_count);
+    bool readable=true;
+    for (size_t m=0; m<member_count && readable; ++m) {
+        key.push_back(members[m].binding_count);
+        for (size_t i=0; i<members[m].binding_count && readable; ++i) {
+            const auto &binding=members[m].bindings[i];
+            // A buffer keeps its handle and its shape for as long as it is registered.
+            key.push_back(binding.buffer);
+            readable=access_words(key,buffer(c,binding.buffer).extents.size(),&binding.access);
+        }
+    }
+    const uint64_t hash=hash_words(key);
+    if (readable) {
+        const auto found=c.launch_plans.find(hash);
+        if (found!=c.launch_plans.end())
+            for (const auto &known : found->second) if (known.key==key) return known;
+    }
+    LaunchPlan plan;
+    for (size_t m=0; m<member_count; ++m) for (size_t i=0; i<members[m].binding_count; ++i) {
+        const auto &binding=members[m].bindings[i]; auto &b=buffer(c,binding.buffer);
+        for (size_t k=0; k<i; ++k)
+            require(members[m].bindings[k].buffer!=binding.buffer,FORT_SCOPE_ALIAS,"queued task repeats a canonical buffer");
+        auto parsed=parsed_effects(c,b,&binding.access);
+        plan.buffers|=buffer_bit(binding.buffer);
+        const auto shared=std::find_if(plan.bindings.begin(),plan.bindings.end(),[&](const QueuedBinding &earlier) {
+            return earlier.buffer==binding.buffer;
+        });
+        if (shared==plan.bindings.end()) { plan.bindings.push_back({binding.buffer,std::move(parsed),&b}); continue; }
+        // The same buffer under two members, including one array passed for
+        // two arguments. The caller runs such members one after another.
+        if (conflicts(*shared->effects,*parsed))
+            throw Error(FORT_SCOPE_BOUNDARY,"members of a queued launch depend on each other");
+        Budget budget;
+        shared->effects=std::make_shared<const Effects>(Effects{
+            unite(shared->effects->reads,parsed->reads,budget),
+            unite(shared->effects->writes,parsed->writes,budget),
+            unite(shared->effects->overwrites,parsed->overwrites,budget)});
+    }
+    require(readable,FORT_SCOPE_ARGUMENT,"invalid queued task effects");
+    // Plans of buffers that are gone are never asked for again: handles are not given twice.
+    if (c.launch_plan_count>=4096) { c.launch_plans.clear(); c.launch_plan_count=0; }
+    // parsed_effects used the key of its own; this one is still whole.
+    plan.key=key;
+    auto &bucket=c.launch_plans[hash];
+    bucket.push_back(std::move(plan));
+    ++c.launch_plan_count;
+    return bucket.back();
+}
 void enqueue_graph(Context &c,uint64_t key,const fort_scope_kernel_v1 &kernel,const size_t *sizes,
                    const fort_scope_graph_member_v1 *members,size_t member_count) {
     require(key && members && member_count,FORT_SCOPE_ARGUMENT,"missing queued graph task or code key");
@@ -1097,63 +1186,19 @@ void enqueue_graph(Context &c,uint64_t key,const fort_scope_kernel_v1 &kernel,co
     }
     require(owned->values.capture(kernel,sizes),FORT_SCOPE_ARGUMENT,"queued argument padding overflows size_t");
     for (size_t i=0;i<kernel.argument_count;++i) owned->arguments.push_back(owned->values.argument(i));
-    std::vector<QueuedBinding> given;
-    bool repeated=false;
-    uint64_t united_hash=1469598103934665603ULL;
-    for (size_t m=0; m<member_count; ++m) for (size_t i=0; i<members[m].binding_count; ++i) {
-        const auto &binding=members[m].bindings[i]; auto &b=buffer(c,binding.buffer);
-        for (size_t k=0; k<i; ++k)
-            require(members[m].bindings[k].buffer!=binding.buffer,FORT_SCOPE_ALIAS,"queued task repeats a canonical buffer");
+    const auto &plan=launch_plan(c,members,member_count);
+    for (const auto &binding : plan.bindings) {
+        const auto &b=*binding.resource;
         require(!b.prepared,FORT_SCOPE_STATE,"queued resource already prepared");
         require(!b.bytes || b.device,FORT_SCOPE_STATE,"reserve queued device storage before enqueue");
-        auto parsed=parsed_effects(c,b,&binding.access);
-        repeated=repeated || (owned->buffers&buffer_bit(binding.buffer));
-        owned->buffers|=buffer_bit(binding.buffer);
-        united_hash=(united_hash^binding.buffer)*1099511628211ULL;
-        united_hash=(united_hash^reinterpret_cast<uintptr_t>(parsed.get()))*1099511628211ULL;
-        given.push_back({binding.buffer,std::move(parsed)});
     }
-    const auto same=[](const std::vector<QueuedBinding> &a,const std::vector<QueuedBinding> &b) {
-        return a.size()==b.size() && std::equal(a.begin(),a.end(),b.begin(),[](const QueuedBinding &x,const QueuedBinding &y) {
-            return x.buffer==y.buffer && x.effects==y.effects;
-        });
-    };
-    const std::vector<QueuedBinding> *united=nullptr;
-    // A launch is given the same lists call after call: what its members come to is worked out once.
-    if (repeated) for (const auto &known : c.united_effects[united_hash]) if (same(known.members,given)) {
-        united=&known.bindings; break;
-    }
-    if (united) owned->bindings=*united;
-    else {
-        for (auto &binding : given) {
-            const auto shared=std::find_if(owned->bindings.begin(),owned->bindings.end(),[&](const QueuedBinding &earlier) {
-                return earlier.buffer==binding.buffer;
-            });
-            if (shared==owned->bindings.end()) { owned->bindings.push_back(binding); continue; }
-            // The same buffer under two members, including one array passed for
-            // two arguments. The caller runs such members one after another.
-            if (conflicts(*shared->effects,*binding.effects))
-                throw Error(FORT_SCOPE_BOUNDARY,"members of a queued launch depend on each other");
-            Budget budget;
-            shared->effects=std::make_shared<const Effects>(Effects{
-                unite(shared->effects->reads,binding.effects->reads,budget),
-                unite(shared->effects->writes,binding.effects->writes,budget),
-                unite(shared->effects->overwrites,binding.effects->overwrites,budget)});
-        }
-        if (repeated) {
-            if (c.united_effect_count>=1024) { c.united_effects.clear(); c.united_effect_count=0; }
-            c.united_effects[united_hash].push_back({std::move(given),owned->bindings});
-            ++c.united_effect_count;
-        }
-    }
+    owned->bindings=plan.bindings; owned->buffers=plan.buffers;
 #ifndef FORT_SCOPE_CPU_TEST
     initialize(c); // Device availability is checked before accepting work.
 #endif
-    refresh_virtual(c);
-    try {
-        apply_queued(c,*owned);
-        c.commands.push_back(std::move(owned));
-    } catch (...) { forget_virtual(c); throw; }
+    apply_queued(c,*owned);
+    try { c.commands.push_back(std::move(owned)); }
+    catch (...) { unqueue(*owned); throw; }
     c.queue_stats.pending_tasks=c.commands.size();
     const auto accepted_size=c.commands.size();
     const auto work=launch_work(kernel), held=c.queued_work;
@@ -1161,7 +1206,7 @@ void enqueue_graph(Context &c,uint64_t key,const fort_scope_kernel_v1 &kernel,co
     if (!c.queue_stats.queue_enabled || (c.queue_work_limit && c.queued_work>=c.queue_work_limit)) {
         // A launch that could not be submitted for want of a resource is not accepted either.
         const auto withdraw=[&]() {
-            c.commands.pop_back(); forget_virtual(c); c.queue_stats.pending_tasks=c.commands.size();
+            unqueue(*c.commands.back()); c.commands.pop_back(); c.queue_stats.pending_tasks=c.commands.size();
             c.queued_work=held;
         };
         try { flush_commands(c); }
@@ -1181,6 +1226,7 @@ void end(Context &c, Buffer &b, bool device) {
     b.initialized = std::move(b.prepared->initialized);
     (device ? b.device_current : b.host_current) = std::move(b.prepared->current);
     (device ? b.host_current : b.device_current) = std::move(b.prepared->opposite);
+    changed(b);
     b.prepared.reset();
     trace(c, device ? "device_commit" : "host_commit", &b);
 }
@@ -1211,12 +1257,14 @@ void reserve_devices(Context &c,const fort_buffer_t *handles,size_t count,void *
     const auto budget=field_budget(c);
     std::vector<Buffer *> requested;
     requested.reserve(count);
-    std::unordered_set<fort_buffer_t> pinned;
+    // The buffers of this request carry its number.
+    uint64_t request=++c.reservations;
     size_t footprint=0,missing=0,reused=0;
     for (size_t i=0;i<count;++i) {
         auto &b=buffer(c,handles[i]);
         require(!b.prepared,FORT_SCOPE_STATE,"storage reservation during a prepared resource access");
-        if (!pinned.insert(handles[i]).second) continue;
+        if (b.reservation==request) continue;
+        b.reservation=request;
         require(b.bytes<=budget-footprint,FORT_SCOPE_RESOURCE,"task device footprint exceeds the declared scope budget");
         footprint+=b.bytes;
         if (b.device) ++reused;
@@ -1231,6 +1279,9 @@ void reserve_devices(Context &c,const fort_buffer_t *handles,size_t count,void *
         flush_commands(c);
         ++c.residency_stats.pressure_flushes;
         available=budget-static_cast<size_t>(c.stats.allocated_bytes);
+        // The submission reserved buffers of its own.
+        request=++c.reservations;
+        for (auto *b : requested) b->reservation=request;
     }
     std::vector<Buffer *> victims;
     if (missing>available) {
@@ -1239,7 +1290,7 @@ void reserve_devices(Context &c,const fort_buffer_t *handles,size_t count,void *
         candidates.reserve(c.buffers.size());
         for (auto &entry : c.buffers) {
             auto &b=*entry.second;
-            if (b.device && !b.prepared && !pinned.count(b.handle)) {
+            if (b.device && !b.prepared && b.reservation!=request) {
                 // A readonly replica can be dropped without publication.
                 // Include physically current bytes even when their logical
                 // definition was killed: retirement must preserve storage,
@@ -1268,7 +1319,6 @@ void reserve_devices(Context &c,const fort_buffer_t *handles,size_t count,void *
         }
         require(!remaining,FORT_SCOPE_RESOURCE,"prepared resources pin the remaining device budget");
     }
-    if (missing || !victims.empty()) invalidate(c,Change::State);
     const auto downloads=c.stats.download_bytes;
     try {
         for (auto *b : victims) {
@@ -1292,6 +1342,7 @@ void reserve_devices(Context &c,const fort_buffer_t *handles,size_t count,void *
     for (auto *b : victims) {
         release(c,*b);
         b->device_current.clear();
+        changed(*b);
         ++c.residency_stats.evictions; c.residency_stats.evicted_bytes+=b->bytes;
         trace(c,"evict",b,b->bytes);
     }
@@ -1317,18 +1368,12 @@ template<class F> int protect(F &&f) noexcept {
     }
     return guarded(std::forward<F>(f));
 }
-void invalidate(Context &c, Change change) noexcept {
-    // Queued tasks are simulated on virtual buffer states; a change of the real state makes them stale.
-    if (change == Change::State) ++c.virtual_epoch;
-}
-template<class F> int with(fort_scope_t handle, F &&f, Change change = Change::State) noexcept {
+template<class F> int with(fort_scope_t handle, F &&f) noexcept {
     return protect([&]() {
         const auto c = lookup(handle);
         std::lock_guard<std::mutex> lock(c->mutex);
         require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
         require(!c->poisoned, FORT_SCOPE_EXECUTION, "scope has an execution failure; unsafe replay prohibited");
-        // Invalidate before a possibly partial mutation, including operations that fail.
-        invalidate(*c, change);
         f(*c);
     });
 }
@@ -1439,7 +1484,6 @@ extern "C" int fort_scope_domain_workspace_release_v1(fort_scope_domain_t h,uint
         auto found=c.workspaces.find(lease);
         require(found!=c.workspaces.end(),FORT_SCOPE_STALE,"foreign or stale external workspace lease");
         c.workspace_bytes-=found->second; c.workspaces.erase(found);
-        invalidate(c,Change::State);
     });
 }
 extern "C" int fort_scope_set_device_budget(fort_scope_t h, size_t bytes) {
@@ -1536,6 +1580,7 @@ static int register_buffer(fort_scope_t h, uint64_t identity, uint64_t generatio
                     FORT_SCOPE_ALIAS, "overlapping registrations require one canonical buffer");
         }
         b->initialized = b->host_current = initial;
+        changed(*b);
         b->handle = token();
         const auto handle = b->handle;
         c.buffers.emplace(handle, std::move(b));
@@ -1555,7 +1600,7 @@ extern "C" int fort_scope_forget_definition(fort_scope_t h, fort_buffer_t handle
         drain_resources(c,&handle,1);
         auto &b = buffer(c, handle);
         require(!b.prepared, FORT_SCOPE_STATE, "definition change during a prepared buffer access");
-        b.initialized.clear();
+        b.initialized.clear(); changed(b);
         trace(c, "forget_definition", &b);
     });
 }
@@ -1712,21 +1757,25 @@ extern "C" int fort_scope_discard_v1(fort_scope_t h, fort_buffer_t handle) {
         require(!b.prepared, FORT_SCOPE_STATE, "discard during a prepared buffer access");
         // Storage remains live and future kernels share the stream. Forgetting
         // dead values needs neither publication nor completion of old writes.
-        b.initialized.clear(); b.host_current.clear(); b.device_current.clear();
+        b.initialized.clear(); b.host_current.clear(); b.device_current.clear(); changed(b);
         trace(c,"discard",&b);
     });
 }
 // The owner is about to define the buffer again and its values are dead.
 // Forgetting them has to follow every queued user, which would submit the
 // queue at each reuse. A buffer that queued work still touches keeps its
-// values instead: the new definition replaces them in queue order, and the
-// only thing given up is the check that nothing reads them first.
+// values instead: the new definition replaces them in queue order. So does
+// a buffer that is whole on the device and nowhere else: its state is the
+// one the new definition leaves, and work that changes no state costs the
+// queue nothing. The only thing given up is the check that nothing reads
+// the dead values first.
 extern "C" int fort_scope_recycle_v1(fort_scope_t h, fort_buffer_t handle) {
     return with(h, [&](Context &c) {
         auto &b = buffer(c,handle);
         require(!b.prepared, FORT_SCOPE_STATE, "recycle during a prepared buffer access");
-        if (virtual_state(c,handle)) { trace(c,"recycle_queued",&b); return; }
-        b.initialized.clear(); b.host_current.clear(); b.device_current.clear();
+        if (b.queued) { trace(c,"recycle_queued",&b); return; }
+        if (b.device_whole && b.host_current.empty()) { trace(c,"recycle_kept",&b); return; }
+        b.initialized.clear(); b.host_current.clear(); b.device_current.clear(); changed(b);
         trace(c,"discard",&b);
     });
 }
@@ -1750,13 +1799,13 @@ extern "C" int fort_scope_device_reserve_many_v1(fort_scope_t h,const fort_buffe
     return with(h, [&](Context &c) {
         require(!count || out,FORT_SCOPE_ARGUMENT,"missing reserved device pointer outputs");
         reserve_devices(c,handles,count,out);
-    },Change::None);
+    });
 }
 extern "C" int fort_scope_residency_stats_get_v1(fort_scope_t h,fort_scope_residency_stats_v1 *out) {
     return with(h,[&](Context &c) {
         require(out,FORT_SCOPE_ARGUMENT,"missing residency statistics output");
         *out=c.residency_stats;
-    },Change::None);
+    });
 }
 extern "C" int fort_scope_cancel_access(fort_scope_t h, fort_buffer_t b) {
     return with(h, [&](Context &c) { buffer(c,b).prepared.reset(); });
@@ -1777,7 +1826,6 @@ extern "C" int fort_scope_gpu_enter(fort_scope_t h, int *previous, void **stream
 extern "C" int fort_scope_gpu_leave(fort_scope_t h, int previous) {
     // Restoration is required even when a numerical error poisoned the scope.
     return with_failed(h, [&](Context &c) {
-        invalidate(c, Change::State);
 #ifndef FORT_SCOPE_CPU_TEST
         cuda_check(c, cudaSetDevice(previous));
 #else
@@ -1797,7 +1845,7 @@ extern "C" int fort_scope_graph_enqueue_v1(fort_scope_t h,uint64_t key,
         require(task,FORT_SCOPE_ARGUMENT,"missing queued graph task or code key");
         const fort_scope_graph_member_v1 member{task->bindings,task->binding_count};
         enqueue_graph(c,key,task->kernel,sizes,&member,1);
-    },Change::None);
+    });
 }
 extern "C" int fort_scope_graph_enqueue_members_v1(fort_scope_t h,uint64_t key,const fort_scope_kernel_v1 *kernel,
                                                     const size_t *sizes,const fort_scope_graph_member_v1 *members,
@@ -1805,39 +1853,39 @@ extern "C" int fort_scope_graph_enqueue_members_v1(fort_scope_t h,uint64_t key,c
     return with(h,[&](Context &c) {
         require(kernel,FORT_SCOPE_ARGUMENT,"missing queued graph task or code key");
         enqueue_graph(c,key,*kernel,sizes,members,member_count);
-    },Change::None);
+    });
 }
 extern "C" int fort_scope_graph_flush_v1(fort_scope_t h) {
     return with(h,[&](Context &c) { flush_commands(c); });
 }
 extern "C" int fort_scope_graph_queue_cancel_v1(fort_scope_t h) {
     return with(h,[&](Context &c) {
-        c.commands.clear(); c.virtual_buffers.clear(); ++c.virtual_epoch; c.queue_stats.pending_tasks=0;
+        for (const auto &task : c.commands) unqueue(*task);
+        c.commands.clear(); c.queue_stats.pending_tasks=0;
         c.queued_work=0;
         trace(c,"queue_cancel");
-    },Change::None);
+    });
 }
 extern "C" int fort_scope_graph_queue_stats_get_v1(fort_scope_t h,fort_scope_graph_queue_stats_v1 *out) {
     return with(h,[&](Context &c) {
         require(out,FORT_SCOPE_ARGUMENT,"missing queued graph statistics output"); *out=c.queue_stats;
-    },Change::None);
+    });
 }
 extern "C" int fort_scope_graph_stats_get_v1(fort_scope_t h, fort_scope_graph_stats_v1 *out) {
     return with(h, [&](Context &c) {
         require(out,FORT_SCOPE_ARGUMENT,"missing CUDA graph statistics output");
         *out = c.graph_stats;
-    },Change::None);
+    });
 }
 extern "C" int fort_scope_completion_stats_get_v1(fort_scope_t h, fort_scope_completion_stats_v1 *out) {
     return with(h, [&](Context &c) {
         require(out,FORT_SCOPE_ARGUMENT,"missing completion statistics output");
         *out = c.completion_stats;
-    },Change::None);
+    });
 }
 extern "C" int fort_scope_execution_error(fort_scope_t h, const char *message) {
     return with_failed(h, [&](Context &c) {
         const char *reason = c.poisoned && last_error[0] ? last_error : message;
-        invalidate(c, Change::State);
         c.poisoned = true;
         throw Error(FORT_SCOPE_EXECUTION, reason ? reason : "scoped numerical execution failed");
     });

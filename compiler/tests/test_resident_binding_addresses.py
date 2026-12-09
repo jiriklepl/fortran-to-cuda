@@ -21,7 +21,7 @@ contains
     handles(1) = domain%bind_real64(u, lbound(u), .true., origin='caller::u')
     handles(2) = domain%bind_integer32(kinds, lbound(kinds), .true., origin='caller::kinds')
     call domain%observe([domain%held(u), domain%held(kinds)])
-    call domain%release_real(u)
+    call domain%release(u)
   end subroutine
   subroutine outer(u, kinds)
     real(c_double), dimension(-2:,-2:,-2:), intent(inout), target :: u

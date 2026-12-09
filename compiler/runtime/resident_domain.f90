@@ -87,6 +87,9 @@ module fort_resident_domain
     integer, private :: stays=0
     type(closing_hook), allocatable, private :: hooks(:)
     type(registered_storage), allocatable, private :: storage(:)
+    ! What the questions asked for every array at every entry read of the table, in arrays of their own: where
+    ! each kept storage begins and ends, the bytes of one of its elements, and its handle (see indexed).
+    integer(c_int64_t), allocatable, private :: begins(:), ends(:), element(:), handles(:)
     ! Where a tolerant binding was declined, each place once: its report was made.
     character(len=place_length), allocatable, private :: declined_origins(:)
     type(field_mirror), allocatable, private :: mirrors(:)
@@ -117,7 +120,6 @@ module fort_resident_domain
     procedure :: host_takes
     procedure :: host_objects
     procedure :: release
-    procedure :: release_real => release
     procedure :: work_real32_3
     procedure :: work_real64_3
     procedure :: work_integer32_3
@@ -192,6 +194,7 @@ contains
       self%domain=self%context
       call resident_require(fort_scope_set_device_budget(self%context,bytes))
       allocate(self%storage(0))
+      call indexed(self)
     endif
     if (self%generation == huge(self%generation)) error stop 'storage generation overflow'
     self%generation = self%generation + 1
@@ -362,11 +365,18 @@ contains
     class(resident_domain), intent(in) :: self
     integer(c_int64_t), intent(in) :: address
     integer :: place
-    do place=1,size(self%storage)
-      if (self%storage(place)%identity == address) return
-    enddo
-    place=0
+    place=findloc(self%begins,address,1)
   end function
+
+  ! The table of kept storage changed: the arrays that its questions read follow it.
+  subroutine indexed(self)
+    class(resident_domain), intent(inout) :: self
+    integer :: i
+    self%begins=self%storage%identity
+    self%ends=[(self%storage(i)%identity+kept_bytes(self%storage(i)), i=1,size(self%storage))]
+    self%element=int(self%storage%element_bytes,c_int64_t)
+    self%handles=self%storage%handle
+  end subroutine
 
   ! The handle of the storage at host as the domain keeps it; storage that is new to the domain is registered
   ! with the runtime. mode says what the answer is where the storage cannot be kept as it is asked for.
@@ -462,6 +472,7 @@ contains
     item%element_bytes=element_bytes; item%extents=extents; item%persistent=persistent
     item%origin=origin_name(origin)
     self%storage=[self%storage,item]
+    call indexed(self)
   end function
 
   ! A tolerant binding gets no for an answer. The first time a place gets it, the standard error says which
@@ -522,6 +533,7 @@ contains
       call resident_require(fort_scope_unregister(self%context,handles(i)))
     enddo
     self%storage=pack(self%storage,.not. other)
+    call indexed(self)
   end subroutine
 
   ! Name the registered storage that overlaps count bytes at address. The
@@ -657,10 +669,10 @@ contains
     if (size(values)==0) return
     if (.not. is_contiguous(values)) then
       ! Where its elements stand cannot be told from its first: it may be of anything.
-      handles=self%storage%handle
+      handles=self%handles
       return
     endif
-    handles=pack(self%storage%handle,sharing(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t)))
+    handles=pack(self%handles,sharing(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t)))
   end function
 
   ! Which of the kept storage shares memory with count elements at address.
@@ -670,11 +682,7 @@ contains
     class(resident_domain), intent(in) :: self
     integer(c_int64_t), intent(in) :: address, count
     logical, allocatable :: shares(:)
-    integer :: i
-    allocate(shares(size(self%storage)))
-    do i=1,size(self%storage)
-      shares(i)=shares_memory(self%storage(i),address,count*int(self%storage(i)%element_bytes,c_int64_t))
-    enddo
+    shares=address < self%ends .and. self%begins < address+count*self%element
   end function
 
   ! Whether each of the handles names storage that the domain keeps now. A
@@ -688,7 +696,7 @@ contains
     all_kept=.false.
     if (any(handles == 0) .or. .not. allocated(self%storage)) return
     do i=1,size(handles)
-      if (.not. any(self%storage%handle == handles(i))) return
+      if (.not. any(self%handles == handles(i))) return
     enddo
     all_kept=.true.
   end function
@@ -902,12 +910,10 @@ contains
   subroutine touch(self, handle)
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: handle
-    integer :: i
-    if (allocated(self%storage)) then
-      do i=1,size(self%storage)
-        if (self%storage(i)%handle==handle) self%storage(i)%touched=self%stamp
-      enddo
-    endif
+    integer :: place
+    if (.not. allocated(self%storage)) return
+    place=findloc(self%handles,handle,1)
+    if (place > 0) self%storage(place)%touched=self%stamp
   end subroutine
 
   ! The stamp at which host code may last have changed the values of these
@@ -917,22 +923,16 @@ contains
     class(resident_domain), intent(in) :: self
     integer(c_int64_t), intent(in) :: handles(:)
     integer(c_int64_t) :: latest
-    integer :: i, k
-    logical :: known
+    integer :: k, place
     latest=self%published
     do k=1,size(handles)
-      known=.false.
-      if (allocated(self%storage)) then
-        do i=1,size(self%storage)
-          if (self%storage(i)%handle/=handles(k)) cycle
-          latest=max(latest,self%storage(i)%touched)
-          known=.true.
-        enddo
-      endif
-      if (.not. known) then
+      place=0
+      if (allocated(self%storage)) place=findloc(self%handles,handles(k),1)
+      if (place == 0) then
         latest=self%stamp
         return
       endif
+      latest=max(latest,self%storage(place)%touched)
     enddo
   end function
 
@@ -1026,6 +1026,7 @@ contains
       self%storage=pack(self%storage,self%storage%handle /= self%mirrors(i)%handle)
       call free_copy(self%mirrors(i))
     enddo
+    call indexed(self)
     self%mirrors=pack(self%mirrors,.not. shares)
   end subroutine
 
@@ -1051,6 +1052,7 @@ contains
       if (shares(i)) call resident_require(fort_scope_retire_v1(self%context,self%storage(i)%handle))
     enddo
     self%storage=pack(self%storage,.not. shares)
+    call indexed(self)
   end subroutine
 
   ! A temporary array of a procedure, in place of its ALLOCATE: storage that
@@ -1219,6 +1221,7 @@ contains
       call resident_require(fort_scope_unregister(self%context,handles(i)))
     enddo
     self%storage=pack(self%storage,self%storage%persistent)
+    call indexed(self)
     if (allocated(self%mirrors)) then
       ! The structures hold the fields again; host code may change them freely.
       call free_mirrors(self%mirrors)
@@ -1283,6 +1286,6 @@ contains
       deallocate(self%work_slots)
     endif
     self%context=0; self%domain=0
-    if (allocated(self%storage)) deallocate(self%storage)
+    if (allocated(self%storage)) deallocate(self%storage,self%begins,self%ends,self%element,self%handles)
   end subroutine
 end module

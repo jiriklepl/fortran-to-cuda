@@ -165,6 +165,44 @@ def test_virtual_definitions_span_entries_and_native_independent_work(queue):
 
 
 @pytest.mark.native
+def test_queued_work_sees_what_the_host_defines_beside_it(queue):
+    scope = Scope(queue)
+    _, a = reserve(scope, 1)
+    lower, upper = ([0], [4]), ([4], [8])
+    scope.check(enqueue(scope, 1, pack((a, access(write=[lower], overwrite=[lower])))))
+    # Nothing defines the upper half yet.
+    assert enqueue(scope, 2, pack((a, access(flags=1)))) == 7
+    # The host defines it while the launch that defines the lower half waits: the two do not meet.
+    scope.cpu_begin(a, access(write=[upper], overwrite=[upper]))
+    scope.cpu_end(a)
+    assert stats(scope).pending_tasks == 1
+    scope.check(enqueue(scope, 3, pack((a, access(flags=1)))))
+    assert stats(scope).pending_tasks == 2
+    # Without the queued definition the lower half holds nothing again.
+    scope.check(queue.fort_scope_graph_queue_cancel_v1(scope.handle))
+    assert enqueue(scope, 4, pack((a, access(flags=1)))) == 7
+    scope.close()
+
+
+@pytest.mark.native
+def test_recycled_values_stay_where_the_device_holds_all_of_them(queue):
+    queue.fort_scope_recycle_v1.argtypes = [TOKEN, TOKEN]
+    scope = Scope(queue)
+    _, whole = reserve(scope, 1)
+    _, mirrored = reserve(scope, 2, initialized=True)
+    scope.gpu(whole, access(flags=6))
+    scope.gpu_end(whole)
+    for handle in (whole, mirrored):
+        scope.check(queue.fort_scope_recycle_v1(scope.handle, handle))
+    # Values the device alone holds stay: the work that defines them again changes no state. Values the host
+    # holds are forgotten, as a discard forgets them.
+    scope.check(enqueue(scope, 1, pack((whole, access(flags=3)))))
+    assert enqueue(scope, 2, pack((mirrored, access(flags=1)))) == 7
+    scope.check(queue.fort_scope_graph_queue_cancel_v1(scope.handle))
+    scope.close()
+
+
+@pytest.mark.native
 def test_invalid_enqueue_preserves_previously_accepted_tasks(queue):
     scope = Scope(queue)
     _, a = reserve(scope, 1)
