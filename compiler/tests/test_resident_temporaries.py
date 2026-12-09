@@ -57,7 +57,7 @@ def test_an_array_allocated_and_deallocated_in_each_call_is_lent_by_the_domain(t
     assert work.index("call resident_require(fort_device_run(") < work.index("call resident%work_done(old)")
     # Neither statement is host code that needs the array handed over or released.
     assert result["audit"] == []
-    assert "release_real" not in text
+    assert "resident%release(" not in text
 
 
 def test_host_code_that_reads_a_lent_array_asks_whether_the_pointer_is_there(tmp_path):

@@ -95,10 +95,10 @@ def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
     sweeps = text[text.index("do sweep = 1, sweeps"):text.index("open(newunit=unit")]
     # The host runs the sweep loop; the nests in its body are entries.
     assert sweeps.count("call resident_require(fort_device_run(") >= 3
-    cell = sweeps[sweeps.index("call resident%observe([ &"):sweeps.index("call damp(u, n, top)")]
-    # v is only read there; u is read and changed, so the host holds it until the statement is through.
-    assert cell.index("resident%held(v)") < cell.index("call resident%host_modify([ &") \
-        < cell.index("u(n, n) = 0.5_rp * (u(n, n) + v(n-1, n))") < cell.index("call resident%host_done([ &")
+    statement = sweeps.index("u(n, n) = 0.5_rp * (u(n, n) + v(n-1, n))")
+    cell = sweeps[sweeps.rindex("fort_host = resident%active", 0, statement):statement]
+    # v is only read there; u is read and changed, so the host takes it before the statement.
+    assert cell.index("resident%held(v)") < cell.index("call resident%host_takes([ &")
     assert "call damp(u, n, top)" in sweeps
     # An external procedure's dummies get no TARGET: its callers have no interface to learn it from.
     damp = text[text.index("subroutine damp"):]

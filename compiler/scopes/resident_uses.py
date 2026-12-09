@@ -408,10 +408,11 @@ class _ArrayUses:
                 continue
             elif access is not None and "element_field" in access.binding.attributes:
                 # One field of the elements of an array of derived type: that field, not the whole array.
-                self.arrays[access.binding.root] = access.binding
-                self.elsewhere.add(access.binding.root)
                 first = ref.items[0]
-                self.moved.add(id(first.items[0] if kind_of(first) == "Part_Ref" else first))
+                owner = first.items[0] if kind_of(first) == "Part_Ref" else first
+                self.arrays[access.binding.root] = spelled_field(access.binding, owner)
+                self.elsewhere.add(access.binding.root)
+                self.moved.add(id(owner))
 
     def names_in(self, node: Base, inquired: Collection[int]) -> None:
         """Note the arrays that ``node`` names, and those of the objects it names or assigns whole."""
@@ -661,6 +662,17 @@ def spelled_binding(binding: Binding, name: Base) -> Binding:
     if binding.name.lower() == str(name).lower() or hasattr(binding, "component_object"):
         return binding
     return replace(binding, name=str(name))
+
+
+def spelled_field(binding: Binding, owner: Base) -> Binding:
+    """The binding of a field of the elements of an array of derived type, under the name the source gives that
+    array here: a USE may have renamed it. ``owner`` is what the reference to the field begins with."""
+    array = binding.component_object
+    if kind_of(owner) != "Name" or "%" in array.name or array.name.lower() == str(owner).lower():
+        return binding
+    spelled = replace(binding, name=str(owner) + binding.name[len(array.name):])
+    spelled.component_object = replace(array, name=str(owner))
+    return spelled
 
 
 def touched_arrays(arrays: Mapping[str, Binding], written: Collection[str], released: Collection[str],

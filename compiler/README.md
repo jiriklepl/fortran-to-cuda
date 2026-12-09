@@ -571,8 +571,8 @@ Forms beyond plain array loops that are supported in selected procedures:
   by its first element and its extents, and what a dummy is associated with
   is known only when the entry is called. It may be something that cannot be
   kept that way: a strided section of the caller's array or an empty array.
-  The domain then gives no handle, and the original statements run after the
-  device values are published. It may also be memory of which the domain
+  The domain then gives no handle, and the original statements run with the
+  access they would have as host code (see below). It may also be memory of which the domain
   keeps something in another way: a part of an array that is kept as a whole
   (a plane of a field, say), the array that a kept part is of, or the same
   memory under another shape. What is kept then comes up to date on the host
@@ -656,7 +656,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   `if (viscosity <= 0) call error_stop(...)` at every point of a wall, the
   entry is made of the nest without that branch, and the block that calls it
   asks the branch's condition first: where it holds, the original
-  statements run after the device values are published. A branch that the
+  statements run with the access they would have as host code. A branch that the
   values of the grid decide keeps its nest with the host. What keeps a nest
   from the device may also be something that only shows when the nest is
   looked at as a whole, such as a loop inside a procedure it calls. A nest
@@ -691,7 +691,7 @@ Forms beyond plain array loops that are supported in selected procedures:
   iterations conflict; where that leaves values for which they do not, the
   nest is compiled for those, and its entry checks the condition before it
   does anything. Called with other values it declines, and the caller runs
-  the original statements after the device values are published. A subscript
+  the original statements with the access they would have as host code. A subscript
   that is not affine but does not change while the nest runs, such as
   `mod(step, 2) + 1`, counts as one such value. A condition that would only
   say that one of the nest's loops has a single iteration is not used: such
@@ -803,8 +803,8 @@ Forms beyond plain array loops that are supported in selected procedures:
   it on the host: it walks the nest's loops and marks each addressed
   element. The answer is kept until a publication, or until host code gets
   one of the index arrays to change it; host code that changes other arrays
-  leaves it standing. If an element is named twice, the device values are
-  published and the original loop runs. All subscript tuples an array is
+  leaves it standing. If an element is named twice, the original loop runs
+  with the access it would have as host code. All subscript tuples an array is
   written through, in all nests of the entry, are marked in one mask, so the
   nests are also independent of each other and nests over the same iterations
   become one launch. A scalar that the iteration sets once, at the top of
@@ -874,8 +874,12 @@ the hand-over around it:
 - arrays the statement only reads are brought up to date and stay on the
   device;
 - arrays it may change (an assignment target, input, an actual argument the
-  called procedure does not take `INTENT(IN)`) belong to the host until the
-  statement is through, and the device copy is outdated after;
+  called procedure does not take `INTENT(IN)`) are taken by the host before
+  the statement: their values come up to date there, and their device copies
+  are outdated from then on. Nothing is held while the statement runs, so
+  nothing is handed back after it, also where control leaves it early, after
+  the opening statement of a construct, and where a procedure it calls asks
+  for the arrays in turn;
 - an array it deallocates is released first. `MOVE_ALLOC(from, to)` touches
   no value: what is kept of an allocation stays with it under its new name,
   and only what `to` held before is released.
@@ -897,18 +901,25 @@ field through such a list, the array may have a name of its own in host
 code: every array of the list's type counts as one that entries may keep. A
 statement that reaches a kept field in a way no array stands for (through a
 pointer that is no element of a table, or in an array of higher rank) has
-all device values published first. Where arrays cannot be
-handed over one by one (a statement that changes such a field or uses its
-array as a whole, or statements that control can leave before the arrays are
-handed back) all device values are published first, where the statements
-are a loop only if it runs at all. A call into host code that itself reaches selected
+all device values published first, and so has one whose array of derived
+type holds lists that entries may keep, which stand apart from its elements.
+A statement that changes such a field, that reads a field that is a vector,
+or that uses its array as a whole has what the domain keeps of the fields
+of the array's elements come back into them (`host_objects`, by where the
+elements stand, or every copy where they do not stand one after the other),
+and where it changes them, forgotten, so that the next entry gathers them
+anew. A call into host code that itself reaches selected
 procedures, and a loop statement that reads an array while entries run in the
 loop, end the stay on the device instead: the entries in there need the arrays
-where the host statement needs them too. A statement that changes a kept
-array, or hands a part of one to be changed, and calls a followed procedure
-cannot hold the array for the host across the call, since the procedure
-asks for its arrays where its own statements stand and may ask for every
-value: all device values are published before such a statement.
+where the host statement needs them too.
+
+Where the device does not run an entry's statements after all (an array
+cannot be kept as it is bound, the index check or the entry's own condition
+says no, a branch the entry was made without is taken), they get what they
+would get as host code that stays on the host, as the audit judges the nest:
+the arrays they read come up to date, those they change are taken, and
+nothing else moves. Every value comes back only where what they reach is not
+known, and the stay ends where they call host code that reaches entries.
 
 The selected procedures are not all the code that is looked at. A procedure
 of the sources that a selected one calls is *followed*, and so is each that

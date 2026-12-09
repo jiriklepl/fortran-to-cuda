@@ -114,9 +114,8 @@ module fort_resident_domain
     procedure :: kept
     procedure :: observe
     procedure :: changed
-    procedure :: host_end
-    procedure :: host_modify
-    procedure :: host_done
+    procedure :: host_takes
+    procedure :: host_objects
     procedure :: release
     procedure :: release_real => release
     procedure :: work_real32_3
@@ -781,14 +780,7 @@ contains
     if (first_report(self,origin)) write(error_unit,'(a,a,a)') &
       'Resident field is kept on the device anew as it is bound at ',trim(place_of(origin)), &
       '; what was kept of its values in another way came back to the host.'
-    do i=1,size(shares)
-      if (.not. shares(i)) cycle
-      call self%observe([self%mirrors(i)%handle])
-      call resident_require(fort_scope_unregister(self%context,self%mirrors(i)%handle))
-      self%storage=pack(self%storage,self%storage%handle /= self%mirrors(i)%handle)
-      call free_copy(self%mirrors(i))
-    enddo
-    self%mirrors=pack(self%mirrors,.not. shares)
+    call forget_mirrors(self,shares)
   end subroutine
 
   function mirror_address(mirror) result(address)
@@ -944,29 +936,35 @@ contains
     enddo
   end function
 
-  subroutine host_end(self, handle)
-    class(resident_domain), intent(inout) :: self
-    integer(c_int64_t), intent(in) :: handle
-    call resident_require(fort_scope_host_end(self%context,handle))
-  end subroutine
-
-  ! Host statements are about to read and change these arrays anywhere: bring
-  ! their values back and take the device copies as outdated once host_done
-  ! has been called for the same arrays. Anywhere is what they may do, not
-  ! what they do: of an array no value of which was defined yet, such as the
-  ! storage the domain lends a temporary, they read nothing that comes back,
-  ! and what they write defines no value for the device. One request begins
-  ! all the arrays.
-  subroutine host_modify(self, handles)
+  ! Host statements are about to read and change these arrays anywhere: their
+  ! values come up to date on the host, and their device copies are outdated
+  ! from now on. Nothing is held while the statements run, so they may hand
+  ! the arrays to procedures that ask the domain for them in turn. Anywhere
+  ! is what they may do, not what they do: of an array no value of which was
+  ! defined yet, such as the storage the domain lends a temporary, they read
+  ! nothing that comes back, and what they write defines no value for the
+  ! device. A field copy among the arrays goes back into its structures and
+  ! is forgotten (see host_objects). One request begins all the arrays.
+  subroutine host_takes(self, handles)
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: handles(:)
-    integer(c_int64_t), allocatable :: bound(:)
+    integer(c_int64_t), allocatable :: bound(:), forgotten(:)
     type(fort_scope_plan_binding), allocatable, target :: bindings(:)
+    logical, allocatable :: copies(:)
     integer :: i
     bound=distinct_handles(handles)
     if (size(bound)==0) return
-    allocate(bindings(size(bound)))
     self%stamp=self%stamp+1
+    if (allocated(self%mirrors)) then
+      copies=[(any(bound==self%mirrors(i)%handle), i=1,size(self%mirrors))]
+      if (any(copies)) then
+        forgotten=pack(self%mirrors%handle,copies)
+        call forget_mirrors(self,copies)
+        bound=pack(bound,[(.not. any(forgotten==bound(i)), i=1,size(bound))])
+      endif
+    endif
+    if (size(bound)==0) return
+    allocate(bindings(size(bound)))
     do i=1,size(bound)
       call touch(self,bound(i))
       bindings(i)%buffer=bound(i)
@@ -974,17 +972,61 @@ contains
     enddo
     call resident_require(fort_scope_original_host_begin_v1(self%context,c_loc(bindings), &
       size(bindings,kind=c_size_t)))
+    do i=size(bound),1,-1
+      call resident_require(fort_scope_host_end(self%context,bound(i)))
+    enddo
   end subroutine
 
-  subroutine host_done(self, handles)
+  ! Host statements are about to read the fields of the elements of arrays of
+  ! derived type that stand in the bytes of memory from first, and with
+  ! writing to change them: the copies the domain keeps of such fields (see
+  ! bind_field) go back into their structures, and with writing they are
+  ! forgotten, so that the next binding gathers them anew. Without first and
+  ! bytes, every copy does: for host code that cannot name where its
+  ! structures stand.
+  subroutine host_objects(self, writing, first, bytes)
     class(resident_domain), intent(inout) :: self
-    integer(c_int64_t), intent(in) :: handles(:)
-    integer(c_int64_t), allocatable :: bound(:)
+    logical, intent(in) :: writing
+    type(c_ptr), optional, intent(in) :: first
+    integer(c_size_t), optional, intent(in) :: bytes
+    logical, allocatable :: shares(:)
+    integer(c_intptr_t) :: address
     integer :: i
-    bound=distinct_handles(handles)
-    do i=size(bound),1,-1
-      call self%host_end(bound(i))
+    if (.not. allocated(self%mirrors)) return
+    if (size(self%mirrors)==0) return
+    allocate(shares(size(self%mirrors)))
+    shares=.true.
+    if (present(first) .and. present(bytes)) then
+      address=transfer(first,address)
+      do i=1,size(self%mirrors)
+        associate (kept => self%mirrors(i))
+          shares(i)=kept%first < address+int(bytes,c_intptr_t) &
+                    .and. address < kept%first+int((kept%count-1)*kept%stride+kept%bytes,c_intptr_t)
+        end associate
+      enddo
+    endif
+    if (.not. any(shares)) return
+    if (writing) then
+      self%stamp=self%stamp+1
+      call forget_mirrors(self,shares)
+    else
+      call self%observe(pack(self%mirrors%handle,shares))
+    endif
+  end subroutine
+
+  ! The field copies marked: back into their structures, unregistered, and freed.
+  subroutine forget_mirrors(self, shares)
+    class(resident_domain), intent(inout) :: self
+    logical, intent(in) :: shares(:)
+    integer :: i
+    call self%observe(pack(self%mirrors%handle,shares))
+    do i=1,size(shares)
+      if (.not. shares(i)) cycle
+      call resident_require(fort_scope_unregister(self%context,self%mirrors(i)%handle))
+      self%storage=pack(self%storage,self%storage%handle /= self%mirrors(i)%handle)
+      call free_copy(self%mirrors(i))
     enddo
+    self%mirrors=pack(self%mirrors,.not. shares)
   end subroutine
 
   ! The array is about to go and its values are dead: what the domain keeps of its memory goes with it.

@@ -69,7 +69,7 @@ def test_moving_the_allocation_of_a_component_releases_only_what_the_receiving_o
     assert "observe" not in swap
     assert [(finding["text"], finding["arrays"]) for finding in result["audit"]] == [
         ("CALL move_alloc(f % next, f % flux)", ["f%flux"]), ("CALL move_alloc(from = tmp, to = f % next)", ["f%next"])]
-    assert swap.index("call resident%release_real(f%flux)") < swap.index("call move_alloc(f % next, f % flux)")
+    assert swap.index("call resident%release(f%flux)") < swap.index("call move_alloc(f % next, f % flux)")
     assert "resident" not in swap[:swap.index("call move_alloc(f % flux, tmp)")]
 
 

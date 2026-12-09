@@ -60,14 +60,15 @@ def test_the_nests_of_a_kept_value_are_entries_and_the_host_asks_only_where_it_n
     assert [(record["kept"], record["compiled"]) for record in prepared["reductions"]] == [(["mean"], True)]
     text = (tmp_path / "prepared/sources/kept.f90").read_text()
     fix = text[text.index("subroutine fix"):text.index("end subroutine")]
-    # Where the rewritten nests run, one host statement asks for the value: the one that stores it.
+    # Where the rewritten nests run, one host statement asks for the value: the one that stores it. The other
+    # questions stand where an entry does not run its statements.
     fallback = fix.index("! fort_red1_original")
     stored = fix.index("ref%value = fort_kept1(1)")
-    assert [index > fallback for index in _all(fix, "call resident%observe(")] == [False, True]
-    assert fix.rindex("resident%held(fort_kept1)])", 0, stored) > fallback
-    # Where they do not, the original nest asks for the field it reads and the value it changes.
-    assert fix.rindex("resident%held(pr)])", 0, fallback) < fix.rindex("call resident%host_modify([", 0, fallback)
-    assert fix.count("host_modify") == 1
+    asked = fix.rindex("call resident%observe(", 0, stored)
+    assert fallback < asked < fix.index("resident%held(fort_kept1)])", asked) < stored
+    # Where they do not, the original nest asks for the field it reads and takes the value it changes.
+    assert fix.rindex("resident%held(pr)])", 0, fallback) < fix.rindex("call resident%host_takes([", 0, fallback)
+    assert "host_modify" not in fix
 
 
 def _all(text: str, part: str) -> list[int]:

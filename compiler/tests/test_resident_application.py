@@ -174,14 +174,12 @@ def test_adjacent_nests_share_an_entry_and_a_rejected_nest_gets_its_arrays_first
     assert text.count("call resident_require(fort_device_run(") == 1
     # The loop-carried nest stays host code. Where it runs at all, the array it reads is brought up to
     # date, the one it changes is handed to the host for as long as the nest takes; nothing else moves.
-    tail = text[text.index("call resident_require(fort_device_run("):]
-    begin = tail.index("fort_host = resident%active .and. ((n) >= (2))")
+    tail = text[text.index("fort_host = resident%active .and. ((n) >= (2))"):]
     observe = tail.index("call resident%observe([ &\n          resident%held(a)])")
-    modify = tail.index("call resident%host_modify([ &\n          resident%held(b)])")
-    nest = tail.index("b(i) = b(i-1) + a(i)")
-    done = tail.index("if (fort_host) call resident%host_done([ &\n          resident%held(b)])")
-    assert begin < observe < modify < nest < done
-    assert "publish" not in tail[begin:]
+    take = tail.index("call resident%host_takes([ &\n          resident%held(b)])")
+    assert observe < take < tail.index("b(i) = b(i-1) + a(i)")
+    assert "publish" not in text
+    assert "host_done" not in text
 
 
 def test_a_directive_between_two_nests_separates_their_entries_and_stays_in_place(tmp_path):
@@ -346,15 +344,16 @@ def test_host_statements_get_their_access_generated(tmp_path):
     finding, = audited(tmp_path / "report", ("audited::step", "audited::finish"))
     assert finding["access"] == "arrays"
     text = (tmp_path / "report/prepared/sources/audited.f90").read_text()
-    # The copy reads a and changes b: a is brought up to date and stays on the device, b belongs to the
-    # host while the statement runs. Whether the domain holds either is asked at that moment.
+    # The copy reads a and changes b: a is brought up to date and stays on the device, b is taken by the host
+    # before the statement runs. Whether the domain holds either is asked at that moment.
     access = text[text.index("fort_host = resident%active"):text.index("call finish(a)")]
     assert "if (fort_host) call resident%observe([ &\n          resident%held(a)])" in access
-    assert access.index("observe") < access.index("call resident%host_modify([ &\n          resident%held(b)])") \
-        < access.index("b(1) = a(n)") < access.index("call resident%host_done([ &\n          resident%held(b)])")
+    assert access.index("observe") < access.index("call resident%host_takes([ &\n          resident%held(b)])") \
+        < access.index("b(1) = a(n)")
     # A directive in front of the statement says the source sees to it: then nothing is generated.
     assert audited(tmp_path / "directive", ("audited::step", "audited::finish"), before="!$fort observe(a)") == []
-    assert "fort_host" not in (tmp_path / "directive/prepared/sources/audited.f90").read_text()
+    assert "end block\nb(1) = a(n)\ncall finish(a)\nn = n + 1\n" in (
+        tmp_path / "directive/prepared/sources/audited.f90").read_text()
 
 
 def test_a_call_into_host_code_hands_over_what_the_callee_may_change(tmp_path):
@@ -363,9 +362,8 @@ def test_a_call_into_host_code_hands_over_what_the_callee_may_change(tmp_path):
     text = (tmp_path / "prepared/sources/audited.f90").read_text()
     call = text[text.index("b(1) = a(n)"):text.index("n = n + 1")]
     call = call[call.index("end block"):]
-    # finish takes its array INTENT(INOUT): the host owns it for the call, and the device copy is stale after.
-    assert call.index("call resident%host_modify([ &") < call.index("call finish(a)") < call.index(
-        "if (fort_host) call resident%host_done([ &")
+    # finish takes its array INTENT(INOUT): the host takes it before the call, and the device copy is stale.
+    assert call.index("call resident%host_takes([ &") < call.index("call finish(a)")
 
 
 def test_an_array_assignment_whose_nest_does_not_compile_is_the_host_statement_it_was(tmp_path):
@@ -400,9 +398,9 @@ end module
     finding, = prepared["audit"]
     assert (finding["arrays"], finding["text"], finding["access"]) == (["a"], "a = a * wide", "arrays")
     text = (tmp_path / "prepared/sources/sums.f90").read_text()
-    tail = text[text.index("call resident%host_modify([ &"):]
-    assert tail.index("resident%held(a)") < tail.index("a(fort_arr2_1) = a(fort_arr2_1) * wide") \
-        < tail.index("call resident%host_done([ &")
+    nest = text.index("a(fort_arr2_1) = a(fort_arr2_1) * wide")
+    assert text.rindex("call resident%host_takes([ &\n          resident%held(a)])", 0, nest) \
+        > text.rindex("fort_host = resident%active", 0, nest)
 
 
 def test_an_array_assignment_that_stays_on_the_host_changes_the_array_its_dummy_is_associated_with(tmp_path):
@@ -438,8 +436,7 @@ end module
     assert (finding["arrays"], finding["text"], finding["access"]) == (["a", "b"], "a = b * 2", "arrays")
     text = (tmp_path / "prepared/sources/scale.f90").read_text()
     tail = text[text.index("subroutine p(a, b)"):]
-    assert tail.index("call resident%host_modify([ &\n          resident%held(a)])") \
-        < tail.index("a(fort_arr1_1) = b(") < tail.index("call resident%host_done([ &")
+    assert tail.index("call resident%host_takes([ &\n          resident%held(a)])") < tail.index("a(fort_arr1_1) = b(")
 
 
 def test_fields_of_an_array_of_derived_type_are_bound_through_the_domain(box):
@@ -472,10 +469,12 @@ def test_a_write_through_indices_is_checked_once_per_publication_and_falls_back(
     seen = inject.index("else if (fort_seen_1(points(q) % xi, points(q) % yj, points(q) % zk)) then", loop)
     assert check < observe < loop < seen < inject.index("fort_resident = fort_distinct")
     assert "any([points(q) % xi, points(q) % yj, points(q) % zk] < lbound(a))" in inject
-    # Sources that share a cell keep the original loop, after the device values are published.
+    # Sources that share a cell keep the original loop: the array it changes is taken by the host and the
+    # fields it reads come up to date first; nothing else moves.
     call = inject.index("call resident_require(fort_device_run(")
-    publish = inject.index("if (resident%active .and. ((SIZE(points)) >= (1))) call resident%publish()")
-    assert call < publish < inject.index("a(points(q)%xi, points(q)%yj, points(q)%zk) = ", publish)
+    take = inject.index("if (fort_host) call resident%host_takes([", call)
+    assert call < take < inject.index("a(points(q)%xi, points(q)%yj, points(q)%zk) = ", take)
+    assert "publish" not in inject
 
 
 def test_a_call_into_host_code_that_reaches_entries_ends_the_stay_on_the_device(tmp_path):
@@ -576,8 +575,8 @@ end module
     assert text.count("a(1) = b(n)\n") == text.count("b(1) = a(n)\n") == 1
     first, second = (text[:text.index(statement)].rsplit("fort_host = resident%active", 1)[1]
                      for statement in ("a(1) = b(n)\n", "b(1) = a(n)\n"))
-    assert "call resident%host_modify([ &\n          resident%held(a)])" in first
-    assert "call resident%host_modify([ &\n          resident%held(b)])" in second
+    assert "call resident%host_takes([ &\n          resident%held(a)])" in first
+    assert "call resident%host_takes([ &\n          resident%held(b)])" in second
 
 
 MARCH = """module march
@@ -736,10 +735,13 @@ def test_a_nest_that_is_independent_for_some_values_of_its_scalars_checks_them_w
     )
     text = (tmp_path / "prepared/sources/levels.f90").read_text()
     call = text[text.index("fort_status = fort_device_run("):text.index("old = new")]
-    # Called with equal levels the entry does nothing and says so; the original statements run instead.
+    # Called with equal levels the entry does nothing and says so; the original statements run instead, with
+    # the array they change taken by the host first.
     assert call.index("fort_resident = fort_status /= FORT_SCOPE_DECLINED") < call.index(
         "call resident_require(fort_status)") < call.index("if (.not. fort_resident) then") < call.index(
-            "if (resident%active .and. ((n) >= (1))) call resident%publish()") < call.index("u(i,j,new) = 0.25d0")
+            "fort_host = resident%active .and. ((n) >= (1))") < call.index(
+            "call resident%host_takes([") < call.index("u(i,j,new) = 0.25d0")
+    assert "publish" not in call
 
 
 def test_a_condition_that_only_says_a_loop_is_too_short_is_no_condition(tmp_path):
@@ -854,7 +856,9 @@ end module
     assert "fort_resident = resident%kept([fort_handle_u, fort_handle_w])\n" in text
     call = text[text.index("fort_resident = resident%active"):]
     assert call.index("call resident_require(fort_device_run(") < call.index("      else\n") < call.index(
-        "if (resident%active .and. ((n) >= (1))) call resident%publish()") < call.index("u(i) = u(i) + w(i)")
+        "if (fort_host) call resident%observe([ &\n              resident%held(w)])") < call.index(
+        "if (fort_host) call resident%host_takes([ &\n              resident%held(u)])") < call.index("u(i) = u(i) + w(i)")
+    assert "publish" not in call
 
 
 FRAMES = """module frames
@@ -1072,8 +1076,7 @@ end module
     # The array may be the one the other procedure's entry keeps on the device, whatever it is called here.
     nest = text[text.index("subroutine accumulate"):]
     assert nest.index("fort_host = resident%active .and. ((SIZE(b)) >= (2))") \
-        < nest.index("call resident%host_modify([ &\n          resident%held(b)])") \
-        < nest.index("b(i) = b(i-1) + b(i)") < nest.index("call resident%host_done([ &")
+        < nest.index("call resident%host_takes([ &\n          resident%held(b)])") < nest.index("b(i) = b(i-1) + b(i)")
 
 
 def test_a_loop_around_calls_is_run_by_the_host_and_what_it_calls_is_followed(tmp_path):
@@ -1130,8 +1133,8 @@ end module
     assert "resident" not in outer
     assert "do i = 1, steps\ncall helper(a, i)\nenddo" in outer
     helper = text[text.index("subroutine helper"):text.index("subroutine outer")]
-    assert helper.index("call resident%host_modify([ &\n          resident%held(a)])") < helper.index("a(k) = 0") \
-        < helper.index("call resident%host_done([ &\n          resident%held(a)])") < helper.index("call scale(a)")
+    assert helper.index("call resident%host_takes([ &\n          resident%held(a)])") < helper.index("a(k) = 0") \
+        < helper.index("call scale(a)")
     assert "end_epoch" not in text
     # A loop that only hands arrays to a selected procedure needs nothing: the entries see to it.
     both = text[text.index("subroutine both"):]
@@ -1185,7 +1188,7 @@ def test_an_element_that_is_one_value_for_the_entry_is_read_at_the_call(tmp_path
     assert "bind_real64(rho," in second
     assert "rho(stage + 1), &" not in second
     assert "bind_real64(rho," in third
-    assert "observe" not in third
+    assert "call resident%observe([resident%held(rho)])" not in third
 
 
 def test_nests_that_share_an_entry_with_one_that_does_not_compile_are_entries_of_their_own(tmp_path):
@@ -1220,7 +1223,7 @@ end module
     text = (tmp_path / "prepared/sources/three.f90").read_text()
     assert text.count("call resident_require(fort_device_run(") == 2
     middle = text[text.index("fort_host = resident%active .and. ((n) >= (2))"):]
-    assert middle.index("resident%held(a)") < middle.index("b(i) = b(i-1) + a(i)") < middle.index("host_done")
+    assert middle.index("resident%held(a)") < middle.index("host_takes") < middle.index("b(i) = b(i-1) + a(i)")
 
 
 GIVEN = """module sweeps
@@ -1485,13 +1488,13 @@ def test_a_procedure_that_a_loop_over_points_or_threads_call_is_not_followed(tmp
     found = {(finding["procedure"], finding["text"]): (finding["arrays"], finding["access"])
              for finding in result["audit"]}
     # The section is the host's for the call, which reaches no entry: nothing ends the stay on the device. The
-    # procedure asks for what it is handed where its statements stand, so no array is held across the call: it
-    # comes up to date before the call and is the host's after it.
+    # procedure asks for what it is handed where its statements stand, and no array is held across the call:
+    # the host takes it before the call.
     assert found["sweeps::step", "CALL clear(a(1 : 2))"] == (["a"], "arrays")
     assert "end_epoch" not in text
     call = text.index("call clear(a(1:2))")
-    assert text.rindex("call resident%observe", 0, call) > text.rindex("block", 0, call)
-    assert call < text.index("call resident%host_modify", call) < text.index("call resident%host_done", call)
+    assert text.rindex("call resident%host_takes", 0, call) > text.rindex("block", 0, call)
+    assert "host_modify" not in text
     # The statement of the followed procedure gets its array and the one that the function it calls reads.
     assert found["sweeps::edge", "a(1) = a(1) + weight(1)"] == (["a", "weights"], "arrays")
     assert not any(procedure == "sweeps::weight" for procedure, _text in found)
@@ -1534,9 +1537,9 @@ end module
     carry = text[text.index("subroutine carry"):text.index("subroutine relax")]
     # Each plane needs the one before it, which makes the outer loop no loop around nests that the host
     # would run with a block in each iteration: it works on the elements of the array like the inner one.
-    assert carry.count("host_modify") == 1
-    assert carry.index("fort_host = resident%active .and. ((SIZE(a, 2)) >= (2))") < carry.index("host_modify") \
-        < carry.index("do k = 2, size(a, 2)") < carry.index("enddo\nenddo") < carry.index("host_done")
+    assert carry.count("host_takes") == 1
+    assert carry.index("fort_host = resident%active .and. ((SIZE(a, 2)) >= (2))") < carry.index("host_takes") \
+        < carry.index("do k = 2, size(a, 2)") < carry.index("enddo\nenddo")
 
 
 def test_a_construct_of_a_followed_procedure_whose_loops_do_not_run_takes_no_array(tmp_path):
@@ -1581,7 +1584,7 @@ end module
     fill = text[text.index("subroutine fill"):]
     # The construct is its directives and one loop: where the list is empty, the array stays where it is.
     first, second = fill.split("!$omp end parallel do")
-    assert first.index("fort_host = resident%active .and. ((SIZE(cells)) >= (1))\n") < first.index("host_modify") \
+    assert first.index("fort_host = resident%active .and. ((SIZE(cells)) >= (1))\n") < first.index("host_takes") \
         < first.index("!$omp parallel do private(l)")
     # A construct with a statement besides its loops always runs it.
     assert "fort_host = resident%active\n" in second
@@ -1626,8 +1629,12 @@ end module
         (11, 26, "unsupported inline numerical statement: Stop_Stmt")]
     assert prepared["audit"] == []
     text = (tmp_path / "prepared/sources/strain.f90").read_text()
-    assert text.count("call resident%") == 1
-    assert text.index("call resident%publish()") < text.index("do j = 2")
+    # The STOP leaves the loops: the array they change is taken by the host before them, and nothing is to be
+    # handed back after them.
+    assert text.count("call resident%") == 2
+    assert text.index("call resident%observe([ &\n          resident%held(u)])") \
+        < text.index("call resident%host_takes([ &\n          resident%held(v)])") < text.index("do j = 2")
+    assert "publish" not in text
 
 
 def test_a_branch_that_only_the_host_can_run_is_left_out_of_the_entry_and_guards_its_call(tmp_path):
@@ -1700,8 +1707,8 @@ end module
              "if (fort_resident) fort_resident = .not. (model == 3)",
              "if (fort_resident) fort_resident = .not. (model < 0)",
              "fort_handle_rough=resident%bind_real64(", "call resident_require(fort_device_run(",
-             # The statements the host runs then are the source's.
-             "call resident%publish()", "call fail('The wall needs a viscosity or a roughness.')",
+             # The statements the host runs then are the source's, which get what they need as host code.
+             "call resident%host_takes([", "call fail('The wall needs a viscosity or a roughness.')",
              "call gradient(g, 2)", "print *, 'model three'", "if (model < 0) stop 'no such model'"]
     assert [stress.index(item) for item in order] == sorted(stress.index(item) for item in order)
 
@@ -1744,8 +1751,9 @@ end module
     # before the nest is looked at as a whole. The nest is an entry without that branch, and without it only.
     assert "      if (fort_resident) fort_resident = .not. (model == 2)\n" in text
     assert ".not. (damped)" not in text
-    assert text.index("call resident_require(fort_device_run(") < text.index("call resident%publish()") \
+    assert text.index("call resident_require(fort_device_run(") < text.index("call resident%host_takes([") \
         < text.index("call halved(v(i), u(i))")
+    assert "publish" not in text
 
 
 def test_what_a_directive_makes_private_to_collapsed_loops_is_set_in_the_innermost_of_them(tmp_path):
@@ -1872,13 +1880,13 @@ end module
         < step.index("do i = 1, size(a)") < step.index("end block")
     # Neither does one run in the loop of the followed procedure that goes around a nest and a statement.
     smooth = text[text.index("subroutine smooth"):text.index("subroutine around")]
-    assert smooth.count("host_modify") == 1
-    assert smooth.index("fort_host = resident%active .and. ((n) >= (1))") < smooth.index("host_modify") \
-        < smooth.index("do d = 1, n") < smooth.index("enddo\na(1) = a(size(a))\nenddo") < smooth.index("host_done")
+    assert smooth.count("host_takes") == 1
+    assert smooth.index("fort_host = resident%active .and. ((n) >= (1))") < smooth.index("host_takes") \
+        < smooth.index("do d = 1, n") < smooth.index("enddo\na(1) = a(size(a))\nenddo")
     # A loop whose call comes to an entry is run by the host, and its statement has the array in between.
     around = text[text.index("subroutine around"):text.index("real(8) function at")]
-    assert around.index("do d = 1, n") < around.index("host_modify") < around.index("a(1) = a(size(a))") \
-        < around.index("host_done") < around.index("call relax(a)\nenddo")
+    assert around.index("do d = 1, n") < around.index("host_takes") < around.index("a(1) = a(size(a))") \
+        < around.index("call relax(a)\nenddo")
     assert "end_epoch" not in text
     assert [(finding["procedure"], finding["text"]) for finding in result["audit"]] == [
         ("passes::around", "a(1) = a(SIZE(a))"),
@@ -1918,7 +1926,7 @@ end module
     assert "observe" not in exchange
     assert [(finding["text"], finding["arrays"]) for finding in result["audit"]] == [
         ("CALL move_alloc(b, a)", ["a"]), ("CALL move_alloc(from = tmp, to = b)", ["b"])]
-    assert exchange.index("if (fort_host .and. allocated(a)) call resident%release_real(a)") \
+    assert exchange.index("if (fort_host1) call resident%release(a)") \
         < exchange.index("call move_alloc(b, a)")
     assert "resident" not in exchange[:exchange.index("call move_alloc(a, tmp)")]
 
@@ -1955,7 +1963,7 @@ end module
     assert [(finding["text"], finding["access"]) for finding in result["audit"]] == [
         ("a(1) = a(2)", "arrays"), ("PRINT *, a(1)", "arrays")]
     assert "resident" not in text[text.index("end block", text.index("fort_device_run")):text.index("case (1)")]
-    assert edge.index("case (1)") < edge.index("host_modify") < edge.index("a(1) = a(2)") < edge.index("host_done") \
+    assert edge.index("case (1)") < edge.index("host_takes") < edge.index("a(1) = a(2)") \
         < edge.index("case (2)") < edge.index("resident%observe") < edge.index("print *, a(1)") \
         < edge.index("case default")
     assert "resident" not in edge[edge.index("case default"):]
@@ -2035,8 +2043,8 @@ end module
     # The conditions read the array of the sides, which comes up to date before the construct. The
     # statements of the branches stand between the conditions' lines; each keeps its own access.
     assert "publish" not in rest
-    assert rest.index("resident%held(side)])") < rest.index("if (side(1) == 1) then") < rest.index("host_modify") \
-        < rest.index("a(1) = a(2)") < rest.index("host_done") < rest.index("else if (side(2) == 2) then")
+    assert rest.index("resident%held(side)])") < rest.index("if (side(1) == 1) then") < rest.index("host_takes") \
+        < rest.index("a(1) = a(2)") < rest.index("else if (side(2) == 2) then")
 
 
 def test_a_field_read_through_the_lists_of_a_table_is_brought_up_to_date(tmp_path):

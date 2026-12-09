@@ -65,10 +65,36 @@ def test_a_compiled_span_becomes_a_guarded_entry_call_with_the_original_as_fallb
     call = generated.split("call resident_require(fort_device_run( &\n", 1)[1].split("))", 1)[0]
     assert [argument.strip() for argument in call.split(", &\n")] == [
         "resident%context", "FORT_SCOPE_GPU", "fort_handle_u", "lbound(u,2)", "fort_handle_mask", "n"]
-    # The original statement runs where the domain is not active, and after a publication where an array
-    # could not be kept as it is bound here.
+    # The original statement runs where the domain is not active, and where an array could not be kept as it
+    # is bound here. With no record of what it does as host code, every value comes back first.
     active = lines.index("      fort_resident = resident%active")
     assert lines[lines.index("      else", active) + 1:][:2] == ["        if (resident%active) call resident%publish()", "  u=1"]
+
+
+def test_where_the_device_does_not_run_an_entry_its_statements_get_what_they_need_as_host_code(tmp_path):
+    source, compiled = package(tmp_path)
+    region = compiled["entries"][0]["region"]
+    region["fallback"] = {"kind": "Block_Nonlabel_Do_Construct", "leaves": False, "calls": [],
+                          "arrays": [{"name": "u", "resource": "argument::u", "type": "real", "kind": 8, "rank": 3,
+                                      "field": False, "exists": [], "access": "write"},
+                                     {"name": "mask", "resource": "argument::mask", "type": "integer", "kind": 4,
+                                      "rank": 3, "field": False, "exists": [], "access": "read"}]}
+    splice_resident_entries([compiled], tmp_path / "generated")
+    lines = (tmp_path / "generated/example.f90").read_text().splitlines()
+    fallback = lines[lines.index("      else") + 1:]
+    assert fallback[:fallback.index("  u=1") + 1] == [
+        "        block", "          use fort_resident_application, only: resident", "          logical :: fort_host",
+        "          fort_host = resident%active", "          if (fort_host) call resident%observe([ &",
+        "              resident%held(mask)])", "          if (fort_host) call resident%host_takes([ &",
+        "              resident%held(u)])", "        end block", "  u=1"]
+    # Where entries run in what the statements call, the stay ends; where what they reach is not known, every
+    # value comes back.
+    for judged, action in (({**region["fallback"], "leave": True}, "end_epoch"),
+                           ({**region["fallback"], "publish": True}, "publish")):
+        region["fallback"] = judged
+        splice_resident_entries([compiled], tmp_path / action)
+        text = (tmp_path / action / "example.f90").read_text()
+        assert f"      else\n        if (resident%active) call resident%{action}()\n  u=1\n" in text
 
 
 def test_a_rejected_span_publishes_first_unless_the_caller_supplies_its_text(tmp_path):
@@ -220,11 +246,15 @@ def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labe
     prepare(ResidentProject((source,), Selection(("m::s",))), tmp_path / "prepared",
             fortran=required_fortran())
     text = (tmp_path / "prepared/sources/m.f90").read_text()
+    # The array is taken before the statement, and nothing is handed back after it. The loop's entry takes
+    # it as well where the loop runs on the host.
+    assert "host_modify" not in text
+    statement = text[text.rindex("end do\n"):]
     if line.startswith("10"):
-        assert text.index("host_modify") < text.index(line) < text.index("host_done")
+        assert statement.index("host_takes") < statement.index(line)
     else:
-        assert text.index("if (n > 0) then") < text.index("host_modify") < text.index("a(1) = 1") \
-            < text.index("host_done") < text.index("end if\nn = n + 1\n")
+        assert statement.index("if (n > 0) then") < statement.index("host_takes") < statement.index("a(1) = 1") \
+            < statement.index("end if\nn = n + 1\n")
 
 
 def test_statements_that_share_lines_bring_the_fields_of_both_their_tables_up_to_date():

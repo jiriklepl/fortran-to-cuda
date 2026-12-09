@@ -112,8 +112,7 @@ def test_a_module_array_the_host_procedure_changes_belongs_to_the_host_for_the_c
     found = {item["text"]: (item["arrays"], item["access"]) for item in record["audit"]}
     assert found["CALL tune"] == (["u"], "arrays")
     tune = text[text.index("call deeper(total)"):text.index("call peek(total)")]
-    assert tune.index("call resident%host_modify([ &\n          resident%held(fort_state_u)])") < tune.index(
-        "call tune()") < tune.index("call resident%host_done([ &\n          resident%held(fort_state_u)])")
+    assert tune.index("call resident%host_takes([ &\n          resident%held(fort_state_u)])") < tune.index("call tune()")
 
 
 def test_an_array_that_cannot_be_named_at_the_call_brings_every_value_back(prepared):
@@ -198,9 +197,11 @@ end module
     assert tail.count(asked) == 2
     assert tail.index("fort_host1 = allocated(points)") < tail.index(asked) < tail.index("total = points(1)%flux") \
         < tail.index("call show(total)") < tail.rindex(asked) < tail.index("total = total + points(2)%flux")
-    # A statement that changes them cannot hand the one field back: every value comes back first.
-    assert tail.count("if (resident%active) call resident%publish()") == 1
-    assert tail.index("call show(total)") < tail.index("publish()") < tail.index("points(1)%flux = 0")
+    # A statement that changes them has the domain's copy of the field come back into the elements and be
+    # forgotten, so that the next entry gathers the field anew; nothing else moves.
+    assert "publish" not in tail
+    assert tail.index("call show(total)") < tail.index("call resident%host_objects(.true., c_loc(points), &") \
+        < tail.index("points(1)%flux = 0")
 
 
 KINDS = """module flow
@@ -398,8 +399,8 @@ def test_a_component_of_a_module_object_that_a_called_procedure_changes_is_hande
     text = (tmp_path / "prepared/sources/objects.f90").read_text()
     step = text[text.index("subroutine step"):]
     assert "use types, only: fort_types_state => state" in step
-    assert step.index("call resident%host_modify([ &\n          resident%held(fort_types_state%total)])") \
-        < step.index("call bump(k)") < step.index("call resident%host_done(")
+    assert step.index("call resident%host_takes([ &\n          resident%held(fort_types_state%total)])") \
+        < step.index("call bump(k)")
 
 
 def test_a_branch_decided_by_an_element_given_as_a_value_is_not_taken_out(tmp_path):

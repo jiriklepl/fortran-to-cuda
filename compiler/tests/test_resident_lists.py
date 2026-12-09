@@ -77,13 +77,21 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_the_lists_under_
     step = _procedure(spliced, "subroutine step")
     assert "call resident%observe_field(c_loc(upper(lbound(upper, 1))%ustar), size(upper))\n      end if\n" \
         "total = total + upper(3)%ustar" in step
-    for statement in ("lower(2)%ustar = lower(2)%ustar + by", "inner(1)%ustar = inner(1)%ustar + by",
-                      "box%points(2)%ustar = box%points(2)%ustar + 4 * by"):
-        assert "      if (resident%active) call resident%publish()\n" + statement in step
+    # A statement that changes the field of a list's elements has what the domain keeps of the fields of
+    # those elements come back and be forgotten: under whatever name an entry bound them, they stand there.
+    for objects, statement in (("lower", "lower(2)%ustar = lower(2)%ustar + by"),
+                               ("inner", "inner(1)%ustar = inner(1)%ustar + by")):
+        taken = step.index(f"call resident%host_objects(.true., c_loc({objects}), &")
+        assert step.index("call resident%host_objects(.true.)", taken) < step.index(statement)
+    # One through a pointer that no element of a table holds reaches what no array stands for.
+    assert "      if (resident%active) call resident%publish()\nbox%points(2)%ustar = box%points(2)%ustar + 4 * by" \
+        in step
     mean = _procedure(spliced, "function mean")
-    # One entry sums a short list at once, another a long one in parts: neither brings a field to the host.
+    # One entry sums a short list at once, another a long one in parts: neither brings a field to the host,
+    # but where the device does not run them, their statements read it on the host.
     assert mean.count("resident%bind_field(c_loc(table(i, j)%points(lbound(table(i, j)%points,1))%ustar), &") == 2
-    assert mean.count("observe_field") == 1
+    assert mean.count("observe_field") == mean.count(
+        "call resident%observe_field(c_loc(table(fort_t1, fort_t2)%points(") + 1
     assert mean.index("call resident%observe_field(c_loc(lower(lbound(lower, 1))%zk), size(lower))") \
         < mean.index("if (any(lower%zk == 1)) then") < mean.index("bind_field")
 
@@ -102,7 +110,11 @@ def test_what_one_binding_of_a_list_does_not_cover_stays_with_the_host(tmp_path)
         ("rules::firsts", "the statements change which list they use: table(i, 1)%points")]
     spliced = next((tmp_path / "prepared" / "spliced").glob("*_rules.f90")).read_text()
     both = _procedure(spliced, "subroutine both")
-    assert "call resident%publish()\ndo k = 1, size(lower)" in both
+    # The field it writes comes back and is forgotten, and every list of the table it reads comes up to date.
+    assert both.index("call resident%host_objects(.true., c_loc(lower), &") \
+        < both.index("call resident%observe_field(c_loc(table(fort_t1, fort_t2)%points(") \
+        < both.index("do k = 1, size(lower)")
+    assert "publish" not in both
     assert "fort_device_run" not in both
     # Statements that choose the list themselves have every list of the table brought up to date, once
     # around the loop they stand in.

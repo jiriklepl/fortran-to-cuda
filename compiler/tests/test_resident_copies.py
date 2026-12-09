@@ -74,9 +74,8 @@ TESTED = """    if (is_contiguous(y)) then
         allocate(fort_copy1, source=y)
         call scale(fort_copy1)
         if (resident%active) call resident%observe(resident%held(fort_copy1))
-        if (resident%active) call resident%host_modify(resident%held(y))
+        if (resident%active) call resident%host_takes(resident%held(y))
         y = fort_copy1
-        if (resident%active) call resident%host_done(resident%held(y))
         if (resident%active) call resident%release(fort_copy1)
         deallocate(fort_copy1)
       end block

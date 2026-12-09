@@ -78,9 +78,6 @@ class Need(NamedTuple):
     access: str
     # The records of the arrays, for ``resident_splice.host_access_block``.
     records: list[dict[str, Any]]
-    # Whether the arrays it changes are handed to the host after it instead of held across it: the procedures it
-    # calls ask for arrays themselves (see ``HostAudit.asks``).
-    unheld: bool = False
 
 
 class ResidentSource(TypedDict):
@@ -297,15 +294,6 @@ class HostAudit:
         """
         return call in self.launching
 
-    def asks(self, call: str, visiting: tuple[str, ...] = ()) -> bool:
-        """Whether a call may come to a selected or followed procedure, whose statements ask for arrays where they
-        stand."""
-        if call in self.selected or call in self.followed:
-            return True
-        wrapper = self.forwarders.get(call)
-        return bool(wrapper and call not in visiting
-                    and any(self.asks(item, (*visiting, call)) for item in wrapper["calls"]))
-
     def reached(self, calls: Iterable[str]) -> tuple[dict[str, dict[str, bool]], bool]:
         """The arrays that the host procedures behind ``calls`` touch without being handed them, and a flag.
 
@@ -377,11 +365,8 @@ class HostAudit:
             if code.get("through") or any(item["access"] != "read" or item["resource"] in behind for item in rest):
                 return Need(arrays, LEAVE, kept)
             return Need(_spelled(rest), ARRAYS, rest)
-        # No entry runs in the calls, but the procedures they come to may ask for arrays where their statements
-        # stand: no array can be held for the host across them. What the code changes comes up to date before,
-        # and is the host's after.
-        if any(item["access"] != "read" for item in kept) and any(self.asks(call) for call in code["calls"]):
-            return Need(arrays, ARRAYS, kept, unheld=True)
+        # No entry runs in the calls. The procedures they come to may ask for arrays where their statements
+        # stand: the code takes the arrays before it and holds none across it (see ``host_access_block``).
         return Need(arrays, ARRAYS, kept)
 
     def findings(self, statements: Iterable[Mapping[str, Any]]) -> list[tuple[AuditFinding, dict[str, Any]]]:
@@ -396,7 +381,7 @@ class HostAudit:
                                "first_line": statement["first_line"], "last_line": statement["last_line"],
                                "arrays": need.arrays, "calls": statement["calls"], "text": statement["text"],
                                "access": need.access},
-                              {**statement, "arrays": need.records, **({"unheld": True} if need.unheld else {})}))
+                              {**statement, "arrays": need.records}))
         return found
 
 
@@ -968,7 +953,7 @@ def _judged(region: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
         return region
     need = judge.needed(region)
     return {**region, "arrays": need.records if need else [], "leave": bool(need and need.access == LEAVE),
-            "publish": bool(need and need.access == PUBLISH), **({"unheld": True} if need and need.unheld else {})}
+            "publish": bool(need and need.access == PUBLISH)}
 
 
 def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]], watched: Selected,
@@ -994,8 +979,11 @@ def _host_access(extracted: Mapping[str, Any], packages: Sequence[dict[str, Any]
     judge = HostAudit(extracted, packages, watched)
     audited = judge.findings(reached)
     findings = [finding for finding, _statement in audited]
-    # A nest that stays on the host is host code like any statement, and is judged the same way.
-    judged = [{**package, "rejected": [_judged(region, judge) for region in package["rejected"]]}
+    # A nest that stays on the host is host code like any statement, and is judged the same way. So are the
+    # statements of an entry, for where the entry does not run them: they get what they need then.
+    judged = [{**package, "entries": [{**item, "region": {**item["region"], "fallback": _judged(
+                   dict(item["region"].get("host_code", {})), judge)}} for item in package["entries"]],
+               "rejected": [_judged(region, judge) for region in package["rejected"]]}
               for package in packages]
     # Each of them gets the access it needs generated around it.
     accessed = [{**statement, "leave": finding["access"] == LEAVE, "publish": finding["access"] == PUBLISH}

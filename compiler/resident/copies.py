@@ -22,9 +22,8 @@ manages temporaries of its own:
                 allocate(fort_copy1, source=phi)
                 call correct(u, fort_copy1)
                 if (resident%active) call resident%observe(resident%held(fort_copy1))
-                if (resident%active) call resident%host_modify(resident%held(phi))
+                if (resident%active) call resident%host_takes(resident%held(phi))
                 phi = fort_copy1
-                if (resident%active) call resident%host_done(resident%held(phi))
                 if (resident%active) call resident%release(fort_copy1)
                 deallocate(fort_copy1)
               end block
@@ -380,9 +379,8 @@ def _call_block(node: Base, arguments: Sequence[Mapping[str, Any]], indent: str,
         before.append(f"allocate({name}, {'source' if argument['copy_in'] else 'mold'}={actual})")
         if argument["copy_back"]:
             after.append(f"if (resident%active) call resident%observe(resident%held({name}))")
-            after += [f"if (resident%active) call resident%host_modify({held})"] if argument["access"] else []
+            after += [f"if (resident%active) call resident%host_takes({held})"] if argument["access"] else []
             after.append(f"{actual} = {name}")
-            after += [f"if (resident%active) call resident%host_done({held})"] if argument["access"] else []
         gone += [f"if (resident%active) call resident%release({name})", f"deallocate({name})"]
     uses = ["use fort_resident_application, only: resident"] if gone else []
     body = [*uses, *declared, *before, f"call {node.items[0]}({', '.join(_actuals(node, replaced))})", *after, *gone]

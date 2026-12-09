@@ -33,9 +33,8 @@ def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where
     add = procedure(text, "subroutine add")
     order = ["fort_host1 = allocated(profs%energy)", "fort_host2 = allocated(self%energy)",
              "if (fort_host1) call resident%observe([ &\n          resident%held(profs%energy)])",
-             "if (fort_host2) call resident%host_modify([ &\n          resident%held(self%energy)])",
-             "self%energy = self%energy + weight * profs%energy",
-             "if (fort_host2) call resident%host_done([ &\n          resident%held(self%energy)])"]
+             "if (fort_host2) call resident%host_takes([ &\n          resident%held(self%energy)])",
+             "self%energy = self%energy + weight * profs%energy"]
     assert [add.index(item) for item in order] == sorted(add.index(item) for item in order)
     step = procedure(text, "subroutine step")
     # A function that is not looked into is handed the object whole: every array of it comes up to date.
@@ -58,8 +57,8 @@ def test_an_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arra
     assert (finding["access"], finding["arrays"]) == ("arrays", ["current%energy", "current%flux"])
     step = procedure(text, "subroutine step")
     # The assignment may allocate the arrays anew: the domain lets go of them first.
-    assert "call resident%release_real(current%energy)" in step
-    assert "call resident%release_real(current%flux)" in step
+    assert "call resident%release(current%energy)" in step
+    assert "call resident%release(current%flux)" in step
 
 
 BOUND = """module types

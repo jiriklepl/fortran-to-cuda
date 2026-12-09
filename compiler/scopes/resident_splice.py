@@ -4,9 +4,10 @@ The application has one residency domain, the object ``resident`` of the
 runtime's module ``fort_resident_application``, which says whether it is
 active. Each compiled entry replaces its source span with a block that binds
 the arrays to the domain and calls the entry while the domain is active, and
-runs the original statements otherwise. A span the compiler rejected stays
-native; the domain publishes its device values first unless the caller
-supplies its own text. The local names of a generated block start with
+runs the original statements otherwise, with the access to arrays they
+would have as host code. A span the compiler rejected stays native, with that
+access, unless the caller supplies its own text; where nothing is known of
+what it touches, the domain publishes its device values first. The local names of a generated block start with
 ``fort``. This module infers no effects and grants no activation: both stay
 with the caller.
 """
@@ -406,15 +407,18 @@ def _distinct_block(checks: Sequence[Mapping[str, Any]], by_resource: Mapping[st
     return _DistinctBlock(declarations, code)
 
 
-def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str:
+def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any], kept: Collection[str] = ()) -> str:
     """The block that replaces one compiled span; ``@ORIGINAL@`` marks the native statements.
 
     A field of an array of derived type is bound through the domain's copy of
     it. Where the entry writes through index values, the block first checks,
     once per publication, that the subscript tuples of each such array name
     every element at most once, across all its nests; if they do not, the
-    device values are published and the original statements run. The same
-    happens where an entry that was compiled for some values of its scalars
+    original statements run, with the access they need as host code that
+    stays on the host (the region's ``fallback``, as the audit judges it;
+    ``kept`` holds the resources entries bind): the arrays they read come up
+    to date and those they change are taken by the host, and nothing else
+    moves. The same happens where an entry that was compiled for some values of its scalars
     only (its ``conditions``) says that it was called with others, and where
     an array cannot be kept as it is bound here: an array is bound by the
     address of its first element and its extents, so an empty array, a
@@ -474,9 +478,32 @@ def entry_call_block(region: Mapping[str, Any], entry: Mapping[str, Any]) -> str
              f"      if ({_RESIDENT}) then", *call,
              # An entry that declines leaves everything as it was, for the original statements.
              *(["      endif", f"      if (.not. {_RESIDENT}) then"] if conditional else ["      else"]),
-             f"        if ({active}) call resident%publish()", ORIGINAL, "      endif",
-             "    end block"]
+             *_fallback(region.get("fallback"), kept, active),
+             ORIGINAL, "      endif", "    end block"]
     return "\n".join(code) + "\n"
+
+
+def _fallback(code: Mapping[str, Any] | None, bound: Collection[str], active: str) -> list[str]:
+    """What the original statements of an entry need where the device does not run them: what they would need
+    as host code that stays on the host (``code``, as the audit judges it; see ``host_access_block``).
+
+    The arrays come before the statements: those they read up to date,
+    those they change taken by the host. Where entries run in their calls,
+    the stay on the device ends; where what they reach is not all known, or
+    is not known at all, every value comes back.
+    """
+    margin = "        "
+    if code is None or "arrays" not in code or code.get("publish"):
+        return [f"{margin}if ({active}) call resident%publish()"]
+    if code.get("leave"):
+        return [f"{margin}if ({active}) call resident%end_epoch()"]
+    arrays = [item for item in code["arrays"] if may_be_kept(item["resource"], bound)]
+    through = code.get("through", ())
+    if not arrays and not through:
+        return []
+    if not _is_precise(code, arrays, bound):
+        return [f"{margin}if ({active}) call resident%publish()"]
+    return _precise_block(arrays, _touched(arrays), through, margin, active, True, bound)
 
 
 def _domain_block(margin: str, active: str, action: str, statements: bool) -> list[str]:
@@ -544,38 +571,67 @@ class _Touched(NamedTuple):
     release: list[Mapping[str, Any]]
 
 
-def _is_precise(code: Mapping[str, Any], arrays: Sequence[Mapping[str, Any]], touched: _Touched,
-                bound: Collection[str], opening: bool) -> bool:
+def _holds_lists(resource: str, bound: Iterable[str]) -> bool:
+    """Whether entries may keep arrays that the elements of the array of derived type ``resource`` hold: a list
+    of an element (``table(i)%points``) stands apart from the elements, where no span of them covers it."""
+    return any(item.startswith(resource + "%") and "%" in item[len(resource) + 1:] for item in bound)
+
+
+def _is_precise(code: Mapping[str, Any], arrays: Sequence[Mapping[str, Any]], bound: Collection[str]) -> bool:
     """Whether each array can be given the access it needs by itself.
 
-    A field of the elements of an array of derived type that the statements
-    only read is brought up to date by itself. Changed, or as part of its
-    whole array, it comes back only with everything else. The opening
-    statements of a construct take their access before the construct, and
-    cannot hand anything back after it, nor can statements that control can
-    leave before the arrays are handed back.
+    So can every array but where what the statements reach is not all known
+    (``publish``), and an array of derived type whose elements hold arrays
+    that entries may keep: those stand apart from the elements.
     """
-    return not code.get("publish") \
-        and all(item["access"] == "read" and item["rank"] == 1 and "object" in item for item in touched.fields) \
-        and all(not _holds_fields(item["resource"], bound) for item in arrays if not item["field"]) \
-        and not (touched.write and (code.get("leaves") or opening)) \
-        and all(item["type"] == "real" for item in touched.release) \
-        and all(len(item.get("exists", ())) <= 1 for item in arrays)
+    return not code.get("publish") and not any(_holds_lists(item["resource"], bound) for item in arrays
+                                               if not item["field"])
+
+
+def _derived(item: Mapping[str, Any]) -> bool:
+    """Whether an array is of derived type."""
+    return re.match(r"(?i)\s*(type|class)\s*\(", str(item["type"])) is not None
+
+
+def _objects_taken(margin: str, condition: str, objects: str, writing: bool, spanned: bool) -> list[str]:
+    """Bring back what the domain keeps of the fields of the elements of an array of derived type where
+    ``condition`` holds, and with ``writing`` forget it: with ``spanned``, the copies of the fields that stand
+    in its elements, where they stand one after the other; otherwise every copy. Only an array the elements of
+    which entries bind fields of is a target that the span can be asked of.
+    """
+    flag = ".true." if writing else ".false."
+    if not spanned:
+        return [f"{margin}if ({condition}) call resident%host_objects({flag})"]
+    return [f"{margin}if ({condition}) then",
+            f"{margin}  if (is_contiguous({objects})) then",
+            f"{margin}    if (size({objects}) > 0) call resident%host_objects({flag}, c_loc({objects}), &",
+            f"{margin}      int(size({objects},kind=c_size_t)*(storage_size({objects})/{_BYTE}),c_size_t))",
+            f"{margin}  else",
+            f"{margin}    call resident%host_objects({flag})",
+            f"{margin}  end if",
+            f"{margin}end if"]
 
 
 def _precise_block(arrays: Sequence[Mapping[str, Any]], touched: _Touched, through: Sequence[Mapping[str, Any]],
-                   margin: str, active: str, opening: bool, unheld: bool = False) -> list[str]:
-    """A block that gives each array the access it needs: brought up to date, handed to the host, or released.
+                   margin: str, active: str, opening: bool, bound: Collection[str] = ()) -> list[str]:
+    """A block that gives each array the access it needs before the statements: brought up to date, taken by the
+    host, or released.
 
     The block asks the domain which of the arrays it holds when the
     statements run. An array that is not allocated, associated or present
     has nothing on the device and cannot be bound. Whether it exists is
-    asked once: the statements may allocate it. ``unheld`` arrays that may
-    change come up to date before the statements and are handed to the host
-    after them, so that procedures the statements call may ask for them in
-    turn: the domain holds nothing for the host meanwhile.
+    asked once, before the statements, which may allocate it. Arrays that may
+    change are taken: their values come up to date on the host, and their
+    device copies are outdated from then on. Nothing is held while the
+    statements run, so nothing needs to be handed back after them: not where
+    control leaves them early, not after the opening statement of a
+    construct, and not where procedures they call ask for the arrays in turn.
+    Of an array of derived type, and of a field of its elements that is
+    changed or is a vector, the domain's copies of the fields that stand in
+    its elements come back, and with a change they are forgotten. ``bound``
+    holds the resources entries bind.
     """
-    maybe = [item for item in arrays if item.get("exists") and item["access"] != "release"]
+    maybe = [item for item in arrays if item.get("exists")]
     flags = {id(item): f"{_HOST}{number}" for number, item in enumerate(maybe, 1)}
 
     def flag(item: Mapping[str, Any]) -> str:
@@ -593,9 +649,25 @@ def _precise_block(arrays: Sequence[Mapping[str, Any]], touched: _Touched, throu
         return [f"{margin}  if ({flag(group[0])}) "
                 f"call resident%{action}([ &\n{handles(group)}])" for group in groups if group]
 
+    def there(item: Mapping[str, Any]) -> list[str]:
+        """Whether an array that may not be there is: each inquiry asked only where the one before holds, whether
+        it is present first."""
+        first, *rest = sorted(item["exists"], key=lambda inquiry: inquiry != "present")
+        owner = item.get("object", item["name"])
+        return [f"{margin}  {flag(item)} = {first}({owner})",
+                *(f"{margin}  if ({flag(item)}) {flag(item)} = {inquiry}({owner})" for inquiry in rest)]
+
     fields = touched.fields
+    # A field read of a rank-one array comes back by itself; any other field, and an array of derived type as a
+    # whole, by the elements it stands in.
+    observed = [item for item in fields if item["access"] == "read" and item["rank"] == 1]
+    objects = [item for item in fields if item not in observed] + [
+        item for item in (*touched.read, *touched.write, *touched.release) if _derived(item)]
+    read, write, release = ([item for item in items if not _derived(item)]
+                            for items in (touched.read, touched.write, touched.release))
     body = [f"{margin}block",
-            *([f"{margin}  use, intrinsic :: iso_c_binding, only: c_loc"] if through or fields else []),
+            *([f"{margin}  use, intrinsic :: iso_c_binding, only: c_loc"
+               + (", c_size_t" if objects else "")] if through or fields or objects else []),
             f"{margin}  use fort_resident_application, only: resident",
             # Module arrays that host procedures called from here use, under names of their own.
             *(f"{margin}  use {item['use'][0]}, only: {item['name'].split('%', 1)[0]} => {item['use'][1]}"
@@ -605,23 +677,27 @@ def _precise_block(arrays: Sequence[Mapping[str, Any]], touched: _Touched, throu
                 f"{_TABLE_AXIS}{axis}" for axis in range(1, max(item["rank"] for item in through) + 1))]
               if through else []),
             f"{margin}  {_HOST} = {active}",
-            *(f"{margin}  {flag(item)} = {item['exists'][0]}({item.get('object', item['name'])})"
-              for item in maybe),
+            *(line for item in maybe for line in there(item)),
             *(f"{margin}  {flag(item)} = {flag(item)} .and. {_HOST}" for item in maybe)]
     # RELEASE takes the arrays themselves; the other two take their handles.
-    body += [f"{margin}  if ({_HOST}"
-             + "".join(f" .and. {inquiry}({item['name']})" for inquiry in item.get("exists", ()))
-             + f") call resident%release_real({item['name']})" for item in touched.release]
-    body += calls("observe", [*touched.read, *touched.write]) if unheld else \
-        calls("observe", touched.read) + calls("host_modify", touched.write)
-    for item in fields:
-        body += _field_observed(margin + "  ", flag(item), item["object"], item["name"].split("%", 1)[1])
+    body += [f"{margin}  if ({flag(item)}) call resident%release({item['name']})" for item in release]
+    body += calls("observe", read) + calls("host_takes", write)
+    for item in observed:
+        body += _field_observed(margin + "  ", flag(item), item["object"], item["name"][len(item["object"]) + 1:])
+    for item in objects:
+        body += _objects_taken(margin + "  ", flag(item), item.get("object", item["name"]), item["access"] != "read",
+                               item["field"] or _holds_fields(item["resource"], bound))
     body += _lists_observed(through, margin + "  ")
     body += [] if opening else [ORIGINAL]
-    body += calls("host_modify", touched.write) if unheld else []
-    body += calls("host_done", touched.write)
     body += [f"{margin}end block"]
     return body
+
+
+def _touched(arrays: Iterable[Mapping[str, Any]]) -> _Touched:
+    """The arrays by what statements do with them (see ``_Touched``)."""
+    arrays = list(arrays)
+    return _Touched([item for item in arrays if item["field"]],
+                    *([item for item in arrays if item["access"] == mode and not item["field"]] for mode in _ACCESSES))
 
 
 def _inside_condition(condition: str, body: Iterable[str]) -> list[str]:
@@ -637,14 +713,15 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str]) -> str | 
     inside, a ``runs`` condition of a loop, and for a one-line IF its
     ``condition`` and ``action``. ``bound`` holds the resources entries bind;
     other arrays need nothing. Arrays that are only read are brought up to
-    date and stay on the device; arrays that may change are handed to the
-    host until the statements are through; a deallocated array is released
-    first. Returns None when no array is bound, and a block that publishes
-    everything where the precise way is not open: a field of an array of
-    derived type, or statements that control can leave before the arrays are
-    handed back. The block asks the domain which of the arrays it holds when
-    the statements run, so an array that is empty, or that no entry has used
-    yet, costs nothing. ``@ORIGINAL@`` marks the statements.
+    date and stay on the device; arrays that may change are taken by the
+    host before the statements; a deallocated array is released first (see
+    ``_precise_block``). Returns None when no array is bound, and a block
+    that publishes everything where what the statements reach is not all
+    known, or where an array of derived type holds lists that entries may
+    keep (see ``_is_precise``). The block asks the domain which of the
+    arrays it holds when the statements run, so an array that is empty, or
+    that no entry has used yet, costs nothing. ``@ORIGINAL@`` marks the
+    statements.
     """
     arrays = [item for item in code.get("arrays", ()) if may_be_kept(item["resource"], bound)]
     if "arrays" not in code:
@@ -667,11 +744,8 @@ def host_access_block(code: Mapping[str, Any], bound: Collection[str]) -> str | 
         return "\n".join(_inside_condition(condition, [*body, ORIGINAL]) if inner else body) + "\n"
     # The opening statements of a construct take their access before the construct.
     opening = code.get("kind") in _OPENING
-    touched = _Touched([item for item in arrays if item["field"]],
-                       *([item for item in arrays if item["access"] == mode and not item["field"]]
-                         for mode in _ACCESSES))
-    if _is_precise(code, arrays, touched, bound, opening):
-        body = _precise_block(arrays, touched, through, margin, active, opening, bool(code.get("unheld")))
+    if _is_precise(code, arrays, bound):
+        body = _precise_block(arrays, _touched(arrays), through, margin, active, opening, bound)
     else:
         body = _domain_block(margin, active, "publish", not opening)
     return "\n".join(_inside_condition(condition, body) if inner else body) + "\n"
@@ -724,8 +798,7 @@ def _on_shared_lines(statements: Iterable[Mapping[str, Any]]) -> list[Mapping[st
             "kind": next((item["kind"] for item in (last, statement) if item.get("kind") in _OPENING), "statements"),
             "leaves": bool(last.get("leaves") or statement.get("leaves")),
             "leave": bool(last.get("leave") or statement.get("leave")),
-            "publish": bool(last.get("publish") or statement.get("publish")),
-            "unheld": bool(last.get("unheld") or statement.get("unheld"))}
+            "publish": bool(last.get("publish") or statement.get("publish"))}
         for key in ("condition", "action", "condition_names", "runs", "arrays", "opens"):
             both.pop(key, None)
         if both["kind"] in _OPENING:
@@ -789,7 +862,8 @@ def _edits(packages: Sequence[Mapping[str, Any]], host: Iterable[Mapping[str, An
         for item in package["entries"]:
             region = item["region"]
             edits.setdefault(region["source"], []).append(
-                _Edit(region["first_line"], region["last_line"], entry_call_block(region, item["entry"]), None, None))
+                _Edit(region["first_line"], region["last_line"], entry_call_block(region, item["entry"], bound),
+                      None, None))
         for region in package["rejected"]:
             block = host_access_block(region, bound)
             if block is not None and not _has_statements(block):
