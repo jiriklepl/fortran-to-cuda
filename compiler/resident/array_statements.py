@@ -82,32 +82,39 @@ _OPERATIONS = frozenset({"Level_2_Expr", "Level_2_Unary_Expr", "Add_Operand", "M
                          "Level_4_Expr", "And_Operand", "Or_Operand", "Equiv_Operand"})
 
 class _Section(NamedTuple):
-    """The texts of the first and the last element and of the step of a dimension a reference runs over."""
+    """The texts of the first and the last element and of the step of a dimension a reference runs over, and of
+    the dimension's size where the reference runs over the whole of it."""
 
     first: str
     last: str
     step: str | None
+    whole: str | None = None
+
+    @property
+    def extent(self) -> str:
+        """The text of the number of elements the reference runs over in the dimension, from the array's bounds."""
+        if self.whole is not None:
+            return self.whole
+        if self.step is None:
+            return f"max(0, ({self.last}) - ({self.first}) + 1)"
+        return f"max(0, (({self.last}) - ({self.first}) + ({self.step})) / ({self.step}))"
 
 
 class LoopNest(NamedTuple):
-    """The loop nest of an array assignment: its lines, its loop variables and the arrays it names, and whether it
-    runs only where the assigned array has the shape the statement gives it (see ``_where_shaped``)."""
+    """The loop nest of an array assignment: its lines, its loop variables and the arrays it names."""
 
     lines: list[str]
     variables: list[str]
     arrays: list[str]
-    where_shaped: bool = False
 
 
 class LoweredArrayStatement(Place):
-    """An array assignment written as a loop nest: the prefix of its loop variables, its arrays and its text, and
-    whether the nest runs only where the assigned array has the shape the statement gives it."""
+    """An array assignment written as a loop nest: the prefix of its loop variables, its arrays and its text."""
 
     lowered: bool
     tag: str
     arrays: list[str]
     text: str
-    where_shaped: NotRequired[bool]
 
 
 ArrayStatementRecord = Kept | LoweredArrayStatement
@@ -166,7 +173,7 @@ def _sections(reference: Base, names: Names) -> list[_Section]:
     """Each dimension that an array-valued reference runs over."""
     if kind_of(reference) == "Name":
         name = str(reference)
-        return [_Section(f"lbound({name},{axis})", f"ubound({name},{axis})", None)
+        return [_Section(f"lbound({name},{axis})", f"ubound({name},{axis})", None, f"size({name},{axis})")
                 for axis in range(1, names.rank(name) + 1)]
     name = str(reference.items[0])
     result: list[_Section] = []
@@ -178,7 +185,8 @@ def _sections(reference: Base, names: Names) -> list[_Section]:
             first, last, step = item.items
             result.append(_Section(f"lbound({name},{axis})" if first is None else str(first),
                                    f"ubound({name},{axis})" if last is None else str(last),
-                                   None if step is None else str(step)))
+                                   None if step is None else str(step),
+                                   f"size({name},{axis})" if all(part is None for part in item.items) else None))
     return result
 
 
@@ -264,17 +272,18 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str, prefix: s
         assigned = f"if ({_elements_of(spaced(mask), masking, names, variables, ranges)}) {assigned}"
     inner = indent + INDENT if reshaping else indent
     lines: list[str] = []
-    for depth, (variable, (first, last, step)) in enumerate(reversed(list(zip(variables, ranges, strict=True)))):
+    for depth, (variable, (first, last, step, _)) in enumerate(reversed(list(zip(variables, ranges, strict=True)))):
         lines += wrapped(f"do {variable} = {first}, {last}" + (f", {step}" if step else ""), inner + INDENT * depth)
     lines += wrapped(assigned, inner + INDENT * len(ranges))
     lines += [inner + INDENT * depth + "end do\n" for depth in reversed(range(len(ranges)))]
     if reshaping and otherwise is not None:
         flag = f"{prefix}{number}_fit"
-        lines = _where_shaped(str(target), _extents(operands[0], names), flag, indent, lines, otherwise)
+        extents = [section.extent for section in _sections(operands[0], names)]
+        lines = _where_shaped(str(target), extents, flag, indent, lines, otherwise)
         variables.append(flag)
     arrays = sorted({name, *(str(item if kind_of(item) == "Name" else item.items[0]).lower()
                              for item in (*operands, *masking))})
-    return LoopNest(lines, variables, arrays, reshaping)
+    return LoopNest(lines, variables, arrays)
 
 
 class _Allocated(Decider):
@@ -315,26 +324,6 @@ def _allocates(node: Base, name: str, top: Base) -> bool:
 def _deeper(lines: Sequence[str]) -> list[str]:
     """Lines of a statement one level deeper; as they are where a character constant may go on in the next."""
     return list(lines) if any("'" in line or '"' in line for line in lines) else [INDENT + line for line in lines]
-
-
-def _extents(reference: Base, names: Names) -> list[str]:
-    """The extent of each dimension that an array-valued reference runs over, from the array's bounds."""
-    name = str(reference if kind_of(reference) == "Name" else reference.items[0])
-    if kind_of(reference) == "Name":
-        return [f"size({name},{axis})" for axis in range(1, names.rank(name) + 1)]
-    extents: list[str] = []
-    for axis, item in enumerate(subscripts_of(reference), 1):
-        if kind_of(item) != "Subscript_Triplet":
-            continue
-        first, last, step = item.items
-        if first is None and last is None and step is None:
-            extents.append(f"size({name},{axis})")
-            continue
-        low = f"lbound({name},{axis})" if first is None else str(first)
-        high = f"ubound({name},{axis})" if last is None else str(last)
-        extents.append(f"max(0, ({high}) - ({low}) + 1)" if step is None
-                       else f"max(0, (({high}) - ({low}) + ({step})) / ({step}))")
-    return extents
 
 
 def _where_shaped(name: str, extents: Sequence[str], flag: str, indent: str, nest: Sequence[str],
@@ -492,7 +481,7 @@ def lower_array_statements(text: str, procedures: Iterable[str], sources: Sequen
             edits.append(Edit(first, last, nest))
             added.extend(made.variables)
             records.append({**record, "lowered": True, "tag": f"{numbers.fresh()}_", "arrays": made.arrays,
-                            "text": spaced(node), **({"where_shaped": True} if made.where_shaped else {})})
+                            "text": spaced(node)})
         rewrite.declare(scope.node, [f"integer :: {', '.join(added)}"] if added else [], wrap=True)
     return rewrite.result(), records
 
@@ -703,7 +692,7 @@ def _reduction(call: Base, names: Names, number: int, indent: str, alone: bool =
     operator = _ORDER_FREE.get(function) or ("+" if declaration.lower().startswith("integer") else None)
     if alone and operator is not None:
         lines.append(f"{indent}!$fort reduction({operator}: {value})\n")
-    for depth, (variable, (low, high, step)) in enumerate(reversed(list(zip(variables, ranges, strict=True)))):
+    for depth, (variable, (low, high, step, _)) in enumerate(reversed(list(zip(variables, ranges, strict=True)))):
         lines += wrapped(f"do {variable} = {low}, {high}" + (f", {step}" if step else ""), indent + INDENT * depth)
     lines += wrapped(adds, indent + INDENT * len(ranges))
     lines += [indent + INDENT * depth + "end do\n" for depth in reversed(range(len(ranges)))]

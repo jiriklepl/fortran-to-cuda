@@ -15,13 +15,10 @@ procedure as the procedure's business, which holds only where no copy is
 made.
 
 ``copied_calls`` finds such calls, which ``compiler.resident.copies`` writes
-anew in the resident sources. Where the arrays turn out contiguous when the
-call runs, a CONTIGUOUS pointer hands each over as it stands, and nothing is
-copied. Otherwise the call manages a temporary of its own, which the domain
-knows of: the call brings the array back from the device, copies it in,
-hands the temporary over, brings the temporary back, copies it back to the
-array as host code that hands the array to the host, and releases the
-temporary from the domain before it is deallocated.
+anew in the resident sources (see there): where the arrays turn out
+contiguous when the call runs, a CONTIGUOUS pointer hands each over as it
+stands, and otherwise the call manages a temporary of its own, which the
+domain knows of.
 
 A section that such a dummy takes is a copy too. The audit sees the array
 used at the call: the statement brings the array back and, where the callee
@@ -49,15 +46,13 @@ from compiler.scopes.resident_calls import bound_targets, call_sites, object_typ
 from compiler.scopes.resident_export import host_statement_id
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_followed import HostRecord
-from compiler.scopes.resident_parts import one_index, whole_part
+from compiler.scopes.resident_parts import one_index
 from compiler.scopes.resident_syntax import spelling_of, subscripts_of, text_of
-from compiler.scopes.resident_uses import associated_array
+from compiler.scopes.resident_uses import _takes_sections, associated_array
 
 # The types of the arrays a call copies into a temporary of its own, or points at, declared as
 # ``type(kind(array))``.
 _COPIED_TYPES = frozenset({"real", "integer", "logical", "complex"})
-# How an actual argument hands an array over (see ``_Actual``).
-_WHOLE, _SECTION, _COMPONENT = "whole", "section", "component"
 
 
 class CopiedArgument(TypedDict):
@@ -73,16 +68,13 @@ class CopiedArgument(TypedDict):
     # before the call and gives them back after.
     copy_in: bool
     copy_back: bool
-    # Whether the call brings the array back from the device and hands it to the host itself: it does for an
-    # array that it hands whole, which the audit leaves to the callee. A section the audit sees as used at the
-    # call, which gets that access there.
-    access: bool
     # Whether the actual is a pointer: it may be pointed at, and a temporary holds on to its target, which the
     # callee may point it away from.
     pointer: bool
-    # Whether it is handed whole (an array, or an array component of one object), not as a section, and
-    # whether it joins the test of contiguity when the call runs: an array handed whole, of a type a pointer is
-    # declared with here, that is surely there.
+    # Whether it is handed whole, not as a section: the audit leaves such an array to the callee, so the call
+    # brings it back from the device and hands it to the host itself (a section the audit sees as used at the
+    # call, which gets that access there). And whether it joins the test of contiguity when the call runs: an
+    # array handed whole, of a type a pointer is declared with here, that is surely there.
     whole: bool
     tested: bool
 
@@ -108,10 +100,10 @@ class CopiedCall(TypedDict):
 
 
 class _Actual(NamedTuple):
-    """The array an actual argument hands over, and how: ``_WHOLE``, as a ``_SECTION`` of it that is copied, or as
-    an array ``_COMPONENT`` of one object named whole; with the rank of what it hands over."""
+    """The array an actual argument hands over, whole or as a ``section`` of it that is copied, with the rank of
+    what it hands over."""
 
-    form: str
+    section: bool
     binding: Binding
     # The name of the array as the source writes it (for a component, the whole reference).
     name: str
@@ -121,7 +113,6 @@ class _Actual(NamedTuple):
 class _Handed(NamedTuple):
     """An actual argument that a procedure the call may reach takes through a copy."""
 
-    position: int
     actual: _Actual
     value: Base
     # Whether one of the dummies it may be for may read it, may change it, and may be absent.
@@ -130,26 +121,14 @@ class _Handed(NamedTuple):
     optional: bool
 
 
-class _Site(NamedTuple):
-    """A call or a reference, in a procedure, that hands procedures copies, by the place of each actual."""
-
-    routine: Routine
-    node: Base
-    callees: list[str]
-    handed: dict[int, _Handed]
-
-
-def _takes_copies(dummy: Binding | None) -> bool:
+def _takes_copies(dummy: Binding) -> bool:
     """Whether a dummy takes an array that is not known to be contiguous through a copy.
 
-    So does one that is CONTIGUOUS and of assumed shape, one of explicit
-    shape and one of assumed size; not a pointer or an allocatable array,
-    nor one of assumed shape without CONTIGUOUS, which take the actual's
-    descriptor.
+    So does one that is CONTIGUOUS, of explicit shape or of assumed size;
+    not a pointer or an allocatable array, nor one that takes a section where
+    it stands: all of these take the actual's descriptor.
     """
-    return dummy is not None and bool(dummy.rank) and not dummy.attributes & {"pointer", "allocatable"} and (
-        "contiguous" in dummy.attributes
-        or any(kind_of(axis) in {"Explicit_Shape_Spec", "Assumed_Size_Spec"} for axis in dummy.shape_nodes))
+    return bool(dummy.rank) and not dummy.attributes & {"pointer", "allocatable"} and not _takes_sections(dummy)
 
 
 def _contiguous(binding: Binding) -> bool:
@@ -171,16 +150,15 @@ def _actual(analysis: SourceEffects, routine: Routine, scope: Scope, value: Base
     None for anything but an array, for an element (the dummy begins
     there), an expression (whose value stands in storage of its own), and a
     section of a contiguous array that is handed over as it stands (see
-    ``_part``). An array component of one object counts whole, its sections
-    as sections.
+    ``_part``). An array component of one object counts as an array.
     """
     kind = kind_of(value)
     if kind == "Name":
         binding = _array(analysis, routine, scope, value)
-        return _Actual(_WHOLE, binding, str(value), binding.rank) if binding is not None else None
+        return _Actual(False, binding, str(value), binding.rank) if binding is not None else None
     if kind == "Part_Ref" and kind_of(value.items[0]) == "Name":
         binding = _array(analysis, routine, scope, value.items[0])
-        return _part(analysis, scope, binding, value, str(value.items[0]), _WHOLE) if binding is not None else None
+        return _part(analysis, scope, binding, value, str(value.items[0])) if binding is not None else None
     if kind == "Data_Ref" and kind_of(value.items[-1]) in {"Name", "Part_Ref"}:
         last = value.items[-1]
         whole = value if kind_of(last) == "Name" else Data_Ref(" % ".join(
@@ -189,27 +167,22 @@ def _actual(analysis: SourceEffects, routine: Routine, scope: Scope, value: Base
         if access is None or not access.binding.rank or getattr(access.root_binding, "rank", 0):
             return None
         if kind_of(last) == "Name":
-            return _Actual(_COMPONENT, access.binding, text_of(value), access.binding.rank)
-        return _part(analysis, scope, access.binding, last, text_of(whole), _COMPONENT)
+            return _Actual(False, access.binding, text_of(value), access.binding.rank)
+        return _part(analysis, scope, access.binding, last, text_of(whole))
     return None
 
 
-def _part(analysis: SourceEffects, scope: Scope, binding: Binding, reference: Base, name: str, whole: str
-          ) -> _Actual | None:
-    """What a reference with subscripts hands over of an array: all of it (``whole``), a section, or nothing that
-    is copied (an element, or a section of a contiguous array that is simply contiguous)."""
+def _part(analysis: SourceEffects, scope: Scope, binding: Binding, reference: Base, name: str) -> _Actual | None:
+    """What a reference with subscripts hands over of an array: all of it, a section, or nothing that is copied (an
+    element, or a section of a contiguous array that is simply contiguous)."""
     subscripts = subscripts_of(reference)
     if len(subscripts) != binding.rank:
         return None
     rank = sum(not one_index(analysis, scope, item) for item in subscripts)
-    if not rank:
+    section = not all(_colon(item) for item in subscripts)
+    if not rank or section and _contiguous(binding) and _simply_contiguous(analysis, scope, subscripts):
         return None
-    if all(_colon(item) for item in subscripts):
-        return _Actual(whole, binding, name, rank)
-    if whole_part(analysis, scope, binding, reference) or _contiguous(binding) and _simply_contiguous(
-            analysis, scope, subscripts):
-        return None
-    return _Actual(_SECTION, binding, name, rank)
+    return _Actual(section, binding, name, rank)
 
 
 def _colon(subscript: Base) -> bool:
@@ -280,9 +253,9 @@ def _reached(facts: ExportFacts, routine: Routine, node: Base, names: Iterable[s
             yield name, associated
 
 
-def _copy_sites(facts: ExportFacts, callers: Iterable[str], wanted: Collection[str], launching: Collection[str]
-                ) -> list[_Site]:
-    """The calls and references of the callers that hand a procedure of ``wanted`` a copy that matters.
+def _handing_calls(facts: ExportFacts, callers: Iterable[str], wanted: Collection[str], launching: Collection[str]
+                   ) -> Iterator[CopiedCall]:
+    """The record of each call and reference of the callers that hands a procedure of ``wanted`` a copy that matters.
 
     That is any array a dummy takes through a copy, where it is not
     contiguous by its declaration, and a section of one that a procedure in
@@ -290,7 +263,6 @@ def _copy_sites(facts: ExportFacts, callers: Iterable[str], wanted: Collection[s
     makes the stay on the device end before the call (see ``HostAudit``).
     """
     analysis = facts.analysis
-    sites: list[_Site] = []
     for name in callers:
         routine = procedure_of(analysis, name)
         if routine is None or routine.execution is None:
@@ -306,19 +278,18 @@ def _copy_sites(facts: ExportFacts, callers: Iterable[str], wanted: Collection[s
                     if dummy is None or not _takes_copies(dummy):
                         continue
                     actual = _actual(analysis, routine, scope, value)
-                    if actual is None or actual.form != _SECTION and _contiguous(actual.binding) \
-                            or actual.form == _SECTION and (dummy.intent != "in" or callee not in launching):
+                    if actual is None or not actual.section and _contiguous(actual.binding) \
+                            or actual.section and (dummy.intent != "in" or callee not in launching):
                         continue
                     known = handed.get(position)
                     handed[position] = _Handed(
-                        position, actual, value, dummy.intent != "out" or bool(known and known.copy_in),
+                        actual, value, dummy.intent != "out" or bool(known and known.copy_in),
                         dummy.intent != "in" or bool(known and known.copy_back),
                         "optional" in dummy.attributes or bool(known and known.optional))
                     if callee not in reached:
                         reached.append(callee)
             if handed:
-                sites.append(_Site(routine, site.node, reached, handed))
-    return sites
+                yield _call_record(routine, site.node, reached, handed)
 
 
 def copied_calls(facts: ExportFacts, seeing: Collection[str], launching: Collection[str],
@@ -337,45 +308,40 @@ def copied_calls(facts: ExportFacts, seeing: Collection[str], launching: Collect
              for name in forwarders}
     carriers = {name for name, reached in reach.items() if reached & chosen}
     launched = set(launching) | {name for name, reached in reach.items() if reached & set(launching)}
-    calls: list[CopiedCall] = []
-    for site in _copy_sites(facts, sorted(chosen | set(forwarders)), chosen | carriers, launched):
-        record = _call_record(site, [item for _position, item in sorted(site.handed.items())])
-        # Calls of one text in one procedure are written alike: where the first is found, so are the others.
-        if not any((known["procedure"], known["call"]) == (record["procedure"], record["call"]) for known in calls):
-            calls.append(record)
-    return calls
+    # Calls of one text in one procedure are written alike: where the first is found, so are the others.
+    calls: dict[tuple[str, str], CopiedCall] = {}
+    for record in _handing_calls(facts, sorted(chosen | set(forwarders)), chosen | carriers, launched):
+        calls.setdefault((record["procedure"], record["call"]), record)
+    return list(calls.values())
 
 
-def _call_record(site: _Site, handed: list[_Handed]) -> CopiedCall:
-    """The record of a call that hands copies: the temporaries it manages, or why the stay ends before it."""
-    statement = statement_of(site.node)
+def _call_record(routine: Routine, node: Base, callees: list[str], handed: Mapping[int, _Handed]) -> CopiedCall:
+    """The record of a call that hands copies, by the place of each actual: the temporaries it manages, or why the
+    stay ends before it."""
+    statement = statement_of(node)
     first, last = item_span(statement)
     arguments: list[CopiedArgument] = []
     leave: list[str] = []
-    if kind_of(site.node) != "Call_Stmt":
+    if kind_of(node) != "Call_Stmt":
         leave.append("a function reference hands them")
-    if any(kind_of(value) == "Alt_Return_Spec" for _keyword, value in _arguments(site.node)):
+    if any(kind_of(value) == "Alt_Return_Spec" for _keyword, value in _arguments(node)):
         leave.append("the call has alternate returns")
-    for item in handed:
-        binding = item.actual.binding
+    for position, item in sorted(handed.items()):
+        binding, whole = item.actual.binding, not item.actual.section
         absent = "optional" in binding.attributes or "pointer" in binding.attributes and item.optional
-        if item.actual.form == _COMPONENT:
-            leave.append(f"{item.actual.name} is an array component that need not be contiguous")
-        elif binding.dtype not in _COPIED_TYPES:
+        if binding.dtype not in _COPIED_TYPES:
             leave.append(f"{item.actual.name} is of type {binding.dtype}")
         elif absent:
             leave.append(f"{item.actual.name} may be absent")
-        arguments.append({"position": item.position, "actual": text_of(item.value), "array": item.actual.name,
+        arguments.append({"position": position, "actual": text_of(item.value), "array": item.actual.name,
                           "type": binding.dtype, "rank": item.actual.rank, "copy_in": item.copy_in,
-                          "copy_back": item.copy_back, "access": item.actual.form == _WHOLE,
-                          "pointer": item.actual.form != _SECTION and "pointer" in binding.attributes,
-                          "whole": item.actual.form != _SECTION,
-                          "tested": item.actual.form != _SECTION and binding.dtype in _COPIED_TYPES and not absent})
+                          "copy_back": item.copy_back, "pointer": whole and "pointer" in binding.attributes,
+                          "whole": whole, "tested": whole and binding.dtype in _COPIED_TYPES and not absent})
     text = text_of(statement)
-    record: CopiedCall = {"procedure": site.routine.qualified, "source": str(site.routine.scope.path),
-                          "first_line": first, "last_line": last, "callees": site.callees, "text": text,
-                          "id": host_statement_id(site.routine.qualified, text), "kind": kind_of(site.node),
-                          "call": spelling_of(site.node), "arguments": arguments}
+    record: CopiedCall = {"procedure": routine.qualified, "source": str(routine.scope.path),
+                          "first_line": first, "last_line": last, "callees": callees, "text": text,
+                          "id": host_statement_id(routine.qualified, text), "kind": kind_of(node),
+                          "call": spelling_of(node), "arguments": arguments}
     if leave:
         record["leave"] = "; ".join(leave)
     return record

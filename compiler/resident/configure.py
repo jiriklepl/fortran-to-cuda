@@ -16,7 +16,7 @@ from compiler.resident.anchors import strip_inline_comment
 from compiler.resident.editing import plain_line_ends, separate_statements
 from compiler.resident.files import Identity, distinct_name, identity
 from compiler.resident.procedures import Selected, heading_of
-from compiler.scopes.segments import independent_marker, license_line, parse_license, private_marker
+from compiler.scopes.segments import collapse_of, license_line, parse_license, private_marker
 
 
 class ConfiguredSource(TypedDict):
@@ -170,15 +170,7 @@ def _loop_ends(node: Base) -> dict[int, int]:
 
 def _clause_names(text: str) -> set[str] | None:
     """The names of the clauses in the text of a directive after its name; None where it is no list of clauses."""
-    names: set[str] = set()
-    position = 0
-    while text[position:].strip():
-        match = _CLAUSE.match(text, position)
-        if match is None or match.end() == position:
-            return None
-        names.add(match.group(1).lower())
-        position = match.end()
-    return names
+    return None if _CLAUSE.sub("", text).strip() else {name.lower() for name in _CLAUSE.findall(text)}
 
 
 def _independent_loops(directive: str, lines: Sequence[str], loop: int, ends: Mapping[int, int] | None) -> int | None:
@@ -201,8 +193,7 @@ def _independent_loops(directive: str, lines: Sequence[str], loop: int, ends: Ma
     if any(_OPENMP_LINE.match(line) or _CALL.search(strip_inline_comment(line.rstrip("\n"))[0])
            for line in lines[loop + 1:ends[loop]]):
         return None
-    collapse = re.search(r"(?i)\bcollapse\s*\(\s*(\d+)\s*\)", directive)
-    return int(collapse.group(1)) if collapse else 1
+    return collapse_of(directive)
 
 
 def serialize_openmp(lines: list[str], first: int, last: int, *, ends: Mapping[int, int] | None = None
@@ -254,11 +245,10 @@ def serialize_openmp(lines: list[str], first: int, last: int, *, ends: Mapping[i
             if loop is not None and not lines[loop].rstrip().endswith("&"):
                 if private:
                     code, comment = strip_inline_comment(lines[loop].rstrip("\n"))
-                    collapse = re.search(r"(?i)\bcollapse\s*\(\s*(\d+)\s*\)", text)
-                    marker = private_marker(private, int(collapse.group(1)) if collapse else 1)
+                    marker = private_marker(private, collapse_of(text))
                     lines[loop] = code.rstrip() + "  " + marker + (" " + comment if comment else "") + "\n"
                 independent = _independent_loops(text, lines, loop, ends)
                 if independent:
-                    lines[loop] = lines[loop].rstrip("\n") + " " + independent_marker(independent) + "\n"
+                    lines[loop] = lines[loop].rstrip("\n") + f" !$fort independent({independent})\n"
         index = group[-1] + 1
     return removed

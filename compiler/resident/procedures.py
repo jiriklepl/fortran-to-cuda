@@ -410,33 +410,24 @@ def type_declarations(node: Base) -> Iterator[TypeDeclaration]:
             if kind_of(statement) == "Type_Declaration_Stmt")
 
 
+def _component_definitions(definition: Base) -> Iterator[TypeDeclaration]:
+    """The definitions of data components in a derived type, which are written as type declaration statements are."""
+    # A comment or an empty line ends one part of the components and begins another.
+    return (TypeDeclaration.of(statement) for part in children_of(definition) if kind_of(part) == "Component_Part"
+            for statement in children_of(part) if kind_of(statement) == "Data_Component_Def_Stmt")
+
+
 def declarations_of(node: Base) -> dict[str, Declaration]:
-    """What the type declarations of a procedure or a module say of each entity, by its lower-case name."""
+    """What the type declarations of a procedure or a module, or the component definitions of a derived type, say of
+    each entity, by its lower-case name."""
     found: dict[str, Declaration] = {}
-    for declaration in type_declarations(node):
+    for declaration in (*type_declarations(node), *_component_definitions(node)):
         shared, stripped = _extract_dimension(", ".join(declaration.attributes).lower())
         for entity in declaration.entities:
             bounds = entity.items[1] if entity.items[1] is not None else shared
             found[entity_name(entity)] = Declaration(declaration.dtype, stripped,
                                                      None if bounds is None else normalized(bounds),
                                                      entity.items[3] is not None)
-    return found
-
-
-def component_declarations(definition: Base) -> dict[str, Declaration]:
-    """What the component definitions of a derived type say of each component, by its lower-case name."""
-    found: dict[str, Declaration] = {}
-    # A comment or an empty line ends one part of the components and begins another.
-    for statement in (item for part in children_of(definition) if kind_of(part) == "Component_Part"
-                      for item in children_of(part)):
-        if kind_of(statement) != "Data_Component_Def_Stmt":
-            continue
-        dtype, attributes, entities = statement.items
-        shared, stripped = _extract_dimension(str(attributes or "").lower())
-        for entity in children_of(entities):
-            bounds = entity.items[1] if entity.items[1] is not None else shared
-            found[entity_name(entity)] = Declaration(
-                str(dtype), stripped, None if bounds is None else normalized(bounds), entity.items[3] is not None)
     return found
 
 

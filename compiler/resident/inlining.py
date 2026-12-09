@@ -91,7 +91,7 @@ from compiler.resident.procedures import (
 from compiler.scopes.segments import private_names
 
 from .configure import serialize_openmp
-from .names import Unchanged
+from .names import Unchanged, subscripts_of
 from .specialize import Conditions, Folder, visible_constants
 
 _NO_CONSTANTS: Mapping[str, int] = MappingProxyType({})
@@ -480,11 +480,9 @@ def _keeps_nest_on_host(call: Base, arguments: Sequence[Base], target: Procedure
     for dummy, actual in zip(dummy_names(target.node), arguments, strict=False):
         kind = kind_of(actual)
         if kind == "Part_Ref" and (declared := dummies.get(dummy)) is not None \
-                and _lower_bounds(dummy, declared, assumed=True) is not None:
-            subscripts = actual.items[1]
-            if any(kind_of(item) == "Subscript_Triplet" for item in (
-                    subscripts.items if kind_of(subscripts) == "Section_Subscript_List" else (subscripts,))):
-                return True
+                and _lower_bounds(dummy, declared, assumed=True) is not None \
+                and any(kind_of(item) == "Subscript_Triplet" for item in subscripts_of(actual)):
+            return True
         name = str(actual).lower() if kind == "Name" else ""
         mine = own.get(name) if name in private and name not in caller_dummies else None
         if mine is not None and mine.bounds is not None and not mine.attributes.replace(",", "").strip() \

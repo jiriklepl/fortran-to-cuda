@@ -105,6 +105,12 @@ def license_line(text: str) -> str | None:
 _COLLAPSE = re.compile(r"\bcollapse\s*\(\s*(\d+)\s*\)", re.IGNORECASE)
 
 
+def collapse_of(text: str) -> int:
+    """How many loops the ``collapse`` clause in the text of a directive names; 1 without the clause."""
+    stated = _COLLAPSE.search(text)
+    return int(stated.group(1)) if stated else 1
+
+
 def private_marker(names: Iterable[str], collapse: int = 1) -> str:
     """The comment at the end of a DO statement for what its OpenMP directive said of the loop.
 
@@ -130,17 +136,9 @@ def private_names(text: str) -> set[str]:
     return {name.strip().lower() for name in match.group(1).split(",") if name.strip()} if match else set()
 
 
-# The comment at the end of a DO statement for a promise of its OpenMP directive (see ``independent_marker``).
+# The comment that ends a DO statement for an OpenMP PARALLEL DO that promised that the iterations of that many
+# loops, this one and the ones directly inside it, are independent of each other.
 INDEPENDENT_MARKER = re.compile(r"!\$fort\s+independent\s*\(\s*(\d+)\s*\)", re.IGNORECASE)
-
-
-def independent_marker(loops: int) -> str:
-    """The comment that ends a DO statement for an OpenMP PARALLEL DO that promised that the iterations of
-    ``loops`` loops, this one and the ones directly inside it, are independent of each other.
-
-    It goes at the very end of the line, after any comment there.
-    """
-    return f"!$fort independent({loops})"
 
 
 def is_residency_directive(node: Base) -> bool:

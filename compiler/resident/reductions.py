@@ -75,6 +75,7 @@ many threads, twice. The order is fixed, and it is the same on the host.
 from __future__ import annotations
 
 import copy
+import functools
 import math
 import re
 from collections import Counter
@@ -809,7 +810,8 @@ def _margin(scope: Procedure, lines: Sequence[str]) -> str:
 
 
 class ElementSums(Place):
-    """A nest that sums into elements of arrays, and the arrays whose sums it now takes one outer iteration at a time."""
+    """A nest that sums into elements of ``arrays``, whose sums it now takes in parts: one outer iteration at a time,
+    or, at elements that its values choose, into copies of the arrays first."""
 
     arrays: list[str]
 
@@ -877,9 +879,11 @@ def _element_sums(nest: Base, scope: Procedure, summed: Collection[str] | None, 
     return loops, found
 
 
-def _replaced_element(lines: Sequence[str], name: str, element: str, new: str) -> tuple[list[str], int]:
-    """``lines`` with every ``name(...)`` that is ``element`` written as ``new``, and how many there were."""
-    pattern = name_pattern(name, r"\s*\(")
+def _rewritten_references(lines: Sequence[str], pattern: re.Pattern[str], written: Callable[[str, str], str | None]
+                          ) -> tuple[list[str], int]:
+    """``lines`` with the references that ``pattern`` matches up to the opening parenthesis written anew, and how
+    many there were: ``written`` gives the new text of a reference from its text and from what its parentheses
+    hold, or None to leave it."""
     replaced = 0
     result: list[str] = []
     for line in lines:
@@ -889,13 +893,21 @@ def _replaced_element(lines: Sequence[str], name: str, element: str, new: str) -
             if match.start() < cursor:
                 continue
             closing = closing_parenthesis(code, match.end() - 1)
-            if closing is None or normalized(code[match.start():closing + 1]) != normalized(element):
+            new = None if closing is None else written(code[match.start():closing + 1], code[match.end():closing])
+            if closing is None or new is None:
                 continue
             parts += [code[cursor:match.start()], new]
             cursor = closing + 1
             replaced += 1
         result.append("".join(parts) + code[cursor:] + comment + "\n")
     return result, replaced
+
+
+def _replaced_element(lines: Sequence[str], name: str, element: str, new: str) -> tuple[list[str], int]:
+    """``lines`` with every ``name(...)`` that is ``element`` written as ``new``, and how many there were."""
+    wanted = normalized(element)
+    return _rewritten_references(lines, name_pattern(name, r"\s*\("),
+                                 lambda reference, _held: new if normalized(reference) == wanted else None)
 
 
 def _around(statements: Iterable[str], loops: Sequence[Counting], indent: str) -> list[str]:
@@ -1004,15 +1016,9 @@ def lower_element_sums(text: str, procedures: Iterable[str], *, unordered: Itera
     return rewrite.result(), records
 
 
-class ScatteredSums(Place):
-    """A nest that sums into elements of ``arrays`` that its values choose, now into copies of the arrays first."""
-
-    arrays: list[str]
-
-
-# A nest that sums into elements that its values choose gives each of up to so many device threads every so
-# many-th iteration and a copy of each array of its own. Where an array has more elements than this, the copies
-# would take more than 8 MiB (of reals of eight bytes): the nest runs as it is.
+# How many slots share the iterations of a nest that sums into elements its values choose (see
+# ``lower_scattered_sums``), and how many elements an array of it has at most: the copies of a larger one would take
+# more than 8 MiB (of reals of eight bytes).
 SCATTER_SLOTS = 256
 SCATTER_ELEMENTS = 4096
 # The words of a type text that name no constant.
@@ -1042,14 +1048,10 @@ class _Scattered(NamedTuple):
 def _element_path(target: Base) -> list[str] | None:
     """The names of the array whose element ``target`` is (``a(s)``, ``object%a(s)``), outermost first; None for
     any other target."""
-    if kind_of(target) == "Part_Ref":
-        return [str(target.items[0]).lower()] if kind_of(target.items[0]) == "Name" else None
-    if kind_of(target) != "Data_Ref":
-        return None
-    *path, last = target.items
+    *path, last = target.items if kind_of(target) == "Data_Ref" else [target]
     if any(kind_of(part) != "Name" for part in path) or kind_of(last) != "Part_Ref":
         return None
-    return [*(str(part).lower() for part in path), str(last.items[0]).lower()]
+    return [str(part).lower() for part in (*path, last.items[0])]
 
 
 def _chosen(subscript: Base, computed: Collection[str]) -> bool:
@@ -1065,7 +1067,7 @@ def _type_here(dtype: str, names: Names, module: str | None) -> bool:
         if word in _TYPE_WORDS:
             continue
         here = names.locate(word)
-        there = here if module is None else names.modules.locate(module, word)
+        there = here if module is None else names.modules.offered(module, word, lambda entry: entry.variables)
         if here is None or here != there or "parameter" not in here[1].attributes:
             return False
     return True
@@ -1098,8 +1100,8 @@ def _data_only(nest: Base, names: Names) -> bool:
     return True
 
 
-def _scattered(nest: Base, scope: Procedure, names: Names, operators: Mapping[str, str], private: Collection[str],
-               lines: Sequence[str], last_line: int, unordered: bool) -> _Scattered | None:
+def _scattered(nest: Base, scope: Procedure, modules: Modules, operators: Mapping[str, str],
+               private: Collection[str], lines: Sequence[str], unordered: bool) -> _Scattered | None:
     """What a nest sums into elements that its values choose; None for any other nest.
 
     The nest holds assignments, IF and DO alone, calls no procedure but
@@ -1113,9 +1115,9 @@ def _scattered(nest: Base, scope: Procedure, names: Names, operators: Mapping[st
     ``a(s) = a(s) - x``; the subscript of at least one of them is a value of
     the nest's: it names a scalar the nest computes (``k = points(l)%zk``)
     or reads an element (``a(idx(i))``). Every other scalar the nest assigns
-    is its own for one iteration (see ``_private_scalars``). A sum takes its
-    terms in any order only where the directive names its array with ``+``,
-    or where the description leaves the order free (``unordered``).
+    is its own for one iteration (see ``_private_scalars``). The directive
+    names each array with ``+`` (``operators``), unless ``unordered`` says
+    that the order of the procedure's sums is free.
     """
     scan = _scan(nest)
     if scan.reason is not None:
@@ -1157,6 +1159,7 @@ def _scattered(nest: Base, scope: Procedure, names: Names, operators: Mapping[st
         declared = _declared(variable, scope)[0]
         if declared is None or _category(declared.dtype) != "integer":
             return None
+    names = Names(scope, modules)
     arrays: dict[str, _Target] = {}
     for array, statements in sums.items():
         path = array.split("%")
@@ -1174,7 +1177,8 @@ def _scattered(nest: Base, scope: Procedure, names: Names, operators: Mapping[st
         arrays[array] = _Target(declaration.dtype, len(statements), "allocatable" in declaration.attributes)
     if not _data_only(nest, names):
         return None
-    temporaries = _private_scalars(nest, scope, scalars, (innermost, loops[-1].variable), private, lines, last_line)
+    temporaries = _private_scalars(nest, scope, scalars, (innermost, loops[-1].variable), private, lines,
+                                   line_span(scope.node.content[-1])[1])
     if isinstance(temporaries, str):
         return None
     body = (line_span(Loop(innermost).statement)[1] + 1, line_span(Loop(innermost).end)[0] - 1)
@@ -1185,33 +1189,13 @@ def _with_slot(lines: Sequence[str], array: str, copy: str, slot: str) -> tuple[
     """``lines`` with each element of ``array`` (``a(s)``, ``object%a(s)``) written as ``copy(s, slot)``, and how
     many there were."""
     pattern = re.compile(r"(?i)(?<![\w%])" + r"\s*%\s*".join(map(re.escape, array.split("%"))) + r"\s*\(")
-    replaced = 0
-    result: list[str] = []
-    for line in lines:
-        code, comment = split_comment(line)
-        cursor, parts = 0, []
-        for match in pattern.finditer(code):
-            if match.start() < cursor:
-                continue
-            closing = closing_parenthesis(code, match.end() - 1)
-            if closing is None:
-                continue
-            parts += [code[cursor:match.start()], f"{copy}({code[match.end():closing]}, {slot})"]
-            cursor = closing + 1
-            replaced += 1
-        result.append("".join(parts) + code[cursor:] + comment + "\n")
-    return result, replaced
+    return _rewritten_references(lines, pattern, lambda _reference, held: f"{copy}({held}, {slot})")
 
 
 def _summed_in_copies(nest: Base, found: _Scattered, tag: str, lines: Sequence[str]) -> _Summed | None:
-    """The lines that take the place of a nest that sums into elements its values choose, with their declarations.
-
-    ``tag`` begins the names they introduce. A nest gives each of up to
-    ``SCATTER_SLOTS`` slots every so many-th iteration, in the order of the
-    source, and its own copy of each array, which it sets to zero first;
-    then a nest adds the copies of each element to the element, slot after
-    slot. None where an element is written over several lines.
-    """
+    """The lines that take the place of a nest that sums into elements its values choose (see
+    ``lower_scattered_sums``), with their declarations; None where an element is written over several lines.
+    ``tag`` begins the names they introduce."""
     first, last = line_span(nest)
     original = lines[first - 1:last]
     indent = indent_of(original[0])
@@ -1277,7 +1261,7 @@ def _summed_in_copies(nest: Base, found: _Scattered, tag: str, lines: Sequence[s
 
 
 def lower_scattered_sums(text: str, procedures: Iterable[str], *, unordered: Iterable[str] = (),
-                         sources: Sequence[str] = ()) -> tuple[str, list[ScatteredSums]]:
+                         sources: Sequence[str] = ()) -> tuple[str, list[ElementSums]]:
     """Let the nests of the selected procedures that sum into elements that their values choose sum into copies.
 
     A nest such as::
@@ -1321,24 +1305,24 @@ def lower_scattered_sums(text: str, procedures: Iterable[str], *, unordered: Ite
     of a module stand for. Returns the new text and a record per nest.
     """
     rewrite, unordered = Rewrite.of(text, procedures), Selected.of(unordered)
-    if rewrite is None:
+    if rewrite is None or not (unordered or any(REDUCTION_LINE.match(line) for line in rewrite.lines)):
         return text, []
     lines, edits = rewrite.lines, rewrite.edits
-    records: list[ScatteredSums] = []
+    records: list[ElementSums] = []
     numbers = Numbered(Prefix.SCATTERED_SUMS)
     modules = Modules(text, sources)
     for scope, execution in rewrite.procedures():
         declarations: list[str] = []
-        names = Names(scope, modules)
-        last_line = line_span(scope.node.content[-1])[1]
+        free = scope.qualified in unordered
         for nest in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
             first, last = line_span(nest)
             stated = marker_before(lines, first)
             if any(start <= first <= end for start, end, _ in edits) or not _DO_LINE.match(lines[first - 1]) \
-                    or not _END_DO_LINE.match(lines[last - 1]) or stated is None and inside(nest, {LOOP}, execution):
+                    or not _END_DO_LINE.match(lines[last - 1]) \
+                    or stated is None and (not free or inside(nest, {LOOP}, execution)):
                 continue
             operators, private = parse_license(stated[1].group(0)) if stated is not None else ({}, set())
-            found = _scattered(nest, scope, names, operators, private, lines, last_line, scope.qualified in unordered)
+            found = _scattered(nest, scope, modules, operators, private, lines, free)
             written = _summed_in_copies(nest, found, f"{Prefix.SCATTERED_SUMS}{numbers.next}_", lines) \
                 if found is not None else None
             if found is None or written is None:
@@ -1505,7 +1489,7 @@ def _small_array(name: str, assignments: Sequence[Base], mentions: int, scope: P
     return _Accumulated([f"{name}({place})" for place in places if place in used], declared.dtype, whole)
 
 
-def _accumulated_elements(nest: Base, scope: Procedure, names: Names, lines: Sequence[str]
+def _accumulated_elements(nest: Base, scope: Procedure, names: Callable[[], Names], lines: Sequence[str]
                           ) -> dict[str, _Accumulated] | None:
     """Of each array whose elements ``nest`` assigns that the nest's loops do not choose, those elements and how
     the nest comes to name them alone; None where the nest holds anything else that a nest of scalars would not.
@@ -1544,7 +1528,7 @@ def _accumulated_elements(nest: Base, scope: Procedure, names: Names, lines: Seq
                 and not set(names_in(listed)) & assigned:
             found[name] = _Accumulated([str(targets[0])], declaration.dtype, [])
             continue
-        small = _small_array(name, nodes, counts[name], scope, names, lines)
+        small = _small_array(name, nodes, counts[name], scope, names(), lines)
         if small is None:
             return None
         found[name] = small
@@ -1597,7 +1581,8 @@ def lower_element_accumulators(text: str, procedures: Iterable[str], sources: Se
     modules = Modules(text, sources)
     for scope, execution in rewrite.procedures():
         declarations: list[str] = []
-        names = Names(scope, modules)
+        # What the names of the procedure stand for is read when a nest first has a small array to ask of.
+        names = functools.cache(functools.partial(Names, scope, modules))
         for run, in_loop in _runs(execution):
             for nest in run:
                 first, last = line_span(nest)

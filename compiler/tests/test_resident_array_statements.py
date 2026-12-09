@@ -109,11 +109,11 @@ def test_a_statement_that_a_nest_would_not_repeat_exactly_stays(statement, reaso
 def test_an_allocatable_array_that_the_source_declares_with_its_bounds_keeps_its_shape():
     # Such an array was an automatic one: what a statement assigns to it as a whole has its shape.
     source = HEAD + "    total = other * w\n" + TAIL
-    assert lower_array_statements(source, ["work::step"])[1][0].get("where_shaped")
-    assert lower_array_statements(source, ["work::step"], shaped={("work::other", "total")})[1][0].get("where_shaped")
+    assert "fort_arr1_fit" in lower_array_statements(source, ["work::step"])[0]
+    assert "fort_arr1_fit" in lower_array_statements(source, ["work::step"], shaped={("work::other", "total")})[0]
     text, records = lower_array_statements(source, ["work::step"], shaped={("work::step", "total")})
     assert records[0]["arrays"] == ["other", "total"]
-    assert "where_shaped" not in records[0]
+    assert "fort_arr1_fit" not in text
     assert ("        total(fort_arr1_1, fort_arr1_2) = other(fort_arr1_1 - (lbound(total,1)) + (lbound(other,1)), &\n"
             "          fort_arr1_2 - (lbound(total,2)) + (lbound(other,2))) * w\n") in text
 
@@ -123,7 +123,7 @@ def test_an_allocatable_array_assigned_as_a_whole_is_a_nest_where_it_has_the_sha
     # another or none. The nest runs where it is allocated with that shape; the statement as it stands elsewhere.
     body, records = lowered("total = other * w")
     assert records == [{"procedure": "work::step", "line": 13, "lowered": True, "tag": "fort_arr1_",
-                        "arrays": ["other", "total"], "text": "total = other * w", "where_shaped": True}]
+                        "arrays": ["other", "total"], "text": "total = other * w"}]
     assert body == (
         "    integer :: fort_arr1_1, fort_arr1_2, fort_arr1_fit\n"
         "    fort_arr1_fit = 0\n"
@@ -142,15 +142,14 @@ def test_an_allocatable_array_assigned_as_a_whole_is_a_nest_where_it_has_the_sha
         "    end if\n")
     # A section has the extents its bounds give, and a one-line IF holds the whole of it.
     body, records = lowered("if (w > 0) total = b(1:n, :)")
-    assert records[0]["where_shaped"]
     assert ("      if (size(total,1) == max(0, (n) - (1) + 1) .and. size(total,2) == size(b,2)) fort_arr1_fit = 1\n"
             in body)
     assert body.startswith("    integer :: fort_arr1_1, fort_arr1_2, fort_arr1_fit\n    if (w > 0) then\n")
     assert body.endswith("    else\n        total = b(1 : n, :)\n      end if\n    end if\n")
     # Under a mask, or with itself on the right as a whole, the array keeps its shape: no question is asked.
-    assert "where_shaped" not in lowered("where (total > 0) total = other")[1][0]
-    assert "where_shaped" not in lowered("total = total + other")[1][0]
-    assert "where_shaped" not in lowered("total = 0")[1][0]
+    assert "fort_arr1_fit" not in lowered("where (total > 0) total = other")[0]
+    assert "fort_arr1_fit" not in lowered("total = total + other")[0]
+    assert "fort_arr1_fit" not in lowered("total = 0")[0]
     # Where the statement runs only while the array is not allocated, it allocates it every time: it stays.
     for statement in ("if (.not. allocated(total)) total = other",
                       "if (.not. (allocated(total) .or. w > 0)) then\n      total = b(1:n, :)\n    end if",
@@ -277,7 +276,7 @@ def test_an_assignment_that_may_allocate_its_array_anew_is_an_entry_where_the_sh
     row = prepared["selection"]
     # Both statements are nests that compile, beside the procedure's own.
     assert (row["entries"], row["nests"], row["rejected"]) == (3, 3, [])
-    assert [record.get("where_shaped") for record in prepared["array_statements"]] == [True, True]
+    assert [record.get("lowered") for record in prepared["array_statements"]] == [True, True]
     # Where the array gets a new shape, the statement runs as it stands: host code there, and only there.
     assert [(finding["text"], finding["arrays"]) for finding in prepared["audit"]] == [
         ("p = z", ["p", "z"]), ("phi = stages(:, :, :, stage)", ["phi", "stages"])]

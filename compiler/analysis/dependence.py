@@ -145,10 +145,9 @@ def ordered_conflicts(reads: isl.UnionMap, writes: isl.UnionMap, schedule: isl.U
     return {kind: relation.intersect(before) for kind, relation in meeting.items()}
 
 
-def _differing(pairs: isl.Map, axes: Iterable[int]) -> isl.Map:
-    """The pairs of instances of a relation whose coordinates differ on one of the axes."""
-    return reduce(isl.Map.union, (pairs.order_lt(isl.dim_type.in_, axis, isl.dim_type.out, axis).union(
-        pairs.order_gt(isl.dim_type.in_, axis, isl.dim_type.out, axis)) for axis in axes))
+def _agreeing(pairs: isl.Map, axes: Iterable[int]) -> isl.Map:
+    """The pairs of instances of a relation whose coordinates are the same on each of the axes."""
+    return reduce(lambda kept, axis: kept.equate(isl.dim_type.in_, axis, isl.dim_type.out, axis), axes, pairs)
 
 
 def _pieces(relation: isl.UnionMap) -> list[isl.Map]:
@@ -206,14 +205,6 @@ class _Event:
     expressions: dict[Symbol, Expr]
 
 
-class _Exact(NamedTuple):
-    """The parts of the relations that the accesses whose every subscript the model knows read and write; None
-    for a relation all of whose accesses are those."""
-
-    reads: tuple[str, ...] | None
-    writes: tuple[str, ...] | None
-
-
 @dataclass(frozen=True)
 class _AffineRegionModel:
     """Unaccepted original event model, never parallel-execution authority."""
@@ -223,8 +214,10 @@ class _AffineRegionModel:
     # The elements that the events read and write, when each instance runs, and the iteration it belongs to.
     reads: isl.UnionMap
     writes: isl.UnionMap
-    # What the accesses whose every subscript the model knows read and write; None where that is every access.
-    exact: _Exact | None
+    # The parts of the two relations of the accesses whose every subscript the model knows; None for a relation
+    # all of whose accesses are those.
+    exact_reads: tuple[str, ...] | None
+    exact_writes: tuple[str, ...] | None
     schedule: isl.UnionMap
     parallel: isl.UnionMap
     conflicts: tuple[tuple[str, isl.UnionMap], ...]
@@ -342,16 +335,16 @@ class _AffineRegionModel:
         it knows stands, and so does one within an iteration of the promised
         loops, between iterations of the loops inside them.
         """
-        if self.exact is None:
+        if self.exact_reads is None and self.exact_writes is None:
             return True
-        reads = self.reads if self.exact.reads is None else self.space.union_map(self.exact.reads)
-        writes = self.writes if self.exact.writes is None else self.space.union_map(self.exact.writes)
+        reads = self.reads if self.exact_reads is None else self.space.union_map(self.exact_reads)
+        writes = self.writes if self.exact_writes is None else self.space.union_map(self.exact_writes)
         exact = ordered_conflicts(reads, writes, self.schedule)
         if any(not self.apart(exact[kind]).is_empty() for kind in CONFLICT_KINDS):
             return True
         if loops >= len(self.region.loops):
             return False
-        return any(not piece.subtract(_differing(piece, range(loops))).is_empty()
+        return any(not _agreeing(piece, range(loops)).is_empty()
                    for _kind, relation in self.conflicts for piece in _pieces(self.apart(relation)))
 
     def require_unconditional(self) -> ParallelRegion:
@@ -1144,9 +1137,8 @@ def _region_model(
     )
     known = (*((value_name(symbol), Reference(symbol)) for symbol in sorted(start_values, key=lambda s: s.id)),
              *((name, expression) for expression, name in model.unknown.items()))
-    exact = None if read.exact is None and written.exact is None else _Exact(read.exact, written.exact)
-    return _AffineRegionModel(region, space.events, reads, writes, exact, schedule, parallel, tuple(conflicts.items()),
-                              known, space)
+    return _AffineRegionModel(region, space.events, reads, writes, read.exact, written.exact, schedule, parallel,
+                              tuple(conflicts.items()), known, space)
 
 
 def _region_under_condition(model: _AffineRegionModel) -> ParallelRegion:
@@ -1227,7 +1219,12 @@ def prove_region(
     """
     loops, body = effects.mapped_prefix(loop)
     live = effects.upward_reads(later)
-    model = _region_model(region_id, loop, environment, defined, live, injective=injective, depth=len(loops))
+
+    def modelled(nest: Loop, depth: int) -> _AffineRegionModel:
+        """The model of the nest with its first ``depth`` loops as the region's."""
+        return _region_model(region_id, nest, environment, defined, live, injective=injective, depth=depth)
+
+    model = modelled(loop, len(loops))
     try:
         return _region_under_condition(model)
     except ParallelizationError as error:
@@ -1235,9 +1232,9 @@ def prove_region(
     promise = _promise(loop, model, promises)
     if promise is not None and not model.unpromised(min(promise.loops, len(loops))):
         return _resting_on_promise(model.region, loop)
-    region = _fewer_loops(region_id, loop, environment, defined, live, injective, model)
+    region = _fewer_loops(loop, model, modelled)
     if region is None and promise is not None and promise.loops < len(loops):
-        region = _promised_loops(region_id, loop, environment, defined, live, injective, promise.loops)
+        region = _promised_loops(loop, promise.loops, modelled)
     if region is None:
         raise failure
     return region
@@ -1281,17 +1278,11 @@ def _resting_on_promise(region: ParallelRegion, loop: Loop) -> ParallelRegion:
     return replace(region, report=replace(region.report, promised_by=str(loop.location)))
 
 
-def _fewer_loops(
-    region_id: int,
-    loop: Loop,
-    environment: Mapping[Symbol, Affine],
-    defined: AbstractSet[Symbol],
-    live: AbstractSet[Symbol],
-    injective: AbstractSet[str],
-    model: _AffineRegionModel,
-) -> ParallelRegion | None:
+def _fewer_loops(loop: Loop, model: _AffineRegionModel, modelled: Callable[[Loop, int], _AffineRegionModel]
+                 ) -> ParallelRegion | None:
     """The region of the loops of the prefix that are independent with the others inside them, where there is
-    one; ``model`` is that of the whole prefix, which failed."""
+    one; ``model`` is that of the whole prefix, which failed, and ``modelled`` gives the model of a nest with
+    its first loops as the region's."""
     loops, body = effects.mapped_prefix(loop)
     if len(loops) == 1:
         # The one loop alone is the whole prefix.
@@ -1308,24 +1299,16 @@ def _fewer_loops(
     if nest is None:
         return None
     try:
-        return _region_model(region_id, nest, environment, defined, live, injective=injective,
-                             depth=len(free)).require_unconditional()
+        return modelled(nest, len(free)).require_unconditional()
     except ParallelizationError:
         return None
 
 
-def _promised_loops(
-    region_id: int,
-    loop: Loop,
-    environment: Mapping[Symbol, Affine],
-    defined: AbstractSet[Symbol],
-    live: AbstractSet[Symbol],
-    injective: AbstractSet[str],
-    depth: int,
-) -> ParallelRegion | None:
+def _promised_loops(loop: Loop, depth: int, modelled: Callable[[Loop, int], _AffineRegionModel]
+                    ) -> ParallelRegion | None:
     """The region of the first ``depth`` loops, those a promise covers, with the loops inside them in each of
     their iterations, where the model or the promise answers for its independence."""
-    model = _region_model(region_id, loop, environment, defined, live, injective=injective, depth=depth)
+    model = modelled(loop, depth)
     try:
         return model.require_unconditional()
     except ParallelizationError:
