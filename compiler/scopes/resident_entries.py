@@ -204,8 +204,7 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
     nests is marked the same way, with each of its nests as the alternative.
 
     ``copies`` lists the calls that would hand the selected and the followed
-    procedures copies of arrays, with the dummies to declare CONTIGUOUS and
-    the temporaries that calls manage instead (see ``copied_calls``).
+    procedures copies of arrays (see ``copied_calls``).
     """
     paths = tuple(paths)
     stays = stays or Stays()

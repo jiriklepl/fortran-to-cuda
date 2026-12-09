@@ -22,7 +22,7 @@ from compiler.resident.array_statements import lower_array_statements, lower_sec
 from compiler.resident.associations import expand_associations
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
 from compiler.resident.configure import configure_sources
-from compiler.resident.copies import write_copies
+from compiler.resident.copies import CopyWriter
 from compiler.resident.directives import expand_directives, stay_holders
 from compiler.resident.files import distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers
@@ -754,9 +754,9 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
     ``temporaries``, the
     arrays a selected procedure allocates and deallocates in each call, whose
     storage the domain lends instead (see ``storage.lend_storage``); and
-    ``copies``, the dummies declared CONTIGUOUS and the calls that manage
-    temporaries of their own, or before which the stay on the device ends,
-    where a call would hand a procedure that sees to its arrays a copy (see
+    ``copies``, the calls that would hand a procedure that sees to its arrays
+    a copy, each with the test of contiguity it runs and the temporaries it
+    manages otherwise, or the end of the stay on the device before it (see
     ``compiler.resident.copies``).
     The directory must not exist. The entries are compiled ``jobs`` at a time,
     which changes nothing of what is written.
@@ -799,10 +799,10 @@ def prepare(project: ResidentProject, directory: Path, *, fortran: str, host_thr
         spliced = splice_resident_entries(host.packages, directory / SPLICED, native=project.native,
                                           host=host.accessed, kept=host.kept)
         texts, touched, added = _final_texts(project, sources, spliced, host.temporaries, lowered)
-        # What stands in for the copies that calls would hand procedures that see to their arrays.
-        copies = write_copies(texts, sources.files, extracted["copies"], host.findings)
-        records, directives = _write_sources(project, directory / SOURCES, texts, touched | copies.changed, added,
-                                             pool)
+        # What stands in for the copies that calls would hand procedures that see to their arrays, written as the
+        # sources are written out: whether an array is a target shows there.
+        copies = CopyWriter(sources.files, extracted["copies"], host.findings)
+        records, directives = _write_sources(project, directory / SOURCES, texts, touched, added, pool, copies)
 
     summary = _summary(host.packages[0] if selection.native_rejections else package)
     result: PreparedProject
@@ -1031,8 +1031,11 @@ def _addressable(arguments: tuple[str, bool]) -> str:
 
 
 def _write_sources(project: ResidentProject, output: Path, texts: Mapping[Path, str], touched: Collection[Path],
-                   added: Mapping[str, str], pool: ProcessPoolExecutor | None) -> tuple[list[ResidentSource], int]:
-    """Expand the directives, add TARGET where bindings need it, and write each changed source into ``output``.
+                   added: Mapping[str, str], pool: ProcessPoolExecutor | None, finish: Callable[[Path, str], str]
+                   ) -> tuple[list[ResidentSource], int]:
+    """Expand the directives, add TARGET where bindings need it, have ``finish`` write the calls that copies would
+    be handed to anew (it gets a source's original path and its text), and write each changed source into
+    ``output``.
 
     Returns one record per source and the number of directives expanded.
     Each text is parsed for its arrays, in the processes of ``pool`` where
@@ -1049,6 +1052,7 @@ def _write_sources(project: ResidentProject, output: Path, texts: Mapping[Path, 
              for original, (text, _directives) in expanded.items()]
     bindable = list(pool.map(_addressable, tasks) if pool is not None else map(_addressable, tasks))
     for (original, (text, found)), bound in zip(expanded.items(), bindable, strict=True):
+        bound = finish(original, bound)
         directives += len(found)
         changed = original in touched or bool(found) or bound != text
         resident = original

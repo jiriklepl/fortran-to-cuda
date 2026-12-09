@@ -1012,28 +1012,29 @@ A selected or followed procedure, or a wrapper around them, then sees to the
 copy, which the domain does not know: its statements read the copy's values
 from the host, its entries keep the copy's newest values on the device, where
 they are lost when the copy is unpacked, and the domain keeps a registration
-at storage that is freed. Where every call of the caller hands the dummy a
-contiguous array (an allocatable, explicit-shape, automatic or `CONTIGUOUS`
-one, a section of one that is simply contiguous: colons, a triplet without a
-stride, single indices; an expression, or a dummy that is declared
-`CONTIGUOUS` the same way) and all its calls are known (its name stands
-nowhere but in calls that are resolved to it, `USE`, access and generic
-interface statements), the resident sources declare the dummy `CONTIGUOUS`,
-and nothing is copied. Otherwise the call manages a temporary of its own: it
-brings the array back from the device, copies it into an allocatable array
-that it hands over, brings that back, copies it to the array as host code
-that hands the array to the host, and has the domain forget the temporary
-before it is deallocated. A pointer's target is held for the copy back. A
-section that such a dummy takes is a copy too, which the audit counts as a
-use at the call: the array comes back first, and where the callee may change
-it and runs entries, the stay on the device ends. Only a section that a
-procedure with entries only reads gets a temporary as well, so that the
-domain forgets the copy before it is freed. Where no temporary can stand in
-(a function reference, an optional dummy, an array component or an array of
-another type than REAL, INTEGER, LOGICAL or COMPLEX), the stay on the device
-ends before the statement. `prepared["copies"]` lists the dummies declared
-`CONTIGUOUS`, those that cannot be and why, and the calls that manage
-temporaries or end the stay; these calls are findings of the audit.
+at storage that is freed. Such a call asks when it runs whether the arrays
+it hands whole are contiguous (`is_contiguous`). Where they are, it hands
+them over through `CONTIGUOUS` pointers, which no compiler copies; that needs
+each array to be a pointer or a target in the source as it is written out,
+and the resident build gives the dummies with an `INTENT` the `TARGET`
+attribute. Otherwise, and where an array is neither, the call manages a
+temporary of its own: it brings the array back from the device, copies it
+into an allocatable array that it hands over, brings that back, copies it to
+the array as host code that hands the array to the host, and has the domain
+forget the temporary before it is deallocated. A pointer's target is held for
+the copy back. A section that such a dummy takes is a copy too, which the
+audit counts as a use at the call: the array comes back first, and where the
+callee may change it and runs entries, the stay on the device ends. Only a
+section that a procedure with entries only reads gets a temporary as well, so
+that the domain forgets the copy before it is freed; a simply contiguous
+section (colons, a triplet without a stride, single indices) of a contiguous
+array is no copy. Where no temporary can stand in (a function reference, an
+optional dummy, an array component or an array of another type than REAL,
+INTEGER, LOGICAL or COMPLEX), the stay on the device ends where the test fails,
+and before the statement where it cannot be asked. `prepared["copies"]` lists
+the calls, each with its test (`tested`) or why it has none (`untested`);
+those that manage temporaries or end the stay are findings of the audit,
+which hold only `unless` the test holds.
 
 A selected procedure's temporary arrays get storage that the domain lends. An
 array that the procedure allocates and deallocates in each call would cost a

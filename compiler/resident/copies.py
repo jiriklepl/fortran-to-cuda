@@ -2,43 +2,52 @@
 
 ``compiler.scopes.resident_copies`` finds the calls whose callee takes an
 array through a copy that the callee would then see to as if it were the
-array, and settles what stands in for each copy. ``place_copies`` writes it:
-
-    real(knd), intent(inout) :: phi(-1:,-1:,-1:)
-        ->  REAL(KIND = knd), INTENT(INOUT), CONTIGUOUS :: phi(- 1 :, - 1 :, - 1 :)
-
-where every call of the procedure hands the dummy a contiguous array, so that
-no copy is made at its own calls, and otherwise
+array. ``CopyWriter`` writes each such call anew, as the sources are written
+out: where the arrays it hands whole are contiguous when it runs, it hands
+them through CONTIGUOUS pointers, which no compiler copies; otherwise it
+manages temporaries of its own:
 
     call correct(u, phi)
-        ->  block
-              use fort_resident_application, only: resident
-              real(kind(phi)), allocatable :: fort_copy1(:, :, :)
-              if (resident%active) call resident%observe(resident%held(phi))
-              allocate(fort_copy1, source=phi)
-              call correct(u, fort_copy1)
-              if (resident%active) call resident%observe(resident%held(fort_copy1))
-              if (resident%active) call resident%host_modify(resident%held(phi))
-              phi = fort_copy1
-              if (resident%active) call resident%host_done(resident%held(phi))
-              if (resident%active) call resident%release(fort_copy1)
-              deallocate(fort_copy1)
-            end block
+        ->  if (is_contiguous(phi)) then
+              block
+                real(kind(phi)), pointer, contiguous :: fort_contig1(:, :, :)
+                fort_contig1 => phi
+                call correct(u, fort_contig1)
+              end block
+            else
+              block
+                use fort_resident_application, only: resident
+                real(kind(phi)), allocatable :: fort_copy1(:, :, :)
+                if (resident%active) call resident%observe(resident%held(phi))
+                allocate(fort_copy1, source=phi)
+                call correct(u, fort_copy1)
+                if (resident%active) call resident%observe(resident%held(fort_copy1))
+                if (resident%active) call resident%host_modify(resident%held(phi))
+                phi = fort_copy1
+                if (resident%active) call resident%host_done(resident%held(phi))
+                if (resident%active) call resident%release(fort_copy1)
+                deallocate(fort_copy1)
+              end block
+            end if
 
-The temporary is an array the domain knows by its address while the callee
-runs: the call brings the array back from the device first, and what the
-callee leaves of the temporary on the device comes back before it is copied
-to the array, which the host hands back to the domain as host code does. The
-domain forgets the temporary before it is deallocated, so that no storage it
-keeps stands at an address that is freed. A dummy that the callee only reads
-is not copied back, and one it only defines is not copied in. Where the
-audit sees the array used at the call (a section), the call leaves the access
-to the array to what the audit generates around it. Where no temporary can
-stand in for a copy, the stay on the device ends before the statement.
+A pointer needs an array that is a pointer or a target: where one the call
+hands whole is neither in the source as it is written out, the call manages
+its temporaries alone. The temporary is an array the domain knows by its
+address while the callee runs: the call brings the array back from the
+device first, and what the callee leaves of the temporary on the device comes
+back before it is copied to the array, which the host hands back to the
+domain as host code does. The domain forgets the temporary before it is
+deallocated, so that no storage it keeps stands at an address that is freed.
+A dummy that the callee only reads is not copied back, and one it only
+defines is not copied in. Where the audit sees the array used at the call (a
+section), the call leaves the access to the array to what the audit generates
+around it. Where no temporary can stand in for a copy, the stay on the device
+ends before the statement in its place.
 """
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -48,14 +57,16 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import ancestors, children_of, item_span, kind_of, parse_fortran, part_of, statement_of
 from compiler.resident.editing import Edit, apply_edits, indent_of, shares_lines, wrapped
-from compiler.resident.procedures import TypeDeclaration, entity_name, line_span, procedures_of, type_declarations
+from compiler.resident.procedures import Procedure, entity_name, line_span, procedures_of, type_declarations
 from compiler.scopes.resident_syntax import spelling_of, text_of
 
-# What the names of the temporaries begin with, before their number.
-_TEMPORARY = "fort_copy"
+# What the names of the temporaries and of the pointers begin with, before their number.
+_TEMPORARY, _POINTER = "fort_copy", "fort_contig"
 # The statements that stand inside a construct after its first: what goes before them goes before the construct.
 _INSIDE = frozenset({"Else_If_Stmt", "Else_Stmt", "End_If_Stmt", "Case_Stmt", "End_Select_Stmt", "End_Do_Stmt",
                      "Masked_Elsewhere_Stmt", "Elsewhere_Stmt", "End_Where_Stmt", "Type_Guard_Stmt"})
+# The statements whose reference of a function can be written anew in a branch of their own.
+_PLAIN = frozenset({"Assignment_Stmt", "Call_Stmt", "If_Stmt"})
 # What a reference that is not a CALL statement can be.
 _REFERENCES = (Part_Ref, Function_Reference, Structure_Constructor)
 # The most characters of a statement that a finding of the audit quotes, and what stands for the rest.
@@ -63,48 +74,49 @@ _QUOTED_LENGTH = 240
 _CUT = "..."
 
 
-class WrittenCopies(NamedTuple):
-    """What ``write_copies`` did: the sources it changed, a record per item, and the audit with what it adds."""
+class CopyWriter:
+    """Writes into each source, as it is written out, what stands in for the copies of its calls.
 
-    changed: set[Path]
-    records: list[dict[str, Any]]
-    audit: list[dict[str, Any]]
-
-
-def write_copies(texts: dict[Path, str], files: Mapping[Path, Path], copies: Mapping[str, Any],
-                 audit: Sequence[Mapping[str, Any]]) -> WrittenCopies:
-    """Write into ``texts`` what stands in for the copies the export found (see ``resident_copies.copied_calls``).
-
-    ``texts`` are the sources by original path; ``files`` the file each was
-    exported from, which the export's records name. ``audit`` are the
-    findings of the audit: a call that brings an array back and hands it to
-    the host is one more place where arrays travel, and a statement before
-    which the stay on the device ends has access ``leave``. Returns the
-    sources changed, a record per dummy and per call, with the procedure
-    and source, and the audit with these findings.
+    ``files`` are the files the sources were exported from, by original
+    path, which the export's ``calls`` name (see
+    ``resident_copies.copied_calls``). Called with a source's original path
+    and its text as it is written out, the writer returns the text with each
+    call written anew. ``records`` then hold a record per call: whether it is
+    ``tested`` when it runs, and by what, or why it is ``untested``. ``audit``
+    is the audit's ``findings`` with the calls that manage temporaries, which
+    bring an array back and hand it to the host, and those before which the
+    stay ends; where a call is tested, its finding holds only ``unless`` the
+    test holds.
     """
-    originals = {str(path): original for original, path in files.items()}
-    originals.update({str(path.resolve()): original for original, path in files.items()})
-    contiguous: dict[Path, list[Mapping[str, Any]]] = {}
-    calls: dict[Path, list[Mapping[str, Any]]] = {}
-    for item in copies.get("contiguous", ()):
-        contiguous.setdefault(originals[item["source"]], []).append(item)
-    for item in copies.get("calls", ()):
-        calls.setdefault(originals[item["source"]], []).append(item)
-    changed: set[Path] = set()
-    records: list[dict[str, Any]] = []
-    findings = [dict(item) for item in audit]
-    # The finding of each statement, by its id: two statements of one text in one procedure share it.
-    by_id: dict[str, dict[str, Any]] = {}
-    for finding in findings:
-        by_id.setdefault(finding["id"], finding)
-    for original in sorted({*contiguous, *calls}):
-        text, written = place_copies(texts[original], contiguous.get(original, ()), calls.get(original, ()))
-        if text != texts[original]:
-            texts[original] = text
-            changed.add(original)
-        records += [{**record, "source": str(original)} for record in written]
-        for item in calls.get(original, ()):
+
+    def __init__(self, files: Mapping[Path, Path], calls: Iterable[Mapping[str, Any]],
+                 findings: Sequence[Mapping[str, Any]]) -> None:
+        originals = {str(path): original for original, path in files.items()}
+        originals.update({str(path.resolve()): original for original, path in files.items()})
+        self.calls: dict[Path, list[Mapping[str, Any]]] = {}
+        for item in calls:
+            self.calls.setdefault(originals[item["source"]], []).append(item)
+        self.findings = findings
+        self.records: list[dict[str, Any]] = []
+
+    def __call__(self, original: Path, text: str) -> str:
+        calls = self.calls.get(original)
+        if not calls:
+            return text
+        text, records = place_copies(text, calls)
+        self.records += [{**record, "source": str(original)} for record in records]
+        return text
+
+    @property
+    def audit(self) -> list[dict[str, Any]]:
+        """The audit's findings with those of the calls (see ``CopyWriter``)."""
+        findings = [dict(item) for item in self.findings]
+        # The finding of each statement, by its id: two statements of one text in one procedure share it.
+        by_id: dict[str, dict[str, Any]] = {}
+        for finding in findings:
+            by_id.setdefault(finding["id"], finding)
+        tested = {(record["procedure"], record["text"]): record.get("tested") for record in self.records}
+        for item in (item for calls in self.calls.values() for item in calls):
             arrays = [argument["actual"] for argument in item["arguments"] if argument["access"]]
             if "leave" not in item and not arrays:
                 continue
@@ -119,87 +131,144 @@ def write_copies(texts: dict[Path, str], files: Mapping[Path, Path], copies: Map
             finding["arrays"] = sorted({*finding["arrays"], *arrays})
             if "leave" in item:
                 finding["access"] = "leave"
-    # The dummies that are handed on whole and cannot be declared CONTIGUOUS: their calls manage temporaries.
-    records += [{"procedure": item["procedure"], "dummy": item["dummy"], "contiguous": False, "reason": item["reason"],
-                 "source": str(originals[item["source"]])} for item in copies.get("refused", ())]
-    return WrittenCopies(changed, records, findings)
+            if tested.get((item["procedure"], item["text"])):
+                finding["unless"] = tested[item["procedure"], item["text"]]
+        return findings
 
 
-def place_copies(text: str, contiguous: Iterable[Mapping[str, Any]], calls: Iterable[Mapping[str, Any]]
-                 ) -> tuple[str, list[dict[str, Any]]]:
-    """Write what stands in for the copies of one source's calls: CONTIGUOUS dummies, temporaries, ends of stays.
+def place_copies(text: str, calls: Iterable[Mapping[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    """Write anew the calls of one source that would hand copies (see ``CopyWriter``).
 
-    ``contiguous`` and ``calls`` are the export's records for the source
-    (see ``resident_copies.copied_calls``). A call is found in its procedure
-    by its text, wherever the preparation put it: each statement that makes
-    it gets what stands in for its copies. Returns the new text and a record
-    per item: what was written, or the ``reason`` nothing was.
+    A call is found in its procedure by its text, wherever the preparation
+    put it: each statement that makes it is written anew. Returns the new
+    text and a record per call: what stands in for its copies, whether it is
+    tested, or the ``reason`` nothing was written.
     """
-    contiguous, calls = list(contiguous), list(calls)
-    if not contiguous and not calls:
+    calls = list(calls)
+    if not calls:
         return text, []
     lines = text.splitlines(keepends=True)
     scopes = {scope.qualified: scope for scope in procedures_of(parse_fortran(text))}
-    taken = [int(number) for number in re.findall(rf"(?i)\b{_TEMPORARY}(\d+)\b", text)]
-    temporaries = _Temporaries(max(taken, default=0))
+    names = _Names(text)
     edits: list[Edit] = []
     records: list[dict[str, Any]] = []
-    declarations: dict[int, tuple[TypeDeclaration, set[str]]] = {}
-    for item in contiguous:
-        scope = scopes.get(item["procedure"])
-        declaration = None if scope is None else next(
-            (found for found in type_declarations(scope.node)
-             if item["dummy"] in {entity_name(entity) for entity in found.entities}), None)
-        record = {"procedure": item["procedure"], "dummy": item["dummy"]}
-        if declaration is None:
-            records.append({**record, "reason": "its declaration is not in the resident source"})
-            continue
-        declarations.setdefault(id(declaration.statement), (declaration, set()))[1].add(item["dummy"])
-        records.append({**record, "contiguous": True})
-    for declaration, names in declarations.values():
-        first, last = item_span(declaration.statement)
-        indent = indent_of(lines[first - 1])
-        others, mine = declaration.split(names)
-        edits.append(Edit(first, last, [*([declaration.written(indent, others)] if others else []),
-                                        declaration.written(indent, mine, [*declaration.attributes, "CONTIGUOUS"])]))
-    # The statements written already, by their first line: two calls of one text are one record each, and both
-    # records find both statements.
-    ended: set[int] = set()
-    rewritten: set[int] = set()
+    found: list[list[Base]] = []
     for item in calls:
         scope = scopes.get(item["procedure"])
         execution = None if scope is None else part_of(scope.node, "Execution_Part")
         kinds = (Call_Stmt,) if item["kind"] == "Call_Stmt" else _REFERENCES
-        found = [node for node in walk(execution, kinds) if spelling_of(node) == item["call"]] \
-            if execution is not None else []
-        record = {"procedure": item["procedure"], "callees": item["callees"], "text": item["text"],
-                  "arrays": [argument["actual"] for argument in item["arguments"]]}
-        if not found:
+        found.append([node for node in walk(execution, kinds) if spelling_of(node) == item["call"]]
+                     if execution is not None else [])
+    # A statement with two calls or references that hand copies is written in one branch only: as it stands.
+    shared = Counter(item_span(statement_of(node))[0] for nodes in found for node in nodes)
+    # The statements written already, by their first line.
+    written: set[int] = set()
+    for item, nodes in zip(calls, found, strict=True):
+        scope = scopes.get(item["procedure"])
+        record: dict[str, Any] = {"procedure": item["procedure"], "callees": item["callees"], "text": item["text"],
+                                  "arrays": [argument["actual"] for argument in item["arguments"]],
+                                  **({"leave": item["leave"]} if "leave" in item else {"temporaries": True})}
+        if scope is None or not nodes:
             records.append({**record, "reason": "the call is not in the resident source"})
             continue
-        for node in found:
-            if "leave" in item:
-                edit = _ending_stay(node, lines, scope.node)
-                if edit.first not in ended:
-                    ended.add(edit.first)
-                    edits.append(edit)
-            elif item_span(statement_of(node))[0] not in rewritten:
-                rewritten.add(item_span(statement_of(node))[0])
-                edits.append(_through_temporaries(node, item["arguments"], lines, scope.node, temporaries))
-        records.append({**record, **({"leave": item["leave"]} if "leave" in item else {"temporaries": True}),
-                        "statements": len(found)})
+        test: _Tested | None = None
+        untested = ""
+        for node in nodes:
+            edit, tested = _written(node, item, lines, scope, names, shared[item_span(statement_of(node))[0]] == 1)
+            test, untested = (tested, "") if isinstance(tested, _Tested) else (test, tested)
+            if edit.first not in written:
+                written.add(edit.first)
+                edits.append(edit)
+        records.append({**record, **({"tested": test.condition} if test else {"untested": untested}),
+                        "statements": len(nodes)})
     return "".join(apply_edits(lines, edits, ties_by_text=True)), records
 
 
-class _Temporaries:
-    """The names of the temporaries of one source: ``fort_copy`` and a number that no name of the text has."""
+class _Names:
+    """The names of a source's temporaries and pointers: a prefix and a number no name of the text has."""
 
-    def __init__(self, taken: int) -> None:
-        self.taken = taken
+    def __init__(self, text: str) -> None:
+        self.taken = {prefix: max((int(number) for number in re.findall(rf"(?i)\b{prefix}(\d+)\b", text)), default=0)
+                      for prefix in (_TEMPORARY, _POINTER)}
 
-    def fresh(self) -> str:
-        self.taken += 1
-        return f"{_TEMPORARY}{self.taken}"
+    def fresh(self, prefix: str) -> str:
+        self.taken[prefix] += 1
+        return f"{prefix}{self.taken[prefix]}"
+
+
+class _Tested(NamedTuple):
+    """The test of contiguity a call runs: its condition."""
+
+    condition: str
+
+
+def _written(node: Base, item: Mapping[str, Any], lines: Sequence[str], scope: Procedure, names: _Names,
+             alone: bool) -> tuple[Edit, _Tested | str]:
+    """The edit that writes one statement of a call anew, and its test, or why it has none.
+
+    The statement is tested where every array it hands whole is one that a
+    pointer may point at, and where it can be written again in a branch of
+    its own: a function is referenced in a plain statement, ``alone`` among
+    the calls and references that hand copies. An untested statement stays as
+    the export settled it: a temporary, or the end of the stay before it.
+    """
+    statement = statement_of(node)
+    whole = [argument for argument in item["arguments"] if argument["whole"]]
+    sections = len(whole) < len(item["arguments"])
+    # An array that is not tested may be absent, or is of a type no pointer is declared with here: the export
+    # says which where it settles the end of the stay.
+    why = "it hands sections alone" if not whole else next(
+        (item["leave"] for argument in whole if not argument["tested"]), None) or next(
+        (f"{argument['array']} is neither a pointer nor a target" for argument in whole
+         if not argument["pointer"] and not _target(scope, argument["array"])), None)
+    if why is None and (kind_of(statement) not in _PLAIN or not alone or any(
+            kind_of(above) in {"Where_Construct", "Forall_Construct"} for above in ancestors(statement))):
+        why = "the statement cannot be written in a branch of its own"
+    if why is None and "leave" in item and (sections or any(kind_of(part) == "Alt_Return_Spec"
+                                                            for part in walk(node))):
+        why = item["leave"]
+    if why is not None:
+        edit = _ending_stay(node, lines, scope.node) if "leave" in item \
+            else _through_temporaries(node, item["arguments"], lines, scope.node, names)
+        return edit, why
+    test = _Tested(" .and. ".join(dict.fromkeys(f"is_contiguous({argument['array']})" for argument in whole)))
+    first, last = item_span(statement)
+    if shares_lines(lines[first - 1:last]):
+        raise ValueError("A call that is tested for contiguity shares its lines: " + lines[first - 1].strip())
+    before, line = _unlabelled(statement, lines, scope.node)
+    indent = indent_of(line)
+    if "leave" in item:
+        # A function's reference: the statement once with pointers, once after the end of the stay.
+        tested = _pointed_statement(statement, node, item["arguments"], indent + "  ", names)
+        untested = [*_stay_ended(indent + "  "), *(indent + "  " + text.lstrip() for text in [
+            line, *lines[first:last]])]
+        return Edit(first, last, [*before, *_branches(test, tested, untested, indent)]), test
+    inner = indent + "  " if kind_of(statement) == "If_Stmt" else indent
+    tested = _call_block(node, item["arguments"], inner + "  ", names, pointed=True)
+    untested = _call_block(node, item["arguments"], inner + "  ", names, pointed=False)
+    block = _branches(test, tested, untested, inner)
+    if kind_of(statement) == "If_Stmt":
+        block = [f"{indent}if ({text_of(statement.items[0])}) then\n", *block, f"{indent}end if\n"]
+    return Edit(first, last, [*before, *block]), test
+
+
+def _branches(test: _Tested, tested: Sequence[str], untested: Sequence[str], indent: str) -> list[str]:
+    """An IF construct that runs ``tested`` where the test holds, ``untested`` otherwise."""
+    return [*wrapped(f"if ({test.condition}) then", indent), *tested, f"{indent}else\n", *untested,
+            f"{indent}end if\n"]
+
+
+def _target(scope: Procedure, name: str) -> bool:
+    """Whether the procedure's own declarations give an array the TARGET or the POINTER attribute."""
+    spelled = name.lower()
+    if any(spelled in {entity_name(entity) for entity in declaration.entities}
+           and any(re.match(r"(?i)\s*(target|pointer)\b", attribute) for attribute in declaration.attributes)
+           for declaration in type_declarations(scope.node)):
+        return True
+    specification = part_of(scope.node, "Specification_Part")
+    return any(kind_of(statement) in {"Target_Stmt", "Pointer_Stmt"}
+               and re.search(rf"(?i)\b{re.escape(spelled)}\b", str(statement))
+               for statement in children_of(specification))
 
 
 def _label(statement: Base) -> int | None:
@@ -220,9 +289,15 @@ def _unlabelled(statement: Base, lines: Sequence[str], procedure: Base) -> tuple
     if label is None:
         return [], line
     if any(kind_of(node) == "Label_Do_Stmt" and str(node.items[1]) == str(label) for node in walk(procedure)):
-        raise ValueError(f"A call that needs a temporary of its own ends the DO loop of label {label}: {line.strip()}")
+        raise ValueError(f"A call that hands copies ends the DO loop of label {label}: {line.strip()}")
     statement_text = re.sub(rf"^\s*0*{label}\s+", "", line)
     return [f"{indent_of(line)}{label} continue\n"], " " * (len(line) - len(statement_text)) + statement_text
+
+
+def _stay_ended(indent: str) -> list[str]:
+    """A BLOCK construct that ends the stay on the device."""
+    return [f"{indent}block\n", f"{indent}  use fort_resident_application, only: resident\n",
+            f"{indent}  if (resident%active) call resident%end_epoch()\n", f"{indent}end block\n"]
 
 
 def _ending_stay(node: Base, lines: Sequence[str], procedure: Base) -> Edit:
@@ -238,10 +313,8 @@ def _ending_stay(node: Base, lines: Sequence[str], procedure: Base) -> Edit:
     for above in ancestors(statement):
         if kind_of(above) in {"Where_Construct", "Forall_Construct"}:
             statement = above
-    first, last = line_span(statement)
-    indent = indent_of(lines[first - 1])
-    block = [f"{indent}block\n", f"{indent}  use fort_resident_application, only: resident\n",
-             f"{indent}  if (resident%active) call resident%end_epoch()\n", f"{indent}end block\n"]
+    first, _last = line_span(statement)
+    block = _stay_ended(indent_of(lines[first - 1]))
     head = statement if getattr(statement, "item", None) is not None else statement.content[0]
     before, line = _unlabelled(head, lines, procedure)
     if not before:
@@ -250,7 +323,7 @@ def _ending_stay(node: Base, lines: Sequence[str], procedure: Base) -> Edit:
 
 
 def _through_temporaries(node: Base, arguments: Sequence[Mapping[str, Any]], lines: Sequence[str],
-                         procedure: Base, temporaries: _Temporaries) -> Edit:
+                         procedure: Base, names: _Names) -> Edit:
     """The edit that has a CALL statement hand its copies through temporaries of its own.
 
     The call of a one-line IF becomes an IF construct.
@@ -262,26 +335,41 @@ def _through_temporaries(node: Base, arguments: Sequence[Mapping[str, Any]], lin
     before, line = _unlabelled(statement, lines, procedure)
     indent = indent_of(line)
     inner = indent + "  " if kind_of(statement) == "If_Stmt" else indent
-    block = _temporary_block(node, arguments, inner, temporaries)
+    block = _call_block(node, arguments, inner, names, pointed=False)
     if kind_of(statement) == "If_Stmt":
         block = [f"{indent}if ({text_of(statement.items[0])}) then\n", *block, f"{indent}end if\n"]
     return Edit(first, last, [*before, *block])
 
 
-def _temporary_block(node: Base, arguments: Sequence[Mapping[str, Any]], indent: str,
-                     temporaries: _Temporaries) -> list[str]:
-    """A BLOCK construct in which a call hands temporaries of its own in place of the actual arguments named."""
+def _pointers(arguments: Sequence[Mapping[str, Any]], names: _Names) -> tuple[list[str], list[str], dict[int, str]]:
+    """The declarations and the assignments of the CONTIGUOUS pointers that stand for the arrays handed whole, and
+    each pointer by the place of its actual argument."""
     declared: list[str] = []
-    before: list[str] = []
-    after: list[str] = []
-    gone: list[str] = []
+    pointed: list[str] = []
     replaced: dict[int, str] = {}
     for argument in arguments:
-        name = temporaries.fresh()
-        replaced[argument["position"]] = name
+        if argument["whole"]:
+            name = replaced[argument["position"]] = names.fresh(_POINTER)
+            declared.append(f"{argument['type']}(kind({argument['array']})), pointer, contiguous :: "
+                            f"{name}({', '.join(':' * argument['rank'])})")
+            pointed.append(f"{name} => {argument['array']}")
+    return declared, pointed, replaced
+
+
+def _call_block(node: Base, arguments: Sequence[Mapping[str, Any]], indent: str, names: _Names, *, pointed: bool
+                ) -> list[str]:
+    """A BLOCK construct in which a call hands temporaries of its own, and with ``pointed`` pointers for the arrays
+    it hands whole, in place of the actual arguments named."""
+    declared, before, replaced = _pointers(arguments, names) if pointed else ([], [], {})
+    after: list[str] = []
+    gone: list[str] = []
+    for argument in arguments:
+        if argument["position"] in replaced:
+            continue
+        name = replaced[argument["position"]] = names.fresh(_TEMPORARY)
         actual, shape = argument["actual"], ", ".join(":" * argument["rank"])
         declared.append(f"{argument['type']}(kind({argument['array']})), allocatable :: {name}({shape})")
-        if argument.get("pointer"):
+        if argument["pointer"]:
             # The target the pointer has when the call begins: the callee may point the pointer elsewhere.
             declared.append(f"{argument['type']}(kind({argument['array']})), pointer :: {name}_target({shape})")
             before.append(f"{name}_target => {actual}")
@@ -296,11 +384,26 @@ def _temporary_block(node: Base, arguments: Sequence[Mapping[str, Any]], indent:
             after.append(f"{actual} = {name}")
             after += [f"if (resident%active) call resident%host_done({held})"] if argument["access"] else []
         gone += [f"if (resident%active) call resident%release({name})", f"deallocate({name})"]
+    uses = ["use fort_resident_application, only: resident"] if gone else []
+    body = [*uses, *declared, *before, f"call {node.items[0]}({', '.join(_actuals(node, replaced))})", *after, *gone]
+    return [f"{indent}block\n", *(line for statement in body for line in wrapped(statement, indent + "  ")),
+            f"{indent}end block\n"]
+
+
+def _actuals(node: Base, replaced: Mapping[int, str]) -> list[str]:
+    """The actual arguments of a call or a reference, those at the places of ``replaced`` by what replaces them."""
     listed = node.items[1]
     given = () if listed is None else children_of(listed) if kind_of(listed).endswith("_List") else (listed,)
-    actuals = [replaced.get(position, str(item)) if kind_of(item) != "Actual_Arg_Spec" or position not in replaced
-               else f"{item.items[0]}={replaced[position]}" for position, item in enumerate(given)]
-    call = f"call {node.items[0]}({', '.join(actuals)})"
-    body = ["use fort_resident_application, only: resident", *declared, *before, call, *after, *gone]
-    return [f"{indent}block\n", *(line for statement in body for line in wrapped(statement, indent + "  ")),
+    return [replaced.get(position, str(item)) if kind_of(item) != "Actual_Arg_Spec" or position not in replaced
+            else f"{item.items[0]}={replaced[position]}" for position, item in enumerate(given)]
+
+
+def _pointed_statement(statement: Base, node: Base, arguments: Sequence[Mapping[str, Any]], indent: str,
+                       names: _Names) -> list[str]:
+    """A BLOCK construct with the statement that references a function, handing it pointers in place of the
+    arrays it hands whole."""
+    declared, pointed, replaced = _pointers(arguments, names)
+    reference = f"{node.items[0]}({', '.join(_actuals(node, replaced))})"
+    body = [*declared, *pointed, str(statement).replace(str(node), reference)]
+    return [f"{indent}block\n", *(line for text in body for line in wrapped(text, indent + "  ")),
             f"{indent}end block\n"]

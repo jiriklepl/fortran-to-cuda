@@ -14,17 +14,14 @@ storage that is freed. The audit counts an array handed whole to such a
 procedure as the procedure's business, which holds only where no copy is
 made.
 
-``copied_calls`` finds such calls and one of two ways out for each, which
-``compiler.resident.copies`` writes into the resident sources:
-
-- Where the array is a dummy of the caller and every call of the caller hands
-  it a contiguous array, the dummy is declared CONTIGUOUS. Then nothing is
-  copied anywhere, the call stays as it is, and the audit is right.
-- Otherwise the call manages a temporary of its own, which the domain knows
-  of: the call brings the array back from the device, copies it in, hands the
-  temporary over, brings the temporary back, copies it back to the array as
-  host code that hands the array to the host, and releases the temporary from
-  the domain before it is deallocated.
+``copied_calls`` finds such calls, which ``compiler.resident.copies`` writes
+anew in the resident sources. Where the arrays turn out contiguous when the
+call runs, a CONTIGUOUS pointer hands each over as it stands, and nothing is
+copied. Otherwise the call manages a temporary of its own, which the domain
+knows of: the call brings the array back from the device, copies it in,
+hands the temporary over, brings the temporary back, copies it back to the
+array as host code that hands the array to the host, and releases the
+temporary from the domain before it is deallocated.
 
 A section that such a dummy takes is a copy too. The audit sees the array
 used at the call: the statement brings the array back and, where the callee
@@ -33,25 +30,22 @@ it. Only a section that such a callee reads alone leaves the device with a
 registration of the freed copy, which a later copy at the same address would
 be taken for: its call manages a temporary as well, which it releases. Where
 no temporary can stand in (a function reference, an optional dummy, ...), the
-stay on the device ends before the statement.
+stay on the device ends before the statement instead.
 """
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Mapping
-from pathlib import Path
 from typing import NamedTuple, NotRequired, TypedDict
 
-from fparser.two.Fortran2003 import Data_Ref, Name
-from fparser.two.utils import Base, walk
+from fparser.two.Fortran2003 import Data_Ref
+from fparser.two.utils import Base
 
 from compiler.frontend.component_bindings import source_scope_for
 from compiler.frontend.source_effects import Binding, Routine, Scope, SourceEffects
-from compiler.frontend.source_inputs import SourceInputs
-from compiler.frontend.syntax import ancestors, children_of, item_span, kind_of, part_of, statement_of
-from compiler.ir import CompilationError
+from compiler.frontend.syntax import children_of, item_span, kind_of, statement_of
 from compiler.scopes.numerical import known_access
 from compiler.scopes.reach import closure
-from compiler.scopes.resident_calls import bound_targets, call_sites, callees, object_type, procedure_of
+from compiler.scopes.resident_calls import bound_targets, call_sites, object_type, procedure_of
 from compiler.scopes.resident_export import host_statement_id
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_followed import HostRecord
@@ -59,29 +53,15 @@ from compiler.scopes.resident_parts import one_index, whole_part
 from compiler.scopes.resident_syntax import spelling_of, subscripts_of, text_of
 from compiler.scopes.resident_uses import associated_array
 
-# The types of the arrays a call copies into a temporary of its own, declared as ``type(kind(array))``.
+# The types of the arrays a call copies into a temporary of its own, or points at, declared as
+# ``type(kind(array))``.
 _COPIED_TYPES = frozenset({"real", "integer", "logical", "complex"})
 # How an actual argument hands an array over (see ``_Actual``).
 _WHOLE, _SECTION, _COMPONENT = "whole", "section", "component"
-# The statements in which a procedure's name only makes it known under a name, and those that open and close
-# a procedure, which name it (see ``_place``); an interface body describes a procedure of its own.
-_NAMING = frozenset({"Use_Stmt", "Access_Stmt"})
-_HEADINGS = frozenset({"Subroutine_Stmt", "Function_Stmt", "End_Subroutine_Stmt", "End_Function_Stmt"})
-_BODIES = frozenset({"Subroutine_Body", "Function_Body"})
-# What has statements of its own: a procedure or a main program.
-_UNITS = frozenset({"Subroutine_Subprogram", "Function_Subprogram", "Main_Program"})
-
-
-class ContiguousDummy(TypedDict):
-    """A dummy array that the resident sources declare CONTIGUOUS: every call of its procedure hands it one."""
-
-    procedure: str
-    dummy: str
-    source: str
 
 
 class CopiedArgument(TypedDict):
-    """An actual argument that a call hands over through a temporary of its own (see ``CopiedCall``)."""
+    """An actual argument that a call would hand over through a copy (see ``CopiedCall``)."""
 
     # Its place among the actual arguments, from zero; its text; the name of the array it is or is a part of.
     position: int
@@ -89,16 +69,22 @@ class CopiedArgument(TypedDict):
     array: str
     type: str
     rank: int
-    # Whether the callee may read what it is handed, and may change it: the temporary takes the actual's
-    # values before the call and gives them back after.
+    # Whether the callee may read what it is handed, and may change it: a temporary takes the actual's values
+    # before the call and gives them back after.
     copy_in: bool
     copy_back: bool
     # Whether the call brings the array back from the device and hands it to the host itself: it does for an
     # array that it hands whole, which the audit leaves to the callee. A section the audit sees as used at the
     # call, which gets that access there.
     access: bool
-    # Whether the actual is a pointer: the call holds on to its target, which the callee may point it away from.
+    # Whether the actual is a pointer: it may be pointed at, and a temporary holds on to its target, which the
+    # callee may point it away from.
     pointer: bool
+    # Whether it is handed whole (an array, or an array component of one object), not as a section, and
+    # whether it joins the test of contiguity when the call runs: an array handed whole, of a type a pointer is
+    # declared with here, that is surely there.
+    whole: bool
+    tested: bool
 
 
 class CopiedCall(TypedDict):
@@ -116,25 +102,9 @@ class CopiedCall(TypedDict):
     kind: str
     call: str
     arguments: list[CopiedArgument]
-    # Where no temporary can stand in for a copy: why. The stay on the device ends before the statement.
+    # Where no temporary can stand in for a copy: why. The stay on the device ends before the statement where
+    # the copy is made.
     leave: NotRequired[str]
-
-
-class RefusedDummy(TypedDict):
-    """A dummy that a call hands on whole to one that takes a copy, and why it cannot be declared CONTIGUOUS."""
-
-    procedure: str
-    dummy: str
-    source: str
-    reason: str
-
-
-class Copies(TypedDict):
-    """What ``copied_calls`` finds."""
-
-    contiguous: list[ContiguousDummy]
-    calls: list[CopiedCall]
-    refused: list[RefusedDummy]
 
 
 class _Actual(NamedTuple):
@@ -185,12 +155,6 @@ def _takes_copies(dummy: Binding | None) -> bool:
 def _contiguous(binding: Binding) -> bool:
     """Whether an array is contiguous by its declaration: one of assumed size is, besides ``Binding.contiguous``."""
     return binding.contiguous or any(kind_of(axis) == "Assumed_Size_Spec" for axis in binding.shape_nodes)
-
-
-def _loose_dummy(routine: Routine, name: str, binding: Binding) -> bool:
-    """Whether a name is a dummy of the procedure of assumed shape, without CONTIGUOUS and no pointer."""
-    return name.lower() in routine.arguments and not binding.attributes & {"pointer", "contiguous"} \
-        and bool(binding.shape_nodes) and all(kind_of(axis) == "Assumed_Shape_Spec" for axis in binding.shape_nodes)
 
 
 def _array(analysis: SourceEffects, routine: Routine, scope: Scope, name: Base) -> Binding | None:
@@ -358,52 +322,28 @@ def _copy_sites(facts: ExportFacts, callers: Iterable[str], wanted: Collection[s
 
 
 def copied_calls(facts: ExportFacts, seeing: Collection[str], launching: Collection[str],
-                 forwarders: Mapping[str, HostRecord]) -> Copies:
-    """The dummies to declare CONTIGUOUS and the calls to give temporaries, for the copies calls would make.
+                 forwarders: Mapping[str, HostRecord]) -> list[CopiedCall]:
+    """The calls that would hand copies to procedures that see to their arrays, one record per call's text.
 
     ``seeing`` are the procedures that see to their own arrays: the selected
     and the followed ones. A host procedure behind their calls
     (``forwarders``) that hands arrays on to them, in turn, is handed copies
     the same way. Looked at are the calls in all these procedures, which may
-    run while values are kept on the device. A dummy that is handed on whole
-    is declared CONTIGUOUS where it can be (see ``_contiguous_dummies``);
-    each other call gets a record of its own. ``refused`` says why a dummy
-    handed on whole cannot be declared CONTIGUOUS.
+    run while values are kept on the device.
     """
-    analysis = facts.analysis
     chosen = set(seeing)
     # What each host procedure behind the calls reaches through the host procedures it calls, itself among them.
     reach = {name: set(closure([name], lambda current: forwarders[current]["calls"] if current in forwarders else ()))
              for name in forwarders}
     carriers = {name for name, reached in reach.items() if reached & chosen}
     launched = set(launching) | {name for name, reached in reach.items() if reached & set(launching)}
-    sites = _copy_sites(facts, sorted(chosen | set(forwarders)), chosen | carriers, launched)
-    wanted = {(site.routine.qualified, item.actual.name.lower()) for site in sites for item in site.handed.values()
-              if item.actual.form == _WHOLE and _loose_dummy(site.routine, item.actual.name, item.actual.binding)}
-    declared, refused = _contiguous_dummies(facts, wanted)
     calls: list[CopiedCall] = []
-    for site in sites:
-        handed = [item for _position, item in sorted(site.handed.items()) if item.actual.form != _WHOLE
-                  or (site.routine.qualified, item.actual.name.lower()) not in declared]
-        record = _call_record(site, handed) if handed else None
+    for site in _copy_sites(facts, sorted(chosen | set(forwarders)), chosen | carriers, launched):
+        record = _call_record(site, [item for _position, item in sorted(site.handed.items())])
         # Calls of one text in one procedure are written alike: where the first is found, so are the others.
-        if record is not None and not any((known["procedure"], known["call"]) == (record["procedure"], record["call"])
-                                          for known in calls):
+        if not any((known["procedure"], known["call"]) == (record["procedure"], record["call"]) for known in calls):
             calls.append(record)
-    contiguous: list[ContiguousDummy] = [
-        {"procedure": procedure, "dummy": dummy, "source": str(analysis.routines[procedure].scope.path)}
-        for procedure, dummy in sorted(declared)]
-    return {"contiguous": contiguous, "calls": calls,
-            "refused": [{"procedure": procedure, "dummy": dummy, "reason": reason,
-                         "source": str(_path(analysis, procedure))}
-                        for (procedure, dummy), reason in sorted(refused.items()) if (procedure, dummy) in wanted]}
-
-
-def _path(analysis: SourceEffects, procedure: str) -> Path:
-    """The source a procedure stands in."""
-    routine = procedure_of(analysis, procedure)
-    assert routine is not None, procedure
-    return routine.scope.path
+    return calls
 
 
 def _call_record(site: _Site, handed: list[_Handed]) -> CopiedCall:
@@ -418,16 +358,19 @@ def _call_record(site: _Site, handed: list[_Handed]) -> CopiedCall:
         leave.append("the call has alternate returns")
     for item in handed:
         binding = item.actual.binding
+        absent = "optional" in binding.attributes or "pointer" in binding.attributes and item.optional
         if item.actual.form == _COMPONENT:
             leave.append(f"{item.actual.name} is an array component that need not be contiguous")
         elif binding.dtype not in _COPIED_TYPES:
             leave.append(f"{item.actual.name} is of type {binding.dtype}")
-        elif "optional" in binding.attributes or "pointer" in binding.attributes and item.optional:
+        elif absent:
             leave.append(f"{item.actual.name} may be absent")
         arguments.append({"position": item.position, "actual": text_of(item.value), "array": item.actual.name,
                           "type": binding.dtype, "rank": item.actual.rank, "copy_in": item.copy_in,
                           "copy_back": item.copy_back, "access": item.actual.form == _WHOLE,
-                          "pointer": item.actual.form == _WHOLE and "pointer" in binding.attributes})
+                          "pointer": item.actual.form != _SECTION and "pointer" in binding.attributes,
+                          "whole": item.actual.form != _SECTION,
+                          "tested": item.actual.form != _SECTION and binding.dtype in _COPIED_TYPES and not absent})
     text = text_of(statement)
     record: CopiedCall = {"procedure": site.routine.qualified, "source": str(site.routine.scope.path),
                           "first_line": first, "last_line": last, "callees": site.callees, "text": text,
@@ -436,199 +379,3 @@ def _call_record(site: _Site, handed: list[_Handed]) -> CopiedCall:
     if leave:
         record["leave"] = "; ".join(leave)
     return record
-
-
-def _contiguous_dummies(facts: ExportFacts, wanted: Collection[tuple[str, str]]
-                        ) -> tuple[set[tuple[str, str]], dict[tuple[str, str], str]]:
-    """The dummies, as ``(procedure, dummy)``, that can be declared CONTIGUOUS so that no call copies them.
-
-    Every call of the procedure must hand the dummy a contiguous array: an
-    allocatable array, one of explicit or of assumed size (an automatic array
-    among them), one that is CONTIGUOUS, a section of such an array that is
-    simply contiguous (see ``_part``), or an expression. A dummy of the caller
-    that a call hands on whole, of assumed shape, can be declared CONTIGUOUS
-    in turn, and must be: each one found so is declared too, and one that
-    cannot be keeps those it is handed on to from being declared. All calls
-    of the procedure must be known (see ``_calls``). Returns the dummies to
-    declare, those of ``wanted`` that can be and all they need, and why each
-    other one looked at cannot be.
-    """
-    analysis = facts.analysis
-    # By dummy: the dummies of the callers that its calls hand it, or why it cannot be declared CONTIGUOUS.
-    known: dict[tuple[str, str], list[tuple[str, str]] | str] = {}
-    pending = sorted(set(wanted))
-    while pending:
-        calls = _calls(facts, {procedure for procedure, _dummy in pending})
-        found: set[tuple[str, str]] = set()
-        for key in pending:
-            procedure, dummy = key
-            listed = calls[procedure]
-            reason = _declarable(analysis, procedure, dummy) or (listed if isinstance(listed, str) else None)
-            providers: list[tuple[str, str]] = []
-            for caller, node in () if reason is not None or isinstance(listed, str) else listed:
-                given = _given(analysis, caller, node, procedure, dummy)
-                if isinstance(given, str):
-                    reason = given
-                    break
-                providers += given
-            known[key] = reason if reason is not None else providers
-            found.update(providers)
-        pending = sorted(found - set(known))
-    refused = {key for key, value in known.items() if isinstance(value, str)}
-    changed = True
-    while changed:
-        changed = False
-        for key, value in known.items():
-            if key not in refused and not isinstance(value, str) and any(item in refused for item in value):
-                refused.add(key)
-                changed = True
-    declared = set(closure([key for key in sorted(wanted) if key not in refused],
-                           lambda key: [] if isinstance(known[key], str) else known[key]))
-    reasons = {key: value if isinstance(value, str) else "a call hands it a dummy that cannot be declared CONTIGUOUS"
-               for key, value in known.items() if key in refused}
-    return declared, reasons
-
-
-def _declarable(analysis: SourceEffects, procedure: str, dummy: str) -> str | None:
-    """Why a dummy cannot be declared CONTIGUOUS where its procedure stands, or None where it can.
-
-    It can be in a subroutine of a module or of another procedure, without
-    ENTRY statements, whose type declarations name it.
-    """
-    routine = analysis.routines.get(procedure)
-    if routine is None or routine.source_kind not in {"module", "internal"}:
-        return "its procedure is no subroutine of a module or of another procedure"
-    if any(kind_of(node) == "Entry_Stmt" for node in walk(routine.scope.node)):
-        return "its procedure has ENTRY statements"
-    specification = children_of(part_of(routine.scope.node, "Specification_Part"))
-    if not any(str(entity.items[0]).lower() == dummy for statement in specification
-               if kind_of(statement) == "Type_Declaration_Stmt" for entity in children_of(statement.items[2])):
-        return "no type declaration of its procedure names it"
-    return None
-
-
-def _given(analysis: SourceEffects, caller: Routine, node: Base, procedure: str, dummy: str
-           ) -> list[tuple[str, str]] | str:
-    """What a call hands a dummy: the dummies of the caller that must be CONTIGUOUS for it to be contiguous (none
-    where it is so by its declaration), or why it need not be contiguous."""
-    associated = _associated(analysis.routines[procedure], node)
-    if associated is None:
-        return f"a call in {caller.qualified} does not fit its procedure"
-    value = next((value for _position, value, binding in associated
-                  if binding is not None and binding.name.lower() == dummy), None)
-    if value is None:
-        return []
-    actual = _actual(analysis, caller, source_scope_for(analysis, node, caller.scope), value)
-    if actual is None and kind_of(value) == "Data_Ref":
-        return f"{caller.qualified} hands it {text_of(value)}, of which it is not known whether it is contiguous"
-    if actual is None or actual.form != _SECTION and _contiguous(actual.binding):
-        return []
-    if actual.form == _WHOLE and _loose_dummy(caller, actual.name, actual.binding):
-        return [(caller.qualified, actual.name.lower())]
-    return f"{caller.qualified} hands it {text_of(value)}, which need not be contiguous"
-
-
-def _calls(facts: ExportFacts, procedures: Collection[str]) -> dict[str, list[tuple[Routine, Base]] | str]:
-    """Every CALL statement of the sources that calls each of the procedures, or why not all are known.
-
-    The sources are the whole application, so every call of a procedure
-    stands in them. Each place where its name stands, or a name that a USE
-    or a generic interface gives it, must be a CALL statement that calls it
-    and no other procedure, in a procedure the analysis looked at, or a
-    statement that only makes the procedure known: its own heading and end, a
-    USE, an access statement, a generic interface. Anything else, such as a
-    pointer assignment, an actual argument or a type-bound procedure, may
-    lead calls to the procedure that are not seen.
-    """
-    analysis = facts.analysis
-    words = _words(analysis, procedures)
-    every = {word for found in words.values() for word in found}
-    owners = {id(routine.scope.node): routine
-              for routine in {**analysis.numerical_helpers, **analysis.routines}.values()}
-    calls: dict[str, list[tuple[Routine, Base]]] = {procedure: [] for procedure in procedures}
-    reasons: dict[str, str] = {}
-    for tree in _trees(analysis, every):
-        for name in walk(tree, Name):
-            spelled = str(name).lower()
-            for procedure, found in words.items():
-                if spelled not in found or procedure in reasons:
-                    continue
-                place = _place(facts, owners, name, procedure)
-                if isinstance(place, str):
-                    reasons[procedure] = place
-                elif place is not None:
-                    calls[procedure].append(place)
-    return {procedure: reasons.get(procedure, calls[procedure]) for procedure in procedures}
-
-
-def _place(facts: ExportFacts, owners: Mapping[int, Routine], name: Base, procedure: str
-           ) -> tuple[Routine, Base] | str | None:
-    """What a name that may stand for the procedure is: one of its calls, why calls may not all be seen, or
-    None where it only makes the procedure known or means another one."""
-    parent = name.parent
-    around = list(ancestors(name))
-    kinds = {kind_of(node) for node in around}
-    if kinds & _NAMING:
-        return None
-    if "Interface_Block" in kinds:
-        return f"an interface body names {name}" if kinds & _BODIES else None
-    if kind_of(parent) in _HEADINGS and parent.items[1] is name:
-        return None
-    if kind_of(parent) != "Call_Stmt" or parent.items[0] is not name:
-        return f"{name} stands where calls may come through it unseen: {text_of(statement_of(name))}"
-    unit = next((node for node in around if kind_of(node) in _UNITS), None)
-    routine = owners.get(id(unit)) if unit is not None else None
-    if routine is None:
-        return f"a call by {name} stands where the analysis does not look"
-    try:
-        reached = callees(facts, routine, parent)
-    except CompilationError:
-        return f"a call by {name} in {routine.qualified} is not resolved"
-    if procedure not in reached:
-        return None
-    if len(reached) != 1:
-        return f"a call by {name} in {routine.qualified} may reach other procedures"
-    return routine, parent
-
-
-def _words(analysis: SourceEffects, procedures: Collection[str]) -> dict[str, set[str]]:
-    """The names each procedure may be called by: its own, the generic names that stand for it, and what a USE
-    renames one of these to."""
-    scopes = [*analysis.modules.values(),
-              *(routine.scope for routine in {**analysis.numerical_helpers, **analysis.routines}.values())]
-    words: dict[str, set[str]] = {}
-    for procedure in procedures:
-        found = {procedure.rsplit("::", 1)[-1]}
-        while True:
-            more = {generic for scope in scopes for generic, specifics in scope.generics.items()
-                    if any(f"{module}::{name}" == procedure or name in found for module, name in specifics)}
-            more |= {local for scope in scopes for local, (_module, remote) in scope.imports.items()
-                     if remote in found}
-            if more <= found:
-                break
-            found |= more
-        words[procedure] = found
-    return words
-
-
-def _root(node: Base) -> Base:
-    """The tree a node stands in."""
-    while getattr(node, "parent", None) is not None:
-        node = node.parent
-    return node
-
-
-def _trees(analysis: SourceEffects, words: Collection[str]) -> Iterator[Base]:
-    """The trees of the sources whose text holds one of the words, the analysis's own where it holds them."""
-    held = {str(scope.path): _root(scope.node)
-            for scope in [*analysis.modules.values(), *(routine.scope for routine in analysis.routines.values())]}
-    unread = [Path(path) for path in analysis.sources if path not in held]
-    inputs = SourceInputs(unread) if unread else None
-    for path in analysis.sources:
-        text = Path(path).read_text(errors="replace").lower()
-        if not any(word in text for word in words):
-            continue
-        if path in held:
-            yield held[path]
-        elif inputs is not None:
-            yield inputs.parse(Path(path))
