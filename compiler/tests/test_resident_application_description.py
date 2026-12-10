@@ -139,8 +139,36 @@ def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
     # Without a file, an edit applies to the one source its place is in; a directive goes before its place.
     assert [(edit.file, edit.action) for edit in edits('[[edit]]\ncall = "helper"\ndirective = "enter"\n').edits] \
         == [("", "before")]
-    # An edit of the main program is one of the program, whatever its file.
-    assert edits('[[program_edit.timing]]\ncall = "helper"\naction = "after"\nreport = "phases"\n').clocked
+    # An edit of an option is one of the main program, whatever its file.
+    assert edits('[[edit]]\noption = "timing"\ncall = "helper"\naction = "after"\nreport = "phases"\n').clocked
+
+
+def test_an_edit_says_who_gets_it(tmp_path):
+    def described(text):
+        (tmp_path / "app.toml").write_text('name = "a"\nsources = ["m.f90"]\nprogram = "m.f90"\n[variants.default]\n'
+                                           + text)
+        return load(tmp_path / "app.toml")
+
+    place = 'call = "helper"\naction = "before"\nchecksum = ["a"]\n'
+    # The GPU build alone, unless the edit lists both builds, by name or by pattern.
+    for builds, both in (("", False), ('builds = ["gpu"]\n', False), ('builds = ["native", "gpu"]\n', True),
+                         ('builds = ["gpu", "native"]\n', True), ('builds = ["*"]\n', True)):
+        application = described("[[edit]]\n" + builds + place)
+        assert (len(application.patches), len(application.edits)) == ((1, 0) if both else (0, 1))
+    # Or the executables that list the option it names: the edits of an option keep their order.
+    application = described('[[edit]]\noption = "sums"\n' + place + "[[edit]]\n" + place
+                            + '[[edit]]\noption = "sums"\ncall = "helper"\naction = "after"\nchecksum = ["a"]\n')
+    assert (len(application.patches), len(application.edits)) == (0, 1)
+    assert [edit.action for edit in application.option_edits["sums"]] == ["before", "after"]
+    for wrong, message in (('builds = ["native"]\n', "an edit of the native build is one of both builds"),
+                           ('builds = ["cpu", "gpu"]\n', "builds lists native and gpu, or patterns of them: cpu"),
+                           ("builds = []\n", "builds lists native and gpu"),
+                           ('builds = "gpu"\n', "edit: builds is a list of strings"),
+                           ('builds = ["gpu"]\noption = "sums"\n', "executables that list an option get its edits"),
+                           ('option = ""\n', "edit needs option, a string"),
+                           ('option = "sums"\naction = "replace"\n', "edit of the option sums needs an action")):
+        with pytest.raises(ValueError, match=message):
+            described("[[edit]]\n" + wrong + ('call = "helper"\nchecksum = ["a"]\n' if "action" in wrong else place))
 
 
 def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):
@@ -161,9 +189,9 @@ def test_a_directive_among_the_edits_of_a_main_program_becomes_code_in_the_resid
     (tmp_path / "main.f90").write_text("program p\ncall work\nend program\n")
     (tmp_path / "app.toml").write_text(
         'name = "a"\nsources = ["main.f90"]\nprogram = "main.f90"\n[variants.default]\n'
-        '[[executable]]\nname = "a"\nlibrary = "resident"\nedits = ["stay"]\n'
-        '[[executable]]\nname = "a-native"\nlibrary = "native"\nedits = ["stay"]\n'
-        '[[program_edit.stay]]\ncall = "work"\naction = "before"\ndirective = "enter"\n')
+        '[[executable]]\nname = "a"\nkind = "gpu"\noptions = ["stay"]\n'
+        '[[executable]]\nname = "a-native"\nkind = "native"\noptions = ["stay"]\n'
+        '[[edit]]\noption = "stay"\ncall = "work"\naction = "before"\ndirective = "enter"\n')
     program = str(tmp_path / "main.f90")
     mains = _mains(load(tmp_path / "app.toml"), {"program": program, "sources": [
         {"original": program, "resident": program, "changed": False, "sha256": ""}]}, tmp_path)
@@ -199,7 +227,8 @@ end subroutine mean
         apply_edit(source.replace("reduction(+:s)", "reduction(+:s) schedule(static)"),
                    Edit(file="m.f90", action="replace", serial=("s",)))
     (tmp_path / "app.toml").write_text('name = "a"\nsources = ["m.f90"]\nprogram = "m.f90"\n[variants.default]\n'
-                                       '[[patch]]\nfile = "m.f90"\nprocedure = "mean"\nserial_reductions = ["s"]\n')
+                                       '[[edit]]\nbuilds = ["native", "gpu"]\nfile = "m.f90"\nprocedure = "mean"\n'
+                                       'serial_reductions = ["s"]\n')
     assert load(tmp_path / "app.toml").patches[0].serial == ("s",)
 
 
@@ -209,12 +238,12 @@ def test_a_program_prints_the_time_of_the_phases_that_its_description_names(tmp_
                                        "  print *, 'work'\n  print *, 'rest'\nend do\nprint *, 'done'\nend program\n")
     (tmp_path / "app.toml").write_text(
         'name = "a"\nsources = ["main.f90"]\nprogram = "main.f90"\n[variants.default]\n'
-        '[[executable]]\nname = "a"\nlibrary = "native"\nedits = ["timing"]\n'
-        + "".join(f'[[program_edit.timing]]\nat = "print *, \'{place}\'"\naction = "{action}"\n{what}\n'
+        '[[executable]]\nname = "a"\nkind = "native"\noptions = ["timing"]\n'
+        + "".join(f'[[edit]]\noption = "timing"\nat = "print *, \'{place}\'"\naction = "{action}"\n{what}\n'
                   for place, action, what in (("start", "before", 'phase = "setup"'), ("work", "before", 'phase = "work"'),
                                               ("rest", "before", 'phase = "rest"'), ("done", "after", 'report = "phases"'))))
     text = (tmp_path / "main.f90").read_text()
-    for edit in load(tmp_path / "app.toml").program_edits["timing"]:
+    for edit in load(tmp_path / "app.toml").option_edits["timing"]:
         text = apply_edit(text, edit)
     (tmp_path / "timed.f90").write_text(text)
     clock = ROOT / "compiler/runtime" / PHASE_CLOCK
@@ -235,10 +264,10 @@ def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(tmp
                                        "print *, 'done'\nend program\n")
     (tmp_path / "app.toml").write_text(
         'name = "a"\nsources = ["fields.f90", "main.f90"]\nprogram = "main.f90"\n[variants.default]\n'
-        '[[executable]]\nname = "a"\nlibrary = "native"\nedits = ["fields"]\n'
-        '[[program_edit.fields]]\nfile = "main.f90"\nat = "print *, \'done\'"\naction = "before"\n'
+        '[[executable]]\nname = "a"\nkind = "native"\noptions = ["fields"]\n'
+        '[[edit]]\noption = "fields"\nfile = "main.f90"\nat = "print *, \'done\'"\naction = "before"\n'
         'dump = ["u", "unused", "fields::average"]\n')
-    edit, = load(tmp_path / "app.toml").program_edits["fields"]
+    edit, = load(tmp_path / "app.toml").option_edits["fields"]
     text = apply_edit((tmp_path / "main.f90").read_text(), edit)
     assert "  use fields, only: fort_dump_average => average\n" in text
     assert text.index("end block") < text.index("print *, 'done'")
@@ -306,10 +335,13 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
     # A list is a list of strings, and what has to be there is.
     for wrong, message in (('[selection]\nprocedures = "step"\n', "selection: procedures is a list of strings"),
                            ('[variants.dp]\ndefine = ["DOUBLE"]\n', "Unknown keys in variants.dp: define"),
-                           ('[[patch]]\nfile = "a.f90"\ncall = "f"\naction = "after"\nchecksum = "ab"\n',
-                            "patch: checksum is a list of strings"),
-                           ('[[executable]]\nname = "a"\nlibrary = "native"\n[[executable]]\nname = "a"\n'
-                            'library = "resident"\n', "Two executables are called a"),
+                           ('[[edit]]\nbuilds = ["*"]\nfile = "a.f90"\ncall = "f"\naction = "after"\n'
+                            'checksum = "ab"\n', "edit: checksum is a list of strings"),
+                           ('[[executable]]\nname = "a"\nkind = "native"\n[[executable]]\nname = "a"\n'
+                            'kind = "gpu"\n', "Two executables are called a"),
+                           ('[[executable]]\nname = "a"\nkind = "resident"\n', "needs its kind: native or gpu"),
+                           ('[[executable]]\nname = "a"\nkind = "gpu"\noptions = ["timing"]\n',
+                            "list options that no edit is of: timing"),
                            ('[[edit]]\nfile = "solver:x.f90"\ncall = "f"\naction = "after"\ndirective = "close"\n',
                             "not described: solver"),
                            ('[[edit]]\nfile = "a.f90"\ncall = "f"\naction = "after"\ndirective = "enter budget"\n',

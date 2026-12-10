@@ -7,6 +7,15 @@
 # Coriolis force and the fourth-order advection). Whatever else a configuration brings is host code that the
 # compiler finds from the time step's procedure and gives its arrays where it stands: such a run is as right
 # as any other and pays for what it moves, which the audit of its preparation lists.
+#
+# How to read this file (the format is documented in compiler/resident/application.py):
+# - [table] is one table, and [inputs.elmm] the table of the input called elmm. [[table]] is one entry of a
+#   list: each [[edit]] adds an edit, each [[executable]] an executable.
+# - The application has two builds, and an executable is of one kind or the other: "native" is ELMM as its
+#   sources are, compiled for the CPU, the control; "gpu" is ELMM with the selected loops running on the GPU.
+# - An [[edit]] changes a source at the place it names. It changes the GPU build alone unless it says who else
+#   gets it: builds = ["native", "gpu"] changes the sources both builds are compiled from, and
+#   option = "timing" the main program of the executables that list that option.
 name = "ELMMResident"
 
 # The sources of ELMM's serial build and PoisFFT's. ELMM's are the Fortran files of its source directory but for
@@ -81,7 +90,9 @@ inline = ["periodic_corners_edges", "Filter3ord::FilterLine"]
 reorder_sums = ["*"]
 
 # Conditions that usually hold when procedures run: each of these also gets a version of its body without the
-# branches the conditions decide, which runs while they hold.
+# branches the conditions decide, which runs while they hold. Nothing is taken on trust: the procedure tests
+# the conditions each time it is called, and runs its body as ELMM wrote it where one does not hold. Without
+# its branches, loop nests that the branches kept apart stand next to each other and run as one entry.
 # The boundaries of the velocity components, and of the mass sources of the pressure equation, with the
 # boundary types of a channel with periodic sides: the six faces of a boundary application are then one entry.
 [[assume]]
@@ -103,9 +114,10 @@ conditions = ["molecular_viscosity > 0", "wallmodeltype == 1", ".not. enable_buo
 # ELMM sums the reference of its pressure with OpenMP reductions, whose partial sums combine in the order the
 # threads finish: two runs of one executable differ in rounding, and over thousands of steps in their step
 # count. One thread sums them instead, in both builds; where the fields are on the device the order is free.
-# A patch or an edit applies to the one source in which its place is: each names a procedure, a module or a call
-# that ELMM has once.
-[[patch]]
+# An edit applies to the one source in which its place is: each names a procedure, a module or a call that ELMM
+# has once.
+[[edit]]
+builds = ["native", "gpu"]
 procedure = "FixPressureToReference"
 serial_reductions = ["Phi_ref"]
 
@@ -142,60 +154,71 @@ directive = "enter"
 fortran_options = ["-O3", "-fopenmp", "-ffree-line-length-none", "-fbacktrace", "-g"]
 include = ["elmm:src", "PoisFFT:src"]
 extra = ["elmm:src/lapack.f", "elmm:src/rng_par_zig_c.c", "elmm:src/pthreads.c"]
-resident = ["solver:src/resident_binding.f90"]
+gpu_extra = ["solver:src/resident_binding.f90"]
 libraries = ["fftw3_omp", "fftw3f_omp", "fftw3", "fftw3f", "blas", "lapack"]
 link = ["OpenMP::OpenMP_Fortran", "pthread"]
-resident_link = ["poisson-solver", "CUDA::cudart"]
+gpu_link = ["poisson-solver", "CUDA::cudart"]
 cmake = "solver.cmake"
 
 [build.source_options]
 "elmm:src/alternate_ieee_isnan.f90" = ["-O0"]
 
-# The resident executable and its native control, each also in a form that dumps all fields at the end.
+# The GPU executable and its native control, each also in a form that dumps all fields at the end. The options
+# are the two sets of edits below, "timing" and "fields": the names are this description's own.
 [[executable]]
 name = "ELMM"
-library = "resident"
-edits = ["timing"]
+kind = "gpu"
+options = ["timing"]
 
 [[executable]]
 name = "ELMM-full20"
-library = "resident"
-edits = ["timing", "fields"]
+kind = "gpu"
+options = ["timing", "fields"]
 
 [[executable]]
 name = "ELMM-native"
-library = "native"
-edits = ["timing"]
+kind = "native"
+options = ["timing"]
 
 [[executable]]
 name = "ELMM-native-full20"
-library = "native"
-edits = ["timing", "fields"]
+kind = "native"
+options = ["timing", "fields"]
 
-# Wall clock time of initialization, the time-stepping loop and finalization: ELMM prints that of its time
-# steps alone, to two decimals.
-[[program_edit.timing]]
+# The option "timing": the wall clock time of initialization, the time-stepping loop and finalization. ELMM
+# prints that of its time steps alone, to two decimals.
+# `phase` starts a clock under the name it gives, at the place the edit names; the clock runs until the next
+# `phase` or until `report`, which stops the last one and prints `Wall clock time for <name>: <seconds>` for
+# each. So "initialization" runs from before the call of par_init to the test before the time-stepping loop,
+# "loop" from there to the test after it, and "finalization" from there to after the call of
+# DeallocateGlobals. Any name will do for a phase; the comparison in containers/ reads these three.
+[[edit]]
+option = "timing"
 call = "par_init"
 action = "before"
 phase = "initialization"
 
-[[program_edit.timing]]
+[[edit]]
+option = "timing"
 at = "if (time_stepping%end_time > time_stepping%start_time) then"
 action = "before"
 phase = "loop"
 
-[[program_edit.timing]]
+[[edit]]
+option = "timing"
 at = "if (master .and. time_steps_time>0) &"
 action = "before"
 phase = "finalization"
 
-[[program_edit.timing]]
+[[edit]]
+option = "timing"
 call = "DeallocateGlobals"
 action = "after"
 report = "phases"
 
-# Every field and running average dumped in full, at its last observable point.
-[[program_edit.fields]]
+# The option "fields": every field and running average dumped in full, at its last observable point.
+[[edit]]
+option = "fields"
 call = "Dynamics_Deallocate"
 action = "before"
 dump = [
@@ -203,7 +226,8 @@ dump = [
     "Dynamics::Vstar", "Dynamics::Wstar", "Temperature", "Moisture", "Scalar", "TDiff",
 ]
 
-[[program_edit.fields]]
+[[edit]]
+option = "fields"
 call = "DeallocateGlobals"
 action = "before"
 dump = ["OutputData::U_avg", "OutputData::V_avg", "OutputData::W_avg", "OutputData::Pr_avg", "OutputData::Scalar_avg"]

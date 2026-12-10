@@ -74,7 +74,8 @@ The inputs are checked before anything is copied:
 options: it allows FMA contraction and fast CUDA division and square root. The build writes four
 executables:
 
-- `ELMM`, the resident one, and `ELMM-native`, its control. Both report the
+- `ELMM`, of the kind `gpu` (the resident one), and `ELMM-native`, of the
+  kind `native`, its control. Both report the
   wall-clock time of initialization, of the time-stepping loop and of
   finalization.
 - `ELMM-full20` and `ELMM-native-full20`, which also dump every field and
@@ -140,17 +141,19 @@ What the description contains:
   module ELMM's build generates.
 - **Edits.** The description holds no Fortran. Its edits name their places
   by ELMM's procedures and calls, and what the compiler writes there:
-  - one `[[patch]]` has one thread sum the reference of the pressure
-    (`serial_reductions`), for both builds, so that a native run repeats
-    itself;
-  - the `[[edit]]` entries say with residency directives where values stay
-    on the device: for the time step, and for a pressure correction outside
-    of it. Two of them use the Fortran files in `templates/`: the call of
-    the device solver in place of PoisFFT's, and the function that says
-    where it can stand in for it;
-  - the edits of the main program name the phases whose wall clock time the
-    executables print (initialization, the loop of time steps,
-    finalization) and the fields the `-full20` executables write out.
+  - one edit of both builds (`builds = ["native", "gpu"]`) has one thread
+    sum the reference of the pressure (`serial_reductions`), so that a
+    native run repeats itself;
+  - the edits of the GPU build alone, which name no builds, say with
+    residency directives where values stay on the device: for the time
+    step, and for a pressure correction outside of it. Two of them use the
+    Fortran files in `templates/`: the call of the device solver in place of
+    PoisFFT's, and the function that says where it can stand in for it;
+  - the edits of the two options, `timing` and `fields`, change the main
+    program of the executables that list them: `timing` names the phases
+    whose wall clock time the executables print (initialization, the loop
+    of time steps, finalization), and `fields` the fields the `-full20`
+    executables write out.
 - **The build.** `solver.cmake` adds the solver, with VkFFT, to the
   build. Besides it come the system libraries both executables link and the
   one per-file option of ELMM's own build.
@@ -183,8 +186,8 @@ names filled in:
 - **Selection.** The kernel alone, by its name.
 - **Edits.** The directive `enter` before the kernel's call and `leave` after
   it keep its arrays on the device for the call; `close` comes before the
-  first deallocation. A `[[patch]]` makes both executables print a checksum
-  of each array the program would print.
+  first deallocation. An edit of both builds makes both executables print a
+  checksum of each array the program would print.
 - **Variants.** The suite's sizes: `standard` (its default), `mini`, `small`,
   `large` and `extralarge`. Each also defines `POLYBENCH_TIME`, so both
   executables print the time of the kernel's call. For the resident one, that

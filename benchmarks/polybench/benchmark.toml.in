@@ -2,6 +2,14 @@
 #
 # The kernel, a procedure of the main program, is selected; its arrays are on the device for the call. Both
 # executables print a checksum of each array the program would print, and with POLYBENCH_TIME the time of the call.
+#
+# How to read this file (the format is documented in compiler/resident/application.py):
+# - [table] is one table; [[table]] is one entry of a list: each [[edit]] adds an edit, each [[executable]] an
+#   executable.
+# - An executable is of one of two kinds: "native" is the program as its sources are, compiled for the CPU, the
+#   control; "gpu" is the program with its kernel running on the GPU.
+# - An [[edit]] changes a source at the place it names: of the GPU build alone, or with
+#   builds = ["native", "gpu"] the source both builds are compiled from.
 name = "{name}"
 sources = ["polybench:{path}"]
 program = "polybench:{path}"
@@ -32,7 +40,8 @@ defines = ["EXTRALARGE_DATASET", "POLYBENCH_TIME"]
 procedures = ["{kernel}"]
 
 # What the program would print, as checksums.
-[[patch]]
+[[edit]]
+builds = ["native", "gpu"]
 file = "{name}.F90"
 at = '''
 {printed}'''
@@ -62,12 +71,12 @@ directive = "close"
 fortran_options = ["-O3", "-ffree-line-length-none"]
 include = ["polybench:utilities"]
 extra = ["polybench:utilities/fpolybench.c"]
-resident_link = ["CUDA::cudart"]
+gpu_link = ["CUDA::cudart"]
 
 [[executable]]
 name = "{name}"
-library = "resident"
+kind = "gpu"
 
 [[executable]]
 name = "{name}-native"
-library = "native"
+kind = "native"

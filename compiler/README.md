@@ -324,7 +324,8 @@ The same project can be described in TOML, together with what surrounds it:
 - the source trees the application is built from, pinned to git revisions,
   or archives pinned to their sha256;
 - its edits, as data;
-- its build: libraries, per-file options and executables.
+- its build: libraries, per-file options and executables, each of the
+  native or of the GPU kind.
 
 `python -m compiler.resident` reads such a description. The format is
 documented in `compiler/resident/application.py`, and
@@ -358,11 +359,20 @@ with an application whose description names one. An edit with
 `serial_reductions = ["total"]`, of a source or of one procedure of it, has
 one thread run every OpenMP loop that sums `total`, so that two runs of the
 native executable add its terms in one order; the device may still sum them
-in parts. There are three kinds of edit:
+in parts.
 
-- `[[patch]]` edits change the snapshot that both executables are built from;
-- `[[rewrite]]` edits change the preprocessed sources before export;
-- `[[edit]]` edits are the `edit(texts)` hook above, and may add directives.
+A description names two builds of its application: `native`, the application
+as its sources are, and `gpu`, the resident one. Each `[[executable]]` is of
+one `kind`. An `[[edit]]` says who gets it:
+
+| The edit has | Who gets it | When |
+| --- | --- | --- |
+| nothing, or `builds = ["gpu"]` | The GPU build alone. | Once the entry calls are in place: this is the `edit(texts)` hook above, and may add directives. |
+| `builds = ["native", "gpu"]` (or `["*"]`) | Both builds. | On the copies of the sources, before the compiler reads them. |
+| `option = "timing"` | The executables that list `timing` among their `options`, of either kind. | On the main program of each such executable. |
+
+The names of options are the description's own. A `[[rewrite]]` is an edit of
+the GPU build's preprocessed sources before export.
 
 Forms beyond plain array loops that are supported in selected procedures:
 

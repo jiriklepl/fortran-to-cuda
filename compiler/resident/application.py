@@ -43,9 +43,17 @@ of an input tree)::
     procedures = ["Faces"]
     conditions = ["kind(west) == PERIODIC"]
 
-    [[patch]]    # edits of the snapshot itself: the native and the resident build see them
-    [[rewrite]]  # edits of the preprocessed sources, before the compiler's passes
-    [[edit]]     # edits after the entry calls are in place
+    [[edit]]     # one change of a source; who gets it is said below
+    [[rewrite]]  # edits of the preprocessed sources of the GPU build, before the compiler's passes
+
+In the headers, ``[table]`` is one table (``[inputs.elmm]``: the table of the
+input ``elmm``) and ``[[table]]`` one entry of a list: each ``[[edit]]`` adds
+an edit, each ``[[executable]]`` an executable.
+
+An application has two builds. The ``native`` one is the application as its
+sources are, compiled for the host: the control. The ``gpu`` one is what the
+compiler makes of them, with the selected loop nests as entries that run on
+the device and keep their arrays there.
 
 A procedure is named by its name alone (``Step``: the procedure of that name
 in whichever module it stands, or in the main program), an internal procedure
@@ -74,6 +82,20 @@ A description holds no code. An edit names a place in a source and what goes
 there: a file of code that belongs to the description, or something the
 compiler writes.
 
+An edit also says who gets it, in one of three ways:
+
+- Nothing, or ``builds = ["gpu"]``: the GPU build alone. The edit is made once
+  the entry calls are in place, so what it adds is host code that the
+  compiler does not read: the directives that keep values on the device, and
+  the application's own code for it.
+- ``builds = ["native", "gpu"]`` (or ``["*"]``; the list may hold patterns):
+  both builds. The edit changes the copies of the sources before the compiler
+  reads them, so the native control has it too.
+- ``option = "timing"``: the executables that list that option, of either
+  build. Such an edit is of the main program, the one source an executable
+  does not share with the others. The names of options are the
+  description's own.
+
 The place is, optionally, in the ``procedure`` it is confined to
 (``function = true`` for a function). It is one of ``at`` (a piece of text,
 found once, tolerant of layout), ``between`` (two pieces of text: from the
@@ -95,9 +117,10 @@ What goes there is one of:
     ``stay if(ready)``, ``close``. A ``stay`` ends with the ``procedure``
     the edit names, unless an edit puts ``end stay`` in that procedure.
 ``phase``
-    The phase of that name begins there: the program measures the wall clock
-    time until the next phase begins. A phase that begins again adds to its
-    time.
+    A phase of the program begins there, under the name the edit gives it
+    (any name): the program measures the wall clock time from there until the
+    next phase begins, or until the report. A phase that begins again adds to
+    its time.
 ``report = "phases"``
     The last phase ends there, and the program prints
     ``Wall clock time for <phase>: <seconds>`` for each.
@@ -132,19 +155,20 @@ The build::
     [build]
     fortran_options = ["-O3", "-fopenmp"]
     include = ["elmm:src"]                 # where included files are found, in preparation and in the build
-    extra = ["elmm:src/lapack.f"]          # sources the compiler does not read, in both libraries
-    resident = ["sources/adapter.f90"]     # the application's own residency sources, in the resident library
-    libraries = ["fftw3", "blas"]          # system libraries both libraries link
-    link = ["OpenMP::OpenMP_Fortran"]      # targets both libraries link
-    resident_link = ["CUDA::cudart"]       # targets the resident library links besides
-    cmake = "solver.cmake"                 # a file of CMake lines that stand before the libraries, where
+    extra = ["elmm:src/lapack.f"]          # sources the compiler does not read, in both builds
+    gpu_extra = ["sources/adapter.f90"]    # such sources of the GPU build alone: the application's own code for it
+    libraries = ["fftw3", "blas"]          # system libraries both builds link
+    link = ["OpenMP::OpenMP_Fortran"]      # CMake targets both builds link
+    gpu_link = ["CUDA::cudart"]            # CMake targets the GPU build links besides
+    cmake = "solver.cmake"                 # a file of CMake lines that stand before the builds' targets, where
                                            # {input:NAME} is the path of an input
     [build.source_options]
     "elmm:src/x.f90" = ["-O0"]
 
     [[executable]]                         # one per program to build
-    name = "app"; library = "resident"; edits = ["timing"]
-    [[program_edit.timing]]                # edits of the main program, by name
+    name = "app"
+    kind = "gpu"                           # the build it is of: "gpu" or "native"
+    options = ["timing"]                   # the options whose edits its main program gets
 """
 
 from __future__ import annotations
@@ -184,6 +208,12 @@ from compiler.resident.project import prepare as prepare_project
 from compiler.resident.yields import Yield, compare, reasons_of, statements_of, yield_of
 
 _ACTIONS = {"before", "after", "replace"}
+# The builds of an application, as a description names them: the application as its sources are, and the one
+# whose selected loop nests run on the device.
+GPU = "gpu"
+_BUILDS = (NATIVE, GPU)
+# The keys that say who gets an edit; without one, the GPU build.
+_SCOPE = ("builds", "option")
 _Value = TypeVar("_Value", str, bool, int)
 _Default = TypeVar("_Default")
 # The runtime's source that the ``phase`` and ``report`` edits call.
@@ -245,9 +275,16 @@ class Input:
 
 @dataclass(frozen=True)
 class Executable:
+    """A program to build: the main program of one build, with the edits of the options it lists."""
+
     name: str
-    library: str
-    edits: tuple[str, ...] = ()
+    kind: str
+    options: tuple[str, ...] = ()
+
+    @property
+    def library(self) -> str:
+        """The object library that its main program is linked with."""
+        return RESIDENT_OBJECTS if self.kind == GPU else NATIVE
 
 
 @dataclass(frozen=True)
@@ -255,10 +292,10 @@ class Build:
     fortran_options: tuple[str, ...] = ()
     include: tuple[str, ...] = ()
     extra: tuple[str, ...] = ()
-    resident: tuple[str, ...] = ()
+    gpu_extra: tuple[str, ...] = ()
     libraries: tuple[str, ...] = ()
     link: tuple[str, ...] = ()
-    resident_link: tuple[str, ...] = ()
+    gpu_link: tuple[str, ...] = ()
     cmake: str = ""
     source_options: Mapping[str, Sequence[str]] = field(default_factory=lambda: {})
 
@@ -276,12 +313,15 @@ class Application:
     # None for every source.
     addressable: tuple[str, ...] | None
     selection: Selection
+    # The edits of both builds: of the copies of the sources, before the compiler reads them.
     patches: tuple[Edit, ...]
     source_rewrites: tuple[Edit, ...]
+    # The edits of the GPU build alone: of its sources, once the entry calls are in place.
     edits: tuple[Edit, ...]
     build: Build
     executables: tuple[Executable, ...]
-    program_edits: dict[str, tuple[Edit, ...]]
+    # The edits of each option: of the main program of the executables that list it.
+    option_edits: dict[str, tuple[Edit, ...]]
     # Patterns of files that the patterns among the sources do not stand for.
     exclude: tuple[str, ...] = ()
     # Modules that the application's own build generates and this one goes without (see ``without_generated``).
@@ -291,7 +331,7 @@ class Application:
     def clocked(self) -> bool:
         """Whether an edit calls the phase clock."""
         return any(edit.clock for edit in (*self.patches, *self.source_rewrites, *self.edits,
-                                           *(edit for edits in self.program_edits.values() for edit in edits)))
+                                           *(edit for edits in self.option_edits.values() for edit in edits)))
 
     def inputs_of(self, names: Iterable[str]) -> set[str]:
         """The inputs that the ``input:path`` names refer to."""
@@ -451,6 +491,24 @@ def _edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
                 clock="phase" in table or "report" in table)
 
 
+def _of_both_builds(table: Mapping[str, Any]) -> bool:
+    """Whether an edit is of both builds; it is of the GPU build alone otherwise.
+
+    ``builds`` lists builds, by name or by pattern (``"*"``). The native build is compiled from the copies of
+    the sources, which the compiler reads for the GPU build as well: no edit is of the native build alone.
+    """
+    if "builds" not in table:
+        return False
+    named = _strings(table, "builds", "edit")
+    stray = [pattern for pattern in named if not any(fnmatchcase(build, pattern) for build in _BUILDS)]
+    if stray or not named:
+        raise ValueError("edit: builds lists " + " and ".join(_BUILDS) + ", or patterns of them"
+                         + (": " + ", ".join(stray) if stray else ""))
+    if not any(fnmatchcase(GPU, pattern) for pattern in named):
+        raise ValueError("edit: an edit of the native build is one of both builds, which share their sources")
+    return any(fnmatchcase(NATIVE, pattern) for pattern in named)
+
+
 _STAY = re.compile(r"(?i)\s*stay\b")
 _END_STAY = re.compile(r"(?i)\s*end\s*stay\s*\Z")
 
@@ -482,7 +540,7 @@ def load(path: Path) -> Application:
     root = path.parent
     value = tomllib.loads(path.read_text(encoding="utf-8"))
     _keys(value, {"name", "inputs", "variants", "sources", "program", "addressable", "selection", "assume",
-                  "patch", "rewrite", "edit", "build", "executable", "program_edit", "exclude", "generated"}, path.name)
+                  "rewrite", "edit", "build", "executable", "exclude", "generated"}, path.name)
     inputs: dict[str, Input] = {}
     for name, table in value.get("inputs", {}).items():
         _keys(table, {"url", "revision", "copy", "suffixes", "names", "clean", "sha256"}, f"inputs.{name}")
@@ -512,7 +570,7 @@ def load(path: Path) -> Application:
                           reach=_strings(selected, "reach", "selection"),
                           reorder_sums=_strings(selected, "reorder_sums", "selection"))
     build = value.get("build", {})
-    _keys(build, {"fortran_options", "include", "extra", "resident", "libraries", "link", "resident_link", "cmake",
+    _keys(build, {"fortran_options", "include", "extra", "gpu_extra", "libraries", "link", "gpu_link", "cmake",
                   "source_options"}, "build")
     fields: dict[str, Any] = {key: _strings(build, key, "build") for key in build
                               if key not in {"cmake", "source_options"}}
@@ -524,25 +582,38 @@ def load(path: Path) -> Application:
     build = Build(**fields)
     executables: list[Executable] = []
     for table in value.get("executable", ()):
-        _keys(table, {"name", "library", "edits"}, "executable")
+        _keys(table, {"name", "kind", "options"}, "executable")
         name = _string(table, "name", "executable")
-        if table.get("library") not in {NATIVE, RESIDENT_OBJECTS}:
-            raise ValueError(f"Executable {name} needs the native or the resident library")
+        if table.get("kind") not in _BUILDS:
+            raise ValueError(f"Executable {name} needs its kind: " + " or ".join(_BUILDS))
         if any(name == other.name for other in executables):
             raise ValueError(f"Two executables are called {name}")
-        executables.append(Executable(name, table["library"], _strings(table, "edits", "executable")))
-    program_edits = {name: tuple(_edit(table, root, f"program_edit.{name}") for table in tables)
-                     for name, tables in value.get("program_edit", {}).items()}
-    unknown = {name for executable in executables for name in executable.edits} - set(program_edits)
+        executables.append(Executable(name, table["kind"], _strings(table, "options", "executable")))
+    # Each edit goes to the builds or to the option it names, in the order of the description.
+    shared: list[dict[str, Any]] = []
+    own: list[dict[str, Any]] = []
+    option_edits: dict[str, tuple[Edit, ...]] = {}
+    for table in value.get("edit", ()):
+        plain = {key: item for key, item in table.items() if key not in _SCOPE}
+        if "option" in table:
+            if "builds" in table:
+                raise ValueError("edit: the executables that list an option get its edits, whatever their build")
+            option = _string(table, "option", "edit")
+            option_edits[option] = (*option_edits.get(option, ()), _edit(plain, root, f"edit of the option {option}"))
+        elif _of_both_builds(table):
+            shared.append(plain)
+        else:
+            own.append(plain)
+    unknown = {name for executable in executables for name in executable.options} - set(option_edits)
     if unknown:
-        raise ValueError("Executables name program edits that are not described: " + ", ".join(sorted(unknown)))
+        raise ValueError("Executables list options that no edit is of: " + ", ".join(sorted(unknown)))
     application = Application(
         root, _string(value, "name", path.name), inputs, variants, _strings(value, "sources", path.name),
         _string(value, "program", path.name),
         _strings(value, "addressable", path.name) if "addressable" in value else None, selection,
-        tuple(_edit(table, root, "patch") for table in value.get("patch", ())),
+        tuple(_edit(table, root, "edit") for table in shared),
         tuple(_edit(table, root, "rewrite") for table in value.get("rewrite", ())),
-        _edits(value.get("edit", ()), root), build, tuple(executables), program_edits,
+        _edits(own, root), build, tuple(executables), option_edits,
         _strings(value, "exclude", path.name), _strings(value, "generated", path.name))
     # Where patterns stand for sources, the files they stand for are known when the inputs are.
     if application.program not in application.sources and not any(map(_is_pattern, application.sources)):
@@ -550,7 +621,7 @@ def load(path: Path) -> Application:
     edited = (edit.file for edits in (application.patches, application.source_rewrites, application.edits)
               for edit in edits if edit.file)
     unknown = application.inputs_of((*application.sources, application.program, *(application.addressable or ()),
-                                     *build.include, *build.extra, *build.resident, *build.source_options,
+                                     *build.include, *build.extra, *build.gpu_extra, *build.source_options,
                                      *edited)) - set(inputs)
     if unknown:
         raise ValueError("Paths name inputs that are not described: " + ", ".join(sorted(unknown)))
@@ -1072,7 +1143,7 @@ def build(application: Application, prepared: PreparedApplication, given: Mappin
               if row["original"] is not None and Path(row["original"]) != program] + extra
     compiled: PreparedProject = json.loads((directory / RESIDENT / PREPARED).read_text())
     resident = resident_sources(compiled, runtime, programs=(program,)) + extra
-    resident += places.each(application.build.resident)
+    resident += places.each(application.build.gpu_extra)
     mains = _mains(application, prepared, directory)
     include = places.each(application.build.include)
     # The main programs are compiled from copies in the build: what the program includes beside itself is in its
@@ -1082,7 +1153,7 @@ def build(application: Application, prepared: PreparedApplication, given: Mappin
     text = cmake_lists(
         application.name,
         [ObjectLibrary(NATIVE, tuple(native), link=(NATIVE_LIBRARIES,)),
-         ObjectLibrary(RESIDENT_OBJECTS, tuple(resident), link=(NATIVE_LIBRARIES, *application.build.resident_link))],
+         ObjectLibrary(RESIDENT_OBJECTS, tuple(resident), link=(NATIVE_LIBRARIES, *application.build.gpu_link))],
         [CMakeExecutable(name, source, application.executables[index].library)
          for index, (name, source) in enumerate(mains.items())],
         include_directories=(*include, runtime),
@@ -1112,8 +1183,8 @@ def _mains(application: Application, prepared: PreparedApplication, directory: P
     mains: dict[str, Path] = {}
     for executable in application.executables:
         text = (resident_program if executable.library == RESIDENT_OBJECTS else program).read_text(encoding="utf-8")
-        for name in executable.edits:
-            for edit in application.program_edits[name]:
+        for name in executable.options:
+            for edit in application.option_edits[name]:
                 text = apply_edit(text, edit)
         if executable.library == RESIDENT_OBJECTS:
             # The directives that the edits brought; those of the source were expanded when it was prepared.
