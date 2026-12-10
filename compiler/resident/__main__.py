@@ -40,7 +40,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--architecture", help="The CUDA architecture, such as 86")
     parser.add_argument("--jobs", type=int, default=2, help="Entries compiled and build steps run at a time")
     parser.add_argument("--fast-fp", action="store_true",
-                        help="FMA contraction and fast CUDA division and square root instead of strict options")
+                        help="FMA contraction and fast CUDA division and square root instead of strict options, "
+                             "and the native build with the options of the description's [build.native]")
     args = parser.parse_args(argv)
     try:
         if args.jobs < 1:

@@ -16,16 +16,18 @@ from compiler.resident.application import (
     PHASE_CLOCK,
     Edit,
     GpuBuild,
+    NativeBuild,
     _mains,
     _sources,
     apply_edit,
     load,
+    native_options,
     placed_in,
     prepare,
     snapshot_inputs,
     without_generated,
 )
-from compiler.resident.build import compiler_path, configure_and_compile
+from compiler.resident.build import ObjectLibrary, cmake_lists, compiler_path, configure_and_compile
 from compiler.resident.project import Assumption, Selection, _qualified
 from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
@@ -192,6 +194,49 @@ def test_the_build_table_is_of_both_builds_and_its_gpu_table_adds_for_the_gpu_bu
                            ('[build]\nextra = ["c.c"]\n', "Unknown keys in build: extra")):
         with pytest.raises(ValueError, match=message):
             described(wrong)
+
+
+def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_not_strict(tmp_path):
+    def described(text):
+        (tmp_path / "app.toml").write_text('name = "a"\nsources = ["m.f90"]\nprogram = "m.f90"\n[variants.default]\n'
+                                           + text)
+        return load(tmp_path / "app.toml").build
+
+    build = described('[build]\nfortran_options = ["-O3", "-fopenmp"]\n'
+                      '[build.native]\nfortran_options = ["-O3", "-ffast-math", "-flto=auto"]\n'
+                      'c_options = ["-O3", "-flto=auto"]\nlink_options = ["-ffast-math", "-flto=auto"]\n')
+    assert build.native == NativeBuild(("-O3", "-ffast-math", "-flto=auto"), ("-O3", "-flto=auto"),
+                                       ("-ffast-math", "-flto=auto"))
+    assert described('[build]\nfortran_options = ["-O3"]\n').native == NativeBuild()
+    for wrong, message in (('[build]\nnative = ["-O3"]\n', "build.native is a table"),
+                           ('[build.native]\nfortran_options = "-O3"\n', "build.native: fortran_options is a list"),
+                           ('[build.native]\nextra_sources = ["c.c"]\n',
+                            "Unknown keys in build.native: extra_sources")):
+        with pytest.raises(ValueError, match=message):
+            described(wrong)
+
+    # A strict build compiles the control like the GPU build; one that is not, as the application's own does.
+    assert native_options(build, strict_fp=True) == {}
+    assert native_options(described('[build]\nfortran_options = ["-O3"]\n'), strict_fp=False) == {
+        "fortran_options": None, "c_options": None, "link_options": ()}
+    sources = (tmp_path / "a.f90", tmp_path / "c.c")
+    text = cmake_lists(
+        "a", [ObjectLibrary("native", sources, **native_options(build, strict_fp=False)),
+              ObjectLibrary("resident", sources)],
+        [resident_build.Executable("app-native", tmp_path / "n.f90", "native"),
+         resident_build.Executable("app", tmp_path / "m.f90", "resident")],
+        fortran_options=build.fortran_options, strict_fp=False)
+    native, resident = (next(line for line in text.splitlines() if line.startswith(f"target_compile_options({name}"))
+                        for name in ("native_objects", "resident_objects"))
+    assert "Fortran>:-cpp;-O3;-ffast-math;-flto=auto>" in native
+    assert "C,CXX>:-O3;-flto=auto>" in native
+    assert "Fortran>:-cpp;-O3;-fopenmp>" in resident
+    assert "-ffast-math" not in resident
+    assert "-flto" not in resident
+    assert "target_compile_options(app-native PRIVATE -cpp -O3 -ffast-math -flto=auto)" in text
+    assert "target_link_options(app-native PRIVATE -ffast-math -flto=auto)" in text
+    assert "target_compile_options(app PRIVATE -cpp -O3 -fopenmp)" in text
+    assert "target_link_options(app " not in text
 
 
 def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):

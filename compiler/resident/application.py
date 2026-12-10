@@ -176,6 +176,11 @@ The build::
     extra_sources = ["sources/adapter.f90"]
     link = ["CUDA::cudart"]
 
+    [build.native]                         # the options of the native build where the build is not strict
+    fortran_options = ["-O3", "-ffast-math", "-fopenmp", "-flto"]  # in place of those of [build]
+    c_options = ["-O3", "-fopenmp", "-flto"]                       # in place of the build's own for C
+    link_options = ["-flto"]                                       # what linking its executables adds
+
     [[executable]]                         # one per program to build
     name = "app"
     kind = "gpu"                           # the build it is of: "gpu" or "native"
@@ -183,9 +188,17 @@ The build::
 
 ``[build]`` is of both builds. ``[build.gpu]`` adds to it for the GPU build
 alone, with the keys ``extra_sources`` and ``link``: the application's own code
-for the device and what that needs. There is no ``[build.native]``: the GPU
-build is compiled from the same sources as the native one and links what it
-links.
+for the device and what that needs. The native build has no sources of its own
+and links nothing of its own: the GPU build is compiled from the same sources
+and links what it links.
+
+``[build.native]`` holds only options: those the native build is compiled and
+linked with where the build is not strict (``--fast-fp``), which are the ones
+of the application's own release build. The control of a measurement is then
+the application as its authors build it, with whatever that takes (``-ffast-math``,
+``-march=native``, link-time optimization). A strict build does not read the
+table: it compiles both builds with the options of ``[build]``, so that their
+values can be compared one by one.
 """
 
 from __future__ import annotations
@@ -313,8 +326,17 @@ class GpuBuild:
 
 
 @dataclass(frozen=True)
+class NativeBuild:
+    """The options of the native build where the build is not strict: those of the application's own release build."""
+
+    fortran_options: tuple[str, ...] = ()
+    c_options: tuple[str, ...] = ()
+    link_options: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Build:
-    """How both builds are compiled and linked, and what the GPU build adds."""
+    """How both builds are compiled and linked, what the GPU build adds, and the native build's release options."""
 
     fortran_options: tuple[str, ...] = ()
     include: tuple[str, ...] = ()
@@ -322,6 +344,7 @@ class Build:
     libraries: tuple[str, ...] = ()
     link: tuple[str, ...] = ()
     gpu: GpuBuild = GpuBuild()
+    native: NativeBuild = NativeBuild()
     cmake: str = ""
     source_options: Mapping[str, Sequence[str]] = field(default_factory=lambda: {})
 
@@ -596,13 +619,20 @@ def load(path: Path) -> Application:
                           reach=_strings(selected, "reach", "selection"),
                           reorder_sums=_strings(selected, "reorder_sums", "selection"))
     build = value.get("build", {})
-    if NATIVE in build:
-        raise ValueError("build.native: [build] is of both builds and [build.gpu] adds to it for the GPU build; "
-                         "the native build has nothing of its own")
-    _keys(build, {"fortran_options", "include", "extra_sources", "libraries", "link", "cmake", "source_options", GPU},
-          "build")
+    _keys(build, {"fortran_options", "include", "extra_sources", "libraries", "link", "cmake", "source_options", GPU,
+                  NATIVE}, "build")
     fields: dict[str, Any] = {key: _strings(build, key, "build") for key in build
-                              if key not in {"cmake", "source_options", GPU}}
+                              if key not in {"cmake", "source_options", GPU, NATIVE}}
+    if NATIVE in build:
+        release = build[NATIVE]
+        options = ("fortran_options", "c_options", "link_options")
+        if not isinstance(release, dict):
+            raise ValueError("build.native is a table: the options of the native build where the build is not strict")
+        if set(release) - set(options):
+            raise ValueError("Unknown keys in build.native: " + ", ".join(sorted(set(release) - set(options)))
+                             + "; [build] is of both builds and [build.gpu] adds to it for the GPU build: "
+                             "the native build has nothing of its own but the options of its release build")
+        fields["native"] = NativeBuild(*(_strings(release, key, "build.native") for key in options))
     if GPU in build:
         added = build[GPU]
         if not isinstance(added, dict):
@@ -1187,7 +1217,8 @@ def build(application: Application, prepared: PreparedApplication, given: Mappin
         include.append(program.parent)
     text = cmake_lists(
         application.name,
-        [ObjectLibrary(NATIVE, tuple(native), link=(NATIVE_LIBRARIES,)),
+        [ObjectLibrary(NATIVE, tuple(native), link=(NATIVE_LIBRARIES,),
+                       **native_options(application.build, strict_fp)),
          ObjectLibrary(RESIDENT_OBJECTS, tuple(resident), link=(NATIVE_LIBRARIES, *application.build.gpu.link))],
         [CMakeExecutable(name, source, application.executables[index].library)
          for index, (name, source) in enumerate(mains.items())],
@@ -1209,6 +1240,19 @@ def build(application: Application, prepared: PreparedApplication, given: Mappin
     write_record(directory / BUILT, result)
     print("Built native and resident executables:", output, flush=True)
     return result
+
+
+def native_options(build: Build, strict_fp: bool) -> dict[str, Any]:
+    """The options of the native object library, where they are not the build's: those of ``[build.native]``.
+
+    The control of a build that is not strict is compiled as the application's own release build is. A strict
+    build compiles it like the GPU build, whose values it is compared with one by one.
+    """
+    if strict_fp:
+        return {}
+    release = build.native
+    return {"fortran_options": release.fortran_options or None, "c_options": release.c_options or None,
+            "link_options": release.link_options}
 
 
 def _mains(application: Application, prepared: PreparedApplication, directory: Path) -> dict[str, Path]:

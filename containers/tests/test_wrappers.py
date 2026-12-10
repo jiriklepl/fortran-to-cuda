@@ -122,6 +122,49 @@ def test_node_default_submission_and_full_case(sandbox):
     assert values(argv, "--output-dir") == [env["OUTPUT_DIR"]]
 
 
+@pytest.mark.parametrize(("options", "name"), [
+    ((), "-channel-simple-dp"),
+    (("--case", "channel", "--precision", "sp", "--steps", "300", "--fast-fp"), "-sp-s300-fast"),
+    (("--case", "channel", "--grid", "256,256,64", "--steps", "300"), "-dp-256x256x64-s300"),
+])
+def test_node_names_a_result_directory_after_what_the_run_is(sandbox, options, name):
+    _, _, _, _, invoke = sandbox
+    workspace = fake_workspace(sandbox)
+    result = invoke("run_node.sh", "bw01", "--dry-run", *options, overrides={"OUTPUT_DIR": ""})
+    assert result.returncode == 0, result.stderr
+    (directory,) = (workspace / "results" / "runs").iterdir()
+    stamp = directory.name.removeprefix("bw01-").removesuffix(name)
+    assert directory.name == f"bw01-{stamp}{name}"
+    assert len(stamp) == 16 and stamp[8] == "T" and stamp.endswith("Z") and stamp.replace("T", "").removesuffix("Z").isdigit()
+    assert f"Output directory: {directory}" in result.stdout
+
+
+@pytest.mark.parametrize(("sinfo", "options", "cpus", "threads"), [
+    ("48 1 48 1", ("--cpus", "all", "--threads", "all"), "48", "48"),
+    # Slurm counts hardware threads there: a thread for each core.
+    ("96 1 48 2", ("--cpus", "all", "--threads", "all"), "96", "48"),
+    ("48 1 48 1", ("--cpus", "all"), "48", "4"),
+    ("48 1 48 1", ("--cpus", "32", "--threads", "all"), "32", "32"),
+])
+def test_node_requests_the_whole_node_where_asked(sandbox, sinfo, options, cpus, threads):
+    _, _, capture, stub, invoke = sandbox
+    fake_workspace(sandbox)
+    stub("sinfo")
+    result = invoke("run_node.sh", "bw01", "--dry-run", *options, overrides={"STUB_STDOUT": sinfo})
+    assert result.returncode == 0, result.stderr
+    assert batch_request(sandbox, "bw01")["cpus-per-task"] == cpus
+    assert execute_payload(sandbox, "bw01").returncode == 0
+    argv = json.loads(capture.read_text())["argv"]
+    assert values(argv, "--threads") == [threads] and values(argv, "--jobs") == [cpus]
+
+
+def test_node_cannot_request_a_whole_node_it_does_not_know(sandbox):
+    _, _, _, _, invoke = sandbox
+    fake_workspace(sandbox)
+    result = invoke("run_node.sh", "bw01", "--dry-run", "--cpus", "all")
+    assert result.returncode != 0 and "give --cpus N" in result.stderr
+
+
 def test_node_keeps_downloads_in_a_cache_between_runs(sandbox):
     tmp, env, capture, stub, invoke = sandbox
     workspace = fake_workspace(sandbox)

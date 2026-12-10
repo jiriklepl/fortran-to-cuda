@@ -745,12 +745,20 @@ def test_nsys_options_and_isolated_profile_run(tmp_path, monkeypatch):
 
 def test_an_application_run_inherits_no_application_or_runtime_switches(monkeypatch):
     for name, value in {"ELMM_INPUTDIR": "elsewhere/", "FORT_RUNTIME_TRACE": "1", "OMP_NUM_THREADS": "200",
-                        "OPENBLAS_NUM_THREADS": "200"}.items():
+                        "OPENBLAS_NUM_THREADS": "200", "OMP_PROC_BIND": "false", "OMP_PLACES": "threads"}.items():
         monkeypatch.setenv(name, value)
     environment = runner.application_environment(3, "0", None, traced=False)
     assert not any(key.startswith(("ELMM_", "FORT_")) for key in environment)
     assert (environment["OMP_NUM_THREADS"], environment["OMP_DYNAMIC"], environment["OPENBLAS_NUM_THREADS"]) == (
         "3", "FALSE", "1")
+    # Its threads stay where they start, whatever the caller's shell binds.
+    assert (environment["OMP_PROC_BIND"], environment["OMP_PLACES"]) == ("close", "cores")
+
+
+def test_a_run_has_the_loop_schedule_of_a_plain_run_unless_it_must_repeat_itself(monkeypatch):
+    monkeypatch.setenv("OMP_SCHEDULE", "guided")
+    assert "OMP_SCHEDULE" not in runner.application_environment(3, "0", None, traced=False)
+    assert runner.application_environment(3, "0", None, traced=False, repeatable=True)["OMP_SCHEDULE"] == "static"
 
 
 def test_a_traced_run_must_stay_on_the_device_and_solve_its_pressure_there():

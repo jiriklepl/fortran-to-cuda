@@ -48,11 +48,19 @@ _NO_SOURCE_OPTIONS: Mapping[Path, Sequence[str]] = MappingProxyType({})
 
 @dataclass(frozen=True)
 class ObjectLibrary:
-    """Sources compiled together into one set of objects and Fortran modules."""
+    """Sources compiled together into one set of objects and Fortran modules.
+
+    ``fortran_options`` and ``c_options``, where given, take the place of the project's for these sources and
+    for the main programs linked with them, and ``link_options`` are what linking these programs adds: for a
+    library that is compiled as another build system compiles it.
+    """
 
     name: str
     sources: tuple[Path, ...]
     link: tuple[str, ...] = ()
+    fortran_options: tuple[str, ...] | None = None
+    c_options: tuple[str, ...] | None = None
+    link_options: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -108,9 +116,11 @@ def cmake_lists(name: str, libraries: Sequence[ObjectLibrary], executables: Iter
                   f'target_include_directories({target} PUBLIC "{modules}" {includes})']
         if definitions:
             lines.append(f"target_compile_definitions({target} PRIVATE {' '.join(definitions)})")
+        of_fortran = fortran_options if lib.fortran_options is None else lib.fortran_options
+        of_c = c_options if lib.c_options is None else lib.c_options
         lines += [f"target_compile_options({target} PRIVATE "
-                  f'"$<$<COMPILE_LANGUAGE:Fortran>:-cpp;{";".join(fortran_options)}{host_cmake}>" '
-                  f'"$<$<COMPILE_LANGUAGE:C,CXX>:{";".join(c_options)}{host_cmake}>" '
+                  f'"$<$<COMPILE_LANGUAGE:Fortran>:-cpp;{";".join(of_fortran)}{host_cmake}>" '
+                  f'"$<$<COMPILE_LANGUAGE:C,CXX>:{";".join(of_c)}{host_cmake}>" '
                   f'"$<$<COMPILE_LANGUAGE:CUDA>:-O3;-std=c++17;{";".join(cuda_options)};'
                   f'-Xcompiler=-fPIC,-fopenmp{host_xcompiler}>" )',
                   f"target_link_libraries({target} PUBLIC OpenMP::OpenMP_Fortran {' '.join(lib.link)})"]
@@ -130,7 +140,11 @@ def cmake_lists(name: str, libraries: Sequence[ObjectLibrary], executables: Iter
                 lines.append(f"target_include_directories({executable.name} PRIVATE {includes})")
         else:
             lines += [f"target_link_libraries({executable.name} PRIVATE {executable.library}_objects)"]
-        lines += [f"target_compile_options({executable.name} PRIVATE -cpp {' '.join(fortran_options)}{host_space})"]
+        library = by_name[executable.library]
+        of_fortran = fortran_options if library.fortran_options is None else library.fortran_options
+        lines += [f"target_compile_options({executable.name} PRIVATE -cpp {' '.join(of_fortran)}{host_space})"]
+        if library.link_options:
+            lines.append(f"target_link_options({executable.name} PRIVATE {' '.join(library.link_options)})")
         if definitions:
             lines.append(f"target_compile_definitions({executable.name} PRIVATE {' '.join(definitions)})")
         lines.append(f"set_target_properties({executable.name} PROPERTIES LINKER_LANGUAGE Fortran)")

@@ -233,6 +233,31 @@ repeats itself (the `native-repeat` diagnostic checks that). The resident
 executable computes the same sum on the device in a fixed order of its own.
 The fields of the two executables are compared with the tolerances described
 above, not bit for bit.
+
+### The native control
+
+A measurement compares with ELMM as its authors build and run it, as far as
+that goes with a comparison of values:
+
+- With `--fast-fp`, the native executable is compiled and linked with the
+  options of ELMM's own release build (`src/make_release`: `-O5 -ffast-math
+  -fno-protect-parens -funroll-loops -march=native -mtune=native -flto`), which
+  ELMM's description lists in `[build.native]` and explains there. Without
+  `--fast-fp` the build is strict and compiles the native executable like the
+  GPU one (`-O3`, no contraction), so that their values can be compared one by
+  one; its time is then not that of a release build.
+- ELMM leaves the schedule of its loops to `OMP_SCHEDULE`. A run has none, as a
+  plain run of ELMM has, and its loops take the OpenMP runtime's own schedule.
+  Only the natural `channel`, whose 1% rule needs runs that take the same
+  steps, runs with `OMP_SCHEDULE=static`, under which a native run repeats
+  itself; that schedule is the slower one (by an eighth to a fifth of the loop
+  on six cores).
+- Each thread stays on a core of its own (`OMP_PROC_BIND=close`,
+  `OMP_PLACES=cores`), and the team keeps its size (`OMP_DYNAMIC=FALSE`).
+
+What remains of this project in the native executable: the revision of ELMM
+named above, the sum of the pressure's reference by one thread, and the clocks
+of the three phases.
 ELMM's description (`benchmarks/elmm/elmm.toml`) names the revision of each
 source tree it is written for, and a checkout of that revision or of a
 descendant is accepted as it is. The comparison builds from a clean clone of
@@ -298,9 +323,15 @@ path/resource options must precede it. Use `--config DIR` for a custom config.
 
 The launcher prints the output/work directories, report, figure and build log
 locations, job script and Slurm log paths before submission, then the job ID
-and monitoring commands. Resource defaults are 8 CPUs, 32G, one GPU and
+and monitoring commands. Without `--output-dir`, the results go to
+`results/runs/NODE-TIME-PRECISION[-GRID][-sSTEPS][-fast]`, which says what the
+run was (`bw01-20261210T174821Z-sp-256x256x64-s300-fast`); a case other than
+`channel` stands before the precision. Resource defaults are 8 CPUs, 32G, one GPU and
 01:30:00 (02:00:00 for the natural `channel`), written as `#SBATCH` lines so
-site/user `SBATCH_*` settings retain their precedence. `--jobs` defaults to the
+site/user `SBATCH_*` settings retain their precedence. `--cpus all` requests
+every CPU of the node, as `sinfo` counts them, and `--threads all` starts one
+thread for each core of the request: a native run that has the whole machine,
+for a measurement against it. `--jobs` defaults to the
 CPU request and is capped to a smaller actual allocation; an explicit `--jobs`
 is retained. `--interactive` uses `srun` with the same request.
 

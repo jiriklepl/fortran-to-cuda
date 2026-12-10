@@ -301,19 +301,33 @@ def verify_residency(trace: str, steps: int) -> dict[str, int | str]:
 
 
 def application_environment(threads: int, gpu: str, cache: Path | None, *, traced: bool,
-                            resident_threads: int | None = None, device_budget: str | None = None) -> dict[str, str]:
+                            resident_threads: int | None = None, device_budget: str | None = None,
+                            repeatable: bool = False) -> dict[str, str]:
     """The environment of one application run.
 
     ``threads`` is the OpenMP count the application starts with, the same for the native and the GPU
-    run: ELMM's initial state depends on it. ``resident_threads`` narrows the GPU run's team for
-    the time its fields are on the device. ``device_budget`` states the device memory the GPU run
-    may hold; without it the run takes what the device has free.
+    run: ELMM's initial state depends on it. Each thread stays on a core of its own, next to the
+    others' (``OMP_PROC_BIND=close``, ``OMP_PLACES=cores``): threads that move between cores lose
+    their caches, which costs the native run time and makes it differ from one run to the next.
+    ``resident_threads`` narrows the GPU run's team for the time its fields are on the device.
+    ``device_budget`` states the device memory the GPU run may hold; without it the run takes what
+    the device has free.
+
+    ELMM leaves the schedule of its loops to ``OMP_SCHEDULE`` (``schedule(runtime)``). A run has none,
+    as a plain run of ELMM has: the loops then take the OpenMP runtime's own schedule, which hands
+    iterations out as threads ask for them, and sums that threads add up in parts differ in rounding
+    from one run to the next. ``repeatable`` gives the loops the static schedule instead, under which
+    a native run repeats itself: for a comparison that needs two runs to take the same steps. It is
+    the slower of the two (by an eighth to a fifth of the time-stepping loop on six cores).
     """
     # No inherited application, runtime or solver switches.
     env = {name: value for name, value in os.environ.items()
-           if not name.startswith(("ELMM_", "FORT_", "POISSON_", "VKFFT_")) and name not in {"CUDA_LAUNCH_BLOCKING", "LD_PRELOAD"}}
-    env.update(OMP_NUM_THREADS=str(threads), OMP_DYNAMIC="FALSE", OMP_SCHEDULE="static",
-               OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+           if not name.startswith(("ELMM_", "FORT_", "POISSON_", "VKFFT_"))
+           and name not in {"CUDA_LAUNCH_BLOCKING", "LD_PRELOAD", "OMP_SCHEDULE"}}
+    env.update(OMP_NUM_THREADS=str(threads), OMP_DYNAMIC="FALSE",
+               OMP_PROC_BIND="close", OMP_PLACES="cores", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+    if repeatable:
+        env["OMP_SCHEDULE"] = "static"
     if traced:
         env["FORT_RUNTIME_TRACE"] = "1"
     if resident_threads is not None:
@@ -648,7 +662,9 @@ def run(args: argparse.Namespace) -> None:
         if built["status"] != "PASS":
             raise RuntimeError("Resident build did not pass")
         report["build"] = built
-        runtime_env = application_environment(args.threads, gpu["uuid"], None, traced=False)
+        # The natural channel's rule compares runs that took the same steps: its runs repeat themselves.
+        runtime_env = application_environment(args.threads, gpu["uuid"], None, traced=False,
+                                              repeatable=natural_channel)
         report["runtime_environment"] = {
             key: value for key, value in runtime_env.items()
             if key.startswith(("OMP_", "GOMP_", "KMP_", "OPENBLAS_", "MKL_")) or
@@ -674,7 +690,8 @@ def run(args: argparse.Namespace) -> None:
             is_gpu = mode == "resident"
             env = application_environment(args.threads, gpu["uuid"], caches["diagnostic"] if is_gpu else None,
                                           traced=is_gpu, resident_threads=gpu_threads if is_gpu else None,
-                                          device_budget=getattr(args, "gpu_budget", None) if is_gpu else None)
+                                          device_budget=getattr(args, "gpu_budget", None) if is_gpu else None,
+                                          repeatable=natural_channel)
             binary = binaries["ELMM-full20" if is_gpu else "ELMM-native-full20"]["path"]
             row, vtk, log = run_application(binary, work / "config", configuration, output / "diagnostics" / name,
                                             env, args.timeout, expected_steps)
@@ -736,7 +753,8 @@ def run(args: argparse.Namespace) -> None:
                 is_gpu = mode == "resident"
                 env = application_environment(args.threads, gpu["uuid"], caches["timing"] if is_gpu else None,
                                               traced=False, resident_threads=gpu_threads if is_gpu else None,
-                                              device_budget=getattr(args, "gpu_budget", None) if is_gpu else None)
+                                              device_budget=getattr(args, "gpu_budget", None) if is_gpu else None,
+                                              repeatable=natural_channel)
                 binary = binaries["ELMM" if is_gpu else "ELMM-native"]["path"]
                 directory = output / "runs" / f"round-{round_number:02}" / mode
                 print("Starting", mode, "round", round_number, flush=True)
@@ -806,7 +824,7 @@ def run(args: argparse.Namespace) -> None:
             nsys_env = application_environment(
                 args.threads, gpu["uuid"], caches["timing"],
                 traced=False, resident_threads=gpu_threads,
-                device_budget=getattr(args, "gpu_budget", None),
+                device_budget=getattr(args, "gpu_budget", None), repeatable=natural_channel,
             )
             print("Starting Nsight Systems profile (resident)",
                   f"steps<={nsys_steps}" if nsys_steps is not None else "full case", flush=True)
@@ -859,7 +877,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--precision", choices=("dp", "sp"), default="dp",
                         help="Floating-point precision: dp (double, default) or sp (single)")
     parser.add_argument("--fast-fp", action="store_true",
-                        help="Opt in to FMA contraction and fast CUDA div/sqrt instead of strict no-FMA flags")
+                        help="Opt in to FMA contraction and fast CUDA div/sqrt instead of strict no-FMA flags, "
+                             "and to a native control compiled as the application's own release build")
     parser.add_argument("--nsys", action="store_true",
                         help="Run an isolated Nsight Systems (nsys) profile of the resident GPU binary after timing runs")
     parser.add_argument("--nsys-steps", type=int, metavar="N",

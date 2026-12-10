@@ -18,7 +18,8 @@
 #   option = "timing" the main program of the executables that list that option. There is no edit of the
 #   native build alone (builds = ["native"] is an error): the GPU build is compiled from the same sources.
 # - [build] says how both builds are compiled and linked; [build.gpu] what the GPU build alone compiles and
-#   links besides.
+#   links besides; [build.native] the options of ELMM's own release build, which the native build gets where
+#   the build is not strict (--fast-fp).
 name = "ELMMResident"
 
 # The sources of ELMM's serial build and PoisFFT's. ELMM's are the Fortran files of its source directory but for
@@ -187,15 +188,37 @@ link = ["OpenMP::OpenMP_Fortran", "pthread"]
 # A file of CMake lines: it adds the device Poisson solver to the build, as the target poisson-solver.
 cmake = "solver.cmake"
 
-# Compiler options of single sources, after those above.
+# Compiler options of single sources, after those above. ELMM's SConstruct compiles its test for NaN without
+# optimization, -ffast-math and link-time optimization, under which the test would always say no.
 [build.source_options]
-"elmm:src/alternate_ieee_isnan.f90" = ["-O0"]
+"elmm:src/alternate_ieee_isnan.f90" = ["-O0", "-fno-fast-math", "-fno-finite-math-only", "-fno-lto"]
 
 # What the GPU build alone compiles and links besides: the solver's binding for the runtime, the solver and
 # the CUDA runtime.
 [build.gpu]
 extra_sources = ["solver:src/resident_binding.f90"]
 link = ["poisson-solver", "CUDA::cudart"]
+
+# How the native build is compiled and linked where the build is not strict (--fast-fp): as ELMM's own release
+# build is, src/make_release (scons lto=yes fast=yes openmp=yes). The options are those of the command lines
+# that `scons -n` prints for ELMM's SConstruct with gfortran, for Fortran, for C and for linking, but for three:
+# -flto=auto stands for -flto=<the machine's CPUs>; -ffree-line-length-none lets the lines of this
+# description's edits be as long as they are; and the two C sources (the seeds of the random numbers and a
+# thread helper, neither in the time step) are compiled without -flto, because this build takes the C compiler
+# the machine calls cc, and a gfortran of another version cannot read its link-time format. -O5 is the
+# SConstruct's spelling of GCC's highest level. The time a measurement compares with is then that of ELMM as
+# its authors build it. A strict build does not read this table: it compiles the native build with the options
+# of [build], like the GPU build, so that the two can be compared value by value.
+[build.native]
+fortran_options = [
+    "-O5", "-ffast-math", "-fno-protect-parens", "-funroll-loops", "-march=native", "-mtune=native", "-fopenmp",
+    "-flto=auto", "-ffree-line-length-none", "-fbacktrace", "-g",
+]
+c_options = ["-O3", "-fopenmp"]
+link_options = [
+    "-O5", "-ffast-math", "-fno-protect-parens", "-funroll-loops", "-march=native", "-mtune=native", "-fopenmp",
+    "-flto=auto",
+]
 
 # The GPU executable and its native control, each also in a form that dumps all fields at the end. The options
 # are the two sets of edits below, "timing" and "fields". The compiler knows neither name: an option is a

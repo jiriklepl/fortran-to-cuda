@@ -26,7 +26,8 @@ Submit a fresh resident comparison; no local fallback or headnode setup.
   --case NAME                     channel-simple (default) or channel
   --config DIR                    Explicit application configuration
   --precision dp|sp               Floating-point precision (default: dp)
-  --fast-fp                       Opt in to FMA contraction and fast CUDA div/sqrt
+  --fast-fp                       Opt in to FMA contraction and fast CUDA div/sqrt, and to a native
+                                  control compiled as ELMM's own release build
   --nsys                          Run an isolated Nsight Systems profile of the GPU binary
   --nsys-steps N                  Cap timesteps for the Nsight Systems profile (implies --nsys)
   --grid NXxNYxNZ                 Override grid cell counts (e.g. 64x32x32 or 64,32,32)
@@ -38,18 +39,20 @@ Submit a fresh resident comparison; no local fallback or headnode setup.
   --re VAL                        Override main.conf Reynolds number Re
   --timeout SEC                   Per-process application timeout in seconds
   --build-timeout SEC             Build timeout in seconds
-  --threads N --jobs N             Defaults: 4 threads both runs start with, build jobs = CPUs
+  --threads N|all --jobs N         Defaults: 4 threads both runs start with, build jobs = CPUs;
+                                   all: one thread for each core of the request
   --gpu-threads N                 Threads of the GPU run while its fields are on the device (default: 1)
   --gpu-budget BYTES              Device memory the GPU run may hold, e.g. 16G (default: what is free)
   --repeats N --warmups N          Defaults: 7 measured, 1 warmup
   --arch ARCH                     Default: auto, detected on the worker GPU
-  -o, --output-dir DIR             Logs/results (default: results/runs/NODE-TIME)
+  -o, --output-dir DIR             Logs/results (default: results/runs/NODE-TIME-PRECISION[-GRID][-sSTEPS][-fast],
+                                   with the case before the precision unless it is channel)
   --work-dir DIR                   Writable work (default: OUTPUT/work)
   --runtime auto|apptainer|native  Default: auto
   --sif FILE                      Or SIF_FILE; auto uses it when available
   -p, --partition NAME            Presets: hopper01=gpu-ffa-gpulab, bw01=ffa-gpulab
   -A, --account NAME              Optional SLURM account
-  -c, --cpus N --mem SIZE          Defaults: 8 CPUs, 32G; CPUs cover jobs/threads
+  -c, --cpus N|all --mem SIZE      Defaults: 8 CPUs, 32G; CPUs cover jobs/threads; all: every CPU of the node
   -t, --time HH:MM:SS --gpus N     Defaults: 01:30:00 (natural channel: 02:00:00), 1 GPU
   --no-wait                       Submit without sbatch --wait
   --interactive                   Run on the allocated node via srun
@@ -136,6 +139,25 @@ if [[ -n "$solver" ]]; then
     solver="$(cd -- "$solver" && pwd -P)"
 fi
 [[ "$runtime" == auto || "$runtime" == apptainer || "$runtime" == native ]] || fail "runtime must be auto, apptainer or native"
+# The CPUs and the cores of the node, as Slurm counts them; nothing where sinfo does not say.
+node_size() {
+    local c x y
+    read -r c x y _ < <(sinfo -h -N -n "$1" -o '%c %X %Y %Z' 2>/dev/null) || true
+    [[ "$c" =~ ^[0-9]+$ && "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]] || return 0
+    # Slurm's CPUs are hardware threads where it counts more of them than the node has cores.
+    if (( c > x * y )); then echo "$c $((x * y))"; else echo "$c $c"; fi
+}
+if [[ "$cpus" == all || "$threads" == all ]]; then
+    read -r node_cpus node_cores < <(node_size "$node") || true
+    if [[ "$cpus" == all ]]; then
+        [[ -n "${node_cpus:-}" ]] || fail "sinfo does not say how many CPUs $node has; give --cpus N"
+        cpus="$node_cpus"
+    fi
+    if [[ "$threads" == all ]]; then
+        # One thread for each core: the node's where the request is the whole node.
+        if [[ -n "${node_cpus:-}" && "$cpus" == "$node_cpus" ]]; then threads="$node_cores"; else threads="$cpus"; fi
+    fi
+fi
 jobs="${jobs:-$cpus}"
 for name in threads gpu_threads jobs repeats cpus gpus; do positive "$name" "${!name}"; done
 [[ "$warmups" =~ ^(0|[1-9][0-9]*)$ ]] || fail "warmups must be a nonnegative integer"
@@ -165,7 +187,14 @@ for source in CMakeLists.txt dependencies.lock.json src/device_api.cpp include/p
         fail "Poisson solver checkout is incomplete: $solver/$source; select a complete --solver checkout"
 done
 [[ -z "$config" ]] || config="$(cd -- "$config" && pwd -P)"
-[[ -n "$output" ]] || output="$workspace/results/runs/$node-$(date -u +%Y%m%dT%H%M%SZ)"
+if [[ -z "$output" ]]; then
+    # What the run is, in its name: bw01-20261210T174821Z-sp-256x256x64-s300-fast
+    run_name="$node-$(date -u +%Y%m%dT%H%M%SZ)"
+    [[ "$case_name" == channel ]] || run_name+="-$case_name"
+    run_name+="-${precision:-dp}${grid:+-${grid//,/x}}${steps:+-s$steps}"
+    (( ! fast_fp )) || run_name+="-fast"
+    output="$workspace/results/runs/$run_name"
+fi
 mkdir -p -- "$output"
 output="$(cd -- "$output" && pwd -P)"
 work="$(realpath -m -- "${work:-$output/work}")"

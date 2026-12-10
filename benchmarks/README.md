@@ -71,7 +71,9 @@ The inputs are checked before anything is copied:
   descendant.
 
 `--variant sp` builds single precision. `--fast-fp` replaces the strict
-options: it allows FMA contraction and fast CUDA division and square root. The build writes four
+options: it allows FMA contraction and fast CUDA division and square root, and
+it compiles the native executables with the options of ELMM's own release build
+(`[build.native]` of the description). The build writes four
 executables:
 
 - `ELMM`, of the kind `gpu` (the resident one), and `ELMM-native`, of the
