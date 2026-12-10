@@ -345,10 +345,11 @@ def specialize(text: str, procedures: Iterable[str], conditions: Sequence[str], 
     constants to their values (see ``integer_parameters``). An IF branch is
     folded when the conditions decide it. A procedure tests the conditions once
     at entry and runs the original body when they do not hold, so nothing it
-    calls may change what they test. Raises ValueError when the conditions
-    decide no branch of a procedure, when a procedure itself assigns to a
-    variable they name or passes one to a call, or when its body cannot be
-    written twice.
+    calls may change what they test: that is not checked where a callee
+    reaches a tested variable as a module variable. Raises ValueError when the
+    conditions decide no branch of a procedure, when a procedure itself
+    assigns to a variable they name or passes one to a call, or when its body
+    cannot be written twice.
     """
     scopes = {scope.qualified: scope for scope in procedures_of(parse_fortran(text))}
     lines = text.splitlines(keepends=True)

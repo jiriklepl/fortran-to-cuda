@@ -15,6 +15,7 @@ from compiler.resident.__main__ import main
 from compiler.resident.application import (
     PHASE_CLOCK,
     Edit,
+    GpuBuild,
     _mains,
     _sources,
     apply_edit,
@@ -169,6 +170,28 @@ def test_an_edit_says_who_gets_it(tmp_path):
                            ('option = "sums"\naction = "replace"\n', "edit of the option sums needs an action")):
         with pytest.raises(ValueError, match=message):
             described("[[edit]]\n" + wrong + ('call = "helper"\nchecksum = ["a"]\n' if "action" in wrong else place))
+
+
+def test_the_build_table_is_of_both_builds_and_its_gpu_table_adds_for_the_gpu_build_alone(tmp_path):
+    def described(text):
+        (tmp_path / "app.toml").write_text('name = "a"\nsources = ["m.f90"]\nprogram = "m.f90"\n[variants.default]\n'
+                                           + text)
+        return load(tmp_path / "app.toml").build
+
+    build = described('[build]\nextra_sources = ["c.c"]\nlink = ["m"]\n'
+                      '[build.gpu]\nextra_sources = ["adapter.f90"]\nlink = ["CUDA::cudart"]\n')
+    assert (build.extra_sources, build.link) == (("c.c",), ("m",))
+    assert build.gpu == GpuBuild(("adapter.f90",), ("CUDA::cudart",))
+    assert described('[build]\nlink = ["m"]\n').gpu == GpuBuild()
+    for wrong, message in (('[build.native]\nlink = ["m"]\n', "the native build has nothing of its own"),
+                           ('[build]\ngpu = ["m"]\n', "build.gpu is a table"),
+                           ('[build.gpu]\nlibraries = ["m"]\n', "Unknown keys in build.gpu: libraries"),
+                           ('[build.gpu]\nlink = "m"\n', "build.gpu: link is a list of strings"),
+                           ('[build.gpu]\nextra_sources = ["solver:src/binding.f90"]\n', "not described"),
+                           ('[build]\ngpu_link = ["m"]\n', "Unknown keys in build: gpu_link"),
+                           ('[build]\nextra = ["c.c"]\n', "Unknown keys in build: extra")):
+        with pytest.raises(ValueError, match=message):
+            described(wrong)
 
 
 def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):

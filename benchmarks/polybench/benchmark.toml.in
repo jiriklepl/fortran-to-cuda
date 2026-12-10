@@ -10,6 +10,7 @@
 #   control; "gpu" is the program with its kernel running on the GPU.
 # - An [[edit]] changes a source at the place it names: of the GPU build alone, or with
 #   builds = ["native", "gpu"] the source both builds are compiled from.
+# - [build] says how both builds are compiled and linked; [build.gpu] what the GPU build alone links besides.
 name = "{name}"
 sources = ["polybench:{path}"]
 program = "polybench:{path}"
@@ -70,8 +71,11 @@ directive = "close"
 [build]
 fortran_options = ["-O3", "-ffree-line-length-none"]
 include = ["polybench:utilities"]
-extra = ["polybench:utilities/fpolybench.c"]
-gpu_link = ["CUDA::cudart"]
+# A source that is compiled as it is: the compiler does not read it.
+extra_sources = ["polybench:utilities/fpolybench.c"]
+
+[build.gpu]
+link = ["CUDA::cudart"]
 
 [[executable]]
 name = "{name}"

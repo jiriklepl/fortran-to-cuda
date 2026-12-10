@@ -8,6 +8,7 @@
 # - An executable is of one of two kinds: "native" is the program as its sources are, compiled for the CPU, the
 #   control; "gpu" is the program with the selected loops running on the GPU.
 # - An [[edit]] changes a source of the GPU build at the place it names.
+# - [build] says how both builds are compiled and linked; [build.gpu] what the GPU build alone links besides.
 name = "CDU"
 sources = ["src/cdu.f90", "src/main.f90"]
 program = "src/main.f90"
@@ -35,7 +36,9 @@ directive = "close"
 [build]
 fortran_options = ["-O3", "-fopenmp", "-ffree-line-length-none"]
 link = ["OpenMP::OpenMP_Fortran"]
-gpu_link = ["CUDA::cudart"]
+
+[build.gpu]
+link = ["CUDA::cudart"]
 
 [[executable]]
 name = "cdu"

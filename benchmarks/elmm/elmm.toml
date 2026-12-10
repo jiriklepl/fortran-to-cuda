@@ -15,7 +15,10 @@
 #   sources are, compiled for the CPU, the control; "gpu" is ELMM with the selected loops running on the GPU.
 # - An [[edit]] changes a source at the place it names. It changes the GPU build alone unless it says who else
 #   gets it: builds = ["native", "gpu"] changes the sources both builds are compiled from, and
-#   option = "timing" the main program of the executables that list that option.
+#   option = "timing" the main program of the executables that list that option. There is no edit of the
+#   native build alone (builds = ["native"] is an error): the GPU build is compiled from the same sources.
+# - [build] says how both builds are compiled and linked; [build.gpu] what the GPU build alone compiles and
+#   links besides.
 name = "ELMMResident"
 
 # The sources of ELMM's serial build and PoisFFT's. ELMM's are the Fortran files of its source directory but for
@@ -89,10 +92,30 @@ inline = ["periodic_corners_edges", "Filter3ord::FilterLine"]
 # the fluxes through the boundaries: their last bits differ from those of the host's sums.
 reorder_sums = ["*"]
 
-# Conditions that usually hold when procedures run: each of these also gets a version of its body without the
-# branches the conditions decide, which runs while they hold. Nothing is taken on trust: the procedure tests
-# the conditions each time it is called, and runs its body as ELMM wrote it where one does not hold. Without
-# its branches, loop nests that the branches kept apart stand next to each other and run as one entry.
+# Assumptions. Each [[assume]] lists procedures and conditions that are expected to hold when they run: here,
+# the settings of a channel with periodic sides. The listed procedures are selected, like those of [selection].
+# - What the compiler does: it gives each listed procedure a second version of its body, in which every IF that
+#   the conditions decide is replaced by the branch they choose. The procedure then reads
+#       if (<all the conditions>) then
+#           <the second version>
+#       else
+#           <the body as ELMM wrote it>
+#       end if
+# - Why: an IF on the configuration separates loop nests, and each of them becomes a GPU entry of its own.
+#   With the IFs gone the nests follow each other directly, and the compiler makes one entry of them.
+# - Checked when the program runs: the conditions themselves, once in every call of the procedure, before
+#   either version runs. A run in which one does not hold (another boundary type, say) is still right: it
+#   runs the body as ELMM wrote it, and is slower for it.
+# - Checked when the description is prepared (each is an error): a listed procedure that assigns to a variable
+#   the conditions test, or passes one to a call; conditions that decide no IF of a listed procedure;
+#   conditions that contradict each other; a condition of another form than the three below.
+# - Not checked: that the tested variables keep their values from the test to the end of the call. A procedure
+#   that a listed one calls could change one as a module variable, and the second version would run on. The
+#   sources of this build assign the variables tested here only in configuration.f90 and config_getters.f90,
+#   which read ELMM's configuration.
+# - A condition is `<expression> <relation> <integer constant>` (the constant by its value or its name), a
+#   LOGICAL variable, or `.not.` a LOGICAL variable.
+
 # The boundaries of the velocity components, and of the mass sources of the pressure equation, with the
 # boundary types of a channel with periodic sides: the six faces of a boundary application are then one entry.
 [[assume]]
@@ -150,21 +173,34 @@ procedure = "TMarchRK3"
 call = "SubgridStresses"
 directive = "enter"
 
+# How both builds are compiled and linked.
 [build]
 fortran_options = ["-O3", "-fopenmp", "-ffree-line-length-none", "-fbacktrace", "-g"]
+# Where included files are found.
 include = ["elmm:src", "PoisFFT:src"]
-extra = ["elmm:src/lapack.f", "elmm:src/rng_par_zig_c.c", "elmm:src/pthreads.c"]
-gpu_extra = ["solver:src/resident_binding.f90"]
+# Sources that are compiled as they are: the compiler does not read them.
+extra_sources = ["elmm:src/lapack.f", "elmm:src/rng_par_zig_c.c", "elmm:src/pthreads.c"]
+# System libraries, found by these names.
 libraries = ["fftw3_omp", "fftw3f_omp", "fftw3", "fftw3f", "blas", "lapack"]
+# What else is linked, as CMake names it.
 link = ["OpenMP::OpenMP_Fortran", "pthread"]
-gpu_link = ["poisson-solver", "CUDA::cudart"]
+# A file of CMake lines: it adds the device Poisson solver to the build, as the target poisson-solver.
 cmake = "solver.cmake"
 
+# Compiler options of single sources, after those above.
 [build.source_options]
 "elmm:src/alternate_ieee_isnan.f90" = ["-O0"]
 
+# What the GPU build alone compiles and links besides: the solver's binding for the runtime, the solver and
+# the CUDA runtime.
+[build.gpu]
+extra_sources = ["solver:src/resident_binding.f90"]
+link = ["poisson-solver", "CUDA::cudart"]
+
 # The GPU executable and its native control, each also in a form that dumps all fields at the end. The options
-# are the two sets of edits below, "timing" and "fields": the names are this description's own.
+# are the two sets of edits below, "timing" and "fields". The compiler knows neither name: an option is a
+# name this description gives to some edits (option = "timing"), and an executable gets those edits by
+# listing the name.
 [[executable]]
 name = "ELMM"
 kind = "gpu"

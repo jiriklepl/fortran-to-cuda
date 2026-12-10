@@ -836,12 +836,17 @@ Selection("faces", ("boundaries::apply",), assume=("kind(west) == PERIODIC", "ki
 
 Each procedure of the selection then gets a second version of its body with
 the branches these conditions decide folded away, in loops as well. The procedure tests the
-conditions once at entry and runs that version while they hold and its
-original body otherwise, so nothing is assumed that is not checked. The nests
+conditions once at entry, in every call, and runs that version where they hold
+and its original body otherwise: a run in which they do not hold is still
+right, and slower. The nests
 that end up next to each other share an entry, and those that write different
 sections of one array, such as the ghost layers of opposite faces, share a
 launch. A procedure that assigns to a variable the conditions name, or passes
-one to a call, is refused.
+one to a call, is refused, and so are conditions that decide no branch of a
+procedure. What is not checked is that the variables keep their values from
+the test to the end of the call: a procedure that is called from there could
+change one as a module variable. The conditions are for values that are set
+before the time step, such as a configuration.
 
 Calls keep nests apart as well: a small procedure that is called once per
 field, such as a halo update, gives each call its own entries. A selection

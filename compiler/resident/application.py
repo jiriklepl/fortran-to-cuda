@@ -55,6 +55,14 @@ sources are, compiled for the host: the control. The ``gpu`` one is what the
 compiler makes of them, with the selected loop nests as entries that run on
 the device and keep their arrays there.
 
+An ``[[assume]]`` table lists procedures and conditions that are expected to
+hold when they run. Each of the procedures gets a second version of its body
+without the IF branches the conditions decide. It tests the conditions in
+every call and runs that version where they hold, and its body as written
+otherwise: a run in which they do not hold is still right, and slower. What
+is refused, and what is not checked (a called procedure that changes a tested
+module variable during the call), is in ``compiler.resident.specialize``.
+
 A procedure is named by its name alone (``Step``: the procedure of that name
 in whichever module it stands, or in the main program), an internal procedure
 after its host (``Step::inner``), and several by a pattern (``Walls::*``: the
@@ -155,20 +163,29 @@ The build::
     [build]
     fortran_options = ["-O3", "-fopenmp"]
     include = ["elmm:src"]                 # where included files are found, in preparation and in the build
-    extra = ["elmm:src/lapack.f"]          # sources the compiler does not read, in both builds
-    gpu_extra = ["sources/adapter.f90"]    # such sources of the GPU build alone: the application's own code for it
-    libraries = ["fftw3", "blas"]          # system libraries both builds link
-    link = ["OpenMP::OpenMP_Fortran"]      # CMake targets both builds link
-    gpu_link = ["CUDA::cudart"]            # CMake targets the GPU build links besides
+    extra_sources = ["elmm:src/lapack.f"]  # sources that are compiled as they are: the compiler does not read
+                                           # them (C, fixed-form Fortran)
+    libraries = ["fftw3", "blas"]          # system libraries, found by name and linked
+    link = ["OpenMP::OpenMP_Fortran"]      # what else is linked, as CMake names it: targets or libraries
     cmake = "solver.cmake"                 # a file of CMake lines that stand before the builds' targets, where
                                            # {input:NAME} is the path of an input
     [build.source_options]
     "elmm:src/x.f90" = ["-O0"]
 
+    [build.gpu]                            # what the GPU build alone compiles and links besides
+    extra_sources = ["sources/adapter.f90"]
+    link = ["CUDA::cudart"]
+
     [[executable]]                         # one per program to build
     name = "app"
     kind = "gpu"                           # the build it is of: "gpu" or "native"
     options = ["timing"]                   # the options whose edits its main program gets
+
+``[build]`` is of both builds. ``[build.gpu]`` adds to it for the GPU build
+alone, with the keys ``extra_sources`` and ``link``: the application's own code
+for the device and what that needs. There is no ``[build.native]``: the GPU
+build is compiled from the same sources as the native one and links what it
+links.
 """
 
 from __future__ import annotations
@@ -288,14 +305,23 @@ class Executable:
 
 
 @dataclass(frozen=True)
+class GpuBuild:
+    """What the GPU build alone compiles and links, besides what both builds do."""
+
+    extra_sources: tuple[str, ...] = ()
+    link: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Build:
+    """How both builds are compiled and linked, and what the GPU build adds."""
+
     fortran_options: tuple[str, ...] = ()
     include: tuple[str, ...] = ()
-    extra: tuple[str, ...] = ()
-    gpu_extra: tuple[str, ...] = ()
+    extra_sources: tuple[str, ...] = ()
     libraries: tuple[str, ...] = ()
     link: tuple[str, ...] = ()
-    gpu_link: tuple[str, ...] = ()
+    gpu: GpuBuild = GpuBuild()
     cmake: str = ""
     source_options: Mapping[str, Sequence[str]] = field(default_factory=lambda: {})
 
@@ -570,10 +596,19 @@ def load(path: Path) -> Application:
                           reach=_strings(selected, "reach", "selection"),
                           reorder_sums=_strings(selected, "reorder_sums", "selection"))
     build = value.get("build", {})
-    _keys(build, {"fortran_options", "include", "extra", "gpu_extra", "libraries", "link", "gpu_link", "cmake",
-                  "source_options"}, "build")
+    if NATIVE in build:
+        raise ValueError("build.native: [build] is of both builds and [build.gpu] adds to it for the GPU build; "
+                         "the native build has nothing of its own")
+    _keys(build, {"fortran_options", "include", "extra_sources", "libraries", "link", "cmake", "source_options", GPU},
+          "build")
     fields: dict[str, Any] = {key: _strings(build, key, "build") for key in build
-                              if key not in {"cmake", "source_options"}}
+                              if key not in {"cmake", "source_options", GPU}}
+    if GPU in build:
+        added = build[GPU]
+        if not isinstance(added, dict):
+            raise ValueError("build.gpu is a table: what the GPU build alone compiles and links")
+        _keys(added, {"extra_sources", "link"}, "build.gpu")
+        fields["gpu"] = GpuBuild(_strings(added, "extra_sources", "build.gpu"), _strings(added, "link", "build.gpu"))
     if "cmake" in build:
         fields["cmake"] = (root / _string(build, "cmake", "build")).read_text(encoding="utf-8")
     if "source_options" in build:
@@ -621,8 +656,8 @@ def load(path: Path) -> Application:
     edited = (edit.file for edits in (application.patches, application.source_rewrites, application.edits)
               for edit in edits if edit.file)
     unknown = application.inputs_of((*application.sources, application.program, *(application.addressable or ()),
-                                     *build.include, *build.extra, *build.gpu_extra, *build.source_options,
-                                     *edited)) - set(inputs)
+                                     *build.include, *build.extra_sources, *build.gpu.extra_sources,
+                                     *build.source_options, *edited)) - set(inputs)
     if unknown:
         raise ValueError("Paths name inputs that are not described: " + ", ".join(sorted(unknown)))
     return application
@@ -1133,7 +1168,7 @@ def build(application: Application, prepared: PreparedApplication, given: Mappin
     # The application's own files, as the build compiles them.
     places = _Places(paths, snapshot_directory(application.root, directory / OWN))
     program = Path(prepared["program"])
-    extra = places.each(application.build.extra)
+    extra = places.each(application.build.extra_sources)
     missing = [str(path) for path in extra if not path.is_file()]
     if missing:
         raise ValueError("The build names extra sources that do not exist: " + ", ".join(missing))
@@ -1143,7 +1178,7 @@ def build(application: Application, prepared: PreparedApplication, given: Mappin
               if row["original"] is not None and Path(row["original"]) != program] + extra
     compiled: PreparedProject = json.loads((directory / RESIDENT / PREPARED).read_text())
     resident = resident_sources(compiled, runtime, programs=(program,)) + extra
-    resident += places.each(application.build.gpu_extra)
+    resident += places.each(application.build.gpu.extra_sources)
     mains = _mains(application, prepared, directory)
     include = places.each(application.build.include)
     # The main programs are compiled from copies in the build: what the program includes beside itself is in its
@@ -1153,7 +1188,7 @@ def build(application: Application, prepared: PreparedApplication, given: Mappin
     text = cmake_lists(
         application.name,
         [ObjectLibrary(NATIVE, tuple(native), link=(NATIVE_LIBRARIES,)),
-         ObjectLibrary(RESIDENT_OBJECTS, tuple(resident), link=(NATIVE_LIBRARIES, *application.build.gpu_link))],
+         ObjectLibrary(RESIDENT_OBJECTS, tuple(resident), link=(NATIVE_LIBRARIES, *application.build.gpu.link))],
         [CMakeExecutable(name, source, application.executables[index].library)
          for index, (name, source) in enumerate(mains.items())],
         include_directories=(*include, runtime),
