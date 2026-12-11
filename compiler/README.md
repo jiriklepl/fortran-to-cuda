@@ -1443,7 +1443,13 @@ Scheduling follows legality analysis and fusion. `RegionSchedule` records axis
 order and CUDA thread count; emitters render those choices.
 Automatic ordering scores unit-stride accesses in Fortran storage order, weighting
 writes twice as heavily as reads. Unknown accesses receive no locality credit,
-and ties keep original innermost-first order. `--schedule source` preserves that
+and ties keep original innermost-first order. The loop that walks the first
+dimension most runs fastest; the others follow in the order of the dimensions
+they walk, unless one iteration reaches further along one of them than a
+compact stencil does (more than four elements of one array apart, read
+directly or by a loop inside the iteration): that loop then comes right after
+the fastest, so that what an iteration shares with its neighbours along it is
+still at hand. `--schedule source` preserves the source's
 order; either explicit schedule choice overrides the optimization-level default.
 
 Bounds are captured in source order, with inner bounds suppressed when an outer
