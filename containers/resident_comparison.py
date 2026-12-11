@@ -134,7 +134,11 @@ def run_nsys_profile(nsys_bin: str, binary: str, config: Path, configuration: Ma
         csv_argv = [str(nsys_bin), "stats", "--format", "csv", "--output", str(csv_prefix)]
         for report_name in NSYS_STATS_REPORTS:
             csv_argv.extend(["--report", report_name])
-        csv_argv.append(str(report_file))
+        # The first call exported the profile, and this one reads that export. Given the report again, nsys
+        # compares the times of the two files and stops where the export looks the older one, as it did on
+        # the node's shared file system.
+        exported = report_file.with_suffix(".sqlite")
+        csv_argv.append(str(exported if exported.is_file() else report_file))
         csv_log = directory / "stats-csv.log"
         command(csv_argv, cwd=directory, env=profile_env, log=csv_log, timeout=min(timeout, 300))
         for report_name in NSYS_STATS_REPORTS:
