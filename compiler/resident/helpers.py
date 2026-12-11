@@ -681,22 +681,35 @@ def _left_loop(procedure: Base, statements: Sequence[Base], lines: Sequence[str]
         margin = indent_of(lines[first - 1]) + INDENT
         used: list[str] = [go] if exits else []
 
-        def written(items: Sequence[Base], margin: str = margin, go: str = go, on: str = on,
+        def written(items: Sequence[Base], done: int, margin: str = margin, go: str = go, on: str = on,
                     used: list[str] = used) -> list[str] | None:
-            """The statements of the body from here on, with what follows a leave under its condition."""
+            """The statements of the body from here on, with what follows a leave under its condition.
+
+            ``done`` is the last line written already. The lines of a
+            statement are written once: with a comment after it on its line,
+            and with a statement that shares its line, unless one of the two
+            leaves the loop, which is not written at all.
+            """
             output: list[str] = []
             for position, item in enumerate(items):
                 kind = kind_of(item)
                 start, stop = item_span(item) if kind == "Comment" else line_span(item)
-                text = list(lines[start - 1:stop])
                 own = _leaving([item])
+                if start <= done:
+                    if own:
+                        return None
+                    continue
+                text = list(lines[start - 1:stop])
                 if not own:
                     output += text
+                    done = stop
                     continue
+                if any(kind_of(other) != "Comment" and line_span(other)[0] <= stop for other in items[position + 1:]):
+                    return None
                 if kind in _LEAVES:
                     # Nothing after it runs in this iteration.
                     return output + ([f"{margin}{go} = .false.\n"] if kind == "Exit_Stmt" else [])
-                rest = written(items[position + 1:])
+                rest = written(items[position + 1:], stop)
                 if rest is None:
                     return None
                 follows = any(kind_of(other) != "Comment" for other in items[position + 1:])
@@ -721,10 +734,10 @@ def _left_loop(procedure: Base, statements: Sequence[Base], lines: Sequence[str]
                                  *([f"{margin}if ({on}) then\n", *rest, f"{margin}end if\n"] if follows else rest)]
             return output
 
-        body = written(inside)
+        head, tail = line_span(opening), line_span(closing)
+        body = written(inside, head[1])
         if body is None:
             continue
-        head, tail = line_span(opening), line_span(closing)
         replacement = [*([f"{margin[:-2]}{go} = .true.\n"] if exits else []), *lines[head[0] - 1:head[1]],
                        *([f"{margin}if ({go}) then\n", *body, f"{margin}end if\n"] if exits else body),
                        *lines[tail[0] - 1:tail[1]]]

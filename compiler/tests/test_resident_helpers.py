@@ -274,6 +274,39 @@ def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end
     assert [record["procedure"] for record in records] == ["m::top"]
 
 
+# Lines that hold more than one thing: a comment after a statement, and two statements.
+SHARED = """module m
+contains
+subroutine count(a, n, c)
+real(8), intent(inout) :: a(:,:)
+integer, intent(in) :: n
+integer, intent(inout) :: c
+integer :: i, k
+do k = 1, n  ! the planes
+  c = c + 1  ! all of them
+  c = c + 1; a(1,k) = 0  ! twice
+  if (k > 3) cycle  ! the first three only
+  do i = 2, n
+    a(i,k) = 1  ! set
+  end do  ! i
+end do  ! k
+end subroutine
+end module
+"""
+
+
+def test_a_line_of_a_loop_that_cycle_leaves_is_written_once():
+    text, records = prepare_helpers(SHARED, ["m::count"])
+    assert records == [{"procedure": "m::count", "left": 8}]
+    assert text[text.index("do k"):text.index("end subroutine")] == (
+        "do k = 1, n  ! the planes\n  c = c + 1  ! all of them\n  c = c + 1; a(1,k) = 0  ! twice\n"
+        "  if (.not. (k > 3)) then\n  do i = 2, n\n    a(i,k) = 1  ! set\n  end do  ! i\n  end if\nend do  ! k\n")
+    # A CYCLE that shares its line with another statement stays, and the loop with it.
+    for line in ("c = c + 1; if (k > 3) cycle", "if (k > 3) cycle; c = c + 1"):
+        shared = SHARED.replace("if (k > 3) cycle  ! the first three only", line)
+        assert prepare_helpers(shared, ["m::count"]) == (shared, [])
+
+
 def test_a_point_loop_that_skips_points_and_iterates_a_counted_loop_is_an_entry(tmp_path):
     source = tmp_path / "walls.f90"
     source.write_text(COUNTED)
