@@ -295,7 +295,9 @@ def readable_scalar(analysis: SourceEffects, routine: Routine, parameter: Parame
     iteration takes the branch. Reading an undefined variable early is still
     only a load of a value nothing uses, as long as the variable is there. An
     allocatable scalar may not be; pointers and optional arguments are no
-    inputs of a nest at all. A component is not looked into.
+    inputs of a nest at all. A component is not looked into. A variable of
+    a module that the procedure does not name, which a procedure it calls
+    reads, is asked of that module.
     """
     if parameter.rank or parameter.lower_bound_dimension is not None or "%" in parameter.resource:
         return False
@@ -308,5 +310,8 @@ def readable_scalar(analysis: SourceEffects, routine: Routine, parameter: Parame
         try:
             binding = resource_binding(analysis, routine, parameter.resource)
         except CompilationError:
-            return False
+            module, _, own = parameter.resource.rpartition("::")
+            binding = analysis.modules[module].bindings.get(own) if module in analysis.modules else None
+            if binding is None or binding.root != parameter.resource:
+                return False
     return not binding.attributes & ABSENT

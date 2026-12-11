@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from compiler.resident.configure import procedures_without_openmp
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import required_fortran
 
@@ -223,3 +224,60 @@ def test_a_call_in_the_loop_leaves_no_promise_for_what_its_callee_may_synchroniz
     assert "!$fort private(i, j, k, n, t)" in configured.read_text()
     assert "!$fort independent" not in configured.read_text()
     assert result["selection"]["entries"] == 0
+
+
+def test_a_call_of_a_procedure_that_runs_no_openmp_keeps_the_promise(tmp_path):
+    # The same callee without its CRITICAL construct, reached through another procedure that holds none either.
+    source = fill().replace("  temperature(i,j,k) = t / n\n", "  call store(temperature, i, j, k, t / n)\n").replace(
+        "end subroutine\nend module", "end subroutine\nsubroutine store(temperature, i, j, k, value)\n"
+        "real(8), intent(inout) :: temperature(-2:,-2:,-2:)\ninteger, intent(in) :: i, j, k\n"
+        "real(8), intent(in) :: value\ncall put(temperature(i,j,k), value)\nend subroutine\n"
+        "subroutine put(element, value)\nreal(8), intent(out) :: element\nreal(8), intent(in) :: value\n"
+        "element = value\nend subroutine\nend module")
+    result = prepared(tmp_path, source, "solid::fill")
+    configured, = (tmp_path / "prepared" / "configured").glob("*.f90")
+    assert "!$fort private(i, j, k, n, t) !$fort independent(1)" in configured.read_text()
+    assert (result["selection"]["entries"], reasons(result)) == (1, [])
+
+
+def test_the_procedures_that_run_no_openmp_are_those_that_hold_and_call_none():
+    text = """module m
+contains
+subroutine plain(x)
+x = 1
+end subroutine
+pure real function twice(x)
+twice = 2 * x
+end function
+subroutine guarded(x)
+!$omp atomic
+x = x + 1
+end subroutine
+subroutine through(x)
+call plain(x)
+call guarded(x)
+end subroutine
+subroutine outside(x)
+call plain(x)
+call library_routine(x)
+end subroutine
+subroutine bound(o, x)
+call o%set(x)
+end subroutine
+subroutine host(x)
+call plain(x)
+call inner
+contains
+subroutine inner
+!$ x = 2
+end subroutine
+end subroutine
+subroutine chain(x)
+call plain(x); call twice_over(x)
+end subroutine
+subroutine twice_over(x)
+call plain(x)
+end subroutine
+end module
+"""
+    assert procedures_without_openmp([text]) == {"plain", "twice", "chain", "twice_over"}

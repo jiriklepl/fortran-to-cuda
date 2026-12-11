@@ -34,7 +34,7 @@ ELEMENTAL = frozenset({
 ELSEWHERE = frozenset({"Dimension_Stmt", "Allocatable_Stmt", "Pointer_Stmt", "Target_Stmt", "Common_Stmt",
                         "Equivalence_Stmt"})
 # The line that opens a module, with the module's name.
-_MODULE_LINE = re.compile(r"(?im)^[ \t]*module[ \t]+(\w+)[ \t]*(?:!.*)?$")
+MODULE_LINE = re.compile(r"(?im)^[ \t]*module[ \t]+(\w+)[ \t]*(?:!.*)?$")
 # What makes a variable more than storage of one call of its procedure.
 _LASTING = re.compile(r"\b(allocatable|pointer|target|save)\b")
 # The type of an object of a derived type, as a normalized declaration writes it, with the name of the type.
@@ -132,11 +132,11 @@ class Modules:
     def _opened(self) -> dict[str, list[str]]:
         """The texts that open a module of each lower-case name: this source alone where it does, else the others."""
         opened: dict[str, list[str]] = {}
-        mine = {name.lower() for name in _MODULE_LINE.findall(self.own)}
+        mine = {name.lower() for name in MODULE_LINE.findall(self.own)}
         for name in mine:
             opened[name] = [self.own]
         for text in self.others:
-            for name in dict.fromkeys(name.lower() for name in _MODULE_LINE.findall(text)):
+            for name in dict.fromkeys(name.lower() for name in MODULE_LINE.findall(text)):
                 if name not in mine:
                     opened.setdefault(name, []).append(text)
         return opened
@@ -170,14 +170,14 @@ class Modules:
     def brought(self, imports: Iterable[_Import], name: str, table: _Table[_Offered], seen: tuple[str, ...] = ()
                 ) -> tuple[str, _Offered] | None:
         """``offered`` of ``name`` in the modules that USE statements bring it from."""
-        for module, there in _sources(imports, name):
+        for module, there in brought_from(imports, name):
             found = self.offered(module, there, table, seen)
             if found is not None:
                 return found
         return None
 
 
-def _sources(imports: Iterable[_Import], name: str) -> Iterator[tuple[str, str]]:
+def brought_from(imports: Iterable[_Import], name: str) -> Iterator[tuple[str, str]]:
     """The modules that USE statements may bring a name from, each with the name there."""
     for module, only, names in imports:
         if name in names:

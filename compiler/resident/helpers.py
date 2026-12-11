@@ -24,9 +24,9 @@ prepared source and only there:
   element the loop variable selects, ``p => points(i)``, and that is used
   only for its fields, is replaced by that element: ``p%ustar`` becomes
   ``points(i)%ustar``. That is done in the selected procedures as well.
-* A SELECT CASE on a variable becomes an IF construct with one condition per
-  CASE and the CASE DEFAULT as its ELSE, in these procedures and in the
-  selected ones.
+* A SELECT CASE on a variable, or on a component of one, becomes an IF
+  construct with one condition per CASE and the CASE DEFAULT as its ELSE, in
+  these procedures and in the selected ones.
 * An ASSOCIATE construct that only names variables (an array, an element, a
   component, none of which its statements can change the place of) is
   written out: its statements name the variables themselves (see
@@ -57,19 +57,32 @@ prepared source and only there:
   The two run the same statements in the same order.
 
 The calls followed are those in the selected procedures and in the procedures
-of the same source they call, to procedures of that source; the selected
-procedures themselves keep their statements. What cannot be rewritten stays as
-it is, with the reason in its record.
+they call; the selected procedures themselves keep their statements. What
+cannot be rewritten stays as it is, with the reason in its record.
+
+``prepare_helpers`` follows the calls inside one source: a name is the
+procedure of the caller, of its hosts or of its module. ``prepare_helpers_across``
+follows them through the sources of a project as well, where a name reaches
+the caller from the module that defines the procedure, through a USE
+statement of the caller, of its hosts or of its module, with a rename or
+without. A CALL statement that leaves out optional arguments of such a
+procedure calls its version too: the module declares the version PUBLIC and
+the caller names it in a USE statement of its own. A reference to such a
+function is followed, and keeps the arguments it has; a name that a module
+passes on from another, and a generic name, are not followed. A procedure
+that is selected itself gets no version for a caller of another source: its
+loop nests are entries under its own name, which is the one name that the
+edits of a description know it by.
 """
 from __future__ import annotations
 
 import copy
 import math
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import product
-from typing import NamedTuple, NotRequired, TypedDict
+from typing import NamedTuple, NotRequired, TypedDict, TypeVar
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
@@ -116,7 +129,7 @@ from compiler.resident.procedures import (
 )
 
 from .associations import written_out
-from .names import ELEMENTAL, Unchanged
+from .names import ELEMENTAL, MODULE_LINE, Unchanged, brought_from, imports_of, subscripts_of
 from .specialize import Decider, Folder
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
@@ -745,12 +758,15 @@ def _left_loop(procedure: Base, statements: Sequence[Base], lines: Sequence[str]
     return None
 
 
-def _reached(text: str, selected: Selected) -> tuple[dict[str, Procedure], set[str]]:
-    """The parsed text, its procedures by qualified name, and those the selected procedures reach by calls."""
+def _reached(text: str, selected: Selected, also: Collection[str] = ()) -> tuple[dict[str, Procedure], set[str]]:
+    """The parsed text, its procedures by qualified name, and those the selected procedures reach by calls.
+
+    ``also`` are procedures of the text that other sources reach.
+    """
     tree = parse_fortran(text)
     scopes = {scope.qualified: scope for scope in procedures_of(tree)}
     reached: set[str] = set()
-    pending = [scope for name, scope in scopes.items() if name in selected]
+    pending = [scope for name, scope in scopes.items() if name in selected or name in also]
     while pending:
         scope = pending.pop()
         if scope.qualified in reached:
@@ -811,11 +827,11 @@ class _Reference(NamedTuple):
     optional: set[str]
 
 
-def _optional_versions(text: str, selected: Selected,
-                       versions: dict[tuple[str, frozenset[str]], str]) -> tuple[str, list[VersionRecord]]:
+def _optional_versions(text: str, selected: Selected, versions: dict[tuple[str, frozenset[str]], str],
+                       also: Collection[str] = ()) -> tuple[str, list[VersionRecord]]:
     """One round of copies for calls that leave out optional arguments: the new text and the records."""
     lines = text.splitlines(keepends=True)
-    scopes, reached = _reached(text, selected)
+    scopes, reached = _reached(text, selected, also)
     versioning = _Versioning(lines, scopes, versions)
     edits = versioning.edits
     records: list[VersionRecord] = []
@@ -957,11 +973,27 @@ def _element_pointer(scope: Procedure, lines: Sequence[str]) -> Edit | None:
     return None
 
 
+def _is_variable(node: Base) -> bool:
+    """Whether an expression is a variable, or a component of one or of an element that names or integers select.
+
+    Reading it again reads the same value: nothing in it is computed.
+    """
+    if kind_of(node) == "Name":
+        return True
+    # The component of a function's result cannot be written so: what stands before a ``%`` with subscripts is
+    # an element of an array.
+    return kind_of(node) == "Data_Ref" and all(
+        kind_of(part) == "Name" or (kind_of(part) == "Part_Ref" and kind_of(part.items[0]) == "Name" and all(
+            kind_of(item) in {"Name", "Int_Literal_Constant"} for item in subscripts_of(part)))
+        for part in node.items)
+
+
 def _select_case(scope: Procedure, lines: Sequence[str]) -> Edit | None:
     """An edit that writes one SELECT CASE construct of the procedure as an IF construct, or None.
 
     Each CASE becomes a condition on the selector, which is evaluated once
-    per condition: that is done where the selector is a variable. A CASE
+    per condition: that is done where the selector is a variable or a
+    component of one (``points(m)%component``). A CASE
     DEFAULT becomes the ELSE, wherever it stands, since no two cases share a
     value. A selector compared with LOGICAL values is left as it is.
     """
@@ -970,7 +1002,7 @@ def _select_case(scope: Procedure, lines: Sequence[str]) -> Edit | None:
         if kind_of(construct) != "Case_Construct":
             continue
         opening = construct.content[0]
-        if kind_of(opening) != "Select_Case_Stmt" or kind_of(opening.items[0]) != "Name" \
+        if kind_of(opening) != "Select_Case_Stmt" or not _is_variable(opening.items[0]) \
                 or getattr(opening.item, "name", None):
             continue
         selector = str(opening.items[0])
@@ -1168,23 +1200,30 @@ def _rewrite(step: _Step) -> _Rewrite | None:
     return None
 
 
-def prepare_helpers(text: str, procedures: Iterable[str]) -> tuple[str, list[HelperRecord]]:
+def prepare_helpers(text: str, procedures: Iterable[str], also: Collection[str] = (),
+                    versions: dict[tuple[str, frozenset[str]], str] | None = None
+                    ) -> tuple[str, list[HelperRecord]]:
     """Rewrite what the selected procedures call so that their nests can take it in.
 
-    ``procedures`` are the selected ``module::name`` patterns. Returns the new
-    text and one record per rewrite: optional versions (``caller``,
-    ``callee``, ``line``, ``absent`` and the ``version`` called now), RETURN
-    statements taken out (``procedure``, ``returns``) and counted loops
-    (``procedure``, ``loop``), each with a ``reason`` instead where the
-    rewrite cannot be made.
+    ``procedures`` are the selected ``module::name`` patterns. ``also`` are
+    the qualified names of procedures of the text that are called from other
+    sources by what is selected there: they are rewritten like those the
+    selected procedures of the text call. ``versions`` holds the versions
+    the text has already, by procedure and absent dummies, and gets those
+    made here. Returns the new text and one record per rewrite: optional
+    versions (``caller``, ``callee``, ``line``, ``absent`` and the
+    ``version`` called now), RETURN statements taken out (``procedure``,
+    ``returns``) and counted loops (``procedure``, ``loop``), each with a
+    ``reason`` instead where the rewrite cannot be made.
     """
     selected = Selected.of(procedures)
-    if not selected.may_hold(text):
+    if not also and not selected.may_hold(text):
         return text, []
     by_call: dict[tuple[str, str, tuple[str, ...], bool, str | int], VersionRecord] = {}
-    versions: dict[tuple[str, frozenset[str]], str] = {}
+    if versions is None:
+        versions = {}
     for _round in range(_ROUNDS):
-        text, found = _optional_versions(text, selected, versions)
+        text, found = _optional_versions(text, selected, versions, also)
         # A call that stays is seen again in every round, at a line that may have moved.
         by_call.update(((record["caller"], record["callee"], tuple(record["absent"]), "version" in record, record.get(
             "version") or 0), record) for record in found)
@@ -1193,7 +1232,7 @@ def prepare_helpers(text: str, procedures: Iterable[str]) -> tuple[str, list[Hel
     records: list[HelperRecord] = list(by_call.values())
     # The rewrites of a procedure change its own lines only, and do not change what it calls: one procedure is
     # rewritten after the other, and parsed alone again after each rewrite.
-    scopes, reached = _reached(text, selected)
+    scopes, reached = _reached(text, selected, also)
     moves: list[_Move] = []
     for qualified in sorted(reached):
         first, last = (_moved(line, moves) for line in line_span(scopes[qualified].node))
@@ -1217,3 +1256,188 @@ def prepare_helpers(text: str, procedures: Iterable[str]) -> tuple[str, list[Hel
         else:
             raise ValueError(f"The procedures that {qualified} calls take more than {_ROUNDS} rewrites")
     return text, records
+
+
+_Source = TypeVar("_Source", bound=Hashable)
+
+
+class _Elsewhere:
+    """The module procedures that the names of a project's procedures mean where their own source has none.
+
+    It answers for the texts as they are when it is asked, and keeps what it
+    read of the scopes that ask: one is made for each look through them.
+    """
+
+    def __init__(self, texts: Mapping[_Source, str]) -> None:
+        self.texts = texts
+        self.modules: dict[str, _Source] = {}
+        for source, text in texts.items():
+            for module in MODULE_LINE.findall(text):
+                self.modules.setdefault(module.lower(), source)
+        self._scopes: dict[int, tuple[Base, frozenset[str], list[tuple[str, bool, dict[str, str]]]]] = {}
+        self._procedures: dict[str, dict[str, Procedure]] = {}
+        self._declared: dict[tuple[str, str], bool] = {}
+
+    def _scope(self, node: Base) -> tuple[frozenset[str], list[tuple[str, bool, dict[str, str]]]]:
+        """What a scope declares, and what its USE statements bring."""
+        kept = self._scopes.get(id(node))
+        if kept is None:
+            kept = self._scopes[id(node)] = (node, frozenset(declarations_of(node)), list(imports_of(node)))
+        return kept[1], kept[2]
+
+    def _procedure(self, source: _Source, qualified: str) -> Procedure | None:
+        text = self.texts[source]
+        name = qualified.rsplit("::", 1)[-1]
+        # Most names that a module may bring are variables: a source is parsed for one it declares a procedure of.
+        if (text, name) not in self._declared:
+            self._declared[text, name] = re.search(
+                rf"(?im)^[ \t]*(?:[a-z]+[ \t]+)*(?:subroutine|function)[ \t]+{re.escape(name)}\b", text) is not None
+        if not self._declared[text, name]:
+            return None
+        if text not in self._procedures:
+            self._procedures[text] = {item.qualified: item for item in procedures_of(parse_fortran(text))}
+        return self._procedures[text].get(qualified)
+
+    def defined(self, scope: Procedure, name: str) -> tuple[_Source, Procedure, str] | None:
+        """The source that defines the module procedure ``name`` means in ``scope``, the procedure and its module.
+
+        None where the scope or one of its hosts declares the name, where no
+        USE statement of theirs brings it from the module that defines it,
+        and where their USE statements may bring it from more than one.
+        """
+        found: dict[str, tuple[_Source, Procedure, str]] = {}
+        for node in (scope.node, *scope.hosts):
+            declared, imports = self._scope(node)
+            if name in declared:
+                return None
+            for module, there in brought_from(imports, name):
+                source = self.modules.get(module)
+                procedure = self._procedure(source, f"{module}::{there}") if source is not None else None
+                if source is not None and procedure is not None:
+                    found[procedure.qualified] = (source, procedure, module)
+        return next(iter(found.values())) if len(found) == 1 else None
+
+
+def _published(text: str, callee: Procedure, version: str) -> str:
+    """``text`` with the version of a module procedure declared PUBLIC, right before the module's CONTAINS."""
+    if re.search(rf"(?im)^[ \t]*public[ \t]*::[ \t]*{re.escape(version)}[ \t]*$", text):
+        return text
+    lines = text.splitlines(keepends=True)
+    first = line_span(children_of(part_of(callee.hosts[-1], "Module_Subprogram_Part"))[0])[0]
+    return "".join(apply_edits(lines, [Edit.before(first, [f"{indent_of(lines[first - 1])}{INDENT}public :: {version}\n"])]))
+
+
+def prepare_helpers_across(texts: Mapping[_Source, str], procedures: Iterable[str]
+                           ) -> tuple[dict[_Source, str], list[tuple[_Source, HelperRecord]]]:
+    """``prepare_helpers`` for the sources of a project, with the calls that lead from one of them into another.
+
+    ``texts`` are the sources, by whatever names them. Returns their new
+    texts and the records, each with its source. A procedure that the
+    selected procedures of another source reach by calls is rewritten like
+    one they reach in their own; a CALL statement that leaves out optional
+    arguments of a procedure of another module calls the version without
+    them, which the module declares PUBLIC and the calling procedure names in
+    a USE statement of its own, unless that procedure is selected itself
+    (see the module's description for the names that are followed).
+    """
+    selected = Selected.of(procedures)
+    texts = dict(texts)
+    also: dict[_Source, set[str]] = {source: set() for source in texts}
+    versions: dict[_Source, dict[tuple[str, frozenset[str]], str]] = {source: {} for source in texts}
+    records: dict[_Source, dict[str, HelperRecord]] = {source: {} for source in texts}
+
+    def keep(source: _Source, found: Iterable[HelperRecord]) -> None:
+        # A source is rewritten again when another reaches more of it: what stays is found again, on a line that
+        # may have moved.
+        for record in found:
+            records[source].setdefault(repr(sorted((key, value) for key, value in record.items() if key != "line")),
+                                       record)
+
+    pending = set(texts)
+    for _round in range(_ROUNDS):
+        for source in [item for item in texts if item in pending]:
+            texts[source], found = prepare_helpers(texts[source], selected, also[source], versions[source])
+            keep(source, found)
+        pending = set()
+        elsewhere = _Elsewhere(texts)
+        for source in texts:
+            text = texts[source]
+            if not also[source] and not selected.may_hold(text):
+                continue
+            lines = text.splitlines(keepends=True)
+            scopes, reached = _reached(text, selected, also[source])
+            edits: list[Edit] = []
+            for qualified in sorted(reached):
+                scope = scopes[qualified]
+                execution = part_of(scope.node, "Execution_Part")
+                used: list[str] = []
+                for call in walk(execution) if execution is not None else ():
+                    if kind_of(call) not in {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"} \
+                            or kind_of(call.items[0]) not in {"Name", "Type_Name"}:
+                        continue
+                    name = str(call.items[0]).lower()
+                    if called(scope, name, scopes) is not None:
+                        continue
+                    defined = elsewhere.defined(scope, name)
+                    if defined is None:
+                        continue
+                    other, callee, module = defined
+                    if callee.qualified not in also[other] and callee.qualified not in selected:
+                        also[other].add(callee.qualified)
+                        pending.add(other)
+                    if kind_of(call) != "Call_Stmt":
+                        continue
+                    dummies, optional = _optional_dummies(callee)
+                    given = _given(call, dummies)
+                    if not optional or given is None or optional <= given:
+                        continue
+                    absent = frozenset(optional - given)
+                    first, _last = line_span(statement_of(call))
+                    record: VersionRecord = {"caller": qualified, "callee": callee.qualified, "line": first,
+                                             "absent": sorted(absent)}
+                    written = str(call.items[0])
+                    if not re.match(r"(?i)\s*call\s+" + re.escape(written) + r"\b", lines[first - 1]):
+                        keep(source, [{**record, "reason": "the call is not a statement of its own"}])
+                        continue
+                    if other == source:
+                        keep(source, [{**record, "reason": "the procedure is of another module of the same source"}])
+                        continue
+                    if callee.qualified in selected:
+                        keep(source, [{**record, "reason": "the procedure is selected, in another source: "
+                                                           "the edits of a description name it there"}])
+                        continue
+                    theirs = texts[other].splitlines(keepends=True)
+                    versioning = _Versioning(theirs, {item.qualified: item for item in procedures_of(
+                        parse_fortran(texts[other]))}, versions[other])
+                    try:
+                        version = versioning.version(callee, absent, optional)
+                    except (Unchanged, ValueError) as error:
+                        keep(source, [{**record, "reason": str(error)}])
+                        continue
+                    if name_pattern(version).search(text) and f"use {module}, only: {version}" not in text:
+                        keep(source, [{**record, "reason": f"the calling source has a {version} of its own"}])
+                        continue
+                    changed = _published("".join(apply_edits(theirs, versioning.edits)), callee, version)
+                    if changed != texts[other]:
+                        texts[other] = changed
+                        also[other].add(f"{module}::{version}")
+                        pending.add(other)
+                    edits.append(Edit(first, first, [re.sub(
+                        r"(?i)(\s*call\s+)" + re.escape(written) + r"\b",
+                        lambda found, version=version: found.group(1) + version, lines[first - 1], count=1)]))
+                    if f"use {module}, only: {version}" not in used and not any(
+                            item.module == module and version in item.names for item in imports_of(scope.node)):
+                        used.append(f"use {module}, only: {version}")
+                    keep(source, [{**record, "version": version}])
+                if used:
+                    last = line_span(heading_of(scope.node))[1]
+                    margin = indent_of(lines[last - 1]) + INDENT
+                    edits.append(Edit.after(last, [f"{margin}{line}\n" for line in used]))
+            if edits:
+                texts[source] = "".join(apply_edits(lines, edits))
+                pending.add(source)
+        if not pending:
+            break
+    else:
+        raise ValueError(f"The calls between the sources take more than {_ROUNDS} rounds of rewrites")
+    return texts, [(source, record) for source in texts for record in records[source].values()]

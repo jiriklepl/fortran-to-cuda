@@ -28,7 +28,12 @@ elements it also assigns, so a statement is rewritten only when
 * every name in it is declared in the project's sources, in the procedure, its
   hosts or a module that reaches it through USE statements, as a scalar or as
   an array of known rank, and no array is a pointer;
-* the assigned array appears on the right only as exactly the same elements;
+* the assigned array appears on the right only as exactly the same elements,
+  or as a section that shares no element with the assigned one, as when the
+  layers at one side of a field are copied to the ghost layers at the other
+  (``a(-1:0,:,:) = a(n-1:n,:,:)``). Whether two sections share an element is
+  asked of their bounds when the statement runs: the nest runs where they
+  share none, and the statement as it stands where they may;
 * the right-hand side combines scalars, whole arrays, array sections and array
   elements by operators and by intrinsic functions that apply element by
   element;
@@ -255,10 +260,15 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str, prefix: s
             and not any(kind_of(item) == "Subscript_Triplet" for item in subscripts_of(reference))
             for part in (value, mask) if part is not None for reference in walk(part, Fortran2003.Part_Ref)):
         raise Unchanged(f"it reads scalar elements of {name} while assigning to it")
+    apart: list[str] = []
     for operand in (*operands, *masking):
         own = str(operand if kind_of(operand) == "Name" else operand.items[0]).lower()
         if own == name and normalized(operand) != normalized(target):
-            raise Unchanged(f"it reads other elements of {name} than it assigns")
+            # Elements that the nest has assigned already would be read where the two overlap.
+            condition = _apart(target, operand, names) if otherwise is not None and mask is None else None
+            if condition is None:
+                raise Unchanged(f"it reads other elements of {name} than it assigns")
+            apart.append(condition)
     # An assignment under a mask keeps the shape of what it assigns.
     reshaping = mask is None and whole and names.allocatable(name) and name not in shaped and bool(operands) \
         and not any(normalized(item) == name for item in operands)
@@ -270,7 +280,7 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str, prefix: s
     assigned = f"{_element(target, variables)} = {text}"
     if mask is not None:
         assigned = f"if ({_elements_of(spaced(mask), masking, names, variables, ranges)}) {assigned}"
-    inner = indent + INDENT if reshaping else indent
+    inner = indent + INDENT if reshaping or apart else indent
     lines: list[str] = []
     for depth, (variable, (first, last, step, _)) in enumerate(reversed(list(zip(variables, ranges, strict=True)))):
         lines += wrapped(f"do {variable} = {first}, {last}" + (f", {step}" if step else ""), inner + INDENT * depth)
@@ -281,9 +291,44 @@ def loop_nest(statement: Base, names: Names, number: int, indent: str, prefix: s
         extents = [section.extent for section in _sections(operands[0], names)]
         lines = _where_shaped(str(target), extents, flag, indent, lines, otherwise)
         variables.append(flag)
+    if apart and otherwise is not None:
+        flag = f"{prefix}{number}_apart"
+        lines = [f"{indent}{flag} = 0\n", *wrapped(f"if ({' .and. '.join(apart)}) {flag} = 1", indent),
+                 *wrapped(f"if ({flag} == 1) then", indent), *lines, f"{indent}else\n", *otherwise,
+                 f"{indent}end if\n"]
+        variables.append(flag)
     arrays = sorted({name, *(str(item if kind_of(item) == "Name" else item.items[0]).lower()
                              for item in (*operands, *masking))})
     return LoopNest(lines, variables, arrays)
+
+
+def _apart(target: Base, source: Base, names: Names) -> str | None:
+    """The condition under which two sections of one array share no element, or None where none is known.
+
+    They share none where, in one dimension, one runs over elements before
+    those of the other, or the two stand at different places. The sections
+    run over every element between their bounds; one with a step, and a
+    dimension that only one of them runs over, give no condition.
+    """
+    if kind_of(target) != "Part_Ref" or kind_of(source) != "Part_Ref":
+        return None
+    name = str(target.items[0])
+    conditions: list[str] = []
+    for axis, (mine, theirs) in enumerate(zip(subscripts_of(target), subscripts_of(source), strict=False), 1):
+        if normalized(mine) == normalized(theirs):
+            continue
+        if kind_of(mine) == "Subscript_Triplet" and kind_of(theirs) == "Subscript_Triplet":
+            if mine.items[2] is not None or theirs.items[2] is not None:
+                continue
+            (first, last), (other_first, other_last) = (
+                (f"lbound({name},{axis})" if item.items[0] is None else f"({item.items[0]})",
+                 f"ubound({name},{axis})" if item.items[1] is None else f"({item.items[1]})")
+                for item in (mine, theirs))
+            conditions.append(f"{last} < {other_first} .or. {other_last} < {first}")
+        elif all(kind_of(item) == "Int_Literal_Constant" or (kind_of(item) == "Name" and not names.array(str(item)))
+                 for item in (mine, theirs)):
+            conditions.append(f"{mine} /= {theirs}")
+    return "(" + " .or. ".join(conditions) + ")" if conditions else None
 
 
 class _Allocated(Decider):

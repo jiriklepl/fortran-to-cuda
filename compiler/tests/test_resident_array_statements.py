@@ -1,4 +1,6 @@
 """Array assignments outside loops are written as the loop nests they stand for."""
+import subprocess
+
 import pytest
 
 from compiler.resident.array_statements import lower_array_statements
@@ -89,7 +91,7 @@ def test_a_where_statement_asks_its_mask_of_each_element():
 
 @pytest.mark.parametrize(("statement", "reason"), [
     # The statement evaluates its right-hand side first; a nest would read what it has just assigned.
-    ("a(2:n, 1) = a(1:n-1, 1)", "it reads other elements of a than it assigns"),
+    ("a(2:n:2, 1) = a(1:n-1:2, 1)", "it reads other elements of a than it assigns"),
     ("a = view", "view is a pointer and may share storage with another array"),
     ("view = 0", "view is a pointer and may share storage with another array"),
     ("total = total(n:1:-1, :)", "it reads other elements of total than it assigns"),
@@ -104,6 +106,61 @@ def test_a_statement_that_a_nest_would_not_repeat_exactly_stays(statement, reaso
     body, records = lowered(statement)
     assert body == "    " + statement + "\n"
     assert records == [{"procedure": "work::step", "line": 13, "reason": reason}]
+
+
+def test_a_copy_between_sections_of_one_array_is_a_nest_where_they_share_no_element():
+    # The layers at one side of a field, copied to the ghost layers at the other: the statement reads all of them
+    # first, and a nest reads what it has not assigned as long as the two sections are apart.
+    body, records = lowered("a(1:2, j:n) = a(n-1:n, j:n) * w")
+    assert records == [{"procedure": "work::step", "line": 13, "lowered": True, "tag": "fort_arr1_", "arrays": ["a"],
+                        "text": "a(1 : 2, j : n) = a(n - 1 : n, j : n) * w"}]
+    assert body == (
+        "    integer :: fort_arr1_1, fort_arr1_2, fort_arr1_apart\n"
+        "    fort_arr1_apart = 0\n"
+        "    if (((2) < (n - 1) .or. (n) < (1))) fort_arr1_apart = 1\n"
+        "    if (fort_arr1_apart == 1) then\n"
+        "      do fort_arr1_2 = j, n\n"
+        "        do fort_arr1_1 = 1, 2\n"
+        "          a(fort_arr1_1, fort_arr1_2) = a(fort_arr1_1 - (1) + (n - 1), fort_arr1_2) * w\n"
+        "        end do\n"
+        "      end do\n"
+        "    else\n"
+        "      a(1:2, j:n) = a(n-1:n, j:n) * w\n"
+        "    end if\n")
+    # Each section that is read has to be apart; one at another place of a dimension is, where the places differ.
+    body, _records = lowered("a(:, 1) = a(:, n) + a(:, j)")
+    assert "    if ((1 /= n) .and. (1 /= j)) fort_arr1_apart = 1\n" in body
+    # Without a bound the section runs to the array's.
+    body, _records = lowered("a(:2, 1) = a(n:, 1)")
+    assert "    if (((2) < (n) .or. ubound(a,1) < lbound(a,1))) fort_arr1_apart = 1\n" in body
+
+
+def test_such_a_copy_gives_what_the_statement_gives_where_the_sections_overlap_too(tmp_path):
+    fortran = fortran_compiler()
+    main = """program main
+  use work
+  implicit none
+  real(8) :: a(6,3), b(0:5,0:2)
+  integer :: list(1), k, j
+  do k = 2, 5
+    n = k
+    a = reshape([(real(j, 8), j = 1, 18)], [6, 3])
+    call step(a, b, 2d0, list)
+    print '(18f6.1)', a
+  end do
+end program
+"""
+    printed = []
+    source = HEAD + "    a(1:2, :) = a(n-1:n, :) * w\n    a(2:n, 1) = a(1:n-1, 1)\n" + TAIL
+    for name, text in (("before", source), ("after", lower_array_statements(source, ["work::step"])[0])):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "all.f90").write_text(text + main)
+        subprocess.run([fortran, "all.f90", "-o", "run"], cwd=directory, check=True)
+        printed.append(subprocess.run(["./run"], cwd=directory, check=True, capture_output=True, text=True).stdout)
+    assert "fort_arr2_apart" in text
+    assert printed[0] == printed[1]
+    assert len(set(printed[0].splitlines())) == 4
 
 
 def test_an_allocatable_array_that_the_source_declares_with_its_bounds_keeps_its_shape():

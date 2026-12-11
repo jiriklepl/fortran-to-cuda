@@ -408,3 +408,58 @@ def test_an_array_of_derived_type_is_asked_whether_it_is_there_and_stands_in_one
         "      fort_resident = resident%active .and. ((n) >= (1)) .and. size(objects) > 0\n",
         "      if (fort_resident) fort_resident = is_contiguous(objects)\n", "resident%bind_field(")]
     assert order == sorted(order)
+
+
+# Points of two kinds in one list, each of which changes the field of its own kind: two points of different
+# kinds may stand at one place.
+KINDS = """module stresses
+implicit none
+type point
+  integer :: component, i
+  real(8) :: force
+end type
+type(point), allocatable :: points(:)
+real(8) :: limit
+contains
+subroutine add(u, v)
+real(8), contiguous, intent(inout) :: u(:), v(:)
+integer :: m
+do m = 1, size(points)
+  if (points(m)%component == 1) then
+    if (points(m)%force > limit) u(points(m)%i) = u(points(m)%i) + points(m)%force
+  else
+    v(points(m)%i) = v(points(m)%i) + points(m)%force
+  end if
+end do
+end subroutine
+subroutine any_kind(u)
+real(8), contiguous, intent(inout) :: u(:)
+integer :: m
+do m = 1, size(points)
+  if (points(m)%force > limit) u(points(m)%i) = 0
+end do
+end subroutine
+end module
+"""
+
+
+def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements(tmp_path):
+    source = tmp_path / "stresses.f90"
+    source.write_text(KINDS)
+    exported = export_resident_entries([source], None, tmp_path / "exported")
+    entry, = (item for item in exported["entries"] if item["procedure"] == "stresses::add")
+    # The condition on the point's own fields is kept; one that reads anything else is left out, which checks
+    # more iterations than reach the array. The field of the condition is watched like the index.
+    assert [(item["array"], item["where"], item["index_resources"]) for item in entry["injective"]] == [
+        ("u", "((points(m) % component == 1))", ["stresses::points%component", "stresses::points%i"]),
+        ("v", "(.not. (points(m) % component == 1))", ["stresses::points%component", "stresses::points%i"])]
+    package = compile_resident_entries({**exported, "entries": [entry], "rejected": []}, tmp_path / "entries")
+    item, = package["entries"]
+    block = entry_call_block(item["region"], item["entry"])
+    check = block[block.index("allocate(fort_seen_1("):block.index("deallocate(fort_seen_1)")]
+    assert check.index("DO m = 1, SIZE(points)") < check.index("if (((points(m) % component == 1))) then") \
+        < check.index("else if (fort_seen_1(points(m) % i)) then") < check.index("endif\n          endif") \
+        < check.index("END DO")
+    # Without a condition on the fields every iteration is checked, as before.
+    plain, = (item for item in exported["entries"] if item["procedure"] == "stresses::any_kind")
+    assert ["where" in item for item in plain["injective"]] == [False]

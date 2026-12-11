@@ -486,7 +486,11 @@ Forms beyond plain array loops that are supported in selected procedures:
   loop nest by the preparation (`compiler.resident.array_statements`) when the
   nest repeats it exactly: every name is declared in the same file, no array
   is a pointer, the assigned array appears on the right only as the same
-  elements, the right-hand side uses operators and elemental intrinsics, and
+  elements or as a section that shares none with the assigned one (the copy
+  of the layers at one side of a field to the ghost layers at the other,
+  `a(-1:0,:,:) = a(n-1:n,:,:)`: the bounds are compared when the statement
+  runs, and the statement itself runs where the two sections may share an
+  element), the right-hand side uses operators and elemental intrinsics, and
   an allocatable array assigned as a whole keeps its shape (an automatic
   array that the preparation made allocatable always does, see below).
   Working arrays of
@@ -542,7 +546,8 @@ Forms beyond plain array loops that are supported in selected procedures:
   procedure is called, such as `real :: az(0:nz+1)`, lives on the stack for
   one call. An entry binds an array by where it stands and keeps values of it
   on the device, and the next call has something else at that place. A REAL
-  automatic array that a loop of a selected procedure names therefore becomes
+  automatic array that a loop of a selected procedure names, or a loop of
+  one of its internal procedures, therefore becomes
   an allocatable array that the procedure saves (`compiler.resident.storage`):
   it is allocated with the bounds of the call, anew where they differ from
   those of the call before, after the domain has released the old one. An
@@ -780,11 +785,13 @@ Forms beyond plain array loops that are supported in selected procedures:
   that calls the entry, under a name of the block's own; one that the module
   keeps private cannot be handed over from there, and the nest stays on the
   host. These things in the procedures that the selected
-  procedures reach by calls or function references, in the same source, are
-  rewritten first, in the prepared source: a pointer that the first
+  procedures reach by calls or function references, in the same source or,
+  through the USE statements that bring a module procedure's name, in
+  another, are rewritten first, in the prepared source: a pointer that the first
   statements of a loop's body point at the element the loop variable selects
   (`p => points(i)`), and that is used only for its fields, is that element
-  (also in the selected procedures); a SELECT CASE on a variable is an IF
+  (also in the selected procedures); a SELECT CASE on a variable, or on a
+  field of the element a loop is at, is an IF
   construct (also in the selected procedures); an ASSOCIATE construct that
   only gives names to variables, their elements or their components, none of
   which its statements point elsewhere or allocate, is written out, each name
@@ -794,7 +801,10 @@ Forms beyond plain array loops that are supported in selected procedures:
   the constant it is at that call and the branches this decides are gone
   (the copy of a selected procedure is selected with it, so its nests
   become entries as well; a statement that refers to one function both with
-  and without an argument keeps the function); a
+  and without an argument keeps the function; the copy for a caller of
+  another source is declared PUBLIC and named in a USE statement of the
+  caller, and a selected procedure gets none for such a caller, since the
+  edits of a description name it where it stands); a
   RETURN that leaves early becomes the end of an IF branch whose ELSE holds
   what follows, or, where what follows would be needed in two branches, sets
   a flag that guards it; and a loop without control that counts its
@@ -839,7 +849,20 @@ Forms beyond plain array loops that are supported in selected procedures:
   the loop's body and before it is used, from index values and other values
   the nest does not change (`xi = points(i)%xi`) stands for those values. A
   tuple that is only read, or a subscript the nest computes otherwise, is
-  rejected as before.
+  rejected as before. Where every reference to the array stands under
+  conditions on the fields of the element the loop is at, as in a loop over
+  points each of which changes the velocity component that its `component`
+  names, only the iterations that those conditions let through are checked:
+  two points of different components may stand at one place.
+- **Loops that an OpenMP directive calls parallel.** A PARALLEL DO promises
+  that the iterations of its loops are independent. The promise is taken
+  where the compiler's own model cannot decide, through subscripts it does
+  not know, and not where its clauses or its loop let iterations take turns
+  (ORDERED, REDUCTION, an ATOMIC or CRITICAL construct). A loop that calls
+  procedures keeps the promise where each of them, and what they call, is a
+  procedure of the project's sources that holds no line of OpenMP; a
+  conflict between accesses that the model knows exactly keeps the loop on
+  the host whatever the directive says.
 
 Branches on run-time configuration keep nests apart: each branch is an entry
 of its own. When the application knows which values the configuration has
@@ -1216,8 +1239,8 @@ end module example
   Fortran name resolution. An array constructor or another fixed vector may
   be the actual for a fixed `INTENT(IN)` array dummy; it is copied into an
   array of the dummy's shape. A function may return a fixed array. A short
-  private vector may be read at an index known only when the code runs; the
-  element is chosen by comparisons.
+  private vector may be read, and one of its elements assigned, at an index
+  known only when the code runs; the element is chosen by comparisons.
 - Source-backed pure module/internal functions and subroutines, including lexical
   captures and scalar function results. A procedure counts as pure when it is
   declared `PURE` or `ELEMENTAL`, or when it does what such a procedure may:

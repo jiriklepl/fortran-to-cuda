@@ -1,9 +1,10 @@
 """Procedures that a loop nest calls are written in a form the nest can take in, and are inlined into it."""
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from compiler.resident.helpers import prepare_helpers
+from compiler.resident.helpers import prepare_helpers, prepare_helpers_across
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import fortran_compiler, required_fortran
 
@@ -848,3 +849,184 @@ def test_an_elemental_function_that_a_nest_calls_with_scalars_is_inlined(tmp_pat
                      fortran=required_fortran())
     # ELEMENTAL is PURE: the nest takes the function in.
     assert (result["selection"]["entries"], result["selection"]["rejected"]) == (1, [])
+
+
+# A wall law in a module of its own source, and the forces of a list of points in another: the forces call the
+# law under another name and without one of its optional results, and a function of the law's module.
+LAW = """module law
+implicit none
+private
+public :: stress, speed
+contains
+subroutine stress(u, s, distance, tangent)
+real(8), intent(in) :: u(3)
+real(8), intent(inout) :: s
+real(8), optional, intent(out) :: distance, tangent(3)
+integer :: i
+s = 0
+do i = 1, 3
+  if (u(i) < 0) cycle
+  s = s + u(i)
+end do
+if (s > 100) return
+if (present(distance)) distance = 2 * s
+if (present(tangent)) tangent = u / 2
+s = s + 1
+end subroutine
+function speed(u) result(v)
+real(8), intent(in) :: u(3)
+real(8) :: v
+integer :: i
+v = 0
+do i = 1, 3
+  if (u(i) < 0) exit
+  v = v + u(i)
+end do
+end function
+end module
+"""
+FORCES = """module forces
+use law, only: wall_stress => stress, speed
+implicit none
+contains
+subroutine force(f, u)
+real(8), intent(inout) :: f(:)
+real(8), intent(in) :: u(:,:)
+real(8) :: s, t(3)
+integer :: m
+!$omp parallel do private(m, s, t)
+do m = 1, size(f)
+  s = 0
+  t = 0
+  call wall_stress(u(1:3,m), s, tangent = t)
+  f(m) = s + t(1) + speed(u(1:3,m))
+end do
+!$omp end parallel do
+end subroutine
+end module
+"""
+FORCES_MAIN = """program main
+use forces
+implicit none
+real(8) :: f(4), u(3,4)
+u = reshape([1d0, 2d0, 3d0, -1d0, 2d0, 3d0, 4d0, -5d0, 6d0, 70d0, 80d0, 9d0], [3, 4])
+f = 0
+call force(f, u)
+print '(4f12.4)', f
+end program
+"""
+
+
+def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_absent_arguments(tmp_path):
+    texts, records = prepare_helpers_across({"law": LAW, "forces": FORCES}, ["forces::force"])
+    # The law's procedures are rewritten as those of a source's own helpers are, and the version with them.
+    assert [(source, {key: value for key, value in record.items() if key != "line"}) for source, record in records] == [
+        ("law", {"procedure": "law::speed", "left": 42}), ("law", {"procedure": "law::stress", "left": 13}),
+        ("law", {"procedure": "law::stress", "returns": True}),
+        ("law", {"procedure": "law::stress_fort_1", "left": 31}),
+        ("law", {"procedure": "law::stress_fort_1", "returns": True}),
+        ("forces", {"caller": "forces::force", "callee": "law::stress", "absent": ["distance"],
+                    "version": "stress_fort_1"})]
+    # The module offers the version, and the caller names it in a USE statement of its own.
+    assert "public :: stress, speed\n  public :: stress_fort_1\ncontains\n" in texts["law"]
+    assert "subroutine stress_fort_1(u, s, tangent)\n" in texts["law"]
+    assert "subroutine force(f, u)\n  use law, only: stress_fort_1\n" in texts["forces"]
+    assert "  call stress_fort_1(u(1:3,m), s, tangent = t)\n" in texts["forces"]
+    # Rewriting what is rewritten already changes nothing.
+    assert prepare_helpers_across(texts, ["forces::force"])[0] == texts
+    # One source alone follows no call out of it.
+    assert prepare_helpers(FORCES, ["forces::force"]) == (FORCES, [])
+    # A procedure that is selected itself keeps its one name for the callers of other sources.
+    kept, found = prepare_helpers_across({"law": LAW, "forces": FORCES}, ["forces::force", "law::stress"])
+    assert "stress_fort_1" not in kept["law"] + kept["forces"]
+    assert [record["reason"] for _source, record in found if "caller" in record] == [
+        "the procedure is selected, in another source: the edits of a description name it there"]
+    fortran = required_fortran()
+    printed = []
+    for name, sources in (("before", (LAW, FORCES)), ("after", (texts["law"], texts["forces"]))):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "all.f90").write_text("".join((*sources, FORCES_MAIN)))
+        subprocess.run([fortran, "all.f90", "-o", "run"], cwd=directory, check=True)
+        printed.append(subprocess.run(["./run"], cwd=directory, check=True, capture_output=True, text=True).stdout)
+    assert printed[0] == printed[1]
+    assert printed[0].split() == ["13.5000", "5.5000", "17.0000", "318.0000"]
+
+
+def test_a_name_that_more_than_one_module_may_bring_and_one_the_caller_declares_are_not_followed():
+    twin = LAW.replace("module law", "module twin")
+    forces = FORCES.replace("use law, only: wall_stress => stress, speed", "use law\nuse twin").replace(
+        "wall_stress", "stress")
+    texts = {"law": LAW, "twin": twin, "forces": forces}
+    assert prepare_helpers_across(texts, ["forces::force"]) == (texts, [])
+    # An array of the caller that is called like a function of the module is the array.
+    forces = FORCES.replace("real(8) :: s, t(3)", "real(8) :: s, t(3), speed(3)").replace("speed(u(1:3,m))", "speed(1)")
+    _texts, records = prepare_helpers_across({"law": LAW, "forces": forces}, ["forces::force"])
+    assert "law::speed" not in {record.get("procedure") for _source, record in records}
+
+
+# A SELECT CASE on a field of the point that a loop is at.
+COMPONENTS = """module m
+implicit none
+type point
+  integer :: component, i
+end type
+type(point), allocatable :: points(:)
+contains
+subroutine add(u, v, w, f)
+real(8), intent(inout) :: u(:), v(:), w(:)
+real(8), intent(in) :: f(:)
+integer :: m
+do m = 1, size(points)
+  select case (points(m)%component)
+    case (1)
+      u(points(m)%i) = u(points(m)%i) + f(m)
+    case (2)
+      v(points(m)%i) = v(points(m)%i) + f(m)
+    case default
+      w(points(m)%i) = w(points(m)%i) + f(m)
+  end select
+end do
+end subroutine
+integer function first(m)
+integer, intent(in) :: m
+first = m
+end function
+end module
+"""
+
+
+def test_a_select_case_on_a_field_of_an_element_becomes_an_if_construct():
+    text, records = prepare_helpers(COMPONENTS, ["m::add"])
+    assert records == [{"procedure": "m::add", "cases": 13}]
+    assert text[text.index("do m"):text.index("end subroutine")] == """do m = 1, size(points)
+  if (points(m) % component == (1)) then
+      u(points(m)%i) = u(points(m)%i) + f(m)
+  else if (points(m) % component == (2)) then
+      v(points(m)%i) = v(points(m)%i) + f(m)
+  else
+      w(points(m)%i) = w(points(m)%i) + f(m)
+  end if
+end do
+"""
+    # An element that a function selects would be asked for once per condition: it stays.
+    computed = COMPONENTS.replace("select case (points(m)%component)", "select case (points(first(m))%component)")
+    assert prepare_helpers(computed, ["m::add"]) == (computed, [])
+
+
+def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
+    # The law reads a variable of its module in a branch, which the forces' module does not name: the entry takes
+    # it by value all the same, since the variable is there whether the branch runs or not.
+    law = LAW.replace("public :: stress, speed\n", "public :: stress, speed, kappa\nreal(8) :: kappa = 0.4d0\n").replace(
+        "s = s + 1\n", "if (s > 2) s = s + kappa\n").replace("if (s > 100) return\n", "")
+    assert "kappa" in law.split("contains")[0]
+    assert "s + kappa" in law
+    for name, text in (("law", law), ("forces", FORCES)):
+        (tmp_path / f"{name}.f90").write_text(text)
+    prepared = prepare(ResidentProject((tmp_path / "law.f90", tmp_path / "forces.f90"),
+                                       Selection(("forces::force",), minimum_nests=1)),
+                       tmp_path / "prepared", fortran=required_fortran())
+    summary = prepared["selection"]
+    assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
+    assert [(item["caller"], item["callee"], item["version"]) for item in prepared["helpers"] if "version" in item] == [
+        ("forces::force", "law::stress", "stress_fort_1")]

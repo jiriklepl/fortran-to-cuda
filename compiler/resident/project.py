@@ -26,7 +26,7 @@ from compiler.resident.constant_arrays import fold_constant_arrays
 from compiler.resident.copies import CopyWriter
 from compiler.resident.directives import expand_directives, stay_holders
 from compiler.resident.files import distinct_name, write_record
-from compiler.resident.helpers import prepare_helpers
+from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.inlining import InlineRecord, inline_calls
 from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import Selected, integer_variables, unit_names
@@ -664,7 +664,10 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> tuple[PassRecord
     strips = sources.each(lambda original, text: join_strips(
         text, selected, sources.others(original)))
     # What the selected procedures call is written in a form their loop nests can take in.
-    helpers = sources.each(lambda _original, text: prepare_helpers(text, selected))
+    prepared, found = prepare_helpers_across(sources.texts, selected)
+    for original, text in prepared.items():
+        sources.update(original, text)
+    helpers = [{**record, "source": original} for original, record in found]
     # A call that leaves out optional arguments now calls a version of its procedure without them. The version
     # of a selected procedure is selected with it: its nests are those of the procedure, and become entries too.
     selection = replace(selection, procedures=(*selection.procedures, *sorted({

@@ -54,6 +54,8 @@ class IndexRequirement(TypedDict):
     index_resources: list[str]
     # The integer scalars that the loops' bounds and the subscripts read: the answer holds while they do.
     values: list[str]
+    # The condition on the fields of the loop's element under which an iteration reaches the array at all.
+    where: NotRequired[str]
 
 
 class StatementForm(TypedDict):

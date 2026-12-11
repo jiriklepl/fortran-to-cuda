@@ -203,3 +203,38 @@ end module
     # The result is the caller's; w(2*n) is as automatic as v(1:2*n).
     assert [(record["procedure"], record["array"]) for record in records] == [("m::s", "w"), ("m::s", "v")]
     assert "real :: a(n), r(n)" in text
+
+
+# A profile that the procedure fills and only a loop of its internal procedure reads.
+STAGES = """module stages
+implicit none
+contains
+subroutine stage(u, v, n)
+integer, intent(in) :: n
+real(8), intent(inout) :: u(n), v(n)
+real(8) :: g(n), w(n)
+g = 1
+call advance(u)
+g = 2
+call advance(v)
+contains
+subroutine advance(x)
+real(8), intent(inout) :: x(:)
+real(8) :: w(3)
+integer :: k
+do k = 1, size(x)
+  x(k) = x(k) - g(k) + w(1)
+end do
+end subroutine
+end subroutine
+end module
+"""
+
+
+def test_an_array_that_only_a_loop_of_an_internal_procedure_uses_is_kept_too():
+    # The loop's entry binds the array where it stands, and may read it after the call that owns it has returned.
+    text, records = keep_automatic_arrays(STAGES, ["stages::stage", "stages::stage::advance"])
+    assert records == [{"procedure": "stages::stage", "array": "g", "line": 7}]
+    assert "REAL(KIND = 8), allocatable, save :: g(:)\n" in text
+    # A name that the internal procedure declares for itself is not the host's array.
+    assert "REAL(KIND = 8) :: w(n)\n" in text

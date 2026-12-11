@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TypedDict
@@ -46,9 +46,12 @@ _PROMISING_CLAUSES = frozenset({"private", "shared", "default", "schedule", "col
 # A clause of a directive: its name and what its parentheses hold, one level of them inside.
 _CLAUSE = re.compile(r"[\s,]*(\w+)\s*(?:\((?:[^()]|\([^()]*\))*\))?")
 # What in a loop keeps its directive from promising: a line of OpenMP, a directive or a line that only an
-# OpenMP build compiles, and a call.
+# OpenMP build compiles, and a call of a procedure that may hold one.
 _OPENMP_LINE = re.compile(r"(?i)\s*!\$(?:omp\b|\s)")
-_CALL = re.compile(r"(?i)(?<![\w%])call\s+\w")
+_CALL = re.compile(r"(?i)(?<![\w%])call\s+(\w+)(\s*%)?")
+# The statements that open and close a procedure, as far as its lines are told from those of the others.
+_PROCEDURE = re.compile(r"(?i)^[ \t]*(?:(?:[a-z]\w*(?:[ \t]*\([^)]*\))?)[ \t]+)*(?:subroutine|function)[ \t]+(\w+)")
+_PROCEDURE_END = re.compile(r"(?i)^[ \t]*end[ \t]*(?:subroutine|function)\b")
 _THREADPRIVATE = re.compile(r"(?im)^\s*!\$omp\s+threadprivate\b")
 # The preprocessor's options: those of an optimized OpenMP build, so that a source sees the macros it is built with.
 PREPROCESSOR_OPTIONS = ("-cpp", "-E", "-P", "-O3", "-ffree-line-length-none", "-fopenmp")
@@ -98,6 +101,9 @@ def configure_sources(paths: Iterable[Path], procedures: Iterable[str], director
     # A THREADPRIVATE variable is a copy for each thread, which no promise of a loop's directive speaks of: where
     # a source declares one, no directive promises that its loop's iterations are independent.
     promising = not any(_THREADPRIVATE.search(text) for *_, text in outputs)
+    # A loop that calls a procedure keeps its promise where neither the procedure nor what it calls runs a line
+    # of OpenMP, such as a CRITICAL construct, which lets iterations that are not independent take turns.
+    free = procedures_without_openmp(text for *_, text in outputs) if promising else frozenset()
     for source, before, command, preprocessed_text in outputs:
         # One statement to a line, so that an edit of the lines of a statement changes no other, and lines that
         # end where the parser's do.
@@ -109,7 +115,7 @@ def configure_sources(paths: Iterable[Path], procedures: Iterable[str], director
                 first, last = item_span(heading_of(scope.node))[0], item_span(scope.node.content[-1])[1]
                 ends = _loop_ends(scope.node) if promising else None
                 removed += [{"line": index + 1, "directive": directive, "procedure": scope.qualified}
-                            for index, directive in serialize_openmp(lines, first - 1, last, ends=ends)]
+                            for index, directive in serialize_openmp(lines, first - 1, last, ends=ends, free=free)]
         target = directory / distinct_name(source)
         target.write_text("".join(lines))
         if identity(source) != before:
@@ -173,16 +179,60 @@ def _clause_names(text: str) -> set[str] | None:
     return None if _CLAUSE.sub("", text).strip() else {name.lower() for name in _CLAUSE.findall(text)}
 
 
-def _independent_loops(directive: str, lines: Sequence[str], loop: int, ends: Mapping[int, int] | None) -> int | None:
+def procedures_without_openmp(texts: Iterable[str]) -> frozenset[str]:
+    """The lower-case names of the procedures of a project that run no line of OpenMP, whatever they call.
+
+    Those are the procedures whose lines hold none (a directive, or a line
+    that only an OpenMP build compiles) and whose CALL statements call only
+    such procedures. A name stands for every procedure of the project that
+    has it, and the lines of an internal procedure count for its host as
+    well; a procedure that calls one the project does not define, or calls
+    through a component, is not one of them. Function references are not
+    looked at.
+    """
+    holds: dict[str, bool] = {}
+    calls: dict[str, set[str | None]] = {}
+    for text in texts:
+        opened: list[str] = []
+        for line in text.splitlines():
+            if _PROCEDURE_END.match(line):
+                if opened:
+                    opened.pop()
+                continue
+            begun = _PROCEDURE.match(line)
+            if begun is not None and not re.match(r"(?i)\s*end\b", line):
+                opened.append(begun.group(1).lower())
+                holds.setdefault(opened[-1], False)
+                calls.setdefault(opened[-1], set())
+                continue
+            if not opened:
+                continue
+            openmp = _OPENMP_LINE.match(line) is not None
+            called = [None if found.group(2) else found.group(1).lower()
+                      for found in _CALL.finditer(strip_inline_comment(line)[0])]
+            for name in opened:
+                holds[name] = holds[name] or openmp
+                calls[name].update(called)
+    free = {name for name, held in holds.items() if not held}
+    while True:
+        kept = {name for name in free if all(callee in free for callee in calls[name])}
+        if kept == free:
+            return frozenset(free)
+        free = kept
+
+
+def _independent_loops(directive: str, lines: Sequence[str], loop: int, ends: Mapping[int, int] | None,
+                       free: Collection[str] = ()) -> int | None:
     """How many loops a PARALLEL DO promises independent iterations of, where it promises that for the loop whose
     DO statement is on line ``loop``: the number its COLLAPSE says, or 1.
 
     It promises it where none of its clauses lets an iteration wait for or
     depend on another (ORDERED, REDUCTION, LASTPRIVATE, IF and the like are
     not taken) and nothing in the loop does: an OpenMP line inside it, such
-    as an ATOMIC or a CRITICAL construct, or a call, whose callee may hold
-    one. ``ends`` are the END DO lines of the loops by their DO lines, as
-    ``serialize_openmp`` has them.
+    as an ATOMIC or a CRITICAL construct, or a call of a procedure that may
+    hold one. ``free`` are the procedures that hold none (see
+    ``procedures_without_openmp``). ``ends`` are the END DO lines of the
+    loops by their DO lines, as ``serialize_openmp`` has them.
     """
     start = _PARALLEL_DO.match(directive)
     if ends is None or loop not in ends or start is None:
@@ -190,14 +240,15 @@ def _independent_loops(directive: str, lines: Sequence[str], loop: int, ends: Ma
     clauses = _clause_names(directive[start.end():])
     if clauses is None or not clauses <= _PROMISING_CLAUSES:
         return None
-    if any(_OPENMP_LINE.match(line) or _CALL.search(strip_inline_comment(line.rstrip("\n"))[0])
-           for line in lines[loop + 1:ends[loop]]):
-        return None
+    for line in lines[loop + 1:ends[loop]]:
+        if _OPENMP_LINE.match(line) or any(called.group(2) or called.group(1).lower() not in free for called in
+                                           _CALL.finditer(strip_inline_comment(line.rstrip("\n"))[0])):
+            return None
     return collapse_of(directive)
 
 
-def serialize_openmp(lines: list[str], first: int, last: int, *, ends: Mapping[int, int] | None = None
-                     ) -> list[tuple[int, str]]:
+def serialize_openmp(lines: list[str], first: int, last: int, *, ends: Mapping[int, int] | None = None,
+                     free: Collection[str] = ()) -> list[tuple[int, str]]:
     """Blank the OpenMP directives in ``lines[first:last]``; return ``(index, text)`` of each removed line.
 
     The loop nests of a selected procedure become entries that one serial
@@ -213,7 +264,8 @@ def serialize_openmp(lines: list[str], first: int, last: int, *, ends: Mapping[i
     iterations of its loops are independent of each other leaves
     ``!$fort independent(n)`` there as well (see ``_independent_loops``);
     ``ends`` are the lines of the END DO statements of the loops, by those of
-    their DO statements, without which no directive is taken to promise it.
+    their DO statements, without which no directive is taken to promise it;
+    ``free`` are the procedures that a promising loop may call.
     """
     removed: list[tuple[int, str]] = []
     constructs = _construct_privates(lines, first, last)
@@ -247,7 +299,7 @@ def serialize_openmp(lines: list[str], first: int, last: int, *, ends: Mapping[i
                     code, comment = strip_inline_comment(lines[loop].rstrip("\n"))
                     marker = private_marker(private, collapse_of(text))
                     lines[loop] = code.rstrip() + "  " + marker + (" " + comment if comment else "") + "\n"
-                independent = _independent_loops(text, lines, loop, ends)
+                independent = _independent_loops(text, lines, loop, ends, free)
                 if independent:
                     lines[loop] = lines[loop].rstrip("\n") + f" !$fort independent({independent})\n"
         index = group[-1] + 1

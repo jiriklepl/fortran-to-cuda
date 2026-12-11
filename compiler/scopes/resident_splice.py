@@ -100,6 +100,9 @@ def _distinct_check(requirements: Sequence[Mapping[str, Any]], number: int) -> l
         indices = requirement["indices"]
         tuple_text = "[" + ", ".join(indices) + "]"
         lines += requirement["loops"]
+        # Only the iterations that reach the array at all have to name different elements.
+        where = requirement.get("where")
+        lines += [f"if ({where}) then"] if where else []
         lines += [f"if (any({tuple_text} < lbound({array})) .or. any({tuple_text} > ubound({array}))) then",
                   f"  {_DISTINCT} = .false.",
                   f"else if ({seen}({', '.join(indices)})) then",
@@ -107,6 +110,7 @@ def _distinct_check(requirements: Sequence[Mapping[str, Any]], number: int) -> l
                   "else",
                   f"  {seen}({', '.join(indices)}) = .true.",
                   "endif"]
+        lines += ["endif"] if where else []
         lines += ["END DO"] * len(requirement["loops"])
     lines.append(f"deallocate({seen})")
     return ["          " + line for line in lines]

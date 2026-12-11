@@ -171,9 +171,27 @@ def _subscripts_bounded(node: object, iterator: str, bindings: Mapping[str, obje
         if counted and all(_names(bound, iterator) for bound in counted[1][:2]):
             return False
     if kind == "Part_Ref" and isinstance(bindings.get(str(node.items[0]).lower()), _BoundedArray) \
-            and _names(node.items[1], iterator):
+            and _selects(node.items[1], iterator, bindings):
         return True
     return _subscripts_bounded(getattr(node, "children", ()), iterator, bindings) if isinstance(node, Base) else False
+
+
+def _selects(node: object, iterator: str, bindings: Mapping[str, object]) -> bool:
+    """Whether a subscript names a loop's variable so that the variable's value says which element it is.
+
+    It does not where the variable only selects the element of an array of
+    run-time values that the subscript reads, as ``e(component(m))`` does.
+    """
+    if isinstance(node, (list, tuple)):
+        return any(_selects(item, iterator, bindings) for item in node)
+    kind = kind_of(node)
+    if kind == "Name":
+        return str(node).lower() == iterator
+    if kind == "Part_Ref":
+        storage = bindings.get(str(node.items[0]).lower())
+        if storage is not None and not isinstance(storage, _BoundedArray) and getattr(storage, "rank", 0):
+            return False
+    return _selects(getattr(node, "children", ()), iterator, bindings) if isinstance(node, Base) else False
 
 
 @dataclass(frozen=True)
@@ -817,7 +835,47 @@ class _Lowerer:
                 raise CompilationError(f"unsupported execution construct {kind}: {node}", location)
         return Block(tuple(statements))
 
+    def element_assignment(self, node: Base, frame: _Frame, location: SourceLocation) -> list[Statement] | None:
+        """An assignment to the element of a short private vector at an index known only when it runs, or None.
+
+        Each element is assigned where the index is its own. An index
+        outside the bounds, which Fortran leaves undefined, assigns none.
+        """
+        target_node, _, value_node = node.items
+        if kind_of(target_node) != "Part_Ref":
+            return None
+        symbol = frame.bindings.get(str(target_node.items[0]).lower())
+        subscripts = target_node.items[1].items
+        if not isinstance(symbol, _PrivateArray) or symbol.rank != 1 or len(subscripts) != 1 \
+                or kind_of(subscripts[0]) == "Subscript_Triplet" \
+                or symbol.bounds[0][1] - symbol.bounds[0][0] >= _SELECTED_ELEMENTS:
+            return None
+        subscript, prelude = self.evaluated(subscripts[0], frame.bindings, location)
+        index = self.checked_scalar(subscript, ScalarType.INTEGER, "array subscripts must be INTEGER expressions",
+                                    location)
+        if self.constant_subscript(index, location) is not None:
+            return None
+        name = str(target_node.items[0]).lower()
+        if frame.declarations[name].read_only:
+            raise CompilationError(f"cannot write INTENT(IN) variable {name}", location)
+        value, value_prelude = self.evaluated(value_node, frame.bindings, location)
+        if isinstance(value, _FixedVector):
+            raise CompilationError("scalar assignment requires a scalar expression", location)
+        if (symbol.dtype is ScalarType.LOGICAL) != (self.dtype(value) is ScalarType.LOGICAL):
+            raise CompilationError("assignment requires compatible logical or numeric types", location)
+        statements: list[Statement] = [*prelude, *value_prelude]
+        chosen = self.stored(index, ScalarType.INTEGER, location, "fort_element_index", statements)
+        assigned = self.stored(value, symbol.dtype, location, "fort_element_value", statements)
+        lower, upper = symbol.bounds[0]
+        statements.extend(If(Binary("==", chosen, integer_of(position)), Block((Assignment(Reference(
+            symbol.element((position,), location)), assigned, location),)), Block(()), location)
+            for position in range(lower, upper + 1))
+        return statements
+
     def assignment(self, node: Base, frame: _Frame, location: SourceLocation) -> list[Statement]:
+        indexed = self.element_assignment(node, frame, location)
+        if indexed is not None:
+            return indexed
         target_node, _, value_node = node.items
         self.target_node = id(target_node)
         try:

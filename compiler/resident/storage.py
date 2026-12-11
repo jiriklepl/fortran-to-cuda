@@ -15,13 +15,14 @@ from typing import NamedTuple
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import ancestors, item_span, kind_of, parse_fortran
+from compiler.frontend.syntax import ancestors, children_of, item_span, kind_of, parse_fortran, part_of
 from compiler.resident.editing import Edit, apply_edits, indent_of
 from compiler.resident.procedures import (
     LOOP,
     Place,
     Rewrite,
     TypeDeclaration,
+    declarations_of,
     dummy_names,
     entity_name,
     escaping_names,
@@ -78,7 +79,9 @@ def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Colle
 
     An automatic array has no values when a call begins, so keeping some
     changes nothing a program may rely on. Changed are the REAL arrays that a
-    loop of the procedure names and that no OpenMP directive made private.
+    loop of the procedure names, or a loop of one of its internal procedures
+    that does not declare the name itself, and that no OpenMP directive made
+    private.
     ``constants`` are the names of the integer constants of the sources: an
     array whose bounds name nothing else is no automatic array. A RECURSIVE,
     PURE or ELEMENTAL procedure keeps its arrays as they are, since each of
@@ -101,6 +104,14 @@ def keep_automatic_arrays(text: str, procedures: Iterable[str], constants: Colle
         private = set().union(*(private_names(line) for line in lines[first - 1:last]))
         in_loops = {str(name).lower() for loop in walk(execution) if kind_of(loop) == LOOP
                     for name in walk(loop) if kind_of(name) == "Name"}
+        # A loop of an internal procedure names the arrays of its host that it does not declare itself.
+        internal = part_of(scope.node, "Internal_Subprogram_Part")
+        for inner in children_of(internal) if internal is not None else ():
+            if kind_of(inner) not in {"Subroutine_Subprogram", "Function_Subprogram"}:
+                continue
+            own = {*declarations_of(inner), *dummy_names(inner)}
+            in_loops |= {str(name).lower() for loop in walk(part_of(inner, "Execution_Part") or ())
+                         if kind_of(loop) == LOOP for name in walk(loop) if kind_of(name) == "Name"} - own
         opening: list[str] = []
         for declaration in type_declarations(scope.node):
             if optional_line_span(declaration.statement) is None or not re.match(r"(?i)real\b", declaration.dtype) \
