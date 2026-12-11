@@ -525,7 +525,11 @@ Forms beyond plain array loops that are supported in selected procedures:
   become nests of their own, whose loops all run in parallel. A statement
   that then stands alone under a condition which the loops do not change (a
   scalar they give no value, or whether an optional argument is there) takes
-  the condition outside them. The array stays
+  the condition outside them. The loops' dimensions stand after the array's
+  own, unless the loop fills the array from a section of another array, one
+  element for one (`tmp = u(i,:,k)`): the array is then laid out like that
+  one (`tmp(i, :, k)`), so that an entry walks both in one order where it
+  would otherwise walk one of them across its lines. The array stays
   as it is where it is used outside those loops, where a loop does not count
   by one or its bounds change, or where a LOGICAL array is used other than by
   its elements; `prepared.json` lists each array under `private_arrays`,
