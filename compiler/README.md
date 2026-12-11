@@ -565,6 +565,20 @@ Forms beyond plain array loops that are supported in selected procedures:
   `private_arrays` as `forwarded`, or with the `reason` they stay, and the
   joined nests under `strips`.
 
+- **Arrays that hold one constant.** A procedure may fill an array of its own
+  with one value. The version of a procedure for calls that leave an optional
+  argument out, for instance, keeps the default of a mask that the argument
+  would have refined. On a device such an array is a field that one nest
+  writes and another reads back. Where every statement that gives an
+  allocatable INTEGER or LOGICAL array of the procedure a value gives it the
+  same constant, each read of an element becomes the constant, and the array
+  goes with the statements that fill, allocate and deallocate it
+  (`compiler.resident.constant_arrays`). An element that was given no value
+  has none to read, so nothing a program may rely on changes. The array stays
+  where anything else could give it a value or uses it whole. `prepared.json`
+  lists the arrays under `constant_arrays`, each with its `constant` or with
+  the `reason` it stays.
+
 - **Arrays of any declared shape but one.** The arrays of a nest may be
   assumed-shape or explicit-shape dummies (with constant or run-time lower
   bounds), allocatable dummies, and module arrays; the entry gets their
