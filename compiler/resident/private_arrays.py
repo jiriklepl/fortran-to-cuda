@@ -2,32 +2,35 @@
 Give each iteration its own elements of a private array whose size is known only
 when the program runs.
 
-A loop that works on one line of a field at a time often keeps a copy of the
-line in an array that its OpenMP directive makes private:
+A private array is here what OpenMP calls one: an array that the PRIVATE
+clause of a loop's directive names, so that every thread works on a copy of
+its own. A loop that works on one line of a field at a time often keeps a
+copy of the line in such an array:
 
-    real :: line(0:ubound(u,1))
+    real :: line(0:n)
     !$omp parallel do private(i, j, line)
-    do j = 1, n
-      line = u(:,j)
-      do i = 1, m
+    do j = 1, m
+      line = u(0:n, j)
+      do i = 1, n - 1
         u(i,j) = 0.5 * (line(i-1) + line(i+1))
       end do
     end do
 
 Every thread has a line of its own; an entry runs all iterations at once and
-needs one per iteration. The array gets a dimension for each of the loops
-that stand directly inside one another, from the one the directive names
-down to the first that holds more than a loop, and is allocated around them:
+needs one per iteration. The array is expanded: it gets a dimension for each
+of the loops that stand directly inside one another, from the one the
+directive names down to the first that holds more than a loop, and is
+allocated around them:
 
     real, allocatable :: line(:,:)
-    allocate(line(0:ubound(u,1), 1:n))
-    do j = 1, n
+    allocate(line(0:n, 1:m))
+    do j = 1, m
       do fort_prv1_1 = lbound(line,1), ubound(line,1)
-        line(fort_prv1_1, j) = u(fort_prv1_1 - (lbound(line,1)) + (lbound(u,1)), j)
+        line(fort_prv1_1, j) = u(fort_prv1_1 - (lbound(line,1)) + (0), j)
       end do
     end do
-    do j = 1, n
-      do i = 1, m
+    do j = 1, m
+      do i = 1, n - 1
         u(i,j) = 0.5 * (line(i-1, j) + line(i+1, j))
       end do
     end do
@@ -56,9 +59,15 @@ The loops' dimensions stand after the array's own, as above, unless the loop
 fills the array from a section of another array, one element for one. A loop
 over the lines of the second dimension is such a one:
 
-    do j = 1, m                           allocate(line(1:m, 0:ubound(u,2)))
-      line = u(j, :)              ->      ...
-                                              line(j, fort_prv1_1) = u(j, fort_prv1_1 - ...)
+    do j = 1, m
+      line = u(j, :)
+
+gives the array the loop's dimension first:
+
+    allocate(line(1:m, 0:n))
+    do j = 1, m
+      do fort_prv1_1 = lbound(line,2), ubound(line,2)
+        line(j, fort_prv1_1) = u(j, fort_prv1_1 - ...)
 
 The array is then laid out as the array it copies: an entry walks both in
 one order, where it would otherwise have to walk one of them across its
@@ -67,8 +76,9 @@ lines. Sections that do not agree on a layout leave it as above.
 The array is left as it is, with the reason in the record, where it is used
 outside the loops that make it private, where the loops do not count by one
 between bounds that stay as they are, or where a LOGICAL array is used other
-than element by element. Arrays of constant size are not looked at: an entry
-holds their elements as scalars.
+than element by element. Arrays of constant size are not looked at: those
+are the private arrays of the glossary, whose elements an entry holds as
+scalars.
 """
 
 from __future__ import annotations
@@ -88,13 +98,13 @@ from compiler.resident.editing import (
     Edit,
     Numbered,
     Prefix,
-    called_before,
-    comment_of,
-    indent_of,
-    name_pattern,
+    compile_name_pattern,
+    find_called_before,
+    find_top_level_parts,
+    read_comment,
+    read_indent,
     shares_lines,
-    top_level_parts,
-    wrapped,
+    wrap_statement,
 )
 from compiler.resident.procedures import (
     LOOP,
@@ -103,27 +113,34 @@ from compiler.resident.procedures import (
     Procedure,
     Rewrite,
     Selected,
-    declarations_of,
-    do_variable,
-    dummy_names,
-    heading_margin,
-    line_span,
-    names_in,
-    normalized,
-    spaced,
-    type_declarations,
+    collapse_blanks,
+    find_do_variable,
+    list_dummy_names,
+    list_names_in,
+    list_type_declarations,
+    normalize,
+    read_declarations,
+    read_heading_margin,
+    read_line_span,
 )
 from compiler.scopes.segments import (
     PRIVATE_MARKER,
-    private_marker,
-    private_names,
+    read_private_names,
+    write_private_marker,
 )
 
-from .array_statements import loop_nest
-from .names import ELEMENTAL, Modules, Names, Unchanged, subscripts_of
+from .array_statements import write_loop_nest
+from .names import ELEMENTAL, Modules, Names, Unchanged, list_subscripts
 
+# The intrinsic functions that ask an array for its bounds or its size and read
+# none of its elements.
 _INQUIRIES = frozenset({"lbound", "ubound", "size"})
+
+# The types of the arrays that are expanded, at the start of a declaration.
 _TYPES = re.compile(r"(?i)(real|integer|logical|double\s*precision)\b")
+
+# A name in the text of an expression: not the letters of a number, of an
+# operator such as ``.and.``, or of a component after ``%``.
 _NAME = re.compile(r"(?i)(?<![\w.%])[a-z]\w*")
 
 # The statements a loop body may hold for its statements to get the loops each
@@ -139,7 +156,10 @@ class PrivateArrayRecord(TypedDict):
 
     procedure: str
     array: str
+
+    # The line where the loop nest starts that the array was expanded over.
     line: NotRequired[int]
+
     expanded: NotRequired[bool]
     loops: NotRequired[int]
     reason: NotRequired[str]
@@ -155,46 +175,51 @@ class _Refused(Exception):
 
 @dataclass
 class _Plan:
-    """
-    What was done to a procedure: its expanded arrays, whether LOGICAL, and how
-    many loops carry each nest's.
-    """
+    """What was done to the private arrays of one procedure."""
 
+    # The expanded arrays, and whether each is LOGICAL.
     arrays: dict[str, bool] = field(default_factory=lambda: {})
+
+    # How many loops carry the arrays of each loop nest they were expanded
+    # over, in the order of the source.
     depths: list[int] = field(default_factory=lambda: [])
 
 
-def _marked(loop: Base, lines: Sequence[str]) -> set[str]:
+def _read_marked_names(loop: Base, lines: Sequence[str]) -> set[str]:
     """
-    The names of the ``!$fort private`` comment at the end of the loop's DO
-    statement.
+    Read the names that the ``!$fort private`` comment of a loop lists.
+
+    The comment stands at the end of the loop's DO statement.
+    For ``do j = 1, m  !$fort private(i, j, line)`` the names are ``i``, ``j``
+    and ``line``.
     """
     # Read from the line: the tree keeps a comment with whatever construct
     # follows it.
-    return private_names(
-        comment_of(lines[line_span(Loop(loop).statement)[1] - 1])
+    return read_private_names(
+        read_comment(lines[read_line_span(Loop(loop).statement)[1] - 1])
     )
 
 
-def _marked_loops(
+def _list_marked_loops(
     nodes: Iterable[Base], lines: Sequence[str]
 ) -> Iterator[tuple[Base, set[str]]]:
     """
-    The loops with a ``!$fort private`` comment that stand in no other such
-    loop, with its names.
+    List the loops with a ``!$fort private`` comment, each with its names.
+
+    A loop that stands in another such loop is not listed.
     """
     for node in nodes:
-        if kind_of(node) == LOOP and (names := _marked(node, lines)):
+        if kind_of(node) == LOOP and (names := _read_marked_names(node, lines)):
             yield node, names
         elif hasattr(node, "content"):
-            yield from _marked_loops(node.content, lines)
+            yield from _list_marked_loops(node.content, lines)
 
 
-def _own_line(lines: Sequence[str], node: Base) -> bool:
+def _has_own_line(lines: Sequence[str], node: Base) -> bool:
     """
-    Whether a statement stands on a line of its own, without a label or a name.
+    Check whether a statement has one line to itself and no label or name.
     """
-    first, last = line_span(node)
+    first, last = read_line_span(node)
     return (
         first == last
         and not shares_lines(lines[first - 1 : first])
@@ -203,27 +228,29 @@ def _own_line(lines: Sequence[str], node: Base) -> bool:
     )
 
 
-def _names(node: Base | None) -> Counter[str]:
-    """How often each lower-case name stands in a part of a tree."""
+def _count_names(node: Base | None) -> Counter[str]:
+    """Count how often each name stands in a part of a tree, in lower case."""
     return Counter(
         str(item).lower() for item in walk(node) if kind_of(item) == "Name"
     )
 
 
-def _changed(nodes: Iterable[Base], names: Names) -> set[str]:
+def _collect_changed_names(nodes: Iterable[Base], names: Names) -> set[str]:
     """
-    The names that statements may give a value: assigned, counted by a loop, or
-    handed to a procedure.
+    Collect the names that statements may give a value.
+
+    Those are the names that are assigned, counted by a loop, or handed to a
+    procedure.
     """
     found: set[str] = set()
     for node in nodes:
         for item in walk(node):
             kind = kind_of(item)
             if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
-                found.update(names_in(item.items[0])[:1])
+                found.update(list_names_in(item.items[0])[:1])
             elif (
                 kind == "Nonlabel_Do_Stmt"
-                and (variable := do_variable(item)) is not None
+                and (variable := find_do_variable(item)) is not None
             ):
                 found.add(variable)
             elif kind in {
@@ -235,10 +262,10 @@ def _changed(nodes: Iterable[Base], names: Names) -> set[str]:
                 "Inquire_Stmt",
                 "Function_Reference",
             }:
-                found.update(names_in(item))
-            elif kind == "Part_Ref" and not names.array(str(item.items[0])):
+                found.update(list_names_in(item))
+            elif kind == "Part_Ref" and not names.is_array(str(item.items[0])):
                 # A function may change what it is given.
-                found.update(names_in(item.items[1]))
+                found.update(list_names_in(item.items[1]))
     return found
 
 
@@ -249,14 +276,21 @@ class _Dimension(NamedTuple):
     upper: str
 
 
-def _dimensions(bounds: str) -> list[_Dimension] | None:
-    """Each dimension of explicit bounds; None for any other bounds."""
+def _read_dimensions(bounds: str) -> list[_Dimension] | None:
+    """
+    Read the dimensions of an array from the bounds of its declaration.
+
+    For ``0:n, m`` those are ``0`` to ``n`` and ``1`` to ``m``.
+    Returns None unless every dimension has explicit bounds, which ``:``,
+    ``0:`` and ``*`` are not.
+    """
     found: list[_Dimension] = []
-    for first, last in top_level_parts(bounds, ","):
+    for first, last in find_top_level_parts(bounds, ","):
         text = bounds[first:last]
-        sides = top_level_parts(text, ":")
+        sides = find_top_level_parts(text, ":")
         if len(sides) > 2 or not text or "*" in text.split(":")[-1][:1]:
             return None
+
         lower, upper = (
             (text[: sides[0][1]], text[sides[1][0] :])
             if len(sides) == 2
@@ -264,13 +298,18 @@ def _dimensions(bounds: str) -> list[_Dimension] | None:
         )
         if not lower or not upper or upper == "*":
             return None
+
         found.append(_Dimension(lower, upper))
     return found
 
 
-def _identifiers(text: str, names: Names) -> set[str]:
+def _list_identifiers(text: str, names: Names) -> set[str]:
     """
-    The names of variables in an expression's text: not its intrinsic functions.
+    List the names of variables in the text of an expression, in lower case.
+
+    The name of an elemental intrinsic function or of an inquiry that is
+    called, such as ``ubound`` in ``ubound(u,1)``, is none, unless the sources
+    declare it.
     """
     found: set[str] = set()
     for match in _NAME.finditer(text):
@@ -281,32 +320,38 @@ def _identifiers(text: str, names: Names) -> set[str]:
             and names.find(name) is None
         ):
             continue
+
         found.add(name)
     return found
 
 
-def _constant(text: str, names: Names) -> bool:
-    """Whether an expression names nothing but constants."""
+def _is_constant(text: str, names: Names) -> bool:
+    """Check whether an expression names nothing but constants."""
     return all(
         (declared := names.find(name)) is not None
         and "parameter" in declared.attributes
-        for name in _identifiers(text, names)
+        for name in _list_identifiers(text, names)
     )
 
 
-def _stable(
+def _is_stable(
     text: str, names: Names, own: Collection[str], changed: Collection[str]
 ) -> bool:
     """
-    Whether an expression has the value of the procedure's start wherever the
-    procedure evaluates it.
+    Check whether an expression keeps the value it has at the procedure's
+    start.
 
-    It has where it names constants, the procedure's own variables that
+    It does where it names constants, the procedure's own variables that
     nothing gives a value, and the bounds of its arrays that cannot be
     allocated anew.
+    ``own`` are the names that the procedure declares and ``changed`` those
+    that some statement may give a value.
     """
 
-    def shaped(match: re.Match[str]) -> str:
+    # An inquiry about an array of the procedure's own that is neither
+    # ALLOCATABLE nor a POINTER reads no value that changes: the array's name
+    # is taken out of the text.
+    def remove_fixed_array(match: re.Match[str]) -> str:
         declared = names.find(match.group(2))
         fixed = (
             declared is not None
@@ -319,7 +364,9 @@ def _stable(
         )
 
     rest = re.sub(
-        r"(?i)((?:lbound|ubound|size)\s*\(\s*)([a-z]\w*)(\s*[,)])", shaped, text
+        r"(?i)((?:lbound|ubound|size)\s*\(\s*)([a-z]\w*)(\s*[,)])",
+        remove_fixed_array,
+        text,
     )
     return all(
         (declared := names.find(name)) is not None
@@ -327,7 +374,7 @@ def _stable(
             "parameter" in declared.attributes
             or (name in own and name not in changed)
         )
-        for name in _identifiers(rest, names)
+        for name in _list_identifiers(rest, names)
     )
 
 
@@ -349,8 +396,11 @@ class _Private:
 
         # The names of each loop's comment, by the loop's id.
         self.named = {id(loop): marked for loop, marked in loops}
+
+        # How often the statements of each loop name each name, by the loop's
+        # id.
         self.mentions = {
-            id(loop): _names(loop) for loop, _marked_names in loops
+            id(loop): _count_names(loop) for loop, _marked_names in loops
         }
 
         # Each loop with the private names it uses: a directive may name what
@@ -359,44 +409,56 @@ class _Private:
             (loop, marked & self.mentions[id(loop)].keys())
             for loop, marked in loops
         ]
+
+        # What the procedure declares, and its dummy arguments.
         self.own, self.dummies = (
-            declarations_of(scope.node),
-            set(dummy_names(scope.node)),
+            read_declarations(scope.node),
+            set(list_dummy_names(scope.node)),
         )
         self.names = Names(scope, modules)
         self.specification = find_part(scope.node, "Specification_Part")
 
         # How often the statements and the specifications name each name.
         self.used, self.specified = (
-            _names(execution),
-            _names(self.specification),
+            _count_names(execution),
+            _count_names(self.specification),
         )
         internal = find_part(scope.node, "Internal_Subprogram_Part")
 
         # What the internal procedures name of this one's, and what they may
         # change: not what they declare.
         self.inner: set[str] = set()
-        self.changed = _changed(execution.content, self.names)
+        self.changed = _collect_changed_names(execution.content, self.names)
         for item in internal.content if internal is not None else ():
             if kind_of(item) in {
                 "Subroutine_Subprogram",
                 "Function_Subprogram",
             }:
-                theirs = set(declarations_of(item))
-                self.inner |= _names(item).keys() - theirs
-                self.changed |= _changed((item,), self.names) - theirs
+                theirs = set(read_declarations(item))
+                self.inner |= _count_names(item).keys() - theirs
+                self.changed |= (
+                    _collect_changed_names((item,), self.names) - theirs
+                )
+
+        # What ``collect_changed_within`` found for each loop it was asked
+        # about, by the loop's id.
         self._within: dict[int, set[str]] = {}
 
-    def within(self, loop: Base) -> set[str]:
-        """The names that the statements of a loop may give a value."""
+    def collect_changed_within(self, loop: Base) -> set[str]:
+        """Collect the names that the statements of a loop may give a value."""
         if id(loop) not in self._within:
-            self._within[id(loop)] = _changed((loop,), self.names)
+            self._within[id(loop)] = _collect_changed_names((loop,), self.names)
         return self._within[id(loop)]
 
-    def dimensions(self, name: str) -> list[_Dimension] | None:
+    def find_dimensions(self, name: str) -> list[_Dimension] | None:
         """
-        The declared dimensions of a private array of run-time size that the
-        procedure holds for itself, or None.
+        Find the declared dimensions of a private array of run-time size.
+
+        Returns None for any other name.
+        Such an array is one that the procedure holds for itself: a REAL,
+        INTEGER or LOGICAL array that is no dummy argument, has no further
+        attribute and no initial value, and whose explicit bounds are not all
+        constants.
         """
         declared = self.own.get(name)
         if (
@@ -408,46 +470,58 @@ class _Private:
             or not _TYPES.match(declared.dtype)
         ):
             return None
-        dimensions = _dimensions(declared.bounds)
+
+        dimensions = _read_dimensions(declared.bounds)
         if dimensions is None or all(
-            _constant(bound, self.names)
+            _is_constant(bound, self.names)
             for pair in dimensions
             for bound in pair
         ):
             return None
+
         return dimensions
 
-    def obstacle(self, name: str) -> str | None:
+    def find_obstacle(self, name: str) -> str | None:
         """
-        Why a private array cannot get a dimension for the loops it is private
-        to; None where it can.
+        Find why a private array cannot get a dimension for the loops it is
+        private to.
+
+        Returns the reason as the array's record gives it, or None where the
+        array can get the dimensions.
         """
         mine = [loop for loop, marked in self.loops if name in marked]
         if self.used[name] != sum(
             self.mentions[id(loop)][name] for loop in mine
         ):
             return "it is used outside the loops that make it private"
+
         if name in self.inner:
             return "an internal procedure names it"
+
         if self.specified[name] != 1:
             return "another declaration names it"
-        if len({len(Loop(loop).chain()) for loop in mine}) != 1:
+
+        if len({len(Loop(loop).list_chain()) for loop in mine}) != 1:
             return "its loops do not stand as deep in one another everywhere"
+
         for loop in mine:
-            for level in Loop(loop).chain():
+            for level in Loop(loop).list_chain():
                 limits = level.limits
                 if level.counter is None or (
-                    len(limits) == 3 and normalized(limits[2]) != "1"
+                    len(limits) == 3 and normalize(limits[2]) != "1"
                 ):
                     return "a loop around it does not count by one"
-                if not _own_line(self.lines, level.statement) or not _own_line(
-                    self.lines, level.end
-                ):
+
+                if not _has_own_line(
+                    self.lines, level.statement
+                ) or not _has_own_line(self.lines, level.end):
                     return "a loop around it does not open and close on lines of their own"
+
                 if {
-                    item for bound in limits for item in names_in(bound)
-                } & self.within(loop):
+                    item for bound in limits for item in list_names_in(bound)
+                } & self.collect_changed_within(loop):
                     return "the bounds of a loop around it change while the loops run"
+
             if any(
                 kind_of(item) in {"Exit_Stmt", "Cycle_Stmt"}
                 and item.items[1] is not None
@@ -457,15 +531,20 @@ class _Private:
         return None
 
 
-def _declared_bounds(
+def _write_declared_bounds(
     private: _Private, chosen: Mapping[str, list[_Dimension]], numbers: Numbered
 ) -> tuple[dict[str, list[str]], dict[str, str]]:
     """
-    The bounds each chosen array is allocated with, and the variables that take
-    the bounds which may change.
+    Write the bounds that each chosen array is allocated with.
 
-    The bounds an array is declared with are those of the call's start: a
-    value that the procedure or what it calls may change is taken then.
+    Returns them by the array's name, one text such as ``0:n`` for each
+    dimension, and the variables that take the bounds which may change, by the
+    text of the bound.
+
+    The bounds an array is declared with are those of the call's start.
+    A bound whose value the procedure or what it calls may change is taken
+    then, into a variable such as ``fort_prvb1`` that the allocation names in
+    its place.
     """
     taken: dict[str, str] = {}
     bounds: dict[str, list[str]] = {}
@@ -474,43 +553,50 @@ def _declared_bounds(
         for dimension in dimensions:
             pair: list[str] = []
             for bound in dimension:
-                if not _stable(
+                if not _is_stable(
                     bound, private.names, private.own, private.changed
                 ):
                     if bound not in taken:
-                        taken[bound] = numbers.fresh()
+                        taken[bound] = numbers.take_name()
                     bound = taken[bound]
                 pair.append(bound)
             bounds[name].append(":".join(pair))
     return bounds, taken
 
 
-def _redeclared(
+def _redeclare(
     private: _Private, chosen: Mapping[str, list[_Dimension]]
 ) -> list[Edit]:
     """
-    The edits that declare the chosen arrays allocatable, with a dimension more
-    for each loop that carries them.
+    Build the edits that declare the chosen arrays allocatable.
+
+    Each array gets a dimension more for each loop that carries it: under one
+    loop, ``real :: line(0:n)`` becomes ``REAL, allocatable :: line(:, :)``.
+    What a declaration declares besides the chosen arrays stays in a statement
+    of its own.
     """
     edits: list[Edit] = []
-    for declaration in type_declarations(private.scope.node):
+    for declaration in list_type_declarations(private.scope.node):
         others, mine = declaration.split(chosen)
         if not mine:
             continue
-        first, last = line_span(declaration.statement)
-        indent = indent_of(private.lines[first - 1])
+
+        first, last = read_line_span(declaration.statement)
+        indent = read_indent(private.lines[first - 1])
         replacement = (
-            wrapped(declaration.text(others), indent) if others else []
+            wrap_statement(declaration.write_statement(others), indent)
+            if others
+            else []
         )
         for entity in mine:
             name = str(entity.items[0])
             rank = len(chosen[name.lower()]) + next(
-                len(Loop(loop).chain())
+                len(Loop(loop).list_chain())
                 for loop, marked in private.loops
                 if name.lower() in marked
             )
             replacement.append(
-                declaration.written(
+                declaration.write_line(
                     indent,
                     [f"{name}({', '.join([':'] * rank)})"],
                     ["allocatable"],
@@ -531,22 +617,32 @@ class _Layout(Exception):
 _DIMENSION = re.compile(r",\s*(\d+)\s*\)")
 
 
-def _layouts(
+def _choose_layouts(
     loop: Base, ranks: Mapping[str, int], controls: Sequence[str]
 ) -> dict[str, list[str | None]]:
     """
-    Where the dimensions of each private array of a loop stand: a loop's
-    variable, or None for one of its own.
+    Choose where the dimensions of each private array of a loop stand.
 
-    The loops' dimensions follow the array's own, unless the statements that
-    use an array whole name sections of other arrays that all hold one
-    element for each of its own, at one place among the variables of the
-    loops: the array is then laid out like those.
+    ``ranks`` are the ranks that the arrays are declared with, by their names,
+    and ``controls`` the variables of the loops that carry them.
+    A layout has an entry for each dimension of the expanded array: a loop's
+    variable, or None for one of the array's own.
+
+    The loops' dimensions follow the array's own, as in ``[None, "j"]``, unless
+    the statements that use an array whole name sections of other arrays
+    that all hold one element for each of its own, at one place among the
+    variables of the loops.
+    The array is then laid out like those: ``line = u(j, :)`` gives ``line``
+    the layout ``["j", None]``.
     """
+    # The layouts that the sections of other arrays ask for, by the number of
+    # dimensions they run over.
     found: dict[int, set[tuple[str | None, ...]]] = {}
     for statement in walk(loop):
         if kind_of(statement) != "Assignment_Stmt":
             continue
+
+        # The ranks of the private arrays that the statement uses whole.
         whole = {
             ranks[str(item).lower()]
             for item in walk(statement)
@@ -563,16 +659,18 @@ def _layouts(
                 or str(part.items[0]).lower() in ranks
             ):
                 continue
-            subscripts = subscripts_of(part)
+
+            subscripts = list_subscripts(part)
             if not any(
                 kind_of(item) == "Subscript_Triplet" for item in subscripts
             ):
                 continue
+
             layout = tuple(
                 None
                 if kind_of(item) == "Subscript_Triplet"
-                and normalized(item) == ":"
-                else normalized(item)
+                and normalize(item) == ":"
+                else normalize(item)
                 for item in subscripts
             )
             named = [entry for entry in layout if entry is not None]
@@ -589,38 +687,47 @@ def _layouts(
     }
 
 
-def _subscripted(
+def _add_loop_subscripts(
     code: Code, name: str, layout: Sequence[str | None], procedure: str
 ) -> None:
     """
     Give every use of an array in ``code`` the subscripts of the loops that
     carry it, where ``layout`` has them.
 
+    With the layout ``[None, "j"]``, ``line(i-1)`` becomes ``line(i-1, j)``,
+    the whole array ``line`` becomes ``line(:, j)`` and ``size(line)`` becomes
+    ``size(line, 1)``.
+    Under another layout an inquiry such as ``ubound(line, 1)`` gets the
+    number that the dimension has in the expanded array.
+
     Raises ``_Layout`` where a use cannot be written with them among the array's
-    own.
+    own, and ``_Refused`` for the array of ``procedure`` where a line ends
+    between its name and its subscripts.
     """
     own = [place for place, entry in enumerate(layout) if entry is None]
 
     # The loops' dimensions after the array's own are added to what is there.
     appended = own == list(range(len(own)))
     suffix = ", ".join(entry for entry in layout if entry is not None)
-    for match in name_pattern(name).finditer(code.masked):
-        following = code.after(match.end())
-        inquiry = called_before(code.masked, match.start())
+    for match in compile_name_pattern(name).finditer(code.masked):
+        following = code.skip_blanks(match.end())
+        inquiry = find_called_before(code.masked, match.start())
         if code.masked[following : following + 1] == "(":
-            closing = code.closing(following)
+            closing = code.find_closing(following)
             if appended:
                 code.change(closing, closing, ", " + suffix)
                 continue
+
             inside = code.text[following + 1 : closing]
             parts = [
                 inside[first:last].strip()
-                for first, last in top_level_parts(
+                for first, last in find_top_level_parts(
                     code.masked[following + 1 : closing], ","
                 )
             ]
             if "\n" in inside or len(parts) != len(own):
                 raise _Layout
+
             given = iter(parts)
             code.change(
                 following + 1,
@@ -636,11 +743,13 @@ def _subscripted(
             if appended:
                 # The bounds of its own dimensions are what they were.
                 continue
+
             dimension = _DIMENSION.match(code.masked, following)
             if dimension is None or not 1 <= int(dimension.group(1)) <= len(
                 own
             ):
                 raise _Layout
+
             code.change(
                 dimension.start(1),
                 dimension.end(1),
@@ -668,52 +777,78 @@ def _subscripted(
             )
 
 
+class _Extended(NamedTuple):
+    """A source whose private arrays got their dimensions, see ``_extend``."""
+
+    text: str
+
+    # What was done to each procedure that has expanded arrays, by its
+    # qualified name, such as ``lines::smooth``.
+    plans: dict[str, _Plan]
+
+    # A record for each expanded array and each loop nest that carries it.
+    records: list[PrivateArrayRecord]
+
+
 def _extend(
     text: str,
     selected: Selected,
     modules: Modules,
     refused: dict[str, dict[str, str]],
-) -> tuple[str, dict[str, _Plan], list[PrivateArrayRecord]]:
+) -> _Extended:
     """
     Give the private arrays of run-time size their further dimensions and their
     allocations.
 
-    An array that cannot get them is noted in ``refused`` with the reason.
+    An array that cannot get them is noted in ``refused`` with the reason, by
+    the qualified name of its procedure and its own name.
+    An array that is noted there already is left as it is.
     """
     rewrite = Rewrite(text, selected)
     lines, edits = rewrite.lines, rewrite.edits
     plans: dict[str, _Plan] = {}
     records: list[PrivateArrayRecord] = []
     numbers = Numbered(Prefix.PRIVATE_BOUND)
-    for scope, execution in rewrite.procedures():
-        marked_loops = list(_marked_loops(execution.content, lines))
+    for scope, execution in rewrite.list_procedures():
+        marked_loops = list(_list_marked_loops(execution.content, lines))
         if not marked_loops:
             continue
+
+        # Choose the arrays that can get the dimensions.
         private = _Private(scope, execution, lines, marked_loops, modules)
         chosen: dict[str, list[_Dimension]] = {}
         for name in sorted(
             {name for _loop, marked in private.loops for name in marked}
         ):
-            dimensions = private.dimensions(name)
+            dimensions = private.find_dimensions(name)
             if dimensions is None or name in refused.get(scope.qualified, {}):
                 continue
-            reason = private.obstacle(name)
+
+            reason = private.find_obstacle(name)
             if reason is not None:
                 refused.setdefault(scope.qualified, {})[name] = reason
                 continue
+
             chosen[name] = dimensions
+
         if not chosen:
             continue
+
         plan = plans[scope.qualified] = _Plan(
             {
                 name: private.own[name].dtype.lower().startswith("logical")
                 for name in chosen
             }
         )
-        margin = heading_margin(scope.node, lines)
-        declared_bounds, taken = _declared_bounds(private, chosen, numbers)
+
+        # A bound that may change is taken into a variable before the first
+        # statement of the procedure, as in ``fort_prvb1 = nmod``.
+        margin = read_heading_margin(scope.node, lines)
+        declared_bounds, taken = _write_declared_bounds(
+            private, chosen, numbers
+        )
         if taken:
-            first = line_span(
+            first = read_line_span(
                 next(
                     item
                     for item in execution.content
@@ -721,7 +856,7 @@ def _extend(
                 )
             )[0]
             edits.append(
-                Edit.before(
+                Edit.insert_before(
                     first,
                     [
                         f"{margin}{name} = {bound}\n"
@@ -735,28 +870,35 @@ def _extend(
                 margin,
                 wrap=True,
             )
-        edits += _redeclared(private, chosen)
+
+        edits += _redeclare(private, chosen)
         for loop, marked in private.loops:
             mine = sorted(name for name in chosen if name in marked)
             if not mine:
                 continue
-            chain = Loop(loop).chain()
+
+            chain = Loop(loop).list_chain()
             controls = [level for level in chain if level.counter is not None]
             plan.depths.append(len(chain))
-            first, last = line_span(loop)
-            indent = indent_of(lines[first - 1])
+            first, last = read_line_span(loop)
+            indent = read_indent(lines[first - 1])
+
+            # The dimension that each loop gives the arrays, by the loop's
+            # variable: ``1:m`` for ``do j = 1, m``.
             carried = {
                 str(
                     level.variable
-                ): f"{spaced(level.limits[0])}:{spaced(level.limits[1])}"
+                ): f"{collapse_blanks(level.limits[0])}:{collapse_blanks(level.limits[1])}"
                 for level in controls
             }
             ranks = {name: len(chosen[name]) for name in mine}
-            layouts = _layouts(loop, ranks, list(carried))
+            layouts = _choose_layouts(loop, ranks, list(carried))
             try:
                 code = Code(lines[first - 1 : last])
                 for name in mine:
-                    _subscripted(code, name, layouts[name], scope.qualified)
+                    _add_loop_subscripts(
+                        code, name, layouts[name], scope.qualified
+                    )
             except _Layout:
                 # The loops' dimensions go after the arrays' own, where every
                 # use can take them.
@@ -766,19 +908,34 @@ def _extend(
                 }
                 code = Code(lines[first - 1 : last])
                 for name in mine:
-                    _subscripted(code, name, layouts[name], scope.qualified)
-            rewritten = code.lines()
+                    _add_loop_subscripts(
+                        code, name, layouts[name], scope.qualified
+                    )
+
+            # The comment of the loop no longer names the expanded arrays, and
+            # it names the variables of the loops that carry them.
+            rewritten = code.write_lines()
             kept = sorted(
                 (private.named[id(loop)] - set(mine))
                 | {str(level.variable) for level in controls}
             )
             rewritten[0] = PRIVATE_MARKER.sub(
-                lambda _match, kept=kept: private_marker(kept), rewritten[0]
+                lambda _match, kept=kept: write_private_marker(kept),
+                rewritten[0],
             )
+
+            # The loop stands between the allocations of its arrays and their
+            # deallocations:
+            #
+            #     allocate(line(0:n, 1:m))
+            #     do j = 1, m  !$fort private(i, j)
+            #       ...
+            #     end do
+            #     deallocate(line)
             allocations: list[str] = []
             for name in mine:
                 bounds = iter(declared_bounds[name])
-                allocations += wrapped(
+                allocations += wrap_statement(
                     "allocate({}({}))".format(
                         name,
                         ", ".join(
@@ -809,17 +966,19 @@ def _extend(
                 }
                 for name in mine
             ]
-    return rewrite.result(), plans, records
+    return _Extended(rewrite.write_result(), plans, records)
 
 
-def _nests(execution: Base, plan: _Plan, lines: Sequence[str]) -> list[Base]:
+def _list_nests(
+    execution: Base, plan: _Plan, lines: Sequence[str]
+) -> list[Base]:
     """
-    The loops that the arrays of a plan were expanded over, in the order of the
-    source.
+    List the loops that the arrays of a plan were expanded over, in the order of
+    the source.
     """
     return [
         loop
-        for loop, _marked_names in _marked_loops(execution.content, lines)
+        for loop, _marked_names in _list_marked_loops(execution.content, lines)
         if any(
             kind_of(item) == "Name" and str(item).lower() in plan.arrays
             for item in walk(loop)
@@ -827,18 +986,26 @@ def _nests(execution: Base, plan: _Plan, lines: Sequence[str]) -> list[Base]:
     ]
 
 
-def _lowered(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
+def _lower_array_assignments(
+    text: str, plans: dict[str, _Plan], modules: Modules
+) -> str:
     """
     Write the array assignments that name an expanded array as their loops.
+
+    ``line(:, j) = u(0:n, j)`` becomes a loop over ``fort_prv1_1`` (see
+    ``write_loop_nest``).
+    An assignment that cannot become its loops stays as it is.
     """
-    rewrite = Rewrite(text, Selected.of(plans))
+    rewrite = Rewrite(text, Selected.make(plans))
     lines, edits = rewrite.lines, rewrite.edits
     numbers = Numbered(Prefix.PRIVATE_NEST)
-    for scope, execution in rewrite.procedures():
+    for scope, execution in rewrite.list_procedures():
         plan = plans[scope.qualified]
         names = Names(scope, modules)
         added: list[str] = []
-        for loop in _nests(execution, plan, lines):
+        for loop in _list_nests(execution, plan, lines):
+            # The assignments that are the action of a one-line IF, by their
+            # ids: those are taken with their IF.
             conditional = {
                 id(item.items[1])
                 for item in walk(loop)
@@ -857,19 +1024,22 @@ def _lowered(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
                     condition, statement = None, node
                 else:
                     continue
+
                 if not any(
                     kind_of(item) == "Name" and str(item).lower() in plan.arrays
                     for item in walk(statement)
                 ):
                     continue
-                first, last = line_span(node)
+
+                first, last = read_line_span(node)
                 if getattr(
                     node.item, "label", None
                 ) is not None or shares_lines(lines[first - 1 : last]):
                     continue
-                indent = indent_of(lines[first - 1])
+
+                indent = read_indent(lines[first - 1])
                 try:
-                    made = loop_nest(
+                    made = write_loop_nest(
                         statement,
                         names,
                         numbers.next,
@@ -878,35 +1048,51 @@ def _lowered(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
                     )
                 except Unchanged:
                     continue
+
                 if made is None:
                     continue
+
+                # A one-line IF keeps its condition around the nest.
                 numbers.take()
                 nest, variables = made.lines, made.variables
                 if condition is not None:
                     nest = [
-                        *wrapped(f"if ({condition}) then", indent),
+                        *wrap_statement(f"if ({condition}) then", indent),
                         *nest,
                         indent + "end if\n",
                     ]
+
                 edits.append(Edit(first, last, nest))
                 added += variables
+
         rewrite.declare(
             scope.node,
             [f"integer :: {', '.join(added)}"] if added else [],
             wrap=True,
         )
-    return rewrite.result()
+    return rewrite.write_result()
 
 
-def _integers(text: str, plans: dict[str, _Plan]) -> str:
-    """Keep the expanded LOGICAL arrays as INTEGER ones and zeros."""
+def _keep_logicals_as_integers(text: str, plans: dict[str, _Plan]) -> str:
+    """
+    Keep the expanded LOGICAL arrays as INTEGER ones and zeros.
+
+    The array is declared ``integer, allocatable``.
+    An element that is assigned gets one or zero, as in
+    ``on(i, j) = merge(1, 0, u(i, j) > 0)``, and one that is read holds where it
+    is not zero, as in ``if ((on(i - 1, j) /= 0)) u(i, j) = 0``.
+
+    Raises ``_Refused`` for an array that is used other than by its elements,
+    or of which an element is handed to a procedure.
+    """
     if not any(
         logical for plan in plans.values() for logical in plan.arrays.values()
     ):
         return text
-    rewrite = Rewrite(text, Selected.of(plans))
+
+    rewrite = Rewrite(text, Selected.make(plans))
     lines, edits = rewrite.lines, rewrite.edits
-    for scope, execution in rewrite.procedures():
+    for scope, execution in rewrite.list_procedures():
         logical = {
             name
             for name, is_logical in plans[scope.qualified].arrays.items()
@@ -914,29 +1100,35 @@ def _integers(text: str, plans: dict[str, _Plan]) -> str:
         }
         if not logical:
             continue
-        for declaration in type_declarations(scope.node):
+
+        for declaration in list_type_declarations(scope.node):
             if declaration.split(logical)[1]:
-                first, last = line_span(declaration.statement)
+                first, last = read_line_span(declaration.statement)
                 entities = ", ".join(map(str, declaration.entities))
                 edits.append(
                     Edit(
                         first,
                         last,
                         [
-                            f"{indent_of(lines[first - 1])}integer, allocatable :: {entities}\n"
+                            f"{read_indent(lines[first - 1])}integer, allocatable :: {entities}\n"
                         ],
                     )
                 )
-        for loop in _nests(execution, plans[scope.qualified], lines):
+
+        for loop in _list_nests(execution, plans[scope.qualified], lines):
+            # The names that stand for an element: the array's name in
+            # ``on(i, j)``, by its id.
             elements = {
                 id(item.items[0])
                 for item in walk(loop)
                 if kind_of(item) == "Part_Ref"
                 and not any(
                     kind_of(subscript) == "Subscript_Triplet"
-                    for subscript in subscripts_of(item)
+                    for subscript in list_subscripts(item)
                 )
             }
+
+            # The names in CALL statements, by their ids.
             handed = {
                 id(name)
                 for call in walk(loop)
@@ -965,50 +1157,69 @@ def _integers(text: str, plans: dict[str, _Plan]) -> str:
                             name,
                             "the LOGICAL array is used other than by its elements",
                         )
+
                     if id(item) in handed:
                         raise _Refused(
                             scope.qualified,
                             name,
                             "an element of the LOGICAL array is handed to a procedure",
                         )
-            first, last = line_span(loop)
+
+            first, last = read_line_span(loop)
             code = Code(lines[first - 1 : last])
-            for match in name_pattern(sorted(logical), r"\s*\(").finditer(
-                code.masked
-            ):
-                closing = code.closing(match.end() - 1)
-                following = code.after(closing + 1)
+            for match in compile_name_pattern(
+                sorted(logical), r"\s*\("
+            ).finditer(code.masked):
+                closing = code.find_closing(match.end() - 1)
+                following = code.skip_blanks(closing + 1)
                 if (
                     code.masked[following : following + 1] == "="
                     and code.masked[following + 1 : following + 2] != "="
                 ):
                     # An assignment to the element: what it is given becomes one
                     # or zero.
-                    value = code.after(following + 1)
+                    value = code.skip_blanks(following + 1)
                     code.change(value, value, "merge(1, 0, ", 0)
-                    code.change(end := code.statement_end(value), end, ")", 2)
+                    code.change(
+                        end := code.find_statement_end(value), end, ")", 2
+                    )
                 else:
+                    # A read of the element: it holds where it is not zero.
                     code.change(match.start(), match.start(), "(", 1)
                     code.change(closing + 1, closing + 1, " /= 0)", 1)
-            edits.append(Edit(first, last, code.lines()))
-    return rewrite.result()
+            edits.append(Edit(first, last, code.write_lines()))
+    return rewrite.write_result()
 
 
 class _Uses:
     """
-    What one statement of a loop's body names: scalars it sets, loop variables,
-    free names, and array elements.
+    What one statement of a loop's body names.
+
+    Making one raises ``Unchanged`` for a statement that holds more than
+    loops that count, conditions, and assignments of variables and elements
+    without function calls.
     """
 
     def __init__(self, statement: Base, names: Names):
+        # The scalars that the statement assigns.
         self.assigned: set[str] = set()
+
+        # The variables of the loops in the statement.
         self.counted: set[str] = set()
+
+        # The scalars that it names outside the loops that count them, those
+        # that it assigns among them.
         self.free: set[str] = set()
+
+        # The arrays that it assigns, whole or by element.
         self.written: set[str] = set()
 
         # Each reference of an array: its subscripts' texts, or None for a use
         # of the whole array.
         self.references: dict[str, list[list[str] | None]] = {}
+
+        # Whether an EXIT or CYCLE may leave the statement: one that stands in
+        # no loop of the statement, or one that names a loop.
         self.leaves = False
         self.names = names
         self._visit(statement, frozenset(), False)
@@ -1016,29 +1227,40 @@ class _Uses:
     def _visit(
         self, node: object, bound: frozenset[str], counted: bool
     ) -> None:
+        """
+        Note what ``node`` and the nodes below it name.
+
+        ``bound`` are the variables of the statement's loops around the node,
+        and ``counted`` says whether there is such a loop.
+        """
         kind = kind_of(node)
         if node is None or isinstance(node, str):
             return
+
         if isinstance(node, (list, tuple)):
             for item in node:
                 self._visit(item, bound, counted)
             return
+
         if (
             getattr(node, "item", None) is not None
             and kind not in _PLAIN
             and kind != "Comment"
         ):
             raise Unchanged("a statement of another kind")
+
         if kind == "Comment":
             return
+
         if kind == LOOP:
             loop = Loop(node)
             if loop.variable is None:
                 raise Unchanged("a loop that does not count")
+
             for item in loop.limits:
                 self._visit(item, bound, counted)
             self.counted.add(loop.variable)
-            for item in loop.body():
+            for item in loop.list_body():
                 self._visit(item, bound | {loop.variable}, True)
         elif kind in {"Exit_Stmt", "Cycle_Stmt"}:
             self.leaves |= not counted or node.items[1] is not None
@@ -1046,13 +1268,13 @@ class _Uses:
             target = node.items[0]
             if kind_of(target) == "Name":
                 name = str(target).lower()
-                if self.names.rank(name):
+                if self.names.read_rank(name):
                     self.written.add(name)
                     self.references.setdefault(name, []).append(None)
                 else:
                     self.assigned.add(name)
                     self.free.add(name)
-            elif kind_of(target) == "Part_Ref" and self.names.rank(
+            elif kind_of(target) == "Part_Ref" and self.names.read_rank(
                 str(target.items[0])
             ):
                 self.written.add(str(target.items[0]).lower())
@@ -1061,19 +1283,21 @@ class _Uses:
                 raise Unchanged(
                     "an assignment to more than a variable or an element"
                 )
+
             self._visit(node.items[2], bound, counted)
         elif kind == "Name":
             name = str(node).lower()
-            if self.names.rank(name):
+            if self.names.read_rank(name):
                 self.references.setdefault(name, []).append(None)
             elif name not in bound:
                 self.free.add(name)
         elif kind == "Part_Ref":
             name = str(node.items[0]).lower()
-            if not self.names.rank(name):
+            if not self.names.read_rank(name):
                 raise Unchanged("a function is called")
+
             self.references.setdefault(name, []).append(
-                [normalized(item) for item in subscripts_of(node)]
+                [normalize(item) for item in list_subscripts(node)]
             )
             self._visit(node.items[1], bound, counted)
         elif (
@@ -1107,14 +1331,24 @@ class _Uses:
             )
 
 
-def _together(first: _Uses, second: _Uses, carried: Sequence[str]) -> bool:
+def _must_stay_together(
+    first: _Uses, second: _Uses, carried: Sequence[str]
+) -> bool:
     """
-    Whether two statements of a body must stay in one run of the loops around
-    them.
+    Check whether two statements must stay in one run of the loops around them.
+
+    They must where one gives a scalar a value that the other names, and where
+    both name an array that one of them assigns, unless every reference names
+    an element of the same iteration.
+    ``carried`` are the variables of the loops.
     """
-    scalars = lambda uses: uses.assigned | uses.counted  # noqa: E731
-    if scalars(first) & second.free or scalars(second) & first.free:
+    list_given_scalars = lambda uses: uses.assigned | uses.counted  # noqa: E731
+    if (
+        list_given_scalars(first) & second.free
+        or list_given_scalars(second) & first.free
+    ):
         return True
+
     for name in (
         (first.written | second.written)
         & first.references.keys()
@@ -1141,13 +1375,14 @@ def _together(first: _Uses, second: _Uses, carried: Sequence[str]) -> bool:
     return False
 
 
-def _invariant(node: object, names: Names, changed: Collection[str]) -> bool:
+def _is_invariant(node: object, names: Names, changed: Collection[str]) -> bool:
     """
-    Whether a condition has one value while a nest runs: scalars the nest gives
-    no value, and constants.
+    Check whether a condition has one value while a nest runs.
 
-    Whether an optional argument is there is such a value too. An element
-    of an array or a function may give another in each iteration.
+    It has where it names constants and scalars that the nest gives no value;
+    ``changed`` are the names that it may give one.
+    Whether an optional argument is there is such a value too.
+    An element of an array or a function may give another in each iteration.
     """
     kind = kind_of(node)
     if (
@@ -1157,17 +1392,22 @@ def _invariant(node: object, names: Names, changed: Collection[str]) -> bool:
         or kind.startswith("Signed_")
     ):
         return True
+
     if isinstance(node, (list, tuple)):
-        return all(_invariant(item, names, changed) for item in node)
+        return all(_is_invariant(item, names, changed) for item in node)
+
     if kind == "Name":
         try:
             return (
-                not names.rank(str(node)) and str(node).lower() not in changed
+                not names.read_rank(str(node))
+                and str(node).lower() not in changed
             )
         except Unchanged:
             return False
+
     if kind == "Intrinsic_Function_Reference":
         return str(node.items[0]).lower() == "present"
+
     if kind in {
         "Part_Ref",
         "Data_Ref",
@@ -1176,38 +1416,44 @@ def _invariant(node: object, names: Names, changed: Collection[str]) -> bool:
         "Array_Constructor",
     }:
         return False
-    return _invariant(getattr(node, "items", ()), names, changed)
+
+    return _is_invariant(getattr(node, "items", ()), names, changed)
 
 
 class _Guard(NamedTuple):
-    """
-    An IF construct of one branch: its condition, and the lines of its IF and
-    its END IF statement.
-    """
+    """An IF construct of one branch."""
 
     condition: Base
+
+    # The numbers of the lines of its IF and its END IF statement, from one.
     opens: int
     closes: int
 
 
-def _condition(statement: Base, lines: Sequence[str]) -> _Guard | None:
+def _find_guard(statement: Base, lines: Sequence[str]) -> _Guard | None:
     """
-    The IF construct of one branch that a statement is, where its IF and END IF
-    stand on lines of their own.
+    Find the IF construct of one branch that a statement is.
+
+    Returns None for any other statement, and for a construct whose IF and
+    END IF do not stand on lines of their own.
     """
     if kind_of(statement) != "If_Construct":
         return None
+
     parts = [item for item in statement.content if kind_of(item) != "Comment"]
     if (
         kind_of(parts[0]) != "If_Then_Stmt"
         or kind_of(parts[-1]) != "End_If_Stmt"
         or any(kind_of(item) in {"Else_If_Stmt", "Else_Stmt"} for item in parts)
-        or not _own_line(lines, parts[0])
-        or not _own_line(lines, parts[-1])
+        or not _has_own_line(lines, parts[0])
+        or not _has_own_line(lines, parts[-1])
     ):
         return None
+
     return _Guard(
-        parts[0].items[0], line_span(parts[0])[0], line_span(parts[-1])[0]
+        parts[0].items[0],
+        read_line_span(parts[0])[0],
+        read_line_span(parts[-1])[0],
     )
 
 
@@ -1218,38 +1464,44 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
 
     A statement that then stands alone in the loops under a condition that
     stays the same while they run takes the condition outside them.
+    The module's docstring shows both.
     """
-    rewrite = Rewrite(text, Selected.of(plans))
+    rewrite = Rewrite(text, Selected.make(plans))
     lines, edits = rewrite.lines, rewrite.edits
-    for scope, execution in rewrite.procedures():
+    for scope, execution in rewrite.list_procedures():
         plan = plans[scope.qualified]
         names = Names(scope, modules)
         for loop, depth in zip(
-            _nests(execution, plan, lines), plan.depths, strict=True
+            _list_nests(execution, plan, lines), plan.depths, strict=True
         ):
-            chain = Loop(loop).chain(depth)
-            statements = chain[-1].body()
+            chain = Loop(loop).list_chain(depth)
+            statements = chain[-1].list_body()
             carried = [
                 level.variable for level in chain if level.variable is not None
             ]
             if not statements:
                 continue
+
             try:
                 uses = [_Uses(statement, names) for statement in statements]
             except Unchanged:
                 continue
+
             if any(
                 item.leaves or (item.assigned | item.counted) & set(carried)
                 for item in uses
             ):
                 continue
+
+            # The loops are cut before a statement unless two statements that
+            # must stay together stand on the two sides of the cut.
             cut = [True] * len(statements)
             for one in range(len(statements)):
                 for other in range(one + 1, len(statements)):
-                    if _together(uses[one], uses[other], carried):
+                    if _must_stay_together(uses[one], uses[other], carried):
                         cut[one + 1 : other + 1] = [False] * (other - one)
             starts = [index for index in range(len(statements)) if cut[index]]
-            changed = _changed((loop,), names)
+            changed = _collect_changed_names((loop,), names)
 
             # The statements that stand alone under a condition the loops do not
             # change.
@@ -1262,18 +1514,19 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
                     else len(statements)
                 )
                 == start + 1
-                and (found := _condition(statements[start], lines)) is not None
-                and _invariant(found.condition, names, changed)
+                and (found := _find_guard(statements[start], lines)) is not None
+                and _is_invariant(found.condition, names, changed)
             }
             if len(starts) < 2 and not outside:
                 continue
-            openings = [line_span(level.statement)[0] for level in chain]
-            closings = [line_span(level.end)[0] for level in chain]
-            first, last = line_span(loop)
+
+            openings = [read_line_span(level.statement)[0] for level in chain]
+            closings = [read_line_span(level.end)[0] for level in chain]
+            first, last = read_line_span(loop)
 
             # What stands between the loops' opening lines stays with the first
             # run, what stands before their closing lines with the last.
-            head = lines[first - 1 : line_span(statements[0])[0] - 1]
+            head = lines[first - 1 : read_line_span(statements[0])[0] - 1]
             tail = lines[closings[-1] - 1 : last]
             bare_head = [lines[line - 1] for line in openings]
             bare_tail = [lines[line - 1] for line in reversed(closings)]
@@ -1287,50 +1540,56 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
 
                 # Comments ahead of a statement go with it.
                 begin = (
-                    line_span(statements[start - 1])[1] + 1
+                    read_line_span(statements[start - 1])[1] + 1
                     if position
-                    else line_span(statements[0])[0]
+                    else read_line_span(statements[0])[0]
                 )
                 end = (
-                    line_span(statements[stop - 1])[1]
+                    read_line_span(statements[stop - 1])[1]
                     if stop < len(statements)
                     else closings[-1] - 1
                 )
                 opening = head if position == 0 else bare_head
                 closing = tail if stop == len(statements) else bare_tail
                 if start in outside:
-                    _found, then, endif = outside[start]
+                    # The loops open after the IF line and close before the
+                    # END IF line.
+                    guard = outside[start]
                     replacement += (
-                        lines[begin - 1 : then]
+                        lines[begin - 1 : guard.opens]
                         + opening
-                        + lines[then : endif - 1]
+                        + lines[guard.opens : guard.closes - 1]
                         + closing
-                        + lines[endif - 1 : end]
+                        + lines[guard.closes - 1 : end]
                     )
                 else:
                     replacement += opening + lines[begin - 1 : end] + closing
             edits.append(Edit(first, last, replacement))
-    return rewrite.result()
+    return rewrite.write_result()
 
 
 def expand_private_arrays(
     text: str, procedures: Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[PrivateArrayRecord]]:
     """
-    Expand the private arrays of run-time size in the selected procedures of one
-    source.
+    Expand the private arrays of run-time size in one source.
 
-    ``procedures`` are ``module::name`` values or globs, as in a selection;
+    Only the selected procedures are looked at: ``procedures`` are
+    ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources, where names
-    that reach a procedure through USE statements are declared. Returns the
-    new text and the records of its arrays: ``procedure`` and ``array``, and
-    either, for each loop nest, the nest's ``line`` with ``expanded`` and the
-    number of ``loops`` it was expanded over, or the ``reason`` the array
-    stays as it is.
+    that reach a procedure through USE statements are declared.
+
+    Returns the new text and the records of its arrays: ``procedure`` and
+    ``array``, and either, for each loop nest, the nest's ``line`` with
+    ``expanded`` and the number of ``loops`` it was expanded over, or the
+    ``reason`` the array stays as it is.
     """
-    selected = Selected.of(procedures)
+    selected = Selected.make(procedures)
     if PRIVATE_MARKER.search(text) is None or not selected.may_hold(text):
         return text, []
+
+    # An array that a later step refuses is left out, and the source is
+    # rewritten from the start without it.
     modules = Modules(text, sources)
     refused: dict[str, dict[str, str]] = {}
     while True:
@@ -1338,7 +1597,10 @@ def expand_private_arrays(
             extended, plans, records = _extend(text, selected, modules, refused)
             if plans:
                 extended = _split(
-                    _integers(_lowered(extended, plans, modules), plans),
+                    _keep_logicals_as_integers(
+                        _lower_array_assignments(extended, plans, modules),
+                        plans,
+                    ),
                     plans,
                     modules,
                 )
@@ -1347,6 +1609,7 @@ def expand_private_arrays(
             refused.setdefault(refusal.procedure, {})[refusal.array] = (
                 refusal.reason
             )
+
     kept: list[PrivateArrayRecord] = [
         {"procedure": procedure, "array": array, "reason": reason}
         for procedure, arrays in sorted(refused.items())

@@ -2,8 +2,9 @@
 Build an application described in TOML for the resident GPU path, with its
 native control.
 
-    python -m compiler.resident benchmarks/elmm/master.toml --input elmm=PATH ... --output DIR \\
-        --fortran gfortran [--variant sp] [--prepare-only] --cxx g++ --nvcc nvcc --architecture 86
+    python -m compiler.resident benchmarks/elmm/master.toml \\
+        --input elmm=PATH ... --output DIR --fortran gfortran [--variant sp] \\
+        [--prepare-only] --cxx g++ --nvcc nvcc --architecture 86
 
 See ``compiler.resident.application`` for the description.
 """
@@ -55,6 +56,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     # A string keeps "./g++" apart from "g++", which Path would make one name.
     path_help = "A path, or a name to look up on PATH"
     parser.add_argument("--fortran", required=True, help=path_help)
+
     parser.add_argument(
         "--prepare-only",
         action="store_true",
@@ -88,16 +90,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="FMA contraction and fast CUDA division and square root instead of strict options, "
         "and the native build with the options of the description's [build.native]",
     )
+
     args = parser.parse_args(argv)
     try:
         if args.jobs < 1:
             raise ValueError("Jobs must be positive")
+
         if args.prepare_only and args.build_prepared:
             raise ValueError("Choose preparation or building prepared sources")
+
         if args.compare is not None and args.build_prepared:
             raise ValueError(
                 "Only a preparation is compared with an earlier one"
             )
+
         if not args.prepare_only:
             if None in (args.cxx, args.nvcc, args.architecture):
                 raise ValueError(
@@ -108,22 +114,28 @@ def main(argv: Sequence[str] | None = None) -> None:
             # CMake is given them.
             for tool in (args.fortran, args.cxx, args.nvcc):
                 find_compiler_path(tool)
+
+        # The source trees that the description names, each by its name.
         given: dict[str, Path] = {}
         for item in args.input:
             name, separator, path = item.partition("=")
             if not separator or not name or not path:
                 raise ValueError("An input is NAME=PATH: " + item)
+
             given[name] = Path(path)
+
         application = load(args.application)
         if not args.prepare_only:
             # Before preparing, like the compilers.
             check_buildable_in(application, args.output)
+
         if args.build_prepared:
             prepared = json.loads((args.output / PREPARED).read_text())
         else:
             variant = args.variant or next(iter(application.variants), None)
             if variant is None:
                 raise ValueError("The description names no variant")
+
             prepared = prepare(
                 application,
                 given,
@@ -133,6 +145,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 jobs=args.jobs,
                 earlier=args.compare,
             )
+
         if not args.prepare_only:
             build(
                 application,

@@ -19,7 +19,7 @@ from compiler.analysis import (
     build_execution_plan,
     plan_function,
 )
-from compiler.analysis.dependence import free_affine
+from compiler.analysis.dependence import convert_to_free_affine
 from compiler.analysis.planning import ProofCache
 from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions
 from compiler.ir import (
@@ -133,7 +133,10 @@ def _find_domain_bindings(
 
         widths: list[Affine] = []
         for loop in (a, b):
-            upper, lower = free_affine(loop.upper), free_affine(loop.lower)
+            upper, lower = (
+                convert_to_free_affine(loop.upper),
+                convert_to_free_affine(loop.lower),
+            )
             if upper is None or lower is None:
                 return None
 

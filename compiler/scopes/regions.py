@@ -51,7 +51,7 @@ from compiler.scopes.helper_closure import (
     is_intrinsic_shadowed,
     resolve_helper_actuals,
 )
-from compiler.scopes.liveness import loop_control, upward_reads
+from compiler.scopes.liveness import collect_upward_reads, write_loop_control
 from compiler.scopes.numerical import (
     DEFAULT_INTEGER,
     DEFAULT_LOGICAL,
@@ -61,9 +61,9 @@ from compiler.scopes.numerical import (
     NUMERIC_TYPES,
     REACHABLE,
     UNCERTAIN,
-    Parameter,
-    fixed_bounds,
-    fixed_shape,
+    DummyArgument,
+    evaluate_constant_bounds,
+    write_constant_shape,
 )
 from compiler.scopes.region_rewrite import (
     ELEMENT_REFERENCES,
@@ -84,14 +84,14 @@ from compiler.scopes.segments import (
     INDEPENDENT_MARKER,
     SEQUENCE_CONSTRUCTS,
     Group,
-    collapsed_loops,
-    directive,
-    fortran_lines,
-    grouped_nodes,
-    loop_body,
-    loop_iterator,
-    private_names,
-    statement_span,
+    count_collapsed_loops,
+    group_nodes,
+    list_loop_body,
+    read_directive,
+    read_loop_iterator,
+    read_private_names,
+    read_statement_span,
+    wrap_fortran_lines,
 )
 
 __all__ = ["RegionExtraction", "extract_region", "is_host_only"]
@@ -176,7 +176,7 @@ class RegionExtraction:
     entry: str
 
     # The dummy arguments of the entry, in their order.
-    parameters: tuple[Parameter, ...]
+    parameters: tuple[DummyArgument, ...]
 
     # What the entry is given, in the alphabetical order of the resources.
     bindings: tuple[Binding, ...]
@@ -303,7 +303,9 @@ def _list_element_names(routine: Routine, binding: Binding) -> list[str]:
         return [binding.name]
     return [
         f"{binding.name}({','.join(str(index) for index in subscript)})"
-        for subscript in _list_subscripts(fixed_bounds(routine, binding))
+        for subscript in _list_subscripts(
+            evaluate_constant_bounds(routine, binding)
+        )
     ]
 
 
@@ -333,7 +335,7 @@ def _read_openmp_private(loop: Base) -> set[str]:
     case; none without the comment.
     """
     return set[str]().union(
-        *(private_names(text) for text in _list_do_line_comments(loop))
+        *(read_private_names(text) for text in _list_do_line_comments(loop))
     )
 
 
@@ -346,7 +348,13 @@ def _count_collapsed_loops(loop: Base) -> int:
     ``collapse`` and without the comment.
     """
     return max(
-        [1, *(collapsed_loops(text) for text in _list_do_line_comments(loop))]
+        [
+            1,
+            *(
+                count_collapsed_loops(text)
+                for text in _list_do_line_comments(loop)
+            ),
+        ]
     )
 
 
@@ -378,7 +386,9 @@ def _read_promise(loop: Base) -> _Promise | None:
     return (
         None
         if found is None
-        else _Promise(int(found.group(1)), tuple(sorted(private_names(text))))
+        else _Promise(
+            int(found.group(1)), tuple(sorted(read_private_names(text)))
+        )
     )
 
 
@@ -512,7 +522,7 @@ def _untile(
     current = loop
     while kind_of(current) == "Block_Nonlabel_Do_Construct":
         chain.append(current)
-        body = loop_body(current)
+        body = list_loop_body(current)
         if len(body) != 1 or kind_of(body[0]) != "Block_Nonlabel_Do_Construct":
             break
 
@@ -526,8 +536,8 @@ def _untile(
     domains: list[_Tile] = []
     guards: list[str] = []
     for tile, cells in zip(outer, inner, strict=True):
-        tile_name, tile_bounds = loop_iterator(tile)
-        index_name, cell_bounds = loop_iterator(cells)
+        tile_name, tile_bounds = read_loop_iterator(tile)
+        index_name, cell_bounds = read_loop_iterator(cells)
         if len(tile_bounds) != 3 or len(cell_bounds) != 2:
             return loop, ()
 
@@ -607,7 +617,7 @@ def _untile(
         domains.append(_Tile(tile_name, index_name, str(lower), str(upper)))
 
     tile_names = {domain.tile_iterator for domain in domains}
-    numerical_body = loop_body(inner[-1])
+    numerical_body = list_loop_body(inner[-1])
     if any(
         str(name).lower() in tile_names
         for value in (
@@ -776,9 +786,9 @@ class _Selection:
     @property
     def span(self) -> tuple[int, int]:
         """The first source line of the first loop and the last of the last."""
-        return statement_span(self.loops[0])[0], statement_span(self.loops[-1])[
-            1
-        ]
+        return read_statement_span(self.loops[0])[0], read_statement_span(
+            self.loops[-1]
+        )[1]
 
 
 def _check_routine(analysis: SourceEffects, routine: Routine) -> None:
@@ -809,7 +819,7 @@ def _check_routine(analysis: SourceEffects, routine: Routine) -> None:
         )
 
     if any(
-        directive(item) is not None
+        read_directive(item) is not None
         for item in walk(find_part(routine.scope.node, "Specification_Part"))
     ):
         # fparser may attach opening executable directives to specifications.
@@ -830,7 +840,7 @@ def _require_whole_groups(
     ``selected_span`` is the first and the last line of the selection, and
     ``spans`` gives the lines of a node.
     """
-    for group in grouped_nodes(sequence):
+    for group in group_nodes(sequence):
         if isinstance(group, tuple):
             first, last = spans(group[0])[0], spans(group[-1])[1]
             if (
@@ -855,7 +865,7 @@ def _are_consecutive(sequence: Sequence[Base], wanted: tuple[int, ...]) -> bool:
     effective = tuple(
         item
         for item in sequence
-        if kind_of(item) != "Comment" or directive(item) is not None
+        if kind_of(item) != "Comment" or read_directive(item) is not None
     )
     identities = tuple(id(item) for item in effective)
     if any(
@@ -905,15 +915,15 @@ def _select(
     # Keep that selection for completion authority.
     grouped = tuple(
         item
-        for item in grouped_nodes(nodes)
-        if kind_of(item) != "Comment" or directive(item) is not None
+        for item in group_nodes(nodes)
+        if kind_of(item) != "Comment" or read_directive(item) is not None
     )
     if len(grouped) == 1 and isinstance(grouped[0], tuple):
         nodes = grouped[0]
     elif len(grouped) == 1 or _are_do_constructs(grouped):
         nodes = grouped
 
-    if directive(nodes[0]) is not None:
+    if read_directive(nodes[0]) is not None:
         # A loop under an OpenMP directive is the work of a whole team; only
         # serial loops are extracted.
         raise CompilationError(_WHOLE_OPENMP_REGION)
@@ -1044,7 +1054,7 @@ def _admit(
                     "unsupported inline numerical statement: " + kind_of(item)
                 )
 
-            if directive(item) is not None:
+            if read_directive(item) is not None:
                 raise CompilationError(
                     "nested inline OpenMP directives require a synchronization proof"
                 )
@@ -1167,7 +1177,7 @@ def _collect_writes(
     for owner, loop in effects.bodies:
         for item in walk(loop):
             if kind_of(item) == "Block_Nonlabel_Do_Construct":
-                name, _ = loop_iterator(item)
+                name, _ = read_loop_iterator(item)
                 binding = analysis._find_binding(
                     find_source_scope(analysis, item, owner.scope), name
                 )
@@ -1351,7 +1361,7 @@ class _Privacy:
     undefined: dict[int, list[Binding]]
 
     # The lines of the loops without their statements, for the DO variables
-    # that are read after the region (see ``liveness.loop_control``).
+    # that are read after the region (see ``liveness.write_loop_control``).
     final_iterators: tuple[str, ...]
 
 
@@ -1376,14 +1386,15 @@ def _collect_undefined_scalars(
     undefined: dict[int, list[Binding]] = {}
     for loop in loops:
         for root in sorted(
-            effects.scalar_writes & upward_reads(analysis, routine, (loop,))
+            effects.scalar_writes
+            & collect_upward_reads(analysis, routine, (loop,))
         ):
             if effects.used[root].name.lower() in private[id(loop)]:
                 undefined.setdefault(id(loop), []).append(effects.used[root])
 
-    if effects.scalar_writes & upward_reads(analysis, routine, loops) - {
-        binding.root for items in undefined.values() for binding in items
-    }:
+    if effects.scalar_writes & collect_upward_reads(
+        analysis, routine, loops
+    ) - {binding.root for items in undefined.values() for binding in items}:
         raise CompilationError(
             "inline private scalar reads require a definition inside the region"
         )
@@ -1415,7 +1426,7 @@ def _check_private_arrays(
         binding = effects.used[root]
 
         # Raises an error for bounds that are not constant.
-        fixed_bounds(routine, binding)
+        evaluate_constant_bounds(routine, binding)
 
         if binding.attributes & _UNCERTAIN_OR_VALUE:
             raise CompilationError(
@@ -1447,7 +1458,7 @@ def _check_private_arrays(
             if (
                 binding.name.lower() in private[id(loop)]
                 and binding not in privacy.undefined.get(id(loop), ())
-                and root in upward_reads(analysis, routine, (loop,))
+                and root in collect_upward_reads(analysis, routine, (loop,))
             ):
                 privacy.undefined.setdefault(id(loop), []).append(binding)
 
@@ -1510,8 +1521,8 @@ def _collect_privacy(
     # The result of a function is read where the function returns.
     returned = _find_result_roots(analysis, routine)
     live = (
-        upward_reads(following_analysis, routine, following)
-        | upward_reads(following_analysis, routine, cyclic_following)
+        collect_upward_reads(following_analysis, routine, following)
+        | collect_upward_reads(following_analysis, routine, cyclic_following)
         | returned
     )
 
@@ -1542,7 +1553,7 @@ def _collect_privacy(
     final_iterators: tuple[str, ...] = ()
     if effects.scalar_writes & live_scalars:
         only_counted = effects.iterators - effects.assigned_scalars
-        final_iterators = loop_control(
+        final_iterators = write_loop_control(
             analysis,
             routine,
             loops,
@@ -1595,7 +1606,7 @@ def _collect_module_values(
         try:
             extents = [
                 max(0, upper - lower + 1)
-                for lower, upper in fixed_bounds(routine, binding)
+                for lower, upper in evaluate_constant_bounds(routine, binding)
             ]
         except CompilationError:
             continue
@@ -1629,7 +1640,7 @@ def _collect_valued_arrays(
         | module_values
     ):
         binding = effects.used[root]
-        bounds = fixed_bounds(routine, binding)
+        bounds = evaluate_constant_bounds(routine, binding)
         count = math.prod(max(0, upper - lower + 1) for lower, upper in bounds)
         if (
             binding.name.lower() in privacy.openmp_private
@@ -1945,8 +1956,8 @@ def _declare_interface(
     routine: Routine,
     interface: Interface,
     writes: AbstractSet[str],
-    readable: Callable[[Parameter], bool],
-) -> tuple[list[Parameter], list[str]]:
+    readable: Callable[[DummyArgument], bool],
+) -> tuple[list[DummyArgument], list[str]]:
     """
     Declare what an entry is given and what it keeps for itself.
 
@@ -1967,14 +1978,14 @@ def _declare_interface(
     which reads it only where the original statements would. ``writes`` are
     the arrays that the region writes, by resource.
     """
-    parameters: list[Parameter] = []
+    parameters: list[DummyArgument] = []
     declarations = list(interface.constants.declarations)
     evaluated = dict(interface.constants.evaluated)
     for binding in sorted(
         interface.captures.values(), key=lambda item: item.root
     ):
         name = interface.capture_names[binding.root]
-        parameter = Parameter(name, binding.root, binding.rank)
+        parameter = DummyArgument(name, binding.root, binding.rank)
         parameters.append(parameter)
         dtype = write_type_spec(binding)
         shape = (
@@ -1994,13 +2005,13 @@ def _declare_interface(
         if binding.rank:
             for axis in range(1, binding.rank + 1):
                 lower = interface.lowers[name, axis]
-                parameters.append(Parameter(lower, binding.root, 0, axis))
+                parameters.append(DummyArgument(lower, binding.root, 0, axis))
                 declarations.append(f"integer, value, intent(in) :: {lower}")
 
     declarations += [
         f"{write_type_spec(binding)} :: {binding.name}"
         + (
-            "(" + ",".join(fixed_shape(routine, binding)) + ")"
+            "(" + ",".join(write_constant_shape(routine, binding)) + ")"
             if binding.rank
             else ""
         )
@@ -2092,7 +2103,7 @@ def _insert_initial_values(
     # value given for it: the loops ahead of where the values are set read that.
     # (An element that is the same for the whole nest and stands under no
     # condition is a scalar of its own there, see
-    # ``resident_values.as_values``.)
+    # ``resident_values.replace_with_scalars``.)
     direct = {
         re.compile(
             _NAME_START
@@ -2172,7 +2183,7 @@ def _insert_initial_values(
 def _write_module_source(
     module: str,
     procedure: str,
-    parameters: Sequence[Parameter],
+    parameters: Sequence[DummyArgument],
     declarations: Sequence[str],
     body: Sequence[str],
     helper_sources: Sequence[str],
@@ -2206,7 +2217,7 @@ def _write_module_source(
     """
     return (
         "\n".join(
-            fortran_lines(
+            wrap_fortran_lines(
                 [
                     f"module {module}",
                     "implicit none",
@@ -2238,8 +2249,8 @@ def extract_region(
     preceding: Sequence[Base] = (),
     following: Sequence[Base] = (),
     cyclic_following: Sequence[Base] = (),
-    spans: Callable[[Base], tuple[int, int]] = statement_span,
-    readable: Callable[[Parameter], bool] = lambda _parameter: False,
+    spans: Callable[[Base], tuple[int, int]] = read_statement_span,
+    readable: Callable[[DummyArgument], bool] = lambda _parameter: False,
 ) -> RegionExtraction:
     """
     Extract serial counted loops of a procedure as a candidate for an entry.

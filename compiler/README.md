@@ -1174,7 +1174,7 @@ steps, all in `compiler.scopes`:
   object and calls the entry while the domain is active, and runs the original
   statements otherwise. A rejected span stays native with the access of a
   host statement around it; the caller can supply its own text for such a
-  span instead. `storage.addressable_arrays` adds `TARGET` to the
+  span instead. `storage.make_arrays_addressable` adds `TARGET` to the
   arrays a domain can bind.
 
 The domain is the object `resident` of the runtime's module

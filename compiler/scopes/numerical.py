@@ -27,7 +27,7 @@ from compiler.frontend.source_effects import (
 from compiler.frontend.syntax import kind_of
 from compiler.ir import CompilationError
 from compiler.ir.integers import fits_integer, write_integer
-from compiler.scopes.reach import closure
+from compiler.scopes.reach import compute_closure
 
 # The types an entry takes as arrays and scalar values: REAL of either kind and
 # default INTEGER.
@@ -40,12 +40,16 @@ LOGICAL_TYPES = frozenset({("logical", 1), ("logical", 4)})
 DEFAULT_INTEGER = ("integer", 4)
 DEFAULT_LOGICAL = ("logical", 4)
 
-# Attributes of a variable that decide whether a region may take it for its own,
-# or be given it: storage that something else may reach or that an allocation
-# decides; that, or storage a procedure keeps from call to call; and an
-# association that may not be there, or may change, while the region runs.
+# The next three are attributes of a variable that decide whether a region may
+# take it for its own, or be given it.
+
+# Storage that something else may reach or that an allocation decides.
 REACHABLE = frozenset({"allocatable", "pointer", "target"})
+
+# That, or storage a procedure keeps from call to call.
 LASTING = REACHABLE | {"save"}
+
+# An association that may not be there, or may change, while the region runs.
 UNCERTAIN = frozenset({"optional", "volatile", "asynchronous"})
 
 # The inquiries about an array that an entry answers from the bounds and extents
@@ -56,23 +60,40 @@ ARRAY_INQUIRIES = frozenset({"lbound", "ubound", "size"})
 # extents.
 GUARD_KIND = "c_int64_t"
 
+# What is raised for a private array whose bounds are not constants.
 _CONSTANT_BOUNDS = "inline private arrays require constant explicit bounds"
 
 
 @dataclass(frozen=True)
-class Parameter:
+class DummyArgument:
+    """
+    A dummy argument of an entry: an array, the lower bound of one dimension
+    of an array, or a scalar.
+    """
+
     name: str
+
+    # The root of the variable that the caller passes, such as ``argument::u``
+    # for a dummy argument ``u`` of the calling procedure.
+    # For a lower bound, the root of the array.
     resource: str
+
+    # 0 for a scalar and for a lower bound.
     rank: int
+
+    # The dimension of the array, counted from 1, whose lower bound this is.
+    # None for an array and for a scalar.
     lower_bound_dimension: int | None = None
 
 
-def known_access(
+def find_known_access(
     analysis: SourceEffects, scope: Scope, node: Base
 ) -> ComponentAccess | None:
     """
-    What a component reference accesses; None for any other node, and for a
-    reference that does not resolve.
+    Find what a component reference accesses.
+
+    Returns None for any other node, and for a reference that does not
+    resolve.
     """
     try:
         return find_component_access(analysis, scope, node)
@@ -80,15 +101,16 @@ def known_access(
         return None
 
 
-def resource_binding(
+def resolve_resource_binding(
     analysis: SourceEffects, routine: Routine, resource: str
 ) -> Binding:
     """
-    The binding by which a procedure sees a variable or a constant, under
-    whatever name a USE gives it.
+    Find the binding by which a procedure sees a variable or a constant.
 
-    The resource is neither a component nor a dummy argument: those a
-    procedure sees under their own names.
+    The procedure may see it under whatever name a USE gives it. The resource
+    is neither a component nor a dummy argument: those a procedure sees under
+    their own names. Raises where the procedure sees the resource under no
+    name.
     """
     scopes: list[Scope] = []
     current: Scope | None = routine.scope
@@ -98,7 +120,7 @@ def resource_binding(
 
     # The modules that the scopes use whole, and those that these use whole in
     # turn.
-    modules = closure(
+    modules = compute_closure(
         [module for scope in scopes for module in scope.wildcards],
         lambda module: (
             analysis.modules[module].wildcards
@@ -117,31 +139,39 @@ def resource_binding(
     ):
         candidates.update(scope.bindings)
         candidates.update(scope.imports)
+
     for name in sorted(candidates):
         binding = analysis._find_binding(routine.scope, name)
         if binding and binding.root == resource:
             return binding
+
     raise CompilationError(
         "numerical source resource is unavailable in original procedure: "
         + resource
     )
 
 
-def fixed_bounds(
+def evaluate_constant_bounds(
     routine: Routine, binding: Binding
 ) -> tuple[tuple[int, int], ...]:
     """
-    The constant bounds of a local array, ``(lower, upper)`` per axis, within
-    the element budget.
+    Evaluate the constant bounds of a private array, ``(lower, upper)`` per
+    axis.
+
+    For ``real :: w(0:2, 3)`` they are ``((0, 2), (1, 3))``. Raises where a
+    bound is not a constant, and where the array has more elements than the
+    budget ``SCALARIZED_ELEMENTS`` allows.
     """
     if not binding.rank or len(binding.shape_nodes) != binding.rank:
         raise CompilationError(_CONSTANT_BOUNDS)
+
     result: list[tuple[int, int]] = []
     elements = 1
     scope = binding.declaring_scope or routine.scope
     for axis in binding.shape_nodes:
         if kind_of(axis) != "Explicit_Shape_Spec" or axis.items[1] is None:
             raise CompilationError(_CONSTANT_BOUNDS)
+
         try:
             lower = (
                 scope.evaluate_constant(axis.items[0])
@@ -151,12 +181,15 @@ def fixed_bounds(
             upper = scope.evaluate_constant(axis.items[1])
         except CompilationError as error:
             raise CompilationError(_CONSTANT_BOUNDS) from error
+
         if not fits_integer(lower) or not fits_integer(upper):
             raise CompilationError(
                 "inline private array bounds exceed the INTEGER ABI"
             )
+
         elements *= max(0, upper - lower + 1)
         result.append((lower, upper))
+
     if elements > SCALARIZED_ELEMENTS:
         raise CompilationError(
             "inline private array exceeds the bounded element budget"
@@ -164,12 +197,14 @@ def fixed_bounds(
     return tuple(result)
 
 
-def fixed_shape(routine: Routine, binding: Binding) -> tuple[str, ...]:
+def write_constant_shape(routine: Routine, binding: Binding) -> tuple[str, ...]:
     """
-    The shape of a local array with constant bounds, as its declaration writes
-    it.
+    Write the shape of a private array as a declaration writes it.
+
+    For ``real :: w(0:2, 3)`` it is ``("0:2", "1:3")``. Raises where
+    ``evaluate_constant_bounds`` does.
     """
     return tuple(
         f"{write_integer(lower)}:{write_integer(upper)}"
-        for lower, upper in fixed_bounds(routine, binding)
+        for lower, upper in evaluate_constant_bounds(routine, binding)
     )

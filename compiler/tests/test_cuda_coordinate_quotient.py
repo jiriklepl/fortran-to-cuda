@@ -15,11 +15,11 @@ from dataclasses import replace
 
 import pytest
 
-from compiler.emission.common.schedules import checked_product
+from compiler.emission.common.schedules import write_checked_product
 from compiler.emission.cuda.kernels import (
     generate_kernel,
     generate_launch,
-    kernel_name,
+    name_kernel,
 )
 from compiler.ir import (
     ArrayAccess,
@@ -152,7 +152,7 @@ def coordinate_program(tmp_path_factory):
                 "    gridDim.x=blocks; blockDim.x=threads;",
                 "    for (blockIdx.x=0; blockIdx.x<blocks; ++blockIdx.x)",
                 "        for (threadIdx.x=0; threadIdx.x<threads; ++threadIdx.x)",
-                f"            {kernel_name(region)}({', '.join(arguments)});",
+                f"            {name_kernel(region)}({', '.join(arguments)});",
                 "}",
             ]
         )
@@ -191,7 +191,7 @@ def coordinate_program(tmp_path_factory):
     source.append(
         'extern "C" std::size_t product(std::size_t a,std::size_t b,std::size_t c) {'
     )
-    source.extend(checked_product("total", ("a", "b", "c")))
+    source.extend(write_checked_product("total", ("a", "b", "c")))
     source.extend(["return total;", "}"])
     return _compile_shared(directory, "\n".join(source)), cases
 

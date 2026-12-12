@@ -6,7 +6,7 @@ from collections.abc import Iterable
 
 import islpy as isl
 
-from compiler.analysis.dependence import Affine, free_affine
+from compiler.analysis.dependence import Affine, convert_to_free_affine
 from compiler.ir import Binary, Expr, walk_expr
 
 from .analysis import Box
@@ -30,7 +30,7 @@ def _compute_differences(
     """
     result: list[Affine] = []
     for lower, upper in ranges:
-        high, low = free_affine(upper), free_affine(lower)
+        high, low = convert_to_free_affine(upper), convert_to_free_affine(lower)
         if high is None or low is None or _divides(upper) or _divides(lower):
             return None
 

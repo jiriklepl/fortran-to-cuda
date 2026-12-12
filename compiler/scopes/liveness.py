@@ -1,10 +1,13 @@
 """
 What the statements of a procedure may read of the variables a region sets.
 
-A region keeps the scalars and the fixed arrays it sets to itself. That holds
+A region keeps the scalars and the private arrays it sets to itself. That holds
 only where nothing reads them afterwards, and where each iteration sets them
 before it reads them. The answers here are on the safe side: a statement that
 cannot be followed counts as reading everything it names.
+
+A variable is named by its root (``Binding.root``), such as ``chain::work::i``
+for the variable ``i`` of the procedure ``work`` in the module ``chain``.
 """
 
 from __future__ import annotations
@@ -26,12 +29,18 @@ from compiler.scopes.helper_closure import (
     find_helper_of,
     resolve_helper_actuals,
 )
-from compiler.scopes.segments import IF_PARTS, loop_body, loop_iterator
+from compiler.scopes.segments import (
+    IF_PARTS,
+    list_loop_body,
+    read_loop_iterator,
+)
 
 
-def _named(analysis: SourceEffects, routine: Routine, node: Base) -> set[str]:
+def _collect_named(
+    analysis: SourceEffects, routine: Routine, node: Base
+) -> set[str]:
     """
-    Roots of the variables that ``node`` names.
+    Collect the roots of the variables that ``node`` names.
 
     Where the statement uses something its references cannot be resolved for
     (an object whose association is uncertain, say), every name in it counts:
@@ -50,43 +59,61 @@ def _named(analysis: SourceEffects, routine: Routine, node: Base) -> set[str]:
         return {binding.root for binding in found if binding is not None}
 
 
-def _reads(analysis: SourceEffects, routine: Routine, node: Base) -> set[str]:
+def _collect_reads(
+    analysis: SourceEffects, routine: Routine, node: Base
+) -> set[str]:
     """
-    Roots of the variables that ``node`` may read, itself or through a procedure
-    of the host that it names.
+    Collect the roots of the variables that ``node`` may read.
+
+    It may read them itself or through a procedure of the host that it names.
     """
-    result = _named(analysis, routine, node)
+    result = _collect_named(analysis, routine, node)
 
     # Passing a lexical procedure to a native call may expose its captures even
     # though no variable occurs in the actual argument text.
     for name in walk(node, F.Name):
         helper = find_helper_of(analysis, routine, name)
         if helper is not None:
-            result.update(_host_associated_reads(analysis, routine, helper))
+            result.update(
+                _collect_host_associated_reads(analysis, routine, helper)
+            )
     return result
 
 
-def _host_associated_reads(
+def _collect_host_associated_reads(
     analysis: SourceEffects,
     routine: Routine,
     helper: Routine,
     active: frozenset[str] = frozenset(),
 ) -> set[str]:
     """
-    Conservative lexical captures, including callbacks and entry bounds.
+    Collect the roots of the variables of ``routine`` that ``helper`` may use.
+
+    ``helper`` is a procedure written inside ``routine``, which sees the
+    variables of ``routine`` without being passed them; the result is empty
+    for any other procedure. Counted is what its declarations name (the
+    bounds of its arrays, which are read when it is entered), what its
+    statements name, and what the procedures inside ``routine`` that it names
+    use in turn: it may call them or pass them on as callbacks. ``active``
+    holds the procedures that are being looked at.
 
     This is liveness only. It neither executes a callee nor grants an effect or
     numerical proof. Potential hidden writes are conservatively live too.
+
+    Raises where the procedures name each other in a cycle, or deeper than
+    the depth limit of the analysis.
     """
     owner = helper.scope.parent
     while owner is not None and owner is not routine.scope:
         owner = owner.parent
     if owner is None:
         return set()
+
     if helper.qualified in active or len(active) >= analysis.depth_limit:
         raise CompilationError(
             "inline scalar liveness needs a bounded nonrecursive lexical closure"
         )
+
     active = active | {helper.qualified}
     roots = {binding.root for binding in routine.scope.bindings.values()}
     found: set[str] = set()
@@ -97,6 +124,7 @@ def _host_associated_reads(
     ):
         if part is None:
             continue
+
         try:
             found.update(
                 [
@@ -119,16 +147,20 @@ def _host_associated_reads(
                 for binding in named
                 if binding is not None and binding.root in roots
             )
+
         for name in walk(part, F.Name):
             child = find_helper_of(analysis, helper, name)
             if child is not None:
                 children[child.qualified] = child
+
     for child in children.values():
-        found.update(_host_associated_reads(analysis, routine, child, active))
+        found.update(
+            _collect_host_associated_reads(analysis, routine, child, active)
+        )
     return found
 
 
-def loop_control(
+def write_loop_control(
     analysis: SourceEffects,
     routine: Routine,
     loops: Sequence[Base],
@@ -137,9 +169,9 @@ def loop_control(
     changed: AbstractSet[str],
 ) -> tuple[str, ...]:
     """
-    The loops of a region without their statements, for the DO variables that
-    are read after it.
+    Write the loops of a region without their statements.
 
+    They are for the DO variables that are read after the region (``live``).
     A counted loop leaves its variable with a value that only its bounds
     decide, so the loops alone, run on the host after the entry, leave the
     variables as the region would. That holds for a variable that only DO
@@ -147,6 +179,14 @@ def loop_control(
     whose bounds read nothing the region changes (``changed``). Loops that
     hold no such variable are left out. Returns the lines, or raises when a
     variable in ``live`` is not of that kind.
+
+    For a loop over ``j`` that holds a loop over ``i``, where ``i`` is read
+    after the region:
+
+        do j = 1, m
+          do i = 1, n
+          end do
+        end do
     """
     refusal = CompilationError(
         "inline loop-written scalar is live after the region"
@@ -154,27 +194,31 @@ def loop_control(
     if live - iterators:
         raise refusal
 
-    def variable(loop: Base) -> str:
+    def find_root(loop: Base) -> str:
         return analysis._find_binding(
             find_source_scope(analysis, loop, routine.scope),
-            loop_iterator(loop)[0],
+            read_loop_iterator(loop)[0],
         ).root
 
-    def control(loop: Base, enclosing: frozenset[str], depth: int) -> list[str]:
-        name, bounds = loop_iterator(loop)
-        root = variable(loop)
+    def write_control(
+        loop: Base, enclosing: frozenset[str], depth: int
+    ) -> list[str]:
+        name, bounds = read_loop_iterator(loop)
+        root = find_root(loop)
         inner: list[str] = []
         for child in list_children(loop):
             if kind_of(child) == "Block_Nonlabel_Do_Construct":
-                inner += control(child, enclosing | {root}, depth + 1)
+                inner += write_control(child, enclosing | {root}, depth + 1)
             elif any(
-                variable(item) in live
+                find_root(item) in live
                 for item in walk(child, F.Block_Nonlabel_Do_Construct)
             ):
                 # Whether that loop runs is decided by the statements left out.
                 raise refusal
+
         if not inner and root not in live:
             return []
+
         read = {
             binding.root
             for bound in bounds
@@ -182,6 +226,7 @@ def loop_control(
         }
         if read & (changed | (iterators - enclosing)):
             raise refusal
+
         margin = "  " * depth
         return [
             f"{margin}do {name} = {', '.join(str(bound) for bound in bounds)}",
@@ -190,48 +235,55 @@ def loop_control(
         ]
 
     return tuple(
-        line for loop in loops for line in control(loop, frozenset(), 0)
+        line for loop in loops for line in write_control(loop, frozenset(), 0)
     )
 
 
-def _counted(loop: Base) -> bool:
-    """Whether a DO construct counts with a variable between bounds."""
+def _is_counted(loop: Base) -> bool:
+    """
+    Tell whether a DO construct counts with a variable between bounds.
+
+    ``do i = 1, n`` does; ``do while (x > 0)`` and a plain ``do`` do not.
+    """
     try:
-        loop_iterator(loop)
+        read_loop_iterator(loop)
     except CompilationError:
         return False
     return True
 
 
-def _defined(
+def _find_defined_binding(
     analysis: SourceEffects, routine: Routine, name: Base | str, at: Base
 ) -> Binding | None:
     """
-    What a name that the statement ``at`` sets stands for, in the scope the
-    statement stands in: a BLOCK construct has variables of its own, which its
-    reads name as well.
+    Find what a name that the statement ``at`` sets stands for.
+
+    The name is looked up in the scope the statement stands in: a BLOCK
+    construct has variables of its own, which its reads name as well.
     """
     return analysis._find_binding(
         find_source_scope(analysis, at, routine.scope), name
     )
 
 
-def upward_reads(
+def collect_upward_reads(
     analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
 ) -> set[str]:
     """
-    The variables, scalars and arrays, that statements may read before they set
-    them; a DO variable that a loop leaves is set.
+    Collect the variables that statements may read before they set them.
+
+    They are scalars and arrays, by their roots. A DO variable that a loop
+    leaves is set.
     """
-    return _exposed(analysis, routine, nodes)[0]
+    return _collect_reads_and_sets(analysis, routine, nodes)[0]
 
 
-def _exposed(
+def _collect_reads_and_sets(
     analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
 ) -> tuple[set[str], set[str]]:
     """
-    The variables statements may read before they set them, and those they set
-    whichever way they run.
+    Collect the variables statements may read before they set them, and those
+    they set whichever way they run.
 
     An array counts as set where it is assigned whole or a helper's INTENT(OUT)
     or INTENT(INOUT) dummy is associated with it whole; setting its elements
@@ -244,60 +296,75 @@ def _exposed(
         kind = kind_of(node)
         if kind == "Comment":
             continue
+
         if kind == "Assignment_Stmt":
             target, _, value = node.items
-            own = _reads(analysis, routine, value)
+            own = _collect_reads(analysis, routine, value)
             if kind_of(target) == "Part_Ref":
                 # An element or a section reads its subscripts, and no value of
                 # the array it is a part of.
-                own |= _reads(analysis, routine, target.items[1])
+                own |= _collect_reads(analysis, routine, target.items[1])
             elif kind_of(target) != "Name":
-                own |= _reads(analysis, routine, target)
+                own |= _collect_reads(analysis, routine, target)
             reads |= own - defined
+
             binding = (
-                _defined(analysis, routine, target, node)
+                _find_defined_binding(analysis, routine, target, node)
                 if kind_of(target) == "Name"
                 else None
             )
             if binding:
                 defined.add(binding.root)
-        elif kind == "Block_Nonlabel_Do_Construct" and not _counted(node):
+        elif kind == "Block_Nonlabel_Do_Construct" and not _is_counted(node):
             # A loop that does not count may run any number of times: what it
             # names counts as read, and it sets nothing for sure.
-            reads |= _reads(analysis, routine, node) - defined
+            reads |= _collect_reads(analysis, routine, node) - defined
         elif kind == "Block_Nonlabel_Do_Construct":
-            name, bounds = loop_iterator(node)
+            name, bounds = read_loop_iterator(node)
             reads |= (
                 set[str]().union(
-                    *(_reads(analysis, routine, bound) for bound in bounds)
+                    *(
+                        _collect_reads(analysis, routine, bound)
+                        for bound in bounds
+                    )
                 )
                 - defined
             )
-            index = _defined(analysis, routine, name, node)
+
+            index = _find_defined_binding(analysis, routine, name, node)
             if index:
                 defined.add(index.root)
-            reads |= upward_reads(analysis, routine, loop_body(node)) - defined
+
+            reads |= (
+                collect_upward_reads(analysis, routine, list_loop_body(node))
+                - defined
+            )
         elif kind == "Call_Stmt":
             helper, actuals = resolve_helper_actuals(
                 analysis, routine, node, allow_omitted_optional=True
             )
             if helper is None:
-                reads |= _reads(analysis, routine, node) - defined
+                reads |= _collect_reads(analysis, routine, node) - defined
                 continue
-            reads |= _host_associated_reads(analysis, routine, helper) - defined
+
+            reads |= (
+                _collect_host_associated_reads(analysis, routine, helper)
+                - defined
+            )
             outputs: set[str] = set()
-            for formal, actual in zip(helper.arguments, actuals, strict=True):
+            for dummy, actual in zip(helper.arguments, actuals, strict=True):
                 if actual is None:
                     # An absent optional has no caller storage to observe or
                     # define.
                     continue
-                binding = helper.scope.bindings.get(formal)
+
+                binding = helper.scope.bindings.get(dummy)
                 if binding is None:
                     # Native continuations can take procedure arguments.
-                    # This
-                    # is liveness, not a numerical-callee proof: retain every
-                    # possible actual/callback capture and infer no definition.
-                    reads |= _reads(analysis, routine, actual) - defined
+                    # This is liveness, not a numerical-callee proof: retain
+                    # every possible actual/callback capture and infer no
+                    # definition.
+                    reads |= _collect_reads(analysis, routine, actual) - defined
                     if (
                         kind_of(actual) != "Name"
                         or find_helper_of(analysis, routine, actual) is None
@@ -310,15 +377,17 @@ def _exposed(
                             for value in routine.scope.bindings.values()
                         } - defined
                     continue
+
                 target = (
-                    _defined(analysis, routine, actual, node)
+                    _find_defined_binding(analysis, routine, actual, node)
                     if kind_of(actual) == "Name"
                     else None
                 )
                 if binding.intent != "out" or kind_of(actual) != "Name":
                     # An element or a section that the call defines still reads
                     # its subscripts.
-                    reads |= _reads(analysis, routine, actual) - defined
+                    reads |= _collect_reads(analysis, routine, actual) - defined
+
                 if binding.intent in {"out", "inout"} and target:
                     outputs.add(target.root)
             defined |= outputs
@@ -328,11 +397,13 @@ def _exposed(
             for child in list_children(node):
                 if kind_of(child) in IF_PARTS:
                     if kind_of(child) != "If_Then_Stmt":
-                        exposed, known = _exposed(analysis, routine, body)
+                        exposed, known = _collect_reads_and_sets(
+                            analysis, routine, body
+                        )
                         reads |= exposed - defined
                         branches.append(known)
                     body = []
-                    reads |= _reads(analysis, routine, child) - defined
+                    reads |= _collect_reads(analysis, routine, child) - defined
                 else:
                     body.append(child)
 
@@ -345,5 +416,5 @@ def _exposed(
         else:
             # Unknown calls can read any referenced variable; their conditional
             # writes do not establish a subsequent definition.
-            reads |= _reads(analysis, routine, node) - defined
+            reads |= _collect_reads(analysis, routine, node) - defined
     return reads, defined

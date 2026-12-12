@@ -15,32 +15,45 @@ from compiler.scopes.segments import SEQUENCE_CONSTRUCTS, Spans
 
 @dataclass(frozen=True)
 class OriginalRegionContext:
+    """What stands around selected statements in their procedure."""
+
+    # The statements and constructs that end before the selection starts.
     preceding: tuple[Base, ...]
+
+    # Those that start after the selection ends.
     following: tuple[Base, ...]
+
+    # What stands before the selection in a loop around it: the next iteration
+    # of the loop runs it after the selection.
+    # Also the DO WHILE statement of such a loop, which asks its condition
+    # again.
     cyclic_following: tuple[Base, ...]
 
 
-def original_region_context(
+def collect_original_region_context(
     routine: Routine, sources: Sequence[Base], spans: Spans
 ) -> OriginalRegionContext:
     """
-    What lies before and after the selected statements in their procedure.
+    Collect what stands around the selected statements in their procedure.
 
     Keeps excluded suffixes and backedges as distinct original paths.
     ``spans`` gives the source lines of the procedure's nodes, each worked
-    out once while its tree does not change.
+    out once while its tree does not change. Raises where nothing is
+    selected, and where a selected node has no source lines.
 
-    This helper grants no definition or capture facts.
+    This function grants no definition or capture facts.
     """
     selected = [
-        span for node in sources if (span := spans.optional(node)) is not None
+        span for node in sources if (span := spans.find(node)) is not None
     ]
     if len(selected) < len(sources):
         raise CompilationError("source context has no prepared ordering span")
+
     if not selected:
         raise CompilationError(
             "original numerical context requires a nonempty selection"
         )
+
     first, last = (
         min(span[0] for span in selected),
         max(span[1] for span in selected),
@@ -50,9 +63,10 @@ def original_region_context(
     cyclic: list[Base] = []
 
     def visit(node: Base) -> None:
-        span = spans.optional(node)
+        span = spans.find(node)
         if span is None:
             return
+
         low, high = span
         if high < first:
             before.append(node)
@@ -69,13 +83,15 @@ def original_region_context(
             if kind_of(node) == "Block_Nonlabel_Do_Construct":
 
                 def collect_cyclic(item: Base) -> None:
-                    span = spans.optional(item)
+                    span = spans.find(item)
                     if span is None:
                         return
+
                     item_low, item_high = span
                     item_kind = kind_of(item)
                     if item_kind == "Comment":
                         return
+
                     if item_kind == "Nonlabel_Do_Stmt":
                         # A DO WHILE asks its condition again before every
                         # iteration; a counted DO reads its bounds once.
@@ -83,6 +99,7 @@ def original_region_context(
                         if control is not None and control.items[0] is not None:
                             cyclic.append(item)
                         return
+
                     if item_high < first:
                         cyclic.append(item)
                     elif item_low <= last and hasattr(item, "content"):

@@ -8,10 +8,10 @@ import pytest
 
 from compiler.resident.application import load, prepare
 from compiler.resident.yields import (
+    collect_reasons,
+    collect_statements,
     compare,
-    reasons_of,
-    statements_of,
-    yield_of,
+    compute_yield,
 )
 from compiler.tests.resident_application_support import (
     fortran_compiler,
@@ -65,7 +65,7 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
         {"procedure": "m::step", "text": "CALL show(a)", "access": "arrays"},
         {"procedure": "m::walls", "text": "CALL peek", "access": "publish"},
     ]
-    found = yield_of(
+    found = compute_yield(
         [package(("m::step", 2), ("m::step", 1), ("m::walls", 1))],
         summary,
         audit,
@@ -82,15 +82,15 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
     # A procedure goes by its name within its module, which it may leave for
     # another.
     assert (
-        yield_of(
+        compute_yield(
             [package(("other::step", 3), ("m::walls", 1))], {"rejected": []}, []
         )["compiled"]
         == found["compiled"]
     )
-    assert statements_of(audit) == {"step": ["CALL show(a)"]}
+    assert collect_statements(audit) == {"step": ["CALL show(a)"]}
 
     # The reasons go without the files they were found in.
-    assert reasons_of(summary) == {
+    assert collect_reasons(summary) == {
         "step": [
             "Cannot parallelize",
             "unsupported inline numerical statement: Exit_Stmt",

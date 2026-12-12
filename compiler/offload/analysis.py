@@ -21,10 +21,10 @@ from typing import NamedTuple
 
 from compiler.analysis.dependence import (
     Affine,
-    affine_expression,
+    convert_to_affine,
+    name_size,
+    name_value,
     resolve_definitions,
-    size_name,
-    value_name,
 )
 from compiler.ir import (
     ArrayAccess,
@@ -186,17 +186,17 @@ def _canonicalize(expression: Expr, invariants: frozenset[Symbol]) -> Expr:
     affine is returned as it is.
     """
     environment = {
-        symbol: Affine.variable(value_name(symbol))
+        symbol: Affine.make_variable(name_value(symbol))
         for symbol in invariants
         if not symbol.rank and symbol.dtype is ScalarType.INTEGER
     }
     atoms: dict[str, Expr] = {
-        value_name(symbol): Reference(symbol) for symbol in environment
+        name_value(symbol): Reference(symbol) for symbol in environment
     }
     for symbol in invariants:
         for dimension in range(1, symbol.rank + 1):
-            atoms[size_name(symbol, dimension)] = Size(symbol, dimension)
-    value = affine_expression(expression, environment, {})
+            atoms[name_size(symbol, dimension)] = Size(symbol, dimension)
+    value = convert_to_affine(expression, environment, {})
     if value is None:
         return expression
 

@@ -19,11 +19,13 @@ if TYPE_CHECKING:
     from compiler.ir import ExecutionPlan
 
 
-def host_symbols(
+def list_host_symbols(
     function: FunctionIR, plan: ExecutionPlan
 ) -> tuple[Symbol, ...]:
     """
-    Only locals used by host blocks or captured by a launch need host storage.
+    List the locals of an entry that need host storage.
+
+    They are only those that host blocks use or a launch captures.
     """
     used: set[Symbol] = set()
     for step in plan.steps:
@@ -36,8 +38,8 @@ def host_symbols(
             )
         elif isinstance(step, ConditionalRegion):
             used.update(list_referenced_symbols(step.condition))
-            used.update(host_symbols(function, step.then_plan))
-            used.update(host_symbols(function, step.else_plan))
+            used.update(list_host_symbols(function, step.then_plan))
+            used.update(list_host_symbols(function, step.else_plan))
         elif isinstance(step, HostBlock):
             for assignment in step.assignments:
                 used.update(list_referenced_symbols(assignment.value))
@@ -51,10 +53,12 @@ def host_symbols(
     )
 
 
-def region_symbols(region: ParallelRegion) -> tuple[Symbol, ...]:
+def list_region_symbols(region: ParallelRegion) -> tuple[Symbol, ...]:
     """
-    What the region's kernel takes: every symbol its body names that is not its
-    own.
+    List what the region's kernel takes.
+
+    That is every symbol its body names that is not its own, in the order of
+    the symbols' ids.
     """
     used = (
         set(region.captured_symbols)

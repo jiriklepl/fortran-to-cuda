@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple
 
-from compiler.analysis.dependence import Affine, affine_expression, value_name
+from compiler.analysis.dependence import Affine, convert_to_affine, name_value
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -191,11 +191,14 @@ def _compute_reaches(region: ParallelRegion) -> tuple[int, ...]:
         expression: Expr, inner: Mapping[Symbol, _Span]
     ) -> _Span | None:
         symbols = list_referenced_symbols(expression)
-        form = affine_expression(
+        form = convert_to_affine(
             expression,
-            {symbol: Affine.variable(value_name(symbol)) for symbol in symbols},
             {
-                symbol: Affine.variable(axes.get(symbol, f"s{symbol.id}"))
+                symbol: Affine.make_variable(name_value(symbol))
+                for symbol in symbols
+            },
+            {
+                symbol: Affine.make_variable(axes.get(symbol, f"s{symbol.id}"))
                 for symbol in symbols
                 if symbol in axes or symbol in inner
             },

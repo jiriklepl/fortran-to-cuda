@@ -78,19 +78,19 @@ from compiler.frontend.syntax import (
 from compiler.resident.editing import (
     Edit,
     apply_edits,
-    indent_of,
+    read_indent,
     shares_lines,
-    wrapped,
+    wrap_statement,
 )
 from compiler.resident.procedures import (
     Procedure,
-    entity_name,
-    line_span,
-    procedures_of,
-    type_declarations,
+    list_procedures,
+    list_type_declarations,
+    read_entity_name,
+    read_line_span,
 )
 from compiler.scopes.resident_export import _CUT, _QUOTED_LENGTH
-from compiler.scopes.resident_syntax import spelling_of, text_of
+from compiler.scopes.resident_syntax import normalize_text_of, write_text_of
 
 # What the names of the temporaries and of the pointers begin with, before their
 # number.
@@ -128,7 +128,7 @@ class CopyWriter:
 
     ``files`` are the files the sources were exported from, by original
     path, which the export's ``calls`` name (see
-    ``resident_copies.copied_calls``). Called with a source's original path
+    ``resident_copies.find_copied_calls``). Called with a source's original path
     and its text as it is written out, the writer returns the text with each
     call written anew. ``records`` then hold a record per call: whether it is
     ``tested`` when it runs, and by what, or why it is ``untested``. ``audit``
@@ -230,7 +230,7 @@ def place_copies(
     """
     lines = text.splitlines(keepends=True)
     scopes = {
-        scope.qualified: scope for scope in procedures_of(parse_fortran(text))
+        scope.qualified: scope for scope in list_procedures(parse_fortran(text))
     }
     names = _Names(text)
     edits: list[Edit] = []
@@ -246,7 +246,7 @@ def place_copies(
             [
                 node
                 for node in walk(execution, kinds)
-                if spelling_of(node) == item["call"]
+                if normalize_text_of(node) == item["call"]
             ]
             if execution is not None
             else []
@@ -434,7 +434,7 @@ def _rewrite_statement(
         )
 
     before, line = _move_label(statement, lines, scope.node)
-    indent = indent_of(line)
+    indent = read_indent(line)
     tested = _write_call_block(
         node, arguments, indent + "  ", names, pointed=True, statement=statement
     )
@@ -462,7 +462,7 @@ def _write_branches(
     Otherwise it runs the lines ``untested``.
     """
     return [
-        *wrapped(f"if ({test}) then", indent),
+        *wrap_statement(f"if ({test}) then", indent),
         *tested,
         f"{indent}else\n",
         *untested,
@@ -477,12 +477,12 @@ def _is_target(scope: Procedure, name: str) -> bool:
     """
     spelled = name.lower()
     if any(
-        spelled in {entity_name(entity) for entity in declaration.entities}
+        spelled in {read_entity_name(entity) for entity in declaration.entities}
         and any(
             re.match(r"(?i)\s*(target|pointer)\b", attribute)
             for attribute in declaration.attributes
         )
-        for declaration in type_declarations(scope.node)
+        for declaration in list_type_declarations(scope.node)
     ):
         return True
 
@@ -529,7 +529,7 @@ def _move_label(
         )
 
     statement_text = re.sub(rf"^\s*0*{label}\s+", "", line)
-    return [f"{indent_of(line)}{label} continue\n"], " " * (
+    return [f"{read_indent(line)}{label} continue\n"], " " * (
         len(line) - len(statement_text)
     ) + statement_text
 
@@ -566,8 +566,8 @@ def _end_stay_before(node: Base, lines: Sequence[str], procedure: Base) -> Edit:
         if kind_of(above) in {"Where_Construct", "Forall_Construct"}:
             statement = above
 
-    first, _last = line_span(statement)
-    block = _write_stay_end(indent_of(lines[first - 1]))
+    first, _last = read_line_span(statement)
+    block = _write_stay_end(read_indent(lines[first - 1]))
     head = (
         statement
         if getattr(statement, "item", None) is not None
@@ -575,7 +575,7 @@ def _end_stay_before(node: Base, lines: Sequence[str], procedure: Base) -> Edit:
     )
     before, line = _move_label(head, lines, procedure)
     if not before:
-        return Edit.before(first, block)
+        return Edit.insert_before(first, block)
     return Edit(first, first, [*before, *block, line])
 
 
@@ -608,7 +608,7 @@ def _rewrite_call(
         )
 
     before, line = _move_label(statement, lines, procedure)
-    indent = indent_of(line)
+    indent = read_indent(line)
     inner = indent + "  " if kind_of(statement) == "If_Stmt" else indent
     if test:
         block = _write_branches(
@@ -626,7 +626,7 @@ def _rewrite_call(
 
     if kind_of(statement) == "If_Stmt":
         block = [
-            f"{indent}if ({text_of(statement.items[0])}) then\n",
+            f"{indent}if ({write_text_of(statement.items[0])}) then\n",
             *block,
             f"{indent}end if\n",
         ]
@@ -756,7 +756,11 @@ def _write_call_block(
     body = [*uses, *declared, *before, call, *after, *gone]
     return [
         f"{indent}block\n",
-        *(line for text in body for line in wrapped(text, indent + "  ")),
+        *(
+            line
+            for text in body
+            for line in wrap_statement(text, indent + "  ")
+        ),
         f"{indent}end block\n",
     ]
 

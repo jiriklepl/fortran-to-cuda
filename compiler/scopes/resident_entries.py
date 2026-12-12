@@ -18,20 +18,20 @@ from typing import Any
 
 from compiler.frontend.source_effects import SourceEffects
 from compiler.ir import CompilationError
-from compiler.scopes.resident_calls import call_sites
+from compiler.scopes.resident_calls import list_call_sites
 from compiler.scopes.resident_compile import (
     compile_resident_entries,
     compile_resident_entry,
     make_compiling_pool,
 )
-from compiler.scopes.resident_copies import copied_calls
+from compiler.scopes.resident_copies import find_copied_calls
 from compiler.scopes.resident_export import (
     Exported,
     ExportSetting,
     export_followed,
     export_selected,
     export_split,
-    host_statement_id,
+    make_host_statement_id,
 )
 from compiler.scopes.resident_facts import BoundProcedures as _BoundProcedures
 from compiler.scopes.resident_facts import ExportFacts
@@ -39,23 +39,23 @@ from compiler.scopes.resident_followed import (
     Followed,
     HostRecord,
     Stays,
-    followed_procedures,
-    held_procedures,
-    host_procedure_records,
-    launching_procedures,
-    reached_selection,
-    stay_spans,
+    build_host_procedure_records,
+    find_followed_procedures,
+    find_held_procedures,
+    find_launching_procedures,
+    find_reached_selection,
+    find_stay_spans,
 )
 from compiler.scopes.resident_records import RetriedExport, Temporary
-from compiler.scopes.resident_temporaries import _temporaries
+from compiler.scopes.resident_temporaries import _list_temporaries
 
 __all__ = [
     "_BoundProcedures",
     "compile_resident_entries",
     "compile_resident_entry",
     "export_resident_entries",
-    "followed_procedures",
-    "host_statement_id",
+    "find_followed_procedures",
+    "make_host_statement_id",
     "list_reached_procedures",
     "make_compiling_pool",
 ]
@@ -140,17 +140,19 @@ def list_reached_procedures(
     run, by qualified name.
 
     Those are the procedures an export of them would follow (see
-    ``followed_procedures``), with the loops that call a procedure which
+    ``find_followed_procedures``), with the loops that call a procedure which
     would launch entries once selected counted among those that hold entries
-    (see ``reachable_procedures``): the code that runs where their entries
+    (see ``find_reachable_procedures``): the code that runs where their entries
     run, wherever it stands, with what one thread runs once they are
-    selected (see ``reached_selection``). One thread must run what is
+    selected (see ``find_reached_selection``). One thread must run what is
     selected: a procedure that the threads of a construct elsewhere call is
     not among them.
     """
     analysis = _build_analysis(tuple(paths), _list_programs(procedures))
     facts = ExportFacts(analysis)
-    return reached_selection(facts, _resolve_procedures(analysis, procedures))
+    return find_reached_selection(
+        facts, _resolve_procedures(analysis, procedures)
+    )
 
 
 def _read_program_names(paths: Iterable[Path]) -> set[str]:
@@ -180,8 +182,8 @@ def _keep_unnamed_fields_on_host(
     through a pointer it makes of an address it is handed, or through an
     object of a type that extends the one its caller knows. Wherever such a
     procedure runs, every value would come back first (see
-    ``HostAudit.reached``). Kept on the host, the field needs nothing there.
-    An entry that the export may still split (``descends``) stays.
+    ``HostAudit.collect_reached``). Kept on the host, the field needs nothing
+    there. An entry that the export may still split (``descends``) stays.
     """
     unnamed = {
         field
@@ -236,7 +238,7 @@ def _list_callees_of(
             found[name] = sorted(
                 {
                     callee
-                    for site in call_sites(facts, routine)
+                    for site in list_call_sites(facts, routine)
                     for callee in site.names
                 }
             )
@@ -287,12 +289,12 @@ def export_resident_entries(
     Export resident numerical entries for explicit procedures or glob patterns.
 
     With ``follow``, the procedures that the selected ones reach by calls are
-    looked at too (see ``followed_procedures``): the result names them under
-    ``followed`` (and under ``reaching`` those that reach a selected
+    looked at too (see ``find_followed_procedures``): the result names them
+    under ``followed`` (and under ``reaching`` those that reach a selected
     procedure in turn) and lists their host statements with those of the
     selected procedures, their loop nests among them. So are the procedures
     whose statements may run while a stay of ``stays`` is open (see
-    ``held_procedures``), main programs among them.
+    ``find_held_procedures``), main programs among them.
 
     Besides ``entries`` and ``rejected``, the result lists ``host_statements``:
     the statements of the selected procedures that stay host code and name
@@ -313,7 +315,7 @@ def export_resident_entries(
     nests is marked the same way, with each of its nests as the alternative.
 
     ``copies`` lists the calls that would hand the selected and the followed
-    procedures copies of arrays (see ``copied_calls``).
+    procedures copies of arrays (see ``find_copied_calls``).
     """
     paths = tuple(paths)
     stays = stays or Stays()
@@ -329,12 +331,12 @@ def export_resident_entries(
     resolved_procedures = _resolve_procedures(analysis, procedures)
 
     followed, reaching, launching = (
-        followed_procedures(facts, resolved_procedures)
+        find_followed_procedures(facts, resolved_procedures)
         if follow
         else Followed([], [], set())
     )
     held, held_reaching = (
-        held_procedures(
+        find_held_procedures(
             facts, stays, launching, {*resolved_procedures, *followed}
         )
         if follow
@@ -347,7 +349,7 @@ def export_resident_entries(
     launching = {*launching, *held_reaching}
 
     temporaries: list[Temporary] = []
-    host_procedure, host_procedures = host_procedure_records(
+    host_procedure, host_procedures = build_host_procedure_records(
         facts, {*resolved_procedures, *followed}
     )
     setting = ExportSetting(
@@ -360,7 +362,7 @@ def export_resident_entries(
     exports: list[Exported] = []
     for procedure in resolved_procedures:
         exports.append(export_selected(setting, procedure))
-        temporaries += _temporaries(
+        temporaries += _list_temporaries(
             analysis, analysis.routines[procedure], procedure
         )
 
@@ -375,7 +377,7 @@ def export_resident_entries(
     opening = {*stays.entering, *held_reaching}
     for procedure in held:
         export = export_followed(setting, procedure)
-        spans = stay_spans(facts, procedure, opening)
+        spans = find_stay_spans(facts, procedure, opening)
         if spans is not None:
             export.host_statements[:] = [
                 item
@@ -404,12 +406,12 @@ def export_resident_entries(
 
     # Calls that would hand the procedures that see to their arrays copies, and
     # what stands in for the copies.
-    copies = copied_calls(
+    copies = find_copied_calls(
         facts,
         {*resolved_procedures, *followed},
         launching
         if follow
-        else launching_procedures(facts, resolved_procedures),
+        else find_launching_procedures(facts, resolved_procedures),
         host_procedures,
     )
 

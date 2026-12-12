@@ -28,9 +28,9 @@ from compiler.resident.editing import (
     INTEGER_LITERAL,
     Edit,
     apply_edits,
-    closing_parenthesis,
-    margin_of,
-    wrapped,
+    find_closing_parenthesis,
+    make_margin,
+    wrap_statement,
 )
 
 
@@ -55,10 +55,15 @@ class Kept(Place):
 SMALL_ARRAY_ELEMENTS = 16
 
 
-def constant_bounds(text: str | None) -> tuple[tuple[int, int], ...] | None:
+def read_constant_bounds(
+    text: str | None,
+) -> tuple[tuple[int, int], ...] | None:
     """
-    The bounds of an array declared with integer literals, per axis; None for
-    any other declaration.
+    Read the bounds of an array declared with integer literals, per axis.
+
+    ``text`` is what ``Declaration.bounds`` holds. For ``2,0:3`` the bounds are
+    ``((1, 2), (0, 3))``. Returns None for any other declaration, such as ``n``
+    or ``:``, and for a scalar.
     """
     bounds: list[tuple[int, int]] = []
     for axis in (text or ":").split(","):
@@ -68,6 +73,7 @@ def constant_bounds(text: str | None) -> tuple[tuple[int, int], ...] | None:
             lower.strip()
         ) or not INTEGER_LITERAL.match(upper.strip()):
             return None
+
         bounds.append((int(lower), int(upper)))
     return tuple(bounds)
 
@@ -79,6 +85,9 @@ class Declaration(NamedTuple):
     ``attributes`` is the text of its attributes in lower case, without
     DIMENSION; ``bounds`` the text of its array bounds without spaces, None
     for a scalar.
+
+    For ``a`` of ``real, allocatable :: a(n, n)``: ``REAL``, ``allocatable``,
+    ``n,n`` and False.
     """
 
     dtype: str
@@ -87,28 +96,36 @@ class Declaration(NamedTuple):
     initialized: bool
 
 
-def normalized(node: Base | str) -> str:
-    """A node's text without spaces, in lower case: equal for equal Fortran."""
+def normalize(node: Base | str) -> str:
+    """
+    Write a node's text without spaces and in lower case.
+
+    Equal Fortran gives equal text: ``A( i, J )`` becomes ``a(i,j)``.
+    """
     return re.sub(r"\s+", "", str(node)).lower()
 
 
-def spaced(node: Base | str) -> str:
-    """A node's text with one space wherever it has blanks or a line ends."""
+def collapse_blanks(node: Base | str) -> str:
+    """
+    Write a node's text with one space wherever it has blanks or a line ends.
+    """
     return " ".join(str(node).split())
 
 
-def optional_line_span(node: Base) -> tuple[int, int] | None:
+def find_line_span(node: Base) -> tuple[int, int] | None:
     """
-    First and last source line of a statement, construct or part; None for a
-    part of nothing but comments.
+    Find the first and last source line of a statement, construct or part.
+
+    Returns None for a part of nothing but comments.
     """
     item = getattr(node, "item", None)
     if item is not None:
         return item.span
+
     spans = [
         span
         for span in (
-            optional_line_span(child)
+            find_line_span(child)
             for child in node.content
             if kind_of(child) != "Comment"
         )
@@ -123,9 +140,13 @@ def optional_line_span(node: Base) -> tuple[int, int] | None:
     )
 
 
-def line_span(node: Base) -> tuple[int, int]:
-    """First and last source line of a statement or construct."""
-    span = optional_line_span(node)
+def read_line_span(node: Base) -> tuple[int, int]:
+    """
+    Read the first and last source line of a statement or construct.
+
+    Raises ``ValueError`` for a part of nothing but comments.
+    """
+    span = find_line_span(node)
     if span is None:
         raise ValueError(
             f"A {kind_of(node)} of nothing but comments has no source lines"
@@ -133,45 +154,54 @@ def line_span(node: Base) -> tuple[int, int]:
     return span
 
 
-def names_in(node: Any) -> list[str]:
+def list_names_in(node: Any) -> list[str]:
     """
-    Lower-case names in ``node``, in source order, without the fields selected
-    from them.
+    List the lower-case names in ``node``, in source order.
+
+    The fields selected from them are left out: ``Obj(i) % Field(j)`` gives
+    ``obj``, ``i`` and ``j``.
     """
     if node is None or isinstance(node, str):
         return []
     if isinstance(node, tuple | list):
         # The control of a DO loop holds its variable and its limits in a tuple
         # and a list.
-        return [name for item in node for name in names_in(item)]
+        return [name for item in node for name in list_names_in(item)]
     if kind_of(node) == "Name":
         return [str(node).lower()]
     if kind_of(node) == "Data_Ref":
         # object(i)%field: the object and its subscripts are names of the scope;
         # the field is not.
-        return names_in(node.items[0]) + [
+        return list_names_in(node.items[0]) + [
             name
             for part in node.items[1:]
             if kind_of(part) != "Name"
-            for name in names_in(getattr(part, "items", (None, None))[1])
+            for name in list_names_in(getattr(part, "items", (None, None))[1])
         ]
+
     children = getattr(node, "items", None)
     if children is None:
         children = getattr(node, "content", ())
-    return [name for child in children for name in names_in(child)]
+    return [name for child in children for name in list_names_in(child)]
 
 
 @dataclass
 class Procedure:
     """A procedure with the scopes its names can come from, innermost first."""
 
+    # Its name after its module's and its hosts', in lower case, such as
+    # ``flow::scale::inner`` (see ``collect_unit_names``).
     qualified: str
     node: Base
     hosts: tuple[Base, ...] = ()
 
 
-def heading_of(node: Base) -> Base:
-    """The statement that opens a procedure or a main program."""
+def read_heading(node: Base) -> Base:
+    """
+    Read the statement that opens a procedure or a main program.
+
+    Raises ``ValueError`` for a node that has none.
+    """
     heading = (
         find_part(node, "Subroutine_Stmt")
         or find_part(node, "Function_Stmt")
@@ -184,9 +214,14 @@ def heading_of(node: Base) -> Base:
     return heading
 
 
-def dummy_names(node: Base) -> tuple[str, ...]:
-    """Lower-case dummy argument names of a subroutine or function node."""
-    heading = heading_of(node)
+def list_dummy_names(node: Base) -> tuple[str, ...]:
+    """
+    List the lower-case names of the dummy arguments of a procedure.
+
+    For ``subroutine Scale(Arr, val, n)`` they are ``arr``, ``val`` and ``n``.
+    A main program has none.
+    """
+    heading = read_heading(node)
     if (
         kind_of(heading) not in {"Subroutine_Stmt", "Function_Stmt"}
         or heading.items[2] is None
@@ -197,13 +232,14 @@ def dummy_names(node: Base) -> tuple[str, ...]:
     )
 
 
-def escaping_names(node: Base) -> set[str]:
+def collect_escaping_names(node: Base) -> set[str]:
     """
-    Lower-case names through which a procedure's values leave it: its dummies
-    and, for a function, its result.
+    Collect the lower-case names through which a procedure's values leave it.
+
+    They are its dummy arguments and, for a function, its result.
     """
-    names = set(dummy_names(node))
-    heading = heading_of(node)
+    names = set(list_dummy_names(node))
+    heading = read_heading(node)
     if kind_of(heading) == "Function_Stmt":
         result = str(heading.items[1]).lower()
         for item in getattr(heading.items[3], "items", None) or ():
@@ -213,9 +249,9 @@ def escaping_names(node: Base) -> set[str]:
     return names
 
 
-def unit_names(text: str) -> set[str]:
+def collect_unit_names(text: str) -> set[str]:
     """
-    The first parts of the names procedures of ``text`` can be selected by.
+    Collect the first parts of the names that select procedures of ``text``.
 
     A module's procedures are ``module::name``, an external procedure is
     ``$external::name`` and a named main program ``$program::name``; internal
@@ -231,19 +267,24 @@ def unit_names(text: str) -> set[str]:
     }
 
 
+# The characters that make a pattern a glob.
 _GLOB = "*?["
+
+# The name after SUBROUTINE, FUNCTION or PROGRAM, wherever a text writes one.
 _DECLARED = re.compile(
     r"(?i)\b(?:subroutine|function|program)[ \t]+([a-z_]\w*)"
 )
 
 
 @lru_cache(maxsize=1024)
-def _declared(text: str) -> tuple[frozenset[str], frozenset[str]]:
+def _collect_declared(text: str) -> tuple[frozenset[str], frozenset[str]]:
     """
-    The units of a text (see ``unit_names``) and the names of the procedures and
-    programs it declares.
+    Collect the units of a text and the names it declares.
+
+    The units are those of ``collect_unit_names``; the names are those of its
+    procedures and programs, in lower case.
     """
-    return frozenset(unit_names(text)), frozenset(
+    return frozenset(collect_unit_names(text)), frozenset(
         name.lower() for name in _DECLARED.findall(text)
     )
 
@@ -254,15 +295,16 @@ class Selected:
     The procedures that patterns over qualified names stand for.
 
     A pattern is ``module::name`` or a glob over such names (see
-    ``unit_names`` for what stands in place of the module), in lower case.
+    ``collect_unit_names`` for what stands in place of the module), in lower
+    case.
     ``qualified in selected`` says whether a procedure is one of them.
     """
 
     patterns: tuple[str, ...]
 
     @classmethod
-    def of(cls, patterns: Selected | Iterable[str]) -> Selected:
-        """The selection of ``patterns``, which may be one already."""
+    def make(cls, patterns: Selected | Iterable[str]) -> Selected:
+        """Make the selection of ``patterns``, which may be one already."""
         return (
             patterns
             if isinstance(patterns, Selected)
@@ -299,56 +341,56 @@ class Selected:
 
     def may_hold(self, text: str) -> bool:
         """
-        Whether ``text`` may hold a selected procedure: a cheap answer that
-        spares parsing it.
+        Check whether ``text`` may hold a selected procedure, without parsing.
 
         A pattern's first part matches a unit of the text and, where a plain
         name follows it, the text declares a procedure or program of that
         name. That keeps a pattern for a procedure of whichever module,
         ``*::name``, from holding in every text.
         """
-        units, declared = _declared(text)
+        units, declared = _collect_declared(text)
         return any(
             (name is None or name in declared)
             and any(fnmatchcase(item, unit) for item in units)
             for unit, name in self._parts
         )
 
-    def within(self, tree: Base) -> Iterator[Procedure]:
-        """The selected procedures of a parsed source."""
+    def select_from(self, tree: Base) -> Iterator[Procedure]:
+        """List the selected procedures of a parsed source."""
         return (
-            scope for scope in procedures_of(tree) if scope.qualified in self
+            scope for scope in list_procedures(tree) if scope.qualified in self
         )
 
-    def with_(self, patterns: Iterable[str]) -> Selected:
-        """This selection and the procedures of more patterns."""
+    def extend_with(self, patterns: Iterable[str]) -> Selected:
+        """Make a selection of these procedures and those of more patterns."""
         return Selected(
             (*self.patterns, *(pattern.lower() for pattern in patterns))
         )
 
 
-def procedures_of(tree: Base) -> Iterator[Procedure]:
-    def subprograms(
+def list_procedures(tree: Base) -> Iterator[Procedure]:
+    def list_subprograms(
         nodes: Iterable[Base], prefix: str, hosts: tuple[Base, ...]
     ) -> Iterator[Procedure]:
         for node in nodes:
             statement = (
-                heading_of(node)
+                read_heading(node)
                 if kind_of(node)
                 in {"Subroutine_Subprogram", "Function_Subprogram"}
                 else None
             )
             if statement is None:
                 continue
+
             scope = Procedure(
                 prefix + "::" + str(statement.items[1]).lower(), node, hosts
             )
             yield scope
-            yield from internal(scope)
+            yield from list_internal(scope)
 
-    def internal(scope: Procedure) -> Iterator[Procedure]:
+    def list_internal(scope: Procedure) -> Iterator[Procedure]:
         container = find_part(scope.node, "Internal_Subprogram_Part")
-        yield from subprograms(
+        yield from list_subprograms(
             container.content if container is not None else (),
             scope.qualified,
             (scope.node, *scope.hosts),
@@ -357,12 +399,12 @@ def procedures_of(tree: Base) -> Iterator[Procedure]:
     for module in (node for node in tree.content if kind_of(node) == "Module"):
         name = str(require_part(module, "Module_Stmt").items[1]).lower()
         container = find_part(module, "Module_Subprogram_Part")
-        yield from subprograms(
+        yield from list_subprograms(
             container.content if container is not None else (), name, (module,)
         )
 
     # Program units of their own: external procedures and the main program.
-    yield from subprograms(tree.content, "$external", ())
+    yield from list_subprograms(tree.content, "$external", ())
     for program in (
         node for node in tree.content if kind_of(node) == "Main_Program"
     ):
@@ -371,7 +413,7 @@ def procedures_of(tree: Base) -> Iterator[Procedure]:
                 "$program::" + str(statement.items[1]).lower(), program, ()
             )
             yield scope
-            yield from internal(scope)
+            yield from list_internal(scope)
 
 
 # The statements of a nest that holds nothing but loops, conditions and
@@ -416,8 +458,12 @@ class Loop:
     node: Base
 
     @classmethod
-    def of(cls, node: object) -> Loop | None:
-        """The loop that ``node`` is; None for anything but a DO construct."""
+    def match(cls, node: object) -> Loop | None:
+        """
+        Make the loop that ``node`` is.
+
+        Returns None for anything but a DO construct.
+        """
         return (
             cls(node)
             if isinstance(node, Base) and kind_of(node) == LOOP
@@ -446,7 +492,7 @@ class Loop:
     @property
     def variable(self) -> str | None:
         """The lower-case name of the variable the loop counts with, or None."""
-        return do_variable(self.statement)
+        return find_do_variable(self.statement)
 
     @property
     def limits(self) -> list[Base]:
@@ -456,10 +502,16 @@ class Loop:
         """
         return list(self.counter[1]) if self.counter is not None else []
 
-    def counting(self) -> Counting | None:
-        """How the loop counts, as text; None if it does not."""
+    def read_counting(self) -> Counting | None:
+        """
+        Read how the loop counts, as text.
+
+        For ``do i = n, 1, -1`` it is ``("i", "n", "1", "- 1")``. Returns None
+        for a loop that does not count.
+        """
         if self.counter is None:
             return None
+
         limits = self.limits
         return Counting(
             str(self.counter[0]).lower(),
@@ -467,10 +519,11 @@ class Loop:
             *(["1"] if len(limits) == 2 else []),
         )
 
-    def body(self, comments: bool = False) -> list[Base]:
+    def list_body(self, comments: bool = False) -> list[Base]:
         """
-        What stands between the DO and the END DO statement, with ``comments``
-        the comment lines too.
+        List what stands between the DO and the END DO statement.
+
+        With ``comments``, the comment lines are listed too.
         """
         return [
             item
@@ -479,36 +532,41 @@ class Loop:
             and (comments or kind_of(item) != "Comment")
         ]
 
-    def inner(self) -> Loop | None:
-        """The loop that is all the body holds, or None."""
-        body = self.body()
-        return Loop.of(body[0]) if len(body) == 1 else None
+    def find_inner(self) -> Loop | None:
+        """Find the loop that is all the body holds; None for any other body."""
+        body = self.list_body()
+        return Loop.match(body[0]) if len(body) == 1 else None
 
     def runs_around_nests(self) -> bool:
         """
-        Whether the body holds a loop beside other statements: such a loop runs
-        around nests, or is one itself.
+        Check whether the body holds a loop beside other statements.
+
+        Such a loop runs around nests, or is one itself.
         """
-        body = self.body()
+        body = self.list_body()
         return len(body) > 1 and any(kind_of(item) == LOOP for item in body)
 
-    def chain(self, depth: int | None = None) -> list[Loop]:
+    def list_chain(self, depth: int | None = None) -> list[Loop]:
         """
-        The loops that stand directly inside one another from this one down,
-        ``depth`` of them where given.
+        List the loops that stand directly inside one another, from this one
+        down.
+
+        With ``depth``, the list ends after that many loops.
         """
         chain = [self]
         while (depth is None or len(chain) < depth) and (
-            inner := chain[-1].inner()
+            inner := chain[-1].find_inner()
         ) is not None:
             chain.append(inner)
         return chain
 
 
-def do_variable(statement: Base) -> str | None:
+def find_do_variable(statement: Base) -> str | None:
     """
-    The lower-case name of the variable a DO statement counts with; None for one
-    without control and a DO WHILE.
+    Find the lower-case name of the variable a DO statement counts with.
+
+    For ``do i = 1, n`` it is ``i``. Returns None for a DO without control and
+    for a DO WHILE.
     """
     control = statement.items[1]
     return (
@@ -520,12 +578,16 @@ def do_variable(statement: Base) -> str | None:
 
 def _extract_dimension(attrs: str) -> tuple[str | None, str]:
     """
-    Return ``(bounds_text_or_None, attrs_without_dimension)`` using balanced
-    parentheses.
+    Split the DIMENSION attribute off the text of attributes ``attrs``.
+
+    Returns the text of its bounds, None where there is none, and the
+    attributes without it: ``allocatable, dimension(n, 0:m)`` gives ``n, 0:m``
+    and ``allocatable, ``. The bounds may hold parentheses of their own, as
+    in ``dimension(size(a))``.
     """
     match = re.search(r"dimension\s*\(", attrs)
     closing = (
-        closing_parenthesis(attrs, match.end() - 1)
+        find_closing_parenthesis(attrs, match.end() - 1)
         if match is not None
         else None
     )
@@ -536,26 +598,28 @@ def _extract_dimension(attrs: str) -> tuple[str | None, str]:
     ]
 
 
-def integer_variables(texts: Iterable[str]) -> dict[str, str]:
+def collect_integer_variables(texts: Iterable[str]) -> dict[str, str]:
     """
-    Integer scalar variables of the modules in ``texts``: lower-case name ->
-    type text without spaces.
+    Collect the integer scalar variables of the modules in ``texts``.
 
-    A name that modules declare with different types is left out: without
-    scoping, which one a use means is not known.
+    Each lower-case name comes with its type spec in lower case and without
+    spaces, such as ``integer(kind=8)``. A name that modules declare with
+    different types is left out: without scoping, which one a use means is
+    not known.
     """
     types: dict[str, str] = {}
     conflicting: set[str] = set()
     for text in texts:
         if not re.search(r"(?im)^\s*module\s+(?!procedure\b)\w", text):
             continue
+
         for module in (
             node
             for node in parse_fortran(text).content
             if kind_of(node) == "Module"
         ):
-            for name, declared in declarations_of(module).items():
-                dtype = normalized(declared.dtype)
+            for name, declared in read_declarations(module).items():
+                dtype = normalize(declared.dtype)
                 if (
                     declared.bounds is None
                     and "parameter" not in declared.attributes
@@ -569,8 +633,10 @@ def integer_variables(texts: Iterable[str]) -> dict[str, str]:
     }
 
 
-def entity_name(entity: Base) -> str:
-    """The lower-case name that an entity of a type declaration declares."""
+def read_entity_name(entity: Base) -> str:
+    """
+    Read the lower-case name that an entity of a type declaration declares.
+    """
     return str(entity.items[0]).lower()
 
 
@@ -586,7 +652,7 @@ class TypeDeclaration(NamedTuple):
     entities: list[Base]
 
     @classmethod
-    def of(cls, statement: Base) -> TypeDeclaration:
+    def read(cls, statement: Base) -> TypeDeclaration:
         dtype, attributes, entities = statement.items
         return cls(
             statement,
@@ -597,30 +663,36 @@ class TypeDeclaration(NamedTuple):
 
     def split(self, names: Container[str]) -> tuple[list[Base], list[Base]]:
         """
-        The entities whose names are not among ``names``, and those whose names
-        are, each in source order.
+        Split the entities by whether their names are among ``names``.
+
+        Returns those whose names are not, then those whose names are, each in
+        source order.
         """
         return (
             [
                 entity
                 for entity in self.entities
-                if entity_name(entity) not in names
+                if read_entity_name(entity) not in names
             ],
             [
                 entity
                 for entity in self.entities
-                if entity_name(entity) in names
+                if read_entity_name(entity) in names
             ],
         )
 
-    def text(
+    def write_statement(
         self,
         entities: Iterable[object],
         attributes: Iterable[str] | None = None,
     ) -> str:
         """
-        The statement that declares ``entities`` alone, with ``attributes`` in
-        place of its own where given.
+        Write the statement that declares ``entities`` alone.
+
+        Where ``attributes`` are given, they stand in place of its own. For
+        ``real(8), allocatable :: Arr, w(3)`` and the entity ``w(3)``:
+
+            REAL(KIND = 8), ALLOCATABLE :: w(3)
         """
         listed = [
             self.dtype,
@@ -628,37 +700,40 @@ class TypeDeclaration(NamedTuple):
         ]
         return f"{', '.join(listed)} :: {', '.join(map(str, entities))}"
 
-    def written(
+    def write_line(
         self,
         indent: str,
         entities: Iterable[object],
         attributes: Iterable[str] | None = None,
     ) -> str:
-        """``text`` as a line of its own, indented by ``indent``."""
-        return indent + self.text(entities, attributes) + "\n"
+        """
+        Write the statement of ``write_statement`` as a line of its own,
+        indented by ``indent``.
+        """
+        return indent + self.write_statement(entities, attributes) + "\n"
 
 
-def type_declarations(node: Base) -> Iterator[TypeDeclaration]:
+def list_type_declarations(node: Base) -> Iterator[TypeDeclaration]:
     """
-    The type declaration statements among the specifications of a procedure or a
-    module.
+    List the type declaration statements that a procedure or a module specifies.
     """
     return (
-        TypeDeclaration.of(statement)
+        TypeDeclaration.read(statement)
         for statement in list_children(find_part(node, "Specification_Part"))
         if kind_of(statement) == "Type_Declaration_Stmt"
     )
 
 
-def _component_definitions(definition: Base) -> Iterator[TypeDeclaration]:
+def _list_component_definitions(definition: Base) -> Iterator[TypeDeclaration]:
     """
-    The definitions of data components in a derived type, which are written as
-    type declaration statements are.
+    List the definitions of data components in a derived type.
+
+    They are written as type declaration statements are.
     """
     # A comment or an empty line ends one part of the components and begins
     # another.
     return (
-        TypeDeclaration.of(statement)
+        TypeDeclaration.read(statement)
         for part in list_children(definition)
         if kind_of(part) == "Component_Part"
         for statement in list_children(part)
@@ -666,61 +741,68 @@ def _component_definitions(definition: Base) -> Iterator[TypeDeclaration]:
     )
 
 
-def declarations_of(node: Base) -> dict[str, Declaration]:
+def read_declarations(node: Base) -> dict[str, Declaration]:
     """
-    What the type declarations of a procedure or a module, or the component
-    definitions of a derived type, say of each entity, by its lower-case name.
+    Read what declarations say of each entity, by its lower-case name.
+
+    They are the type declarations of a procedure or a module, or the
+    component definitions of a derived type.
     """
     found: dict[str, Declaration] = {}
     for declaration in (
-        *type_declarations(node),
-        *_component_definitions(node),
+        *list_type_declarations(node),
+        *_list_component_definitions(node),
     ):
         shared, stripped = _extract_dimension(
             ", ".join(declaration.attributes).lower()
         )
         for entity in declaration.entities:
             bounds = entity.items[1] if entity.items[1] is not None else shared
-            found[entity_name(entity)] = Declaration(
+            found[read_entity_name(entity)] = Declaration(
                 declaration.dtype,
                 stripped,
-                None if bounds is None else normalized(bounds),
+                None if bounds is None else normalize(bounds),
                 entity.items[3] is not None,
             )
     return found
 
 
-def visible_declarations(scope: Procedure) -> dict[str, Declaration]:
+def read_visible_declarations(scope: Procedure) -> dict[str, Declaration]:
     """
-    What type declarations say of the names of a procedure: its own, then its
-    hosts', the innermost first.
+    Read what type declarations say of the names a procedure sees.
+
+    A name is the procedure's own where it declares one, else that of the
+    innermost host that does.
     """
     declared: dict[str, Declaration] = {}
     for host in (*reversed(scope.hosts), scope.node):
-        declared.update(declarations_of(host))
+        declared.update(read_declarations(host))
     return declared
 
 
-def declarations_end(node: Base) -> int:
+def find_declarations_end(node: Base) -> int:
     """
-    The last line of a procedure's heading and specifications: what is declared
-    anew goes after it.
+    Find the last line of a procedure's heading and specifications.
+
+    What is declared anew goes after it.
     """
     ends = [
         span[1]
         for item in list_children(find_part(node, "Specification_Part"))
         if kind_of(item) != "Comment"
-        and (span := optional_line_span(item)) is not None
+        and (span := find_line_span(item)) is not None
     ]
-    return max([line_span(heading_of(node))[1], *ends])
+    return max([read_line_span(read_heading(node))[1], *ends])
 
 
-def heading_margin(node: Base, lines: Sequence[str]) -> str:
+def read_heading_margin(node: Base, lines: Sequence[str]) -> str:
     """
-    What the declarations of a procedure are indented by, from the last line of
-    its heading.
+    Read what the declarations of a procedure are indented by.
+
+    It is taken from the last line of the procedure's heading (see
+    ``make_margin``).
     """
-    return margin_of(lines[line_span(heading_of(node))[1] - 1])
+    return make_margin(lines[read_line_span(read_heading(node))[1] - 1])
 
 
 def declare(
@@ -731,17 +813,19 @@ def declare(
     wrap: bool = False,
 ) -> Edit:
     """
-    The edit that puts ``declarations``, each on a line, after the
-    specifications of a procedure; with ``wrap``, one that is long goes on in
-    the lines after it.
+    Make the edit that puts ``declarations`` after a procedure's specifications.
+
+    Each goes on a line of its own, indented by ``margin`` or, without one,
+    as the procedure's declarations are. With ``wrap``, one that is long goes
+    on in the lines after it.
     """
-    margin = heading_margin(node, lines) if margin is None else margin
+    margin = read_heading_margin(node, lines) if margin is None else margin
     written = (
-        [line for item in declarations for line in wrapped(item, margin)]
+        [line for item in declarations for line in wrap_statement(item, margin)]
         if wrap
         else [margin + item + "\n" for item in declarations]
     )
-    return Edit.after(declarations_end(node), written)
+    return Edit.insert_after(find_declarations_end(node), written)
 
 
 @dataclass
@@ -760,17 +844,19 @@ class Rewrite:
         self.lines = self.text.splitlines(keepends=True)
 
     @classmethod
-    def of(
+    def begin(
         cls,
         text: str,
         procedures: Selected | Iterable[str],
         marker: re.Pattern[str] | None = None,
     ) -> Rewrite | None:
         """
-        The pass over ``text``; None where it can hold no selected procedure, or
-        no ``marker`` where one is given.
+        Begin the pass over ``text``.
+
+        Returns None where the text can hold no selected procedure, or has no
+        ``marker`` where one is given.
         """
-        selected = Selected.of(procedures)
+        selected = Selected.make(procedures)
         if (
             marker is not None and marker.search(text) is None
         ) or not selected.may_hold(text):
@@ -781,12 +867,12 @@ class Rewrite:
     def tree(self) -> Base:
         return parse_fortran(self.text)
 
-    def procedures(self) -> Iterator[tuple[Procedure, Base]]:
+    def list_procedures(self) -> Iterator[tuple[Procedure, Base]]:
         """
-        The selected procedures that have statements, each with its execution
-        part.
+        List the selected procedures that have statements, each with its
+        execution part.
         """
-        for scope in self.selected.within(self.tree):
+        for scope in self.selected.select_from(self.tree):
             if (
                 execution := find_part(scope.node, "Execution_Part")
             ) is not None:
@@ -808,9 +894,9 @@ class Rewrite:
                 declare(node, self.lines, declarations, margin, wrap)
             )
 
-    def result(self, ties_by_text: bool = False) -> str:
+    def write_result(self, ties_by_text: bool = False) -> str:
         """
-        The text with the edits applied (see ``apply_edits`` for
+        Write the text with the edits applied (see ``apply_edits`` for
         ``ties_by_text``).
         """
         return "".join(
@@ -818,21 +904,23 @@ class Rewrite:
         )
 
 
-def called[Known](
+def find_called[Known](
     scope: Procedure, name: str, procedures: Mapping[str, Known]
 ) -> Known | None:
     """
-    What ``procedures`` holds, by qualified name, for the procedure a call of
-    ``name`` in ``scope`` means.
+    Find what ``procedures`` holds for the procedure that ``scope`` calls by
+    ``name``.
 
-    A name is that of the innermost procedure that declares it: an internal
-    procedure of the caller, one of a host of the caller, or a procedure of
-    the module.
+    ``procedures`` is keyed by qualified name; None is returned where it
+    holds nothing for the procedure. A name is that of the innermost
+    procedure that declares it: an internal procedure of the caller, one of a
+    host of the caller, or a procedure of the module.
     """
     qualified = scope.qualified
     while qualified:
         found = procedures.get(qualified + "::" + name)
         if found is not None:
             return found
+
         qualified = qualified.rpartition("::")[0]
     return None

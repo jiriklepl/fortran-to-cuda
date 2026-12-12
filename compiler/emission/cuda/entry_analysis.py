@@ -10,10 +10,13 @@ from dataclasses import dataclass, fields, is_dataclass
 from hashlib import sha256
 from pathlib import Path
 
-from compiler.emission.common.schedules import region_schedule
-from compiler.emission.common.symbols import host_symbols, region_symbols
-from compiler.emission.cuda.graphs import graph_group_eligible
-from compiler.emission.cuda.kernels import kernel_arguments
+from compiler.emission.common.schedules import read_region_schedule
+from compiler.emission.common.symbols import (
+    list_host_symbols,
+    list_region_symbols,
+)
+from compiler.emission.cuda.graphs import is_graph_group_eligible
+from compiler.emission.cuda.kernels import list_kernel_arguments
 from compiler.ir import (
     CompilationError,
     ConditionalRegion,
@@ -63,35 +66,45 @@ _MERGED_ARGUMENTS = _LAUNCH_ARGUMENT_BYTES * 3 // 4 // _ARGUMENT_BYTES
 _REPORTS = frozenset({"reports", "report", "reason"})
 
 
-def _canonical(value: object, root: str) -> str:
+def _write_canonical(value: object, root: str) -> str:
     """
-    A plan, or part of one, as text without its reports and with ``root``, the
-    directory of its source, as one placeholder.
+    Write a plan, or part of one, as text.
+
+    The text leaves out the plan's reports, and has one placeholder for
+    ``root``, the directory of the plan's source.
+
+    A dataclass is written with the name of its class and the names of its
+    fields. Renaming one of them therefore changes the text, and with it the
+    name of every entry, which is made of the hash of the text.
     """
     if is_dataclass(value) and not isinstance(value, type):
         return (
             type(value).__name__
             + "("
             + ", ".join(
-                f"{item.name}={_canonical(getattr(value, item.name), root)}"
+                f"{item.name}={_write_canonical(getattr(value, item.name), root)}"
                 for item in fields(value)
                 if item.name not in _REPORTS
             )
             + ")"
         )
     if isinstance(value, tuple | list):
-        return "(" + ", ".join(_canonical(item, root) for item in value) + ")"
+        return (
+            "("
+            + ", ".join(_write_canonical(item, root) for item in value)
+            + ")"
+        )
     if isinstance(value, set | frozenset):
         return (
             "{"
-            + ", ".join(sorted(_canonical(item, root) for item in value))
+            + ", ".join(sorted(_write_canonical(item, root) for item in value))
             + "}"
         )
     if isinstance(value, dict):
         return (
             "{"
             + ", ".join(
-                f"{_canonical(key, root)}: {_canonical(item, root)}"
+                f"{_write_canonical(key, root)}: {_write_canonical(item, root)}"
                 for key, item in value.items()
             )
             + "}"
@@ -106,21 +119,26 @@ class EntryIdentity:
     # The Fortran module of the entry's interface, and the C function it binds.
     name: str
     c_name: str
+
+    # The id of the entry's own record in ``provenance``.
     procedure_id: str
 
-    # The record of each region's implementation, by the region's id and the
-    # backend.
+    # The id of the record of each region's implementation, by the region's id
+    # and the backend, such as ``(0, "cuda")``.
     implementations: Mapping[tuple[int, str], str]
+
+    # The trace records of the entry, which the runtime reports by their ids.
     provenance: Provenance
 
     @classmethod
-    def of(cls, function: FunctionIR, plan: ExecutionPlan) -> EntryIdentity:
+    def make(cls, function: FunctionIR, plan: ExecutionPlan) -> EntryIdentity:
+        """Make the identity of an entry from its name and its plan."""
         procedure = f"{function.module.lower()}::{function.name.lower()}"
 
         # What the entry is, not where it was compiled nor what its reports say:
         # the same entry has the same names in a preparation of the same sources
         # anywhere.
-        identity = f"entry-abi:{ENTRY_ABI_VERSION}:{procedure}:{_canonical(plan, str(Path(function.source).parent))}"
+        identity = f"entry-abi:{ENTRY_ABI_VERSION}:{procedure}:{_write_canonical(plan, str(Path(function.source).parent))}"
         identity += ":dependency-task-graph-v1"
         if function.requires_numerical_environment:
             identity += ":numerical-environment:nearest-nontrapping-v1"
@@ -154,9 +172,12 @@ class EntryIdentity:
             name, "cpp_" + name, procedure_id, implementations, provenance
         )
 
-    def graph_key(self, kind: str, regions: Sequence[ParallelRegion]) -> int:
+    def compute_graph_key(
+        self, kind: str, regions: Sequence[ParallelRegion]
+    ) -> int:
         """
-        The key under which the runtime keeps the launch of the regions;
+        Compute the key under which the runtime keeps the launch of the regions.
+
         ``kind`` tells a group from a task.
         """
         members = "-".join(str(region.id) for region in regions)
@@ -168,7 +189,9 @@ class EntryIdentity:
         )
 
     def trace_device(self, region: ParallelRegion) -> str:
-        """The statement that marks what follows as the region's kernel."""
+        """
+        Write the statement that marks what follows as the region's kernel.
+        """
         return (
             f'fort_scoped::TracePosition fort_worker_trace(fort_context, "{self.procedure_id}", '
             f'"{self.implementations[region.id, "cuda"]}");'
@@ -176,8 +199,10 @@ class EntryIdentity:
 
     def trace_worker(self, region: ParallelRegion) -> str:
         """
-        The statement that marks what follows as the region's kernel or its host
-        worker, as ``fort_gpu`` says.
+        Write the statement that marks what follows as the region's code.
+
+        The code is the region's kernel or its host worker, as ``fort_gpu``
+        says.
         """
         return (
             f'fort_scoped::TracePosition fort_worker_trace(fort_context, "{self.procedure_id}", '
@@ -187,8 +212,10 @@ class EntryIdentity:
 
     def trace_cpu(self, region: ParallelRegion) -> str:
         """
-        The statement that marks what follows as the region's host worker after
-        all.
+        Write the statement that marks what follows as the region's host worker.
+
+        It changes the mark that ``trace_worker`` made, where the kernel cannot
+        run after all.
         """
         return f'fort_worker_trace.implementation("{self.implementations[region.id, "generated_cpu"]}");'
 
@@ -196,9 +223,11 @@ class EntryIdentity:
 @dataclass(frozen=True)
 class EntryAnalysis:
     """
-    What the emitters of an entry need to know of its parameters and regions.
+    What the emitters of an entry need to know of its dummy arguments and
+    regions.
     """
 
+    # The entry's dummy arguments that are arrays, and those that are scalars.
     arrays: tuple[Symbol, ...]
     scalars: tuple[Symbol, ...]
 
@@ -224,7 +253,15 @@ class EntryAnalysis:
     merged_launches: tuple[tuple[ParallelRegion, ...], ...]
 
     @classmethod
-    def of(cls, function: FunctionIR, plan: ExecutionPlan) -> EntryAnalysis:
+    def analyze(
+        cls, function: FunctionIR, plan: ExecutionPlan
+    ) -> EntryAnalysis:
+        """
+        Analyze an entry and its plan.
+
+        Raises CompilationError where the entry may change a scalar dummy
+        argument.
+        """
         arrays = tuple(symbol for symbol in function.parameters if symbol.rank)
         scalars = tuple(
             symbol for symbol in function.parameters if not symbol.rank
@@ -233,6 +270,7 @@ class EntryAnalysis:
             raise CompilationError(
                 "shared numerical entries require read-only scalar parameters"
             )
+
         invariants: dict[int, frozenset[Symbol]] = {}
         _collect_invariants(plan, function.parameters, invariants)
         units = {
@@ -254,7 +292,7 @@ class EntryAnalysis:
             )
             for region in plan.regions
         }
-        host_locals = host_symbols(function, plan)
+        host_locals = list_host_symbols(function, plan)
         return cls(
             arrays,
             scalars,
@@ -263,16 +301,16 @@ class EntryAnalysis:
             protected,
             protected_footprints,
             {
-                region.id: _captures(region, host_locals)
+                region.id: _list_captures(region, host_locals)
                 for region in plan.regions
             },
-            frozenset(_written_arrays(plan)),
+            frozenset(_list_written_arrays(plan)),
             tuple(
                 expression
                 for region in plan.regions
                 for expression in region.assumptions
             ),
-            tuple(_launch_groups(plan, units, protected)),
+            tuple(_list_launch_groups(plan, units, protected)),
         )
 
 
@@ -318,37 +356,38 @@ def _collect_invariants(
     return scoped
 
 
-def _captures(
+def _list_captures(
     region: ParallelRegion, host_locals: Iterable[Symbol]
 ) -> tuple[Symbol, ...]:
     """
-    The host locals that the region's body or the headers of its loops name.
+    List the host locals that the region's body or the headers of its loops
+    name.
     """
-    used = set(region_symbols(region))
+    used = set(list_region_symbols(region))
     for loop in region.loops:
         for expression in loop.list_header_expressions():
             used.update(list_referenced_symbols(expression))
     return tuple(symbol for symbol in host_locals if symbol in used)
 
 
-def _written_arrays(plan: ExecutionPlan) -> set[Symbol]:
+def _list_written_arrays(plan: ExecutionPlan) -> set[Symbol]:
     writes: set[Symbol] = set()
     for step in plan.steps:
         writes.update(step.write_symbols)
         if isinstance(step, ConditionalRegion):
-            writes |= _written_arrays(step.then_plan) | _written_arrays(
-                step.else_plan
-            )
+            writes |= _list_written_arrays(
+                step.then_plan
+            ) | _list_written_arrays(step.else_plan)
     return writes
 
 
-def _launch_groups(
+def _list_launch_groups(
     plan: ExecutionPlan,
     units: Mapping[int, Unit],
     protected: Mapping[int, Set[Symbol]],
 ) -> list[tuple[ParallelRegion, ...]]:
     """
-    Runs of adjacent regions that one launch can execute concurrently.
+    List the runs of adjacent regions that one launch can execute concurrently.
 
     Where one member writes an array that another touches, their sections are
     not known to meet: the two ghost layers of opposite faces, say. Sections
@@ -360,24 +399,28 @@ def _launch_groups(
     for step in plan.steps:
         if isinstance(step, ConditionalRegion):
             _close(groups, run)
-            groups.extend(_launch_groups(step.then_plan, units, protected))
-            groups.extend(_launch_groups(step.else_plan, units, protected))
+            groups.extend(_list_launch_groups(step.then_plan, units, protected))
+            groups.extend(_list_launch_groups(step.else_plan, units, protected))
             continue
         if isinstance(step, HostBlock):
             _close(groups, run)
             continue
-        member = graph_group_eligible(step, protected)
+
+        member = is_graph_group_eligible(step, protected)
         if (
             member
             and all(
-                _independent(units[earlier.id], units[step.id])
+                _are_independent(units[earlier.id], units[step.id])
                 for earlier in run
             )
-            and sum(len(kernel_arguments(region)) for region in (*run, step))
+            and sum(
+                len(list_kernel_arguments(region)) for region in (*run, step)
+            )
             <= _MERGED_ARGUMENTS
         ):
             run.append(step)
             continue
+
         _close(groups, run)
         if member:
             run.append(step)
@@ -396,7 +439,7 @@ def _close(
     run.clear()
 
 
-def _arrays_read(unit: Unit) -> set[Symbol]:
+def _list_arrays_read(unit: Unit) -> set[Symbol]:
     return {
         footprint.symbol
         for footprint in unit.footprints
@@ -404,7 +447,7 @@ def _arrays_read(unit: Unit) -> set[Symbol]:
     }
 
 
-def _arrays_written(unit: Unit) -> set[Symbol]:
+def _list_arrays_written(unit: Unit) -> set[Symbol]:
     return {
         footprint.symbol
         for footprint in unit.footprints
@@ -412,20 +455,22 @@ def _arrays_written(unit: Unit) -> set[Symbol]:
     }
 
 
-def _independent(first: Unit, second: Unit) -> bool:
+def _are_independent(first: Unit, second: Unit) -> bool:
     """
-    Whether one launch may run both regions: nothing says that one touches what
-    the other writes.
+    Tell whether one launch may run both regions.
+
+    It may where nothing says that one touches what the other writes.
     """
     if (
-        region_schedule(first.region).cuda_threads
-        != region_schedule(second.region).cuda_threads
+        read_region_schedule(first.region).cuda_threads
+        != read_region_schedule(second.region).cuda_threads
     ):
         return False
+
     shared = (
-        _arrays_written(first)
-        & (_arrays_read(second) | _arrays_written(second))
-    ) | (_arrays_written(second) & _arrays_read(first))
+        _list_arrays_written(first)
+        & (_list_arrays_read(second) | _list_arrays_written(second))
+    ) | (_list_arrays_written(second) & _list_arrays_read(first))
     if not shared:
         return True
 
@@ -451,6 +496,7 @@ def _independent(first: Unit, second: Unit) -> bool:
                 or theirs.full_write
             ):
                 return False
+
             pairs = [
                 (written, other)
                 for written in mine.writes

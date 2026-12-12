@@ -12,7 +12,7 @@ import subprocess
 import pytest
 
 from compiler.resident.build import build
-from compiler.resident.directives import stay_holders
+from compiler.resident.directives import find_stay_holders
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     cuda_toolchain,
@@ -60,7 +60,7 @@ end program
 
 
 def test_the_procedures_that_open_a_stay_are_found_by_their_directives():
-    stays = stay_holders(
+    stays = find_stay_holders(
         [
             WORK,
             MAIN.replace(

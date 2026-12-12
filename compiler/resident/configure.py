@@ -16,14 +16,14 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import parse_fortran, read_item_span, require_part
 from compiler.resident.anchors import strip_inline_comment
-from compiler.resident.editing import plain_line_ends, separate_statements
-from compiler.resident.files import Identity, distinct_name, identity
-from compiler.resident.procedures import Selected, heading_of
+from compiler.resident.editing import normalize_line_ends, separate_statements
+from compiler.resident.files import Identity, make_distinct_name, read_identity
+from compiler.resident.procedures import Selected, read_heading
 from compiler.scopes.segments import (
-    collapse_of,
-    license_line,
     parse_license,
-    private_marker,
+    read_collapse,
+    write_license_line,
+    write_private_marker,
 )
 
 
@@ -150,13 +150,13 @@ def configure_sources(
     """
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
-    selected = Selected.of(procedures)
+    selected = Selected.make(procedures)
     included = ["-I" + str(item.resolve()) for item in include]
 
     def preprocess(filename: Path) -> _Preprocessed:
         """Run the preprocessor on one source."""
         source = filename.resolve(strict=True)
-        before = identity(source)
+        before = read_identity(source)
         command = [
             fortran,
             *PREPROCESSOR_OPTIONS,
@@ -200,13 +200,13 @@ def configure_sources(
     for source, before, command, preprocessed_text in outputs:
         # One statement to a line, so that an edit of the lines of a statement
         # changes no other, and lines that end where the parser's do.
-        text = separate_statements(plain_line_ends(preprocessed_text))
+        text = separate_statements(normalize_line_ends(preprocessed_text))
         lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
         if selected.may_hold(text):
-            for scope in selected.within(parse_fortran(text)):
+            for scope in selected.select_from(parse_fortran(text)):
                 first, last = (
-                    read_item_span(heading_of(scope.node))[0],
+                    read_item_span(read_heading(scope.node))[0],
                     read_item_span(scope.node.content[-1])[1],
                 )
                 ends = _find_loop_ends(scope.node) if promising else None
@@ -221,9 +221,9 @@ def configure_sources(
                     )
                 ]
 
-        target = directory / distinct_name(source)
+        target = directory / make_distinct_name(source)
         target.write_text("".join(lines))
-        if identity(source) != before:
+        if read_identity(source) != before:
             raise ValueError(
                 "Source changed while it was preprocessed: " + str(source)
             )
@@ -231,7 +231,7 @@ def configure_sources(
         records.append(
             {
                 "original": before,
-                "prepared": identity(target),
+                "prepared": read_identity(target),
                 "command": command,
                 "serialized_directives": removed,
             }
@@ -480,7 +480,7 @@ def _count_independent_loops(
             )
         ):
             return None
-    return collapse_of(directive)
+    return read_collapse(directive)
 
 
 def serialize_openmp(
@@ -554,7 +554,7 @@ def serialize_openmp(
             removed.append((item, lines[item].rstrip()))
             lines[item] = "\n"
 
-        stated = license_line(text)
+        stated = write_license_line(text)
         private = parse_license(text)[1] | constructs.get(index, set())
         if stated is not None:
             lines[index] = indent + stated + "\n"
@@ -579,7 +579,7 @@ def serialize_openmp(
                     code, comment = strip_inline_comment(
                         lines[loop].rstrip("\n")
                     )
-                    marker = private_marker(private, collapse_of(text))
+                    marker = write_private_marker(private, read_collapse(text))
                     lines[loop] = (
                         code.rstrip()
                         + "  "

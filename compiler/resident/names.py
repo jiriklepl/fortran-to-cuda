@@ -24,14 +24,14 @@ from compiler.frontend.syntax import (
     parse_fortran,
     require_part,
 )
-from compiler.resident.editing import top_level_parts
+from compiler.resident.editing import find_top_level_parts
 from compiler.resident.procedures import (
     Declaration,
     Procedure,
-    declarations_of,
-    dummy_names,
-    heading_of,
-    normalized,
+    list_dummy_names,
+    normalize,
+    read_declarations,
+    read_heading,
 )
 
 # Intrinsic functions whose result for arrays is the function of each element.
@@ -109,10 +109,13 @@ _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
 Located = tuple[str | None, Declaration]
 
 
-class _Import(NamedTuple):
+class Import(NamedTuple):
     """
     A USE statement: its module, whether it has ONLY, and the names it brings,
     each with its name there.
+
+    For ``use fields, only: u => velocity, p``: ``fields``, True and
+    ``{"u": "velocity", "p": "p"}``.
     """
 
     module: str
@@ -138,7 +141,7 @@ class _Module(NamedTuple):
     """
 
     variables: dict[str, Declaration | None]
-    imports: list[_Import]
+    imports: list[Import]
     types: dict[str, DerivedType]
 
 
@@ -146,7 +149,7 @@ class Unchanged(Exception):
     """Why a statement stays as it is."""
 
 
-def subscripts_of(reference: Base) -> list[Base]:
+def list_subscripts(reference: Base) -> list[Base]:
     listed = reference.items[1]
     return (
         list(listed.items)
@@ -155,10 +158,11 @@ def subscripts_of(reference: Base) -> list[Base]:
     )
 
 
-def _shaped_elsewhere(node: Base) -> set[str]:
+def _collect_shaped_elsewhere(node: Base) -> set[str]:
     """
-    The lower-case names that statements of a scope give a shape or storage
-    outside a type declaration.
+    Collect the lower-case names that a scope shapes outside a type declaration.
+
+    They are the names in its statements of the kinds in ``ELSEWHERE``.
     """
     return {
         str(name).lower()
@@ -169,32 +173,35 @@ def _shaped_elsewhere(node: Base) -> set[str]:
     }
 
 
-def types_of(node: Base) -> dict[str, DerivedType]:
+def read_derived_types(node: Base) -> dict[str, DerivedType]:
     """
-    The derived types that the specifications of a scope define, by lower-case
-    name.
+    Read the derived types that a scope defines, by lower-case name.
+
+    They are those its specifications define.
     """
     found: dict[str, DerivedType] = {}
     for definition in list_children(find_part(node, "Specification_Part")):
         if kind_of(definition) != "Derived_Type_Def":
             continue
+
         statement = require_part(definition, "Derived_Type_Stmt")
         extended = re.search(
             r"(?i)\bextends\s*\(\s*(\w+)\s*\)", str(statement.items[0] or "")
         )
         found[str(statement.items[1]).lower()] = DerivedType(
-            declarations_of(definition),
+            read_declarations(definition),
             extended[1].lower() if extended else None,
         )
     return found
 
 
-def imports_of(node: Base) -> list[_Import]:
-    """The USE statements of a scope."""
-    found: list[_Import] = []
+def read_imports(node: Base) -> list[Import]:
+    """Read the USE statements of a scope."""
+    found: list[Import] = []
     for statement in list_children(find_part(node, "Specification_Part")):
         if kind_of(statement) != "Use_Stmt":
             continue
+
         _nature, _colons, module, only, listed = statement.items
         names: dict[str, str] = {}
         for item in listed.items if listed is not None else ():
@@ -206,8 +213,9 @@ def imports_of(node: Base) -> list[_Import]:
             )
             if re.fullmatch(r"\w+", local) and re.fullmatch(r"\w+", there):
                 names[local.lower()] = there.lower()
+
         found.append(
-            _Import(
+            Import(
                 str(module).lower(), "ONLY" in str(only or "").upper(), names
             )
         )
@@ -220,6 +228,8 @@ class Modules:
     is looked for.
     """
 
+    # What each module that was looked for offers.
+    # None for one that no source of the project holds.
     read: dict[str, _Module | None]
 
     def __init__(self, own: str, others: Sequence[str]):
@@ -244,7 +254,12 @@ class Modules:
                     opened.setdefault(name, []).append(text)
         return opened
 
-    def _module(self, module: str) -> _Module | None:
+    def _read_module(self, module: str) -> _Module | None:
+        """
+        Read what ``module`` offers, the first time it is looked for.
+
+        Returns None for a module that no source of the project holds.
+        """
         if module not in self.read:
             self.read[module] = None
             for text in self._opened.get(module, ()):
@@ -264,18 +279,19 @@ class Modules:
                 )
                 if node is None:
                     continue
+
                 self.read[module] = _Module(
                     {
-                        **declarations_of(node),
-                        **dict.fromkeys(_shaped_elsewhere(node)),
+                        **read_declarations(node),
+                        **dict.fromkeys(_collect_shaped_elsewhere(node)),
                     },
-                    imports_of(node),
-                    types_of(node),
+                    read_imports(node),
+                    read_derived_types(node),
                 )
                 break
         return self.read[module]
 
-    def offered[Offered: (Declaration, DerivedType)](
+    def find_offered[Offered: (Declaration, DerivedType)](
         self,
         module: str,
         name: str,
@@ -283,41 +299,52 @@ class Modules:
         seen: tuple[str, ...] = (),
     ) -> tuple[str, Offered] | None:
         """
-        What ``module`` offers as ``name`` in ``table``, its own or what it
-        passes on, with the module that holds it; None if unknown.
-        """
-        entry = self._module(module)
-        if entry is None or module in seen:
-            return None
-        if name in table(entry):
-            found = table(entry)[name]
-            return None if found is None else (module, found)
-        return self.brought(entry.imports, name, table, (*seen, module))
+        Find what ``module`` offers as ``name`` in ``table``.
 
-    def brought[Offered: (Declaration, DerivedType)](
+        It is the module's own or what the module passes on, and comes with
+        the name of the module that holds it. ``table`` gives the variables or
+        the derived types of a module; ``seen`` are the modules that were
+        asked on the way. Returns None if unknown.
+        """
+        offer = self._read_module(module)
+        if offer is None or module in seen:
+            return None
+
+        if name in table(offer):
+            found = table(offer)[name]
+            return None if found is None else (module, found)
+
+        return self.find_brought(offer.imports, name, table, (*seen, module))
+
+    def find_brought[Offered: (Declaration, DerivedType)](
         self,
-        imports: Iterable[_Import],
+        imports: Iterable[Import],
         name: str,
         table: Callable[[_Module], Mapping[str, Offered | None]],
         seen: tuple[str, ...] = (),
     ) -> tuple[str, Offered] | None:
         """
-        ``offered`` of ``name`` in the modules that USE statements bring it
-        from.
+        Find what ``name`` is in the modules that USE statements bring it from.
+
+        ``imports`` are the USE statements; the other arguments and the result
+        are those of ``find_offered``.
         """
-        for module, there in brought_from(imports, name):
-            found = self.offered(module, there, table, seen)
+        for module, there in list_brought_from(imports, name):
+            found = self.find_offered(module, there, table, seen)
             if found is not None:
                 return found
         return None
 
 
-def brought_from(
-    imports: Iterable[_Import], name: str
+def list_brought_from(
+    imports: Iterable[Import], name: str
 ) -> Iterator[tuple[str, str]]:
     """
-    The modules that USE statements may bring a name from, each with the name
-    there.
+    List the modules that USE statements may bring a name from, each with the
+    name there.
+
+    After ``use grid`` and ``use fields, only: u => velocity``, the name ``u``
+    may come from ``("grid", "u")`` and ``("fields", "velocity")``.
     """
     for module, only, names in imports:
         if name in names:
@@ -333,7 +360,10 @@ class Names:
     modules.
     """
 
+    # What the type declarations of the procedure and of its hosts say.
     declared: dict[str, Declaration]
+
+    # The names that they give a shape or storage outside a type declaration.
     elsewhere: set[str]
     dummies: set[str]
 
@@ -345,105 +375,127 @@ class Names:
         self.imports = [
             item
             for node in (scope.node, *scope.hosts)
-            for item in imports_of(node)
+            for item in read_imports(node)
         ]
-        self.own = declarations_of(scope.node)
-        heading = heading_of(scope.node)
+
+        self.own = read_declarations(scope.node)
+        heading = read_heading(scope.node)
 
         # The arrays of a main program live as long as the run, like a module's.
         self.program = kind_of(heading) == "Program_Stmt"
 
         # A main program has no arguments.
-        self.dummies = set(dummy_names(scope.node))
+        self.dummies = set(list_dummy_names(scope.node))
+
         self.types: dict[str, DerivedType] = {}
         for node in (*reversed(scope.hosts), scope.node):
-            self.declared.update(declarations_of(node))
-            self.elsewhere |= _shaped_elsewhere(node)
-            self.types.update(types_of(node))
+            self.declared.update(read_declarations(node))
+            self.elsewhere |= _collect_shaped_elsewhere(node)
+            self.types.update(read_derived_types(node))
 
     def find(self, name: str) -> Declaration | None:
-        """The declaration of ``name``, or None when the sources do not say."""
+        """
+        Find the declaration of ``name``; None when the sources do not say.
+        """
         found = self.locate(name)
         return None if found is None else found[1]
 
     def locate(self, name: str) -> Located | None:
         """
-        The declaration of ``name`` with the module that declares it (None for
-        the procedure and its hosts), or None when the sources do not say.
+        Find the declaration of ``name`` and the module that declares it.
+
+        The module is None for a name of the procedure or of its hosts. Returns
+        None when the sources do not say.
         """
         name = name.lower()
         if name in self.elsewhere:
             return None
+
         if name in self.declared:
             return None, self.declared[name]
-        return self.modules.brought(
-            self.imports, name, lambda entry: entry.variables
+
+        return self.modules.find_brought(
+            self.imports, name, lambda offer: offer.variables
         )
 
-    def component(self, path: Sequence[str]) -> Located | None:
+    def locate_component(self, path: Sequence[str]) -> Located | None:
         """
-        ``locate`` of what a path of names selects: a variable (``a``) or a
-        component of one (``object%a``).
+        Locate what a path of names selects, as ``locate`` does.
 
-        A component is declared where its type, or a type that it extends, is
-        defined.
+        The path selects a variable, ``("a",)`` for ``a``, or a component of
+        one, ``("object", "a")`` for ``object%a``. A component is declared where
+        its type, or a type that it extends, is defined.
         """
         found = self.locate(path[0])
         for name in path[1:]:
             typed = (
-                _DERIVED.fullmatch(normalized(found[1].dtype))
+                _DERIVED.fullmatch(normalize(found[1].dtype))
                 if found is not None
                 else None
             )
             found = (
-                self._component(found[0], typed[1], name)
+                self._locate_type_component(found[0], typed[1], name)
                 if found is not None and typed is not None
                 else None
             )
         return found
 
-    def _component(
+    def _locate_type_component(
         self, module: str | None, type_name: str | None, name: str
     ) -> Located | None:
         """
-        ``locate`` of the component ``name`` of a derived type that a module
-        offers or the procedure sees.
+        Locate the component ``name`` of a derived type, as ``locate`` does.
+
+        The type is ``type_name`` as ``module`` offers it or, where ``module``
+        is None, as the procedure sees it. A component that the type does not
+        define is looked for in the type it extends.
         """
         seen: set[tuple[str | None, str]] = set()
         while type_name is not None and (module, type_name) not in seen:
             seen.add((module, type_name))
-            defined = self._derived_type(module, type_name)
+            defined = self._find_derived_type(module, type_name)
             if defined is None:
                 return None
+
             module, derived = defined
             if name in derived.components:
                 return module, derived.components[name]
+
             type_name = derived.parent
         return None
 
-    def _derived_type(
+    def _find_derived_type(
         self, module: str | None, name: str
     ) -> tuple[str | None, DerivedType] | None:
         """
-        The derived type of ``name`` as a module offers it, or as the procedure
-        and its hosts see it (None).
+        Find the derived type ``name`` and the module that defines it.
+
+        The type is looked for as ``module`` offers it or, where ``module`` is
+        None, as the procedure and its hosts see it. The module that defines
+        it is None for a type of the procedure or of its hosts.
         """
         if module is not None:
-            return self.modules.offered(module, name, lambda entry: entry.types)
+            return self.modules.find_offered(
+                module, name, lambda offer: offer.types
+            )
+
         if name in self.types:
             return None, self.types[name]
-        return self.modules.brought(
-            self.imports, name, lambda entry: entry.types
+
+        return self.modules.find_brought(
+            self.imports, name, lambda offer: offer.types
         )
 
-    def array(self, name: str) -> bool:
+    def is_array(self, name: str) -> bool:
         found = self.find(name)
         return found is not None and found.bounds is not None
 
-    def rank(self, name: str) -> int:
+    def read_rank(self, name: str) -> int:
         """
-        The rank of ``name``, 0 for a scalar; raises when the sources do not
-        say.
+        Read the rank of ``name``, 0 for a scalar.
+
+        Raises ``Unchanged`` when the sources do not say, and for an array that
+        is a pointer or has no declared extent.
         """
         name = name.lower()
         found = self.find(name)
@@ -451,23 +503,28 @@ class Names:
             raise Unchanged(
                 f"{name} is not declared in the project's sources with all its attributes"
             )
+
         if found.bounds is None:
             return 0
+
         if "pointer" in found.attributes:
             raise Unchanged(
                 f"{name} is a pointer and may share storage with another array"
             )
+
         if "*" in found.bounds:
             raise Unchanged(f"{name} has no declared extent")
-        return len(top_level_parts(found.bounds, ","))
+        return len(find_top_level_parts(found.bounds, ","))
 
-    def allocatable(self, name: str) -> bool:
+    def is_allocatable(self, name: str) -> bool:
         return "allocatable" in self.find(name).attributes
 
-    def _of_one_call(self, name: str) -> Declaration | None:
+    def _find_one_call_variable(self, name: str) -> Declaration | None:
         """
-        The declaration of a variable of the procedure's own with no life beyond
-        one call, or None.
+        Find the declaration of a variable of the procedure's own that lives
+        for one call.
+
+        Returns None for any other name.
         """
         found = self.own.get(name)
         lasting = (
@@ -479,20 +536,20 @@ class Names:
         )
         return None if lasting else found
 
-    def private(self, name: str) -> bool:
+    def is_private(self, name: str) -> bool:
         """
-        Whether ``name`` is an array of the procedure's own, with no life beyond
-        one call.
+        Check whether ``name`` is an array of the procedure's own, with no life
+        beyond one call.
 
         Such an array is working storage of the host statements around it; a
         nest that assigns it could not become an entry while they read it.
         """
-        return self._of_one_call(name.lower()) is not None
+        return self._find_one_call_variable(name.lower()) is not None
 
-    def own_scalar(self, name: str) -> bool:
+    def is_own_scalar(self, name: str) -> bool:
         """
-        Whether the lower-case ``name`` is a scalar of the procedure's own, with
-        no life beyond one call.
+        Check whether the lower-case ``name`` is a scalar of the procedure's
+        own, with no life beyond one call.
         """
-        found = self._of_one_call(name)
+        found = self._find_one_call_variable(name)
         return found is not None and found.bounds is None

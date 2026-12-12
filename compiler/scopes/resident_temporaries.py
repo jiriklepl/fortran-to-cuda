@@ -23,14 +23,15 @@ from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.source_effects import Routine, SourceEffects
 from compiler.frontend.syntax import find_index_of, kind_of, list_children
 from compiler.ir import CompilationError
-from compiler.scopes.reach import closure
+from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_records import Temporary
 from compiler.scopes.resident_syntax import DO_CONSTRUCT
-from compiler.scopes.segments import statement_span
+from compiler.scopes.segments import read_statement_span
 
-# What the domain lends storage for: arrays of this rank and of these types and
-# kinds.
+# What the domain lends storage for: arrays of this rank.
 _LENT_RANK = 3
+
+# And of these types and kinds.
 _LENT_TYPES = frozenset({("real", 4), ("real", 8), ("integer", 4)})
 
 # The statements by which control leaves a procedure, or goes on elsewhere in
@@ -55,35 +56,45 @@ _BRANCHES = frozenset(
 
 
 def _leaves(nodes: Iterable[Base]) -> bool:
-    """Whether an EXIT or CYCLE in the statements may go on outside them."""
+    """
+    Tell whether an EXIT or CYCLE in the statements may go on outside them.
 
-    def left(node: object, loops: int) -> bool:
+    One does that is in no loop of the statements, or that names a construct.
+    """
+
+    def may_leave(node: object, loops: int) -> bool:
         kind = kind_of(node)
         if kind in {"Exit_Stmt", "Cycle_Stmt"}:
             return not loops or list_children(node)[1] is not None
+
         loops += kind == DO_CONSTRUCT or kind == "Block_Label_Do_Construct"
         return any(
-            left(item, loops)
+            may_leave(item, loops)
             for item in list_children(node)
             if isinstance(item, Base)
         )
 
-    return any(left(node, 0) for node in nodes)
+    return any(may_leave(node, 0) for node in nodes)
 
 
-def _paired(allocations: Sequence[Base], deallocations: Sequence[Base]) -> bool:
+def _are_paired(
+    allocations: Sequence[Base], deallocations: Sequence[Base]
+) -> bool:
     """
-    Whether each ALLOCATE has its DEALLOCATE: later among the same statements,
-    and reached whenever it is.
+    Tell whether each ALLOCATE has its DEALLOCATE.
 
-    The two stand in one list of statements, in one branch where the list
-    has branches, and nothing between them leaves it. A pair is through
+    The DEALLOCATE comes later among the same statements, and is reached
+    whenever the ALLOCATE is. The two stand in one list of statements, in one
+    branch where the list has branches, and nothing between them leaves it. A
+    pair is through
     before the next one begins.
     """
     if not allocations or len(allocations) != len(deallocations):
         return False
+
     ordered = sorted(
-        [*allocations, *deallocations], key=lambda item: statement_span(item)[0]
+        [*allocations, *deallocations],
+        key=lambda item: read_statement_span(item)[0],
     )
     for first, second in zip(ordered[::2], ordered[1::2], strict=True):
         if (
@@ -92,6 +103,7 @@ def _paired(allocations: Sequence[Base], deallocations: Sequence[Base]) -> bool:
             or first.parent is not second.parent
         ):
             return False
+
         siblings = list_children(first.parent)
         between = siblings[
             find_index_of(siblings, first) + 1 : find_index_of(siblings, second)
@@ -103,13 +115,13 @@ def _paired(allocations: Sequence[Base], deallocations: Sequence[Base]) -> bool:
     return True
 
 
-def _temporaries(
+def _list_temporaries(
     analysis: SourceEffects, routine: Routine, procedure: str
 ) -> list[Temporary]:
     """
-    The temporary arrays of a procedure: locals that its own statements allocate
-    and deallocate in pairs.
+    List the temporary arrays of a procedure.
 
+    They are locals that its own statements allocate and deallocate in pairs.
     Between the two statements of a pair such an array belongs to one call,
     and its values are dead before and after. That is all the domain needs to
     know to lend storage that stays from call to call (see
@@ -120,8 +132,7 @@ def _temporaries(
     and default INTEGER arrays of rank three, what the domain lends, each with
     the lines of its ALLOCATE and DEALLOCATE statements. A procedure with a
     RETURN gets none, nor does a temporary that an internal procedure names or
-    that is
-    used in any other way.
+    that is used in any other way.
     """
     node = routine.scope.node
     execution = routine.execution
@@ -143,6 +154,7 @@ def _temporaries(
                 for entity in list_children(statement.items[2])
             }
             inner |= {str(name).lower() for name in walk(internal, Name)} - own
+
     candidates = {
         name: binding
         for name, binding in routine.scope.bindings.items()
@@ -157,6 +169,7 @@ def _temporaries(
     }
     if not candidates:
         return []
+
     statements: dict[str, dict[str, list[Base]]] = {
         "Allocate_Stmt": {},
         "Deallocate_Stmt": {},
@@ -196,9 +209,12 @@ def _temporaries(
         if not plain or len(mine) != len(named):
             refused.update(mine)
             continue
+
         for name in mine:
             statements[kind].setdefault(name, []).append(statement)
         allowed.update(id(item) for item in walk(statement, Name))
+
+    # The uses of a temporary as an ordinary array are allowed.
     for reference in walk(execution, Part_Ref):
         allowed.add(id(reference.items[0]))
     for reference in walk(execution, Intrinsic_Function_Reference):
@@ -217,14 +233,14 @@ def _temporaries(
         for position, argument in enumerate(
             list_children(call.items[1]) if call.items[1] is not None else ()
         ):
-            formal = (
+            dummy = (
                 callee.arguments[position]
                 if callee is not None and position < len(callee.arguments)
                 else None
             )
             binding = (
-                callee.scope.bindings.get(formal)
-                if callee is not None and formal is not None
+                callee.scope.bindings.get(dummy)
+                if callee is not None and dummy is not None
                 else None
             )
             if (
@@ -234,15 +250,18 @@ def _temporaries(
                 and not binding.attributes & {"allocatable", "pointer"}
             ):
                 allowed.add(id(argument))
+
     for name in walk(execution, Name):
         if str(name).lower() in candidates and id(name) not in allowed:
             refused.add(str(name).lower())
+
     found: list[Temporary] = []
     for name, binding in sorted(candidates.items()):
         allocations = statements["Allocate_Stmt"].get(name, [])
         deallocations = statements["Deallocate_Stmt"].get(name, [])
-        if name in refused or not _paired(allocations, deallocations):
+        if name in refused or not _are_paired(allocations, deallocations):
             continue
+
         found.append(
             {
                 "procedure": procedure,
@@ -251,10 +270,10 @@ def _temporaries(
                 "resource": binding.root,
                 "kind": binding.kind,
                 "allocate": [
-                    list(statement_span(item)) for item in allocations
+                    list(read_statement_span(item)) for item in allocations
                 ],
                 "deallocate": [
-                    list(statement_span(item)) for item in deallocations
+                    list(read_statement_span(item)) for item in deallocations
                 ],
             }
         )
@@ -263,10 +282,10 @@ def _temporaries(
     # of shared statements.
     kept = {item["name"].lower() for item in found}
 
-    def partners(name: str) -> list[str]:
+    def list_partners(name: str) -> list[str]:
         """
-        The arrays that share an ALLOCATE or a DEALLOCATE statement with an
-        array, the array among them.
+        List the arrays that share an ALLOCATE or a DEALLOCATE statement with
+        an array, the array among them.
         """
         return [
             other
@@ -282,5 +301,5 @@ def _temporaries(
     return [
         item
         for item in found
-        if set(closure([item["name"].lower()], partners)) <= kept
+        if set(compute_closure([item["name"].lower()], list_partners)) <= kept
     ]

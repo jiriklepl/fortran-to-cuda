@@ -10,8 +10,8 @@ from typing import NamedTuple, NotRequired, TypedDict
 
 from compiler.emission.numerical_contract import (
     NumericalContract,
-    numerical_build_contract,
-    numerical_source_prologue,
+    make_numerical_build_contract,
+    write_numerical_source_prologue,
 )
 
 
@@ -70,13 +70,16 @@ _RECTANGLE_LIMIT = 128
 _INTERSECTION_LIMIT = 8192
 
 
-def _runtime_file(name: str) -> str:
+def _read_runtime_file(name: str) -> str:
     return files("compiler.runtime").joinpath(name).read_text(encoding="utf-8")
 
 
 def read_common_header() -> str:
     """
-    Keep a single distributable support header with separately maintained units.
+    Read the common header that generated sources include.
+
+    It stays a single distributable support header, assembled from separately
+    maintained units of the runtime.
     """
     base = (
         files(__spec__.parent)
@@ -84,36 +87,39 @@ def read_common_header() -> str:
         .joinpath("common_functions.cuh")
         .read_text(encoding="utf-8")
     )
-    units = _runtime_file("numeric.hpp")
-    units += "\n" + _runtime_file("floating_environment.hpp")
+    units = _read_runtime_file("numeric.hpp")
+    units += "\n" + _read_runtime_file("floating_environment.hpp")
     units += (
         "\n#ifdef FORT_OFFLOAD_ENABLED\n"
-        + _runtime_file("offload.hpp")
+        + _read_runtime_file("offload.hpp")
         + "\n#endif\n"
     )
-    return numerical_source_prologue() + base.replace(
+    return write_numerical_source_prologue() + base.replace(
         "// FORT_RUNTIME_UNITS", units
     )
 
 
 def read_scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
     """
-    Publish the common compiled runtime independently of numerical entries: its
-    files by name, and its manifest, each the caller's own copy.
+    Read the files of the scoped runtime, by name, and its manifest.
+
+    Each is the caller's own copy. The common compiled runtime is published
+    independently of numerical entries.
     """
-    outputs, manifest = _scoped_runtime()
+    outputs, manifest = _load_scoped_runtime()
     return dict(outputs), deepcopy(manifest)
 
 
 @cache
-def _scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
+def _load_scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
     """
-    The runtime's files and manifest, read and hashed once in a process: every
-    entry carries them.
+    Read and hash the runtime's files and build its manifest.
+
+    This happens once in a process, since every entry carries them.
     """
     outputs = {
-        published: (numerical_source_prologue() if file.contract else "")
-        + _runtime_file(file.name)
+        published: (write_numerical_source_prologue() if file.contract else "")
+        + _read_runtime_file(file.name)
         for published, file in _RUNTIME_FILES.items()
     }
     hashes = {
@@ -130,7 +136,7 @@ def _scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
         "abi_version": 1,
         "runtime_id": identity,
         "link_once": True,
-        "numerical_contract": numerical_build_contract(),
+        "numerical_contract": make_numerical_build_contract(),
         "headers": sorted(
             name for name in outputs if name.endswith((".h", ".hpp", ".cuh"))
         ),
@@ -140,7 +146,7 @@ def _scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
                 "language": "cuda",
                 "standard": "c++17",
                 "host_openmp": True,
-                "numerical_contract": numerical_build_contract(),
+                "numerical_contract": make_numerical_build_contract(),
             },
             {
                 "path": "fort_scoped_memory.f90",

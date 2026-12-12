@@ -7,7 +7,7 @@ from itertools import product
 import islpy as isl
 import pytest
 
-from compiler.analysis import build_execution_plan, ordered_conflicts
+from compiler.analysis import build_execution_plan, find_ordered_conflicts
 from compiler.frontend import lower_file
 from compiler.ir import (
     ArrayAccess,
@@ -355,7 +355,7 @@ def test_isl_conflict_relations_match_brute_force(reads_spec, writes_spec, n):
         )
         + " }",
     )
-    actual = ordered_conflicts(
+    actual = find_ordered_conflicts(
         memory_accesses(reads_spec), memory_accesses(writes_spec), schedule
     )
     instances = [(s, i) for i in range(n) for s in range(len(reads_spec))]

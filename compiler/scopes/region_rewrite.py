@@ -50,7 +50,7 @@ from compiler.scopes.numerical import (
     LOGICAL_TYPES,
     NUMERIC_TYPES,
     UNCERTAIN,
-    known_access,
+    find_known_access,
 )
 from compiler.scopes.section_operations import expand_full_sections
 
@@ -423,7 +423,7 @@ class Rewriter:
         if kind_of(value) != "Data_Ref":
             return None
 
-        access = known_access(
+        access = find_known_access(
             self.analysis,
             find_source_scope(self.analysis, value, owner.scope),
             value,

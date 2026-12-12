@@ -30,13 +30,13 @@ from compiler.scopes.resident_syntax import (
     GENERATED,
     PLAIN,
     SUBSCRIPTS,
-    assigned_scalars,
-    other_names,
-    spelling_of,
-    subscripts_of,
-    text_of,
+    collect_assigned_scalars,
+    collect_other_names,
+    list_subscripts_of,
+    normalize_text_of,
+    write_text_of,
 )
-from compiler.scopes.resident_tree_edits import TreeEdits, with_replaced
+from compiler.scopes.resident_tree_edits import TreeEdits, replace_part
 
 # The name that stands for a part of an array while nests are exported, before
 # its number.
@@ -64,7 +64,7 @@ def is_whole_part(
     if binding is None or not binding.rank:
         return False
 
-    subscripts = subscripts_of(reference)
+    subscripts = list_subscripts_of(reference)
 
     # For each dimension, whether the section takes all of it.
     whole = [
@@ -298,7 +298,7 @@ def find_fixed_sections(
     if not handed:
         return {}
 
-    assigned = assigned_scalars(nodes, passed=True)
+    assigned = collect_assigned_scalars(nodes, passed=True)
 
     # The elements of each array that the nests name, by array resource.
     found: dict[str, list[Base]] = {}
@@ -314,7 +314,7 @@ def find_fixed_sections(
 
     own = routine.qualified + "::"
     for node in nodes:
-        others = other_names(node)
+        others = collect_other_names(node)
         for name in walk(node, Name):
             binding = (
                 analysis._find_binding(routine.scope, name)
@@ -392,7 +392,7 @@ def find_fixed_sections(
         # and what the nests ask about the last dimension, they ask there.
         if (
             root in refused
-            or len({spelling_of(tail) for tail in tails}) != 1
+            or len({normalize_text_of(tail) for tail in tails}) != 1
             or not all(
                 any(
                     above is tail
@@ -433,7 +433,7 @@ def rewrite_as_sections(
     # A subscript may ask for the bounds of another of the arrays: each is read
     # as the source writes it.
     subscripts_written = {
-        root: text_of(list_children(references[0].items[1])[-1])
+        root: write_text_of(list_children(references[0].items[1])[-1])
         for root, references in parts.items()
     }
 
@@ -467,7 +467,7 @@ def rewrite_as_sections(
                 asking, new = reference.parent, Name(name)
                 new.parent = asking
                 edits.set_items(
-                    asking, with_replaced(asking.items, reference, new)
+                    asking, replace_part(asking.items, reference, new)
                 )
                 continue
 

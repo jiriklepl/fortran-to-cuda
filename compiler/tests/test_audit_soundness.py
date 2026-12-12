@@ -41,13 +41,13 @@ from compiler.resident.build import (
     write_cmake_lists,
     write_cmake_path,
 )
-from compiler.resident.editing import renamed_lines
+from compiler.resident.editing import rename_in_lines
 from compiler.resident.helpers import (
     _replace_element_pointer,
     _rewrite_select_case,
 )
 from compiler.resident.inlining import inline_calls
-from compiler.resident.procedures import declarations_of, procedures_of
+from compiler.resident.procedures import list_procedures, read_declarations
 from compiler.resident.reductions import lower_reductions
 from compiler.resident.specialize import collect_integer_parameters, specialize
 from compiler.scopes.helper_closure import is_declared_pure
@@ -538,15 +538,15 @@ contains
   end subroutine
 end module
 """
-    scope = next(procedures_of(parse_fortran(src)))
-    decls = declarations_of(scope.node)
+    scope = next(list_procedures(parse_fortran(src)))
+    decls = read_declarations(scope.node)
     assert "allocatable" in decls["a"][1]
     assert decls["a"][2] == ":"
     assert "pointer" in decls["p"][1]
     assert decls["p"][2] == ":"
 
     lines = ["  if (a .ne. b) ne = ne + 1\n"]
-    renamed = renamed_lines(lines, {"ne": "fort_inl1_ne"})
+    renamed = rename_in_lines(lines, {"ne": "fort_inl1_ne"})
     assert renamed == ["  if (a .ne. b) fort_inl1_ne = fort_inl1_ne + 1\n"]
 
 
@@ -557,7 +557,7 @@ def test_renamed_lines_renames_names_next_to_dotted_operators_and_keeps_numbers(
         "  if (n.eq.1.and.k.lt.n) x = 1.e+5 * e + 2.5d-3 + 1_k\n",
         "  if (k.and..not.n) n = s%n\n",
     ]
-    assert renamed_lines(lines, {"n": "nx", "k": "kk", "e": "ee"}) == [
+    assert rename_in_lines(lines, {"n": "nx", "k": "kk", "e": "ee"}) == [
         "  if (nx.eq.1.and.kk.lt.nx) x = 1.e+5 * ee + 2.5d-3 + 1_k\n",
         "  if (kk.and..not.nx) nx = s%n\n",
     ]
@@ -683,7 +683,7 @@ contains
 end module
 """
     lines = src.splitlines(keepends=True)
-    scope = next(procedures_of(parse_fortran(src)))
+    scope = next(list_procedures(parse_fortran(src)))
     assert _replace_element_pointer(scope, lines) is None
     _first, _last, case_lines = _rewrite_select_case(scope, lines)
     assert "".join(case_lines).count("res(1) = 1.0; res(2) = 2.0") == 1
@@ -873,7 +873,7 @@ contains
 end module
 """
     _first, _last, out = _rewrite_select_case(
-        next(procedures_of(parse_fortran(src))), src.splitlines(keepends=True)
+        next(list_procedures(parse_fortran(src))), src.splitlines(keepends=True)
     )
     assert "".join(out).count("1.0 ! continued") == 1
     shared = src.replace(
@@ -881,7 +881,7 @@ end module
     )
     assert (
         _rewrite_select_case(
-            next(procedures_of(parse_fortran(shared))),
+            next(list_procedures(parse_fortran(shared))),
             shared.splitlines(keepends=True),
         )
         is None
@@ -970,7 +970,7 @@ end module
 """
     assert (
         _replace_element_pointer(
-            next(procedures_of(parse_fortran(src))),
+            next(list_procedures(parse_fortran(src))),
             src.splitlines(keepends=True),
         )
         is None
@@ -1250,7 +1250,7 @@ end module
 def test_a_dummy_procedure_stands_for_what_every_call_hands_it_under_any_name(
     tmp_path: Path,
 ):
-    from compiler.scopes.resident_calls import given_procedures
+    from compiler.scopes.resident_calls import list_given_procedures
     from compiler.scopes.resident_facts import ExportFacts
 
     source = tmp_path / "given.f90"
@@ -1282,7 +1282,7 @@ end module
     analysis = SourceEffects([source])
 
     # The call under the name a USE gives the procedure hands it touch_b.
-    assert given_procedures(
+    assert list_given_procedures(
         ExportFacts(analysis), analysis.routines["work::apply"], "f"
     ) == (
         "work::touch_a",

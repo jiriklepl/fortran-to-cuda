@@ -23,12 +23,12 @@ from compiler.frontend.syntax import (
 from compiler.scopes.resident_records import IndexRequirement
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
-    do_statement,
-    other_names,
-    text_of,
+    collect_other_names,
+    read_do_statement,
+    write_text_of,
 )
-from compiler.scopes.resident_uses import structure_fields
-from compiler.scopes.segments import loop_body
+from compiler.scopes.resident_uses import collect_structure_fields
+from compiler.scopes.segments import list_loop_body
 
 
 class _Accesses(TypedDict):
@@ -114,7 +114,7 @@ def list_indirect_writes(
                 },
             )
             item["tuples"].setdefault(
-                text_of(reference.items[1]).lower(), reference
+                write_text_of(reference.items[1]).lower(), reference
             )
             item["references"].append(reference)
 
@@ -127,7 +127,7 @@ def list_indirect_writes(
             )
             if binding is not None and binding.root in accesses:
                 accesses[binding.root]["written"].add(
-                    text_of(target.items[1]).lower()
+                    write_text_of(target.items[1]).lower()
                 )
 
         for root, item in accesses.items():
@@ -163,7 +163,7 @@ def list_indirect_writes(
                 ):
                     indexed.update(
                         (root_, access.binding.name)
-                        for root_, access in structure_fields(
+                        for root_, access in collect_structure_fields(
                             analysis, routine.scope, part
                         ).items()
                     )
@@ -207,7 +207,7 @@ def list_indirect_writes(
             )
             for reference, indexed in by_tuple:
                 enclosing = [
-                    do_statement(node)
+                    read_do_statement(node)
                     for node in chain((reference,), walk_ancestors(reference))
                     if kind_of(node) == DO_CONSTRUCT and _is_inside(node, loop)
                 ][::-1]
@@ -228,9 +228,11 @@ def list_indirect_writes(
                 requirement: IndexRequirement = {
                     "resource": root,
                     "array": item["name"],
-                    "loops": [text_of(statement) for statement in enclosing],
+                    "loops": [
+                        write_text_of(statement) for statement in enclosing
+                    ],
                     "indices": [
-                        _substitute_forwarded(text_of(part), forwarded)
+                        _substitute_forwarded(write_text_of(part), forwarded)
                         for part in subscripts
                     ],
                     "index_resources": sorted(
@@ -323,7 +325,7 @@ def _find_element_fields(
             continue
 
         element = reference.items[0]
-        known = structure_fields(analysis, routine.scope, reference)
+        known = collect_structure_fields(analysis, routine.scope, reference)
         if (
             not known
             or kind_of(element) != "Part_Ref"
@@ -367,7 +369,7 @@ def _write_where_condition(
     """
     # The check runs the loops around each subscript tuple: the nest's own loop
     # is around all of them.
-    variables = {str(do_statement(loop).items[1].items[1][0]).lower()}
+    variables = {str(read_do_statement(loop).items[1].items[1][0]).lower()}
     alternatives: list[str] = []
     fields: set[str] = set()
     for reference in references:
@@ -377,9 +379,9 @@ def _write_where_condition(
             if read is not None:
                 fields |= read
                 terms.append(
-                    f"({text_of(condition)})"
+                    f"({write_text_of(condition)})"
                     if holds
-                    else f".not. ({text_of(condition)})"
+                    else f".not. ({write_text_of(condition)})"
                 )
 
         if not terms:
@@ -462,7 +464,7 @@ def _find_forwarded_scalars(
                 if kind_of(node) == DO_CONSTRUCT and node is not loop
             ),
         )
-        for statement in loop_body(inner)
+        for statement in list_loop_body(inner)
     ]
 
     # The arrays that the loop writes, as resources.
@@ -503,7 +505,7 @@ def _find_forwarded_scalars(
         ):
             continue
 
-        others = other_names(statement.items[2])
+        others = collect_other_names(statement.items[2])
         names = [
             item
             for item in walk(statement.items[2], Name)
@@ -549,7 +551,7 @@ def _substitute_forwarded(text: str, forwarded: Mapping[str, Base]) -> str:
     for name, statement in forwarded.items():
         text = re.sub(
             rf"(?i)(?<![\w%]){re.escape(name)}(?!\w)",
-            f"({text_of(statement.items[2])})",
+            f"({write_text_of(statement.items[2])})",
             text,
         )
     return text

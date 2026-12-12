@@ -13,13 +13,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
+from textwrap import dedent
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, NoMatchError, walk
 
 from compiler.frontend.syntax import kind_of, load_parser, parse_fortran_once
 from compiler.resident.names import Unchanged
-from compiler.resident.procedures import names_in, normalized
+from compiler.resident.procedures import list_names_in, normalize
 
 # How deep the least and the greatest of forms are opened to compare two forms.
 _CHOICES_OPENED = 6
@@ -32,6 +33,8 @@ class Form:
     """
     An integer expression as a sum of whole multiples of its parts, and a
     constant.
+
+    ``2*n + m - 1`` has the terms ``{"n": 2, "m": 1}`` and the constant ``-1``.
     """
 
     def __init__(
@@ -41,24 +44,30 @@ class Form:
         inside: Mapping[str, frozenset[str]] | None = None,
         choices: Mapping[str, tuple[str, tuple[Form, ...]]] | None = None,
     ) -> None:
+        # What each part is multiplied by, by the text of the part.
+        # A part that is multiplied by zero is left out.
         self.terms = {
             part: factor for part, factor in (terms or {}).items() if factor
         }
         self.constant = constant
 
-        # The names in each part, and what a part is the least or the greatest
-        # of.
+        # The names in each part.
         self.inside = {part: (inside or {})[part] for part in self.terms}
+
+        # What a part is the least or the greatest of: ``min`` or ``max``, and
+        # the forms it chooses from.
         self.choices = {
             part: choice
             for part, choice in (choices or {}).items()
             if part in self.terms
         }
 
-    def plus(self, other: Form, factor: int = 1) -> Form:
+    def add(self, other: Form, factor: int = 1) -> Form:
+        """Add ``factor`` times another form to this one."""
         terms = dict(self.terms)
         for part, count in other.terms.items():
             terms[part] = terms.get(part, 0) + factor * count
+
         return Form(
             terms,
             self.constant + factor * other.constant,
@@ -66,7 +75,8 @@ class Form:
             {**self.choices, **other.choices},
         )
 
-    def times(self, factor: int) -> Form:
+    def multiply(self, factor: int) -> Form:
+        """Multiply the form by a whole number."""
         return Form(
             {part: factor * count for part, count in self.terms.items()},
             factor * self.constant,
@@ -74,30 +84,50 @@ class Form:
             self.choices,
         )
 
-    def names(self) -> set[str]:
+    def list_names(self) -> set[str]:
+        """List the names in the parts of the form."""
         return {name for names in self.inside.values() for name in names}
 
-    def only(self, part: str) -> Form:
+    def keep_only(self, part: str) -> Form:
+        """
+        Make the form of one of the parts alone, taken once whatever it is
+        multiplied by here.
+        """
         return Form({part: 1}, 0, self.inside, self.choices)
 
-    def given(self, values: Mapping[str, Form]) -> Form:
-        """The form with each name that has a value replaced by it."""
+    def substitute(self, values: Mapping[str, Form]) -> Form:
+        """
+        Replace each name that has a value by that value.
+
+        With ``k + 2`` for ``n``, ``min(n, m) + 1`` becomes
+        ``min(k + 2, m) + 1``. Raises ``Unchanged`` for a part that holds such
+        a name and is neither the name itself nor the least or the greatest
+        of forms.
+        """
         result = Form(constant=self.constant)
         for part, factor in self.terms.items():
             if part in values:
-                result = result.plus(values[part], factor)
+                result = result.add(values[part], factor)
             elif not self.inside[part] & set(values):
-                result = result.plus(self.only(part), factor)
+                result = result.add(self.keep_only(part), factor)
             elif part in self.choices:
                 kind, forms = self.choices[part]
-                result = result.plus(
-                    choice(kind, [form.given(values) for form in forms]), factor
+                result = result.add(
+                    make_choice(
+                        kind, [form.substitute(values) for form in forms]
+                    ),
+                    factor,
                 )
             else:
                 raise Unchanged(f"{part} is no sum of the loops' variables")
+
         return result
 
-    def text(self) -> str:
+    def write_expression(self) -> str:
+        """
+        Write the form as a Fortran expression without blanks, its parts in the
+        order of their texts, such as ``m+2*n-1``.
+        """
         pieces = [
             ("-" if factor < 0 else "+")
             + ("" if abs(factor) == 1 else f"{abs(factor)}*")
@@ -108,42 +138,55 @@ class Form:
             pieces.append(
                 ("-" if self.constant < 0 else "+") + str(abs(self.constant))
             )
+
         return "".join(pieces).lstrip("+")
 
 
 def _divides(part: str) -> bool:
     """
-    Whether a part's text divides outside parentheses: a factor before it would
-    be a dividend.
+    Tell whether a part's text divides outside parentheses.
+
+    A factor written before such a part would multiply its dividend alone:
+    ``3*n/2`` is not ``3*(n/2)``.
     """
     depth = 0
     for character in part:
         depth += (character == "(") - (character == ")")
         if character == "/" and depth == 0:
             return True
+
     return False
 
 
-def choice(kind: str, forms: Sequence[Form]) -> Form:
+def make_choice(kind: str, forms: Sequence[Form]) -> Form:
     """
-    The least (``min``) or the greatest (``max``) of ``forms``, as a part of its
-    own.
+    Make the form of the least (``min``) or the greatest (``max``) of ``forms``,
+    as a part of its own.
+
+    The part of ``max`` over ``n`` and ``1`` has the text ``max(1,n)``.
     """
-    part = kind + "(" + ",".join(sorted(form.text() for form in forms)) + ")"
+    part = (
+        kind
+        + "("
+        + ",".join(sorted(form.write_expression() for form in forms))
+        + ")"
+    )
     return Form(
         {part: 1},
         0,
-        {part: frozenset(name for form in forms for name in form.names())},
+        {part: frozenset(name for form in forms for name in form.list_names())},
         {part: (kind, tuple(forms))},
     )
 
 
-def form_of(node: Base, strict: bool = False) -> Form:
+def read_form(node: Base, strict: bool = False) -> Form:
     """
-    The form of an integer expression; with ``strict``, raises ``Unchanged``
-    where a part is no name.
+    Read the form of an integer expression.
 
-    A strict form takes an integer constant of any kind for its value.
+    With ``strict``, raises ``Unchanged`` where a part is no name.
+    A strict form takes an integer constant of any kind for its value,
+    another form one without a kind: ``2_8 * n`` is twice ``n`` only when
+    strict.
     """
     kind = kind_of(node)
     if kind == "Name":
@@ -152,90 +195,109 @@ def form_of(node: Base, strict: bool = False) -> Form:
     if kind == "Int_Literal_Constant" and (strict or str(node).isdigit()):
         return Form(constant=int(node.items[0]))
     if kind == "Parenthesis":
-        return form_of(node.items[1], strict)
+        return read_form(node.items[1], strict)
     if kind == "Level_2_Expr" and node.items[1] in {"+", "-"}:
-        return form_of(node.items[0], strict).plus(
-            form_of(node.items[2], strict), 1 if node.items[1] == "+" else -1
+        return read_form(node.items[0], strict).add(
+            read_form(node.items[2], strict), 1 if node.items[1] == "+" else -1
         )
     if kind == "Level_2_Unary_Expr" and node.items[0] in {"+", "-"}:
-        return form_of(node.items[1], strict).times(
+        return read_form(node.items[1], strict).multiply(
             1 if node.items[0] == "+" else -1
         )
+
+    # A product is a whole multiple where one of its sides is a constant.
     if kind == "Add_Operand" and node.items[1] == "*":
         left, right = (
-            form_of(node.items[0], strict),
-            form_of(node.items[2], strict),
+            read_form(node.items[0], strict),
+            read_form(node.items[2], strict),
         )
         if not left.terms:
-            return right.times(left.constant)
+            return right.multiply(left.constant)
         if not right.terms:
-            return left.times(right.constant)
+            return left.multiply(right.constant)
+
     if strict:
         raise Unchanged(
             f"{node} is no sum of whole multiples of names and integer constants"
         )
+
     if (
         kind == "Intrinsic_Function_Reference"
         and str(node.items[0]).lower() in {"min", "max"}
         and kind_of(node.items[1]) == "Actual_Arg_Spec_List"
     ):
-        return choice(
+        return make_choice(
             str(node.items[0]).lower(),
-            [form_of(item) for item in node.items[1].items],
+            [read_form(item) for item in node.items[1].items],
         )
-    part = normalized(node)
-    return Form({part: 1}, 0, {part: frozenset(names_in(node))})
+
+    # Any other expression is a part by its text.
+    part = normalize(node)
+    return Form({part: 1}, 0, {part: frozenset(list_names_in(node))})
 
 
 @lru_cache(maxsize=_KEPT_FORMS)
-def strict_form(text: str) -> Form | None:
+def parse_strict_form(text: str) -> Form | None:
     """
-    The strict form of an integer expression's text (see ``form_of``); None
-    where it has none.
+    Parse the text of an integer expression into its strict form (see
+    ``read_form``).
+
+    Returns None where it has none, as ``size(a)`` has none.
     """
     # The expression classes exist once a parser has been created.
     load_parser()
     try:
-        return form_of(Fortran2003.Expr(text), strict=True)
+        return read_form(Fortran2003.Expr(text), strict=True)
     except (NoMatchError, Unchanged):
         return None
 
 
-def never_above(low: Form, high: Form, depth: int = 0) -> bool:
+def is_never_above(low: Form, high: Form, depth: int = 0) -> bool:
     """
-    Whether ``low <= high`` whatever their parts are.
+    Tell whether ``low <= high`` whatever their parts are.
 
     The least of several forms is below what one of them is below, and above
     what all of them are above; the greatest the other way round.
+    So ``min(n, m)`` is never above ``n``. ``depth`` counts how many of them
+    were opened to get to the two forms.
     """
-    difference = high.plus(low, -1)
+    difference = high.add(low, -1)
     if not difference.terms:
         return difference.constant >= 0
+
     if depth > _CHOICES_OPENED:
         return False
+
     for form, upper in ((high, True), (low, False)):
         for part, (kind, forms) in form.choices.items():
             if form.terms[part] != 1:
                 continue
-            rest = form.plus(form.only(part), -1)
+
+            rest = form.add(form.keep_only(part), -1)
             each = [
-                never_above(low, rest.plus(item), depth + 1)
+                is_never_above(low, rest.add(item), depth + 1)
                 if upper
-                else never_above(rest.plus(item), high, depth + 1)
+                else is_never_above(rest.add(item), high, depth + 1)
                 for item in forms
             ]
             return all(each) if (kind == "min") == upper else any(each)
+
     return False
 
 
-def equal(one: Form, other: Form) -> bool:
-    return never_above(one, other) and never_above(other, one)
+def are_equal(one: Form, other: Form) -> bool:
+    """Tell whether two forms are equal whatever their parts are."""
+    return is_never_above(one, other) and is_never_above(other, one)
 
 
 def parse_expression(text: str) -> Base:
-    """The tree of an expression."""
+    """Parse the text of an expression into its tree."""
     tree = parse_fortran_once(
-        f"subroutine fort_s()\nfort_x = {text}\nend subroutine\n"
+        dedent(f"""\
+            subroutine fort_s()
+            fort_x = {text}
+            end subroutine
+            """)
     )
     return next(
         item for item in walk(tree) if kind_of(item) == "Assignment_Stmt"

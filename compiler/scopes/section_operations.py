@@ -20,9 +20,10 @@ from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import ARRAY_INQUIRIES, GUARD_KIND
 
-# The most index variables the whole-array sections of one entry may need, and
-# how they are named.
+# The most index variables the whole-array sections of one entry may need.
 _SECTION_VARIABLES = 32
+
+# How they are named: the prefix, and then a number from 1.
 _INDEX_PREFIX = "fort_section_index_"
 
 # The intrinsic functions that give each element of a section the value they
@@ -52,16 +53,39 @@ def expand_full_sections(
     guards: list[str],
 ) -> Base | None:
     """
-    Return scalar numerical syntax for an assignment after proving pointwise RHS
-    semantics.
+    Rewrite an assignment to whole sections of an array as loops over its
+    elements.
+
+    ``node`` is the assignment. Returns the DO construct, or None where the
+    target is no array or has no section. The names of the new loop variables
+    are added to ``variables``, and to ``guards`` the conditions in Fortran
+    under which the sections conform.
+
+    Raises where a section is not a whole axis (``:``), where the right side
+    reads the target through other subscripts than the left side writes,
+    where it holds anything but scalars, sections with as many whole axes as
+    the target's and elemental intrinsics, and where the entry would need
+    more than ``_SECTION_VARIABLES`` loop variables.
+
+    For ``a(:, j) = 2 * a(:, j)``:
+
+        DO fort_section_index_1 = LBOUND(a, 1), UBOUND(a, 1)
+          a(fort_section_index_1, j) = 2 * a(fort_section_index_1, j)
+        END DO
+
+    A section ``b(:, j)`` of another array is read at
+    ``b(LBOUND(b, 1) + (fort_section_index_1 - LBOUND(a, 1)), j)``, with the
+    guard ``size(b,1,kind=c_int64_t) == size(a,1,kind=c_int64_t)``.
     """
     target, _, value = node.items
     if kind_of(target) not in {"Name", "Part_Ref"}:
         return None
+
     base = target.items[0] if kind_of(target) == "Part_Ref" else target
     output = analysis._find_binding(routine.scope, base)
     if output is None or not output.rank:
         return None
+
     indices = (
         tuple(list_children(target.items[1]))
         if kind_of(target) == "Part_Ref"
@@ -74,6 +98,7 @@ def expand_full_sections(
     )
     if not axes:
         return None
+
     if len(indices) != output.rank or any(
         index is not None
         and kind_of(index) == "Subscript_Triplet"
@@ -83,6 +108,7 @@ def expand_full_sections(
         raise CompilationError(
             "nested array operation requires full section axes"
         )
+
     iterators: list[str] = []
     for _axis in axes:
         name = _INDEX_PREFIX + str(len(variables) + 1)
@@ -92,12 +118,14 @@ def expand_full_sections(
             raise CompilationError(
                 "nested array operation iterator conflicts with original source"
             )
+
         variables.append(name)
         iterators.append(name)
         if len(variables) > _SECTION_VARIABLES:
             raise CompilationError("nested section iterator budget exhausted")
 
-    def signature(items: Iterable[Base | None]) -> tuple[str, ...]:
+    def make_signature(items: Iterable[Base | None]) -> tuple[str, ...]:
+        """Write each subscript in lower case, and a whole axis as ``:``."""
         return tuple(
             ":"
             if item is None
@@ -109,9 +137,17 @@ def expand_full_sections(
             for item in items
         )
 
-    def element(
+    def build_element(
         reference: Base, binding: Binding, *, writing: bool = False
     ) -> Base:
+        """
+        Build the reference to one element of an array for a reference to it.
+
+        A subscript that is a whole axis becomes the loop variable of that
+        axis, moved to the bounds of the array where it is not the target's
+        axis; any other subscript stays. With ``writing`` the reference is
+        the target of the assignment.
+        """
         own = (
             tuple(list_children(reference.items[1]))
             if kind_of(reference) == "Part_Ref"
@@ -121,6 +157,7 @@ def expand_full_sections(
             raise CompilationError(
                 "nested array operation subscript rank is inconsistent"
             )
+
         section_axes = tuple(
             axis
             for axis, index in enumerate(own, 1)
@@ -135,18 +172,21 @@ def expand_full_sections(
             raise CompilationError(
                 "nested array operation requires full section axes"
             )
+
         if (
             not writing
             and binding.root == output.root
-            and signature(own) != signature(indices)
+            and make_signature(own) != make_signature(indices)
         ):
             raise CompilationError(
                 "nested array operation requires a snapshot for a different output section"
             )
+
         if section_axes and len(section_axes) != len(axes):
             raise CompilationError(
                 "nested array expression ranks do not conform"
             )
+
         names = iter(iterators)
         dimensions = iter(axes)
         coordinates: list[str] = []
@@ -159,6 +199,7 @@ def expand_full_sections(
             if axis not in section_axes:
                 coordinates.append(str(index))
                 continue
+
             iterator, output_axis = next(names), next(dimensions)
             if binding.root == output.root and axis == output_axis:
                 coordinate = iterator
@@ -170,9 +211,11 @@ def expand_full_sections(
             coordinates.append(coordinate)
         return F.Part_Ref(name + "(" + ",".join(coordinates) + ")")
 
-    def expression(item: object) -> object:
+    def rewrite_expression(item: object) -> object:
+        """Copy an expression with each array in it replaced by its element."""
         if not isinstance(item, Base):
             return item
+
         kind = kind_of(item)
         if kind in {"Name", "Part_Ref"}:
             name = item.items[0] if kind == "Part_Ref" else item
@@ -181,15 +224,18 @@ def expand_full_sections(
                 raise CompilationError(
                     "nested array expression requires resolved scalar operands"
                 )
-            return element(item, binding) if binding.rank else item
+            return build_element(item, binding) if binding.rank else item
+
         if kind in {"Function_Reference", "Structure_Constructor", "Data_Ref"}:
             raise CompilationError(
                 "nested array expression requires simple numeric operands"
             )
+
         if kind == "Actual_Arg_Spec":
             result = copy(item)
-            result.items = (item.items[0], expression(item.items[1]))
+            result.items = (item.items[0], rewrite_expression(item.items[1]))
             return result
+
         if kind == "Intrinsic_Function_Reference":
             name = str(item.items[0]).lower()
             if analysis._find_binding(
@@ -198,25 +244,31 @@ def expand_full_sections(
                 raise CompilationError(
                     "nested array expression intrinsic is shadowed"
                 )
+
             if name in ARRAY_INQUIRIES:
                 # Descriptor inquiries are scalar original inputs.
                 return item
+
             if name not in _ELEMENTAL:
                 raise CompilationError(
                     "nested array expression requires a proved elemental intrinsic"
                 )
+
             result = copy(item)
-            result.items = (item.items[0], expression(item.items[1]))
+            result.items = (item.items[0], rewrite_expression(item.items[1]))
             return result
+
         result = copy(item)
         if hasattr(item, "items"):
-            result.items = tuple(expression(child) for child in item.items)
+            result.items = tuple(
+                rewrite_expression(child) for child in item.items
+            )
         return result
 
     assignment = (
-        str(element(target, output, writing=True))
+        str(build_element(target, output, writing=True))
         + " = "
-        + str(expression(value))
+        + str(rewrite_expression(value))
     )
     body = [
         f"do {iterator}=lbound({base},{axis}),ubound({base},{axis})"

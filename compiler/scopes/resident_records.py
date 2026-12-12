@@ -20,15 +20,19 @@ LineSpans = list[list[int]]
 ModuleImport = list[str]
 
 
-class ParameterRecord(TypedDict):
+class DummyArgumentRecord(TypedDict):
     """
-    A parameter of an entry: an array, the lower bound of one of its dimensions,
-    or a scalar.
+    A dummy argument of an entry: an array, the lower bound of one of its
+    dimensions, or a scalar.
     """
 
     name: str
     resource: str
     rank: int
+
+    # The dimension of the array ``resource``, counted from 1, whose lower bound
+    # the dummy argument is.
+    # None for an array and for a scalar.
     lower_bound_dimension: int | None
 
 
@@ -104,6 +108,8 @@ class ArrayItem(TypedDict):
 
     # Handed as a section that a dummy of assumed shape takes where it stands.
     section: NotRequired[bool]
+
+    # The inquiries that say whether the array is there, such as ``allocated``.
     exists: list[str]
 
     # The array of derived type whose elements have the field.
@@ -116,6 +122,8 @@ class ArrayItem(TypedDict):
     # The module and the name there of an array that the block names through a
     # USE of its own.
     use: NotRequired[list[str]]
+
+    # A private array, or one that a local name hides: the block cannot name it.
     unnameable: NotRequired[bool]
 
 
@@ -221,7 +229,7 @@ class RegionRecord(TypedDict):
     first_line: int
     last_line: int
     resources: list[ResourceRecord]
-    parameters: list[ParameterRecord]
+    parameters: list[DummyArgumentRecord]
     written_resources: list[str]
     runtime_guards: list[str]
     final_iterators: list[str]
@@ -246,12 +254,29 @@ class EntryRegion(RegionRecord):
     # For the case that the entry does not compile and the nests stay host code;
     # empty where it is not known.
     host_code: HostCode | dict[str, Any]
+
+    # A condition in Fortran under which any of the nests has an iteration.
+    # Where it does not hold, there is nothing to bind and nothing to launch.
     runs: NotRequired[str]
+
+    # The conditions of the branches that were left to the host: the entry is
+    # not for them.
     unless: NotRequired[list[str]]
+
+    # By resource: what the procedure writes for it where that is not the
+    # resource's own name, such as the name a USE gives it.
     spelled: NotRequired[dict[str, str]]
+
     imports: NotRequired[list[ModuleImport]]
+
+    # Arrays whose elements the call reads on the host: their values must be
+    # there.
     observed: NotRequired[list[str]]
+
     alternative_of: NotRequired[LineSpans]
+
+    # The body of the loop is exported as well, for the case that the loop does
+    # not run its iterations independently.
     descends: NotRequired[bool]
 
 

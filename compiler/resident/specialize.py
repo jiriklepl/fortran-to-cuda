@@ -38,20 +38,20 @@ from compiler.resident.editing import (
     INTEGER_LITERAL,
     Edit,
     apply_edits,
-    indent_of,
+    read_indent,
     shares_lines,
 )
 from compiler.resident.procedures import (
     LOOP,
     Declaration,
     TypeDeclaration,
-    entity_name,
-    normalized,
-    procedures_of,
-    spaced,
-    visible_declarations,
+    collapse_blanks,
+    list_procedures,
+    normalize,
+    read_entity_name,
+    read_visible_declarations,
 )
-from compiler.scopes.segments import statement_span
+from compiler.scopes.segments import read_statement_span
 
 # A source that may declare a named constant.
 _PARAMETER = re.compile(r"(?i)\bparameter\b")
@@ -92,7 +92,7 @@ def collect_integer_parameters(texts: Iterable[str]) -> dict[str, int]:
         for statement in walk(
             parse_fortran(text), Fortran2003.Type_Declaration_Stmt
         ):
-            declaration = TypeDeclaration.of(statement)
+            declaration = TypeDeclaration.read(statement)
             if not declaration.dtype.lower().startswith(
                 "integer"
             ) or "parameter" not in (
@@ -109,10 +109,10 @@ def collect_integer_parameters(texts: Iterable[str]) -> dict[str, int]:
                 if (
                     entity.items[1] is None
                     and INTEGER_LITERAL.match(value)
-                    and values.setdefault(entity_name(entity), int(value))
+                    and values.setdefault(read_entity_name(entity), int(value))
                     != int(value)
                 ):
-                    conflicting.add(entity_name(entity))
+                    conflicting.add(read_entity_name(entity))
 
     return {
         name: value for name, value in values.items() if name not in conflicting
@@ -226,7 +226,7 @@ class Conditions(Decider):
             )
             variable = node.items[1] if negated else node
             if kind_of(variable) in {"Name", "Data_Ref"}:
-                self.truths[normalized(variable)] = not negated
+                self.truths[normalize(variable)] = not negated
                 self.names |= {
                     str(name).lower()
                     for name in walk(variable, Fortran2003.Name)
@@ -251,7 +251,7 @@ class Conditions(Decider):
                     + text
                 )
 
-            key = normalized(node.items[0])
+            key = normalize(node.items[0])
             if relation == "==":
                 if self.known.setdefault(key, value) != value:
                     raise ValueError(
@@ -328,7 +328,7 @@ class Conditions(Decider):
         if kind_of(node) == "Parenthesis":
             return self._find_value(node.items[1])
 
-        key = normalized(node)
+        key = normalize(node)
         if key in self.known:
             return self.known[key]
 
@@ -343,8 +343,8 @@ class Conditions(Decider):
         Returns True, False, or None when the conditions do not decide it.
         """
         kind = kind_of(node)
-        if kind in {"Name", "Data_Ref"} and normalized(node) in self.truths:
-            return self.truths[normalized(node)]
+        if kind in {"Name", "Data_Ref"} and normalize(node) in self.truths:
+            return self.truths[normalize(node)]
 
         if kind == "Level_4_Expr" and str(node.items[1]).upper() in _RELATIONS:
             left, right = (
@@ -357,14 +357,14 @@ class Conditions(Decider):
             relation = _SYMBOLS.get(
                 str(node.items[1]).upper(), str(node.items[1])
             )
-            if right is not None and normalized(node.items[0]) in self.bounds:
+            if right is not None and normalize(node.items[0]) in self.bounds:
                 return self._decide_from_bounds(
-                    normalized(node.items[0]), relation, right
+                    normalize(node.items[0]), relation, right
                 )
 
-            if left is not None and normalized(node.items[2]) in self.bounds:
+            if left is not None and normalize(node.items[2]) in self.bounds:
                 return self._decide_from_bounds(
-                    normalized(node.items[2]), _MIRRORED[relation], left
+                    normalize(node.items[2]), _MIRRORED[relation], left
                 )
 
         return None
@@ -448,7 +448,7 @@ class Folder:
         """Write the lines of ``nodes`` with their decided IFs folded away."""
         output: list[str] = []
         for node in nodes:
-            first, last = statement_span(node)
+            first, last = read_statement_span(node)
             kind = kind_of(node)
             if (
                 self.one_line
@@ -459,7 +459,7 @@ class Folder:
                 self.decided += 1
                 if value:
                     output.append(
-                        indent_of(self.lines[first - 1])
+                        read_indent(self.lines[first - 1])
                         + str(node.items[1])
                         + "\n"
                     )
@@ -528,7 +528,7 @@ class Folder:
                 continue
 
             output += self._write_unwritten_lines(
-                self.covered + 1, statement_span(item)[0] - 1
+                self.covered + 1, read_statement_span(item)[0] - 1
             )
             output += self.fold([item])
 
@@ -603,7 +603,7 @@ class Folder:
                 start, stop = read_item_span(branch.header)
                 text = list(self.lines[start - 1 : stop])
                 if branch.value:
-                    text = [indent_of(text[0]) + "else\n"]
+                    text = [read_indent(text[0]) + "else\n"]
                 elif position == 0 and kind_of(branch.header) == "Else_If_Stmt":
                     text = [
                         re.sub(
@@ -654,7 +654,7 @@ def specialize(
     ``conditions`` hold.
 
     ``procedures`` are ``module::name`` names of procedures of ``text`` (see
-    ``procedures.unit_names``). ``conditions`` are Fortran comparisons
+    ``procedures.collect_unit_names``). ``conditions`` are Fortran comparisons
     ``<expression> <relation> <integer constant>``, or LOGICAL variables and
     their negations, that the procedures can evaluate; ``constants`` maps named
     constants to their values (see ``collect_integer_parameters``). An IF
@@ -668,7 +668,7 @@ def specialize(
     a call, or when its body cannot be written twice.
     """
     scopes = {
-        scope.qualified: scope for scope in procedures_of(parse_fortran(text))
+        scope.qualified: scope for scope in list_procedures(parse_fortran(text))
     }
     lines = text.splitlines(keepends=True)
     edits: list[Edit] = []
@@ -681,7 +681,9 @@ def specialize(
         # first, is not a constant.
         known = Conditions(
             conditions,
-            select_visible_constants(constants, visible_declarations(scope)),
+            select_visible_constants(
+                constants, read_visible_declarations(scope)
+            ),
         )
         edits.append(
             _specialize_procedure(scope.node, name, lines, conditions, known)
@@ -738,17 +740,17 @@ def _specialize_procedure(
         if any(str(item).lower() in known.names for item in changed):
             raise ValueError(
                 f"Procedure {name} may change what an assumed condition tests: "
-                + spaced(node)
+                + collapse_blanks(node)
             )
 
-    first, last = statement_span(execution)
+    first, last = read_statement_span(execution)
     folder = Folder(lines, known)
     folded = folder.fold(execution.content)
     if not folder.decided:
         raise ValueError(f"The assumed conditions decide no branch of {name}")
 
     original = list(lines[first - 1 : last])
-    indent = indent_of(original[0])
+    indent = read_indent(original[0])
     test = (" .and. &\n" + indent + "    ").join(
         "(" + condition.strip() + ")" for condition in conditions
     )

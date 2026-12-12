@@ -60,10 +60,10 @@ from compiler.frontend.syntax import (
 from compiler.resident.editing import (
     Code,
     Edit,
-    indent_of,
-    name_pattern,
+    compile_name_pattern,
+    read_indent,
     shares_lines,
-    wrapped,
+    wrap_statement,
 )
 from compiler.resident.procedures import (
     LOOP,
@@ -71,15 +71,15 @@ from compiler.resident.procedures import (
     Procedure,
     Rewrite,
     Selected,
-    declarations_of,
-    dummy_names,
-    line_span,
-    names_in,
-    normalized,
-    type_declarations,
+    list_dummy_names,
+    list_names_in,
+    list_type_declarations,
+    normalize,
+    read_declarations,
+    read_line_span,
 )
 
-from .names import ELEMENTAL, Modules, Names, Unchanged, subscripts_of
+from .names import ELEMENTAL, Modules, Names, Unchanged, list_subscripts
 
 # A constant an element can be read as: an integer without a kind, or a truth
 # value.
@@ -124,25 +124,32 @@ class ConstantArrayRecord(TypedDict):
     reason: NotRequired[str]
 
 
-def _constant(value: Base, logical: bool) -> str:
+def _read_constant(value: Base, logical: bool) -> str:
     """
-    The constant that an assigned expression is, as an element of the array is
-    read; ``Unchanged`` for another.
+    Read the constant that an assigned expression is, as a read of an element
+    is then written.
+
+    ``logical`` says that the array is LOGICAL, not INTEGER. For ``(+1)`` and
+    for ``merge(1, 0, .true.)`` the constant is ``1``. Raises ``_Varied``, an
+    ``Unchanged``, for an expression that is no such constant.
     """
-    text = normalized(value)
+    text = normalize(value)
     while text.startswith("(") and text.endswith(")") and "(" not in text[1:-1]:
         text = text[1:-1]
+
     chosen = _CHOICE.fullmatch(text)
     if chosen is not None:
         text = chosen.group(1) if chosen.group(3) == "true" else chosen.group(2)
+
     if not (_LOGICAL if logical else _INTEGER).fullmatch(text):
         raise _Varied("it is assigned more than a constant")
+
     return text.lstrip("+") if not logical else text
 
 
 def _calls(node: Base, names: Names) -> bool:
     """
-    Whether an expression may call a function that is none of the elemental
+    Tell whether an expression may call a function that is none of the elemental
     intrinsic ones.
     """
     for item in walk(node):
@@ -150,18 +157,22 @@ def _calls(node: Base, names: Names) -> bool:
             return True
         if kind_of(item) in {"Part_Ref", "Intrinsic_Function_Reference"}:
             name = str(item.items[0]).lower()
-            if not names.array(name) and (
+            if not names.is_array(name) and (
                 name not in ELEMENTAL | {"lbound", "ubound", "size"}
                 or names.find(name) is not None
             ):
                 return True
+
     return False
 
 
-def _content(node: Base) -> list[Base]:
+def _list_content(node: Base) -> list[Base]:
     """
-    The statements and constructs a construct holds, without its own statements
-    and without comments.
+    List the statements and constructs a construct holds, without its own
+    statements and without comments.
+
+    Its own statements are those that open and close a loop or an IF
+    construct, such as ``do i = 1, n`` and ``end do``.
     """
     own = {
         "Nonlabel_Do_Stmt",
@@ -174,15 +185,18 @@ def _content(node: Base) -> list[Base]:
 
 
 def _goes(node: Base, gone: Mapping[int, Base]) -> bool:
+    """Tell whether a node, or a construct that holds it, is among ``gone``."""
     return any(id(part) in gone for part in (node, *walk_ancestors(node)))
 
 
-def _whole(node: Base, gone: dict[int, Base], lines: Sequence[str]) -> None:
+def _mark_gone(node: Base, gone: dict[int, Base], lines: Sequence[str]) -> None:
     """
-    Note a statement or a construct that goes; it has to stand on lines of its
-    own.
+    Note in ``gone`` a statement or a construct that goes.
+
+    Raises ``Unchanged`` where it does not stand on lines of its own, or has a
+    label or a construct name.
     """
-    first, last = line_span(node)
+    first, last = read_line_span(node)
     item = getattr(node, "item", None)
     if (
         (
@@ -195,13 +209,18 @@ def _whole(node: Base, gone: dict[int, Base], lines: Sequence[str]) -> None:
         raise Unchanged(
             "a statement that names it shares its lines, or has a label"
         )
+
     gone[id(node)] = node
 
 
-def _emptied(gone: dict[int, Base], lines: Sequence[str], names: Names) -> None:
+def _mark_emptied(
+    gone: dict[int, Base], lines: Sequence[str], names: Names
+) -> None:
     """
-    The loops and the IF constructs of one branch that hold nothing but what
-    goes, go too.
+    Note in ``gone`` the loops and the IF constructs of one branch that hold
+    nothing but what goes: they go too.
+
+    A construct whose own statement calls a function stays.
     """
     for node in list(gone.values()):
         while True:
@@ -215,17 +234,21 @@ def _emptied(gone: dict[int, Base], lines: Sequence[str], names: Names) -> None:
                 statement = parent.content[0]
             else:
                 break
-            if any(id(item) not in gone for item in _content(parent)) or _calls(
-                statement, names
-            ):
+
+            if any(
+                id(item) not in gone for item in _list_content(parent)
+            ) or _calls(statement, names):
                 break
-            _whole(parent, gone, lines)
+
+            _mark_gone(parent, gone, lines)
             node = parent
 
 
-def _left(gone: Mapping[int, Base], execution: Base) -> None:
+def _check_loop_variables(gone: Mapping[int, Base], execution: Base) -> None:
     """
-    Refuse where a loop that goes leaves its variable to a statement that stays.
+    Check that no loop that goes leaves its variable to a statement that stays.
+
+    Raises ``Unchanged`` where one does.
     """
     counted = {
         variable
@@ -242,6 +265,7 @@ def _left(gone: Mapping[int, Base], execution: Base) -> None:
             or _goes(item, gone)
         ):
             continue
+
         name = str(item).lower()
         statement = find_statement_of(item)
 
@@ -292,28 +316,33 @@ class _Array:
         names: Names,
     ) -> None:
         self.name, self.lines, self.names = name, lines, names
+
+        # The constant that every assignment gives the array.
+        # None until an assignment is seen.
         self.constant: str | None = None
 
         # The statements and constructs that go, by id.
         self.gone: dict[int, Base] = {}
+
         reads: list[Base] = []
         others: list[Base] = []
         for item in walk(execution):
             if kind_of(item) != "Name" or str(item).lower() != name:
                 continue
+
             statement = find_statement_of(item)
             kind = kind_of(statement)
             if kind in {"Allocate_Stmt", "Deallocate_Stmt"}:
-                self._allocation(statement)
+                self._note_allocation(statement)
             elif (
                 kind == "Assignment_Stmt"
-                and names_in(statement.items[0])[:1] == [name]
+                and list_names_in(statement.items[0])[:1] == [name]
                 and (
                     item is statement.items[0]
                     or item.parent is statement.items[0]
                 )
             ):
-                self._assignment(statement, logical)
+                self._note_assignment(statement, logical)
             elif (
                 kind_of(item.parent) == "Part_Ref"
                 and item.parent.items[0] is item
@@ -321,17 +350,27 @@ class _Array:
                 reads.append(item.parent)
             else:
                 others.append(item)
+
         if self.constant is None:
             raise Unchanged("nothing assigns it a constant")
-        _emptied(self.gone, lines, names)
+
+        _mark_emptied(self.gone, lines, names)
         for read in reads:
             if not _goes(read, self.gone):
-                self._read(read)
+                self._check_read(read)
+
         if any(not _goes(item, self.gone) for item in others):
             raise Unchanged("it is used by more than its elements")
-        _left(self.gone, execution)
 
-    def _allocation(self, statement: Base) -> None:
+        _check_loop_variables(self.gone, execution)
+
+    def _note_allocation(self, statement: Base) -> None:
+        """
+        Note that the statement which allocates or deallocates the array goes.
+
+        Raises ``Unchanged`` where the statement cannot go: it names other
+        arrays or options, or its bounds call a function.
+        """
         typed, listed, options = (
             statement.items
             if kind_of(statement) == "Allocate_Stmt"
@@ -345,21 +384,35 @@ class _Array:
             raise Unchanged(
                 "a statement allocates it with other arrays, or with options"
             )
+
         if _calls(statement, self.names):
             raise Unchanged("its bounds call a function")
-        _whole(statement, self.gone, self.lines)
 
-    def _assignment(self, statement: Base, logical: bool) -> None:
+        _mark_gone(statement, self.gone, self.lines)
+
+    def _note_assignment(self, statement: Base, logical: bool) -> None:
+        """
+        Note the constant that a statement assigns to the array or to one of
+        its elements, and that the statement goes.
+
+        Raises ``_Varied`` where it assigns to a section, no constant or
+        another constant than an earlier statement, and ``Unchanged`` where the
+        statement cannot go.
+        """
         target = statement.items[0]
         if kind_of(target) == "Part_Ref" and any(
             kind_of(item) == "Subscript_Triplet"
-            for item in subscripts_of(target)
+            for item in list_subscripts(target)
         ):
             raise _Varied("it is assigned by sections")
-        constant = _constant(statement.items[2], logical)
+
+        constant = _read_constant(statement.items[2], logical)
         if self.constant not in {None, constant}:
             raise _Varied("it is assigned more than one constant")
+
         self.constant = constant
+
+        # A one-line IF goes with the assignment it holds.
         whole = (
             statement.parent
             if kind_of(statement.parent) == "If_Stmt"
@@ -367,26 +420,37 @@ class _Array:
         )
         if _calls(whole, self.names):
             raise Unchanged("a statement that assigns it calls a function")
-        _whole(whole, self.gone, self.lines)
 
-    def _read(self, reference: Base) -> None:
-        """Refuse a read that is no plain read of one element."""
+        _mark_gone(whole, self.gone, self.lines)
+
+    def _check_read(self, reference: Base) -> None:
+        """
+        Check that a read is a plain read of one element.
+
+        Raises ``Unchanged`` for a read of a section, a read in a statement
+        that may give its arguments a value, and a read as an argument of a
+        function that is not an elemental intrinsic one.
+        """
         if any(
             kind_of(item) == "Subscript_Triplet"
-            for item in subscripts_of(reference)
+            for item in list_subscripts(reference)
         ):
             raise Unchanged("it is read by sections")
+
         statement = find_statement_of(reference)
         if kind_of(statement) not in _READING:
             raise Unchanged(f"a {kind_of(statement)} names it")
+
         for part in walk_ancestors(reference):
             if part is statement:
                 break
+
             if kind_of(part) in {"Function_Reference", "Structure_Constructor"}:
                 raise Unchanged("it is an argument of a function")
+
             if kind_of(part) in {"Part_Ref", "Intrinsic_Function_Reference"}:
                 name = str(part.items[0]).lower()
-                if not self.names.array(name) and (
+                if not self.names.is_array(name) and (
                     name not in ELEMENTAL or self.names.find(name) is not None
                 ):
                     raise Unchanged("it is an argument of a function")
@@ -396,10 +460,16 @@ def _fold(
     scope: Procedure, execution: Base, lines: Sequence[str], names: Names
 ) -> tuple[list[Edit], list[ConstantArrayRecord]]:
     """
-    The edits that read the constant arrays of a procedure as their constants,
-    and a record for each candidate.
+    Make the edits that read the arrays of a procedure which hold one constant
+    as that constant, and a record for each candidate.
+
+    ``execution`` is the executable part of the procedure and ``lines`` are
+    the lines of its source.
     """
-    own, dummies = declarations_of(scope.node), set(dummy_names(scope.node))
+    own, dummies = (
+        read_declarations(scope.node),
+        set(list_dummy_names(scope.node)),
+    )
     internal = find_part(scope.node, "Internal_Subprogram_Part")
 
     # What the internal procedures name of this one's: not what they declare
@@ -411,11 +481,12 @@ def _fold(
                 str(part).lower()
                 for part in walk(item)
                 if kind_of(part) == "Name"
-            } - set(declarations_of(item))
+            } - set(read_declarations(item))
+
     assigned = {
-        names_in(item.items[0])[0]
+        list_names_in(item.items[0])[0]
         for item in walk(execution)
-        if kind_of(item) == "Assignment_Stmt" and names_in(item.items[0])
+        if kind_of(item) == "Assignment_Stmt" and list_names_in(item.items[0])
     }
     records: list[ConstantArrayRecord] = []
     arrays: list[_Array] = []
@@ -430,9 +501,11 @@ def _fold(
             or dtype not in {"integer", "logical"}
         ):
             continue
+
         try:
             if name in inner:
                 raise Unchanged("an internal procedure names it")
+
             array = _Array(name, dtype == "logical", execution, lines, names)
         except _Varied:
             continue
@@ -445,10 +518,13 @@ def _fold(
                 }
             )
             continue
+
         arrays.append(array)
+
     if not arrays:
         return [], records
-    first, last = line_span(execution)
+
+    first, last = read_line_span(execution)
     code = Code(lines[first - 1 : last])
 
     # Where each line begins in the code.
@@ -463,33 +539,42 @@ def _fold(
     }
     together = dict(gone)
     try:
-        _emptied(together, lines, names)
-        _left(together, execution)
+        _mark_emptied(together, lines, names)
+        _check_loop_variables(together, execution)
         gone = together
     except Unchanged:
         # Such a construct stays, empty.
         pass
+
+    # The numbers of the lines that go.
     removed = {
         number
         for node in gone.values()
-        for number in range(line_span(node)[0], line_span(node)[1] + 1)
+        for number in range(
+            read_line_span(node)[0], read_line_span(node)[1] + 1
+        )
     }
     for array in arrays:
         assert array.constant is not None
+
+        # A negative constant keeps its sign apart from an operator before it.
         written = (
             array.constant
             if not array.constant.startswith("-")
             else "(" + array.constant + ")"
         )
-        for match in name_pattern(array.name).finditer(code.masked):
+        for match in compile_name_pattern(array.name).finditer(code.masked):
             if first + bisect_right(starts, match.start()) - 1 in removed:
                 continue
-            opening = code.after(match.end())
+
+            opening = code.skip_blanks(match.end())
             if code.masked[opening : opening + 1] != "(":
                 raise ValueError(
                     f"{scope.qualified}: {array.name} is used by more than its elements"
                 )
-            code.change(match.start(), code.closing(opening) + 1, written)
+
+            code.change(match.start(), code.find_closing(opening) + 1, written)
+
         records.append(
             {
                 "procedure": scope.qualified,
@@ -497,33 +582,38 @@ def _fold(
                 "constant": array.constant,
             }
         )
+
     edits = [
         Edit(
             first,
             last,
             [
                 line
-                for number, line in enumerate(code.lines(), first)
+                for number, line in enumerate(code.write_lines(), first)
                 if number not in removed
             ],
         )
     ]
+
+    # The declarations lose the arrays, and go where they declare nothing else.
     folded = {array.name for array in arrays}
-    for declaration in type_declarations(scope.node):
+    for declaration in list_type_declarations(scope.node):
         others, mine = declaration.split(folded)
         if mine:
-            start, end = line_span(declaration.statement)
+            start, end = read_line_span(declaration.statement)
             edits.append(
                 Edit(
                     start,
                     end,
-                    wrapped(
-                        declaration.text(others), indent_of(lines[start - 1])
+                    wrap_statement(
+                        declaration.write_statement(others),
+                        read_indent(lines[start - 1]),
                     )
                     if others
                     else [],
                 )
             )
+
     return edits, records
 
 
@@ -539,15 +629,17 @@ def fold_constant_arrays(
     that reach a procedure through USE statements are declared. Returns the
     new text and a record for each array that was looked at (see the module).
     """
-    rewrite = Rewrite.of(text, procedures)
+    rewrite = Rewrite.begin(text, procedures)
     if rewrite is None or not re.search(r"(?i)\ballocatable\b", text):
         return text, []
+
     modules = Modules(text, sources)
     records: list[ConstantArrayRecord] = []
-    for scope, execution in rewrite.procedures():
+    for scope, execution in rewrite.list_procedures():
         edits, noted = _fold(
             scope, execution, rewrite.lines, Names(scope, modules)
         )
         rewrite.edits += edits
         records += noted
-    return (rewrite.result() if rewrite.edits else text), records
+
+    return (rewrite.write_result() if rewrite.edits else text), records

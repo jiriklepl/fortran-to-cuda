@@ -10,11 +10,11 @@ from pathlib import Path
 import pytest
 
 from compiler.emission.common.c_family import (
+    name_wide_iterator,
     render_assignment,
     render_expression,
-    wide_iterator_name,
 )
-from compiler.emission.common.loops import sequential_block
+from compiler.emission.common.loops import write_sequential_block
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -75,7 +75,7 @@ def test_selected_subscript_preserves_identical_scalar_expression():
     )
     assert (
         rendered
-        == f"{A.cpp_name}[F_IDX(({wide_iterator_name(ITERATOR)} + 1LL), {A.cpp_name}_dim1)] = ({ITERATOR.cpp_name} + 1);"
+        == f"{A.cpp_name}[F_IDX(({name_wide_iterator(ITERATOR)} + 1LL), {A.cpp_name}_dim1)] = ({ITERATOR.cpp_name} + 1);"
     )
     assert render_expression(
         expression, addressing=address_plan(expression)
@@ -90,7 +90,7 @@ def test_selected_and_declined_subscripts_coexist():
     rendered = render_expression(
         ArrayAccess(matrix, (selected, declined)), addressing=addressing
     )
-    assert f"({wide_iterator_name(ITERATOR)} - 1LL)" in rendered
+    assert f"({name_wide_iterator(ITERATOR)} - 1LL)" in rendered
     assert f"({ITERATOR.cpp_name} + {N.cpp_name})" in rendered
     assert render_expression(
         ArrayAccess(A, (declined,)), addressing=addressing
@@ -104,7 +104,7 @@ def test_nested_array_load_can_keep_source_value_with_independently_wide_address
         addressing=address_plan(Reference(ITERATOR), source=(inner,)),
     )
     assert rendered == (
-        f"{A.cpp_name}[F_IDX({INDICES.cpp_name}[F_IDX({wide_iterator_name(ITERATOR)}, {INDICES.cpp_name}_dim1)], "
+        f"{A.cpp_name}[F_IDX({INDICES.cpp_name}[F_IDX({name_wide_iterator(ITERATOR)}, {INDICES.cpp_name}_dim1)], "
         f"{A.cpp_name}_dim1)]"
     )
     assert "static_cast<long long>" not in rendered
@@ -123,7 +123,7 @@ def test_wide_outer_arithmetic_preserves_load_and_size_source_conversions():
         addressing=address_plan(index, Reference(ITERATOR)),
     )
     assert (
-        f"static_cast<long long>({INDICES.cpp_name}[F_IDX({wide_iterator_name(ITERATOR)},"
+        f"static_cast<long long>({INDICES.cpp_name}[F_IDX({name_wide_iterator(ITERATOR)},"
         in rendered
     )
     assert (
@@ -148,7 +148,7 @@ def test_predicate_and_nested_body_accesses_promote_but_retained_headers_stay_so
     )
     retained = Loop(J, access, access, Block((conditional,)), LOCATION, access)
     addressing = address_plan(index)
-    rendered = sequential_block(
+    rendered = write_sequential_block(
         Block((retained,)), 0, [0], addressing=addressing
     )
     snapshots = [
@@ -212,7 +212,7 @@ def test_promoted_integer_intrinsics_and_grouping_have_signed_wide_types(
         "    recorded = index; return 0;",
         "}",
         "int main() {",
-        f"    const long long {wide_iterator_name(ITERATOR)} = 7;",
+        f"    const long long {name_wide_iterator(ITERATOR)} = 7;",
         f"    const int {N.cpp_name} = 5;",
         f"    int {A.cpp_name}[4] = {{}}, {INDICES.cpp_name}[4] = {{3, 3, 3, 3}};",
         f"    const std::size_t {A.cpp_name}_dim1 = 4, {INDICES.cpp_name}_dim1 = 4;",

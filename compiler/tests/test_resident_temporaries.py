@@ -8,7 +8,7 @@ from fparser.two.utils import walk
 
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.scopes.resident_temporaries import _paired
+from compiler.scopes.resident_temporaries import _are_paired
 from compiler.tests.resident_application_support import required_fortran
 
 SOURCE = """module smooth
@@ -142,7 +142,9 @@ def test_each_allocation_needs_its_deallocation_among_the_same_statements():
         tree = parse_fortran(
             f"subroutine s(n)\ninteger :: n, i\nreal, allocatable :: a(:,:,:)\n{body}end subroutine\n"
         )
-        return _paired(walk(tree, Allocate_Stmt), walk(tree, Deallocate_Stmt))
+        return _are_paired(
+            walk(tree, Allocate_Stmt), walk(tree, Deallocate_Stmt)
+        )
 
     pair = "allocate(a(n,n,n))\na = 0\ndeallocate(a)\n"
 
@@ -173,7 +175,7 @@ def test_arrays_that_share_statements_through_others_are_lent_together_or_not_at
     tmp_path,
 ):
     from compiler.frontend.source_effects import SourceEffects
-    from compiler.scopes.resident_temporaries import _temporaries
+    from compiler.scopes.resident_temporaries import _list_temporaries
 
     # a shares its ALLOCATE with b, b its DEALLOCATE with c, and c is written
     # out whole: none is lent.
@@ -196,6 +198,8 @@ end module
 """)
     analysis = SourceEffects([source])
     assert (
-        _temporaries(analysis, analysis.routines["chain::work"], "chain::work")
+        _list_temporaries(
+            analysis, analysis.routines["chain::work"], "chain::work"
+        )
         == []
     )

@@ -14,7 +14,7 @@ from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
 )
-from compiler.scopes.resident_splice import entry_call_block
+from compiler.scopes.resident_splice import write_entry_call_block
 from compiler.tests.resident_application_support import required_fortran
 
 SOURCE = """module walls
@@ -372,7 +372,7 @@ def test_the_call_block_binds_fields_and_checks_before_it_runs(
         tmp_path / "entries",
     )
     (item,) = package["entries"]
-    block = entry_call_block(item["region"], item["entry"])
+    block = write_entry_call_block(item["region"], item["entry"])
     assert (
         "use fort_scoped_memory, only: FORT_SCOPE_GPU, FORT_SCOPE_INTEGER32, FORT_SCOPE_REAL64"
         in block
@@ -418,7 +418,7 @@ def test_the_answer_of_the_check_is_kept_while_what_it_read_stays(
         tmp_path / "entries",
     )
     (item,) = package["entries"]
-    block = entry_call_block(item["region"], item["entry"])
+    block = write_entry_call_block(item["region"], item["entry"])
     key = "int(n, c_int64_t), int(lbound(a, 1), c_int64_t), int(ubound(a, 1), c_int64_t)]"
     assert block.count(key) == 2
     assert "integer(c_int64_t), save :: fort_checked(6) = -1_c_int64_t" in block
@@ -431,7 +431,7 @@ def test_all_tuples_of_an_array_are_checked_in_one_mask(exported, tmp_path):
         tmp_path / "entries",
     )
     (item,) = package["entries"]
-    block = entry_call_block(item["region"], item["entry"])
+    block = write_entry_call_block(item["region"], item["entry"])
 
     # An element that the two nests both name must be found, so their tuples
     # share the mask.
@@ -585,7 +585,7 @@ def test_an_array_of_derived_type_is_asked_whether_it_is_there_and_stands_in_one
         {**exported, "rejected": []}, tmp_path / "entries"
     )
     blocks = {
-        item["region"]["procedure"]: entry_call_block(
+        item["region"]["procedure"]: write_entry_call_block(
             item["region"], item["entry"]
         )
         for item in package["entries"]
@@ -683,7 +683,7 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
         {**exported, "entries": [entry], "rejected": []}, tmp_path / "entries"
     )
     (item,) = package["entries"]
-    block = entry_call_block(item["region"], item["entry"])
+    block = write_entry_call_block(item["region"], item["entry"])
     check = block[
         block.index("allocate(fort_seen_1(") : block.index(
             "deallocate(fort_seen_1)"

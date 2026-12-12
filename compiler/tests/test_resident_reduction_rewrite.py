@@ -10,10 +10,10 @@ import pytest
 
 from compiler.resident.configure import configure_sources
 from compiler.resident.directives import expand_directives
-from compiler.resident.editing import renamed_lines
+from compiler.resident.editing import rename_in_lines
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import DIRECT, FINAL, SLOTS, lower_reductions
-from compiler.scopes.segments import license_line, parse_license
+from compiler.scopes.segments import parse_license, write_license_line
 from compiler.tests.resident_application_support import fortran_compiler
 
 SOURCE = """module measures
@@ -73,12 +73,15 @@ def test_an_openmp_reduction_clause_becomes_a_statement_about_the_order():
         {"top": "max", "a": "+", "b": "+"},
         {"i", "j"},
     )
-    assert license_line(
+    assert write_license_line(
         "parallel do private(i,j) reduction(max:top) reduction(+:a,b)"
     ) == ("!$fort reduction(max: top) reduction(+: a, b) private(i, j)")
 
     # A directive without a reduction clause says nothing about any order.
-    assert license_line("parallel do private(i,j) schedule(guided,5)") is None
+    assert (
+        write_license_line("parallel do private(i,j) schedule(guided,5)")
+        is None
+    )
 
     # FIRSTPRIVATE and LASTPRIVATE variables keep their values across the loop's
     # boundaries: they are not private.
@@ -88,7 +91,7 @@ def test_an_openmp_reduction_clause_becomes_a_statement_about_the_order():
 
 
 def test_a_renamed_variable_keeps_its_name_in_character_literals_comments_and_fields():
-    assert renamed_lines(
+    assert rename_in_lines(
         [
             "  print *, 'i = ', i, \"i\", a%i ! i\n",
             "  x = 'it''s i' // trim(i)\n",

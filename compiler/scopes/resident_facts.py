@@ -23,8 +23,16 @@ class BoundProcedures(TypedDict):
     each type's parents.
     """
 
+    # By type and binding name: the procedures bound under the name, each with
+    # whether the object is passed as its first argument.
+    # None where one of them is not known.
     specific: dict[tuple[str, str], set[tuple[str, bool]] | None]
+
+    # By type and generic name: the names of the specific bindings it stands
+    # for.
     generic: dict[tuple[str, str], set[str]]
+
+    # By type: the types it extends directly.
     parents: dict[str, set[str]]
 
 
@@ -54,6 +62,11 @@ class NodeAnswers:
     def __call__[T](
         self, question: str, nodes: Sequence[Base], answer: Callable[[], T]
     ) -> T:
+        """
+        Answer ``question`` about ``nodes``.
+
+        ``answer`` works the answer out and is called the first time only.
+        """
         key = question, tuple(id(node) for node in nodes)
         if key not in self._known:
             self._known[key] = (tuple(nodes), answer())
@@ -72,32 +85,38 @@ class ExportFacts:
     analysis: SourceEffects
 
     # By procedure and dummy procedure: the procedures that calls give it
-    # (``calls.given_procedures``).
+    # (``resident_calls.list_given_procedures``).
     given_procedures: dict[tuple[str, str], tuple[str, ...]] = field(
         default_factory=dict
     )
 
     # By outermost procedure: the arrays of which it hands parts on
-    # (``parts.find_handed_parts``).
+    # (``resident_parts.find_handed_parts``).
     handed_parts: dict[str, set[str]] = field(default_factory=dict)
 
     # By procedure: its calls and references in the order of its statements
-    # (``calls.call_sites``).
+    # (``resident_calls.list_call_sites``).
     call_sites: dict[str, list[CallSite]] = field(default_factory=dict)
 
-    # What a call may reach (``calls.callees``), and what a loop is (``loops``).
+    # What a call may reach (``resident_calls.list_callees``), and what a loop
+    # is (``resident_loops``).
     answers: NodeAnswers = field(default_factory=NodeAnswers)
 
     @cached_property
     def bound_procedures(self) -> BoundProcedures:
         """
-        What the derived types of the sources bind (``_bound_procedures``).
+        Collect what the derived types of the sources bind
+        (``_collect_bound_procedures``).
         """
-        return _bound_procedures(self.analysis)
+        return _collect_bound_procedures(self.analysis)
 
     @cached_property
     def procedure_names(self) -> set[str]:
-        """The last names of all procedures of the sources."""
+        """
+        List the last names of all procedures of the sources.
+
+        The last name of ``flow::scale`` is ``scale``.
+        """
         return {
             key.rsplit("::", 1)[-1]
             for key in (
@@ -107,17 +126,17 @@ class ExportFacts:
         }
 
 
-def _bound_procedures(analysis: SourceEffects) -> BoundProcedures:
+def _collect_bound_procedures(analysis: SourceEffects) -> BoundProcedures:
     """
-    The procedures the derived types of the sources bind, by type and binding
-    name, and each type's parent.
+    Collect the procedures that the derived types of the sources bind.
 
-    A type and a binding name map to the procedures bound under the name in
-    types of that name, each with whether the object is passed as its first
-    argument, or to None when one of them is not known here (bound to a
-    procedure of another module, or with a PASS attribute that names another
-    argument). A generic binding stands for its specific ones, which
-    ``bound_targets`` resolves.
+    They come by type and binding name, with each type's parents (see
+    ``BoundProcedures``). A type is known by its name alone: a binding name
+    maps to the procedures bound under it in all types of that name. A
+    procedure is not known here where a binding is bound to a procedure of
+    another module, or has a PASS attribute that names another argument. A
+    generic binding stands for its specific ones, which ``find_bound_targets``
+    resolves.
     """
     found: dict[tuple[str, str], set[tuple[str, bool]] | None] = {}
     generics: dict[tuple[str, str], set[str]] = {}
@@ -126,6 +145,7 @@ def _bound_procedures(analysis: SourceEffects) -> BoundProcedures:
         for definition in walk(scope.node):
             if kind_of(definition) != "Derived_Type_Def":
                 continue
+
             header = definition.content[0]
             owner = str(header.items[1]).lower()
             extended = re.search(
@@ -148,8 +168,10 @@ def _bound_procedures(analysis: SourceEffects) -> BoundProcedures:
                         )
                     )
                     continue
+
                 if kind_of(binding) != "Specific_Binding":
                     continue
+
                 key = owner, str(binding.items[3]).lower()
                 attributes = {
                     item.split("(")[0].strip()
@@ -160,6 +182,7 @@ def _bound_procedures(analysis: SourceEffects) -> BoundProcedures:
                     # the extending types.
                     found.setdefault(key, set())
                     continue
+
                 procedure = (
                     module
                     + "::"

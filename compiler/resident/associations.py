@@ -6,14 +6,14 @@ In a selected procedure,
 
     do j = 1, size(points)
       associate(p => points(j))
-        if (p%k > 0) flux(p%i) = flux(p%i) + p%weight
+        flux(p%i) = flux(p%i) + p%weight
       end associate
     end do
 
 means what
 
     do j = 1, size(points)
-        if (points(j)%k > 0) flux(points(j)%i) = flux(points(j)%i) + points(j)%weight
+        flux(points(j)%i) = flux(points(j)%i) + points(j)%weight
     end do
 
 means, and a loop nest of that form can become an entry. A construct in the
@@ -26,7 +26,7 @@ deallocated or pointed elsewhere. The associate name then stands for the
 same variable wherever it is used. A construct with another selector (a
 section, an expression) stays as it is. The procedures that the selected
 ones call get the same rewrite of every construct, in a loop or not
-(``written_out``, see ``compiler.resident.helpers``).
+(``write_out_association``, see ``compiler.resident.helpers``).
 """
 
 from __future__ import annotations
@@ -59,8 +59,13 @@ from compiler.frontend.syntax import (
     parse_fortran,
     require_part,
 )
-from compiler.resident.editing import Edit, apply_edits, outside_literals
-from compiler.resident.procedures import LOOP, Selected, line_span, spaced
+from compiler.resident.editing import Edit, apply_edits, change_outside_literals
+from compiler.resident.procedures import (
+    LOOP,
+    Selected,
+    collapse_blanks,
+    read_line_span,
+)
 
 # The statements by which the body of a construct may change a name: what it
 # assigns, a loop's variable, what a call may change through its arguments, and
@@ -107,20 +112,28 @@ def expand_associations(
     time, and the text parsed again: a construct inside another is looked at
     with the names of the outer one written out.
     """
-    selected = Selected.of(procedures)
+    selected = Selected.make(procedures)
     if "associate" not in text.lower() or not selected.may_hold(text):
         return text, []
+
     records: list[AssociationRecord] = []
+
+    # The constructs that stay, each by its procedure and its first line.
     kept: set[tuple[str, int]] = set()
+
+    # How many lines the text has lost to the edits so far.
     removed = 0
     while True:
         lines = text.splitlines(keepends=True)
         edit = None
-        for scope in selected.within(parse_fortran(text)):
-            for construct, reason in _looked_at(scope.node, in_loops_only=True):
-                first = line_span(construct)[0]
+        for scope in selected.select_from(parse_fortran(text)):
+            for construct, reason in _walk_constructs(
+                scope.node, in_loops_only=True
+            ):
+                first = read_line_span(construct)[0]
                 if (scope.qualified, first) in kept:
                     continue
+
                 if reason is not None:
                     kept.add((scope.qualified, first))
                     records.append(
@@ -131,8 +144,9 @@ def expand_associations(
                         }
                     )
                     continue
+
                 edit = Edit(
-                    *line_span(construct), _written_out(construct, lines)
+                    *read_line_span(construct), _write_out(construct, lines)
                 )
                 records.append(
                     {
@@ -140,15 +154,18 @@ def expand_associations(
                         "line": first + removed,
                         "names": [
                             str(name).lower()
-                            for name, _ in _associations(construct)
+                            for name, _ in _list_associations(construct)
                         ],
                     }
                 )
                 break
+
             if edit is not None:
                 break
+
         if edit is None:
             return text, records
+
         text = "".join(apply_edits(lines, [edit]))
 
         # The records keep the lines of the text as given; the kept constructs
@@ -161,28 +178,32 @@ def expand_associations(
         removed += dropped
 
 
-def _looked_at(
+def _walk_constructs(
     top: Base, in_loops_only: bool
 ) -> Iterator[tuple[Base, str | None]]:
     """
-    The ASSOCIATE constructs in ``top``, the outer first, each with why it stays
-    (None where it may be written out); with ``in_loops_only``, those in the
-    body of a loop below ``top``.
+    Walk the ASSOCIATE constructs in ``top``, the outer first.
+
+    Each comes with the reason it stays, which is None where it may be
+    written out. With ``in_loops_only``, only the constructs in the body of a
+    loop below ``top`` are given.
     """
     for construct in walk(top, Associate_Construct):
         if not in_loops_only or is_inside(construct, {LOOP}, top):
-            yield construct, _why_kept(construct)
+            yield construct, _find_reason_to_keep(construct)
 
 
-def written_out(top: Base, lines: Sequence[str]) -> Edit | None:
+def write_out_association(top: Base, lines: Sequence[str]) -> Edit | None:
     """
-    The edit that writes out the first ASSOCIATE construct in ``top`` that may
-    be written out, or None.
+    Make the edit that writes out the first ASSOCIATE construct in ``top`` that
+    may be written out.
+
+    Returns None where ``top`` holds no such construct.
     """
     construct = next(
         (
             construct
-            for construct, reason in _looked_at(top, in_loops_only=False)
+            for construct, reason in _walk_constructs(top, in_loops_only=False)
             if reason is None
         ),
         None,
@@ -190,55 +211,65 @@ def written_out(top: Base, lines: Sequence[str]) -> Edit | None:
     return (
         None
         if construct is None
-        else Edit(*line_span(construct), _written_out(construct, lines))
+        else Edit(*read_line_span(construct), _write_out(construct, lines))
     )
 
 
-def _associations(construct: Base) -> list[tuple[Base, Base]]:
-    """The ``(associate name, selector)`` pairs of a construct."""
+def _list_associations(construct: Base) -> list[tuple[Base, Base]]:
+    """
+    List the ``(associate name, selector)`` pairs of a construct.
+
+    For ``associate(p => points(j), w => a(j))`` these are ``(p, points(j))``
+    and ``(w, a(j))``.
+    """
     return [
         (item.items[0], item.items[2])
-        for item in list_children(_opening(construct).items[1])
+        for item in list_children(_read_opening(construct).items[1])
     ]
 
 
-def _opening(construct: Base) -> Base:
+def _read_opening(construct: Base) -> Base:
     """
-    The ASSOCIATE statement of a construct: comments before it belong to the
-    construct too.
+    Read the ASSOCIATE statement of a construct.
+
+    It need not be the first node: comments before it belong to the construct
+    too.
     """
     return require_part(construct, "Associate_Stmt")
 
 
-def _why_kept(construct: Base) -> str | None:
+def _find_reason_to_keep(construct: Base) -> str | None:
     """
-    Why a construct stays as it is; None where its names may be written out.
+    Find the reason a construct stays as it is.
+
+    Returns None where its names may be written out.
     """
     subscripted: set[str] = set()
     bases: set[str] = set()
-    for name, selector in _associations(construct):
-        if not _variable(selector):
-            return f"the selector of {name} is no variable with scalar subscripts: {spaced(selector)}"
+    for name, selector in _list_associations(construct):
+        if not _is_variable(selector):
+            return f"the selector of {name} is no variable with scalar subscripts: {collapse_blanks(selector)}"
+
         subscripted.update(
             str(item).lower()
             for subscripts in walk(selector, Section_Subscript_List)
             for item in walk(subscripts, Name)
         )
-        bases.add(_base(selector))
+        bases.add(_read_base(selector))
 
     # What a statement changes through an associate name, it changes in the
     # variable the selector starts from.
     selected_bases = {
-        str(name).lower(): _base(selector)
-        for name, selector in _associations(construct)
+        str(name).lower(): _read_base(selector)
+        for name, selector in _list_associations(construct)
     }
     for statement in construct.content[
-        find_index_of(construct.content, _opening(construct)) + 1 : -1
+        find_index_of(construct.content, _read_opening(construct)) + 1 : -1
     ]:
         changed = {
             name
             for item in walk(statement, _CHANGING)
-            for name in _changed_names(item)
+            for name in _collect_changed_names(item)
         }
         changed = (
             changed
@@ -250,24 +281,29 @@ def _why_kept(construct: Base) -> str | None:
         ) & subscripted
         if changed:
             return f"the construct changes {', '.join(sorted(changed))}, which a selector's subscripts read"
+
         moved = {
-            _base(item.items[0])
+            _read_base(item.items[0])
             if kind_of(item) == "Pointer_Assignment_Stmt"
             else name
             for item in walk(statement, _REASSOCIATING)
-            for name in _changed_names(item)
+            for name in _collect_changed_names(item)
         } & bases
         if moved:
             return (
                 f"the construct gives {', '.join(sorted(moved))} other storage"
             )
+
     return None
 
 
-def _variable(selector: Base) -> bool:
+def _is_variable(selector: Base) -> bool:
     """
-    Whether a selector is a name, an element, or a path of components through
-    elements, all subscripts scalar.
+    Tell whether a selector is a name, an element, or a path of components
+    through elements, all subscripts scalar.
+
+    So ``a``, ``points(j)`` and ``points(j)%x(2)`` are variables, and
+    ``a(1:n)`` and ``a + 1`` are none.
     """
     kind = kind_of(selector)
     if kind == "Name":
@@ -278,12 +314,16 @@ def _variable(selector: Base) -> bool:
             for item in list_children(selector.items[1])
         )
     if kind == "Data_Ref":
-        return all(_variable(part) for part in selector.items)
+        return all(_is_variable(part) for part in selector.items)
     return False
 
 
-def _base(designator: Base) -> str:
-    """The name of the variable a designator starts from, in lower case."""
+def _read_base(designator: Base) -> str:
+    """
+    Read the name of the variable a designator starts from, in lower case.
+
+    For ``points(j)%x(2)`` that is ``points``.
+    """
     return (
         str(next(iter(walk(designator, Name)))).lower()
         if kind_of(designator) != "Name"
@@ -291,14 +331,17 @@ def _base(designator: Base) -> str:
     )
 
 
-def _changed_names(statement: Base) -> set[str]:
+def _collect_changed_names(statement: Base) -> set[str]:
     """
-    The names that a statement may change, in lower case: every name it hands to
-    a call or reads into.
+    Collect the names that a statement may change, in lower case.
+
+    An assignment changes the variable its left side starts from, and a loop
+    that counts its variable. Of every other statement, such as a call or
+    an input statement, each name counts.
     """
     kind = kind_of(statement)
     if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
-        return {_base(statement.items[0])}
+        return {_read_base(statement.items[0])}
     if kind in {"Nonlabel_Do_Stmt", "Label_Do_Stmt"}:
         # The variable of a loop that counts, and its bounds: no name for a loop
         # without control or a DO WHILE.
@@ -310,22 +353,23 @@ def _changed_names(statement: Base) -> set[str]:
     return {str(item).lower() for item in walk(statement, Name)}
 
 
-def _written_out(construct: Base, lines: Sequence[str]) -> list[str]:
+def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
     """
-    The lines of a construct's body with each associate name replaced by its
-    selector.
+    Write the lines of a construct's body with each associate name replaced by
+    its selector.
 
+    The lines of the ASSOCIATE and the END ASSOCIATE statement are left out.
     An OpenMP directive is code (see ``editing.split_comment``): a name it
     holds is written out too, as no associate name is left for it to name.
     """
-    body_first = line_span(_opening(construct))[1] + 1
-    body_last = line_span(construct.content[-1])[0] - 1
+    body_first = read_line_span(_read_opening(construct))[1] + 1
+    body_last = read_line_span(construct.content[-1])[0] - 1
 
-    # A selector is a variable, without strings: its components are spelled
-    # together.
+    # A selector is a variable and holds no strings.
+    # Its components are written without blanks around ``%``.
     replacements = {
-        str(name).lower(): re.sub(r"\s*%\s*", "%", spaced(selector))
-        for name, selector in _associations(construct)
+        str(name).lower(): re.sub(r"\s*%\s*", "%", collapse_blanks(selector))
+        for name, selector in _list_associations(construct)
     }
 
     # A name of its own: not a component (after ``%``, with blanks or without),
@@ -337,7 +381,7 @@ def _written_out(construct: Base, lines: Sequence[str]) -> list[str]:
         re.IGNORECASE,
     )
 
-    def replaced(match: re.Match[str]) -> str:
+    def replace_name(match: re.Match[str]) -> str:
         # The keyword of an argument (``f(x, p = 1)``) is no use of the name.
         before, after = (
             match.string[: match.start()].rstrip(),
@@ -355,6 +399,8 @@ def _written_out(construct: Base, lines: Sequence[str]) -> list[str]:
         )
 
     return [
-        outside_literals(line, lambda code: pattern.sub(replaced, code))
+        change_outside_literals(
+            line, lambda code: pattern.sub(replace_name, code)
+        )
         for line in lines[body_first - 1 : body_last]
     ]

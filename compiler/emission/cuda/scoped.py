@@ -8,15 +8,19 @@ from dataclasses import dataclass
 from typing import Any, TypedDict
 
 from compiler.analysis.effects import walk_loops
-from compiler.emission.common.abi import abi_arguments, dimension_name
+from compiler.emission.common.abi import list_abi_arguments, name_dimension
 from compiler.emission.common.c_family import (
     TYPE_NAMES,
-    cpp_declaration,
-    cpp_type,
     indent,
+    name_cpp_type,
+    render_cpp_declaration,
     render_wide_condition,
 )
-from compiler.emission.common.names import device_name, handle_name, worker_name
+from compiler.emission.common.names import (
+    name_device_pointer,
+    name_handle,
+    name_worker,
+)
 from compiler.emission.common.resources import RuntimeManifest
 from compiler.emission.cuda.entry_analysis import (
     ENTRY_ABI_VERSION,
@@ -31,8 +35,8 @@ from compiler.emission.cuda.kernels import (
 )
 from compiler.emission.numerical_contract import (
     NumericalContract,
-    numerical_build_contract,
-    numerical_source_prologue,
+    make_numerical_build_contract,
+    write_numerical_source_prologue,
 )
 from compiler.ir import ExecutionPlan, FunctionIR, collect_sized_arrays
 from compiler.offload.config import OffloadConfig
@@ -87,8 +91,8 @@ class GraphExecution(TypedDict):
 
 class ScopedReport(TypedDict):
     """
-    The public description of a shared numerical entry: its ABI, parameters and
-    regions.
+    The public description of a shared numerical entry: its ABI, dummy arguments
+    and regions.
     """
 
     schema_version: int
@@ -142,14 +146,15 @@ _REPORT_SCHEMA_VERSION = 1
 _RUNTIME_ABI_VERSION = 1
 
 
-def _kernel_sources(
+def _write_kernel_sources(
     function: FunctionIR, plan: ExecutionPlan, analysis: EntryAnalysis
 ) -> list[str]:
     """
-    The kernel and the host worker of every region, then the kernel of every
-    group of regions.
+    Write the kernel and the host worker of every region.
+
+    After them comes the kernel of every group of regions.
     """
-    abi = abi_arguments(function.parameters)
+    abi = list_abi_arguments(function.parameters)
     lines: list[str] = []
     for region in plan.regions:
         protected = analysis.protected[region.id]
@@ -159,41 +164,43 @@ def _kernel_sources(
         # Protected inputs need observable reads at their original use sites,
         # including in outlined OpenMP workers.
         signature = ", ".join(
-            cpp_declaration(a)
+            render_cpp_declaration(a)
             if a.symbol.rank
-            else f"const {'volatile ' if a.symbol in protected else ''}{cpp_type(a.symbol)} &{a.name}"
+            else f"const {'volatile ' if a.symbol in protected else ''}{name_cpp_type(a.symbol)} &{a.name}"
             for a in abi
         )
         signature += "".join(
-            f", const {cpp_type(s)} &{s.cpp_name}"
+            f", const {name_cpp_type(s)} &{s.cpp_name}"
             for s in analysis.captures[region.id]
         )
         lines.extend(generate_kernel(region))
         lines.extend(
-            generate_cpu_worker(region, signature, worker_name(region))
+            generate_cpu_worker(region, signature, name_worker(region))
         )
     for group in analysis.merged_launches:
         lines.extend(generate_group_kernel(group))
     return lines
 
 
-def _prologue(
+def _write_prologue(
     function: FunctionIR, analysis: EntryAnalysis, identity: EntryIdentity
 ) -> list[str]:
     """
-    Open the entry: check its arguments, bind its scalars and the layouts of its
-    arrays, declare its locals.
+    Write the opening of the entry's C function.
+
+    It checks the arguments, binds the scalars and the layouts of the arrays,
+    and declares the locals.
     """
     arrays, scalars = analysis.arrays, analysis.scalars
     signature = [
         "fort_scope_t fort_context",
         "int fort_mode",
-        *(f"fort_buffer_t {handle_name(s)}" for s in arrays),
+        *(f"fort_buffer_t {name_handle(s)}" for s in arrays),
         *(
             (
-                f"const {cpp_type(s)} fort_value_{s.cpp_name}"
+                f"const {name_cpp_type(s)} fort_value_{s.cpp_name}"
                 if s.by_value
-                else f"const {cpp_type(s)} *fort_scalar_{s.cpp_name}"
+                else f"const {name_cpp_type(s)} *fort_scalar_{s.cpp_name}"
             )
             for s in scalars
         ),
@@ -217,33 +224,33 @@ def _prologue(
         for b in arrays[:index]:
             if a in analysis.written or b in analysis.written:
                 lines += [
-                    f"    if ({handle_name(a)} == {handle_name(b)})",
+                    f"    if ({name_handle(a)} == {name_handle(b)})",
                     '        return fort_scope_report_error(FORT_SCOPE_ALIAS, "writable entry arguments alias");',
                 ]
     for s in scalars:
         if s.by_value:
             lines += [
-                f"    const {cpp_type(s)} &{s.cpp_name} = fort_value_{s.cpp_name};"
+                f"    const {name_cpp_type(s)} &{s.cpp_name} = fort_value_{s.cpp_name};"
             ]
             continue
         lines += [
             f"    if (!fort_scalar_{s.cpp_name})",
             '        return fort_scope_report_error(FORT_SCOPE_ARGUMENT, "null shared scalar argument");',
-            f"    const {cpp_type(s)} &{s.cpp_name} = *fort_scalar_{s.cpp_name};",
+            f"    const {name_cpp_type(s)} &{s.cpp_name} = *fort_scalar_{s.cpp_name};",
         ]
     for a in arrays:
         field = a.cpp_name + "_layout"
         lines += [
             f"    fort_scope_layout {field}{{}};",
-            f"    FORT_SHARED_CHECK(fort_scope_layout_get(fort_context, {handle_name(a)}, &{field}));",
+            f"    FORT_SHARED_CHECK(fort_scope_layout_get(fort_context, {name_handle(a)}, &{field}));",
             f"    if ({field}.rank != {a.rank} || {field}.type != {TYPE_NAMES[a.dtype].runtime} ||",
-            f"        {field}.element_bytes != sizeof({cpp_type(a)}))",
+            f"        {field}.element_bytes != sizeof({name_cpp_type(a)}))",
             '        return fort_scope_report_error(FORT_SCOPE_ARGUMENT, "entry layout/type mismatch");',
-            f"    auto *{a.cpp_name} = static_cast<{cpp_type(a)} *>({field}.host);",
-            f"    {cpp_type(a)} *{device_name(a)} = nullptr;",
+            f"    auto *{a.cpp_name} = static_cast<{name_cpp_type(a)} *>({field}.host);",
+            f"    {name_cpp_type(a)} *{name_device_pointer(a)} = nullptr;",
         ]
         lines += [
-            f"    const std::size_t {dimension_name(a, k + 1)} = {field}.extents[{k}];"
+            f"    const std::size_t {name_dimension(a, k + 1)} = {field}.extents[{k}];"
             for k in range(a.rank)
         ]
 
@@ -254,11 +261,13 @@ def _prologue(
         f"    if (!{render_wide_condition(expression)}) return FORT_SCOPE_DECLINED;"
         for expression in analysis.assumptions
     ]
-    lines += [f"    {cpp_type(s)} {s.cpp_name};" for s in analysis.host_locals]
+    lines += [
+        f"    {name_cpp_type(s)} {s.cpp_name};" for s in analysis.host_locals
+    ]
     for s in arrays:
         if s.intent == "out":
             lines += [
-                f"    FORT_SHARED_CHECK(fort_scope_forget_definition(fort_context, {handle_name(s)}));"
+                f"    FORT_SHARED_CHECK(fort_scope_forget_definition(fort_context, {name_handle(s)}));"
             ]
     return [
         *lines,
@@ -278,14 +287,24 @@ _EPILOGUE = (
 )
 
 
-def _fortran_list(
+def _write_fortran_list(
     prefix: str, values: list[str], suffix: str, indentation: int
 ) -> list[str]:
     """
-    Continue every argument separately to stay within free-form line limits.
+    Write a Fortran list of ``values`` between ``prefix`` and ``suffix``.
+
+    Every value is on a continued line of its own, to stay within the line
+    limits of free-form source. For the prefix ``call f(``, the values ``a``
+    and ``b``, the suffix ``)`` and an indentation of 2:
+
+      call f( &
+          a, &
+          b &
+      )
     """
     if not values:
         return [" " * indentation + prefix + suffix]
+
     lines = [" " * indentation + prefix + " &"]
     lines.extend(
         " " * (indentation + 4)
@@ -298,52 +317,87 @@ def _fortran_list(
     return lines
 
 
-def _fortran_interface(
+def _write_fortran_interface(
     analysis: EntryAnalysis, identity: EntryIdentity
-) -> list[str]:
-    """The module through which Fortran calls the entry."""
+) -> str:
+    """
+    Write the module through which Fortran calls the entry.
+
+    For an entry that takes an array ``u`` and an INTEGER scalar ``n``:
+
+    module fort_shared_e6a9bfa9d18f
+      use iso_c_binding
+      implicit none
+      private
+      public :: run
+      interface
+        function run( &
+            fort_context, &
+            fort_mode, &
+            fort_v0_u_handle, &
+            fort_v1_n &
+        ) bind(C, name='cpp_fort_shared_e6a9bfa9d18f') result(fort_status)
+          import :: c_int, c_int64_t, c_double, c_float, c_bool
+          integer(c_int) :: fort_status
+          integer(c_int64_t), value :: fort_context
+          integer(c_int), value :: fort_mode
+          integer(c_int64_t), value :: fort_v0_u_handle
+          integer(c_int), intent(in) :: fort_v1_n
+        end function
+      end interface
+    end module fort_shared_e6a9bfa9d18f
+    """
     arrays, scalars = analysis.arrays, analysis.scalars
-    parameters = [
+    dummy_arguments = [
         "fort_context",
         "fort_mode",
-        *[handle_name(s) for s in arrays],
+        *[name_handle(s) for s in arrays],
         *[s.cpp_name for s in scalars],
     ]
-    return [
-        f"module {identity.name}",
-        "  use iso_c_binding",
-        "  implicit none",
-        "  private",
-        "  public :: run",
-        "  interface",
-        *_fortran_list(
+    header = "\n".join(
+        _write_fortran_list(
             "function run(",
-            parameters,
+            dummy_arguments,
             f") bind(C, name='{identity.c_name}') result(fort_status)",
             4,
-        ),
-        "      import :: c_int, c_int64_t, c_double, c_float, c_bool",
-        "      integer(c_int) :: fort_status",
-        "      integer(c_int64_t), value :: fort_context",
-        "      integer(c_int), value :: fort_mode",
-        *(
-            f"      integer(c_int64_t), value :: {handle_name(s)}"
-            for s in arrays
-        ),
-        *(
-            f"      {TYPE_NAMES[s.dtype].fortran}, intent(in)"
-            + (", value" if s.by_value else "")
-            + f" :: {s.cpp_name}"
-            for s in scalars
-        ),
-        "    end function",
-        "  end interface",
-        f"end module {identity.name}",
-        "",
-    ]
+        )
+    )
+
+    # The declarations of the arrays' handles and of the scalars.
+    # Each ends its own line, so that an entry without any leaves no empty line.
+    declarations = "".join(
+        [
+            *(
+                f"      integer(c_int64_t), value :: {name_handle(s)}\n"
+                for s in arrays
+            ),
+            *(
+                f"      {TYPE_NAMES[s.dtype].fortran}, intent(in)"
+                + (", value" if s.by_value else "")
+                + f" :: {s.cpp_name}\n"
+                for s in scalars
+            ),
+        ]
+    )
+    return f"""\
+module {identity.name}
+  use iso_c_binding
+  implicit none
+  private
+  public :: run
+  interface
+{header}
+      import :: c_int, c_int64_t, c_double, c_float, c_bool
+      integer(c_int) :: fort_status
+      integer(c_int64_t), value :: fort_context
+      integer(c_int), value :: fort_mode
+{declarations}    end function
+  end interface
+end module {identity.name}
+"""
 
 
-def _report(
+def _build_report(
     function: FunctionIR,
     plan: ExecutionPlan,
     config: OffloadConfig,
@@ -360,7 +414,7 @@ def _report(
         "schema_version": _REPORT_SCHEMA_VERSION,
         "abi_version": _RUNTIME_ABI_VERSION,
         "entry_abi_version": ENTRY_ABI_VERSION,
-        "numerical_contract": numerical_build_contract(),
+        "numerical_contract": make_numerical_build_contract(),
         "entry": identity.c_name,
         "fortran_module": identity.name,
         "fortran_procedure": "run",
@@ -400,7 +454,7 @@ def _report(
             "required": function.requires_numerical_environment,
             "check": "fort_runtime::numerical_environment_supported",
         },
-        "runtime_provenance": identity.provenance.public(),
+        "runtime_provenance": identity.provenance.make_report(),
         "host_threads": config.host_threads,
         "definition_changes": [s.name for s in arrays if s.intent == "out"],
         # The arrays of whose extents the entry makes a value.
@@ -449,8 +503,13 @@ def generate_scoped(
     config: OffloadConfig,
     common_header: str,
 ) -> ScopedEmission:
-    analysis = EntryAnalysis.of(function, plan)
-    identity = EntryIdentity.of(function, plan)
+    """
+    Generate the CUDA source, the Fortran interface and the report of an entry.
+
+    ``common_header`` is the file name that the CUDA source includes.
+    """
+    analysis = EntryAnalysis.analyze(function, plan)
+    identity = EntryIdentity.make(function, plan)
     body = EntryBody(function, config, identity, analysis)
     lines = [
         "#include <type_traits>",
@@ -464,20 +523,20 @@ def generate_scoped(
         "#define FORT_SHARED_CHECK(expr) do { int fort_check_result = (expr); if (fort_check_result) return fort_check_result; } while (false)",
         f"namespace generated_kernels::{identity.name} {{",
         "using namespace indexing;",
-        *_kernel_sources(function, plan, analysis),
-        *_prologue(function, analysis, identity),
-        *indent(body.execution(plan)),
+        *_write_kernel_sources(function, plan, analysis),
+        *_write_prologue(function, analysis, identity),
+        *indent(body.write_execution(plan)),
         *_EPILOGUE,
         "}",
         "#undef FORT_SHARED_CHECK",
         "",
     ]
-    fortran = _fortran_interface(analysis, identity)
-    report = _report(
+    fortran = _write_fortran_interface(analysis, identity)
+    report = _build_report(
         function, plan, config, analysis, identity, list(body.launches.values())
     )
     return ScopedEmission(
-        numerical_source_prologue() + "\n".join(lines),
-        "\n".join(fortran),
+        write_numerical_source_prologue() + "\n".join(lines),
+        fortran,
         report,
     )

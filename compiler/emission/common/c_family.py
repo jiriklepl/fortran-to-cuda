@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
 from compiler.analysis.semantics import check_expression_type
-from compiler.emission.common.abi import AbiArgument, dimension_name
+from compiler.emission.common.abi import AbiArgument, name_dimension
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -52,28 +52,33 @@ TYPE_NAMES = {
 }
 
 
-def cpp_type(symbol: Symbol) -> str:
+def name_cpp_type(symbol: Symbol) -> str:
     return TYPE_NAMES[symbol.dtype].cpp
 
 
-def cpp_declaration(argument: AbiArgument) -> str:
-    """The parameter of a kernel or a host worker that takes the argument."""
+def render_cpp_declaration(argument: AbiArgument) -> str:
+    """
+    Render the parameter of a kernel or a host worker that takes the argument.
+
+    For an array of REAL(8) with INTENT(IN) whose C++ name is ``fort_v0_a``:
+    ``const double* __restrict__ fort_v0_a``.
+    """
     if argument.dimension is not None:
         return f"std::size_t {argument.name}"
     if argument.symbol.rank:
         const = "const " if argument.symbol.intent == "in" else ""
-        return (
-            f"{const}{cpp_type(argument.symbol)}* __restrict__ {argument.name}"
-        )
-    return f"{cpp_type(argument.symbol)} {argument.name}"
+        return f"{const}{name_cpp_type(argument.symbol)}* __restrict__ {argument.name}"
+    return f"{name_cpp_type(argument.symbol)} {argument.name}"
 
 
-def wide_iterator_name(symbol: Symbol) -> str:
+def name_wide_iterator(symbol: Symbol) -> str:
+    """
+    Name the ``long long`` copy of a loop variable that wide subscripts read.
+    """
     return f"fort_internal_wide{symbol.id}"
 
 
-# The C operators of the Fortran ones that C spells differently, and the binary
-# operators of C++ code.
+# The C operators of the Fortran ones that C writes differently.
 C_OPERATORS = {
     ".and.": "&&",
     ".or.": "||",
@@ -81,6 +86,8 @@ C_OPERATORS = {
     ".neqv.": "!=",
     "/=": "!=",
 }
+
+# The binary operators of C++ code.
 _C_BINARY = frozenset(
     {"+", "-", "*", "/", "<", ">", "<=", ">=", "==", "!=", "&&", "||"}
 )
@@ -111,11 +118,12 @@ _NUMERIC_HELPERS = frozenset(
 )
 
 
-def _wide_literal(value: str) -> str:
+def _render_wide_literal(value: str) -> str:
     """
-    An INTEGER literal as a ``long long``. Signed literals can occur in manually
-    constructed IR: parentheses keep a surrounding unary minus from becoming C++
-    decrement.
+    Render an INTEGER literal as a ``long long``, such as ``7LL``.
+
+    Signed literals can occur in manually constructed IR: parentheses keep a
+    surrounding unary minus from becoming C++ decrement, as in ``(-7LL)``.
     """
     number = parse_integer_literal(value)
     return f"({number}LL)" if number < 0 else f"{number}LL"
@@ -123,12 +131,14 @@ def _wide_literal(value: str) -> str:
 
 def render_wide_condition(expression: Expr) -> str:
     """
-    Render an integer/boolean assumption expression with 64-bit signed
-    arithmetic to avoid 32-bit overflow.
+    Render an assumption in 64-bit signed arithmetic.
+
+    An assumption is an integer or boolean expression; the wide arithmetic
+    avoids 32-bit overflow.
     """
     if isinstance(expression, Literal):
         if expression.dtype is ScalarType.INTEGER:
-            return _wide_literal(expression.value)
+            return _render_wide_literal(expression.value)
         return render_expression(expression)
     if isinstance(expression, (Reference, Size, ArrayAccess)):
         return f"static_cast<long long>({render_expression(expression)})"
@@ -144,23 +154,25 @@ def render_wide_condition(expression: Expr) -> str:
     return f"static_cast<long long>({render_expression(expression)})"
 
 
-def query_expression(expression: Expr) -> str:
+def render_query_expression(expression: Expr) -> str:
     """
-    Exact integer arithmetic for the bounds of a section that the footprints
-    hold (``offload::Wide``).
+    Render a bound of a section that the footprints hold.
+
+    The C++ expression computes in exact integer arithmetic
+    (``offload::Wide``).
     """
     if isinstance(expression, Literal):
         return f"offload::Wide({parse_integer_literal(expression.value)}LL)"
     if isinstance(expression, Reference):
         return f"offload::Wide({expression.symbol.cpp_name})"
     if isinstance(expression, Size):
-        return f"offload::Wide({dimension_name(expression.symbol, expression.dimension)})"
+        return f"offload::Wide({name_dimension(expression.symbol, expression.dimension)})"
     if isinstance(expression, Unary):
-        return f"({expression.operator}{query_expression(expression.operand)})"
+        return f"({expression.operator}{render_query_expression(expression.operand)})"
     if isinstance(expression, Binary):
         left, right = (
-            query_expression(expression.left),
-            query_expression(expression.right),
+            render_query_expression(expression.left),
+            render_query_expression(expression.right),
         )
         if expression.operator == "/":
             return f"offload::quotient({left}, {right})"
@@ -174,11 +186,13 @@ def query_expression(expression: Expr) -> str:
             if expression.name.lower() == "min"
             else "offload::greatest"
         )
-        return f"{name}({{{', '.join(query_expression(v) for v in expression.arguments)}}})"
+        return f"{name}({{{', '.join(render_query_expression(v) for v in expression.arguments)}}})"
     raise ValueError(f"Unsafe cost expression: {expression!r}")
 
 
-def _wide_expression(expression: Expr, addressing: RegionAddressing) -> str:
+def _render_wide_expression(
+    expression: Expr, addressing: RegionAddressing
+) -> str:
     """
     Render a proved subscript in one signed wide type, preserving its tree.
     """
@@ -186,26 +200,26 @@ def _wide_expression(expression: Expr, addressing: RegionAddressing) -> str:
         isinstance(expression, Literal)
         and expression.dtype is ScalarType.INTEGER
     ):
-        return _wide_literal(expression.value)
+        return _render_wide_literal(expression.value)
     if (
         isinstance(expression, Reference)
         and expression.symbol in addressing.wide_iterators
     ):
-        return wide_iterator_name(expression.symbol)
+        return name_wide_iterator(expression.symbol)
     if isinstance(expression, (Reference, Size, ArrayAccess)):
         # SIZE conversions and integer loads retain their source value type.
         # Nested array subscripts can independently consume their own decisions.
         return f"static_cast<long long>({render_expression(expression, addressing=addressing)})"
     if isinstance(expression, Unary) and expression.operator in {"+", "-"}:
-        return f"({expression.operator}{_wide_expression(expression.operand, addressing)})"
+        return f"({expression.operator}{_render_wide_expression(expression.operand, addressing)})"
     if isinstance(expression, Binary) and expression.operator in {
         "+",
         "-",
         "*",
         "/",
     }:
-        left = _wide_expression(expression.left, addressing)
-        right = _wide_expression(expression.right, addressing)
+        left = _render_wide_expression(expression.left, addressing)
+        right = _render_wide_expression(expression.right, addressing)
         return f"({left} {expression.operator} {right})"
     if (
         isinstance(expression, IntrinsicCall)
@@ -215,7 +229,7 @@ def _wide_expression(expression: Expr, addressing: RegionAddressing) -> str:
         name = names.get(expression.name.lower())
         if name is not None:
             arguments = ", ".join(
-                _wide_expression(argument, addressing)
+                _render_wide_expression(argument, addressing)
                 for argument in expression.arguments
             )
             return f"::generated_kernels::numeric::{name}({arguments})"
@@ -231,13 +245,22 @@ def _render_subscript(
         decision.expression == expression and decision.mode == "wide"
         for decision in addressing.decisions
     ):
-        return _wide_expression(expression, addressing)
+        return _render_wide_expression(expression, addressing)
     return render_expression(expression, addressing=addressing)
 
 
 def render_expression(
     expression: Expr, *, addressing: RegionAddressing | None = None
 ) -> str:
+    """
+    Render an expression as C++.
+
+    ``a(i) + 1`` becomes ``(fort_v0_a[F_IDX(fort_v1_i, fort_v0_a_dim1)] + 1)``,
+    where ``fort_v0_a`` and ``fort_v1_i`` are the C++ names of ``a`` and ``i``.
+
+    With ``addressing``, a subscript that it decided to compute wide is
+    rendered in ``long long``.
+    """
     if isinstance(expression, Literal):
         if expression.dtype is ScalarType.LOGICAL:
             return (
@@ -250,8 +273,9 @@ def render_expression(
             value = parse_integer_literal(expression.value)
             return write_integer(value)
 
-        # The frontend normalizes literals; accepting Fortran exponent spelling
-        # here also makes standalone construction of the public IR convenient.
+        # The frontend normalizes literals; accepting Fortran's exponent letter
+        # ``d`` here also makes standalone construction of the public IR
+        # convenient.
         value = (
             expression.value.split("_", 1)[0]
             .replace("d", "e")
@@ -261,13 +285,13 @@ def render_expression(
     if isinstance(expression, Reference):
         return expression.symbol.cpp_name
     if isinstance(expression, Size):
-        return f"static_cast<int>({dimension_name(expression.symbol, expression.dimension)})"
+        return f"static_cast<int>({name_dimension(expression.symbol, expression.dimension)})"
     if isinstance(expression, ArrayAccess):
         values = [
             _render_subscript(index, addressing) for index in expression.indices
         ]
         values.extend(
-            dimension_name(expression.symbol, dim)
+            name_dimension(expression.symbol, dim)
             for dim in range(1, expression.symbol.rank + 1)
         )
         return f"{expression.symbol.cpp_name}[F_IDX({', '.join(values)})]"
@@ -308,6 +332,7 @@ def render_expression(
             raise CompilationError(
                 f"unsupported emission intrinsic: {intrinsic}"
             )
+
         if expression.dtype is ScalarType.REAL32:
             name += "f"
         return f"::{name}({', '.join(arguments)})"
@@ -322,6 +347,7 @@ def render_expression(
             raise CompilationError(
                 f"unsupported emission operator: {expression.operator}"
             )
+
         divide = (
             operator == "/"
             and list_referenced_symbols(expression.right)

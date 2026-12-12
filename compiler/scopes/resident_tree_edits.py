@@ -23,10 +23,12 @@ class _Change(NamedTuple):
     before: Any
 
 
-def with_replaced(held: Any, old: Base, new: Base) -> Any:
+def replace_part(held: Any, old: Base, new: Base) -> Any:
     """
-    What a node holds with ``new`` in place of ``old``; the same object where it
-    does not hold ``old``.
+    Replace ``old`` by ``new`` in what a node holds.
+
+    Returns a copy of ``held`` with the replacement, or the same object where
+    it does not hold ``old``.
 
     A node holds its parts in a tuple, and some of them in tuples and lists
     inside it: a DO statement's control holds its bounds in a list.
@@ -34,7 +36,7 @@ def with_replaced(held: Any, old: Base, new: Base) -> Any:
     if held is old:
         return new
     if isinstance(held, (tuple, list)):
-        parts = [with_replaced(part, old, new) for part in held]
+        parts = [replace_part(part, old, new) for part in held]
         if any(
             part is not before for part, before in zip(parts, held, strict=True)
         ):
@@ -59,15 +61,18 @@ class TreeEdits:
     @property
     def pending(self) -> bool:
         """
-        Whether the tree or the scope holds a change that is not taken back.
+        Tell whether the tree or the scope holds a change that is not taken
+        back.
         """
         return bool(self._changes or self._names)
 
     def set_items(self, node: Base, items: tuple[Any, ...]) -> None:
+        """Give ``node`` other parts, and remember those it had."""
         self._changes.append(_Change(node, "items", node.items))
         node.items = items
 
     def set_content(self, node: Base, content: list[Base]) -> None:
+        """Give ``node`` other statements, and remember those it had."""
         self._changes.append(_Change(node, "content", list(node.content)))
         node.content[:] = content
 
@@ -78,9 +83,7 @@ class TreeEdits:
         """
         items = getattr(parent, "items", None)
         replaced = (
-            with_replaced(items, old, new)
-            if isinstance(items, tuple)
-            else items
+            replace_part(items, old, new) if isinstance(items, tuple) else items
         )
         if replaced is not items:
             self.set_items(parent, replaced)
@@ -102,7 +105,9 @@ class TreeEdits:
                 change.node.items = change.before
             else:
                 change.node.content[:] = change.before
+
         for name in self._names:
             self._routine.scope.bindings.pop(name, None)
+
         self._changes.clear()
         self._names.clear()

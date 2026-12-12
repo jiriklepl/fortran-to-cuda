@@ -73,10 +73,11 @@ LEAVING = frozenset(
     }
 )
 
-# A declared derived type, with its name.
 # What names the procedure of a function reference: fparser reads one without
 # arguments as a constructor of a type.
 FUNCTION_NAMES = frozenset({"Name", "Type_Name"})
+
+# A declared derived type, with its name.
 DERIVED_TYPE = re.compile(r"(?:type|class)\s*\(\s*(\w+)\s*\)")
 
 # The constructs and statements under which a statement runs only where a
@@ -110,61 +111,74 @@ PLAIN = frozenset(
     }
 )
 
-# A call that may reach a procedure of the sources that is not known, and one
-# that names no known procedure.
+# A call that may reach a procedure of the sources that is not known.
 OPAQUE = "$opaque"
+
+# A call that names no known procedure.
 UNRESOLVED = "$unresolved"
 
 # The first part of the names that generated code gives to what it declares.
 GENERATED = "fort_"
 
-# The most characters a Fortran name may have, and those of a hash that stands
-# for a longer one or names a record.
+# The most characters a Fortran name may have.
 NAME_LENGTH = 63
+
+# The characters of a hash that stands for a longer name or names a record.
 ID_LENGTH = 16
 
 
-def text_of(node: Base) -> str:
-    """A node as Fortran text on one line, with single spaces."""
+def write_text_of(node: Base) -> str:
+    """Write a node as Fortran text on one line, with single spaces."""
     return " ".join(str(node).split())
 
 
-def spelling_of(node: Base) -> str:
+def normalize_text_of(node: Base) -> str:
     """
-    A node as text in which neither case nor spaces tell two spellings of one
-    expression apart.
+    Write a node as text that is the same however an expression is written.
+
+    Neither case nor spaces tell two ways of writing one expression apart:
+    ``A(i, J)`` and ``a( I,j )`` both give ``a(i,j)``.
     """
-    return text_of(node).lower().replace(" ", "")
+    return write_text_of(node).lower().replace(" ", "")
 
 
-def short_id(text: str) -> str:
+def make_short_id(text: str) -> str:
     """
-    The first characters of the hash of a text: an id that is stable while the
-    text is.
+    Make an id of a text: the first ``ID_LENGTH`` characters of its SHA-256.
+
+    The id is stable while the text is.
     """
     return sha256(text.encode()).hexdigest()[:ID_LENGTH]
 
 
-def module_alias(module: str, entity: str, resource: str) -> str:
+def make_module_alias(module: str, entity: str, resource: str) -> str:
     """
-    A name under which a block can use a variable of a module that has no name
-    where the block stands.
+    Make a name under which a block can use a variable of a module that has no
+    name where the block stands.
+
+    For the variable ``u`` of the module ``flow`` it is ``fort_flow_u``. Where
+    that is longer than a Fortran name may be, it is ``fort_`` and the short
+    id of ``resource``.
     """
     alias = f"{GENERATED}{module}_{entity}"
     return (
-        alias if len(alias) <= NAME_LENGTH else GENERATED + short_id(resource)
+        alias
+        if len(alias) <= NAME_LENGTH
+        else GENERATED + make_short_id(resource)
     )
 
 
-def do_statement(loop: Base) -> Base:
-    """The DO statement of a DO construct."""
+def read_do_statement(loop: Base) -> Base:
+    """Read the DO statement of a DO construct."""
     return require_part(loop, DO_STATEMENT)
 
 
-def counted_loop(loop: Base) -> tuple[str | None, tuple[Base, ...]]:
+def read_counted_loop(loop: Base) -> tuple[str | None, tuple[Base, ...]]:
     """
-    The variable and the bounds of a counted DO construct; (None, ()) for any
-    other loop.
+    Read the variable and the bounds of a counted DO construct.
+
+    For ``do I = 1, n`` they are ``i`` and the nodes of ``1`` and ``n``.
+    Returns ``(None, ())`` for any other loop.
     """
     statement = find_part(loop, DO_STATEMENT)
     control = statement.items[1] if statement is not None else None
@@ -178,16 +192,23 @@ def counted_loop(loop: Base) -> tuple[str | None, tuple[Base, ...]]:
     return str(counted[0]).lower(), tuple(counted[1])
 
 
-def subscripts_of(reference: Base) -> tuple[Base, ...]:
-    """The subscripts of a ``Part_Ref``."""
+def list_subscripts_of(reference: Base) -> tuple[Base, ...]:
+    """
+    List the subscripts of a ``Part_Ref``.
+
+    For ``a(i, 1:n)`` they are the nodes of ``i`` and ``1:n``.
+    """
     listed = reference.items[1]
     return tuple(listed.items) if kind_of(listed) == SUBSCRIPTS else (listed,)
 
 
-def other_names(node: Base) -> set[int]:
+def collect_other_names(node: Base) -> set[int]:
     """
-    The ids of the names in ``node`` that are components or argument keywords,
-    not variables of the scope.
+    Collect the ids of the names in ``node`` that are no variables of the
+    scope.
+
+    They are components, such as ``x`` in ``p%x``, the names of type-bound
+    procedures and the keywords of arguments.
     """
     found: set[int] = set()
     for item in walk(node):
@@ -204,24 +225,26 @@ def other_names(node: Base) -> set[int]:
     return found
 
 
-def assigned_scalars(
+def collect_assigned_scalars(
     nodes: Iterable[Base], *, passed: bool = False
 ) -> set[str | None]:
     """
-    The names that statements may give a new value: assignment targets and DO
-    variables.
+    Collect the names that statements may give a new value.
 
-    With ``passed``, also every name in the arguments of a CALL statement. A
-    loop that counts nothing adds None.
+    They are assignment targets and DO variables, in lower case. With
+    ``passed``, also every name in the arguments of a CALL statement. A loop
+    that counts nothing adds None.
     """
     assigned: set[str | None] = set()
     for node in nodes:
         for statement in walk(node, Assignment_Stmt):
             if kind_of(statement.items[0]) == "Name":
                 assigned.add(str(statement.items[0]).lower())
+
         for loop in walk(node):
             if kind_of(loop) == DO_CONSTRUCT:
-                assigned.add(counted_loop(loop)[0])
+                assigned.add(read_counted_loop(loop)[0])
+
         if passed:
             for call in walk(node, Call_Stmt):
                 assigned.update(
@@ -230,11 +253,12 @@ def assigned_scalars(
     return assigned
 
 
-def allocation_shapes(node: Base) -> set[int]:
+def collect_allocation_shapes(node: Base) -> set[int]:
     """
-    The ids of what the ALLOCATE statements in ``node`` allocate, and of the
-    arrays whose type and shape they copy (``MOLD=``): no value of either is
-    read.
+    Collect the ids of what the ALLOCATE statements in ``node`` allocate.
+
+    Also those of the arrays whose type and shape they copy (``MOLD=``): no
+    value of either is read.
     """
     found: set[int] = set()
     for statement in walk(node, Allocate_Stmt):
@@ -243,6 +267,7 @@ def allocation_shapes(node: Base) -> set[int]:
             id(item.items[0] if kind_of(item) == "Allocation" else item)
             for item in allocations.items
         )
+
         for option in options.items if options is not None else ():
             if str(option.items[0]).upper() == "MOLD":
                 value = option.items[1]
@@ -259,10 +284,12 @@ def allocation_shapes(node: Base) -> set[int]:
     return found
 
 
-def inquired_arguments(node: Base) -> set[int]:
+def collect_inquired_arguments(node: Base) -> set[int]:
     """
-    The ids of the first arguments of the inquiry functions in ``node``: what is
-    asked about, not read.
+    Collect the ids of the first arguments of the inquiry functions in
+    ``node``.
+
+    They are asked about, not read: ``a`` in ``size(a, 1)``.
     """
     return {
         id(reference.items[1].items[0])

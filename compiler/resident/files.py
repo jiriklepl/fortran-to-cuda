@@ -18,8 +18,12 @@ class Identity(TypedDict):
     sha256: str
 
 
-def identity(path: str | Path) -> Identity:
-    """The identity of a file that exists."""
+def read_identity(path: str | Path) -> Identity:
+    """
+    Read the identity of a file.
+
+    Raises ``FileNotFoundError`` where the file does not exist.
+    """
     path = Path(path).resolve(strict=True)
     return {
         "path": str(path),
@@ -27,10 +31,13 @@ def identity(path: str | Path) -> Identity:
     }
 
 
-def distinct_name(path: Path) -> str:
+def make_distinct_name(path: Path) -> str:
     """
-    A file name for a copy of ``path`` that copies of other files of the same
-    name do not take.
+    Make a file name for a copy of ``path`` that copies of other files of the
+    same name do not take.
+
+    The name of the file follows digits of the digest of the whole path, as in
+    ``0f3a91c2b7d4_flow.f90``.
     """
     return (
         hashlib.sha256(str(path).encode()).hexdigest()[:_NAME_DIGITS]

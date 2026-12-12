@@ -15,7 +15,7 @@ import pytest
 
 from compiler.driver.options import CompilerOptions
 from compiler.emission.common.resources import read_common_header
-from compiler.emission.common.schedules import checked_product
+from compiler.emission.common.schedules import write_checked_product
 from compiler.emission.cuda.kernels import generate_kernel, generate_launch
 from compiler.ir import (
     ArrayAccess,
@@ -293,7 +293,7 @@ def test_cuda_launch_is_bounded_and_products_are_checked() -> None:
     kernel = "\n".join(generate_kernel(plan.regions[0]))
     assert "fort_internal_needed_blocks > 65535 ? 65535" in launch
     assert "overflows size_t" in "\n".join(
-        checked_product("fort_internal_total", ("extent0", "extent1"))
+        write_checked_product("fort_internal_total", ("extent0", "extent1"))
     )
     assert "while (fort_internal_" in kernel
     assert "gridDim.x" in kernel

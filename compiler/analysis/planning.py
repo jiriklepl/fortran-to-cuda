@@ -35,10 +35,10 @@ from compiler.ir import (
 from .dependence import (
     NO_PROMISES,
     Affine,
-    affine_expression,
-    distribution,
+    convert_to_affine,
+    distribute_loop,
+    name_value,
     prove_region,
-    value_name,
 )
 from .effects import collect_array_effects, collect_upward_reads, walk_loops
 from .proof import ParallelizationError
@@ -151,7 +151,7 @@ def plan_function(
     """
     Plan the function, splitting each loop nest that is no region as it stands.
 
-    Returns the function and its plan. A loop is split as ``distribution``
+    Returns the function and its plan. A loop is split as ``distribute_loop``
     allows, and only where every loop it becomes is a region: the function
     then has those loops in its place, so that each step of the plan stands
     for a statement of the function.
@@ -179,7 +179,7 @@ def _plan(
     injective = frozenset(name.lower() for name in options.injective_arrays)
     promises = {loop.first: loop for loop in options.independent_loops}
     environment = {
-        symbol: Affine.variable(value_name(symbol))
+        symbol: Affine.make_variable(name_value(symbol))
         for symbol in function.parameters
         if not symbol.rank and symbol.dtype is ScalarType.INTEGER
     }
@@ -194,7 +194,7 @@ def _plan(
         It stands for a value that host code gives the symbol and that is not
         affine in the other variables.
         """
-        return Affine.variable(f"h{next(next_snapshot)}_{symbol.id}")
+        return Affine.make_variable(f"h{next(next_snapshot)}_{symbol.id}")
 
     def build(
         block: Block,
@@ -227,7 +227,7 @@ def _plan(
                 if isinstance(statement.target, Reference):
                     symbol = statement.target.symbol
                     if symbol.dtype is ScalarType.INTEGER:
-                        value = affine_expression(
+                        value = convert_to_affine(
                             statement.value, environment, {}
                         )
                         environment[symbol] = (
@@ -334,10 +334,10 @@ def _plan(
         """
         Split the loop into loops that are regions.
 
-        Returns their plan and the loops. Returns None where ``distribution``
+        Returns their plan and the loops. Returns None where ``distribute_loop``
         allows no split or one of the loops is no region.
         """
-        loops = distribution(
+        loops = distribute_loop(
             loop, environment, defined, later, injective=injective
         )
         if loops is None:

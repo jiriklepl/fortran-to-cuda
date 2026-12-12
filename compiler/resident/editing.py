@@ -54,13 +54,15 @@ class Prefix:
     They stand in one place so that no two passes take the same names.
     """
 
-    # The loop variables of the nest that an array assignment becomes, and of
-    # one that names a private array.
+    # The loop variables of the nest that an array assignment becomes.
     ARRAY_NEST = "fort_arr"
 
     # The loops, and the value of a reduction, that an array operation of
     # run-time extent in a nest becomes.
     SECTION_LOOP = "fort_aop"
+
+    # The loop variables of the nest that an array assignment naming a private
+    # array becomes.
     PRIVATE_NEST = "fort_prv"
 
     # The variable that takes a bound of a private array at the start of a call.
@@ -72,13 +74,14 @@ class Prefix:
     # All that the rewrite of a nest that only accumulates scalars declares.
     REDUCTION = "fort_red"
 
-    # The partial sums of a nest that sums into elements, and the sums of the
-    # iterations of a loop.
+    # The partial sums of a nest that sums into elements.
     ELEMENT_SUMS = "fort_sum"
 
     # All that the rewrite of a nest declares which sums into elements that its
     # values choose.
     SCATTERED_SUMS = "fort_sct"
+
+    # The sums of the iterations of a loop.
     ITERATION_SUMS = "fort_acc"
 
     # The scalar that a nest accumulates in, in place of an element that its
@@ -97,7 +100,7 @@ class Prefix:
     RETURNED = "fort_left_"
 
     # What stands between the name of a procedure and the number of a version of
-    # it without optional dummies.
+    # it without optional dummy arguments.
     VERSION = "_fort_"
 
 
@@ -116,13 +119,13 @@ class Numbered:
         return self.taken + 1
 
     def take(self, names: int = 1) -> int:
-        """Take the numbers of ``names`` names in a row; the first of them."""
+        """Take the numbers of ``names`` names in a row and return the first."""
         first = self.taken + 1
         self.taken += names
         return first
 
-    def fresh(self) -> str:
-        """A name with the next number."""
+    def take_name(self) -> str:
+        """Take the next number and return its name, such as ``fort_arr3``."""
         return f"{self.prefix}{self.take()}"
 
 
@@ -140,13 +143,13 @@ class Edit(NamedTuple):
     lines: list[str]
 
     @classmethod
-    def before(cls, line: int, lines: list[str]) -> Edit:
-        """The edit that puts ``lines`` in before a line."""
+    def insert_before(cls, line: int, lines: list[str]) -> Edit:
+        """Make the edit that puts ``lines`` in before a line."""
         return cls(line, line - 1, lines)
 
     @classmethod
-    def after(cls, line: int, lines: list[str]) -> Edit:
-        """The edit that puts ``lines`` in after a line."""
+    def insert_after(cls, line: int, lines: list[str]) -> Edit:
+        """Make the edit that puts ``lines`` in after a line."""
         return cls(line + 1, line, lines)
 
 
@@ -154,9 +157,9 @@ def apply_edits(
     lines: list[str], edits: Iterable[Edit], *, ties_by_text: bool = False
 ) -> list[str]:
     """
-    Apply edits made against the same line numbers to ``lines``, the last lines
-    first; returns ``lines``.
+    Apply edits made against the same line numbers to ``lines``.
 
+    The edits of the last lines are applied first, and ``lines`` is returned.
     Edits of one span are applied in the order they were made in, so that
     of two insertions before one line the later one comes to stand first.
     With ``ties_by_text`` they are applied in the falling order of their
@@ -179,8 +182,10 @@ def apply_edits(
 
 def _check_apart(edits: Sequence[Edit]) -> None:
     """
-    Raise ``ValueError`` where two edits replace a line each, or one puts lines
-    in among those another replaces.
+    Check that no two edits replace the same line, and that none puts lines in
+    among those another replaces.
+
+    Raises ``ValueError`` otherwise.
     """
     replaced = sorted(
         (edit.first, edit.last) for edit in edits if edit.last >= edit.first
@@ -192,6 +197,7 @@ def _check_apart(edits: Sequence[Edit]) -> None:
             raise ValueError(
                 f"Two edits replace line {after}, which lines {first} to {last} hold"
             )
+
     starts = [first for first, _last in replaced]
     for edit in edits:
         if edit.last < edit.first:
@@ -206,7 +212,7 @@ def _check_apart(edits: Sequence[Edit]) -> None:
 
 def shares_lines(lines: Sequence[str]) -> bool:
     """
-    Whether source lines hold more than one statement: another follows a
+    Tell whether source lines hold more than one statement: another follows a
     semicolon.
     """
     quote = ""
@@ -217,11 +223,26 @@ def shares_lines(lines: Sequence[str]) -> bool:
     return False
 
 
-def _scan(line: str, quote: str = "") -> tuple[list[int], str, int]:
+class _Scan(NamedTuple):
+    """What ``_scan`` found in one line."""
+
+    # The places of the semicolons that separate the statements of its code.
+    separators: list[int]
+
+    # The delimiter of a character constant that the line continues into the
+    # next one, empty where it continues none.
+    quote: str
+
+    # Where its comment begins: the length of the line where it has none.
+    comment: int
+
+
+def _scan(line: str, quote: str = "") -> _Scan:
     """
-    The separators of a line's code, the delimiter of a character constant it
-    continues into the next line (empty where none), and where its comment
-    begins (its length where it has none).
+    Scan a line for the semicolons between its statements.
+
+    ``quote`` is the delimiter of a character constant that the line before
+    continues into this one, empty where it continues none.
     """
     places: list[int] = []
     index = 0
@@ -235,14 +256,14 @@ def _scan(line: str, quote: str = "") -> tuple[list[int], str, int]:
         elif char in "'\"":
             quote = char
         elif char == "!":
-            return places, "", index
+            return _Scan(places, "", index)
         elif char == ";":
             places.append(index)
         index += 1
 
     # A constant that is still open goes on in the next line only where this one
     # ends with an ampersand.
-    return (
+    return _Scan(
         places,
         quote if quote and line.rstrip().endswith("&") else "",
         len(line),
@@ -255,26 +276,32 @@ def _scan(line: str, quote: str = "") -> tuple[list[int], str, int]:
 _OTHER_LINE_ENDS = re.compile("\r(?!\n)|[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 
 
-def plain_line_ends(text: str) -> str:
+def normalize_line_ends(text: str) -> str:
     """
-    The text with lines that end in a line feed alone: every other character
-    that ends a line for ``str.splitlines`` is a blank, and a carriage return
-    before a line feed goes.
+    End every line of a text with a line feed alone.
 
-    The parser counts lines by their line feeds: where both count alike, the
-    lines of a statement are the same for a pass that splits the text and
-    for the tree.
+    Every other character that ends a line for ``str.splitlines`` becomes a
+    blank, and a carriage return before a line feed goes. The parser counts
+    lines by their line feeds: where both count alike, the lines of a
+    statement are the same for a pass that splits the text and for the tree.
     """
     return _OTHER_LINE_ENDS.sub(" ", text.replace("\r\n", "\n"))
 
 
 def separate_statements(text: str) -> str:
     """
-    The text with every statement that follows a semicolon on a line of its own,
-    at the line's indentation.
+    Put every statement that follows a semicolon on a line of its own.
 
-    A comment at the end of a line stays at the end of its last statement;
-    an empty statement goes. Comment lines are left as they are.
+    The line has the indentation of the one it was part of. A comment at the
+    end of a line stays at the end of its last statement; an empty statement
+    goes. Comment lines are left as they are. For example,
+
+        a = 1; b = 2  ! both
+
+    becomes
+
+        a = 1
+        b = 2  ! both
     """
     output: list[str] = []
     quote = ""
@@ -282,18 +309,20 @@ def separate_statements(text: str) -> str:
         if not quote and line.lstrip().startswith("!"):
             output.append(line)
             continue
+
         places, continued, comment = _scan(line, quote)
         quote = continued
         if not places:
             output.append(line)
             continue
+
         ending = line[len(line.rstrip("\r\n")) :]
         bounds = [-1, *places, comment]
         pieces = [
             line[start + 1 : end]
             for start, end in zip(bounds, bounds[1:], strict=False)
         ]
-        indent = indent_of(line)
+        indent = read_indent(line)
 
         # The first statement keeps its place in the line, and the last one the
         # blanks before the comment.
@@ -302,6 +331,7 @@ def separate_statements(text: str) -> str:
             for index, piece in enumerate(pieces)
             if piece.strip()
         ] or [indent]
+
         remark = line[comment:].rstrip("\r\n")
         if remark:
             written[-1] = (
@@ -309,50 +339,53 @@ def separate_statements(text: str) -> str:
                 if pieces[-1].strip()
                 else written[-1] + " "
             ) + remark
+
         output += [item + "\n" for item in written[:-1]] + [
             written[-1] + ending
         ]
+
     return "".join(output)
 
 
-def indent_of(line: str) -> str:
-    """The blanks a line begins with."""
+def read_indent(line: str) -> str:
+    """Read the blanks a line begins with."""
     return line[: len(line) - len(line.lstrip())]
 
 
-def margin_of(heading: str) -> str:
+def make_margin(heading: str) -> str:
     """
-    What the declarations of a procedure are indented by, from the line its
-    heading stands on.
+    Make the blanks that the declarations of a procedure are indented by, from
+    the line its heading stands on.
     """
-    return " " * (len(indent_of(heading)) + len(INDENT))
+    return " " * (len(read_indent(heading)) + len(INDENT))
 
 
 def split_comment(line: str) -> tuple[str, str]:
     """
-    The code of a line and the comment after it, without the end of the line.
+    Split a line into its code and the comment after it, without the end of the
+    line.
     """
     return strip_inline_comment(line.rstrip("\n"))
 
 
-def code_of(line: str) -> str:
-    """The code of a line: without its comment and the end of the line."""
+def read_code(line: str) -> str:
+    """Read the code of a line: without its comment and the end of the line."""
     return split_comment(line)[0]
 
 
-def comment_of(line: str) -> str:
-    """The comment at the end of a line, empty where it has none."""
+def read_comment(line: str) -> str:
+    """Read the comment at the end of a line, empty where it has none."""
     return split_comment(line)[1]
 
 
-def name_pattern(
+def compile_name_pattern(
     names: str | Iterable[str], after: str = ""
 ) -> re.Pattern[str]:
     """
-    A pattern for one of ``names`` as a whole name, in any case; a name after
-    ``%`` is a component and is none.
+    Compile a pattern for one of ``names`` as a whole name, in any case.
 
-    ``after`` is the pattern of what must follow the name.
+    A name after ``%`` is a component and does not match. ``after`` is the
+    pattern of what must follow the name.
     """
     listed = [names] if isinstance(names, str) else list(names)
     return re.compile(
@@ -363,19 +396,22 @@ def name_pattern(
     )
 
 
-def called_before(code: str, place: int) -> str | None:
+def find_called_before(code: str, place: int) -> str | None:
     """
-    The lower-case name of the function whose argument list opens right before
-    ``place``; None where none does.
+    Find the function whose argument list opens right before ``place``.
+
+    Returns its name in lower case, such as ``max`` for the place of ``a`` in
+    ``x = MAX(a, b)``, or None where no argument list opens there.
     """
     found = _CALLED.search(code[:place])
     return found.group(1).lower() if found is not None else None
 
 
-def closing_parenthesis(text: str, opening: int) -> int | None:
+def find_closing_parenthesis(text: str, opening: int) -> int | None:
     """
-    The place of the parenthesis that closes the one at ``opening``; None where
-    the text ends before it.
+    Find the place of the parenthesis that closes the one at ``opening``.
+
+    Returns None where the text ends before it.
     """
     depth = 0
     for place in range(opening, len(text)):
@@ -385,10 +421,13 @@ def closing_parenthesis(text: str, opening: int) -> int | None:
     return None
 
 
-def top_level_parts(text: str, separator: str) -> list[tuple[int, int]]:
+def find_top_level_parts(text: str, separator: str) -> list[tuple[int, int]]:
     """
-    The places of the parts of ``text`` that ``separator`` divides outside
-    parentheses and brackets.
+    Find the parts of ``text`` that ``separator`` divides outside parentheses
+    and brackets.
+
+    A part is given by the place it begins at and the place after its end:
+    a comma divides ``f(a, b), c`` into ``(0, 7)`` and ``(8, 10)``.
     """
     parts: list[tuple[int, int]] = []
     depth = start = 0
@@ -400,12 +439,12 @@ def top_level_parts(text: str, separator: str) -> list[tuple[int, int]]:
     return [*parts, (start, len(text))]
 
 
-def outside_literals(line: str, change: Callable[[str], str]) -> str:
+def change_outside_literals(line: str, change: Callable[[str], str]) -> str:
     """
-    A line with ``change`` applied to each piece of its code between character
-    constants.
+    Apply ``change`` to each piece of a line's code between character constants.
 
     The constants and the comment stay as they are.
+    Returns the line, which ends with a line feed.
     """
     code, comment = split_comment(line)
     parts: list[str] = []
@@ -416,12 +455,15 @@ def outside_literals(line: str, change: Callable[[str], str]) -> str:
     return "".join(parts) + change(code[cursor:]) + comment + "\n"
 
 
-def renamed_lines(
+def rename_in_lines(
     lines: Iterable[str], mapping: Mapping[str, str]
 ) -> list[str]:
     """
-    Replace whole names outside comments and character literals; a name after
-    ``%`` is a field and stays.
+    Replace whole names outside comments and character literals.
+
+    ``mapping`` gives the new name of a name in lower case.
+    A name after ``%`` is a component and stays: with ``{"x": "y"}``,
+    ``x = a%x + x  ! x`` becomes ``y = a%x + y  ! x``.
     """
     if not mapping:
         return list(lines)
@@ -437,10 +479,10 @@ def renamed_lines(
             return token
         return replacement
 
-    def names(code: str) -> str:
+    def rename_in_code(code: str) -> str:
         return _TOKENS.sub(lambda match: rename(match, code), code)
 
-    return [outside_literals(line, names) for line in lines]
+    return [change_outside_literals(line, rename_in_code) for line in lines]
 
 
 class _Change(NamedTuple):
@@ -474,27 +516,32 @@ class Code:
         )
         self.edits: list[_Change] = []
 
-    def closing(self, opening: int) -> int:
-        """The place of the parenthesis that closes the one at ``opening``."""
-        place = closing_parenthesis(self.masked, opening)
+    def find_closing(self, opening: int) -> int:
+        """
+        Find the place of the parenthesis that closes the one at ``opening``.
+
+        Raises ``ValueError`` where the lines end before it.
+        """
+        place = find_closing_parenthesis(self.masked, opening)
         if place is None:
             raise ValueError(
                 "A parenthesis is not closed in the lines of one statement"
             )
+
         return place
 
-    def after(self, place: int) -> int:
+    def skip_blanks(self, place: int) -> int:
         """
-        The first place at or after ``place`` that holds more than a blank.
+        Find the first place at or after ``place`` that holds more than a blank.
         """
         while place < len(self.masked) and self.masked[place] in " \t":
             place += 1
         return place
 
-    def statement_end(self, place: int) -> int:
+    def find_statement_end(self, place: int) -> int:
         """
-        Where the code of the statement that holds ``place`` ends, behind its
-        continuation lines.
+        Find where the code of the statement that holds ``place`` ends, behind
+        its continuation lines.
         """
         while True:
             end = self.masked.find("\n", place)
@@ -511,7 +558,8 @@ class Code:
         """
         self.edits.append(_Change(first, last, order, text))
 
-    def lines(self) -> list[str]:
+    def write_lines(self) -> list[str]:
+        """Write the lines with every change made and their comments back."""
         text = self.text
         for first, last, _order, replacement in sorted(
             self.edits, reverse=True
@@ -525,11 +573,20 @@ class Code:
         ]
 
 
-def wrapped(text: str, indent: str) -> list[str]:
-    """One statement as lines no longer than the free-form limit allows."""
+def wrap_statement(text: str, indent: str) -> list[str]:
+    """
+    Wrap one statement into lines no longer than the free-form limit allows.
+
+    Each line begins with ``indent`` and ends with a line feed; a line that
+    continues the one before is indented two blanks more:
+
+        x = first + second + &
+          third
+    """
     if "'" in text or '"' in text:
         # A blank inside a character constant is no place to continue.
         return [indent + text + "\n"]
+
     lines: list[str] = []
     current = indent
     for word in text.split(" "):

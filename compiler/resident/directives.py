@@ -2,10 +2,11 @@
 Residency directives: comment lines that place the domain's epoch and its host
 access.
 
-Compiled entries keep array values on the device. The directives say what the
-compiler cannot decide from the loop nests alone: where the application starts
-and stops keeping values there, and where code that stays on the host needs
-them. They are comments, so the same source builds natively unchanged.
+Compiled entries keep the values of arrays on the device. The directives say
+what the compiler cannot decide from the loop nests alone: where the
+application starts and stops keeping values there, and where code that stays
+on the host needs them. They are comments, so the same source builds natively
+unchanged.
 
     !$fort enter [budget(<bytes>)] [if(<condition>)] [device(<ordinal>)]
     !$fort leave
@@ -17,8 +18,7 @@ them. They are comments, so the same source builds natively unchanged.
     !$fort release(<array>[, <array>...])
     !$fort active(<logical variable>)
     !$fort host
-    !$fort reduction(<operator>: <scalar>[, <scalar>...]) [private(<scalar>[,
-    <scalar>...])]
+    !$fort reduction(<operator>: <scalars>) [private(<scalars>)]
 
 ``enter`` starts keeping values on the device unless that is already the case;
 without ``budget`` the domain may use what the device has free at that point.
@@ -26,40 +26,47 @@ without ``budget`` the domain may use what the device has free at that point.
 for a part of the computation: values are kept on the device from one to the
 other unless they already are, and then neither does anything, so that the
 part can stand inside a longer stay as well as on its own. Its host code keeps
-the threads it has. ``close`` also frees the device
-state and must run before the bound arrays are deallocated at program end.
+the threads it has. ``close`` also frees the device state and must run before
+the bound arrays are deallocated at program end.
 ``publish`` brings every value back to the host and forgets the device copies:
 put it before host code whose accesses are not known. ``observe`` brings back
 only the named arrays and keeps their device copies, for host code that reads
 them. One field of an array of derived type is named ``objects(:)%field``.
 ``release`` retires a temporary's device copy without bringing it back, before
-the temporary is deallocated. ``active`` sets a logical variable to
-whether values are on the device now, for source that does something else in
-that case. Every other directive except ``enter``, ``stay`` and ``close`` does
+the temporary is deallocated. ``active`` sets a logical variable to whether
+values are on the device now, for source that does something else in that
+case. Every other directive except ``enter``, ``stay`` and ``close`` does
 nothing while values are not on the device.
 
 The last two generate no code. ``host`` among the statements of a loop says the
 loop is host code that takes care of its own access, so it is neither compiled,
 nor looked into for nests, nor reported. ``reduction`` before a nest says the
 named scalars only accumulate there and the order of their terms is free (see
-``compiler.resident.reductions``).
+``compiler.resident.reductions``). Its ``<scalars>`` are one name, or several
+with commas between them.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 from compiler.frontend.syntax import parse_fortran
-from compiler.resident.procedures import line_span, procedures_of
+from compiler.resident.procedures import list_procedures, read_line_span
 from compiler.scopes.resident_followed import Stays
 from compiler.scopes.segments import FORT_LINE, parse_license
 
+# An array as a directive names it: a variable or a component of one, such as
+# ``u`` or ``state%u``.
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:%[A-Za-z][A-Za-z0-9_]*)*\Z")
+
+# One field of an array of derived type, such as ``objects(:)%field``.
 _FIELD = re.compile(
     r"([A-Za-z][A-Za-z0-9_]*)\s*\(\s*:\s*\)\s*%\s*([A-Za-z][A-Za-z0-9_]*)\Z"
 )
+
+# The clauses that each directive which generates code may have.
 _CLAUSES: dict[str, set[str]] = {
     "enter": {"budget", "if", "device"},
     "leave": set(),
@@ -71,6 +78,8 @@ _CLAUSES: dict[str, set[str]] = {
     "release": set(),
     "active": set(),
 }
+
+# The directives that take names in parentheses.
 _ARGUMENTS = {"observe", "release", "active"}
 
 # Every directive by its name.
@@ -89,13 +98,31 @@ class DirectiveRecord(TypedDict):
     clauses: dict[str, str | None]
 
 
-def _clauses(
-    text: str, line: int
-) -> tuple[str, list[str], dict[str, str | None]]:
+class _Directive(NamedTuple):
+    """A directive that generates code, as ``_parse_directive`` read it."""
+
+    # The directive's name in lower case, such as ``observe`` or ``end stay``.
+    name: str
+
+    # The names in parentheses after the directive's name, as they are written.
+    arguments: list[str]
+
+    # The text in the parentheses of each clause, by the clause's name in lower
+    # case, such as ``{"if": "n > 0"}``.
+    clauses: dict[str, str | None]
+
+
+def _parse_directive(text: str, line: int) -> _Directive:
     """
-    Split ``name(args) clause(value) ...`` into the name, its arguments and its
-    clauses.
+    Split the text of a directive into its name, its arguments and its clauses.
+
+    For ``observe(u, v) if(flag)`` these are ``observe``, ``["u", "v"]`` and
+    ``{"if": "flag"}``. ``line`` is the line the directive stands on, which
+    the errors name: a ``ValueError`` is raised for a directive that is
+    malformed or unknown, and for a clause or arguments that it does not take.
     """
+    # Each word of the text with what stands in parentheses after it, None where
+    # nothing does.
     words: list[tuple[str, str | None]] = []
     position = 0
     while position < len(text):
@@ -104,6 +131,7 @@ def _clauses(
             raise ValueError(
                 f"Malformed residency directive on line {line}: {text!r}"
             )
+
         word, position, value = match.group(1).lower(), match.end(), None
         if position < len(text) and text[position] == "(":
             depth, start = 0, position
@@ -112,19 +140,26 @@ def _clauses(
                 position += 1
                 if depth == 0:
                     break
+
             if depth:
                 raise ValueError(
                     f"Unbalanced parentheses in the residency directive on line {line}"
                 )
+
             value = text[start + 1 : position - 1].strip()
+
         words.append((word, value))
+
     if not words:
         raise ValueError(f"Empty residency directive on line {line}")
+
     if words == [("end", None), ("stay", None)]:
         words = [("end stay", None)]
+
     (name, arguments), clauses = words[0], dict(words[1:])
     if name not in _CLAUSES:
         raise ValueError(f"Unknown residency directive on line {line}: {name}")
+
     if (
         len(clauses) != len(words) - 1
         or set(clauses) - _CLAUSES[name]
@@ -133,6 +168,7 @@ def _clauses(
         raise ValueError(
             f"Unsupported clause in the residency directive on line {line}: {text!r}"
         )
+
     if (arguments is not None) != (name in _ARGUMENTS):
         raise ValueError(
             f"The {name} directive on line {line} "
@@ -142,6 +178,7 @@ def _clauses(
                 else "takes no arguments"
             )
         )
+
     names: list[str] = []
     if arguments is not None:
         names = [item.strip() for item in re.split(r",(?![^()]*\))", arguments)]
@@ -152,10 +189,25 @@ def _clauses(
             raise ValueError(
                 f"The {name} directive on line {line} takes array names, not expressions"
             )
-    return name, names, clauses
+
+    return _Directive(name, names, clauses)
 
 
-def _block(indent: str, body: Iterable[str], *, binding: bool = False) -> str:
+def _write_block(
+    indent: str, body: Iterable[str], *, binding: bool = False
+) -> str:
+    """
+    Write a BLOCK construct that holds the lines of ``body`` and may name the
+    domain in them.
+
+    Every line begins with ``indent``. With ``binding`` the block also uses
+    ``iso_c_binding``. For the body ``call resident%close()``:
+
+        block
+          use fort_resident_application, only: resident
+          call resident%close()
+        end block
+    """
     lines = ["block"]
     if binding:
         lines.append("  use, intrinsic :: iso_c_binding")
@@ -174,6 +226,13 @@ def _generate(
     indent: str,
     origin: str,
 ) -> str:
+    """
+    Write the BLOCK construct that one directive stands for.
+
+    ``names`` are the directive's arguments and ``indent`` is what its line is
+    indented by; see ``expand_directives`` for ``origin``. Raises
+    ``ValueError`` for an ``active`` that does not name one variable.
+    """
     this = "resident"
     condition = clauses.get("if")
     active = f"{this}%active" + (f" .and. ({condition})" if condition else "")
@@ -185,7 +244,7 @@ def _generate(
         )
         start = f"call {this}%begin_epoch(int({clauses.get('device', '0')}, c_int){budget})"
         guarded = [f"if ({condition}) {start}"] if condition else [start]
-        return _block(
+        return _write_block(
             indent,
             [
                 f"if (.not. {this}%active) then",
@@ -194,8 +253,12 @@ def _generate(
             ],
             binding=True,
         )
+
     if name == "leave":
-        return _block(indent, [f"if ({this}%active) call {this}%end_epoch()"])
+        return _write_block(
+            indent, [f"if ({this}%active) call {this}%end_epoch()"]
+        )
+
     if name == "stay":
         budget = (
             f", int({clauses['budget']}, c_size_t)"
@@ -203,25 +266,31 @@ def _generate(
             else ""
         )
         wanted = f"({condition})" if condition else ".true."
-        return _block(
+        return _write_block(
             indent,
             [
                 f"call {this}%begin_stay({wanted}, int({clauses.get('device', '0')}, c_int){budget})"
             ],
             binding=True,
         )
+
     if name == "end stay":
-        return _block(indent, [f"call {this}%end_stay()"])
+        return _write_block(indent, [f"call {this}%end_stay()"])
+
     if name == "close":
-        return _block(indent, [f"call {this}%close()"])
+        return _write_block(indent, [f"call {this}%close()"])
+
     if name == "publish":
-        return _block(indent, [f"if ({active}) call {this}%publish()"])
+        return _write_block(indent, [f"if ({active}) call {this}%publish()"])
+
     if name == "active":
         if len(names) != 1:
             raise ValueError("The active directive takes one logical variable")
-        return _block(indent, [f"{names[0]} = {this}%active"])
+
+        return _write_block(indent, [f"{names[0]} = {this}%active"])
+
     if name == "release":
-        return _block(
+        return _write_block(
             indent,
             [
                 f"if ({this}%active) then",
@@ -229,6 +298,10 @@ def _generate(
                 "endif",
             ],
         )
+
+    # What is left is ``observe``.
+    # The domain observes whole arrays by the handles that binding them gives,
+    # and a field of an array of derived type by the address of its first value.
     handles = "fort_observed"
     arrays = [item for item in names if not _FIELD.match(item)]
     binds = [
@@ -237,16 +310,18 @@ def _generate(
     ]
     if arrays:
         binds.append(f"  call {this}%observe({handles})")
+
     for objects, member in (
         field.groups() for item in names if (field := _FIELD.match(item))
     ):
         binds.append(
             f"  if (size({objects}) > 0) call {this}%observe_field(c_loc({objects}(lbound({objects},1))%{member}), size({objects}))"
         )
+
     declaration = (
         [f"integer(c_int64_t) :: {handles}({len(arrays)})"] if arrays else []
     )
-    return _block(
+    return _write_block(
         indent,
         [*declaration, f"if ({active}) then", *binds, "endif"],
         binding=True,
@@ -260,7 +335,17 @@ def expand_directives(
     Replace every residency directive in ``text`` by the code it stands for.
 
     ``origin`` labels the bindings an ``observe`` makes, for the runtime's
-    diagnostics. Returns the new text and one record per directive.
+    diagnostics. Returns the new text and one record per directive. Raises
+    ``ValueError`` for a directive that is malformed. For example,
+
+        !$fort leave
+
+    becomes
+
+        block
+          use fort_resident_application, only: resident
+          if (resident%active) call resident%end_epoch()
+        end block
     """
     output: list[str] = []
     records: list[DirectiveRecord] = []
@@ -269,6 +354,8 @@ def expand_directives(
         if match is None:
             output.append(line)
             continue
+
+        # ``host`` and ``reduction`` generate no code: their lines go.
         word = match.group("body").split("(", 1)[0].strip().lower()
         if word in {"host", "reduction"}:
             if (word == "host") != (
@@ -280,17 +367,20 @@ def expand_directives(
                 raise ValueError(
                     f"Malformed residency directive on line {number}: {match.group('body')!r}"
                 )
+
             records.append(
                 {"line": number, "directive": word, "arrays": [], "clauses": {}}
             )
             continue
-        name, names, clauses = _clauses(match.group("body"), number)
+
+        name, names, clauses = _parse_directive(match.group("body"), number)
         try:
             output.append(
                 _generate(name, names, clauses, match.group("indent"), origin)
             )
         except ValueError as error:
             raise ValueError(f"{error} (line {number})") from error
+
         records.append(
             {
                 "line": number,
@@ -299,6 +389,7 @@ def expand_directives(
                 "clauses": clauses,
             }
         )
+
     return "".join(output), records
 
 
@@ -309,13 +400,14 @@ _OPENING = re.compile(
 )
 
 
-def stay_holders(texts: Iterable[str]) -> Stays:
+def find_stay_holders(texts: Iterable[str]) -> Stays:
     """
-    The procedures of ``texts`` that hold a directive opening a stay, by
+    Find the procedures of ``texts`` that hold a directive opening a stay, by
     qualified name.
 
-    A directive belongs to the innermost procedure (or main program) around
-    it; one outside every procedure belongs to none.
+    The result keeps those that hold an ``enter`` apart from those that hold a
+    ``stay``. A directive belongs to the innermost procedure (or main program)
+    around it; one outside every procedure belongs to none.
     """
     entering: set[str] = set()
     staying: set[str] = set()
@@ -326,9 +418,10 @@ def stay_holders(texts: Iterable[str]) -> Stays:
         ]
         if not openings:
             continue
+
         scopes = [
-            (line_span(scope.node), scope.qualified)
-            for scope in procedures_of(parse_fortran(text))
+            (read_line_span(scope.node), scope.qualified)
+            for scope in list_procedures(parse_fortran(text))
         ]
         for line, name in openings:
             around = [
@@ -338,4 +431,5 @@ def stay_holders(texts: Iterable[str]) -> Stays:
             ]
             if around:
                 (entering if name == "enter" else staying).add(min(around)[1])
+
     return Stays(frozenset(entering), frozenset(staying))

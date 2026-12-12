@@ -64,7 +64,12 @@ from compiler.frontend.syntax import (
     kind_of,
     walk_ancestors,
 )
-from compiler.resident.editing import Edit, comment_of, indent_of, wrapped
+from compiler.resident.editing import (
+    Edit,
+    read_comment,
+    read_indent,
+    wrap_statement,
+)
 from compiler.resident.procedures import (
     LOOP,
     NEST_STATEMENTS,
@@ -72,19 +77,26 @@ from compiler.resident.procedures import (
     Place,
     Procedure,
     Rewrite,
-    line_span,
-    names_in,
-    normalized,
+    list_names_in,
+    normalize,
+    read_line_span,
 )
 from compiler.scopes.segments import (
     PRIVATE_MARKER,
-    collapsed_loops,
-    private_marker,
-    private_names,
+    count_collapsed_loops,
+    read_private_names,
+    write_private_marker,
 )
 
-from .forms import Form, choice, equal, form_of, never_above, parse_expression
-from .names import Modules, Names, Unchanged, subscripts_of
+from .forms import (
+    Form,
+    are_equal,
+    is_never_above,
+    make_choice,
+    parse_expression,
+    read_form,
+)
+from .names import Modules, Names, Unchanged, list_subscripts
 
 # How many scalars deep a subscript is followed to the statements that give them
 # their values.
@@ -157,7 +169,7 @@ def _collect_assigned_names(nodes: Iterable[Base]) -> set[str]:
     for node in nodes:
         for item in walk(node):
             if kind_of(item) == "Assignment_Stmt":
-                found.update(names_in(item.items[0])[:1])
+                found.update(list_names_in(item.items[0])[:1])
             elif kind_of(item) == "Loop_Control" and item.items[1]:
                 found.add(str(item.items[1][0]).lower())
     return found
@@ -232,7 +244,7 @@ def _has_value(reference: Base, top: Base) -> bool:
             return True
 
     return any(
-        kind_of(item) == "Assignment_Stmt" and normalized(item.items[0]) == name
+        kind_of(item) == "Assignment_Stmt" and normalize(item.items[0]) == name
         for item in _list_statements_before(statement, top)
     )
 
@@ -299,7 +311,7 @@ class _Producer:
 
         # The loops of the nest, the outermost first.
         self.loops: list[_Range] = []
-        chain = Loop(nest).chain()
+        chain = Loop(nest).list_chain()
         for loop in chain:
             counted = _read_counting(loop.node)
             if counted.step is not None:
@@ -310,12 +322,12 @@ class _Producer:
             self.loops.append(
                 _Range(
                     counted.variable,
-                    form_of(counted.lower),
-                    form_of(counted.upper),
+                    read_form(counted.lower),
+                    read_form(counted.upper),
                 )
             )
 
-        statements = chain[-1].body()
+        statements = chain[-1].list_body()
         if any(kind_of(item) != "Assignment_Stmt" for item in statements):
             raise Unchanged(
                 "the nest that assigns it holds more than assignments"
@@ -324,7 +336,7 @@ class _Producer:
         self.variables = [variable for variable, _lower, _upper in self.loops]
         changed = _collect_assigned_names(block)
         for _variable, lower, upper in self.loops:
-            if (lower.names() | upper.names()) & changed:
+            if (lower.list_names() | upper.list_names()) & changed:
                 raise Unchanged(
                     "the bounds of the nest that assigns it change in the block"
                 )
@@ -357,14 +369,14 @@ class _Producer:
                 if (
                     name in self.scalars
                     or name in self.variables
-                    or not names.own_scalar(name)
+                    or not names.is_own_scalar(name)
                 ):
                     raise Unchanged(f"the nest that assigns it changes {name}")
 
                 self.scalars.add(name)
                 texts[name] = text
                 with suppress(Unchanged):
-                    sums[name] = form_of(value).given(sums)
+                    sums[name] = read_form(value).substitute(sums)
 
                 continue
 
@@ -378,11 +390,11 @@ class _Producer:
                 raise Unchanged(f"{array} is assigned twice")
 
             places: list[_Place] = []
-            for subscript in subscripts_of(target):
+            for subscript in list_subscripts(target):
                 if kind_of(subscript) == "Subscript_Triplet":
                     raise Unchanged(f"{array} is assigned by sections")
 
-                form = form_of(subscript).given(sums)
+                form = read_form(subscript).substitute(sums)
                 counted = [
                     variable
                     for variable in self.variables
@@ -393,8 +405,8 @@ class _Producer:
                         f"a subscript of {array} is not one variable of the loops and what is added to it"
                     )
 
-                added = form.plus(form.only(counted[0]), -1)
-                if added.names() & (changed | self.scalars):
+                added = form.add(form.keep_only(counted[0]), -1)
+                if added.list_names() & (changed | self.scalars):
                     raise Unchanged(
                         f"a subscript of {array} changes in the block"
                     )
@@ -409,7 +421,7 @@ class _Producer:
                 )
 
             # What the element is made of may not change before it is read.
-            used = set(names_in(parse_expression(text)))
+            used = set(list_names_in(parse_expression(text)))
             if used & (changed - set(self.variables)):
                 raise Unchanged(
                     f"what {array} is assigned from changes in the block"
@@ -445,7 +457,7 @@ def _write_defining_expression(
     assigned in the same pass through the block.
     """
     places, text = producer.elements[array]
-    subscripts = subscripts_of(reference)
+    subscripts = list_subscripts(reference)
     if len(subscripts) != len(places) or any(
         kind_of(item) == "Subscript_Triplet" for item in subscripts
     ):
@@ -469,8 +481,8 @@ def _write_defining_expression(
                 )
 
             loops[counted.variable] = (
-                form_of(counted.lower),
-                form_of(counted.upper),
+                read_form(counted.lower),
+                read_form(counted.upper),
             )
 
     changed = _collect_assigned_names(block)
@@ -484,12 +496,12 @@ def _write_defining_expression(
         ``Unchanged`` for a scalar that no one statement gives its value.
         """
         known: dict[str, Form] = {}
-        for name in sorted(form.names() & changed - set(loops)):
+        for name in sorted(form.list_names() & changed - set(loops)):
             given = [
                 item
                 for item in walk(top)
                 if kind_of(item) == "Assignment_Stmt"
-                and normalized(item.items[0]) == name
+                and normalize(item.items[0]) == name
             ]
             before = [
                 item
@@ -502,13 +514,13 @@ def _write_defining_expression(
                 )
 
             known[name] = substitute_scalars(
-                form_of(given[0].items[2]), given[0], depth + 1
+                read_form(given[0].items[2]), given[0], depth + 1
             )
-        return form.given(known)
+        return form.substitute(known)
 
     shifted: dict[str, str] = {}
     for (variable, added), subscript in zip(places, subscripts, strict=True):
-        index = substitute_scalars(form_of(subscript), statement).plus(
+        index = substitute_scalars(read_form(subscript), statement).add(
             added, -1
         )
         lower, upper = producer.find_bounds(variable)
@@ -524,14 +536,14 @@ def _write_defining_expression(
                 )
                 for bound in loops[counted[0]]
             )
-            if (first.names() | last.names()) & set(loops):
+            if (first.list_names() | last.list_names()) & set(loops):
                 raise Unchanged(
                     f"a loop that reads {array} is bounded by another"
                 )
 
             ends = {counted[0]: first}, {counted[0]: last}
             low, high = (
-                index.given(end)
+                index.substitute(end)
                 for end in (
                     ends if index.terms[counted[0]] == 1 else ends[::-1]
                 )
@@ -541,12 +553,12 @@ def _write_defining_expression(
                 f"a subscript of {array} is not one variable of the loops and what is added to it"
             )
 
-        if not (never_above(lower, low) and never_above(high, upper)):
+        if not (is_never_above(lower, low) and is_never_above(high, upper)):
             raise Unchanged(
                 f"{array} may be read where the nest before did not assign it"
             )
 
-        shifted[variable] = index.text()
+        shifted[variable] = index.write_expression()
     return _build_name_pattern(shifted).sub(
         lambda match: "(" + shifted[match.group(1).lower()] + ")", text
     )
@@ -579,13 +591,13 @@ def _find_scratch_arrays(
     """
     found: dict[str, int] = {}
     for node in walk(scope.node, Fortran2003.Block_Nonlabel_Do_Construct):
-        first = line_span(Loop(node).statement)[1]
-        for name in sorted(private_names(comment_of(lines[first - 1]))):
+        first = read_line_span(Loop(node).statement)[1]
+        for name in sorted(read_private_names(read_comment(lines[first - 1]))):
             declared = names.own.get(name)
             if (
                 declared is not None
                 and declared.bounds is not None
-                and names.private(name)
+                and names.is_private(name)
                 and re.search(r"[a-z]", declared.bounds)
             ):
                 found.setdefault(name, first)
@@ -660,7 +672,7 @@ class _Forwarding:
         self.nests: dict[int, _Assigning] = {}
         for array in sorted(scratch):
             for statement in walk(execution, Fortran2003.Assignment_Stmt):
-                if names_in(statement.items[0])[:1] != [array]:
+                if list_names_in(statement.items[0])[:1] != [array]:
                     continue
 
                 if kind_of(statement.parent) != LOOP:
@@ -672,7 +684,7 @@ class _Forwarding:
                 nest = statement.parent
                 while (
                     kind_of(nest.parent) == LOOP
-                    and len(Loop(nest.parent).body()) == 1
+                    and len(Loop(nest.parent).list_body()) == 1
                 ):
                     nest = nest.parent
 
@@ -732,7 +744,7 @@ class _Forwarding:
                         f"a {kind_of(part)} follows the nest that assigns it"
                     )
 
-                if kind_of(part) == "Part_Ref" and not self.names.array(
+                if kind_of(part) == "Part_Ref" and not self.names.is_array(
                     str(part.items[0])
                 ):
                     raise Unchanged(
@@ -885,11 +897,15 @@ def _forward(
     forwarding = _Forwarding(execution, scratch, names)
     forwarded: set[str] = set()
     for plan in forwarding.build_plans():
-        changes.append(Edit(*line_span(plan.nest), []))
+        changes.append(Edit(*read_line_span(plan.nest), []))
         for statement, text in plan.rewritten.values():
-            start, end = line_span(statement)
+            start, end = read_line_span(statement)
             changes.append(
-                Edit(start, end, wrapped(text, indent_of(lines[start - 1])))
+                Edit(
+                    start,
+                    end,
+                    wrap_statement(text, read_indent(lines[start - 1])),
+                )
             )
 
         forwarded.update(plan.arrays)
@@ -932,7 +948,7 @@ def forward_scratch_arrays(
 
         v(i) = (u((i+1)) * u((i+1))) - (u((i-1)) * u((i-1)))
     """
-    rewrite = Rewrite.of(text, procedures, PRIVATE_MARKER)
+    rewrite = Rewrite.begin(text, procedures, PRIVATE_MARKER)
     if rewrite is None:
         return text, []
 
@@ -942,7 +958,7 @@ def forward_scratch_arrays(
         rewrite.edits,
     )
     records: list[ScratchRecord] = []
-    for scope, execution in rewrite.procedures():
+    for scope, execution in rewrite.list_procedures():
         found, noted, forwarded = _forward(
             scope, execution, lines, Names(scope, modules)
         )
@@ -950,21 +966,21 @@ def forward_scratch_arrays(
         changes += found
         if forwarded:
             # The arrays are no longer used: no loop needs to hear of them.
-            first, last = line_span(scope.node)
+            first, last = read_line_span(scope.node)
             taken = {edit.first for edit in found}
             for number in range(first, last + 1):
                 if number not in taken and PRIVATE_MARKER.search(
                     lines[number - 1]
                 ):
-                    kept = private_names(lines[number - 1]) - forwarded
+                    kept = read_private_names(lines[number - 1]) - forwarded
                     changes.append(
                         Edit(
                             number,
                             number,
                             [
                                 PRIVATE_MARKER.sub(
-                                    lambda _match, kept=kept: private_marker(
-                                        kept
+                                    lambda _match, kept=kept: (
+                                        write_private_marker(kept)
                                     ),
                                     lines[number - 1],
                                 )
@@ -972,7 +988,7 @@ def forward_scratch_arrays(
                         )
                     )
 
-    return rewrite.result(ties_by_text=True), records
+    return rewrite.write_result(ties_by_text=True), records
 
 
 class _Strip(NamedTuple):
@@ -1024,22 +1040,22 @@ def _find_strips(top: Base, lines: Sequence[str]) -> _StripNest | None:
     None where ``top`` starts no such nest. Raises ``Unchanged`` for a loop
     that does not count.
     """
-    line = lines[line_span(Loop(top).statement)[1] - 1]
-    allowed = collapsed_loops(comment_of(line))
+    line = lines[read_line_span(Loop(top).statement)[1] - 1]
+    allowed = count_collapsed_loops(read_comment(line))
     strips: list[_Strip] = []
     node = top
     while len(strips) < allowed:
         counted = _read_counting(node)
-        inner = Loop(node).body()
+        inner = Loop(node).list_body()
         if counted.step is None or len(inner) != 1 or kind_of(inner[0]) != LOOP:
             break
 
         strips.append(
             _Strip(
                 node,
-                form_of(counted.lower),
-                form_of(counted.upper),
-                form_of(counted.step),
+                read_form(counted.lower),
+                read_form(counted.upper),
+                read_form(counted.step),
             )
         )
         node = inner[0]
@@ -1056,7 +1072,7 @@ def _find_strips(top: Base, lines: Sequence[str]) -> _StripNest | None:
             return None
 
         counted = _read_counting(node)
-        begin = form_of(counted.lower)
+        begin = read_form(counted.lower)
         if (
             counted.step is not None
             or len(begin.terms) != 1
@@ -1070,19 +1086,21 @@ def _find_strips(top: Base, lines: Sequence[str]) -> _StripNest | None:
 
         # The last point of the strip: min(strip + step - 1, the last point of
         # all).
-        end = begin.plus(strip.step).plus(Form(constant=1), -1)
-        if not equal(form_of(counted.upper), choice("min", [end, strip.upper])):
+        end = begin.add(strip.step).add(Form(constant=1), -1)
+        if not are_equal(
+            read_form(counted.upper), make_choice("min", [end, strip.upper])
+        ):
             return None
 
         points.append(node)
-        inner = Loop(node).body()
+        inner = Loop(node).list_body()
         if open_strips and len(inner) != 1:
             return None
 
         node = inner[0] if inner else node
 
     conditions = [
-        f"{strip.step.text()} >= 1"
+        f"{strip.step.write_expression()} >= 1"
         for strip in strips
         if strip.step.terms or strip.step.constant < 1
     ]
@@ -1115,9 +1133,9 @@ def _list_unread_assignments(
         if kind_of(item) == "Assignment_Stmt"
         and kind_of(item.items[0]) == "Name"
         and str(item.items[0]).lower() in private - read
-        and names.own_scalar(str(item.items[0]).lower())
+        and names.is_own_scalar(str(item.items[0]).lower())
         and all(
-            names.array(str(part.items[0]))
+            names.is_array(str(part.items[0]))
             for part in walk(item.items[2])
             if kind_of(part) == "Part_Ref"
         )
@@ -1155,18 +1173,18 @@ def _join(
             }
             fixed = set().union(
                 *(
-                    strip.lower.names()
-                    | strip.upper.names()
-                    | strip.step.names()
+                    strip.lower.list_names()
+                    | strip.upper.list_names()
+                    | strip.step.list_names()
                     for strip in strips
                 )
             )
             if fixed & _collect_assigned_names([top]):
                 continue
 
-            opening = line_span(Loop(top).statement)[1]
+            opening = read_line_span(Loop(top).statement)[1]
             unread = _list_unread_assignments(
-                top, execution, private_names(lines[opening - 1]), names
+                top, execution, read_private_names(lines[opening - 1]), names
             )
             gone = {
                 id(name) for statement in unread for name in walk(statement)
@@ -1197,10 +1215,12 @@ def _join(
         except Unchanged:
             continue
 
-        first = line_span(top)[0]
-        changes += [Edit(*line_span(statement), []) for statement in unread]
-        indent = indent_of(lines[first - 1])
-        private = private_names(lines[opening - 1]) - variables
+        first = read_line_span(top)[0]
+        changes += [
+            Edit(*read_line_span(statement), []) for statement in unread
+        ]
+        indent = read_indent(lines[first - 1])
+        private = read_private_names(lines[opening - 1]) - variables
         before = [
             item
             for item in top.parent.content[
@@ -1220,8 +1240,8 @@ def _join(
         # The first pair becomes the IF construct that asks the condition.
         for place, strip in enumerate(strips):
             start, end = (
-                line_span(Loop(strip.node).statement),
-                line_span(Loop(strip.node).end),
+                read_line_span(Loop(strip.node).statement),
+                read_line_span(Loop(strip.node).end),
             )
             guarded = condition and place == 0
             changes.append(
@@ -1237,7 +1257,7 @@ def _join(
         if joins:
             # The IF construct of the nest before goes on to the end of this
             # one.
-            closing = line_span(Loop(opened.nest).end)
+            closing = read_line_span(Loop(opened.nest).end)
             changes[:] = [change for change in changes if change[:2] != closing]
             changes.append(Edit(*closing, []))
 
@@ -1250,21 +1270,21 @@ def _join(
             strip = next(
                 item
                 for item in strips
-                if form_of(counted.lower).terms.get(
+                if read_form(counted.lower).terms.get(
                     _read_counting(item.node).variable
                 )
                 == 1
             )
             marker = (
-                "  " + private_marker(private, len(points))
+                "  " + write_private_marker(private, len(points))
                 if place == 0
                 else ""
             )
             changes.append(
                 Edit(
-                    *line_span(Loop(node).statement),
+                    *read_line_span(Loop(node).statement),
                     [
-                        f"{indent}do {counted.variable} = {strip.lower.text()}, {strip.upper.text()}{marker}\n"
+                        f"{indent}do {counted.variable} = {strip.lower.write_expression()}, {strip.upper.write_expression()}{marker}\n"
                     ],
                 )
             )
@@ -1306,17 +1326,17 @@ def join_strips(
           end do
         end if
     """
-    rewrite = Rewrite.of(text, procedures, PRIVATE_MARKER)
+    rewrite = Rewrite.begin(text, procedures, PRIVATE_MARKER)
     if rewrite is None:
         return text, []
 
     modules = Modules(text, sources)
     records: list[StripRecord] = []
-    for scope, execution in rewrite.procedures():
+    for scope, execution in rewrite.list_procedures():
         found, noted = _join(
             scope, execution, rewrite.lines, Names(scope, modules)
         )
         rewrite.edits += found
         records += noted
 
-    return rewrite.result(ties_by_text=True), records
+    return rewrite.write_result(ties_by_text=True), records

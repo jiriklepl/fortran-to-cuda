@@ -299,11 +299,11 @@ from compiler.resident.build import RESIDENT as RESIDENT_OBJECTS
 from compiler.resident.directives import expand_directives
 from compiler.resident.editing import (
     CHARACTER_LITERAL,
-    code_of,
-    name_pattern,
-    top_level_parts,
+    compile_name_pattern,
+    find_top_level_parts,
+    read_code,
 )
-from compiler.resident.files import Identity, identity, write_record
+from compiler.resident.files import Identity, read_identity, write_record
 from compiler.resident.project import (
     PACKAGES,
     PREPARED,
@@ -316,10 +316,10 @@ from compiler.resident.project import (
 from compiler.resident.project import prepare as prepare_project
 from compiler.resident.yields import (
     Yield,
+    collect_reasons,
+    collect_statements,
     compare,
-    reasons_of,
-    statements_of,
-    yield_of,
+    compute_yield,
 )
 
 # Where an edit puts what it brings, relative to its place.
@@ -1423,7 +1423,7 @@ def remove_generated(text: str, modules: Iterable[str], where: str) -> str:
     in a CALL statement; ``where`` names the source in the message.
     """
     wanted = {name.lower() for name in modules}
-    if not wanted or not name_pattern(wanted).search(text):
+    if not wanted or not compile_name_pattern(wanted).search(text):
         return text
 
     lines = text.splitlines(keepends=True)
@@ -1438,10 +1438,10 @@ def remove_generated(text: str, modules: Iterable[str], where: str) -> str:
     index = 0
     while index < len(lines):
         # One statement, with its continuation lines.
-        first, code = index, code_of(lines[index]).rstrip()
+        first, code = index, read_code(lines[index]).rstrip()
         while code.endswith("&") and index + 1 < len(lines):
             index += 1
-            code = code[:-1] + code_of(lines[index]).strip().removeprefix("&")
+            code = code[:-1] + read_code(lines[index]).strip().removeprefix("&")
         index += 1
 
         found = _USE.match(code)
@@ -1453,7 +1453,7 @@ def remove_generated(text: str, modules: Iterable[str], where: str) -> str:
                 f"{where}: USE {found.group(1)} lists nothing it imports, so what calls it is not known"
             )
 
-        for start, end in top_level_parts(found.group(2), ","):
+        for start, end in find_top_level_parts(found.group(2), ","):
             name = found.group(2)[start:end].split("=>")[0].strip()
             if not re.fullmatch(r"\w+", name):
                 raise ValueError(
@@ -1471,14 +1471,14 @@ def remove_generated(text: str, modules: Iterable[str], where: str) -> str:
 
             # Whether the line of the call continues the line before it.
             leading = (
-                code_of(lines[first - 1]).rstrip().endswith("&")
+                read_code(lines[first - 1]).rstrip().endswith("&")
                 if first
                 else False
             )
             if (
                 leading
                 or (before.strip() and not _LOGICAL_IF.match(before))
-                or code_of(
+                or read_code(
                     text[
                         call.end : starts[last + 1]
                         if last + 1 < len(starts)
@@ -1494,9 +1494,9 @@ def remove_generated(text: str, modules: Iterable[str], where: str) -> str:
 
     kept = [line for number, line in enumerate(lines) if number not in gone]
     if imported:
-        pattern = name_pattern(imported)
+        pattern = compile_name_pattern(imported)
         for line in kept:
-            used = pattern.search(CHARACTER_LITERAL.sub("", code_of(line)))
+            used = pattern.search(CHARACTER_LITERAL.sub("", read_code(line)))
             if used is not None:
                 raise ValueError(
                     f"{where}: {used.group(0)} of the generated module {imported[used.group(0).lower()]} "
@@ -1793,11 +1793,11 @@ def _copy_tree(
     for path in files:
         output = target / path.relative_to(source)
         output.parent.mkdir(parents=True, exist_ok=True)
-        before: Identity = identity(path)
+        before: Identity = read_identity(path)
         shutil.copyfile(path, output)
         if (
-            identity(path) != before
-            or identity(output)["sha256"] != before["sha256"]
+            read_identity(path) != before
+            or read_identity(output)["sha256"] != before["sha256"]
         ):
             raise ValueError("Source changed during snapshot: " + str(path))
 
@@ -1806,7 +1806,7 @@ def _copy_tree(
                 "path": f"{origin}:{path.relative_to(source)}",
                 "sha256": before["sha256"],
             }
-        records.append({"original": before, "snapshot": identity(output)})
+        records.append({"original": before, "snapshot": read_identity(output)})
     return records
 
 
@@ -2081,13 +2081,15 @@ def prepare(
         "variant": variant,
         "inputs": {name: str(path) for name, path in paths.items()},
         "sources": [
-            {**row, "sha256": identity(row["resident"])["sha256"]}
+            {**row, "sha256": read_identity(row["resident"])["sha256"]}
             for row in prepared["sources"]
         ],
         "program": str(program),
         "entry_directories": prepared["entries"],
         "packages": str(directory / PACKAGES),
-        "yields": yield_of(packages, prepared["selection"], prepared["audit"]),
+        "yields": compute_yield(
+            packages, prepared["selection"], prepared["audit"]
+        ),
     }
     write_record(directory / PREPARED, result)
     print(
@@ -2104,8 +2106,8 @@ def prepare(
             result["yields"],
             earlier,
             before,
-            reasons_of(prepared["selection"]),
-            statements_of(prepared["audit"]),
+            collect_reasons(prepared["selection"]),
+            collect_statements(prepared["audit"]),
         )
     return result
 
@@ -2139,9 +2141,9 @@ def _patch(
                 f"Refusing to patch uncopied input file in place: {path}"
             )
 
-        before = identity(path)
+        before = read_identity(path)
         path.write_text(text)
-        patches.append({"before": before, "after": identity(path)})
+        patches.append({"before": before, "after": read_identity(path)})
     return patches
 
 
@@ -2249,7 +2251,7 @@ def build(
     check_buildable_in(application, directory)
     directory = directory.resolve()
     for row in prepared["sources"]:
-        if identity(row["resident"])["sha256"] != row["sha256"]:
+        if read_identity(row["resident"])["sha256"] != row["sha256"]:
             raise ValueError(
                 "Prepared application source changed: " + row["resident"]
             )
@@ -2336,7 +2338,7 @@ def build(
 
     # The digests of what is compiled, which must not change while it is.
     inputs = {
-        str(path): identity(path)["sha256"]
+        str(path): read_identity(path)["sha256"]
         for path in {*native, *resident, *mains.values()}
     }
     output = configure_and_compile(
@@ -2348,7 +2350,8 @@ def build(
         jobs=jobs,
     )
     if any(
-        identity(path)["sha256"] != digest for path, digest in inputs.items()
+        read_identity(path)["sha256"] != digest
+        for path, digest in inputs.items()
     ):
         raise ValueError("Build source changed during compilation")
 
@@ -2356,9 +2359,9 @@ def build(
     result = {
         "status": "PASS",
         "strict_fp": strict_fp,
-        "binaries": {name: identity(output / name) for name in mains},
+        "binaries": {name: read_identity(output / name) for name in mains},
         "libraries": {
-            path.name: identity(path)
+            path.name: read_identity(path)
             for path in sorted((output / "lib").glob("*.so"))
         }
         if (output / "lib").is_dir()

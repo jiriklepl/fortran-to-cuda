@@ -10,14 +10,14 @@ import pytest
 
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.array_statements import (
-    _affine,
-    _constant_extent,
+    _has_constant_extent,
+    _read_affine_form,
     _Section,
     lower_section_operations,
 )
 from compiler.resident.build import build
 from compiler.resident.names import Modules, Names
-from compiler.resident.procedures import procedures_of
+from compiler.resident.procedures import list_procedures
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     cuda_toolchain,
@@ -537,18 +537,18 @@ integer, intent(in) :: k
 end subroutine
 end module
 """
-    scope = next(procedures_of(parse_fortran(text)))
+    scope = next(list_procedures(parse_fortran(text)))
     names = Names(scope, Modules(text, []))
 
     # The constant of a kind is its value: 1_8 is one, of kind 8.
-    one = _affine("1_8", names)
+    one = _read_affine_form("1_8", names)
     assert one is not None
     assert (one.terms, one.constant) == ({}, 1)
 
     # A named constant is a constant whose value is not known here.
-    shifted = _affine("k + 2*n - 1_8", names)
+    shifted = _read_affine_form("k + 2*n - 1_8", names)
     assert shifted is not None
     assert (shifted.terms, shifted.constant) == ({"k": 1}, -1)
-    assert _affine("k / 2", names) is None
-    assert _constant_extent(_Section("k", "k + n - 1_8", None), names)
-    assert not _constant_extent(_Section("1", "k", None), names)
+    assert _read_affine_form("k / 2", names) is None
+    assert _has_constant_extent(_Section("k", "k + n - 1_8", None), names)
+    assert not _has_constant_extent(_Section("1", "k", None), names)

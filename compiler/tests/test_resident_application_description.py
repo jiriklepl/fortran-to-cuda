@@ -37,7 +37,7 @@ from compiler.resident.build import (
     find_compiler_path,
     write_cmake_lists,
 )
-from compiler.resident.project import Assumption, Selection, _qualified
+from compiler.resident.project import Assumption, Selection, _qualify
 from compiler.tests.resident_application_support import (
     fortran_compiler,
     required_fortran,
@@ -1037,7 +1037,7 @@ def test_a_name_stands_for_the_qualified_names_of_its_procedure():
     elsewhere = "module walls\ncontains\nsubroutine stress(a)\ncontains\nsubroutine face(a)\nsubroutine mean(a)\n"
 
     def qualified(name):
-        return _qualified(name, units, programs, elsewhere)
+        return _qualify(name, units, programs, elsewhere)
 
     # Whichever module holds it, and whichever procedure holds its host.
     assert (qualified("Stress"), qualified("stress::face")) == (

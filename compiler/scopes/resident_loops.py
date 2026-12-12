@@ -24,7 +24,7 @@ from compiler.frontend.component_bindings import find_component_access
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError
-from compiler.scopes.resident_calls import callees
+from compiler.scopes.resident_calls import list_callees
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_parts import (
     find_fixed_sections,
@@ -35,12 +35,12 @@ from compiler.scopes.resident_parts import (
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     SUBSCRIPTS,
-    counted_loop,
-    inquired_arguments,
-    subscripts_of,
-    text_of,
+    collect_inquired_arguments,
+    list_subscripts_of,
+    read_counted_loop,
+    write_text_of,
 )
-from compiler.scopes.segments import directive, loop_body
+from compiler.scopes.segments import list_loop_body, read_directive
 
 # The directive by which the body of a loop says of itself that it is host code.
 _HOST_DIRECTIVE = ["!$fort", "host"]
@@ -64,7 +64,7 @@ def _carries(loop: Base) -> bool:
     subscripts there, as in a sweep through planes that each use the one
     before. A body that calls procedures is not looked into.
     """
-    variable, _bounds = counted_loop(loop)
+    variable, _bounds = read_counted_loop(loop)
     if variable is None or walk(loop, Call_Stmt):
         return False
 
@@ -74,7 +74,7 @@ def _carries(loop: Base) -> bool:
 
     assignments = list(walk(loop, Assignment_Stmt))
     inner = [
-        counted_loop(item)
+        read_counted_loop(item)
         for item in walk(loop)
         if kind_of(item) == DO_CONSTRUCT and item is not loop
     ]
@@ -107,7 +107,7 @@ def _carries(loop: Base) -> bool:
     uses: dict[str, list[tuple[Base, ...]]] = {}
     for reference in walk(loop, Part_Ref):
         uses.setdefault(str(reference.items[0]).lower(), []).append(
-            subscripts_of(reference)
+            list_subscripts_of(reference)
         )
 
     for statement in assignments:
@@ -115,7 +115,7 @@ def _carries(loop: Base) -> bool:
         if kind_of(target) != "Part_Ref":
             continue
 
-        written = subscripts_of(target)
+        written = list_subscripts_of(target)
         places = [
             index
             for index, item in enumerate(written)
@@ -126,7 +126,7 @@ def _carries(loop: Base) -> bool:
 
         for other in uses[str(target.items[0]).lower()]:
             if len(other) != len(written) or any(
-                text_of(other[index]) != text_of(written[index])
+                write_text_of(other[index]) != write_text_of(written[index])
                 for index in places
             ):
                 return True
@@ -154,7 +154,7 @@ def is_around_nests(
 
 
 def _is_around_nests(loop: Base, conditional: bool) -> bool:
-    body = loop_body(loop)
+    body = list_loop_body(loop)
 
     def has_nests(items: Iterable[Base]) -> bool:
         return any(
@@ -200,18 +200,18 @@ def write_runs_condition(
     """
     conditions: list[str] = []
     for loop in nodes:
-        if kind_of(loop) == "Comment" and directive(loop) is not None:
+        if kind_of(loop) == "Comment" and read_directive(loop) is not None:
             continue
 
         if kind_of(loop) != DO_CONSTRUCT:
             return None
 
-        variable, bounds = counted_loop(loop)
+        variable, bounds = read_counted_loop(loop)
         if variable is None or len(bounds) != 2:
             return None
 
         for bound in bounds:
-            inquired = inquired_arguments(bound)
+            inquired = collect_inquired_arguments(bound)
 
             # The list of a table's element that is asked for its size: no value
             # of an array is read for that.
@@ -264,7 +264,7 @@ def write_runs_condition(
                 if access is not None and access.binding.rank:
                     return None
 
-        lower, upper = text_of(bounds[0]), text_of(bounds[1])
+        lower, upper = write_text_of(bounds[0]), write_text_of(bounds[1])
         if lower.isdigit() and upper.isdigit() and int(upper) >= int(lower):
             # A loop that always runs: there is nothing to ask.
             return None
@@ -326,7 +326,7 @@ def is_over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
 
 def _is_over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     analysis = facts.analysis
-    variable = counted_loop(loop)[0]
+    variable = read_counted_loop(loop)[0]
     if is_over_parts(facts, routine, loop):
         return False
 
@@ -339,7 +339,7 @@ def _is_over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
         if binding is None or not binding.rank or _is_bound_object(reference):
             continue
 
-        subscripts = subscripts_of(reference)
+        subscripts = list_subscripts_of(reference)
         if any(
             kind_of(item) == "Subscript_Triplet" for item in subscripts
         ) and is_handed(analysis, routine, reference):
@@ -385,7 +385,7 @@ def is_over_parts(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     loop in would bind the whole array, and the domain would forget the
     parts.
     """
-    variable = counted_loop(loop)[0]
+    variable = read_counted_loop(loop)[0]
     if variable is None:
         return False
     return facts.answers(
@@ -429,7 +429,7 @@ def _is_over_parts(
             break
 
     if not found:
-        body = tuple(loop_body(loop, comments=True))
+        body = tuple(list_loop_body(loop, comments=True))
         if any(
             kind_of(item) == DO_CONSTRUCT
             for node in body
@@ -457,7 +457,7 @@ def holds_entries(
     that its statements are looked at.
 
     Such a loop works on no points, and a call in it comes to an entry (see
-    ``launching_procedures``). With ``nests``, in a selected procedure, the
+    ``find_launching_procedures``). With ``nests``, in a selected procedure, the
     nests of the loop are entries themselves (see ``is_around_nests``). Any
     other loop is one piece of host code: it gets its arrays once, around all
     its iterations, and no statement in it, or in what it calls, asks again.
@@ -473,7 +473,7 @@ def holds_entries(
         or any(
             name in launching
             for call in walk(loop, (Call_Stmt, Part_Ref))
-            for name in callees(facts, routine, call)
+            for name in list_callees(facts, routine, call)
         )
     )
 

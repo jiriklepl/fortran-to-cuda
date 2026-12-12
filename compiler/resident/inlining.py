@@ -72,13 +72,13 @@ from compiler.resident.editing import (
     Edit,
     Numbered,
     Prefix,
-    called_before,
-    code_of,
-    comment_of,
-    indent_of,
-    name_pattern,
-    renamed_lines,
-    top_level_parts,
+    compile_name_pattern,
+    find_called_before,
+    find_top_level_parts,
+    read_code,
+    read_comment,
+    read_indent,
+    rename_in_lines,
 )
 from compiler.resident.procedures import (
     Declaration,
@@ -86,21 +86,21 @@ from compiler.resident.procedures import (
     Procedure,
     Rewrite,
     Selected,
-    called,
-    declarations_of,
-    do_variable,
-    dummy_names,
-    line_span,
-    names_in,
-    normalized,
-    procedures_of,
-    spaced,
-    visible_declarations,
+    collapse_blanks,
+    find_called,
+    find_do_variable,
+    list_dummy_names,
+    list_names_in,
+    list_procedures,
+    normalize,
+    read_declarations,
+    read_line_span,
+    read_visible_declarations,
 )
-from compiler.scopes.segments import private_names
+from compiler.scopes.segments import read_private_names
 
 from .configure import serialize_openmp
-from .names import Unchanged, subscripts_of
+from .names import Unchanged, list_subscripts
 from .specialize import Conditions, Folder, select_visible_constants
 
 _NO_CONSTANTS: Mapping[str, int] = MappingProxyType({})
@@ -197,9 +197,9 @@ class _Callee:
             self.reason = "it is not a subroutine with statements"
             return
 
-        self.dummies = list(dummy_names(node))
-        self.declared = declarations_of(node)
-        self.visible = visible_declarations(scope)
+        self.dummies = list(list_dummy_names(node))
+        self.declared = read_declarations(node)
+        self.visible = read_visible_declarations(scope)
 
         kinds = {
             kind_of(item)
@@ -215,7 +215,7 @@ class _Callee:
 
         for name, found in self.declared.items():
             if name in self.dummies:
-                if found.bounds is None and "intent(in)" not in normalized(
+                if found.bounds is None and "intent(in)" not in normalize(
                     found.attributes
                 ):
                     self.reason = (
@@ -262,14 +262,14 @@ class _Callee:
 
             if (
                 kind == "Nonlabel_Do_Stmt"
-                and (variable := do_variable(item)) is not None
+                and (variable := find_do_variable(item)) is not None
             ):
                 assigned.add(variable)
 
             if kind == "Call_Stmt":
                 # What a call changes is not visible here; the arguments could
                 # be the dummies.
-                passed.update(names_in(item.items[1]))
+                passed.update(list_names_in(item.items[1]))
 
         assigned |= passed
         self.assigned, self.passed = assigned, passed
@@ -289,7 +289,9 @@ class _Callee:
             if name not in self.dummies
         }
         self.free = (
-            set(names_in(self.execution)) - set(self.dummies) - set(self.locals)
+            set(list_names_in(self.execution))
+            - set(self.dummies)
+            - set(self.locals)
         )
 
 
@@ -332,8 +334,8 @@ def _read_lower_bounds(
         return None
 
     lowers: list[str] = []
-    for axis, (first, last) in enumerate(top_level_parts(bounds, ","), 1):
-        colons = top_level_parts(bounds[first:last], ":")
+    for axis, (first, last) in enumerate(find_top_level_parts(bounds, ","), 1):
+        colons = find_top_level_parts(bounds[first:last], ":")
         if len(colons) > 2 or (
             assumed
             and (len(colons) != 2 or bounds[colons[1][0] + first : last])
@@ -375,7 +377,7 @@ def _place_dummy(
     where one of its subscripts names an array or something that the
     callee's statements change.
     """
-    value = spaced(actual)
+    value = collapse_blanks(actual)
     refusal = (
         f"{value} is not a whole array declared with the bounds of {dummy}"
     )
@@ -409,15 +411,15 @@ def _place_dummy(
             elif any(
                 (found := declared.get(name)) is not None
                 and found.bounds is not None
-                for name in names_in(item)
+                for name in list_names_in(item)
             ):
                 raise Unchanged(f"a subscript of {value} names an array")
-            elif set(names_in(item)) & callee.assigned:
+            elif set(list_names_in(item)) & callee.assigned:
                 raise Unchanged(
                     f"the statements change what the argument {value} names"
                 )
             else:
-                subscripts[axis] = spaced(item)
+                subscripts[axis] = collapse_blanks(item)
 
     slots = [axis for axis, item in enumerate(subscripts) if item is None]
     if len(slots) != len(lowers):
@@ -454,10 +456,10 @@ def _resubscript(
             + ", ".join(item or ":" for item in placed.subscripts)
             + ")"
         )
-        for match in name_pattern(dummy).finditer(code.masked):
-            following = code.after(match.end())
+        for match in compile_name_pattern(dummy).finditer(code.masked):
+            following = code.skip_blanks(match.end())
             if code.masked[following : following + 1] != "(":
-                if called_before(code.masked, match.start()) in {
+                if find_called_before(code.masked, match.start()) in {
                     "lbound",
                     "ubound",
                 }:
@@ -466,10 +468,10 @@ def _resubscript(
                 code.change(match.start(), match.end(), whole)
                 continue
 
-            closing = code.closing(following)
+            closing = code.find_closing(following)
             given = [
                 (first + following + 1, last + following + 1)
-                for first, last in top_level_parts(
+                for first, last in find_top_level_parts(
                     code.masked[following + 1 : closing], ","
                 )
             ]
@@ -482,12 +484,12 @@ def _resubscript(
             for (first, last), (lower, there) in zip(
                 given, placed.lowers, strict=True
             ):
-                if normalized(lower) == normalized(there):
+                if normalize(lower) == normalize(there):
                     continue
 
                 # Each bound of a section, and the subscript of an element,
                 # moves with the lower bound.
-                for start, stop in top_level_parts(
+                for start, stop in find_top_level_parts(
                     code.masked[first:last], ":"
                 )[:2]:
                     if code.masked[first + start : first + stop].strip():
@@ -519,7 +521,7 @@ def _resubscript(
                     )
                 else:
                     code.change(closing, closing, ", " + item, order)
-    return code.lines()
+    return code.write_lines()
 
 
 def _converts_nothing(
@@ -536,11 +538,11 @@ def _converts_nothing(
     It does when ``value`` is integer literals and scalars of the local's own
     type under + - * / and parentheses: substituted for the local, it then has
     the local's value. A name is the callee's or its hosts', else one of the
-    module variables ``integers`` (see ``integer_variables``), else a named
-    constant of ``constants`` for a default integer. A real, a call, an
+    module variables ``integers`` (see ``collect_integer_variables``), else a
+    named constant of ``constants`` for a default integer. A real, a call, an
     element or another kind would lose the conversion of the assignment.
     """
-    wanted = normalized(dtype)
+    wanted = normalize(dtype)
     if not wanted.startswith("integer"):
         return False
 
@@ -553,7 +555,7 @@ def _converts_nothing(
             if declared is not None:
                 if (
                     declared.bounds is not None
-                    or normalized(declared.dtype) != wanted
+                    or normalize(declared.dtype) != wanted
                 ):
                     return False
             elif integers.get(token) != wanted and not (
@@ -588,7 +590,7 @@ def _substitute_locals(
     replaced. ``integers`` and ``constants`` say which values keep the type
     of the local (see ``_converts_nothing``).
     """
-    code = [code_of(line) for line in lines]
+    code = [read_code(line) for line in lines]
     base = min(
         (len(line) - len(line.lstrip()) for line in code if line.strip()),
         default=0,
@@ -622,12 +624,13 @@ def _substitute_locals(
                 match.group(2), callee, callee.locals[name], integers, constants
             )
             and sum(
-                bool(name_pattern(name, r"\s*=(?!=)").search(other))
+                bool(compile_name_pattern(name, r"\s*=(?!=)").search(other))
                 for other in code
             )
             == 1
             and not any(
-                name_pattern(name).search(other) for other in code[:index]
+                compile_name_pattern(name).search(other)
+                for other in code[:index]
             )
             and not {
                 item.lower()
@@ -643,7 +646,7 @@ def _substitute_locals(
             kept.append(lines[index])
         depth += opens
 
-    kept = renamed_lines(kept, replaced)
+    kept = rename_in_lines(kept, replaced)
     return [
         indent + line[base:] if line.strip() else line for line in kept
     ], set(replaced)
@@ -689,7 +692,7 @@ def _bind_arguments(
     """
     given = _Arguments({}, {}, [])
     scalars = {
-        dummy: _parenthesize_argument(spaced(actual))
+        dummy: _parenthesize_argument(collapse_blanks(actual))
         for dummy, actual in zip(callee.dummies, arguments, strict=False)
         if callee.declared[dummy].bounds is None
     }
@@ -697,25 +700,25 @@ def _bind_arguments(
         declaration = callee.declared[dummy]
         if declaration.bounds is not None:
             declaration = declaration._replace(
-                bounds=renamed_lines([declaration.bounds], scalars)[0].rstrip(
+                bounds=rename_in_lines([declaration.bounds], scalars)[0].rstrip(
                     "\n"
                 )
             )
         bounds = declaration.bounds
-        value = spaced(actual)
+        value = collapse_blanks(actual)
         if bounds is not None:
             mine = declared.get(value.lower())
             if (
                 kind_of(actual) == "Name"
                 and mine is not None
-                and normalized(mine.bounds or "") == normalized(bounds)
+                and normalize(mine.bounds or "") == normalize(bounds)
             ):
                 given.mapping[dummy] = value
                 continue
 
             placed = _place_dummy(dummy, actual, callee, declared, declaration)
             if kind_of(actual) == "Name" and all(
-                normalized(lower) == normalized(there)
+                normalize(lower) == normalize(there)
                 for lower, there in placed.lowers
             ):
                 # The whole array, with the dummy's lower bounds: every
@@ -723,7 +726,7 @@ def _bind_arguments(
                 given.mapping[dummy] = value
             else:
                 given.sections[dummy] = placed
-        elif set(names_in(actual)) & callee.assigned:
+        elif set(list_names_in(actual)) & callee.assigned:
             raise Unchanged(
                 f"the statements change what the argument {value} names"
             )
@@ -774,7 +777,7 @@ def _write_statements(
         )
         body_lines = folder.fold(list(execution.content))
     else:
-        start, stop = line_span(execution)
+        start, stop = read_line_span(execution)
         body_lines = list(lines[start - 1 : stop])
 
     # The caller is a selected procedure: what it takes in runs serially like
@@ -792,9 +795,9 @@ def _write_statements(
     used = {
         name
         for name in fresh
-        if any(name_pattern(name).search(line) for line in body_lines)
+        if any(compile_name_pattern(name).search(line) for line in body_lines)
     }
-    body_lines = renamed_lines(
+    body_lines = rename_in_lines(
         body_lines, {**{name: fresh[name] for name in used}, **given.mapping}
     )
     if given.sections:
@@ -838,7 +841,7 @@ def _keeps_nest_on_host(
     loops = [
         loop
         for node in walk_ancestors(call)
-        if (loop := Loop.of(node)) is not None
+        if (loop := Loop.match(node)) is not None
     ]
     if not any(loop.variable is not None for loop in loops):
         return False
@@ -846,20 +849,24 @@ def _keeps_nest_on_host(
     private = {
         name
         for loop in loops
-        for name in private_names(
-            comment_of(lines[line_span(loop.statement)[1] - 1])
+        for name in read_private_names(
+            read_comment(lines[read_line_span(loop.statement)[1] - 1])
         )
     }
     dummies, own, caller_dummies = (
-        declarations_of(target.node),
-        declarations_of(scope.node),
-        dummy_names(scope.node),
+        read_declarations(target.node),
+        read_declarations(scope.node),
+        list_dummy_names(scope.node),
     )
 
     # A bound that names nothing but constants, which no variable of the
     # caller's hides, is the source's.
-    known = select_visible_constants(constants, visible_declarations(scope))
-    for dummy, actual in zip(dummy_names(target.node), arguments, strict=False):
+    known = select_visible_constants(
+        constants, read_visible_declarations(scope)
+    )
+    for dummy, actual in zip(
+        list_dummy_names(target.node), arguments, strict=False
+    ):
         kind = kind_of(actual)
         if (
             kind == "Part_Ref"
@@ -867,7 +874,7 @@ def _keeps_nest_on_host(
             and _read_lower_bounds(dummy, declared, assumed=True) is not None
             and any(
                 kind_of(item) == "Subscript_Triplet"
-                for item in subscripts_of(actual)
+                for item in list_subscripts(actual)
             )
         ):
             return True
@@ -908,36 +915,36 @@ def inline_calls(
     description). ``constants`` maps named integer constants to their values,
     for folding the branches a constant argument decides and for telling the
     arrays of run-time size; ``integers`` gives the types of the integer
-    variables of modules (see ``integer_variables``), for taking a local's
-    value in its place.
+    variables of modules (see ``collect_integer_variables``), for taking a
+    local's value in its place.
 
     Returns the new text and one record per call: ``caller``, ``callee``,
     ``line`` and either ``inlined`` or the ``reason`` the call stays.
     """
-    inlined = Selected.of(callees)
-    rewrite = Rewrite.of(text, callers)
+    inlined = Selected.make(callees)
+    rewrite = Rewrite.begin(text, callers)
     if rewrite is None:
         return text, []
 
     lines, edits = rewrite.lines, rewrite.edits
     procedures = {
-        scope.qualified: scope for scope in procedures_of(rewrite.tree)
+        scope.qualified: scope for scope in list_procedures(rewrite.tree)
     }
     looked_at: dict[str, _Callee] = {}
     records: list[InlineRecord] = []
     numbers = Numbered(Prefix.INLINED)
-    for scope, execution in rewrite.procedures():
+    for scope, execution in rewrite.list_procedures():
         if scope.qualified in inlined:
             continue
 
         # A module's own arrays are whole arrays too; the caller's declarations
         # come first.
-        declared = visible_declarations(scope)
+        declared = read_visible_declarations(scope)
 
         added: list[str] = []
         for call in walk(execution):
             target = (
-                called(scope, str(call.items[0]).lower(), procedures)
+                find_called(scope, str(call.items[0]).lower(), procedures)
                 if kind_of(call) == "Call_Stmt"
                 else None
             )
@@ -959,7 +966,7 @@ def inline_calls(
                 callee = looked_at[target.qualified] = _Callee(target)
 
             # A call in an IF statement stands on the lines of the IF statement.
-            first, last = line_span(find_statement_of(call))
+            first, last = read_line_span(find_statement_of(call))
             record: _CallPlace = {
                 "caller": scope.qualified,
                 "callee": callee.scope.qualified,
@@ -971,7 +978,7 @@ def inline_calls(
 
                 if (
                     not re.match(r"(?i)\s*call\b", lines[first - 1])
-                    or code_of(lines[last - 1]).rstrip()[-1:] != ")"
+                    or read_code(lines[last - 1]).rstrip()[-1:] != ")"
                 ):
                     raise Unchanged("the call is not a statement of its own")
 
@@ -989,7 +996,9 @@ def inline_calls(
                 captured = (
                     []
                     if any(host is scope.node for host in callee.scope.hosts)
-                    else sorted(callee.free & set(declarations_of(scope.node)))
+                    else sorted(
+                        callee.free & set(read_declarations(scope.node))
+                    )
                 )
                 if captured:
                     raise Unchanged(f"the caller declares {captured[0]} itself")
@@ -998,7 +1007,7 @@ def inline_calls(
                     callee,
                     given,
                     numbers.next,
-                    indent_of(lines[first - 1]),
+                    read_indent(lines[first - 1]),
                     lines,
                     constants,
                     integers,
@@ -1012,4 +1021,4 @@ def inline_calls(
             edits.append(Edit(first, last, taken.lines))
             records.append({**record, "inlined": True})
         rewrite.declare(scope.node, added)
-    return rewrite.result(), records
+    return rewrite.write_result(), records

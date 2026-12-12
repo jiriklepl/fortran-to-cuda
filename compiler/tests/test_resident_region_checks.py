@@ -8,8 +8,8 @@ from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import kind_of, list_children, walk_ancestors
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.scopes.resident_facts import ExportFacts
-from compiler.scopes.resident_uses import array_uses
-from compiler.scopes.resident_values import fixed_elements
+from compiler.scopes.resident_uses import collect_array_uses
+from compiler.scopes.resident_values import find_fixed_elements
 
 # More names than one could be first by chance: the reason names the first in
 # alphabetical order.
@@ -107,11 +107,11 @@ end module
         for item in list_children(routine.execution)
         if kind_of(item) == "Block_Nonlabel_Do_Construct"
     )
-    elements = fixed_elements(
+    elements = find_fixed_elements(
         analysis,
         routine,
         nests,
-        array_uses(ExportFacts(analysis), routine, nests),
+        collect_array_uses(ExportFacts(analysis), routine, nests),
     )
     (references,) = elements.values()
 

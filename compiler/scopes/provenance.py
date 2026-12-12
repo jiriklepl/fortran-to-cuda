@@ -10,10 +10,24 @@ from typing import Any
 
 
 class Provenance:
+    """
+    The trace records of an entry, by their ids.
+
+    A record says what a generated function is: an entry, or the
+    implementation of one of its regions. The runtime reports a record by
+    its id.
+    """
+
     def __init__(self) -> None:
         self.records: dict[str, dict[str, Any]] = {}
 
     def add(self, kind: str, **facts: Any) -> str:
+        """
+        Add a record of ``kind`` with ``facts`` and return its id.
+
+        The id is the SHA-256 of the record, so the same facts get the same
+        id.
+        """
         record = {"kind": kind, **facts}
         identity = sha256(
             json.dumps(
@@ -25,7 +39,8 @@ class Provenance:
         self.records[identity] = {"id": identity, **record}
         return identity
 
-    def public(self) -> dict[str, Any]:
+    def make_report(self) -> dict[str, Any]:
+        """Make the part of an entry's report that holds the records."""
         return {
             "schema_version": 1,
             "available": True,

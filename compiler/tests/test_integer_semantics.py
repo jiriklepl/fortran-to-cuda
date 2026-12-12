@@ -9,7 +9,7 @@ import pytest
 
 from compiler.addressing.ranges import prove_range
 from compiler.analysis import build_execution_plan
-from compiler.analysis.dependence import Affine, affine_expression
+from compiler.analysis.dependence import Affine, convert_to_affine
 from compiler.analysis.semantics import (
     evaluate_integer as stage_constant_integer,
 )
@@ -194,7 +194,7 @@ def test_constant_integer_division_truncates_toward_zero_in_every_stage(
     expression = Binary("/", literal(left), literal(right))
     assert truncate_quotient(left, right) == quotient
     assert evaluate_integer(expression) == quotient
-    assert affine_expression(expression, {}, {}) == Affine(quotient)
+    assert convert_to_affine(expression, {}, {}) == Affine(quotient)
     assert prove_range(expression, {}).interval == IntegerRange(
         quotient, quotient
     )

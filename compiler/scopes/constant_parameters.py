@@ -38,8 +38,8 @@ from compiler.ir.integers import fits_integer, write_integer
 from compiler.scopes.numerical import (
     DEFAULT_INTEGER,
     NUMERIC_TYPES,
-    fixed_shape,
-    resource_binding,
+    resolve_resource_binding,
+    write_constant_shape,
 )
 
 # How deep the declarations of constants may refer to others.
@@ -369,7 +369,9 @@ class _Outline:
         self.names[binding.root] = name
         self.active.add(binding.root)
         scope, initializer = _read_parameter_declaration(self.analysis, binding)
-        shape = fixed_shape(self.routine, binding) if binding.rank else ()
+        shape = (
+            write_constant_shape(self.routine, binding) if binding.rank else ()
+        )
 
         def refuse(kind: str, value: Base) -> None:
             if kind in _UNBOUNDED:
@@ -506,7 +508,7 @@ class _Outline:
             )
 
         try:
-            visible = resource_binding(
+            visible = resolve_resource_binding(
                 self.analysis, self.routine, binding.root
             )
         except CompilationError:

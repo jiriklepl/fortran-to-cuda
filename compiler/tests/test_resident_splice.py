@@ -6,7 +6,7 @@ from hashlib import sha256
 
 import pytest
 
-from compiler.resident.storage import addressable_arrays
+from compiler.resident.storage import make_arrays_addressable
 from compiler.scopes.resident_splice import splice_resident_entries
 from compiler.tests.resident_application_support import required_fortran
 
@@ -296,7 +296,7 @@ contains
   end subroutine
 end module
 """
-    changed = addressable_arrays(text)
+    changed = make_arrays_addressable(text)
     for declared in (
         "REAL(KIND = 8), ALLOCATABLE, TARGET :: u(:, :, :)",
         "REAL(KIND = 8), DIMENSION(4), TARGET :: weights",
@@ -313,7 +313,7 @@ end module
         "    real(8) :: local(3)\n",
     ):
         assert untouched in changed, untouched
-    assert addressable_arrays(changed) == changed
+    assert make_arrays_addressable(changed) == changed
 
 
 INTERFACES = """module solver
@@ -372,8 +372,8 @@ def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(
     # The source whose arrays are bound declares the interfaces; another holds
     # the procedures that conform.
     solver, walls = (
-        addressable_arrays(INTERFACES),
-        addressable_arrays(CONFORMING, own=False),
+        make_arrays_addressable(INTERFACES),
+        make_arrays_addressable(CONFORMING, own=False),
     )
     assert solver.count("REAL(KIND = 8), INTENT(INOUT), TARGET :: a(:)") == 3
     assert "REAL(KIND = 8), ALLOCATABLE, TARGET :: residual(:)" in solver
@@ -437,7 +437,7 @@ def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labe
 
 
 def test_statements_that_share_lines_bring_the_fields_of_both_their_tables_up_to_date():
-    from compiler.scopes.resident_splice import _on_shared_lines
+    from compiler.scopes.resident_splice import _merge_on_shared_lines
 
     def statement(table, line):
         return {
@@ -457,7 +457,9 @@ def test_statements_that_share_lines_bring_the_fields_of_both_their_tables_up_to
             ],
         }
 
-    (merged,) = _on_shared_lines([statement("faces", 4), statement("cells", 4)])
+    (merged,) = _merge_on_shared_lines(
+        [statement("faces", 4), statement("cells", 4)]
+    )
     assert sorted(item["table"] for item in merged["through"]) == [
         "cells",
         "faces",

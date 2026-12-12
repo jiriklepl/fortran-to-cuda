@@ -19,20 +19,24 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import find_index_of, kind_of
 from compiler.ir import CompilationError
-from compiler.scopes.numerical import NUMERIC_TYPES, Parameter, resource_binding
+from compiler.scopes.numerical import (
+    NUMERIC_TYPES,
+    DummyArgument,
+    resolve_resource_binding,
+)
 from compiler.scopes.regions import is_host_only
-from compiler.scopes.resident_calls import callees
+from compiler.scopes.resident_calls import list_callees
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_syntax import (
     ABSENT,
     CONDITIONAL,
     GENERATED,
     PLAIN,
-    assigned_scalars,
-    other_names,
-    spelling_of,
-    subscripts_of,
-    text_of,
+    collect_assigned_scalars,
+    collect_other_names,
+    list_subscripts_of,
+    normalize_text_of,
+    write_text_of,
 )
 from compiler.scopes.resident_tree_edits import TreeEdits
 from compiler.scopes.resident_uses import ArrayUses
@@ -42,29 +46,32 @@ from compiler.scopes.resident_uses import ArrayUses
 FIXED_NAME = GENERATED + "fixed_"
 
 
-def fixed_elements(
+def find_fixed_elements(
     analysis: SourceEffects,
     routine: Routine,
     nodes: Sequence[Base],
     uses: ArrayUses,
 ) -> dict[str, list[Base]]:
     """
-    Elements of arrays that nests only read, at subscripts that stay the same
-    while the nests run.
+    Find the elements of arrays that are one value while the nests run.
 
-    Such an element is one value for the whole entry: the call can read it on
-    the host and pass it, and the array needs no place on the device. That
-    holds for an array every reference to which, in ``nodes``, is an element
-    whose subscripts are made of integer constants and of scalars the nests
-    do not assign, and that the nests neither assign nor pass on. The read
-    moves ahead of the nests, so the element must be reached in every
-    iteration (it stands under no condition, or the same element also does)
-    and the array must always be there (not allocatable, a pointer or
-    optional). ``uses`` is what the nests do with arrays (``array_uses``).
-    Returns the references, grouped by array resource.
+    The nests only read them, at subscripts that stay the same. Such an element
+    is one value for the whole entry: the call can read it on the host and pass
+    it, and the array needs no place on the device. That holds for an array
+    every reference to which, in ``nodes``, is an element whose subscripts are
+    made of integer constants and of scalars the nests do not assign, and that
+    the nests neither assign nor pass on. The read moves ahead of the nests, so
+    the element must be reached in every iteration (it stands under no
+    condition, or the same element also does) and the array must always be there
+    (not allocatable, a pointer or optional). ``uses`` is what the nests do with
+    arrays (``collect_array_uses``). Returns the references, grouped by array
+    resource.
+
+    For nests that read ``v(2)`` of a dummy argument ``v``, and nothing else of
+    it: the reference ``v(2)`` under ``argument::v``.
     """
     arrays, written, released = uses.arrays, uses.written, uses.released
-    assigned = assigned_scalars(nodes)
+    assigned = collect_assigned_scalars(nodes)
     found: dict[str, list[Base]] = {}
     refused: set[str] = set()
 
@@ -85,8 +92,12 @@ def fixed_elements(
             )
             if binding is None or not binding.rank:
                 continue
+
             root = binding.root
-            parts = subscripts_of(reference)
+
+            # Whether the subscripts are made of integer constants and of
+            # integer scalars that the nests do not assign.
+            parts = list_subscripts_of(reference)
             fixed = len(parts) == binding.rank and all(
                 kind_of(item) in PLAIN
                 and (
@@ -106,31 +117,39 @@ def fixed_elements(
                 for part in parts
                 for item in walk(part)
             )
+
+            # Whether the reference stands under a condition inside its nest.
             above, conditional = reference.parent, False
             while above is not None and id(above) not in tops:
                 conditional = conditional or kind_of(above) in CONDITIONAL
                 above = getattr(above, "parent", None)
+
             if fixed and above is not None and conditional:
                 guarded.setdefault(root, []).append(reference)
             elif fixed and above is not None:
                 found.setdefault(root, []).append(reference)
-                reached.setdefault(root, set()).add(spelling_of(reference))
+                reached.setdefault(root, set()).add(
+                    normalize_text_of(reference)
+                )
             else:
                 refused.add(root)
+
     for root, references in guarded.items():
         if all(
-            spelling_of(reference) in reached.get(root, ())
+            normalize_text_of(reference) in reached.get(root, ())
             for reference in references
         ):
             found[root] += references
         else:
             refused.add(root)
+
     counted: Counter[str] = Counter()
 
-    def mentions(root: str) -> int:
+    def count_mentions(root: str) -> int:
         """
-        How often the nests name an array; all arrays are counted when the first
-        is asked for.
+        Count how often the nests name an array.
+
+        All arrays are counted when the first is asked for.
         """
         if not counted:
             counted.update(
@@ -153,30 +172,33 @@ def fixed_elements(
         and not hasattr(arrays[root], "component_object")
         and not arrays[root].attributes & ABSENT
         # Every mention of the array is one of these elements.
-        and mentions(root) == len(references)
+        and count_mentions(root) == len(references)
     }
 
 
-def as_values(
+def replace_with_scalars(
     edits: TreeEdits,
     analysis: SourceEffects,
     routine: Routine,
     elements: Mapping[str, Sequence[Base]],
 ) -> dict[str, str]:
     """
-    Put a scalar in place of each of the ``elements`` in the parse tree, through
-    ``edits``; returns the scalars.
+    Put a scalar in place of each of the ``elements`` in the parse tree.
 
-    The scalars are local to the procedure for as long as they stand in the
-    tree: an entry exported meanwhile takes them as inputs. Each maps, by
-    resource, to the element it stands for as the source writes it.
+    The tree changes through ``edits``. The scalars are local to the procedure
+    for as long as they stand in the tree: an entry exported meanwhile takes
+    them as inputs. Returns the scalars: each maps, by resource, to the element
+    it stands for as the source writes it.
+
+    For the element ``v(2)`` in the procedure ``m::step``:
+    ``{"m::step::fort_fixed_1": "v(2)"}``.
     """
     values: dict[str, str] = {}
     texts: dict[str, str] = {}
     for _root, references in sorted(elements.items()):
         for reference in references:
             name = texts.setdefault(
-                spelling_of(reference), f"{FIXED_NAME}{len(texts) + 1}"
+                normalize_text_of(reference), f"{FIXED_NAME}{len(texts) + 1}"
             )
             binding = analysis._find_binding(routine.scope, reference.items[0])
             edits.bind(
@@ -188,7 +210,8 @@ def as_values(
                     0,
                 )
             )
-            values[routine.qualified + "::" + name] = text_of(reference)
+
+            values[routine.qualified + "::" + name] = write_text_of(reference)
             new = Name(name)
             new.parent = reference.parent
             edits.put(reference.parent, reference, new)
@@ -226,7 +249,10 @@ class _Branch(NamedTuple):
 
     # The node that holds the statements.
     owner: Base
+
     statements: list[Base]
+
+    # The condition under which the statements run, as Fortran source.
     condition: str
 
 
@@ -236,6 +262,7 @@ class DecidedBranches:
     how to take them out.
     """
 
+    # The statements that open and close the parts of an IF construct.
     _HEADERS = frozenset(
         {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt", "End_If_Stmt"}
     )
@@ -254,15 +281,15 @@ class DecidedBranches:
             nodes,
         )
         self.launching = launching
-        self.assigned = assigned_scalars(nodes, passed=True)
+        self.assigned = collect_assigned_scalars(nodes, passed=True)
 
-    def fixed(self, condition: Base) -> bool:
+    def is_fixed(self, condition: Base) -> bool:
         """
-        Whether a condition reads only scalars of the procedure that the nests
-        leave alone.
+        Tell whether a condition reads only scalars that the nests leave alone.
 
-        The stand-in of an element that the entry is given as a value is no
-        such scalar: the caller has no variable of that name to ask.
+        They are scalars of the procedure. The stand-in of an element that the
+        entry is given as a value is no such scalar: the caller has no variable
+        of that name to ask.
         """
         if any(kind_of(item) in _VARYING for item in walk(condition)):
             return False
@@ -277,22 +304,26 @@ class DecidedBranches:
             for name in walk(condition, Name)
         )
 
-    def branch(self, header: Base) -> _Branch | None:
+    def read_branch(self, header: Base) -> _Branch | None:
         """
-        What a one-line IF, or the statement that opens a part of an IF
-        construct, decides.
+        Read what the statement that opens a branch decides.
 
-        The condition is that under which the statements run: a later part of a
-        construct by its own condition alone, the last, without one, by none of
-        the others
-        holding. None where the grid has a say in the condition.
+        ``header`` is a one-line IF, or the statement that opens a part of an IF
+        construct. The condition is that under which the statements run: a later
+        part of a construct by its own condition alone, the last, without one,
+        by none of the others holding. None where the grid has a say in the
+        condition.
+
+        For the ELSE of ``if (flag) then``, ``else if (n > 3) then``, ``else``,
+        the condition is ``.not. ((flag) .or. (n > 3))``.
         """
         if kind_of(header) == "If_Stmt":
             return (
-                _Branch(header.parent, [header], text_of(header.items[0]))
-                if self.fixed(header.items[0])
+                _Branch(header.parent, [header], write_text_of(header.items[0]))
+                if self.is_fixed(header.items[0])
                 else None
             )
+
         owner = header.parent
         places = [
             index
@@ -306,29 +337,33 @@ class DecidedBranches:
         statements = owner.content[start + 1 : end]
         if kind_of(header) != "Else_Stmt":
             return (
-                _Branch(owner, statements, text_of(header.items[0]))
-                if self.fixed(header.items[0])
+                _Branch(owner, statements, write_text_of(header.items[0]))
+                if self.is_fixed(header.items[0])
                 else None
             )
+
         earlier = [
             owner.content[index].items[0] for index in places if index < start
         ]
-        if not all(self.fixed(condition) for condition in earlier):
+        if not all(self.is_fixed(condition) for condition in earlier):
             return None
         return _Branch(
             owner,
             statements,
             ".not. ("
             + " .or. ".join(
-                "(" + text_of(condition) + ")" for condition in earlier
+                "(" + write_text_of(condition) + ")" for condition in earlier
             )
             + ")",
         )
 
-    def around(self, statement: Base, top: Base) -> Base | None:
+    def find_header_around(self, statement: Base, top: Base) -> Base | None:
         """
-        The statement that opens the innermost branch around a statement which
-        fixed scalars decide.
+        Find the header of the innermost decided branch around a statement.
+
+        The header is the statement that opens the branch, and a decided branch
+        one which fixed scalars decide. The branches inside ``top`` are looked
+        at. None where the statement stands in no such branch.
         """
         below, above = statement, getattr(statement, "parent", None)
         while above is not None and below is not top:
@@ -346,23 +381,28 @@ class DecidedBranches:
                     )
                     if kind_of(item) in self._HEADERS
                 )
-            if header is not None and self.branch(header) is not None:
+
+            if header is not None and self.read_branch(header) is not None:
                 return header
+
             below, above = above, getattr(above, "parent", None)
         return None
 
     def comes_to_entries(self, statements: Iterable[Base]) -> bool:
+        """Tell whether the statements call what may come to an entry."""
         return any(
             name in self.launching
             for statement in statements
             for call in walk(statement, (Call_Stmt, Part_Ref))
-            for name in callees(self.facts, self.routine, call)
+            for name in list_callees(self.facts, self.routine, call)
         )
 
-    def host_only(self) -> list[Base] | None:
+    def find_host_only_branches(self) -> list[Base] | None:
         """
-        The branches around the statements that only the host can run; None
-        where one of them has none.
+        Find the branches around the statements that only the host can run.
+
+        Returns the statements that open them; None where one of the host-only
+        statements has no such branch.
         """
         headers: list[Base] = []
         for node in self.nodes:
@@ -370,17 +410,19 @@ class DecidedBranches:
                 if kind_of(statement) in _HOST_ONLY and is_host_only(
                     self.analysis, self.routine, statement
                 ):
-                    header = self.around(statement, node)
+                    header = self.find_header_around(statement, node)
                     if header is None:
                         return None
+
                     if not any(header is one for one in headers):
                         headers.append(header)
         return headers
 
-    def all(self) -> list[Base]:
+    def list_all(self) -> list[Base]:
         """
-        Every branch that fixed scalars decide and that holds a statement, in
-        the order of the source.
+        List every branch that fixed scalars decide and that holds a statement.
+
+        Each comes as the statement that opens it, in the order of the source.
         """
         found: list[Base] = []
         for node in self.nodes:
@@ -388,24 +430,25 @@ class DecidedBranches:
                 if kind_of(item) == "If_Stmt" or kind_of(
                     item
                 ) in self._HEADERS - {"End_If_Stmt"}:
-                    taken = self.branch(item)
+                    taken = self.read_branch(item)
                     if taken is not None and taken.statements:
                         found.append(item)
         return found
 
     def take_out(self, edits: TreeEdits, headers: Iterable[Base]) -> list[str]:
         """
-        Take the branches out of the tree, through ``edits``; returns their
-        conditions.
+        Take the branches out of the parse tree, through ``edits``.
 
-        A branch that calls what may come to an entry stays: the host runs
-        the loop around such a call, and the entries in there.
+        ``headers`` are the statements that open them. Returns their conditions.
+        A branch that calls what may come to an entry stays: the host runs the
+        loop around such a call, and the entries in there.
         """
         conditions: list[str] = []
         for header in headers:
-            taken = self.branch(header)
+            taken = self.read_branch(header)
             if taken is None:
                 continue
+
             owner, statements, condition = taken
             content = getattr(owner, "content", None)
             if (
@@ -416,6 +459,7 @@ class DecidedBranches:
                 )
             ):
                 continue
+
             edits.set_content(
                 owner,
                 [
@@ -424,28 +468,28 @@ class DecidedBranches:
                     if not any(item is one for one in statements)
                 ],
             )
+
             if condition not in conditions:
                 conditions.append(condition)
         return conditions
 
 
-def under_conditions(
+def find_arrays_under_conditions(
     analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
 ) -> set[str]:
     """
-    The arrays that nests name only where a condition decides whether the
-    statement runs.
+    Find the arrays that nests name only under a condition.
 
+    The condition decides whether the statement that names the array runs.
     ``if (buoyant) w(i) = w(i) + t(i)`` names ``t`` in a statement that an IF
     guards, and so does any statement in a part of an IF construct; the
     conditions themselves are evaluated either way. Such an array may be one
-    that the configuration at hand does not carry, with no element: the
-    nests can run without it (see ``entry_call_block``). Returns the
-    resources.
+    that the configuration at hand does not carry, with no element: the nests
+    can run without it (see ``write_entry_call_block``). Returns the resources.
     """
     guarded: dict[str, bool] = {}
     for node in nodes:
-        others = other_names(node)
+        others = collect_other_names(node)
         for name in walk(node, Name):
             binding = (
                 analysis._find_binding(routine.scope, name)
@@ -454,6 +498,7 @@ def under_conditions(
             )
             if binding is None or not binding.rank:
                 continue
+
             under, below, above = False, name, name.parent
             while above is not None and below is not node:
                 kind = kind_of(above)
@@ -465,47 +510,51 @@ def under_conditions(
                         "Else_If_Stmt",
                     }
                 below, above = above, getattr(above, "parent", None)
+
             guarded[binding.root] = guarded.get(binding.root, True) and under
     return {root for root, under in guarded.items() if under}
 
 
-def readable_scalar(
-    analysis: SourceEffects, routine: Routine, parameter: Parameter
+def is_readable_scalar(
+    analysis: SourceEffects, routine: Routine, argument: DummyArgument
 ) -> bool:
     """
-    Whether a scalar input can be read wherever its nest is reached, whatever
-    the nest then does with it.
+    Tell whether a scalar input can be read wherever its nest is reached.
 
-    A scalar that only a branch of a nest uses may be undefined where no
-    iteration takes the branch. Reading an undefined variable early is still
-    only a load of a value nothing uses, as long as the variable is there. An
-    allocatable scalar may not be; pointers and optional arguments are no
-    inputs of a nest at all. A component is not looked into. A variable of
-    a module that the procedure does not name, which a procedure it calls
-    reads, is asked of that module.
+    That holds whatever the nest then does with it. A scalar that only a branch
+    of a nest uses may be undefined where no iteration takes the branch. Reading
+    an undefined variable early is still only a load of a value nothing uses, as
+    long as the variable is there. An allocatable scalar may not be; pointers
+    and optional arguments are no inputs of a nest at all. A component is not
+    looked into. A variable of a module that the procedure does not name, which
+    a procedure it calls reads, is asked of that module.
     """
     if (
-        parameter.rank
-        or parameter.lower_bound_dimension is not None
-        or "%" in parameter.resource
+        argument.rank
+        or argument.lower_bound_dimension is not None
+        or "%" in argument.resource
     ):
         return False
-    if parameter.resource.endswith(")"):
+    if argument.resource.endswith(")"):
         # An element of a short local array whose values the entry takes one by
         # one: it is always there.
         return True
-    name = parameter.resource.rsplit("::", 1)[-1]
+
+    name = argument.resource.rsplit("::", 1)[-1]
     binding = analysis._find_binding(routine.scope, name)
-    if binding is None or binding.root != parameter.resource:
+    if binding is None or binding.root != argument.resource:
         try:
-            binding = resource_binding(analysis, routine, parameter.resource)
+            binding = resolve_resource_binding(
+                analysis, routine, argument.resource
+            )
         except CompilationError:
-            module, _, own = parameter.resource.rpartition("::")
+            module, _, own = argument.resource.rpartition("::")
             binding = (
                 analysis.modules[module].bindings.get(own)
                 if module in analysis.modules
                 else None
             )
-            if binding is None or binding.root != parameter.resource:
+            if binding is None or binding.root != argument.resource:
                 return False
+
     return not binding.attributes & ABSENT
