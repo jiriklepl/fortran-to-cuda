@@ -121,6 +121,16 @@ device, where its host code runs serially between kernels and a larger team
 only adds the cost of waking it. The GPU run may hold what the device has free
 when it starts, less a reserve for the driver; `--gpu-budget` (bytes, or a count
 with `K`, `M` or `G`) states a limit instead, for a device shared with other work.
+`--gpu-env FORT_NAME=VALUE` states a switch of the compiler's runtime for every
+GPU run of the comparison, the validated, the timed and the profiled ones, and
+may be given more than once: `--gpu-env FORT_SCOPE_CUDA_GRAPHS=0` launches the
+queued kernels one by one instead of as CUDA graphs, `FORT_SCOPE_GRAPH_QUEUE=0`
+launches each kernel where it is met, and `FORT_SCOPE_GRAPH_QUEUE_WORK=N` lets
+the queue hold launches of up to `N` device threads. No switch of the calling
+environment reaches a run otherwise, and the ones that an option sets
+(`--gpu-threads`, `--gpu-budget`, the trace of the validated run) cannot be
+stated this way. The report lists the stated switches as `gpu_environment`,
+and a node run has them in the name of its result directory.
 `--repeats`, `--warmups`, `--timeout`, `--build-timeout`, `--gpu` (visible CUDA
 ordinal or UUID), `--fortran`, `--nvcc` and `--cuda-host` are also available;
 run `entrypoint.sh resident --help` or `run_on_node.sh --help` for all options.

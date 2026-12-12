@@ -13,7 +13,7 @@ cpus=8 memory=32G time_limit="" gpus=1 runtime=auto
 sif="${SIF_FILE:-${workspace}/fortran-abomination.sif}"
 wait_job=1 dry_run=0 interactive=0 jobs_explicit=0 fast_fp=0 nsys=0
 nsys_steps=""
-extra=()
+extra=() gpu_env=()
 
 usage() {
     cat <<'EOF'
@@ -44,10 +44,13 @@ Submit a fresh resident comparison; no local fallback or headnode setup.
                                    all: one thread for each core of the request
   --gpu-threads N                 Threads of the GPU run while its fields are on the device (default: 1)
   --gpu-budget BYTES              Device memory the GPU run may hold, e.g. 16G (default: what is free)
+  --gpu-env FORT_NAME=VALUE       A switch of the compiler's runtime for every GPU run, e.g.
+                                   FORT_SCOPE_CUDA_GRAPHS=0 (launches without CUDA graphs); may be repeated
   --repeats N --warmups N          Defaults: 7 measured, 1 warmup
   --arch ARCH                     Default: auto, detected on the worker GPU
   -o, --output-dir DIR             Logs/results (default: results/runs/NODE-TIME-PRECISION[-GRID][-sSTEPS][-fast],
-                                   with dev and the case before the precision unless they are master and channel)
+                                   with dev and the case before the precision unless they are master and channel,
+                                   and each runtime switch after it, as scope_cuda_graphs-0)
   --work-dir DIR                   Writable work (default: OUTPUT/work)
   --runtime auto|apptainer|native  Default: auto
   --sif FILE                      Or SIF_FILE; auto uses it when available
@@ -91,6 +94,7 @@ while [[ $# -gt 0 ]]; do
         --threads) value "$@"; threads="$2"; shift 2 ;;
         --gpu-threads) value "$@"; gpu_threads="$2"; shift 2 ;;
         --gpu-budget) value "$@"; gpu_budget="$2"; shift 2 ;;
+        --gpu-env) value "$@"; gpu_env+=("$2"); shift 2 ;;
         --jobs) value "$@"; jobs="$2"; jobs_explicit=1; shift 2 ;;
         --repeats) value "$@"; repeats="$2"; shift 2 ;;
         --warmups) value "$@"; warmups="$2"; shift 2 ;;
@@ -116,7 +120,7 @@ while [[ $# -gt 0 ]]; do
 done
 for argument in "${extra[@]}"; do
     case "${argument%%=*}" in
-        --elmm|--case|--config|--precision|--fast-fp|--nsys|--nsys-steps|--grid|--domain-size|--steps|--end-time|--cfl|--advection|--re|--timeout|--build-timeout|--threads|--gpu-threads|--gpu-budget|--jobs|--repeats|--warmups|--arch|--output-dir|--output|-o|--work-dir|--app-root|--vkfft|--solver|--cache)
+        --elmm|--case|--config|--precision|--fast-fp|--nsys|--nsys-steps|--grid|--domain-size|--steps|--end-time|--cfl|--advection|--re|--timeout|--build-timeout|--threads|--gpu-threads|--gpu-budget|--gpu-env|--jobs|--repeats|--warmups|--arch|--output-dir|--output|-o|--work-dir|--app-root|--vkfft|--solver|--cache)
             fail "use ${argument%%=*} before -- so resource and container paths can be checked" ;;
     esac
 done
@@ -165,6 +169,13 @@ jobs="${jobs:-$cpus}"
 for name in threads gpu_threads jobs repeats cpus gpus; do positive "$name" "${!name}"; done
 [[ "$warmups" =~ ^(0|[1-9][0-9]*)$ ]] || fail "warmups must be a nonnegative integer"
 [[ -z "$gpu_budget" || "$gpu_budget" =~ ^[1-9][0-9]*[KkMmGg]?$ ]] || fail "gpu-budget must be a count of bytes, optionally with K, M or G"
+for switch in "${gpu_env[@]}"; do
+    [[ "$switch" =~ ^FORT_[A-Z0-9_]+=[A-Za-z0-9_.,:+-]*$ ]] || fail "gpu-env takes a switch of the runtime as FORT_NAME=VALUE"
+    case "${switch%%=*}" in
+        FORT_RUNTIME_TRACE|FORT_RESIDENT_HOST_THREADS|FORT_RESIDENT_DEVICE_BUDGET)
+            fail "${switch%%=*} is set by the runner (see --gpu-threads and --gpu-budget)" ;;
+    esac
+done
 [[ -z "$steps" ]] || positive steps "$steps"
 [[ -z "$nsys_steps" ]] || positive nsys-steps "$nsys_steps"
 (( cpus >= jobs && cpus >= threads && cpus >= gpu_threads )) || fail "cpus must cover both jobs and runtime threads"
@@ -197,6 +208,10 @@ if [[ -z "$output" ]]; then
     [[ "$case_name" == channel ]] || run_name+="-$case_name"
     run_name+="-${precision:-dp}${grid:+-${grid//,/x}}${steps:+-s$steps}"
     (( ! fast_fp )) || run_name+="-fast"
+    for switch in "${gpu_env[@]}"; do
+        name="${switch%%=*}"; name="${name#FORT_}"
+        run_name+="-${name,,}-${switch#*=}"
+    done
     output="$workspace/results/runs/$run_name"
 fi
 mkdir -p -- "$output"
@@ -210,6 +225,7 @@ workflow=(resident --elmm "$elmm" --case "$case_name" --threads "$threads")
 jobs_index=$((${#workflow[@]} + 1))
 workflow+=(--jobs "$jobs" --repeats "$repeats" --warmups "$warmups" --arch "$arch" --gpu-threads "$gpu_threads")
 [[ -z "$gpu_budget" ]] || workflow+=(--gpu-budget "$gpu_budget")
+for switch in "${gpu_env[@]}"; do workflow+=(--gpu-env "$switch"); done
 config_index=-1
 if [[ -n "$config" ]]; then
     config_index=$((${#workflow[@]} + 1))

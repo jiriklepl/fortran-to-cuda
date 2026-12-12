@@ -68,6 +68,11 @@ def test_application_environment_strips_external_controls(monkeypatch, tmp_path)
     monkeypatch.setenv("FORT_RESIDENT_DEVICE_BUDGET", "1G")
     assert "FORT_RESIDENT_DEVICE_BUDGET" not in runner.application_environment(4, "GPU-id", None, traced=False)
     stated = runner.application_environment(4, "GPU-id", None, traced=False, device_budget="16G")
+    # A switch of the runtime reaches a run only where the caller states it.
+    switched = runner.application_environment(4, "GPU-id", None, traced=False,
+                                              switches={"FORT_SCOPE_CUDA_GRAPHS": "0"})
+    assert switched["FORT_SCOPE_CUDA_GRAPHS"] == "0"
+    assert "FORT_SCOPE_CUDA_GRAPHS" not in runner.application_environment(4, "GPU-id", None, traced=False)
     assert stated["FORT_RESIDENT_DEVICE_BUDGET"] == "16G"
 
 
@@ -396,7 +401,7 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(tmp_path, mon
         vkfft=None if provision else tmp_path,
         case="channel" if natural else "channel-simple", config=None, steps=None if natural else 2, threads=4,
         jobs=2, repeats=2, warmups=1, timeout=30, build_timeout=30, fortran=sys.executable,
-        cuda_host=None, nvcc=None)
+        cuda_host=None, nvcc=None, gpu_env=["FORT_SCOPE_CUDA_GRAPHS=0"])
     monkeypatch.setattr(runner, "doctor", lambda *_args, **_kwargs: {
         "gpu": {"uuid": "GPU-id", "compute_capability": "8.6"},
         "toolchain": {"cuda_host_cxx": sys.executable, "nvcc": sys.executable}})
@@ -438,7 +443,8 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(tmp_path, mon
     def application(binary, config, configuration, directory, env, timeout, expected_steps=None):
         calls.append((Path(binary).name, env.get("FORT_RUNTIME_TRACE"),
                       env.get("POISSON_SOLVER_KERNEL_CACHE_DIR"), env["OMP_NUM_THREADS"],
-                      env.get("FORT_RESIDENT_HOST_THREADS"), env.get("FORT_RESIDENT_DEVICE_BUDGET")))
+                      env.get("FORT_RESIDENT_HOST_THREADS"), env.get("FORT_RESIDENT_DEVICE_BUDGET"),
+                      env.get("FORT_SCOPE_CUDA_GRAPHS")))
         directory.mkdir(parents=True)
         return {"directory": str(directory), "wall_seconds": 2.0 if "native" in binary else 1.0,
             "application_timing": {"completed_steps": natural_steps if natural else 2}}, "vtk", "Time limit reached."
@@ -511,6 +517,9 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(tmp_path, mon
     assert all(call[4] == (None if "native" in call[0] else "1") for call in calls)
     # No budget is stated, so the GPU run takes what the device has free.
     assert report["gpu_budget"] == "free device memory" and all(call[5] is None for call in calls)
+    # A stated switch of the runtime goes to every GPU run, the validated one included, and to no native run.
+    assert report["gpu_environment"] == {"FORT_SCOPE_CUDA_GRAPHS": "0"}
+    assert all(call[6] == (None if "native" in call[0] else "0") for call in calls)
     with pytest.raises(FileExistsError):
         runner.run(args)
 
@@ -794,3 +803,17 @@ def test_a_traced_run_must_stay_on_the_device_and_solve_its_pressure_there():
         runner.verify_residency(trace(121, 61), 20)
     with pytest.raises(ValueError, match="solved the pressure 0 times in 20 time steps"):
         runner.verify_residency(trace(2, 0), 20)
+
+
+def test_runtime_switches_are_those_of_the_runtime_that_no_option_sets():
+    assert runner.runtime_switches(["FORT_SCOPE_CUDA_GRAPHS=0", "FORT_SCOPE_GRAPH_QUEUE_WORK=65536"]) == {
+        "FORT_SCOPE_CUDA_GRAPHS": "0", "FORT_SCOPE_GRAPH_QUEUE_WORK": "65536"}
+    assert runner.runtime_switches([]) == {}
+    for stated, reason in ((["OMP_NUM_THREADS=2"], "FORT_NAME=VALUE"), (["FORT_SCOPE_CUDA_GRAPHS"], "FORT_NAME=VALUE"),
+                           (["FORT_X=$(reboot)"], "FORT_NAME=VALUE"), (["LD_PRELOAD=/tmp/x.so"], "FORT_NAME=VALUE"),
+                           (["FORT_RESIDENT_HOST_THREADS=8"], "--gpu-threads"),
+                           (["FORT_RESIDENT_DEVICE_BUDGET=1G"], "--gpu-budget"),
+                           (["FORT_RUNTIME_TRACE=1"], "traced diagnostic run"),
+                           (["FORT_A=1", "FORT_A=2"], "stated twice")):
+        with pytest.raises(ValueError, match=reason):
+            runner.runtime_switches(stated)

@@ -307,9 +307,37 @@ def verify_residency(trace: str, steps: int) -> dict[str, int | str]:
             "evidence": "storage generations, external commits and downloads of the runtime ledger"}
 
 
+# The runtime's switches that the runner sets itself, each with what sets it.
+OWN_SWITCHES = {"FORT_RUNTIME_TRACE": "the traced diagnostic run", "FORT_RESIDENT_HOST_THREADS": "--gpu-threads",
+                "FORT_RESIDENT_DEVICE_BUDGET": "--gpu-budget"}
+
+
+def runtime_switches(stated: Sequence[str]) -> dict[str, str]:
+    """The switches of the runtime that ``--gpu-env NAME=VALUE`` states, by name.
+
+    A switch is an environment variable of the compiler's runtime (``FORT_...``), such as
+    ``FORT_SCOPE_CUDA_GRAPHS=0`` for launches without CUDA graphs. Nothing else of the environment
+    can be set this way, nor a switch that an option of the runner sets. Raises ``ValueError`` for
+    anything else, and for a switch stated twice.
+    """
+    switches: dict[str, str] = {}
+    for item in stated:
+        found = re.fullmatch(r"(FORT_[A-Z0-9_]+)=([A-Za-z0-9_.,:+-]*)", item)
+        if found is None:
+            raise ValueError(f"gpu-env takes a switch of the runtime as FORT_NAME=VALUE, not {item!r}")
+        name, value = found.groups()
+        if name in OWN_SWITCHES:
+            raise ValueError(f"{name} is set by {OWN_SWITCHES[name]}")
+        if name in switches:
+            raise ValueError(f"{name} is stated twice")
+        switches[name] = value
+    return switches
+
+
 def application_environment(threads: int, gpu: str, cache: Path | None, *, traced: bool,
                             resident_threads: int | None = None, device_budget: str | None = None,
-                            repeatable: bool = False) -> dict[str, str]:
+                            repeatable: bool = False, switches: Mapping[str, str] | None = None
+                            ) -> dict[str, str]:
     """The environment of one application run.
 
     ``threads`` is the OpenMP count the application starts with, the same for the native and the GPU
@@ -318,7 +346,8 @@ def application_environment(threads: int, gpu: str, cache: Path | None, *, trace
     their caches, which costs the native run time and makes it differ from one run to the next.
     ``resident_threads`` narrows the GPU run's team for the time its fields are on the device.
     ``device_budget`` states the device memory the GPU run may hold; without it the run takes what
-    the device has free.
+    the device has free. ``switches`` are the runtime's switches of a GPU run that the caller stated
+    (see ``runtime_switches``); no other reaches the run.
 
     ELMM leaves the schedule of its loops to ``OMP_SCHEDULE`` (``schedule(runtime)``). A run has none,
     as a plain run of ELMM has: the loops then take the OpenMP runtime's own schedule, which hands
@@ -331,6 +360,7 @@ def application_environment(threads: int, gpu: str, cache: Path | None, *, trace
     env = {name: value for name, value in os.environ.items()
            if not name.startswith(("ELMM_", "FORT_", "POISSON_", "VKFFT_"))
            and name not in {"CUDA_LAUNCH_BLOCKING", "LD_PRELOAD", "OMP_SCHEDULE"}}
+    env.update(switches or {})
     env.update(OMP_NUM_THREADS=str(threads), OMP_DYNAMIC="FALSE",
                OMP_PROC_BIND="close", OMP_PLACES="cores", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
     if repeatable:
@@ -620,6 +650,9 @@ def run(args: argparse.Namespace) -> None:
         # Between kernels the GPU run's host code is serial; a larger team only adds wake-up cost.
         # The run still starts with args.threads, like the native one, and narrows its team later.
         gpu_threads = min(getattr(args, "gpu_threads", 1), args.threads)
+        # The runtime's switches of the GPU runs, as stated: none of the environment's own reaches a run.
+        switches = runtime_switches(getattr(args, "gpu_env", None) or ())
+        report.update(gpu_environment=switches)
         report.update(hardware=hardware, configuration=configuration, elmm=elmm, case=args.case, precision=precision,
                       strict_fp=not fast_fp,
                       dependencies={"application_root": str(app_root), "vkfft": str(vkfft), "solver": str(solver),
@@ -701,7 +734,7 @@ def run(args: argparse.Namespace) -> None:
             env = application_environment(args.threads, gpu["uuid"], caches["diagnostic"] if is_gpu else None,
                                           traced=is_gpu, resident_threads=gpu_threads if is_gpu else None,
                                           device_budget=getattr(args, "gpu_budget", None) if is_gpu else None,
-                                          repeatable=natural_channel)
+                                          repeatable=natural_channel, switches=switches if is_gpu else None)
             binary = binaries["ELMM-full20" if is_gpu else "ELMM-native-full20"]["path"]
             row, vtk, log = run_application(binary, work / "config", configuration, output / "diagnostics" / name,
                                             env, args.timeout, expected_steps)
@@ -764,7 +797,7 @@ def run(args: argparse.Namespace) -> None:
                 env = application_environment(args.threads, gpu["uuid"], caches["timing"] if is_gpu else None,
                                               traced=False, resident_threads=gpu_threads if is_gpu else None,
                                               device_budget=getattr(args, "gpu_budget", None) if is_gpu else None,
-                                              repeatable=natural_channel)
+                                              repeatable=natural_channel, switches=switches if is_gpu else None)
                 binary = binaries["ELMM" if is_gpu else "ELMM-native"]["path"]
                 directory = output / "runs" / f"round-{round_number:02}" / mode
                 print("Starting", mode, "round", round_number, flush=True)
@@ -834,7 +867,7 @@ def run(args: argparse.Namespace) -> None:
             nsys_env = application_environment(
                 args.threads, gpu["uuid"], caches["timing"],
                 traced=False, resident_threads=gpu_threads,
-                device_budget=getattr(args, "gpu_budget", None), repeatable=natural_channel,
+                device_budget=getattr(args, "gpu_budget", None), repeatable=natural_channel, switches=switches,
             )
             print("Starting Nsight Systems profile (resident)",
                   f"steps<={nsys_steps}" if nsys_steps is not None else "full case", flush=True)
@@ -910,6 +943,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--gpu-budget", metavar="BYTES",
                         help="Device memory the GPU run may hold: bytes, or a count with K, M or G "
                              "(default: what the device has free, less a reserve)")
+    parser.add_argument("--gpu-env", action="append", default=[], metavar="FORT_NAME=VALUE",
+                        help="A switch of the compiler's runtime for every GPU run (validated, timed and "
+                             "profiled), such as FORT_SCOPE_CUDA_GRAPHS=0; may be given more than once")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--repeats", type=int, default=7)
     parser.add_argument("--warmups", type=int, default=1)
@@ -956,6 +992,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error("threads, jobs, repeats and timeouts must be positive; warmups must be nonnegative")
     if args.gpu_budget is not None and not re.fullmatch(r"[1-9][0-9]*[KkMmGg]?", args.gpu_budget):
         parser.error("gpu-budget must be a positive count of bytes, optionally with K, M or G")
+    try:
+        runtime_switches(args.gpu_env)
+    except ValueError as error:
+        parser.error(str(error))
     if args.steps is not None and args.steps < 1:
         parser.error("steps must be positive")
     if args.nsys_steps is not None:
