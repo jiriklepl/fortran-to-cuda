@@ -2,6 +2,7 @@
 
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -768,6 +769,33 @@ def test_helper_without_intent_cannot_write_through_readonly_actual(
     assert failure.value.location.call_stack
 
 
+def test_assignment_to_a_function_reference_is_rejected(
+    tmp_path: Path,
+) -> None:
+    statement = "f(a(1)) = 1.0_knd"
+    path = source_file(
+        tmp_path,
+        dedent(f"""\
+            ! kernel
+            subroutine entry(a)
+                real(knd), intent(inout) :: a(:)
+                {statement}
+            end subroutine entry
+            pure real(knd) function f(y)
+                real(knd), value :: y
+                f = y
+            end function f
+            """),
+    )
+    with pytest.raises(
+        CompilationError, match="unknown or undeclared variable f"
+    ) as failure:
+        lower_file(path, "entry")
+
+    lines = [line.strip() for line in path.read_text().splitlines()]
+    assert failure.value.location.line == lines.index(statement) + 1
+
+
 @pytest.mark.parametrize(
     ("action", "message"),
     [("a(1)=missing", "unknown or undeclared"), ("n=0", "cannot write INTENT")],
@@ -827,3 +855,55 @@ def test_inlined_single_line_actions_preserve_source_and_call_lines(
     assert location.call_stack == (
         f"entry at {path}:{source.index(call) + 1} -> helper",
     )
+
+
+@pytest.mark.parametrize(
+    "call", ["call sub(i, t)", "t = fun(i)"], ids=["subroutine", "function"]
+)
+def test_helper_called_in_a_loop_sees_its_counter(
+    tmp_path: Path, call: str
+) -> None:
+    # The `k` loop indexes the private array `w`, so it is written out once per
+    # iteration. Its bounds are `i - 1` and `i + 1`, which is allowed only if
+    # `i` is the counter of a loop around the call.
+    path = source_file(
+        tmp_path,
+        dedent(f"""\
+            ! kernel
+            subroutine entry(a, n)
+                integer, intent(in) :: n
+                real(knd), intent(inout) :: a(:)
+                real(knd) :: t
+                integer :: i
+                do i = 1, n
+                    {call}
+                    a(i) = t
+                end do
+            end subroutine entry
+            pure subroutine sub(p, r)
+                integer, intent(in) :: p
+                real(knd), intent(out) :: r
+                real(knd) :: w(3)
+                integer :: k
+                w = 1.0_knd
+                r = 0.0_knd
+                do k = p - 1, p + 1
+                    r = r + w(k - p + 2)
+                end do
+            end subroutine sub
+            pure function fun(p) result(r)
+                integer, intent(in) :: p
+                real(knd) :: r
+                real(knd) :: w(3)
+                integer :: k
+                w = 1.0_knd
+                r = 0.0_knd
+                do k = p - 1, p + 1
+                    r = r + w(k - p + 2)
+                end do
+            end function fun
+            """),
+    )
+    (loop,) = lower_file(path, "entry").body.statements
+    assert isinstance(loop, Loop)
+    assert not any(isinstance(item, Loop) for item in loop.body.statements)

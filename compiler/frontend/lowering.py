@@ -619,6 +619,16 @@ def _assignable(
     )
 
 
+def _read_target_name(target_node: Base) -> str:
+    """
+    Read the name that an assignment's left side writes, such as `a` for
+    `a(i) = 0`.
+    """
+    return str(
+        target_node if kind_of(target_node) == "Name" else target_node.items[0]
+    ).lower()
+
+
 @dataclass(frozen=True)
 class ProcedureCandidate:
     """A module procedure and its frontend result, before dependence checks."""
@@ -1741,6 +1751,15 @@ class _Lowerer:
         if indexed is not None:
             return indexed
         target_node, _, value_node = node.items
+
+        # fparser reads `f(x) = 1` for a Helper function `f` as an array
+        # element, and lowering the left side would inline `f`.
+        name = _read_target_name(target_node)
+        if name not in frame.declarations:
+            raise CompilationError(
+                f"unknown or undeclared variable {name}", location
+            )
+
         self.target_node = id(target_node)
         try:
             target, target_prelude = self.evaluated(
@@ -1803,11 +1822,7 @@ class _Lowerer:
         `target_node` is the left side as written, such as `w(1:2)`, and
         `targets` are the variables and array elements it stands for.
         """
-        name = str(
-            target_node
-            if kind_of(target_node) == "Name"
-            else target_node.items[0]
-        ).lower()
+        name = _read_target_name(target_node)
         if frame.declarations[name].read_only or any(
             item.symbol.intent == "in" or item.symbol in self.read_only
             for item in targets
@@ -2014,22 +2029,29 @@ class _Lowerer:
 
         # Inside the body, the iterator is active, so the body cannot change it.
         body_frame = frame.within(iterator)
-        if _indexes_bounded(
-            body_nodes, str(iterator_node).lower(), frame.bindings
-        ):
-            values = self.list_iterator_values(
-                lower, upper, step, frame, location
-            )
-            statements.extend(
-                self.lower_unrolled_loop(
-                    iterator, values, body_nodes, body_frame, location
+
+        # A function reference in the body takes the last frame of
+        # `active_frames`, so that frame must also have the iterator.
+        self.active_frames.append(body_frame)
+        try:
+            if _indexes_bounded(
+                body_nodes, str(iterator_node).lower(), frame.bindings
+            ):
+                values = self.list_iterator_values(
+                    lower, upper, step, frame, location
                 )
-            )
-        else:
-            body = self.lower_statements(body_nodes, body_frame)
-            statements.append(
-                Loop(iterator, lower, upper, body, location, step)
-            )
+                statements.extend(
+                    self.lower_unrolled_loop(
+                        iterator, values, body_nodes, body_frame, location
+                    )
+                )
+            else:
+                body = self.lower_statements(body_nodes, body_frame)
+                statements.append(
+                    Loop(iterator, lower, upper, body, location, step)
+                )
+        finally:
+            self.active_frames.pop()
         return statements
 
     def resolve_iterator(
@@ -4215,11 +4237,6 @@ class _Lowerer:
         The value is the result variable of `f`, or a fixed vector of its
         elements if it is an array.
         """
-        # The active iterators of this frame do not include the loops opened
-        # since its routine was inlined.
-        # A CALL statement in the same place sees those too.
-        # This difference is kept on purpose: removing it could change which
-        # calls are accepted.
         frame = self.active_frames[-1]
         callee = self.find_callee(str(node.items[0]), frame.routine, location)
         if callee.result is None:
