@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.cuda
+
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
 CUDA = r"""
