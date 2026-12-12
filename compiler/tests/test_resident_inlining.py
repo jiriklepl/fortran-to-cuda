@@ -3,6 +3,8 @@ Calls to a small procedure are replaced by its statements, so that its nests
 join the caller's.
 """
 
+from textwrap import dedent
+
 import pytest
 
 from compiler.resident.inlining import inline_calls
@@ -198,6 +200,58 @@ def test_the_bounds_of_an_array_dummy_are_read_in_the_callers_names():
     assert records[0].get("inlined")
     body = text[text.index("subroutine caller") :]
     assert "y(fort_inl1_i - (1) + (lo)) = 0" in body
+
+
+def write_assigned_once(value):
+    """
+    Write a module whose callee assigns `value` to its local `last` once and
+    loops up to it.
+    """
+    return dedent(f"""\
+        module m
+        implicit none
+        integer :: n = 3
+        contains
+        subroutine callee(a)
+        real, intent(inout) :: a(1:)
+        integer :: i, last
+        last = {value}
+        do i = 1, last
+          a(i) = 0
+        end do
+        end subroutine
+        subroutine caller(y)
+        real :: y(1:10)
+        call callee(y)
+        end subroutine
+        end module
+        """)
+
+
+@pytest.mark.parametrize(
+    ("value", "bound"),
+    [
+        ("n-1", "(n-1)"),
+        ("n - 1", "(n - 1)"),
+        ("(n - 1) * 2", "((n - 1) * 2)"),
+        ("n", "n"),
+        ("size (a) - 1", None),
+    ],
+)
+def test_a_local_assigned_once_from_integers_is_replaced_by_its_value(
+    value, bound
+):
+    # Blanks do not matter; a call, as of `size`, keeps the local.
+    text, records = inline_calls(
+        write_assigned_once(value), ["m::caller"], ["m::callee"]
+    )
+    assert records[0].get("inlined")
+    body = text[text.index("subroutine caller") :]
+    if bound is None:
+        assert "do fort_inl1_i = 1, fort_inl1_last\n" in body
+    else:
+        assert f"do fort_inl1_i = 1, {bound}\n" in body
+        assert "fort_inl1_last" not in body
 
 
 def test_a_name_of_the_callees_module_that_the_caller_declares_itself_stays_a_call():

@@ -546,7 +546,9 @@ def _converts_nothing(
     if not wanted.startswith("integer"):
         return False
 
-    for token in re.findall(r"[a-z_]\w*\s*\(?|\d\w*|\S", value.lower()):
+    # A name takes the parenthesis that follows it, so that a call or an element
+    # is no name the checks below find.
+    for token in re.findall(r"[a-z_]\w*(?:\s*\()?|\d\w*|\S", value.lower()):
         if token[0].isdigit():
             if not token.isdigit():
                 return False
