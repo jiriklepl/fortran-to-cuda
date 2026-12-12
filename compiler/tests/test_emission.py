@@ -14,17 +14,25 @@ FILL = Path(__file__).parent / "fixtures" / "fill_array.f90"
 def _prepare_fortran_runtime(executable: str, output: Path) -> None:
     result = subprocess.run(
         [executable, "-c", "fort_scoped_memory.f90", "-o", "runtime.o"],
-        cwd=output, capture_output=True, text=True, check=False, timeout=30,
+        cwd=output,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.native
-@pytest.mark.parametrize("compiler", [pytest.param("nvcc", marks=pytest.mark.cuda)])
+@pytest.mark.parametrize(
+    "compiler", [pytest.param("nvcc", marks=pytest.mark.cuda)]
+)
 def test_custom_common_header_compiles(compiler: str, tmp_path: Path) -> None:
     executable = shutil.which(compiler)
     if executable is None:
-        pytest.skip(f"Native capability unavailable: {compiler} is not installed")
+        pytest.skip(
+            f"Native capability unavailable: {compiler} is not installed"
+        )
     generation = subprocess.run(
         [
             sys.executable,
@@ -80,7 +88,9 @@ end module emission_names
 """
 
 
-def _generate_entry(name: str, tmp_path: Path) -> tuple[subprocess.CompletedProcess[str], Path]:
+def _generate_entry(
+    name: str, tmp_path: Path
+) -> tuple[subprocess.CompletedProcess[str], Path]:
     source = tmp_path / "input.f90"
     source.write_text(_entry_source(name))
     output = tmp_path / "generated"
@@ -106,7 +116,18 @@ def _generate_entry(name: str, tmp_path: Path) -> tuple[subprocess.CompletedProc
 
 
 @pytest.mark.native
-@pytest.mark.parametrize("entry", ["c_int", "c_double", "c_float", "c_size_t", "start_hot", "finish_hot", "knd"])
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "c_int",
+        "c_double",
+        "c_float",
+        "c_size_t",
+        "start_hot",
+        "finish_hot",
+        "knd",
+    ],
+)
 def test_iso_kind_entry_names_compile(entry: str, tmp_path: Path) -> None:
     executable = shutil.which("gfortran")
     if executable is None:
@@ -126,7 +147,9 @@ def test_iso_kind_entry_names_compile(entry: str, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("entry", ["start_hot", "finish_hot", "knd"])
-def test_removed_session_names_do_not_conflict_with_shared_entries(entry: str, tmp_path: Path) -> None:
+def test_removed_session_names_do_not_conflict_with_shared_entries(
+    entry: str, tmp_path: Path
+) -> None:
     generation, output = _generate_entry(entry, tmp_path)
     assert generation.returncode == 0, generation.stdout + generation.stderr
     assert (output / "shared_interface.f90").is_file()
@@ -160,11 +183,15 @@ end module typed_arrays
 
 
 @pytest.mark.native
-@pytest.mark.parametrize("compiler", ["gfortran", pytest.param("nvcc", marks=pytest.mark.cuda)])
+@pytest.mark.parametrize(
+    "compiler", ["gfortran", pytest.param("nvcc", marks=pytest.mark.cuda)]
+)
 def test_generic_array_abi_compiles(compiler: str, tmp_path: Path) -> None:
     executable = shutil.which(compiler)
     if executable is None:
-        pytest.skip(f"Native capability unavailable: {compiler} is not installed")
+        pytest.skip(
+            f"Native capability unavailable: {compiler} is not installed"
+        )
     source = tmp_path / "typed_arrays.f90"
     source.write_text(_TYPED_ARRAY_SOURCE)
     output = tmp_path / "generated"
@@ -204,7 +231,9 @@ def test_generic_array_abi_compiles(compiler: str, tmp_path: Path) -> None:
 
 
 @pytest.mark.native
-def test_maximum_fortran_rank_with_long_public_name_compiles(tmp_path: Path) -> None:
+def test_maximum_fortran_rank_with_long_public_name_compiles(
+    tmp_path: Path,
+) -> None:
     executable = shutil.which("gfortran")
     if executable is None:
         pytest.skip("Native capability unavailable: gfortran is not installed")

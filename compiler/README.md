@@ -226,13 +226,30 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.build import build
 
 project = ResidentProject(
-    sources=(src / "params.f90", src / "fields.f90", src / "boundaries.f90",
-             src / "stepper.f90", src / "diagnostics.f90", src / "main.f90"),
-    selection=Selection(("stepper::diffuse", "stepper::store", "boundaries::*"), minimum_nests=2),
-    defines=("DOUBLE",))
+    sources=(
+        src / "params.f90",
+        src / "fields.f90",
+        src / "boundaries.f90",
+        src / "stepper.f90",
+        src / "diagnostics.f90",
+        src / "main.f90",
+    ),
+    selection=Selection(
+        ("stepper::diffuse", "stepper::store", "boundaries::*"), minimum_nests=2
+    ),
+    defines=("DOUBLE",),
+)
 prepared = prepare(project, out / "prepared", fortran="gfortran")
-build(prepared, out / "built", name="box", programs={"box": src / "main.f90"},
-      fortran="gfortran", cxx="g++-14", nvcc="nvcc", architecture="86")
+build(
+    prepared,
+    out / "built",
+    name="box",
+    programs={"box": src / "main.f90"},
+    fortran="gfortran",
+    cxx="g++-14",
+    nvcc="nvcc",
+    architecture="86",
+)
 ```
 
 The selection names procedures as `module::name` or by a glob over such names.
@@ -872,7 +889,11 @@ comparisons `<expression> == <integer constant>`, bounds such as
 negation (`.not. buoyant`):
 
 ```python
-Selection("faces", ("boundaries::apply",), assume=("kind(west) == PERIODIC", "kind(east) == PERIODIC"))
+Selection(
+    "faces",
+    ("boundaries::apply",),
+    assume=("kind(west) == PERIODIC", "kind(east) == PERIODIC"),
+)
 ```
 
 Each procedure of the selection then gets a second version of its body with
@@ -1518,14 +1539,15 @@ occurrences and explain decisions; accesses in unchanged loop headers are exclud
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade "pip>=25.1"
-python -m pip install -r requirements.txt --group ./compiler/pyproject.toml:dev
+python -m pip install --group dev
 
 python -m pytest compiler/tests -n auto
 python -m ruff check compiler
 ```
 
-`compiler/tests/conftest.py` puts the repository on the import path, so the
-suite runs from any directory without `PYTHONPATH`. It needs no submodule.
+`pythonpath` in `pyproject.toml` puts the repository on the import path, so the
+suite runs from any directory of the repository without `PYTHONPATH`. It needs
+no submodule.
 The complete suite
 builds and runs CUDA programs; with
 `-n auto` (pytest-xdist) it takes several minutes on a workstation, and the

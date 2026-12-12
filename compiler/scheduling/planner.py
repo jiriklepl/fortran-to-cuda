@@ -38,14 +38,26 @@ def _coefficient(expression: Expr, iterator: Symbol) -> int | None:
         return 1
     if isinstance(expression, Unary) and expression.operator in {"+", "-"}:
         operand = _coefficient(expression.operand, iterator)
-        return None if operand is None else operand * (1 if expression.operator == "+" else -1)
+        return (
+            None
+            if operand is None
+            else operand * (1 if expression.operator == "+" else -1)
+        )
     if isinstance(expression, Binary):
         if expression.operator in {"+", "-"}:
-            left, right = _coefficient(expression.left, iterator), _coefficient(expression.right, iterator)
+            left, right = (
+                _coefficient(expression.left, iterator),
+                _coefficient(expression.right, iterator),
+            )
             if left is not None and right is not None:
-                return left + right if expression.operator == "+" else left - right
+                return (
+                    left + right if expression.operator == "+" else left - right
+                )
         if expression.operator == "*":
-            for constant, value in ((expression.left, expression.right), (expression.right, expression.left)):
+            for constant, value in (
+                (expression.left, expression.right),
+                (expression.right, expression.left),
+            ):
                 factor = constant_integer(constant)
                 coefficient = _coefficient(value, iterator)
                 if factor is not None and coefficient is not None:
@@ -61,10 +73,16 @@ def _coefficient(expression: Expr, iterator: Symbol) -> int | None:
 def _accesses(block: Block) -> Iterator[tuple[ArrayAccess, int]]:
     """Every array access of the block with its weight: a written element counts twice, a read one once."""
     for statement in walk_statements(block):
-        if isinstance(statement, Assignment) and isinstance(statement.target, ArrayAccess):
+        if isinstance(statement, Assignment) and isinstance(
+            statement.target, ArrayAccess
+        ):
             yield statement.target, 2
-        yield from ((node, 1) for expression in read_expressions(statement) for node in walk_expr(expression)
-                    if isinstance(node, ArrayAccess))
+        yield from (
+            (node, 1)
+            for expression in read_expressions(statement)
+            for node in walk_expr(expression)
+            if isinstance(node, ArrayAccess)
+        )
 
 
 def _axis_scores(region: ParallelRegion) -> tuple[tuple[int, ...], ...]:
@@ -76,8 +94,15 @@ def _axis_scores(region: ParallelRegion) -> tuple[tuple[int, ...], ...]:
         stride = constant_integer(loop.step_expression())
         if stride in {-1, 1}:
             for access, weight in accesses:
-                coefficients = tuple(_coefficient(index, loop.iterator) for index in access.indices)
-                varying = [index for index, coefficient in enumerate(coefficients) if coefficient != 0]
+                coefficients = tuple(
+                    _coefficient(index, loop.iterator)
+                    for index in access.indices
+                )
+                varying = [
+                    index
+                    for index, coefficient in enumerate(coefficients)
+                    if coefficient != 0
+                ]
                 if len(varying) == 1 and coefficients[varying[0]] in {-1, 1}:
                     score[varying[0]] += weight
         scores.append(tuple(score))
@@ -113,9 +138,14 @@ def _reaches(region: ParallelRegion) -> tuple[int, ...]:
     def span(expression: Expr, inner: Mapping[Symbol, _Span]) -> _Span | None:
         symbols = referenced_symbols(expression)
         form = affine_expression(
-            expression, {symbol: Affine.variable(value_name(symbol)) for symbol in symbols},
-            {symbol: Affine.variable(axes.get(symbol, f"s{symbol.id}")) for symbol in symbols
-             if symbol in axes or symbol in inner})
+            expression,
+            {symbol: Affine.variable(value_name(symbol)) for symbol in symbols},
+            {
+                symbol: Affine.variable(axes.get(symbol, f"s{symbol.id}"))
+                for symbol in symbols
+                if symbol in axes or symbol in inner
+            },
+        )
         if form is None:
             return None
         value = Affine(0, form.terms)
@@ -125,22 +155,39 @@ def _reaches(region: ParallelRegion) -> tuple[int, ...]:
             if coefficient not in {-1, 0, 1}:
                 return None
             if coefficient:
-                value = value.add(Affine(0, ((f"s{symbol.id}", -coefficient),))).add(Affine(0, counted.terms).scale(coefficient))
-                lowest += counted.lowest if coefficient > 0 else -counted.highest
-                highest += counted.highest if coefficient > 0 else -counted.lowest
+                value = value.add(
+                    Affine(0, ((f"s{symbol.id}", -coefficient),))
+                ).add(Affine(0, counted.terms).scale(coefficient))
+                lowest += (
+                    counted.lowest if coefficient > 0 else -counted.highest
+                )
+                highest += (
+                    counted.highest if coefficient > 0 else -counted.lowest
+                )
         return _Span(value.terms, lowest, highest)
 
     def note(expression: Expr, inner: Mapping[Symbol, _Span]) -> None:
         for node in walk_expr(expression):
-            for dimension, index in enumerate(node.indices if isinstance(node, ArrayAccess) else ()):
+            for dimension, index in enumerate(
+                node.indices if isinstance(node, ArrayAccess) else ()
+            ):
                 value = span(index, inner)
-                for name, coefficient in (value.terms if value is not None else ()):
+                for name, coefficient in (
+                    value.terms if value is not None else ()
+                ):
                     if name in axes.values() and coefficient in {-1, 1}:
                         assert value is not None
-                        rest = tuple(term for term in value.terms if term[0] != name)
-                        ends = found.setdefault((node.symbol, dimension, name, coefficient, rest),
-                                                [value.lowest, value.highest])
-                        ends[0], ends[1] = min(ends[0], value.lowest), max(ends[1], value.highest)
+                        rest = tuple(
+                            term for term in value.terms if term[0] != name
+                        )
+                        ends = found.setdefault(
+                            (node.symbol, dimension, name, coefficient, rest),
+                            [value.lowest, value.highest],
+                        )
+                        ends[0], ends[1] = (
+                            min(ends[0], value.lowest),
+                            max(ends[1], value.highest),
+                        )
 
     def visit(block: Block, inner: Mapping[Symbol, _Span]) -> None:
         for statement in block.statements:
@@ -154,21 +201,41 @@ def _reaches(region: ParallelRegion) -> tuple[int, ...]:
             elif isinstance(statement, Loop):
                 for expression in statement.header_expressions():
                     note(expression, inner)
-                first, last = span(statement.lower, inner), span(statement.upper, inner)
+                first, last = (
+                    span(statement.lower, inner),
+                    span(statement.upper, inner),
+                )
                 counted = dict(inner)
                 counted.pop(statement.iterator, None)
                 # A loop inside the iteration that counts by one between bounds that differ by a number.
-                if first is not None and last is not None and first.terms == last.terms \
-                        and constant_integer(statement.step_expression()) == 1:
-                    counted[statement.iterator] = _Span(first.terms, first.lowest, last.highest)
+                if (
+                    first is not None
+                    and last is not None
+                    and first.terms == last.terms
+                    and constant_integer(statement.step_expression()) == 1
+                ):
+                    counted[statement.iterator] = _Span(
+                        first.terms, first.lowest, last.highest
+                    )
                 visit(statement.body, counted)
 
     visit(region.body, {})
-    return tuple(max((ends[1] - ends[0] for key, ends in found.items() if key[2] == name), default=0)
-                 for name in axes.values())
+    return tuple(
+        max(
+            (
+                ends[1] - ends[0]
+                for key, ends in found.items()
+                if key[2] == name
+            ),
+            default=0,
+        )
+        for name in axes.values()
+    )
 
 
-def schedule_plan(plan: ExecutionPlan, *, options: CompilerOptions) -> ExecutionPlan:
+def schedule_plan(
+    plan: ExecutionPlan, *, options: CompilerOptions
+) -> ExecutionPlan:
     """Attach schedules without changing source loops or their bound evaluation order.
 
     The loop that walks the arrays along their first dimension runs fastest,
@@ -180,16 +247,30 @@ def schedule_plan(plan: ExecutionPlan, *, options: CompilerOptions) -> Execution
     the arrays in the order of the dimensions, more than stay at hand, and a
     few lines in this one.
     """
+
     def schedule(region: ParallelRegion) -> tuple[ParallelRegion, tuple[str]]:
         scores = _axis_scores(region)
         reaches = _reaches(region)
         axes = tuple(reversed(range(len(region.loops))))
         if options.resolved_schedule == "auto":
-            axes = tuple(sorted(axes, key=lambda axis: (scores[axis], axis), reverse=True))
-            axes = (*axes[:1], *sorted(axes[1:], key=lambda axis: max(reaches[axis], _COMPACT_REACH), reverse=True))
+            axes = tuple(
+                sorted(
+                    axes, key=lambda axis: (scores[axis], axis), reverse=True
+                )
+            )
+            axes = (
+                *axes[:1],
+                *sorted(
+                    axes[1:],
+                    key=lambda axis: max(reaches[axis], _COMPACT_REACH),
+                    reverse=True,
+                ),
+            )
         order = ",".join(region.loops[axis].iterator.name for axis in axes)
-        report = (f"region {region.id}: {options.resolved_schedule} schedule fastest-first [{order}], "
-                  f"locality scores={scores}, reaches={reaches}, tiles=none")
+        report = (
+            f"region {region.id}: {options.resolved_schedule} schedule fastest-first [{order}], "
+            f"locality scores={scores}, reaches={reaches}, tiles=none"
+        )
         return replace(region, schedule=RegionSchedule(axes)), (report,)
 
     return plan.map_regions(schedule)

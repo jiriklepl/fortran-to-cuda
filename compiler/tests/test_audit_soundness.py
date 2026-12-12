@@ -14,14 +14,30 @@ from compiler.emission.common.c_family import render_expression
 from compiler.emission.cuda.scoped import generate_scoped
 from compiler.frontend import lower_file
 from compiler.frontend.call_bindings import resolve_original_call
-from compiler.frontend.component_bindings import register_associates, source_scope_for
+from compiler.frontend.component_bindings import (
+    register_associates,
+    source_scope_for,
+)
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import parse_fortran
-from compiler.ir import Assignment, CompilationError, Literal, Reference, ScalarType, Unary, format_ir
+from compiler.ir import (
+    Assignment,
+    CompilationError,
+    Literal,
+    Reference,
+    ScalarType,
+    Unary,
+    format_ir,
+)
 from compiler.offload.analysis import _unit_footprints
 from compiler.offload.config import OffloadConfig
 from compiler.resident.array_statements import lower_array_statements
-from compiler.resident.build import Executable, ObjectLibrary, cmake_lists, cmake_path
+from compiler.resident.build import (
+    Executable,
+    ObjectLibrary,
+    cmake_lists,
+    cmake_path,
+)
 from compiler.resident.editing import renamed_lines
 from compiler.resident.helpers import _element_pointer, _select_case
 from compiler.resident.inlining import inline_calls
@@ -92,7 +108,9 @@ end module
         build_execution_plan(fn)
 
 
-def test_out_of_range_isl_constraint_does_not_emit_overflowing_literal(tmp_path: Path):
+def test_out_of_range_isl_constraint_does_not_emit_overflowing_literal(
+    tmp_path: Path,
+):
     fn = _lower(
         tmp_path,
         """module m
@@ -112,7 +130,9 @@ end module
         build_execution_plan(fn)
 
 
-def test_shifted_origin_fusion_skips_when_bound_scalar_is_written_in_body(tmp_path: Path):
+def test_shifted_origin_fusion_skips_when_bound_scalar_is_written_in_body(
+    tmp_path: Path,
+):
     fn = _lower(
         tmp_path,
         """module m
@@ -139,7 +159,9 @@ end module
 # --- 2. Frontend lowering, source_effects & component_bindings ---
 
 
-def test_pure_copy_back_goes_to_the_element_passed_when_the_call_changes_its_subscript(tmp_path: Path):
+def test_pure_copy_back_goes_to_the_element_passed_when_the_call_changes_its_subscript(
+    tmp_path: Path,
+):
     fn = _lower(
         tmp_path,
         """module m
@@ -165,7 +187,9 @@ end module
     assert re.search(rf"fort_v\d+_a\({taken.group(1)}\) = ", ir)
 
 
-def test_lhs_vector_section_snapshots_self_referencing_subscripts(tmp_path: Path):
+def test_lhs_vector_section_snapshots_self_referencing_subscripts(
+    tmp_path: Path,
+):
     fn = _lower(
         tmp_path,
         """module m
@@ -178,12 +202,21 @@ end module
 """,
     )
     assigns = [s for s in fn.body.statements if isinstance(s, Assignment)]
-    idx_snaps = [s for s in assigns if isinstance(s.target, Reference) and s.target.symbol.name.startswith("fort_idx")]
+    idx_snaps = [
+        s
+        for s in assigns
+        if isinstance(s.target, Reference)
+        and s.target.symbol.name.startswith("fort_idx")
+    ]
     assert len(idx_snaps) == 1
 
 
-def test_pure_cannot_call_nonpure_and_inferred_intent_cannot_write_intent_in(tmp_path: Path):
-    with pytest.raises(CompilationError, match="PURE procedure cannot call non-pure"):
+def test_pure_cannot_call_nonpure_and_inferred_intent_cannot_write_intent_in(
+    tmp_path: Path,
+):
+    with pytest.raises(
+        CompilationError, match="PURE procedure cannot call non-pure"
+    ):
         _lower(
             tmp_path,
             """module m
@@ -225,7 +258,9 @@ end module
 
 
 def test_positional_after_keyword_argument_rejected(tmp_path: Path):
-    with pytest.raises(CompilationError, match="positional argument cannot follow keyword"):
+    with pytest.raises(
+        CompilationError, match="positional argument cannot follow keyword"
+    ):
         _lower(
             tmp_path,
             """module m
@@ -286,14 +321,18 @@ end module
     # Inside the unsupported ASSOCIATE block the alias names nothing: not the enclosing scope's x.
     assert routine.execution is not None
     assoc = routine.execution.content[0]
-    inner_assign = next(c for c in assoc.content if type(c).__name__ == "Assignment_Stmt")
+    inner_assign = next(
+        c for c in assoc.content if type(c).__name__ == "Assignment_Stmt"
+    )
     inner = source_scope_for(se, inner_assign, None)
     assert inner is not None
     assert se._binding(inner, "x") is None
     assert se._binding(inner, "y") is se._binding(routine.scope, "y")
 
 
-def test_an_unsupported_associate_alias_hides_a_procedure_of_its_name(tmp_path: Path):
+def test_an_unsupported_associate_alias_hides_a_procedure_of_its_name(
+    tmp_path: Path,
+):
     p = tmp_path / "assoc.f90"
     p.write_text(
         """module m
@@ -322,7 +361,9 @@ end module
     assert se._candidates(routine.scope, "take") == ["m::take"]
 
 
-def test_an_associate_alias_of_a_component_is_refused_as_a_call_actual(tmp_path: Path):
+def test_an_associate_alias_of_a_component_is_refused_as_a_call_actual(
+    tmp_path: Path,
+):
     """An alias is no declared binding: the component's alias is refused like the variable's, not with a crash."""
     p = tmp_path / "assoc.f90"
     p.write_text(
@@ -355,7 +396,9 @@ end module
             resolve_original_call(se, scope, call)
 
 
-def test_a_kind_parameter_is_the_one_of_the_nearest_scope_that_declares_it(tmp_path: Path):
+def test_a_kind_parameter_is_the_one_of_the_nearest_scope_that_declares_it(
+    tmp_path: Path,
+):
     # The host procedure's n hides the module's for its internal procedure.
     source = tmp_path / "m.f90"
     source.write_text("""module m
@@ -372,11 +415,16 @@ end subroutine
 end module
 """)
     analysis = SourceEffects([source])
-    inner = analysis.routines.get("m::s::inner") or analysis.numerical_helpers["m::s::inner"]
+    inner = (
+        analysis.routines.get("m::s::inner")
+        or analysis.numerical_helpers["m::s::inner"]
+    )
     assert inner.scope.bindings["y"].kind == 8
 
 
-def test_a_name_that_begins_like_an_ieee_name_is_still_the_modules_own(tmp_path: Path):
+def test_a_name_that_begins_like_an_ieee_name_is_still_the_modules_own(
+    tmp_path: Path,
+):
     source = tmp_path / "m.f90"
     source.write_text("""module m
 use ieee_arithmetic
@@ -394,17 +442,26 @@ end module
     scope = analysis.routines["m::s"].scope
     assert analysis._binding(scope, "ieee_scale").root == "m::ieee_scale"
     assert analysis._candidates(scope, "ieee_helper") == ["m::ieee_helper"]
-    assert analysis._candidates(scope, "ieee_is_nan")[0].endswith("ieee_arithmetic::ieee_is_nan")
+    assert analysis._candidates(scope, "ieee_is_nan")[0].endswith(
+        "ieee_arithmetic::ieee_is_nan"
+    )
 
 
-def test_the_rank_of_a_component_is_the_number_of_its_dimensions(tmp_path: Path):
+def test_the_rank_of_a_component_is_the_number_of_its_dimensions(
+    tmp_path: Path,
+):
     from compiler.frontend.component_bindings import member_of
 
     source = tmp_path / "m.f90"
-    source.write_text("module m\ntype t\n  real :: w(max(2,3))\n  real, dimension(2, 3) :: v\n"
-                      "  real, allocatable :: a(:,:,:)\n  real :: s\nend type\nend module\n")
+    source.write_text(
+        "module m\ntype t\n  real :: w(max(2,3))\n  real, dimension(2, 3) :: v\n"
+        "  real, allocatable :: a(:,:,:)\n  real :: s\nend type\nend module\n"
+    )
     analysis = SourceEffects([source])
-    assert [member_of(analysis, analysis.modules["m"], "type(t)", name)[2] for name in "wvas"] == [1, 2, 3, 0]
+    assert [
+        member_of(analysis, analysis.modules["m"], "type(t)", name)[2]
+        for name in "wvas"
+    ] == [1, 2, 3, 0]
 
 
 # --- 3. Resident passes & scopes ---
@@ -424,7 +481,7 @@ contains
 end module
 """
     out = specialize(src, ["m::s"], ("flag == 1",), {})
-    then_part = out[out.index("if ((flag == 1)) then"):out.index("else\n")]
+    then_part = out[out.index("if ((flag == 1)) then") : out.index("else\n")]
     assert then_part.count("x = x + 1.0") == 1
     assert then_part.count("x = x + 2.0; x = x + 3.0") == 1
     assert "if (flag == 1) then ! comment on if" not in then_part
@@ -451,7 +508,9 @@ end module
 """
     constants = integer_parameters([src])
     out = specialize(src, ["m2::step"], ("flag == 1",), constants)
-    then_part = out[out.index("if ((flag == 1)) then"):out.index("\n    else\n")]
+    then_part = out[
+        out.index("if ((flag == 1)) then") : out.index("\n    else\n")
+    ]
     assert "if (mode == 1) then" in then_part
     assert "x = 2.0" in then_part
 
@@ -479,9 +538,14 @@ end module
 
 def test_renamed_lines_renames_names_next_to_dotted_operators_and_keeps_numbers():
     # A name touches an operator written without spaces; an exponent and a kind are parts of their numbers.
-    lines = ["  if (n.eq.1.and.k.lt.n) x = 1.e+5 * e + 2.5d-3 + 1_k\n", "  if (k.and..not.n) n = s%n\n"]
+    lines = [
+        "  if (n.eq.1.and.k.lt.n) x = 1.e+5 * e + 2.5d-3 + 1_k\n",
+        "  if (k.and..not.n) n = s%n\n",
+    ]
     assert renamed_lines(lines, {"n": "nx", "k": "kk", "e": "ee"}) == [
-        "  if (nx.eq.1.and.kk.lt.nx) x = 1.e+5 * ee + 2.5d-3 + 1_k\n", "  if (kk.and..not.nx) nx = s%n\n"]
+        "  if (nx.eq.1.and.kk.lt.nx) x = 1.e+5 * ee + 2.5d-3 + 1_k\n",
+        "  if (kk.and..not.nx) nx = s%n\n",
+    ]
 
 
 def test_an_inlined_callee_reads_its_argument_where_it_compares_without_spaces():
@@ -635,7 +699,9 @@ def test_c_family_unary_negative_literal_parenthesized():
     assert rendered == "(-(-5))"
 
 
-def test_scoped_entry_fixes_cpu_worker_invariants_exact_false_and_wide_assumptions(tmp_path: Path):
+def test_scoped_entry_fixes_cpu_worker_invariants_exact_false_and_wide_assumptions(
+    tmp_path: Path,
+):
     # 1) Guarded stencil inside If (exact=False) clamps/falls back rather than rejecting with FORT_SCOPE_ARGUMENT.
     fn_guard = _lower(
         tmp_path,
@@ -700,11 +766,15 @@ end module
 """,
     )
     plan_abs = build_execution_plan(fn_abs)
-    unit_abs = _unit_footprints(plan_abs.regions[0], frozenset(fn_abs.parameters))
+    unit_abs = _unit_footprints(
+        plan_abs.regions[0], frozenset(fn_abs.parameters)
+    )
     assert unit_abs.footprints[0].full_write is True
 
 
-def test_cmake_lists_quotes_source_options_and_keeps_single_file_links(tmp_path: Path):
+def test_cmake_lists_quotes_source_options_and_keeps_single_file_links(
+    tmp_path: Path,
+):
     src = tmp_path / "main.f90"
     src.write_text("program p\nend program\n")
     text = cmake_lists(
@@ -715,7 +785,10 @@ def test_cmake_lists_quotes_source_options_and_keeps_single_file_links(tmp_path:
         source_options={src: ("-O0", "-fno-fast-math")},
     )
     assert 'COMPILE_OPTIONS "-O0;-fno-fast-math"' in text
-    assert "target_link_libraries(app PRIVATE OpenMP::OpenMP_Fortran mylib)" in text
+    assert (
+        "target_link_libraries(app PRIVATE OpenMP::OpenMP_Fortran mylib)"
+        in text
+    )
     assert "target_include_directories(app PRIVATE" in text
     with pytest.raises(ValueError, match="Unsupported CMake path"):
         cmake_path(Path("/tmp/bad\\path"))
@@ -748,15 +821,24 @@ contains
 end module
 """
     out = specialize(src, ["m::s"], ("flag == 1",), {})
-    version = out[out.index("if ((flag == 1)) then"):out.index("\n    else\n")]
+    version = out[
+        out.index("if ((flag == 1)) then") : out.index("\n    else\n")
+    ]
     # The second statement of a line in a loop, the comment after a folded END IF and the last line of a
     # continued statement are written with what they belong to, once.
     assert version.count("x = x + 2.0; y = y * 3.0") == 1
     assert "end if" not in version
     assert version.count("1.0 ! continued") == 1
     with pytest.raises(ValueError, match="shares a line"):
-        specialize(src.replace("    if (flag == 1) then\n      x = x + 1.0\n", "    if (flag == 1) then; x = x + 1.0\n"),
-                   ["m::s"], ("flag == 1",), {})
+        specialize(
+            src.replace(
+                "    if (flag == 1) then\n      x = x + 1.0\n",
+                "    if (flag == 1) then; x = x + 1.0\n",
+            ),
+            ["m::s"],
+            ("flag == 1",),
+            {},
+        )
 
 
 def test_select_case_writes_a_continued_statement_once_and_leaves_a_case_that_shares_its_line():
@@ -775,10 +857,20 @@ contains
   end subroutine
 end module
 """
-    _first, _last, out = _select_case(next(procedures_of(parse_fortran(src))), src.splitlines(keepends=True))
+    _first, _last, out = _select_case(
+        next(procedures_of(parse_fortran(src))), src.splitlines(keepends=True)
+    )
     assert "".join(out).count("1.0 ! continued") == 1
-    shared = src.replace("    case (1)\n      x = x + &\n", "    case (1); x = x + &\n")
-    assert _select_case(next(procedures_of(parse_fortran(shared))), shared.splitlines(keepends=True)) is None
+    shared = src.replace(
+        "    case (1)\n      x = x + &\n", "    case (1); x = x + &\n"
+    )
+    assert (
+        _select_case(
+            next(procedures_of(parse_fortran(shared))),
+            shared.splitlines(keepends=True),
+        )
+        is None
+    )
 
 
 def test_specialize_does_not_fold_a_host_variable_that_shadows_a_parameter():
@@ -797,7 +889,10 @@ contains
 end module
 """
     out = specialize(src, ["m2::step"], ("flag == 1",), {"mode": 1})
-    assert "if (mode == 1) then" in out[out.index("if ((flag == 1)) then"):out.index("\n    else\n")]
+    assert (
+        "if (mode == 1) then"
+        in out[out.index("if ((flag == 1)) then") : out.index("\n    else\n")]
+    )
 
 
 def test_inlining_keeps_an_integer_local_whose_value_the_assignment_converts():
@@ -857,10 +952,18 @@ contains
   end function
 end module
 """
-    assert _element_pointer(next(procedures_of(parse_fortran(src))), src.splitlines(keepends=True)) is None
+    assert (
+        _element_pointer(
+            next(procedures_of(parse_fortran(src))),
+            src.splitlines(keepends=True),
+        )
+        is None
+    )
 
 
-def test_a_dummy_without_intent_that_only_reads_a_read_only_private_array_keeps_its_nest_parallel(tmp_path: Path):
+def test_a_dummy_without_intent_that_only_reads_a_read_only_private_array_keeps_its_nest_parallel(
+    tmp_path: Path,
+):
     source = """module m
 contains
   subroutine reader(x, y, j)
@@ -893,8 +996,12 @@ end module
     assert len(plan.regions) == 1
 
 
-def test_a_copied_element_goes_back_to_the_element_the_call_was_given(tmp_path: Path):
-    fn = _lower(tmp_path, """module m
+def test_a_copied_element_goes_back_to_the_element_the_call_was_given(
+    tmp_path: Path,
+):
+    fn = _lower(
+        tmp_path,
+        """module m
 contains
   pure subroutine set2(j, x)
     integer, intent(inout) :: j
@@ -908,7 +1015,8 @@ contains
     call set2(idx(1), a(idx(1)))
   end subroutine
 end module
-""")
+""",
+    )
     ir = format_ir(fn)
     # idx(1) goes back first; a's element is the one idx(1) selected before the call.
     taken = re.search(r"(fort_v\d+_fort_idx_\d+) = fort_v\d+_idx\(1\)", ir)
@@ -916,8 +1024,12 @@ end module
     assert re.search(rf"fort_v\d+_a\({taken.group(1)}\) = ", ir)
 
 
-def test_scoped_footprints_do_not_take_a_loop_variable_from_before_the_loop(tmp_path: Path):
-    fn = _lower(tmp_path, """module m
+def test_scoped_footprints_do_not_take_a_loop_variable_from_before_the_loop(
+    tmp_path: Path,
+):
+    fn = _lower(
+        tmp_path,
+        """module m
   integer, parameter :: knd = kind(1.0d0)
 contains
   subroutine k(a, b, n)
@@ -932,13 +1044,20 @@ contains
     end do
   end subroutine
 end module
-""")
-    entry = generate_scoped(fn, build_execution_plan(fn), OffloadConfig(), "common.cuh")
+""",
+    )
+    entry = generate_scoped(
+        fn, build_execution_plan(fn), OffloadConfig(), "common.cuh"
+    )
     # The region reads and writes elements 1 to n, not the element i = 3 the host left.
-    assert not re.search(r"offload::index\(offload::Wide\(fort_v\d+_i\)", entry.cuda)
+    assert not re.search(
+        r"offload::index\(offload::Wide\(fort_v\d+_i\)", entry.cuda
+    )
 
 
-def test_a_nest_inside_an_unsupported_associate_is_not_exported_as_the_dummy_it_shadows(tmp_path: Path):
+def test_a_nest_inside_an_unsupported_associate_is_not_exported_as_the_dummy_it_shadows(
+    tmp_path: Path,
+):
     source = tmp_path / "assoc.f90"
     source.write_text("""module m
 contains
@@ -960,8 +1079,9 @@ end module
     assert len(exported["rejected"]) == 1
 
 
-
-def test_a_subscript_divided_by_a_literal_is_one_value_the_entry_checks(tmp_path: Path):
+def test_a_subscript_divided_by_a_literal_is_one_value_the_entry_checks(
+    tmp_path: Path,
+):
     source = """module m
 contains
   subroutine k(a, n, m)
@@ -977,18 +1097,25 @@ end module
     # m / 2 cannot trap: the nest is independent where it reads no element it writes, and checks that.
     fn = _lower(tmp_path, source)
     plan = build_execution_plan(fn)
-    region, = plan.regions
+    (region,) = plan.regions
     assert region.assumptions
     # The entry checks it in 64-bit arithmetic, with the division Fortran's.
-    condition = next(line for line in generate_scoped(fn, plan, OffloadConfig(), "common.cuh").cuda.splitlines()
-                     if "return FORT_SCOPE_DECLINED;" in line and "if (!" in line)
+    condition = next(
+        line
+        for line in generate_scoped(
+            fn, plan, OffloadConfig(), "common.cuh"
+        ).cuda.splitlines()
+        if "return FORT_SCOPE_DECLINED;" in line and "if (!" in line
+    )
     assert re.search(r"static_cast<long long>\(fort_v\d+_m\) / 2LL", condition)
     # A divisor that may be zero stays a value the analysis does not know.
     with pytest.raises(ParallelizationError):
         build_execution_plan(_lower(tmp_path, source.replace("m / 2", "2 / m")))
 
 
-def test_a_call_that_may_change_a_component_array_is_a_host_write_of_it(tmp_path: Path):
+def test_a_call_that_may_change_a_component_array_is_a_host_write_of_it(
+    tmp_path: Path,
+):
     source = tmp_path / "flows.f90"
     source.write_text("""module flows
 type state
@@ -1013,12 +1140,19 @@ subroutine step()
 end subroutine
 end module
 """)
-    exported = export_resident_entries([source], ["flows::step"], tmp_path / "out")
+    exported = export_resident_entries(
+        [source], ["flows::step"], tmp_path / "out"
+    )
     assert len(exported["entries"]) == 2
-    call, = (item for item in exported["host_statements"] if item["kind"] == "Call_Stmt")
+    (call,) = (
+        item
+        for item in exported["host_statements"]
+        if item["kind"] == "Call_Stmt"
+    )
     # fill does not take its argument INTENT(IN): the device copy of flow%u must not outlive the call.
-    assert [(row["name"], row["access"]) for row in call["arrays"]] == [("flow%u", "write")]
-
+    assert [(row["name"], row["access"]) for row in call["arrays"]] == [
+        ("flow%u", "write")
+    ]
 
 
 def test_a_character_length_is_no_kind(tmp_path: Path):
@@ -1040,15 +1174,27 @@ end subroutine
 end module
 """)
     bindings = SourceEffects([source]).routines["m::s"].scope.bindings
-    assert {name: (bindings[name].dtype, bindings[name].kind) for name in ("label", "name", "short", "both", "z")} \
-        == {"label": ("character", 1), "name": ("character", 1), "short": ("character", 1),
-            "both": ("character", 1), "z": ("complex", 8)}
+    assert {
+        name: (bindings[name].dtype, bindings[name].kind)
+        for name in ("label", "name", "short", "both", "z")
+    } == {
+        "label": ("character", 1),
+        "name": ("character", 1),
+        "short": ("character", 1),
+        "both": ("character", 1),
+        "z": ("complex", 8),
+    }
 
 
-def test_a_long_procedure_exports_its_nests_whichever_comes_first(tmp_path: Path):
+def test_a_long_procedure_exports_its_nests_whichever_comes_first(
+    tmp_path: Path,
+):
     # What precedes and follows each nest is looked at once for the procedure; the first nest is not the one
     # that pays for the whole of it, and no answer depends on which nest is looked at first.
-    filler = "\n".join("s = s + " + " + ".join(f"b({(k * 7 + j) % 50 + 1})" for j in range(30)) for k in range(400))
+    filler = "\n".join(
+        "s = s + " + " + ".join(f"b({(k * 7 + j) % 50 + 1})" for j in range(30))
+        for k in range(400)
+    )
     source = tmp_path / "big.f90"
     source.write_text(f"""module big
 contains
@@ -1066,12 +1212,16 @@ end do
 end subroutine
 end module
 """)
-    exported = export_resident_entries([source], ["big::work"], tmp_path / "exported")
+    exported = export_resident_entries(
+        [source], ["big::work"], tmp_path / "exported"
+    )
     assert exported["rejected"] == []
     assert [entry["first_line"] for entry in exported["entries"]] == [7, 410]
 
 
-def test_a_dummy_procedure_stands_for_what_every_call_hands_it_under_any_name(tmp_path: Path):
+def test_a_dummy_procedure_stands_for_what_every_call_hands_it_under_any_name(
+    tmp_path: Path,
+):
     from compiler.scopes.resident_calls import given_procedures
     from compiler.scopes.resident_facts import ExportFacts
 
@@ -1103,5 +1253,9 @@ end module
 """)
     analysis = SourceEffects([source])
     # The call under the name a USE gives the procedure hands it touch_b.
-    assert given_procedures(ExportFacts(analysis), analysis.routines["work::apply"], "f") == (
-        "work::touch_a", "work::touch_b")
+    assert given_procedures(
+        ExportFacts(analysis), analysis.routines["work::apply"], "f"
+    ) == (
+        "work::touch_a",
+        "work::touch_b",
+    )

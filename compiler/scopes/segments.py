@@ -27,8 +27,14 @@ _OPENMP = "!$omp"
 # The constructs whose statements are gone into, by what goes into them: the check that a selection takes OpenMP
 # groups whole, and the search for what stands beside, before and after a selection.
 GROUP_CONSTRUCTS = frozenset({"If_Construct", "Associate_Construct"})
-SEQUENCE_CONSTRUCTS = frozenset({"If_Construct", "Associate_Construct", "Block_Construct",
-                                 "Block_Nonlabel_Do_Construct"})
+SEQUENCE_CONSTRUCTS = frozenset(
+    {
+        "If_Construct",
+        "Associate_Construct",
+        "Block_Construct",
+        "Block_Nonlabel_Do_Construct",
+    }
+)
 # The statements that open the branches of an IF construct, and those with the one that ends it.
 IF_BRANCHES = frozenset({"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt"})
 IF_PARTS = IF_BRANCHES | {"End_If_Stmt"}
@@ -49,11 +55,23 @@ def fortran_lines(lines: Iterable[str]) -> list[str]:
             boundary: int | None = None
             for index, character in enumerate(line[:_LINE_LENGTH]):
                 if character in {"'", '"'}:
-                    quote = None if quote == character else character if quote is None else quote
-                elif quote is None and character in {" ", ","} and index > _UNBROKEN:
+                    quote = (
+                        None
+                        if quote == character
+                        else character
+                        if quote is None
+                        else quote
+                    )
+                elif (
+                    quote is None
+                    and character in {" ", ","}
+                    and index > _UNBROKEN
+                ):
                     boundary = index + (character == ",")
             if boundary is None:
-                raise CompilationError("structured source has an overlong indivisible token")
+                raise CompilationError(
+                    "structured source has an overlong indivisible token"
+                )
             result.append(line[:boundary].rstrip() + " &")
             line = "  & " + line[boundary:].lstrip()
         result.append(line)
@@ -65,12 +83,16 @@ def directive(node: Group) -> str | None:
     if kind_of(node) != "Comment":
         return None
     text = str(node).lstrip().lower()
-    return text[len(_OPENMP):].strip() if text.startswith(_OPENMP) else None
+    return text[len(_OPENMP) :].strip() if text.startswith(_OPENMP) else None
 
 
 # A ``!$fort`` line of the compiler's: a residency directive, or what the preparation keeps of an OpenMP directive.
-FORT_LINE = re.compile(r"^(?P<indent>[ \t]*)!\$fort\b[ \t]*(?P<body>.*?)[ \t]*$", re.IGNORECASE)
-REDUCTION_LINE = re.compile(r"^[ \t]*!\$fort[ \t]+reduction\b(?P<body>.*?)[ \t]*$", re.IGNORECASE)
+FORT_LINE = re.compile(
+    r"^(?P<indent>[ \t]*)!\$fort\b[ \t]*(?P<body>.*?)[ \t]*$", re.IGNORECASE
+)
+REDUCTION_LINE = re.compile(
+    r"^[ \t]*!\$fort[ \t]+reduction\b(?P<body>.*?)[ \t]*$", re.IGNORECASE
+)
 _CLAUSE = re.compile(r"\b(reduction|private)\s*\(([^()]*)\)", re.IGNORECASE)
 PRIVATE_MARKER = re.compile(r"!\$fort\s+private\s*\(([^)]*)\)", re.IGNORECASE)
 
@@ -81,7 +103,9 @@ def parse_license(text: str) -> tuple[dict[str, str], set[str]]:
     private: set[str] = set()
     for clause, body in _CLAUSE.findall(text):
         if clause.lower() == "private":
-            private.update(name.strip().lower() for name in body.split(",") if name.strip())
+            private.update(
+                name.strip().lower() for name in body.split(",") if name.strip()
+            )
             continue
         operator, _, names = body.partition(":")
         for name in names.split(","):
@@ -98,7 +122,10 @@ def license_line(text: str) -> str | None:
     grouped: dict[str, list[str]] = {}
     for name, operator in operators.items():
         grouped.setdefault(operator, []).append(name)
-    line = "!$fort " + " ".join(f"reduction({operator}: {', '.join(names)})" for operator, names in grouped.items())
+    line = "!$fort " + " ".join(
+        f"reduction({operator}: {', '.join(names)})"
+        for operator, names in grouped.items()
+    )
     return line + (f" private({', '.join(sorted(private))})" if private else "")
 
 
@@ -118,7 +145,12 @@ def private_marker(names: Iterable[str], collapse: int = 1) -> str:
     iterations of that many loops, this one and the ones directly inside it,
     are one set that the directive let run in any order.
     """
-    return "!$fort private(" + ", ".join(sorted(names)) + ")" + (f" collapse({collapse})" if collapse > 1 else "")
+    return (
+        "!$fort private("
+        + ", ".join(sorted(names))
+        + ")"
+        + (f" collapse({collapse})" if collapse > 1 else "")
+    )
 
 
 def collapsed_loops(text: str) -> int:
@@ -126,26 +158,38 @@ def collapsed_loops(text: str) -> int:
     match = PRIVATE_MARKER.search(text)
     if match is None:
         return 0
-    stated = _COLLAPSE.match(text[match.end():].lstrip())
+    stated = _COLLAPSE.match(text[match.end() :].lstrip())
     return int(stated.group(1)) if stated else 1
 
 
 def private_names(text: str) -> set[str]:
     """The names of the ``!$fort private`` comment in ``text``; empty if it has none."""
     match = PRIVATE_MARKER.search(text)
-    return {name.strip().lower() for name in match.group(1).split(",") if name.strip()} if match else set()
+    return (
+        {
+            name.strip().lower()
+            for name in match.group(1).split(",")
+            if name.strip()
+        }
+        if match
+        else set()
+    )
 
 
 # The comment that ends a DO statement for an OpenMP PARALLEL DO that promised that the iterations of that many
 # loops, this one and the ones directly inside it, are independent of each other.
-INDEPENDENT_MARKER = re.compile(r"!\$fort\s+independent\s*\(\s*(\d+)\s*\)", re.IGNORECASE)
+INDEPENDENT_MARKER = re.compile(
+    r"!\$fort\s+independent\s*\(\s*(\d+)\s*\)", re.IGNORECASE
+)
 
 
 def is_residency_directive(node: Base) -> bool:
     """A ``!$fort`` line other than those a loop's OpenMP directive left, ``private`` and ``independent``, which
     say nothing of residency."""
     text = str(node).lstrip().lower()
-    return text.startswith("!$fort") and not re.match(r"!\$fort\s+(?:private|independent)\b", text)
+    return text.startswith("!$fort") and not re.match(
+        r"!\$fort\s+(?:private|independent)\b", text
+    )
 
 
 def grouped_nodes(nodes: Sequence[Base]) -> list[Group]:
@@ -164,30 +208,49 @@ def grouped_nodes(nodes: Sequence[Base]) -> list[Group]:
             ending = "end parallel do" if combined else "end parallel"
             if combined:
                 loop = index + 1
-                while loop < len(nodes) and kind_of(nodes[loop]) == "Comment" and directive(nodes[loop]) is None:
+                while (
+                    loop < len(nodes)
+                    and kind_of(nodes[loop]) == "Comment"
+                    and directive(nodes[loop]) is None
+                ):
                     loop += 1
-                if loop >= len(nodes) or kind_of(nodes[loop]) != "Block_Nonlabel_Do_Construct":
-                    raise CompilationError("combined PARALLEL DO requires its original associated loop")
+                if (
+                    loop >= len(nodes)
+                    or kind_of(nodes[loop]) != "Block_Nonlabel_Do_Construct"
+                ):
+                    raise CompilationError(
+                        "combined PARALLEL DO requires its original associated loop"
+                    )
                 end = loop + 1
-                while end < len(nodes) and kind_of(nodes[end]) == "Comment" and directive(nodes[end]) is None:
+                while (
+                    end < len(nodes)
+                    and kind_of(nodes[end]) == "Comment"
+                    and directive(nodes[end]) is None
+                ):
                     end += 1
                 if end < len(nodes) and directive(nodes[end]) == ending:
-                    result.append(tuple(nodes[index:end + 1]))
+                    result.append(tuple(nodes[index : end + 1]))
                     index = end + 1
                 else:
-                    if end < len(nodes) and (directive(nodes[end]) or "").startswith("end parallel"):
-                        raise CompilationError("combined PARALLEL DO has a mismatched original join")
+                    if end < len(nodes) and (
+                        directive(nodes[end]) or ""
+                    ).startswith("end parallel"):
+                        raise CompilationError(
+                            "combined PARALLEL DO has a mismatched original join"
+                        )
                     # Fortran's END PARALLEL DO is optional. The complete DO
                     # itself supplies the join; never absorb following work.
-                    result.append(tuple(nodes[index:loop + 1]))
+                    result.append(tuple(nodes[index : loop + 1]))
                     index = loop + 1
                 continue
             end = index + 1
             while end < len(nodes) and directive(nodes[end]) != ending:
                 end += 1
             if end == len(nodes):
-                raise CompilationError("native PARALLEL group has no proven join")
-            result.append(tuple(nodes[index:end + 1]))
+                raise CompilationError(
+                    "native PARALLEL group has no proven join"
+                )
+            result.append(tuple(nodes[index : end + 1]))
             index = end + 1
         else:
             result.append(nodes[index])
@@ -197,24 +260,45 @@ def grouped_nodes(nodes: Sequence[Base]) -> list[Group]:
 
 def loop_body(loop: Base, *, comments: bool = False) -> list[Base]:
     """The statements and constructs of the body of a DO construct, and with ``comments`` its comments."""
-    return [child for child in children_of(loop)
-            if kind_of(child) not in _LOOP_FRAME and (comments or kind_of(child) != "Comment")]
+    return [
+        child
+        for child in children_of(loop)
+        if kind_of(child) not in _LOOP_FRAME
+        and (comments or kind_of(child) != "Comment")
+    ]
 
 
 def loop_iterator(node: Base) -> tuple[str, tuple[Base, ...]]:
     """The variable of a counted DO construct, and its bounds with the step where it has one."""
-    header = next((item for item in children_of(node) if kind_of(item) == "Nonlabel_Do_Stmt"), None)
+    header = next(
+        (
+            item
+            for item in children_of(node)
+            if kind_of(item) == "Nonlabel_Do_Stmt"
+        ),
+        None,
+    )
     control = header.items[1] if header is not None else None
-    counted = control.items[1] if control is not None and kind_of(control) == "Loop_Control" else None
+    counted = (
+        control.items[1]
+        if control is not None and kind_of(control) == "Loop_Control"
+        else None
+    )
     if not counted or len(counted) != 2 or kind_of(counted[0]) != "Name":
-        raise CompilationError("inline numerical regions require counted DO loops")
+        raise CompilationError(
+            "inline numerical regions require counted DO loops"
+        )
     return str(counted[0]).lower(), tuple(counted[1])
 
 
 def statement_span(node: Base) -> tuple[int, int]:
-    items = [line for item in walk(node) if (line := getattr(item, "item", None))]
+    items = [
+        line for item in walk(node) if (line := getattr(item, "item", None))
+    ]
     if not items:
-        raise CompilationError("structured source operation lacks an exact edit span")
+        raise CompilationError(
+            "structured source operation lacks an exact edit span"
+        )
     spans = [line.span for line in items]
     return min(span[0] for span in spans), max(span[1] for span in spans)
 

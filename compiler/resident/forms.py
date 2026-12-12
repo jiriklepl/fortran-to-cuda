@@ -6,6 +6,7 @@ counts as equal to another with the same text. A strict form has names and
 integer constants for its parts and nothing else, as the front end takes the
 bounds of a section.
 """
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -27,25 +28,43 @@ _KEPT_FORMS = 1024
 class Form:
     """An integer expression as a sum of whole multiples of its parts, and a constant."""
 
-    def __init__(self, terms: Mapping[str, int] | None = None, constant: int = 0,
-                 inside: Mapping[str, frozenset[str]] | None = None,
-                 choices: Mapping[str, tuple[str, tuple[Form, ...]]] | None = None) -> None:
-        self.terms = {part: factor for part, factor in (terms or {}).items() if factor}
+    def __init__(
+        self,
+        terms: Mapping[str, int] | None = None,
+        constant: int = 0,
+        inside: Mapping[str, frozenset[str]] | None = None,
+        choices: Mapping[str, tuple[str, tuple[Form, ...]]] | None = None,
+    ) -> None:
+        self.terms = {
+            part: factor for part, factor in (terms or {}).items() if factor
+        }
         self.constant = constant
         # The names in each part, and what a part is the least or the greatest of.
         self.inside = {part: (inside or {})[part] for part in self.terms}
-        self.choices = {part: choice for part, choice in (choices or {}).items() if part in self.terms}
+        self.choices = {
+            part: choice
+            for part, choice in (choices or {}).items()
+            if part in self.terms
+        }
 
     def plus(self, other: Form, factor: int = 1) -> Form:
         terms = dict(self.terms)
         for part, count in other.terms.items():
             terms[part] = terms.get(part, 0) + factor * count
-        return Form(terms, self.constant + factor * other.constant, {**self.inside, **other.inside},
-                    {**self.choices, **other.choices})
+        return Form(
+            terms,
+            self.constant + factor * other.constant,
+            {**self.inside, **other.inside},
+            {**self.choices, **other.choices},
+        )
 
     def times(self, factor: int) -> Form:
-        return Form({part: factor * count for part, count in self.terms.items()}, factor * self.constant,
-                    self.inside, self.choices)
+        return Form(
+            {part: factor * count for part, count in self.terms.items()},
+            factor * self.constant,
+            self.inside,
+            self.choices,
+        )
 
     def names(self) -> set[str]:
         return {name for names in self.inside.values() for name in names}
@@ -63,17 +82,24 @@ class Form:
                 result = result.plus(self.only(part), factor)
             elif part in self.choices:
                 kind, forms = self.choices[part]
-                result = result.plus(choice(kind, [form.given(values) for form in forms]), factor)
+                result = result.plus(
+                    choice(kind, [form.given(values) for form in forms]), factor
+                )
             else:
                 raise Unchanged(f"{part} is no sum of the loops' variables")
         return result
 
     def text(self) -> str:
-        pieces = [("-" if factor < 0 else "+") + ("" if abs(factor) == 1 else f"{abs(factor)}*")
-                  + (f"({part})" if abs(factor) != 1 and _divides(part) else part)
-                  for part, factor in sorted(self.terms.items())]
+        pieces = [
+            ("-" if factor < 0 else "+")
+            + ("" if abs(factor) == 1 else f"{abs(factor)}*")
+            + (f"({part})" if abs(factor) != 1 and _divides(part) else part)
+            for part, factor in sorted(self.terms.items())
+        ]
         if self.constant or not pieces:
-            pieces.append(("-" if self.constant < 0 else "+") + str(abs(self.constant)))
+            pieces.append(
+                ("-" if self.constant < 0 else "+") + str(abs(self.constant))
+            )
         return "".join(pieces).lstrip("+")
 
 
@@ -90,8 +116,12 @@ def _divides(part: str) -> bool:
 def choice(kind: str, forms: Sequence[Form]) -> Form:
     """The least (``min``) or the greatest (``max``) of ``forms``, as a part of its own."""
     part = kind + "(" + ",".join(sorted(form.text() for form in forms)) + ")"
-    return Form({part: 1}, 0, {part: frozenset(name for form in forms for name in form.names())},
-                {part: (kind, tuple(forms))})
+    return Form(
+        {part: 1},
+        0,
+        {part: frozenset(name for form in forms for name in form.names())},
+        {part: (kind, tuple(forms))},
+    )
 
 
 def form_of(node: Base, strict: bool = False) -> Form:
@@ -108,20 +138,35 @@ def form_of(node: Base, strict: bool = False) -> Form:
     if kind == "Parenthesis":
         return form_of(node.items[1], strict)
     if kind == "Level_2_Expr" and node.items[1] in {"+", "-"}:
-        return form_of(node.items[0], strict).plus(form_of(node.items[2], strict), 1 if node.items[1] == "+" else -1)
+        return form_of(node.items[0], strict).plus(
+            form_of(node.items[2], strict), 1 if node.items[1] == "+" else -1
+        )
     if kind == "Level_2_Unary_Expr" and node.items[0] in {"+", "-"}:
-        return form_of(node.items[1], strict).times(1 if node.items[0] == "+" else -1)
+        return form_of(node.items[1], strict).times(
+            1 if node.items[0] == "+" else -1
+        )
     if kind == "Add_Operand" and node.items[1] == "*":
-        left, right = form_of(node.items[0], strict), form_of(node.items[2], strict)
+        left, right = (
+            form_of(node.items[0], strict),
+            form_of(node.items[2], strict),
+        )
         if not left.terms:
             return right.times(left.constant)
         if not right.terms:
             return left.times(right.constant)
     if strict:
-        raise Unchanged(f"{node} is no sum of whole multiples of names and integer constants")
-    if kind == "Intrinsic_Function_Reference" and str(node.items[0]).lower() in {"min", "max"} \
-            and kind_of(node.items[1]) == "Actual_Arg_Spec_List":
-        return choice(str(node.items[0]).lower(), [form_of(item) for item in node.items[1].items])
+        raise Unchanged(
+            f"{node} is no sum of whole multiples of names and integer constants"
+        )
+    if (
+        kind == "Intrinsic_Function_Reference"
+        and str(node.items[0]).lower() in {"min", "max"}
+        and kind_of(node.items[1]) == "Actual_Arg_Spec_List"
+    ):
+        return choice(
+            str(node.items[0]).lower(),
+            [form_of(item) for item in node.items[1].items],
+        )
     part = normalized(node)
     return Form({part: 1}, 0, {part: frozenset(names_in(node))})
 
@@ -152,8 +197,12 @@ def never_above(low: Form, high: Form, depth: int = 0) -> bool:
             if form.terms[part] != 1:
                 continue
             rest = form.plus(form.only(part), -1)
-            each = [never_above(low, rest.plus(item), depth + 1) if upper else
-                    never_above(rest.plus(item), high, depth + 1) for item in forms]
+            each = [
+                never_above(low, rest.plus(item), depth + 1)
+                if upper
+                else never_above(rest.plus(item), high, depth + 1)
+                for item in forms
+            ]
             return all(each) if (kind == "min") == upper else any(each)
     return False
 
@@ -164,5 +213,9 @@ def equal(one: Form, other: Form) -> bool:
 
 def parse_expression(text: str) -> Base:
     """The tree of an expression."""
-    tree = parse_fortran_once(f"subroutine fort_s()\nfort_x = {text}\nend subroutine\n")
-    return next(item for item in walk(tree) if kind_of(item) == "Assignment_Stmt").items[2]
+    tree = parse_fortran_once(
+        f"subroutine fort_s()\nfort_x = {text}\nend subroutine\n"
+    )
+    return next(
+        item for item in walk(tree) if kind_of(item) == "Assignment_Stmt"
+    ).items[2]

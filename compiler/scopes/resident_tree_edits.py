@@ -1,4 +1,5 @@
 """Changes to a procedure's parse tree that last only while nests are exported with them."""
+
 from __future__ import annotations
 
 from typing import Any, NamedTuple
@@ -26,7 +27,9 @@ def with_replaced(held: Any, old: Base, new: Base) -> Any:
         return new
     if isinstance(held, (tuple, list)):
         parts = [with_replaced(part, old, new) for part in held]
-        if any(part is not before for part, before in zip(parts, held, strict=True)):
+        if any(
+            part is not before for part, before in zip(parts, held, strict=True)
+        ):
             return type(held)(parts)
     return held
 
@@ -59,11 +62,18 @@ class TreeEdits:
     def put(self, parent: Base, old: Base, new: Base) -> None:
         """Put ``new`` in place of ``old`` among the parts of ``parent``, or among its statements."""
         items = getattr(parent, "items", None)
-        replaced = with_replaced(items, old, new) if isinstance(items, tuple) else items
+        replaced = (
+            with_replaced(items, old, new)
+            if isinstance(items, tuple)
+            else items
+        )
         if replaced is not items:
             self.set_items(parent, replaced)
         else:
-            self.set_content(parent, [new if item is old else item for item in parent.content])
+            self.set_content(
+                parent,
+                [new if item is old else item for item in parent.content],
+            )
 
     def bind(self, binding: Binding) -> None:
         """Give the procedure's scope a name of the edits' own."""

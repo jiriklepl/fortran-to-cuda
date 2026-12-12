@@ -1,18 +1,17 @@
 """What one export works out once about the sources and then asks for again and again."""
+
 from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import NamedTuple, TypedDict, TypeVar, cast
+from typing import NamedTuple, TypedDict, cast
 
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import children_of, kind_of
-
-_T = TypeVar("_T")
 
 
 class BoundProcedures(TypedDict):
@@ -38,13 +37,17 @@ class NodeAnswers:
     """
 
     def __init__(self) -> None:
-        self._known: dict[tuple[str, tuple[int, ...]], tuple[tuple[Base, ...], object]] = {}
+        self._known: dict[
+            tuple[str, tuple[int, ...]], tuple[tuple[Base, ...], object]
+        ] = {}
 
-    def __call__(self, question: str, nodes: Sequence[Base], answer: Callable[[], _T]) -> _T:
+    def __call__[T](
+        self, question: str, nodes: Sequence[Base], answer: Callable[[], T]
+    ) -> T:
         key = question, tuple(id(node) for node in nodes)
         if key not in self._known:
             self._known[key] = (tuple(nodes), answer())
-        return cast(_T, self._known[key][1])
+        return cast(T, self._known[key][1])
 
 
 @dataclass
@@ -56,7 +59,9 @@ class ExportFacts:
 
     analysis: SourceEffects
     # By procedure and dummy procedure: the procedures that calls give it (``calls.given_procedures``).
-    given_procedures: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)
+    given_procedures: dict[tuple[str, str], tuple[str, ...]] = field(
+        default_factory=dict
+    )
     # By outermost procedure: the arrays of which it hands parts on (``parts.handed_parts``).
     handed_parts: dict[str, set[str]] = field(default_factory=dict)
     # By procedure: its calls and references in the order of its statements (``calls.call_sites``).
@@ -72,7 +77,13 @@ class ExportFacts:
     @cached_property
     def procedure_names(self) -> set[str]:
         """The last names of all procedures of the sources."""
-        return {key.rsplit("::", 1)[-1] for key in (*self.analysis.routines, *self.analysis.numerical_helpers)}
+        return {
+            key.rsplit("::", 1)[-1]
+            for key in (
+                *self.analysis.routines,
+                *self.analysis.numerical_helpers,
+            )
+        }
 
 
 def _bound_procedures(analysis: SourceEffects) -> BoundProcedures:
@@ -94,27 +105,54 @@ def _bound_procedures(analysis: SourceEffects) -> BoundProcedures:
                 continue
             header = definition.content[0]
             owner = str(header.items[1]).lower()
-            extended = re.search(r"\bextends\s*\(\s*(\w+)\s*\)", str(header.items[0] or "").lower())
+            extended = re.search(
+                r"\bextends\s*\(\s*(\w+)\s*\)",
+                str(header.items[0] or "").lower(),
+            )
             if extended:
                 parents.setdefault(owner, set()).add(extended[1])
             for binding in walk(definition):
                 if kind_of(binding) == "Generic_Binding":
                     names = binding.items[2]
-                    generics.setdefault((owner, str(binding.items[1]).lower()), set()).update(
-                        str(item).lower() for item in (children_of(names) if kind_of(names) != "Name" else (names,)))
+                    generics.setdefault(
+                        (owner, str(binding.items[1]).lower()), set()
+                    ).update(
+                        str(item).lower()
+                        for item in (
+                            children_of(names)
+                            if kind_of(names) != "Name"
+                            else (names,)
+                        )
+                    )
                     continue
                 if kind_of(binding) != "Specific_Binding":
                     continue
                 key = owner, str(binding.items[3]).lower()
-                attributes = {item.split("(")[0].strip() for item in str(binding.items[1] or "").lower().split(",")}
+                attributes = {
+                    item.split("(")[0].strip()
+                    for item in str(binding.items[1] or "").lower().split(",")
+                }
                 if "deferred" in attributes:
                     # Its implementations are the bindings of the same name in the extending types.
                     found.setdefault(key, set())
                     continue
-                procedure = module + "::" + str(binding.items[4] or binding.items[3]).lower()
-                known = procedure in analysis.routines or procedure in analysis.numerical_helpers
-                if not known or "pass" in attributes or found.get(key, set()) is None:
+                procedure = (
+                    module
+                    + "::"
+                    + str(binding.items[4] or binding.items[3]).lower()
+                )
+                known = (
+                    procedure in analysis.routines
+                    or procedure in analysis.numerical_helpers
+                )
+                if (
+                    not known
+                    or "pass" in attributes
+                    or found.get(key, set()) is None
+                ):
                     found[key] = None
                 else:
-                    found.setdefault(key, set()).add((procedure, "nopass" not in attributes))
+                    found.setdefault(key, set()).add(
+                        (procedure, "nopass" not in attributes)
+                    )
     return {"specific": found, "generic": generics, "parents": parents}

@@ -1,4 +1,5 @@
 """A nest written in tiles without an OpenMP directive becomes one entry over its points, while its tiles cover them."""
+
 import os
 import subprocess
 
@@ -6,7 +7,10 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import cuda_toolchain, required_fortran
+from compiler.tests.resident_application_support import (
+    cuda_toolchain,
+    required_fortran,
+)
 
 TILED = """module tiled
 implicit none
@@ -56,13 +60,22 @@ end program
 """
 
 
-def test_a_tiled_nest_without_a_directive_is_one_entry_that_runs_only_while_its_tiles_cover_the_points(tmp_path):
+def test_a_tiled_nest_without_a_directive_is_one_entry_that_runs_only_while_its_tiles_cover_the_points(
+    tmp_path,
+):
     source = tmp_path / "tiled.f90"
     source.write_text(TILED)
-    prepared = prepare(ResidentProject((source,), Selection(("tiled::differences",))), tmp_path / "prepared",
-                       fortran=required_fortran())
+    prepared = prepare(
+        ResidentProject((source,), Selection(("tiled::differences",))),
+        tmp_path / "prepared",
+        fortran=required_fortran(),
+    )
     summary = prepared["selection"]
-    assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
+    assert (summary["entries"], summary["nests"], summary["rejected"]) == (
+        1,
+        1,
+        [],
+    )
     text = (tmp_path / "prepared/sources/tiled.f90").read_text()
     # A step that is not positive, or a last tile whose end is no INTEGER, leaves the nest to its original
     # statements rather than stopping a program that is right.
@@ -71,25 +84,59 @@ def test_a_tiled_nest_without_a_directive_is_one_entry_that_runs_only_while_its_
 
 
 @pytest.mark.cuda
-def test_a_tiled_nest_runs_on_the_device_and_its_original_statements_where_the_step_is_not_positive(tmp_path):
+def test_a_tiled_nest_runs_on_the_device_and_its_original_statements_where_the_step_is_not_positive(
+    tmp_path,
+):
     nvcc, host, fortran, architecture = cuda_toolchain()
     module, source = tmp_path / "tiled.f90", tmp_path / "run.f90"
     module.write_text(TILED)
     source.write_text(MAIN)
-    project = ResidentProject((module, source), Selection(("tiled::differences",), minimum_nests=1))
+    project = ResidentProject(
+        (module, source), Selection(("tiled::differences",), minimum_nests=1)
+    )
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(prepared, tmp_path / "built", name="run", programs={"run": source}, fortran=fortran,
-                     cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
+    binaries = build(
+        prepared,
+        tmp_path / "built",
+        name="run",
+        programs={"run": source},
+        fortran=fortran,
+        cxx=host,
+        nvcc=nvcc,
+        architecture=architecture,
+        jobs=min(8, os.cpu_count() or 2),
+    )
 
     def run(name, **variables):
-        environment = {key: value for key, value in os.environ.items() if not key.startswith("FORT_")}
-        environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables)
-        result = subprocess.run([str(binaries[name])], cwd=tmp_path, env=environment,
-                                capture_output=True, text=True, timeout=300, check=False)
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("FORT_")
+        }
+        environment.update(
+            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
+        )
+        result = subprocess.run(
+            [str(binaries[name])],
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
         assert result.returncode == 0, result.stderr[-4000:]
         return result.stdout, result.stderr
 
     output, trace = run("run", FORT_RUNTIME_TRACE="1")
     assert output == run("run-native")[0]
     # The first call runs on the device; the second, with no tile to run, runs the original statements.
-    assert sum(line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")) for line in trace.splitlines()) == 1
+    assert (
+        sum(
+            line.startswith(
+                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
+            )
+            for line in trace.splitlines()
+        )
+        == 1
+    )

@@ -1,4 +1,5 @@
 """Integrated lifetime milestone: queued private work survives source returns."""
+
 import os
 import re
 import shutil
@@ -9,7 +10,7 @@ import pytest
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
-CUDA = r'''
+CUDA = r"""
 #include "scoped_runtime.h"
 #include <cuda_runtime.h>
 extern "C" int available() {
@@ -38,9 +39,9 @@ extern "C" int enqueue(int64_t context,int64_t work,int64_t output,double value)
     fort_scope_external_report_v1 report{};
     return fort_scope_external_execute_v1(context,&call,worker,&value,&report);
 }
-'''
+"""
 
-FORTRAN = r'''
+FORTRAN = r"""
 program test
   use iso_c_binding
   use fort_scoped_memory
@@ -136,7 +137,7 @@ program test
   if (any(output/=822).or.owner%active.or.owner%domain/=0) error stop 'close ordering'
   print *, 'PASS domain-owned workspace'
 end program
-'''
+"""
 
 
 @pytest.mark.cuda
@@ -151,46 +152,110 @@ def test_domain_owned_workspace(tmp_path):
     source.write_text(FORTRAN)
 
     def run(command):
-        result = subprocess.run(command, cwd=tmp_path, text=True, capture_output=True, timeout=180)
+        result = subprocess.run(
+            command, cwd=tmp_path, text=True, capture_output=True, timeout=180
+        )
         assert result.returncode == 0, result.stdout + result.stderr
 
     objects = []
     for path in (cuda, RUNTIME / "scoped_runtime.cu"):
         obj = tmp_path / (path.stem + ".o")
-        run([nvcc, "-std=c++17", "-arch=sm_86", "-ccbin", host, "-I", str(RUNTIME),
-             "-c", str(path), "-o", str(obj)])
+        run(
+            [
+                nvcc,
+                "-std=c++17",
+                "-arch=sm_86",
+                "-ccbin",
+                host,
+                "-I",
+                str(RUNTIME),
+                "-c",
+                str(path),
+                "-o",
+                str(obj),
+            ]
+        )
         objects.append(str(obj))
-    for path in (RUNTIME / "scoped_memory.f90", RUNTIME / "resident_domain.f90", source):
+    for path in (
+        RUNTIME / "scoped_memory.f90",
+        RUNTIME / "resident_domain.f90",
+        source,
+    ):
         obj = tmp_path / (path.stem + ".o")
-        run([fc, "-ffree-line-length-none", "-fcheck=all", "-c", str(path), "-o", str(obj)])
+        run(
+            [
+                fc,
+                "-ffree-line-length-none",
+                "-fcheck=all",
+                "-c",
+                str(path),
+                "-o",
+                str(obj),
+            ]
+        )
         objects.append(str(obj))
     binary = tmp_path / "run"
     run([nvcc, "-ccbin", host, *objects, "-lgfortran", "-o", str(binary)])
     env = {**os.environ, "FORT_RUNTIME_TRACE": "1"}
-    result = subprocess.run([str(binary)], env=env, text=True, capture_output=True, timeout=30)
+    result = subprocess.run(
+        [str(binary)], env=env, text=True, capture_output=True, timeout=30
+    )
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PASS domain-owned workspace" in result.stdout
-    downloads = re.findall(r"FORT_SCOPED download .*?bytes=(\d+)", result.stderr)
+    downloads = re.findall(
+        r"FORT_SCOPED download .*?bytes=(\d+)", result.stderr
+    )
     assert [int(n) for n in downloads] == [257 * 13 * 3 * 8] * 2
-    nested = subprocess.run([str(binary), "overlap"], text=True, capture_output=True, timeout=30)
+    nested = subprocess.run(
+        [str(binary), "overlap"], text=True, capture_output=True, timeout=30
+    )
     assert nested.returncode == 0, nested.stdout + nested.stderr
     assert "PASS second use of a site" in nested.stdout
-    rejected = subprocess.run([str(binary), "status"], text=True, capture_output=True, check=False, timeout=30)
+    rejected = subprocess.run(
+        [str(binary), "status"],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
     assert rejected.returncode != 0
-    assert "Resident runtime failed: UNINITIALIZED (status 7)" in rejected.stderr
+    assert (
+        "Resident runtime failed: UNINITIALIZED (status 7)" in rejected.stderr
+    )
     registered = r"Registered:.*origin=test::output.*real64.*bytes=\s*8.*persistent=\s*F.*257\s+13\s+3"
     for mode, message, requested in (
-        ("type", "contract", r"integer32.*bytes=\s*4.*persistent=\s*F.*257\s+13\s+3"),
-        ("persistent", "contract", r"real64.*bytes=\s*8.*persistent=\s*T.*257\s+13\s+3"),
+        (
+            "type",
+            "contract",
+            r"integer32.*bytes=\s*4.*persistent=\s*F.*257\s+13\s+3",
+        ),
+        (
+            "persistent",
+            "contract",
+            r"real64.*bytes=\s*8.*persistent=\s*T.*257\s+13\s+3",
+        ),
         ("rank", "rank", r"real64.*bytes=\s*8.*persistent=\s*F.*10023"),
-        ("shape", "shape", r"real64.*bytes=\s*8.*persistent=\s*F.*257\s+13\s+2"),
+        (
+            "shape",
+            "shape",
+            r"real64.*bytes=\s*8.*persistent=\s*F.*257\s+13\s+2",
+        ),
     ):
-        rejected = subprocess.run([str(binary), mode], text=True, capture_output=True, check=False, timeout=30)
+        rejected = subprocess.run(
+            [str(binary), mode],
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
         assert rejected.returncode != 0
         assert f"storage {message} changed inside an epoch" in rejected.stderr
-        assert re.search(r"Resident storage conflict: address=\d+ domain=\d+ epoch=\d+", rejected.stderr)
+        assert re.search(
+            r"Resident storage conflict: address=\d+ domain=\d+ epoch=\d+",
+            rejected.stderr,
+        )
         assert re.search(registered, rejected.stderr)
         assert re.search(r"Requested:.*" + requested, rejected.stderr)
         expected_origin = "test::mask" if mode == "type" else "unknown"

@@ -1,4 +1,5 @@
 """Observation and retirement of the CPU reference backend, and the graph cache on a simulated CUDA backend."""
+
 # ruff: noqa: F811 - imported pytest fixture.
 from __future__ import annotations
 
@@ -9,48 +10,106 @@ import subprocess
 import pytest
 
 from compiler.tests.test_scoped_access_batch import Binding
-from compiler.tests.test_scoped_runtime import RUNTIME, SIZE, TOKEN, Scope, access, runtime  # noqa: F401
+from compiler.tests.test_scoped_runtime import (  # noqa: F401
+    RUNTIME,
+    SIZE,
+    TOKEN,
+    Scope,
+    access,
+    runtime,
+)
 
 
 class Kernel(c.Structure):
-    _fields_ = [("version", c.c_uint32), ("reserved", c.c_uint32), ("function", c.c_void_p),
-               ("grid", c.c_uint32 * 3), ("block", c.c_uint32 * 3), ("shared_bytes", SIZE),
-               ("arguments", c.POINTER(c.c_void_p)), ("argument_count", SIZE)]
+    _fields_ = [
+        ("version", c.c_uint32),
+        ("reserved", c.c_uint32),
+        ("function", c.c_void_p),
+        ("grid", c.c_uint32 * 3),
+        ("block", c.c_uint32 * 3),
+        ("shared_bytes", SIZE),
+        ("arguments", c.POINTER(c.c_void_p)),
+        ("argument_count", SIZE),
+    ]
 
 
 class GraphStats(c.Structure):
-    _fields_ = [("version", c.c_uint32), ("reserved", c.c_uint32)] + [(name, TOKEN) for name in (
-        "creations", "instantiations", "rebuilds", "submissions", "replays", "parameter_updates",
-        "logical_kernels", "live_graphs", "destructions")]
+    _fields_ = [("version", c.c_uint32), ("reserved", c.c_uint32)] + [
+        (name, TOKEN)
+        for name in (
+            "creations",
+            "instantiations",
+            "rebuilds",
+            "submissions",
+            "replays",
+            "parameter_updates",
+            "logical_kernels",
+            "live_graphs",
+            "destructions",
+        )
+    ]
 
 
 class Task(c.Structure):
-    _fields_ = [("kernel", Kernel), ("bindings", c.POINTER(Binding)), ("binding_count", SIZE)]
+    _fields_ = [
+        ("kernel", Kernel),
+        ("bindings", c.POINTER(Binding)),
+        ("binding_count", SIZE),
+    ]
 
 
 @pytest.fixture
 def graphs(runtime):
-    runtime.fort_scope_graph_stats_get_v1.argtypes = [TOKEN, c.POINTER(GraphStats)]
-    runtime.fort_scope_graph_enqueue_v1.argtypes = [TOKEN, TOKEN, c.POINTER(Task), c.POINTER(SIZE)]
-    runtime.fort_scope_device_reserve_many_v1.argtypes = [TOKEN, c.POINTER(TOKEN), SIZE, c.POINTER(c.c_void_p)]
+    runtime.fort_scope_graph_stats_get_v1.argtypes = [
+        TOKEN,
+        c.POINTER(GraphStats),
+    ]
+    runtime.fort_scope_graph_enqueue_v1.argtypes = [
+        TOKEN,
+        TOKEN,
+        c.POINTER(Task),
+        c.POINTER(SIZE),
+    ]
+    runtime.fort_scope_device_reserve_many_v1.argtypes = [
+        TOKEN,
+        c.POINTER(TOKEN),
+        SIZE,
+        c.POINTER(c.c_void_p),
+    ]
     runtime.fort_scope_observe_v1.argtypes = [TOKEN, c.POINTER(TOKEN), SIZE]
-    runtime.fort_scope_discard_v1.argtypes = runtime.fort_scope_retire_v1.argtypes = [TOKEN, TOKEN]
+    runtime.fort_scope_discard_v1.argtypes = (
+        runtime.fort_scope_retire_v1.argtypes
+    ) = [TOKEN, TOKEN]
     return runtime
 
 
 def graph_stats(scope):
     result = GraphStats()
-    scope.check(scope.lib.fort_scope_graph_stats_get_v1(scope.handle, c.byref(result)))
+    scope.check(
+        scope.lib.fort_scope_graph_stats_get_v1(scope.handle, c.byref(result))
+    )
     assert result.version == 1
     return result
 
 
 def kernel():
-    return Kernel(1, 0, 1, (c.c_uint32 * 3)(1, 1, 1), (c.c_uint32 * 3)(32, 1, 1), 0, None, 0)
+    return Kernel(
+        1,
+        0,
+        1,
+        (c.c_uint32 * 3)(1, 1, 1),
+        (c.c_uint32 * 3)(32, 1, 1),
+        0,
+        None,
+        0,
+    )
 
 
 @pytest.mark.native
-@pytest.mark.parametrize("invalid", ["key", "version", "reserved", "function", "grid", "block", "arguments"])
+@pytest.mark.parametrize(
+    "invalid",
+    ["key", "version", "reserved", "function", "grid", "block", "arguments"],
+)
 def test_invalid_groups_fail_before_cuda(graphs, invalid):
     scope = Scope(graphs)
     descriptor = kernel()
@@ -62,7 +121,12 @@ def test_invalid_groups_fail_before_cuda(graphs, invalid):
     elif invalid == "arguments":
         descriptor.argument_count = 1
     task = Task(descriptor, None, 0)
-    assert graphs.fort_scope_graph_enqueue_v1(scope.handle, key, c.byref(task), None) == 1
+    assert (
+        graphs.fort_scope_graph_enqueue_v1(
+            scope.handle, key, c.byref(task), None
+        )
+        == 1
+    )
     assert graph_stats(scope).creations == scope.stats().launches == 0
     scope.close()
 
@@ -74,7 +138,9 @@ def test_observation_batches_partial_defined_resources(graphs):
     middle = [([2], [6])]
     for identity in range(1, 4):
         host = (c.c_double * 8)(*range(8))
-        status, handle = scope.register(host, [8], identity=identity, initialized=False)
+        status, handle = scope.register(
+            host, [8], identity=identity, initialized=False
+        )
         scope.check(status)
         device = scope.gpu(handle, access(write=middle, overwrite=middle))
         for i in range(2, 6):
@@ -87,8 +153,19 @@ def test_observation_batches_partial_defined_resources(graphs):
     assert scope.stats().waits == before.waits + 1
     assert scope.stats().downloads == before.downloads + 3
     for identity, (host, handle) in enumerate(arrays, 1):
-        assert list(host) == [0, 1, *[identity * 100 + i for i in range(2, 6)], 6, 7]
-        assert graphs.fort_scope_host_begin(scope.handle, handle, c.byref(access(flags=1))) == 7
+        assert list(host) == [
+            0,
+            1,
+            *[identity * 100 + i for i in range(2, 6)],
+            6,
+            7,
+        ]
+        assert (
+            graphs.fort_scope_host_begin(
+                scope.handle, handle, c.byref(access(flags=1))
+            )
+            == 7
+        )
     scope.close()
 
 
@@ -103,10 +180,17 @@ def test_invalid_observation_does_not_publish_an_earlier_resource(graphs):
     scope.gpu_end(handle)
     before = bytes(scope.stats())
     for other, expected in [(2**63, 2), (handle.value, 3)]:
-        assert graphs.fort_scope_observe_v1(scope.handle, (TOKEN * 2)(handle.value, other), 2) == expected
+        assert (
+            graphs.fort_scope_observe_v1(
+                scope.handle, (TOKEN * 2)(handle.value, other), 2
+            )
+            == expected
+        )
         assert bytes(scope.stats()) == before
         assert host[0] == 0
-    scope.check(graphs.fort_scope_observe_v1(scope.handle, (TOKEN * 1)(handle.value), 1))
+    scope.check(
+        graphs.fort_scope_observe_v1(scope.handle, (TOKEN * 1)(handle.value), 1)
+    )
     assert host[0] == 1000
     scope.close()
 
@@ -124,7 +208,12 @@ def test_discard_and_retire_avoid_dead_value_publication(graphs):
     scope.check(graphs.fort_scope_discard_v1(scope.handle, handle))
     assert scope.stats().downloads == before.downloads
     assert scope.stats().waits == before.waits
-    assert graphs.fort_scope_host_begin(scope.handle, handle, c.byref(access(flags=1))) == 7
+    assert (
+        graphs.fort_scope_host_begin(
+            scope.handle, handle, c.byref(access(flags=1))
+        )
+        == 7
+    )
     device = scope.gpu(handle, access(flags=6))
     for i in range(8):
         device[i] = 2000 + i
@@ -134,12 +223,19 @@ def test_discard_and_retire_avoid_dead_value_publication(graphs):
     assert scope.stats().downloads == 0
     assert scope.stats().allocated_bytes == 0
     assert list(host) == list(range(8))
-    assert graphs.fort_scope_host_begin(scope.handle, handle, c.byref(access(flags=1))) == 2
+    assert (
+        graphs.fort_scope_host_begin(
+            scope.handle, handle, c.byref(access(flags=1))
+        )
+        == 2
+    )
     scope.close()
 
 
 @pytest.mark.native
-def test_retirement_and_discard_reject_active_access_and_empty_observation_is_independent(graphs):
+def test_retirement_and_discard_reject_active_access_and_empty_observation_is_independent(
+    graphs,
+):
     scope = Scope(graphs)
     host = (c.c_double * 8)(*range(8))
     status, handle = scope.register(host, [8])
@@ -163,16 +259,29 @@ def test_reservation_changes_only_storage(graphs):
     status, handle = scope.register(host, [8], initialized=False)
     scope.check(status)
     pointer, again = c.c_void_p(), c.c_void_p()
-    scope.check(graphs.fort_scope_device_reserve_many_v1(scope.handle, c.byref(handle), 1, c.byref(pointer)))
-    scope.check(graphs.fort_scope_device_reserve_many_v1(scope.handle, c.byref(handle), 1, c.byref(again)))
+    scope.check(
+        graphs.fort_scope_device_reserve_many_v1(
+            scope.handle, c.byref(handle), 1, c.byref(pointer)
+        )
+    )
+    scope.check(
+        graphs.fort_scope_device_reserve_many_v1(
+            scope.handle, c.byref(handle), 1, c.byref(again)
+        )
+    )
     assert pointer.value == again.value
     assert scope.stats().allocations == 1
     assert scope.stats().uploads == scope.stats().downloads == 0
-    assert graphs.fort_scope_host_begin(scope.handle, handle, c.byref(access(flags=1))) == 7
+    assert (
+        graphs.fort_scope_host_begin(
+            scope.handle, handle, c.byref(access(flags=1))
+        )
+        == 7
+    )
     scope.close()
 
 
-FAKE_CUDA = r'''
+FAKE_CUDA = r"""
 #pragma once
 #include <vector>
 #include <string>
@@ -240,9 +349,9 @@ inline cudaError_t cudaGraphExecDestroy(cudaGraphExec_t exec) {
 inline cudaError_t cudaGraphDestroy(cudaGraph_t graph) {
     events.push_back("destroy_graph"); for(auto node:graph->nodes) delete node; delete graph; --live_graphs; return 0;
 }
-'''
+"""
 
-CLIENT = r'''
+CLIENT = r"""
 #include "scoped_graphs.hpp"
 #include <cstring>
 #include <iostream>
@@ -367,7 +476,7 @@ int main(int argc,char **argv) {
     assert(events.size()>=2 && events[events.size()-2]=="destroy_exec" && events.back()=="destroy_graph");
     std::cout << "simulated CUDA graph cache accepted: " << mode << '\n';
 }
-'''
+"""
 
 
 @pytest.fixture(scope="module")
@@ -380,16 +489,48 @@ def simulated_cuda(tmp_path_factory):
     source = directory / "client.cpp"
     source.write_text(CLIENT)
     target = directory / "run"
-    result = subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(directory),
-                             "-I", str(RUNTIME), str(source), "-o", str(target)],
-                            capture_output=True, text=True, timeout=60)
+    result = subprocess.run(
+        [
+            compiler,
+            "-std=c++17",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            str(directory),
+            "-I",
+            str(RUNTIME),
+            str(source),
+            "-o",
+            str(target),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
     assert result.returncode == 0, result.stderr
     return target
 
 
 @pytest.mark.native
-@pytest.mark.parametrize("mode", ["replay", "topology", "observe", "keys", "create", "node", "instantiate", "update", "launch",
-                                 "parameter_cache", "parameter_cache_failure"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "replay",
+        "topology",
+        "observe",
+        "keys",
+        "create",
+        "node",
+        "instantiate",
+        "update",
+        "launch",
+        "parameter_cache",
+        "parameter_cache_failure",
+    ],
+)
 def test_simulated_cuda_graph_cache(simulated_cuda, mode):
-    result = subprocess.run([str(simulated_cuda), mode], capture_output=True, text=True, timeout=10)
+    result = subprocess.run(
+        [str(simulated_cuda), mode], capture_output=True, text=True, timeout=10
+    )
     assert result.returncode == 0, result.stdout + result.stderr

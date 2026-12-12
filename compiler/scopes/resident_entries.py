@@ -6,6 +6,7 @@ source scopes. The owner retains scalar control flow, native effects and
 allocation epochs. Every exported entry still goes through ordinary numerical
 lowering and dependence analysis before it can execute on a device.
 """
+
 from __future__ import annotations
 
 import re
@@ -47,8 +48,16 @@ from compiler.scopes.resident_followed import (
 from compiler.scopes.resident_records import RetriedExport, Temporary
 from compiler.scopes.resident_temporaries import _temporaries
 
-__all__ = ["_BoundProcedures", "compile_resident_entries", "compile_resident_entry", "compiling_pool",
-           "export_resident_entries", "followed_procedures", "host_statement_id", "reached_procedures"]
+__all__ = [
+    "_BoundProcedures",
+    "compile_resident_entries",
+    "compile_resident_entry",
+    "compiling_pool",
+    "export_resident_entries",
+    "followed_procedures",
+    "host_statement_id",
+    "reached_procedures",
+]
 
 # A main program, or a procedure inside one, as a selection names it: the program is the first group.
 _PROGRAM = re.compile(r"(\$program::[a-z][a-z0-9_]*)(?:::|$)")
@@ -61,7 +70,15 @@ _GLOB = "*?["
 
 def _programs(procedures: Iterable[str]) -> tuple[str, ...]:
     """The main programs that ``procedures`` name, or name a procedure inside of."""
-    return tuple(sorted({match.group(1) for name in procedures if (match := _PROGRAM.match(name.lower()))}))
+    return tuple(
+        sorted(
+            {
+                match.group(1)
+                for name in procedures
+                if (match := _PROGRAM.match(name.lower()))
+            }
+        )
+    )
 
 
 def _analysis(paths: Sequence[Path], programs: Sequence[str]) -> SourceEffects:
@@ -80,7 +97,11 @@ def _analysis(paths: Sequence[Path], programs: Sequence[str]) -> SourceEffects:
     for name in programs:
         routine = analysis.routines.get(name)
         if routine is not None:
-            routine.issues[:] = [issue for issue in routine.issues if not issue.startswith(_PROGRAM_FRAME)]
+            routine.issues[:] = [
+                issue
+                for issue in routine.issues
+                if not issue.startswith(_PROGRAM_FRAME)
+            ]
             # A scalar of the frame is working storage of its nests like a procedure's local: nothing
             # returns to find it changed, and a later read in the frame is seen by the liveness check.
             for binding in routine.scope.bindings.values():
@@ -89,7 +110,9 @@ def _analysis(paths: Sequence[Path], programs: Sequence[str]) -> SourceEffects:
     return analysis
 
 
-def reached_procedures(paths: Iterable[Path], procedures: Sequence[str]) -> list[str]:
+def reached_procedures(
+    paths: Iterable[Path], procedures: Sequence[str]
+) -> list[str]:
     """The procedures that the given ones reach by calls where their entries run, by qualified name.
 
     Those are the procedures an export of them would follow (see
@@ -108,11 +131,18 @@ def reached_procedures(paths: Iterable[Path], procedures: Sequence[str]) -> list
 
 def _program_names(paths: Iterable[Path]) -> set[str]:
     """The main programs of the sources, by qualified name."""
-    return {"$program::" + match.group(1).lower() for path in paths
-            for match in _PROGRAM_STATEMENT.finditer(path.read_text(errors="replace"))}
+    return {
+        "$program::" + match.group(1).lower()
+        for path in paths
+        for match in _PROGRAM_STATEMENT.finditer(
+            path.read_text(errors="replace")
+        )
+    }
 
 
-def _unnamed_fields_stay(exports: Iterable[Exported], host_procedures: Mapping[str, HostRecord]) -> None:
+def _unnamed_fields_stay(
+    exports: Iterable[Exported], host_procedures: Mapping[str, HostRecord]
+) -> None:
     """Leave to the host the nests whose entries would keep a field that host code reaches unnamed.
 
     A procedure that the selection calls and that is not selected may reach
@@ -123,36 +153,64 @@ def _unnamed_fields_stay(exports: Iterable[Exported], host_procedures: Mapping[s
     ``HostAudit.reached``). Kept on the host, the field needs nothing there.
     An entry that the export may still split (``descends``) stays.
     """
-    unnamed = {field for record in host_procedures.values() for field in record["inside"]}
+    unnamed = {
+        field
+        for record in host_procedures.values()
+        for field in record["inside"]
+    }
     for export in exports:
         kept: list[Any] = []
         for entry in export.entries:
-            reached = sorted({resource["of"] for resource in entry.get("resources", ())
-                              if resource.get("of") in unnamed})
+            reached = sorted(
+                {
+                    resource["of"]
+                    for resource in entry.get("resources", ())
+                    if resource.get("of") in unnamed
+                }
+            )
             if not reached or entry.get("descends"):
                 kept.append(entry)
                 continue
-            export.rejected.append({
-                "procedure": entry["procedure"], "source": entry["source"], "first_line": entry["first_line"],
-                "last_line": entry["last_line"],
-                "reason": "host code that the selection calls reaches fields the entry would keep where no access "
-                          "names them: " + ", ".join(reached),
-                **({"alternative_of": entry["alternative_of"]} if "alternative_of" in entry else {}),
-                **entry["host_code"]})
+            export.rejected.append(
+                {
+                    "procedure": entry["procedure"],
+                    "source": entry["source"],
+                    "first_line": entry["first_line"],
+                    "last_line": entry["last_line"],
+                    "reason": "host code that the selection calls reaches fields the entry would keep where no access "
+                    "names them: " + ", ".join(reached),
+                    **(
+                        {"alternative_of": entry["alternative_of"]}
+                        if "alternative_of" in entry
+                        else {}
+                    ),
+                    **entry["host_code"],
+                }
+            )
         export.entries[:] = kept
 
 
-def _callees_of(facts: ExportFacts, procedures: Iterable[str]) -> dict[str, list[str]]:
+def _callees_of(
+    facts: ExportFacts, procedures: Iterable[str]
+) -> dict[str, list[str]]:
     """What each of the given procedures calls or references, by whatever call."""
     found: dict[str, list[str]] = {}
     for name in sorted(procedures):
         routine = facts.analysis.routines.get(name)
         if routine is not None and routine.execution is not None:
-            found[name] = sorted({callee for site in call_sites(facts, routine) for callee in site.names})
+            found[name] = sorted(
+                {
+                    callee
+                    for site in call_sites(facts, routine)
+                    for callee in site.names
+                }
+            )
     return found
 
 
-def _resolve_procedures(analysis: SourceEffects, procedures: Iterable[str] | None) -> list[str]:
+def _resolve_procedures(
+    analysis: SourceEffects, procedures: Iterable[str] | None
+) -> list[str]:
     """The procedures that names or glob patterns select, in their order, each once; all without ``procedures``."""
     available = sorted(analysis.routines)
     if procedures is None:
@@ -163,7 +221,9 @@ def _resolve_procedures(analysis: SourceEffects, procedures: Iterable[str] | Non
         if any(character in pattern for character in _GLOB):
             matches = [name for name in available if fnmatchcase(name, pattern)]
             if not matches:
-                raise CompilationError("Resident procedure pattern matched no routines: " + spec)
+                raise CompilationError(
+                    "Resident procedure pattern matched no routines: " + spec
+                )
         elif pattern in analysis.routines:
             matches = [pattern]
         else:
@@ -172,8 +232,14 @@ def _resolve_procedures(analysis: SourceEffects, procedures: Iterable[str] | Non
     return list(selected)
 
 
-def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | None, directory: Path, *,
-                            follow: bool = True, stays: Stays | None = None) -> dict[str, Any]:
+def export_resident_entries(
+    paths: Iterable[Path],
+    procedures: Sequence[str] | None,
+    directory: Path,
+    *,
+    follow: bool = True,
+    stays: Stays | None = None,
+) -> dict[str, Any]:
     """Export resident numerical entries for explicit procedures or glob patterns.
 
     With ``follow``, the procedures that the selected ones reach by calls are
@@ -216,20 +282,45 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
     directory.mkdir(parents=True, exist_ok=False)
     facts = ExportFacts(analysis)
     resolved_procedures = _resolve_procedures(analysis, procedures)
-    followed, reaching, launching = followed_procedures(facts, resolved_procedures) if follow \
+    followed, reaching, launching = (
+        followed_procedures(facts, resolved_procedures)
+        if follow
         else Followed([], [], set())
-    held, held_reaching = held_procedures(facts, stays, launching, {*resolved_procedures, *followed}) if follow \
+    )
+    held, held_reaching = (
+        held_procedures(
+            facts, stays, launching, {*resolved_procedures, *followed}
+        )
+        if follow
         else ([], [])
-    followed, reaching = sorted({*followed, *held}), sorted({*reaching, *held_reaching})
+    )
+    followed, reaching = (
+        sorted({*followed, *held}),
+        sorted({*reaching, *held_reaching}),
+    )
     launching = {*launching, *held_reaching}
     temporaries: list[Temporary] = []
-    host_procedure, host_procedures = host_procedure_records(facts, {*resolved_procedures, *followed})
-    setting = ExportSetting(facts, directory, host_procedure, launching, {*resolved_procedures, *followed})
+    host_procedure, host_procedures = host_procedure_records(
+        facts, {*resolved_procedures, *followed}
+    )
+    setting = ExportSetting(
+        facts,
+        directory,
+        host_procedure,
+        launching,
+        {*resolved_procedures, *followed},
+    )
     exports: list[Exported] = []
     for procedure in resolved_procedures:
         exports.append(export_selected(setting, procedure))
-        temporaries += _temporaries(analysis, analysis.routines[procedure], procedure)
-    exports += [export_followed(setting, procedure) for procedure in followed if procedure not in held]
+        temporaries += _temporaries(
+            analysis, analysis.routines[procedure], procedure
+        )
+    exports += [
+        export_followed(setting, procedure)
+        for procedure in followed
+        if procedure not in held
+    ]
     # Of a procedure whose statements may run in a stay, only those that may run while it is open are host code
     # that needs anything.
     opening = {*stays.entering, *held_reaching}
@@ -237,26 +328,62 @@ def export_resident_entries(paths: Iterable[Path], procedures: Sequence[str] | N
         export = export_followed(setting, procedure)
         spans = stay_spans(facts, procedure, opening)
         if spans is not None:
-            export.host_statements[:] = [item for item in export.host_statements
-                                         if any(first <= item["first_line"] <= last for first, last in spans)]
+            export.host_statements[:] = [
+                item
+                for item in export.host_statements
+                if any(
+                    first <= item["first_line"] <= last for first, last in spans
+                )
+            ]
         exports.append(export)
     _unnamed_fields_stay(exports, host_procedures)
 
     def retry(procedure: str, first: int, last: int) -> RetriedExport:
         """The nests of a span that was exported as one entry, each as an entry of its own."""
         export = export_split(setting, procedure, {(first, last)})
-        return {"source_inputs": analysis.sources, "entries": export.entries, "rejected": export.rejected,
-                "host_statements": export.host_statements}
+        return {
+            "source_inputs": analysis.sources,
+            "entries": export.entries,
+            "rejected": export.rejected,
+            "host_statements": export.host_statements,
+        }
 
     # Calls that would hand the procedures that see to their arrays copies, and what stands in for the copies.
-    copies = copied_calls(facts, {*resolved_procedures, *followed},
-                          launching if follow else launching_procedures(facts, resolved_procedures), host_procedures)
-    return {"version": 2, "kind": "caller_owned_resident_entries", "source_inputs": analysis.sources,
-            "entries": [item for export in exports for item in export.entries],
-            "rejected": [item for export in exports for item in export.rejected],
-            "host_statements": [item for export in exports for item in export.host_statements],
-            "temporaries": temporaries, "retry": retry, "followed": followed, "reaching": reaching,
-            "callees": _callees_of(facts, {*resolved_procedures, *followed}), "copies": copies,
-            "forwarders": {name: {**record, "outside": {
-                root: {key: value for key, value in item.items() if key != "binding"}
-                for root, item in record["outside"].items()}} for name, record in sorted(host_procedures.items())}}
+    copies = copied_calls(
+        facts,
+        {*resolved_procedures, *followed},
+        launching
+        if follow
+        else launching_procedures(facts, resolved_procedures),
+        host_procedures,
+    )
+    return {
+        "version": 2,
+        "kind": "caller_owned_resident_entries",
+        "source_inputs": analysis.sources,
+        "entries": [item for export in exports for item in export.entries],
+        "rejected": [item for export in exports for item in export.rejected],
+        "host_statements": [
+            item for export in exports for item in export.host_statements
+        ],
+        "temporaries": temporaries,
+        "retry": retry,
+        "followed": followed,
+        "reaching": reaching,
+        "callees": _callees_of(facts, {*resolved_procedures, *followed}),
+        "copies": copies,
+        "forwarders": {
+            name: {
+                **record,
+                "outside": {
+                    root: {
+                        key: value
+                        for key, value in item.items()
+                        if key != "binding"
+                    }
+                    for root, item in record["outside"].items()
+                },
+            }
+            for name, record in sorted(host_procedures.items())
+        },
+    }
