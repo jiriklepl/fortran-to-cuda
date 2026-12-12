@@ -374,36 +374,6 @@ def _selects(
     )
 
 
-def _selects(
-    node: object, iterator: str, bindings: Mapping[str, object]
-) -> bool:
-    """
-    Tell whether a subscript names a loop's iterator so that the iterator's
-    value says which element it is.
-
-    It does not where the iterator only selects the element of an array of
-    run-time values that the subscript reads, as `e(component(m))` does.
-    """
-    if isinstance(node, (list, tuple)):
-        return any(_selects(item, iterator, bindings) for item in node)
-    kind = kind_of(node)
-    if kind == "Name":
-        return str(node).lower() == iterator
-    if kind == "Part_Ref":
-        storage = bindings.get(str(node.items[0]).lower())
-        if (
-            storage is not None
-            and not isinstance(storage, _BoundedArray)
-            and getattr(storage, "rank", 0)
-        ):
-            return False
-    return (
-        _selects(getattr(node, "children", ()), iterator, bindings)
-        if isinstance(node, Base)
-        else False
-    )
-
-
 @dataclass(frozen=True)
 class _BoundedArray[Element]:
     """
