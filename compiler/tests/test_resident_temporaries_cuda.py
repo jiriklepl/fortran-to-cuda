@@ -89,7 +89,7 @@ def test_a_temporary_keeps_its_device_storage_from_call_to_call(tmp_path):
         assert result.returncode == 0, result.stderr[-4000:]
         return result.stdout, result.stderr
 
-    def events(trace, name):
+    def count_events(trace, name):
         return sum(
             line.startswith(f"FORT_SCOPED {name} ")
             for line in trace.splitlines()
@@ -102,9 +102,12 @@ def test_a_temporary_keeps_its_device_storage_from_call_to_call(tmp_path):
 
     # The device storage is made once, and no call waits for the queue to give
     # it back.
-    assert events(short, "allocate") == events(long, "allocate") > 0
-    assert events(long, "retire") == 0
-    assert events(long, "launch") + events(long, "graph_kernel") == 2 * 12
+    assert count_events(short, "allocate") == count_events(long, "allocate") > 0
+    assert count_events(long, "retire") == 0
+    assert (
+        count_events(long, "launch") + count_events(long, "graph_kernel")
+        == 2 * 12
+    )
 
 
 def test_host_code_may_write_a_lent_temporary_before_any_entry_does(tmp_path):

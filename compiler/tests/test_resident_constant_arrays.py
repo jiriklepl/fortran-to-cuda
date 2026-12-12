@@ -4,6 +4,7 @@ An array that every assignment gives one constant is read as that constant.
 
 import subprocess
 from pathlib import Path
+from textwrap import dedent
 
 from compiler.resident.constant_arrays import fold_constant_arrays
 from compiler.resident.project import ResidentProject, Selection, prepare
@@ -139,14 +140,22 @@ def test_an_array_stays_where_something_else_could_give_it_a_value_or_uses_it_wh
     for text, array, reason in (
         (
             change_masks(
-                "deallocate(use)\n", "call other(use)\ndeallocate(use)\n"
+                "deallocate(use)\n",
+                dedent("""\
+                    call other(use)
+                    deallocate(use)
+                    """),
             ),
             "use",
             "it is used by more than its elements",
         ),
         (
             change_masks(
-                "allocate(on(n))\n", "allocate(on(n))\nprint *, size(on)\n"
+                "allocate(on(n))\n",
+                dedent("""\
+                    allocate(on(n))
+                    print *, size(on)
+                    """),
             ),
             "on",
             "it is used by more than its elements",
@@ -182,7 +191,11 @@ def test_an_array_stays_where_something_else_could_give_it_a_value_or_uses_it_wh
         # it reads where it stopped.
         (
             change_masks(
-                "if (.not. open) then\n", "u(0, 1) = i\nif (.not. open) then\n"
+                "if (.not. open) then\n",
+                dedent("""\
+                    u(0, 1) = i
+                    if (.not. open) then
+                    """),
             ),
             "use",
             "a loop that would go leaves i to a later statement",
@@ -199,7 +212,10 @@ def test_an_array_stays_where_something_else_could_give_it_a_value_or_uses_it_wh
     for text in (
         change_masks(
             "    use(i, j) = merge(1, 0, .TRUE.)\n",
-            "    use(i, j) = merge(1, 0, .TRUE.)\n    use(0, j) = 2\n",
+            """\
+    use(i, j) = merge(1, 0, .TRUE.)
+    use(0, j) = 2
+""",
         ),
         change_masks("  on(j) = .true.\n", "  on(j:j) = .true.\n"),
     ):

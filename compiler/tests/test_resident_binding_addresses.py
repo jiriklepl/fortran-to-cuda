@@ -63,6 +63,7 @@ def test_no_packed_copy_is_made_of_an_array_that_is_handed_to_the_domain(
     compiler = shutil.which(compiler_name)
     if compiler is None:
         pytest.skip(f"{compiler_name} unavailable")
+
     (tmp_path / "caller.f90").write_text(CALLER)
     for source in (
         RUNTIME / "scoped_memory.f90",
@@ -156,6 +157,7 @@ def test_a_forwarded_array_is_bound_by_its_own_address(tmp_path, compiler_name):
     compiler = shutil.which(compiler_name)
     if compiler is None:
         pytest.skip(f"{compiler_name} unavailable")
+
     declarations = [
         line.strip()
         for line in (RUNTIME / "resident_domain.f90").read_text().splitlines()

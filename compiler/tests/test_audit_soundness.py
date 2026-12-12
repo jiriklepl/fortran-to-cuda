@@ -538,7 +538,7 @@ end module
     assert "x = 2.0" in then_part
 
 
-def test_declarations_of_preserves_attributes_after_dimension_and_renamed_lines_keeps_dot_ops():
+def test_read_declarations_preserves_attributes_after_dimension_and_rename_in_lines_keeps_dot_ops():
     src = """module m
 contains
   subroutine s(a, p)
@@ -559,7 +559,7 @@ end module
     assert renamed == ["  if (a .ne. b) fort_inl1_ne = fort_inl1_ne + 1\n"]
 
 
-def test_renamed_lines_renames_names_next_to_dotted_operators_and_keeps_numbers():
+def test_rename_in_lines_renames_names_next_to_dotted_operators_and_keeps_numbers():
     # A name touches an operator written without spaces; an exponent and a kind
     # are parts of their numbers.
     lines = [

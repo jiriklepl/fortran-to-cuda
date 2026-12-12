@@ -117,11 +117,19 @@ def test_an_edit_can_add_a_procedure_before_another_or_at_the_end_of_a_module():
     text = apply_edit_to_source(
         procedure="second",
         action="before",
-        text="  subroutine third\n  end subroutine third\n\n",
+        text="""\
+  subroutine third
+  end subroutine third
+
+""",
     )
     assert text.index("subroutine third") < text.index("subroutine second(a)")
     text = apply_edit_to_source(
-        module_end="m", action="before", text="\n  ! last\n"
+        module_end="m",
+        action="before",
+        text="""
+  ! last
+""",
     )
     assert text.endswith(
         dedent("""\
@@ -240,14 +248,20 @@ def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_an
     # its last.
     with pytest.raises(ValueError, match="a statement that goes on"):
         apply_edit(
-            "a = b + &\n    c\n",
+            dedent("""\
+                a = b + &
+                    c
+                """),
             Edit(file="m.f90", action="after", at="a = b", lines=("x = 1",)),
         )
     with pytest.raises(
         ValueError, match="a statement that goes on from the line before"
     ):
         apply_edit(
-            "if (on) &\n    call helper(a)\n",
+            dedent("""\
+                if (on) &
+                    call helper(a)
+                """),
             Edit(
                 file="m.f90",
                 action="before",
@@ -280,7 +294,11 @@ def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
     # A stay that an edit opens in a procedure ends with it, unless an edit ends
     # it there.
     opened = load_description(
-        place + 'procedure = "work"\ndirective = "stay  if(on)"\n'
+        place
+        + dedent("""\
+            procedure = "work"
+            directive = "stay  if(on)"
+            """)
     ).edits
     assert [(edit.lines, edit.procedure_end) for edit in opened] == [
         (("!$fort stay if(on)",), None),
@@ -295,7 +313,12 @@ def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
     assert (
         len(
             load_description(
-                place + 'procedure = "work"\ndirective = "stay"\n' + ended
+                place
+                + dedent("""\
+                    procedure = "work"
+                    directive = "stay"
+                    """)
+                + ended
             ).edits
         )
         == 2
@@ -322,7 +345,13 @@ def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
         ('directive = "entre"\n', "no residency directive"),
         ('phase = "a \\"quoted\\" one"\n', "a phase has a name"),
         ('report = "times"\n', "what is reported is the phases"),
-        ('directive = "enter"\ndump = ["a"]\n', "needs one of"),
+        (
+            dedent("""\
+                directive = "enter"
+                dump = ["a"]
+                """),
+            "needs one of",
+        ),
         ("", "needs one of"),
     ):
         with pytest.raises(ValueError, match=message):
@@ -399,7 +428,10 @@ def test_an_edit_says_who_gets_it(tmp_path):
     # Or the executables that list the option it names: the edits of an option
     # keep their order.
     application = load_description(
-        '[[edit]]\noption = "sums"\n'
+        dedent("""\
+            [[edit]]
+            option = "sums"
+            """)
         + place
         + "[[edit]]\n"
         + place
@@ -428,12 +460,18 @@ def test_an_edit_says_who_gets_it(tmp_path):
         ("builds = []\n", "builds lists native and gpu"),
         ('builds = "gpu"\n', "edit: builds is a list of strings"),
         (
-            'builds = ["gpu"]\noption = "sums"\n',
+            dedent("""\
+                builds = ["gpu"]
+                option = "sums"
+                """),
             "executables that list an option get its edits",
         ),
         ('option = ""\n', "edit needs option, a string"),
         (
-            'option = "sums"\naction = "replace"\n',
+            dedent("""\
+                option = "sums"
+                action = "replace"
+                """),
             "edit of the option sums needs an action",
         ),
     ):
@@ -442,7 +480,10 @@ def test_an_edit_says_who_gets_it(tmp_path):
                 "[[edit]]\n"
                 + wrong
                 + (
-                    'call = "helper"\nchecksum = ["a"]\n'
+                    dedent("""\
+                        call = "helper"
+                        checksum = ["a"]
+                        """)
                     if "action" in wrong
                     else place
                 )
@@ -476,24 +517,65 @@ def test_the_build_table_is_of_both_builds_and_its_gpu_table_adds_for_the_gpu_bu
     )
     assert (build.extra_sources, build.link) == (("c.c",), ("m",))
     assert build.gpu == GpuBuild(("adapter.f90",), ("CUDA::cudart",))
-    assert load_build('[build]\nlink = ["m"]\n').gpu == GpuBuild()
+    assert (
+        load_build(
+            dedent("""\
+                [build]
+                link = ["m"]
+                """)
+        ).gpu
+        == GpuBuild()
+    )
     for wrong, message in (
         (
-            '[build.native]\nlink = ["m"]\n',
+            dedent("""\
+                [build.native]
+                link = ["m"]
+                """),
             "the native build has nothing of its own",
         ),
-        ('[build]\ngpu = ["m"]\n', "build.gpu is a table"),
         (
-            '[build.gpu]\nlibraries = ["m"]\n',
+            dedent("""\
+                [build]
+                gpu = ["m"]
+                """),
+            "build.gpu is a table",
+        ),
+        (
+            dedent("""\
+                [build.gpu]
+                libraries = ["m"]
+                """),
             "Unknown keys in build.gpu: libraries",
         ),
-        ('[build.gpu]\nlink = "m"\n', "build.gpu: link is a list of strings"),
         (
-            '[build.gpu]\nextra_sources = ["solver:src/binding.f90"]\n',
+            dedent("""\
+                [build.gpu]
+                link = "m"
+                """),
+            "build.gpu: link is a list of strings",
+        ),
+        (
+            dedent("""\
+                [build.gpu]
+                extra_sources = ["solver:src/binding.f90"]
+                """),
             "not described",
         ),
-        ('[build]\ngpu_link = ["m"]\n', "Unknown keys in build: gpu_link"),
-        ('[build]\nextra = ["c.c"]\n', "Unknown keys in build: extra"),
+        (
+            dedent("""\
+                [build]
+                gpu_link = ["m"]
+                """),
+            "Unknown keys in build: gpu_link",
+        ),
+        (
+            dedent("""\
+                [build]
+                extra = ["c.c"]
+                """),
+            "Unknown keys in build: extra",
+        ),
     ):
         with pytest.raises(ValueError, match=message):
             load_build(wrong)
@@ -530,17 +612,34 @@ def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_
         ("-ffast-math", "-flto=auto"),
     )
     assert (
-        load_build('[build]\nfortran_options = ["-O3"]\n').native
+        load_build(
+            dedent("""\
+                [build]
+                fortran_options = ["-O3"]
+                """)
+        ).native
         == NativeBuild()
     )
     for wrong, message in (
-        ('[build]\nnative = ["-O3"]\n', "build.native is a table"),
         (
-            '[build.native]\nfortran_options = "-O3"\n',
+            dedent("""\
+                [build]
+                native = ["-O3"]
+                """),
+            "build.native is a table",
+        ),
+        (
+            dedent("""\
+                [build.native]
+                fortran_options = "-O3"
+                """),
             "build.native: fortran_options is a list",
         ),
         (
-            '[build.native]\nextra_sources = ["c.c"]\n',
+            dedent("""\
+                [build.native]
+                extra_sources = ["c.c"]
+                """),
             "Unknown keys in build.native: extra_sources",
         ),
     ):
@@ -551,7 +650,13 @@ def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_
     # as the application's own does.
     assert make_native_options(build, strict_fp=True) == {}
     assert make_native_options(
-        load_build('[build]\nfortran_options = ["-O3"]\n'), strict_fp=False
+        load_build(
+            dedent("""\
+                [build]
+                fortran_options = ["-O3"]
+                """)
+        ),
+        strict_fp=False,
     ) == {
         "fortran_options": None,
         "c_options": None,
@@ -705,7 +810,13 @@ def test_a_directive_among_the_edits_of_a_main_program_becomes_code_in_the_resid
 
     # The native executable keeps the comment; the resident one starts its stay
     # on the device there.
-    assert "!$fort enter\ncall work\n" in mains["a-native"].read_text()
+    assert (
+        dedent("""\
+            !$fort enter
+            call work
+            """)
+        in mains["a-native"].read_text()
+    )
     assert "!$fort" not in mains["a"].read_text()
     assert "begin_epoch" in mains["a"].read_text()
 
@@ -734,7 +845,10 @@ end subroutine mean
     )
     assert text == source.replace(
         "  !$omp do reduction(+:s)\n",
-        "  !$omp master\n  !$fort reduction(+: s)\n",
+        """\
+  !$omp master
+  !$fort reduction(+: s)
+""",
     ).replace(
         "  !$omp end do\n  !$omp do",
         """\
@@ -953,10 +1067,10 @@ def test_a_module_that_the_application_build_generates_goes_with_the_calls_of_wh
         call show(6)
         end program
         """)
-    assert (
-        remove_generated(renamed, ["BuildInfo"], "p.f90")
-        == "program p\nend program\n"
-    )
+    assert remove_generated(renamed, ["BuildInfo"], "p.f90") == dedent("""\
+        program p
+        end program
+        """)
 
     # Sources that do not use the module, as at a revision from before it, stay
     # as they are.
@@ -976,13 +1090,21 @@ def test_a_module_that_the_application_build_generates_goes_with_the_calls_of_wh
     for wrong, message in (
         ("use BuildInfo\n", "USE BuildInfo lists nothing it imports"),
         (
-            "use BuildInfo, only: text\nprint *, text\n",
+            dedent("""\
+                use BuildInfo, only: text
+                print *, text
+                """),
             "text of the generated module BuildInfo stands elsewhere than in a CALL statement",
         ),
     ):
         with pytest.raises(ValueError, match=message):
             remove_generated(
-                f"program p\n{wrong}end program\n", ["BuildInfo"], "p.f90"
+                f"""\
+program p
+{wrong}end program
+""",
+                ["BuildInfo"],
+                "p.f90",
             )
 
 
@@ -1013,7 +1135,14 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
     with pytest.raises(
         ValueError, match="assume names procedures and the conditions"
     ):
-        load(write('[[assume]]\nprocedures = ["step"]\n'))
+        load(
+            write(
+                dedent("""\
+                    [[assume]]
+                    procedures = ["step"]
+                    """)
+            )
+        )
     with pytest.raises(ValueError, match="locates no place"):
         load(
             write(
@@ -1059,16 +1188,33 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
     )
     assert "walls" in described.selection.selected
     assert load(
-        write('[selection]\nreach = ["step"]\n')
+        write(
+            dedent("""\
+                [selection]
+                reach = ["step"]
+                """)
+        )
     ).selection == Selection((), reach=("step",))
     assert load(
-        write('[selection]\nreorder_sums = ["*"]\n')
+        write(
+            dedent("""\
+                [selection]
+                reorder_sums = ["*"]
+                """)
+        )
     ).selection == Selection((), reorder_sums=("*",))
     assert load(write('generated = ["BuildInfo"]\n')).generated == (
         "BuildInfo",
     )
     with pytest.raises(ValueError, match="not described"):
-        load(write('[build]\ninclude = ["solver:include"]\n'))
+        load(
+            write(
+                dedent("""\
+                    [build]
+                    include = ["solver:include"]
+                    """)
+            )
+        )
     with pytest.raises(ValueError, match="a digest, not a revision"):
         load(
             write(
@@ -1083,11 +1229,17 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
     # A list is a list of strings, and what has to be there is.
     for wrong, message in (
         (
-            '[selection]\nprocedures = "step"\n',
+            dedent("""\
+                [selection]
+                procedures = "step"
+                """),
             "selection: procedures is a list of strings",
         ),
         (
-            '[variants.dp]\ndefine = ["DOUBLE"]\n',
+            dedent("""\
+                [variants.dp]
+                define = ["DOUBLE"]
+                """),
             "Unknown keys in variants.dp: define",
         ),
         (
@@ -1150,11 +1302,17 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
             "no residency directive: 'enter budget'",
         ),
         (
-            '[inputs.suite]\nclean = "no"\n',
+            dedent("""\
+                [inputs.suite]
+                clean = "no"
+                """),
             "inputs.suite: clean is true or false",
         ),
         (
-            '[selection]\nminimum_nests = "131"\n',
+            dedent("""\
+                [selection]
+                minimum_nests = "131"
+                """),
             "selection: minimum_nests is a whole number",
         ),
         (
@@ -1190,7 +1348,10 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
         with pytest.raises(ValueError, match=message):
             load(write(wrong))
     (tmp_path / "bare.toml").write_text(
-        'sources = ["a.f90"]\nprogram = "a.f90"\n'
+        dedent("""\
+            sources = ["a.f90"]
+            program = "a.f90"
+            """)
     )
     with pytest.raises(ValueError, match="bare.toml needs name, a string"):
         load(tmp_path / "bare.toml")
@@ -1212,7 +1373,7 @@ def test_an_archive_input_is_checked_against_its_digest_and_unpacked_without_its
         members.add(tree / "suite-1.0", arcname="suite-1.0")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
 
-    def snapshot(given, sha256=digest):
+    def snapshot_suite(given, sha256=digest):
         path = tmp_path / "app.toml"
         path.write_text(
             dedent(f"""\
@@ -1229,7 +1390,7 @@ def test_an_archive_input_is_checked_against_its_digest_and_unpacked_without_its
         shutil.rmtree(output, ignore_errors=True)
         return snapshot_inputs(load(path), {"suite": given}, output, ["suite"])
 
-    paths, records = snapshot(archive)
+    paths, records = snapshot_suite(archive)
     assert sorted(
         path.relative_to(paths["suite"]).as_posix()
         for path in paths["suite"].rglob("*")
@@ -1237,9 +1398,9 @@ def test_an_archive_input_is_checked_against_its_digest_and_unpacked_without_its
     ) == ["src/a.f90"]
     assert records["suite"][0]["original"]["path"] == f"{archive}:src/a.f90"
     with pytest.raises(ValueError, match="must be the archive with sha256"):
-        snapshot(archive, sha256="0" * 64)
+        snapshot_suite(archive, sha256="0" * 64)
     with pytest.raises(ValueError, match="must be the archive"):
-        snapshot(tree)
+        snapshot_suite(tree)
 
     # A member that would land outside the directory it is unpacked into is
     # refused.
@@ -1247,7 +1408,9 @@ def test_an_archive_input_is_checked_against_its_digest_and_unpacked_without_its
     with tarfile.open(unsafe, "w") as members:
         members.add(tree / "suite-1.0/src/a.f90", arcname="../a.f90")
     with pytest.raises(ValueError, match="unpacks safely"):
-        snapshot(unsafe, sha256=hashlib.sha256(unsafe.read_bytes()).hexdigest())
+        snapshot_suite(
+            unsafe, sha256=hashlib.sha256(unsafe.read_bytes()).hexdigest()
+        )
 
 
 @pytest.mark.skipif(
@@ -1443,7 +1606,12 @@ def test_a_source_is_one_file_however_the_description_spells_its_path(tmp_path):
                 end module {module}
                 """)
         )
-    (tmp_path / "app/main.f90").write_text("program p\nend program\n")
+    (tmp_path / "app/main.f90").write_text(
+        dedent("""\
+            program p
+            end program
+            """)
+    )
     (tmp_path / "app/note.f90").write_text("  ! rewritten\n")
     (tmp_path / "app/app.toml").write_text(
         dedent("""\

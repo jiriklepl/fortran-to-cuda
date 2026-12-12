@@ -18,7 +18,7 @@ from compiler.tests.test_scoped_runtime import (  # noqa: F401
     SIZE,
     TOKEN,
     Scope,
-    access,
+    make_access,
     runtime,
 )
 
@@ -86,7 +86,7 @@ def graphs(runtime):
     return runtime
 
 
-def graph_stats(scope):
+def read_graph_stats(scope):
     result = GraphStats()
     scope.check(
         scope.lib.fort_scope_graph_stats_get_v1(scope.handle, c.byref(result))
@@ -95,7 +95,11 @@ def graph_stats(scope):
     return result
 
 
-def kernel():
+def make_kernel():
+    """
+    Make a valid launch descriptor: one block of 32 threads, no arguments, and
+    the stand-in address 1 for the device function.
+    """
     return Kernel(
         1,
         0,
@@ -115,7 +119,7 @@ def kernel():
 )
 def test_invalid_groups_fail_before_cuda(graphs, invalid):
     scope = Scope(graphs)
-    descriptor = kernel()
+    descriptor = make_kernel()
     key = 0 if invalid == "key" else 1
     if invalid in {"version", "reserved", "function"}:
         setattr(descriptor, invalid, 0 if invalid != "reserved" else 1)
@@ -130,7 +134,7 @@ def test_invalid_groups_fail_before_cuda(graphs, invalid):
         )
         == 1
     )
-    assert graph_stats(scope).creations == scope.stats().launches == 0
+    assert read_graph_stats(scope).creations == scope.stats().launches == 0
     scope.close()
 
 
@@ -145,7 +149,9 @@ def test_observation_batches_partial_defined_resources(graphs):
             host, [8], identity=identity, initialized=False
         )
         scope.check(status)
-        device = scope.gpu(handle, access(write=middle, overwrite=middle))
+        device = scope.gpu_begin(
+            handle, make_access(write=middle, overwrite=middle)
+        )
         for i in range(2, 6):
             device[i] = identity * 100 + i
         scope.gpu_end(handle)
@@ -165,7 +171,7 @@ def test_observation_batches_partial_defined_resources(graphs):
         ]
         assert (
             graphs.fort_scope_host_begin(
-                scope.handle, handle, c.byref(access(flags=1))
+                scope.handle, handle, c.byref(make_access(flags=1))
             )
             == 7
         )
@@ -178,7 +184,7 @@ def test_invalid_observation_does_not_publish_an_earlier_resource(graphs):
     host = (c.c_double * 8)(*range(8))
     status, handle = scope.register(host, [8])
     scope.check(status)
-    device = scope.gpu(handle, access(flags=3))
+    device = scope.gpu_begin(handle, make_access(flags=3))
     device[0] = 1000
     scope.gpu_end(handle)
     before = bytes(scope.stats())
@@ -204,7 +210,7 @@ def test_discard_and_retire_avoid_dead_value_publication(graphs):
     host = (c.c_double * 8)(*range(8))
     status, handle = scope.register(host, [8])
     scope.check(status)
-    device = scope.gpu(handle, access(flags=3))
+    device = scope.gpu_begin(handle, make_access(flags=3))
     device[0] = 1000
     scope.gpu_end(handle)
     before = scope.stats()
@@ -213,11 +219,11 @@ def test_discard_and_retire_avoid_dead_value_publication(graphs):
     assert scope.stats().waits == before.waits
     assert (
         graphs.fort_scope_host_begin(
-            scope.handle, handle, c.byref(access(flags=1))
+            scope.handle, handle, c.byref(make_access(flags=1))
         )
         == 7
     )
-    device = scope.gpu(handle, access(flags=6))
+    device = scope.gpu_begin(handle, make_access(flags=6))
     for i in range(8):
         device[i] = 2000 + i
     scope.gpu_end(handle)
@@ -228,7 +234,7 @@ def test_discard_and_retire_avoid_dead_value_publication(graphs):
     assert list(host) == list(range(8))
     assert (
         graphs.fort_scope_host_begin(
-            scope.handle, handle, c.byref(access(flags=1))
+            scope.handle, handle, c.byref(make_access(flags=1))
         )
         == 2
     )
@@ -243,7 +249,7 @@ def test_retirement_and_discard_reject_active_access_and_empty_observation_is_in
     host = (c.c_double * 8)(*range(8))
     status, handle = scope.register(host, [8])
     scope.check(status)
-    scope.gpu(handle, access(flags=1))
+    scope.gpu_begin(handle, make_access(flags=1))
     assert graphs.fort_scope_discard_v1(scope.handle, handle) == 8
     assert graphs.fort_scope_retire_v1(scope.handle, handle) == 8
     scope.gpu_end(handle)
@@ -277,7 +283,7 @@ def test_reservation_changes_only_storage(graphs):
     assert scope.stats().uploads == scope.stats().downloads == 0
     assert (
         graphs.fort_scope_host_begin(
-            scope.handle, handle, c.byref(access(flags=1))
+            scope.handle, handle, c.byref(make_access(flags=1))
         )
         == 7
     )
@@ -487,6 +493,7 @@ def simulated_cuda(tmp_path_factory):
     compiler = shutil.which("g++")
     if not compiler:
         pytest.skip("g++ unavailable")
+
     directory = tmp_path_factory.mktemp("simulated_graph_cuda")
     (directory / "cuda_runtime.h").write_text(FAKE_CUDA)
     source = directory / "client.cpp"

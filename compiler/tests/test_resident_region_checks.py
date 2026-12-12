@@ -2,6 +2,8 @@
 What the extraction of a region refuses, and why: the same reason in every run.
 """
 
+from textwrap import dedent
+
 import pytest
 
 from compiler.frontend.source_effects import SourceEffects
@@ -16,10 +18,12 @@ from compiler.scopes.resident_values import find_fixed_elements
 NAMES = ["q", "w", "e", "r", "t", "y", "u", "o", "p", "s", "d", "f"]
 
 
-def reason(tmp_path, module: str, local: str, body: str) -> str:
+def read_reason(tmp_path, module: str, local: str, body: str) -> str:
     """
-    Why the nests of ``body`` in a procedure with these declarations are no
-    entry.
+    Read why the nests of ``body`` are no entry.
+
+    ``body`` stands in a procedure with these declarations: ``module`` those
+    of its module, ``local`` its own.
     """
     source = tmp_path / "input.f90"
     source.write_text(f"""module m
@@ -49,12 +53,12 @@ def test_a_reason_names_the_first_scalar_of_another_owner_in_alphabetical_order(
         + "end do"
     )
     assert (
-        reason(tmp_path, "real(8) :: " + ", ".join(NAMES), "", body)
+        read_reason(tmp_path, "real(8) :: " + ", ".join(NAMES), "", body)
         == "inline scalar effects must remain in the original owner: m::d"
     )
 
 
-def test_a_reason_names_the_first_uncertain_local_array_in_alphabetical_order(
+def test_a_reason_names_the_first_uncertain_private_array_in_alphabetical_order(
     tmp_path,
 ):
     local = "real(8), volatile :: " + ", ".join(f"{name}(2)" for name in NAMES)
@@ -66,7 +70,7 @@ def test_a_reason_names_the_first_uncertain_local_array_in_alphabetical_order(
         + "\nend do"
     )
     assert (
-        reason(tmp_path, "", local, body)
+        read_reason(tmp_path, "", local, body)
         == "inline private array association is uncertain: m::step::d"
     )
 
@@ -232,7 +236,12 @@ end module
         (
             "",
             "",
-            "a(1) = first()\ncontains\nreal(8) function first()\nfirst = tmp(1)\nend function",
+            dedent("""\
+                a(1) = first()
+                contains
+                real(8) function first()
+                first = tmp(1)
+                end function"""),
         ),
         # Any variable of the procedure in a procedure that a call hands on.
         (", callback", "external :: callback", "call apply(callback)"),
@@ -260,7 +269,13 @@ def test_an_array_of_the_procedure_that_what_follows_may_read_is_live(
     "after",
     [
         "a(1) = 0",
-        "if (n > 0) then\ntmp = 0\nelse\ntmp = 1\nend if\na(1) = tmp(1) + n",
+        dedent("""\
+            if (n > 0) then
+            tmp = 0
+            else
+            tmp = 1
+            end if
+            a(1) = tmp(1) + n"""),
     ],
 )
 def test_an_array_that_what_follows_sets_before_it_reads_it_is_no_longer_live(

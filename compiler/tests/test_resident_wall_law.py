@@ -184,7 +184,7 @@ end module
 """
 
 
-def test_a_loop_that_sets_a_short_private_vector_at_an_index_its_point_gives_is_an_entry(
+def test_a_loop_that_sets_a_private_array_at_an_index_its_point_gives_is_an_entry(
     tmp_path,
 ):
     source = tmp_path / "viscous.f90"

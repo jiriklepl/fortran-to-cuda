@@ -225,10 +225,12 @@ def cuda_graph_executable(tmp_path_factory):
     prepared = os.environ.get("FORT_TEST_GRAPH_PREBUILT")
     if prepared:
         return Path(prepared)
+
     nvcc = shutil.which("nvcc")
     host = shutil.which("g++-14") or shutil.which("g++")
     if not nvcc or not host:
         pytest.skip("CUDA toolkit unavailable")
+
     directory = tmp_path_factory.mktemp("scoped_graph_cuda")
     source = directory / "client.cu"
     source.write_text(CLIENT)
@@ -298,6 +300,7 @@ def test_real_cuda_graph_execution(cuda_graph_executable, mode):
     )
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
+
     assert result.returncode == 0, result.stdout + result.stderr
     records = [
         json.loads(line.removeprefix("FORT_SCOPED evidence "))

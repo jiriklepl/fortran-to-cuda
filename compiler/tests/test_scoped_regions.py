@@ -63,6 +63,7 @@ def regions(tmp_path_factory):
     compiler = shutil.which("g++")
     if not compiler:
         pytest.skip("g++ unavailable")
+
     directory = tmp_path_factory.mktemp("scoped_regions")
     source, executable = directory / "driver.cpp", directory / "driver"
     source.write_text(DRIVER)
@@ -87,6 +88,14 @@ def regions(tmp_path_factory):
     assert completed.returncode == 0, completed.stderr
 
     def run(first, second=(), *, difference=False, checks=0):
+        """
+        Unite the boxes `first` and `second`, or subtract `second` from
+        `first`, in the runtime's region code.
+
+        `checks` is the count of intersection checks the budget starts from.
+        Return what the driver prints: `fragmented`, `checks` and, unless the
+        result is fragmented, `boxes` as `(lo, hi)` pairs.
+        """
         rank = len((first or second)[0][0])
         values = [int(difference), rank, checks]
         for boxes in (first, second):
@@ -112,7 +121,12 @@ def regions(tmp_path_factory):
     return run
 
 
-def cells(boxes):
+def collect_cells(boxes):
+    """
+    Collect the cells that `boxes` cover.
+
+    A box `(lo, hi)` covers `lo` up to, but not including, `hi` on each axis.
+    """
     return {
         point
         for lo, hi in boxes
@@ -124,8 +138,10 @@ def cells(boxes):
 
 def assert_exact_disjoint(result, expected):
     assert not result["fragmented"]
-    assert cells(result["boxes"]) == expected
-    assert sum(len(cells([box])) for box in result["boxes"]) == len(expected)
+    assert collect_cells(result["boxes"]) == expected
+    assert sum(len(collect_cells([box])) for box in result["boxes"]) == len(
+        expected
+    )
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2])
@@ -136,7 +152,7 @@ def test_touching_faces_merge_on_each_axis(regions, axis):
     next_lower[axis] = middle[axis]
     boxes = [(tuple(lower), tuple(middle)), (tuple(next_lower), tuple(upper))]
     result = regions([], boxes)
-    assert_exact_disjoint(result, cells(boxes))
+    assert_exact_disjoint(result, collect_cells(boxes))
     assert result["boxes"] == [(tuple(lower), tuple(upper))]
 
 
@@ -153,16 +169,16 @@ def test_touching_faces_merge_on_each_axis(regions, axis):
 )
 def test_nonrectangular_neighbours_do_not_fill_missing_cells(regions, boxes):
     result = regions([], boxes)
-    assert_exact_disjoint(result, cells(boxes))
+    assert_exact_disjoint(result, collect_cells(boxes))
     assert len(result["boxes"]) == 2
 
 
 def test_overlapping_union_preserves_its_holes(regions):
     boxes = [((0, 0), (3, 2)), ((2, 1), (4, 3))]
     result = regions([], boxes)
-    assert_exact_disjoint(result, cells(boxes))
-    assert (3, 0) not in cells(result["boxes"])
-    assert (0, 2) not in cells(result["boxes"])
+    assert_exact_disjoint(result, collect_cells(boxes))
+    assert (3, 0) not in collect_cells(result["boxes"])
+    assert (0, 2) not in collect_cells(result["boxes"])
     assert regions([], boxes) == result
 
 
@@ -171,7 +187,7 @@ def test_difference_preserves_an_interior_hole_and_coalesces_touching_pieces(
 ):
     full, cut = [((0, 0), (4, 4))], [((1, 1), (3, 3))]
     result = regions(full, cut, difference=True)
-    assert_exact_disjoint(result, cells(full) - cells(cut))
+    assert_exact_disjoint(result, collect_cells(full) - collect_cells(cut))
     assert len(result["boxes"]) == 4
     pieces = [((0, 0), (2, 2)), ((2, 0), (4, 2))]
     result = regions(pieces, difference=True)
@@ -203,7 +219,7 @@ def test_stencil_union_coalesces_ten_shifted_footprints_to_three(regions):
         for shift in shifts
     ]
     result = regions([], boxes)
-    assert_exact_disjoint(result, cells(boxes))
+    assert_exact_disjoint(result, collect_cells(boxes))
     assert len(result["boxes"]) == 3
 
 
@@ -218,6 +234,7 @@ def test_rectangle_and_intersection_budgets_are_not_extended(regions):
     boxes = [((index,), (index + 1,)) for index in range(128)]
     result = regions(boxes, [((128,), (129,))])
     assert result["fragmented"]
+
     result = regions(
         [((0,), (2,))], [((1,), (2,))], difference=True, checks=8192
     )

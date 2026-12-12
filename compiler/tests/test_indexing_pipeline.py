@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
@@ -21,13 +22,27 @@ OUTPUTS = (
     "generated_interface.f90",
     "common_functions.cuh",
 )
+
+
+class Policy(NamedTuple):
+    """The options that choose the indexing, and the indexing they choose."""
+
+    opt_level: int
+
+    # None when the option is not given.
+    indexing: str | None
+
+    # "source" or "auto".
+    expected: str
+
+
 POLICIES = [
-    (0, None, "source"),
-    (1, None, "auto"),
-    (0, "source", "source"),
-    (0, "auto", "auto"),
-    (1, "source", "source"),
-    (1, "auto", "auto"),
+    Policy(0, None, "source"),
+    Policy(1, None, "auto"),
+    Policy(0, "source", "source"),
+    Policy(0, "auto", "auto"),
+    Policy(1, "source", "source"),
+    Policy(1, "auto", "auto"),
 ]
 
 

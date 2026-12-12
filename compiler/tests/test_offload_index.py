@@ -13,6 +13,7 @@ def test_wide_bounds_are_the_exact_integers_and_say_when_they_cannot_be(
     cxx = shutil.which("g++-14") or shutil.which("g++")
     if cxx is None:
         pytest.skip("C++ compiler required")
+
     source = tmp_path / "wide.cpp"
     source.write_text(WIDE)
     build = subprocess.run(
@@ -33,6 +34,7 @@ def test_wide_bounds_are_the_exact_integers_and_say_when_they_cannot_be(
         timeout=60,
     )
     assert build.returncode == 0, build.stdout + build.stderr
+
     run = subprocess.run(
         [str(tmp_path / "wide")], text=True, capture_output=True, timeout=30
     )

@@ -5,6 +5,8 @@ partial results.
 
 import json
 from pathlib import Path
+from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
@@ -126,7 +128,10 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
         "logical, parameter :: fort_red1_compiled = .true."
     )
     assert (
-        "    fort_red1_now = .false.\n    !$fort active(fort_red1_now)\n"
+        """\
+    fort_red1_now = .false.
+    !$fort active(fort_red1_now)
+"""
         in body
     )
     assert "resident" not in body
@@ -178,12 +183,12 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
     # The body is the original one, on copies of what it assigns; its comment
     # stays.
     assert (
-        body.count(
-            "          fort_red1_v_p = abs(u(fort_red1_v_i,fort_red1_v_j,fort_red1_v_k)) / dx   ! speed over spacing\n"
-            "          fort_red1_a1 = max(fort_red1_a1, fort_red1_v_p)\n"
-            "          if (fort_red1_v_p /= fort_red1_v_p) fort_red1_a2 = .true.\n"
-            "          if (fort_red1_v_p > 1) fort_red1_a3 = fort_red1_a3 + 1\n"
-        )
+        body.count("""\
+          fort_red1_v_p = abs(u(fort_red1_v_i,fort_red1_v_j,fort_red1_v_k)) / dx   ! speed over spacing
+          fort_red1_a1 = max(fort_red1_a1, fort_red1_v_p)
+          if (fort_red1_v_p /= fort_red1_v_p) fort_red1_a2 = .true.
+          if (fort_red1_v_p > 1) fort_red1_a3 = fort_red1_a3 + 1
+""")
         == 2
     )
 
@@ -211,9 +216,11 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
     # The original nest follows for the other case: host code like a nest that
     # does not compile, which the preparation finds by its mark.
     rest = body[body.index("    else\n", fold) :]
-    assert rest.startswith(
-        "    else\n    do k = 1, nz\n      ! fort_red1_original\n"
-    )
+    assert rest.startswith("""\
+    else
+    do k = 1, nz
+      ! fort_red1_original
+""")
     assert "          fastest = max(fastest, p)\n" in rest
 
 
@@ -316,7 +323,15 @@ def test_loops_that_only_choose_the_array_run_every_sum_before_the_values_come_b
     # The loops are written three times: they count the lists, they start the
     # sum of each, and after one trip for the values of all of them they add
     # each list's values.
-    assert through.count("do j = 1, 2\n      do i = 1, 6\n") == 3
+    assert (
+        through.count(
+            dedent("""\
+                do j = 1, 2
+                      do i = 1, 6
+                """)
+        )
+        == 3
+    )
     order = [
         "fort_red1_lists = fort_red1_list\n",
         "if (.not. allocated(fort_red1_q1)) allocate(fort_red1_q1(max(1, 256 * fort_red1_lists)))\n",
@@ -341,22 +356,31 @@ def test_loops_that_only_choose_the_array_run_every_sum_before_the_values_come_b
 
     # A larger table gets a larger array; the old one is released first.
     assert (
-        "        !$fort release(fort_red1_q1)\n        deallocate(fort_red1_q1)\n"
+        """\
+        !$fort release(fort_red1_q1)
+        deallocate(fort_red1_q1)
+"""
         in through
     )
 
     # Loops whose bounds the nest's own sum decides cannot be counted before it:
     # they stay around the nest.
     decided = LISTED.replace(
-        "do j = 1, 2\n      do i = 1, 6\n        do k = 1, size(faces(i, j)%points)",
-        "do j = 1, 2\n      do i = 1, int(total) + 1\n        do k = 1, size(faces(i, j)%points)",
+        dedent("""\
+            do j = 1, 2
+                  do i = 1, 6
+                    do k = 1, size(faces(i, j)%points)"""),
+        dedent("""\
+            do j = 1, 2
+                  do i = 1, int(total) + 1
+                    do k = 1, size(faces(i, j)%points)"""),
     )
     text, records = lower_reductions(decided, ["walls::through"])
     assert "listed" not in records[0]
     assert "!$fort observe(fort_red1_q1) if(fort_red1_on)\n" in text
-    text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
 
     # The loops over one array of two dimensions are one nest, as before.
+    text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
     whole = text[
         text.index("function whole") : text.index("end function whole")
     ]
@@ -425,7 +449,10 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
         "do q = size(mass), 1, -1\n      heavy = max(heavy, amount * mass(q))",
     ).replace(
         "    integer :: q\n    amount = 0",
-        "    integer :: q\n    real(knd) :: heavy\n    amount = 0",
+        """\
+    integer :: q
+    real(knd) :: heavy
+    amount = 0""",
     )
     text, records = lower_reductions(chained, ["measures::total"])
     assert [record.get("variables") for record in records] == [
@@ -443,7 +470,12 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
         "    integer :: q, r\n    amount = 0",
     )
     assert (
-        bounded.count("do r = q - 1, 1, -1\n      amount = amount + mass(r)\n")
+        bounded.count(
+            dedent("""\
+                do r = q - 1, 1, -1
+                      amount = amount + mass(r)
+                """)
+        )
         == 1
     )
     text, _records = lower_reductions(bounded, ["measures::total"])
@@ -487,19 +519,38 @@ def test_a_temporary_that_what_follows_assigns_before_it_reads_it_is_the_nests_o
     # value of the nest's reaches it.
     changed = UNLICENSED.replace(
         "  end subroutine limits",
-        "    if (nx > 2) then\n      p = 1\n      fastest = fastest + p\n    end if\n  end subroutine limits",
+        """\
+    if (nx > 2) then
+      p = 1
+      fastest = fastest + p
+    end if
+  end subroutine limits""",
     )
     _text, records = lower_reductions(changed, ["measures::limits"])
     assert [record.get("reason") for record in records] == [None]
     assert records[0].get("variables")
 
 
+class Change(NamedTuple):
+    """
+    A text of `UNLICENSED` to replace, its replacement, and why the nest of
+    `limits` is then not rewritten.
+    """
+
+    old: str
+    new: str
+    reason: str
+
+
 @pytest.mark.parametrize(
     ("old", "new", "reason"),
     [
-        (
+        Change(
             "  end subroutine limits",
-            "    if (nx > 2) fastest = fastest + p\n    p = 1\n  end subroutine limits",
+            """\
+    if (nx > 2) fastest = fastest + p
+    p = 1
+  end subroutine limits""",
             "p is read after the nest and no private clause names it",
         ),
     ],
@@ -516,39 +567,48 @@ def test_a_temporary_that_one_path_after_the_nest_reads_first_stays_the_procedur
 @pytest.mark.parametrize(
     ("old", "new", "reason"),
     [
-        (
+        Change(
             "          if (p > 1) cells = cells + 1\n",
-            "          if (p > 1) cells = cells + 1\n          u(i,j,k) = 0\n",
+            """\
+          if (p > 1) cells = cells + 1
+          u(i,j,k) = 0
+""",
             "an assignment to an array element or a field",
         ),
-        (
+        Change(
             "          if (p > 1) cells = cells + 1\n",
-            "          if (p > 1) cells = cells + 1\n          call note(p)\n",
+            """\
+          if (p > 1) cells = cells + 1
+          call note(p)
+""",
             "a statement other than assignments, IF and DO: Call_Stmt",
         ),
-        (
+        Change(
             "  end subroutine limits",
             "    fastest = fastest + p\n  end subroutine limits",
             "p is read after the nest and no private clause names it",
         ),
-        (
+        Change(
             "    logical, intent(out) :: nan\n",
             "    logical(1), intent(out) :: nan\n",
             "nan has a type its accumulation is not rewritten for",
         ),
-        (
+        Change(
             "        do i = 1, nx, 2\n          p = ",
-            "        do i = 1, nx, 2\n          !$fort publish\n          p = ",
+            """\
+        do i = 1, nx, 2
+          !$fort publish
+          p = """,
             "a directive inside the nest",
         ),
         # Each iteration would compute in copies of its own, and see none of
         # what the one before it left.
-        (
+        Change(
             "          p = abs(u(i,j,k)) / dx",
             "          if (p > 2) cells = cells + 1\n          p = abs(u(i,j,k)) / dx",
             "p carries a value from one iteration to the next",
         ),
-        (
+        Change(
             "          p = abs(u(i,j,k)) / dx",
             "          if (u(i,j,k) > 0) p = abs(u(i,j,k)) / dx",
             "p carries a value from one iteration to the next",
@@ -587,7 +647,10 @@ def test_a_private_clause_stands_in_for_what_the_procedure_cannot_show():
     do k = 1, nz""",
     ).replace(
         "    end do\n  end subroutine limits",
-        "    end do\n    end subroutine search\n  end subroutine limits",
+        """\
+    end do
+    end subroutine search
+  end subroutine limits""",
     )
     text, records = lower_reductions(
         hosted.replace("    @LICENSE@\n", ""), ["measures::limits::search"]
@@ -661,6 +724,7 @@ def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_wha
     fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
+
     source = tmp_path / "sums.f90"
     source.write_text(OPENMP)
     record = configure_sources(
@@ -671,7 +735,10 @@ def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_wha
     # The directive of the selected function is gone, its clause stays; the
     # other function is untouched.
     assert (
-        "    !$fort reduction(+: amount) private(q)\n\n    do q = 1, size(mass)"
+        """\
+    !$fort reduction(+: amount) private(q)
+
+    do q = 1, size(mass)"""
         in text
     )
     assert text.count("!$omp") == 1

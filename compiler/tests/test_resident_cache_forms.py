@@ -184,7 +184,10 @@ def test_a_joined_bound_keeps_the_quotient_it_multiplies():
         (
             (
                 "    line(li) = sq + 1\n",
-                "    line(li) = sq + 1\n    line(li) = 2 * line(li)\n",
+                """\
+    line(li) = sq + 1
+    line(li) = 2 * line(li)
+""",
             ),
             "line is assigned twice",
         ),

@@ -3,6 +3,7 @@
 import json
 import subprocess
 from hashlib import sha256
+from textwrap import dedent
 
 import pytest
 
@@ -18,7 +19,13 @@ end subroutine
 """
 
 
-def package(tmp_path, *, rejected=()):
+def make_package(tmp_path, *, rejected=()):
+    """
+    Write `SOURCE` and make a package, as `compile_resident_entries` records
+    it, of one entry that replaces line 2, `u=1`, and of the spans `rejected`.
+
+    Return the path of the source and the package.
+    """
     source = tmp_path / "example.f90"
     source.write_text(SOURCE)
     region = {
@@ -83,7 +90,7 @@ def package(tmp_path, *, rejected=()):
 def test_a_compiled_span_becomes_a_guarded_entry_call_with_the_original_as_fallback(
     tmp_path,
 ):
-    source, compiled = package(tmp_path)
+    source, compiled = make_package(tmp_path)
     result = splice_resident_entries([compiled], tmp_path / "generated")
     assert (
         json.loads((tmp_path / "generated/source-edits.json").read_text())
@@ -146,7 +153,7 @@ def test_a_compiled_span_becomes_a_guarded_entry_call_with_the_original_as_fallb
 def test_where_the_device_does_not_run_an_entry_its_statements_get_what_they_need_as_host_code(
     tmp_path,
 ):
-    source, compiled = package(tmp_path)
+    source, compiled = make_package(tmp_path)
     region = compiled["entries"][0]["region"]
     region["fallback"] = {
         "kind": "Block_Nonlabel_Do_Construct",
@@ -201,7 +208,11 @@ def test_where_the_device_does_not_run_an_entry_its_statements_get_what_they_nee
         splice_resident_entries([compiled], tmp_path / action)
         text = (tmp_path / action / "example.f90").read_text()
         assert (
-            f"      else\n        if (resident%active) call resident%{action}()\n  u=1\n"
+            f"""\
+      else
+        if (resident%active) call resident%{action}()
+  u=1
+"""
             in text
         )
 
@@ -220,10 +231,10 @@ def test_a_rejected_span_publishes_first_unless_the_caller_supplies_its_text(
         }
         for line in (3, 4)
     ]
-    _source, compiled = package(tmp_path, rejected=rejected)
+    _source, compiled = make_package(tmp_path, rejected=rejected)
     seen = []
 
-    def native(region, original):
+    def write_replacement(region, original):
         seen.append((region["first_line"], original))
         return (
             "  ! kept by the caller\n" + original
@@ -232,21 +243,33 @@ def test_a_rejected_span_publishes_first_unless_the_caller_supplies_its_text(
         )
 
     result = splice_resident_entries(
-        [compiled], tmp_path / "generated", native=native
+        [compiled], tmp_path / "generated", native=write_replacement
     )
     assert result["sources"][0]["region_count"] == 3
     assert sorted(seen) == [(3, "  mask=0\n"), (4, "  n=n+1\n")]
     generated = (tmp_path / "generated/example.f90").read_text()
     assert (
-        "    block\n      use fort_resident_application, only: resident\n      if (resident%active) call resident%publish()\n"
-        "  mask=0\n    end block\n"
+        """\
+    block
+      use fort_resident_application, only: resident
+      if (resident%active) call resident%publish()
+  mask=0
+    end block
+"""
     ) in generated
-    assert "  ! kept by the caller\n  n=n+1\nend subroutine\n" in generated
+    assert (
+        dedent("""\
+              ! kept by the caller
+              n=n+1
+            end subroutine
+            """)
+        in generated
+    )
     assert generated.count("publish()") == 2
 
 
 def test_changed_sources_overlaps_and_unknown_array_types_are_refused(tmp_path):
-    source, compiled = package(tmp_path)
+    source, compiled = make_package(tmp_path)
     overlapping = {
         **compiled,
         "rejected": [
@@ -261,6 +284,7 @@ def test_changed_sources_overlaps_and_unknown_array_types_are_refused(tmp_path):
     }
     with pytest.raises(ValueError, match="Overlapping"):
         splice_resident_entries([overlapping], tmp_path / "overlap")
+
     compiled["entries"][0]["region"]["resources"][0]["kind"] = 16
     with pytest.raises(ValueError, match="Unsupported resident array ABI"):
         splice_resident_entries([compiled], tmp_path / "abi")
@@ -269,9 +293,10 @@ def test_changed_sources_overlaps_and_unknown_array_types_are_refused(tmp_path):
     # Two sources of one name, from two directories: neither is written in the
     # other's place.
     (tmp_path / "other").mkdir()
-    _other, elsewhere = package(tmp_path / "other")
+    _other, elsewhere = make_package(tmp_path / "other")
     with pytest.raises(ValueError, match="share the name example.f90"):
         splice_resident_entries([compiled, elsewhere], tmp_path / "named")
+
     source.write_text(SOURCE + "! edited\n")
     with pytest.raises(ValueError, match="source changed"):
         splice_resident_entries([compiled], tmp_path / "changed")
@@ -381,8 +406,10 @@ def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(
     # A body that describes an external procedure is that procedure's, which is
     # defined without the attribute.
     assert "      real(8), intent(inout) :: a(n)\n" in solver
+
     assert walls.count("REAL(KIND = 8), INTENT(INOUT), TARGET :: a(:)") == 3
     assert "  real(8), allocatable :: heights(:)\n" in walls
+
     fortran = require_fortran()
     for name, text in (("solver.f90", solver), ("walls.f90", walls)):
         (tmp_path / name).write_text(text)
@@ -409,10 +436,19 @@ def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labe
     from compiler.resident.project import ResidentProject, Selection, prepare
 
     source = tmp_path / "m.f90"
-    source.write_text(
-        "module m\nimplicit none\ncontains\nsubroutine s(a, n)\ninteger :: n, i\nreal :: a(10)\n"
-        f"do i = 1, 10\n  a(i) = a(i) + 1\nend do\n{line}\nend subroutine\nend module\n"
-    )
+    source.write_text(f"""module m
+implicit none
+contains
+subroutine s(a, n)
+integer :: n, i
+real :: a(10)
+do i = 1, 10
+  a(i) = a(i) + 1
+end do
+{line}
+end subroutine
+end module
+""")
     prepare(
         ResidentProject((source,), Selection(("m::s",))),
         tmp_path / "prepared",
@@ -432,14 +468,19 @@ def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labe
             statement.index("if (n > 0) then")
             < statement.index("host_takes")
             < statement.index("a(1) = 1")
-            < statement.index("end if\nn = n + 1\n")
+            < statement.index(
+                dedent("""\
+                    end if
+                    n = n + 1
+                    """)
+            )
         )
 
 
 def test_statements_that_share_lines_bring_the_fields_of_both_their_tables_up_to_date():
     from compiler.scopes.resident_splice import _merge_on_shared_lines
 
-    def statement(table, line):
+    def make_statement(table, line):
         return {
             "source": "s.f90",
             "first_line": line,
@@ -458,7 +499,7 @@ def test_statements_that_share_lines_bring_the_fields_of_both_their_tables_up_to
         }
 
     (merged,) = _merge_on_shared_lines(
-        [statement("faces", 4), statement("cells", 4)]
+        [make_statement("faces", 4), make_statement("cells", 4)]
     )
     assert sorted(item["table"] for item in merged["through"]) == [
         "cells",

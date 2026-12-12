@@ -152,6 +152,12 @@ def _interpret(block, scalars, arrays, extents):
 
 
 def _list_ordered_points(region, scalars, arrays, extents):
+    """
+    List the points of a region in the order its schedule numbers them.
+
+    A point holds the value of the iterator of each of the region's loops.
+    The loop that `schedule.axis_order` names first varies fastest.
+    """
     schedule = region.schedule
     ranges = []
     for loop in region.loops:

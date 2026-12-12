@@ -308,10 +308,12 @@ def cuda_queue_executable(tmp_path_factory):
     prepared = os.environ.get("FORT_TEST_QUEUE_PREBUILT")
     if prepared:
         return Path(prepared)
+
     nvcc = shutil.which("nvcc")
     host = shutil.which("g++-14") or shutil.which("g++")
     if not nvcc or not host:
         pytest.skip("CUDA toolkit unavailable")
+
     directory = tmp_path_factory.mktemp("scoped_graph_queue_cuda")
     source = directory / "client.cu"
     source.write_text(CLIENT)
@@ -386,6 +388,7 @@ def test_deferred_real_cuda_queue(cuda_queue_executable, mode):
     )
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
+
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -414,6 +417,7 @@ def test_queued_launches_keep_original_provenance(
     )
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
+
     assert result.returncode == 0, result.stdout + result.stderr
     rows = [
         (match[1], dict(re.findall(r"(\w+)=([^\s]+)", match[2])))

@@ -4,6 +4,7 @@ folded away.
 """
 
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -72,15 +73,20 @@ end module
 
 def test_named_integer_constants_are_collected_unless_their_value_is_ambiguous():
     constants = collect_integer_parameters([PARAMETERS])
-    assert constants == {"wall": 1, "periodic": 3, "inlet": 4, "west": 1}
 
     # east has two values, shifted is not a literal, half is not an integer.
+    assert constants == {"wall": 1, "periodic": 3, "inlet": 4, "west": 1}
 
 
 def test_a_named_constant_is_read_from_its_declaration_whatever_lines_it_spans():
     # A comment line inside a continued declaration, as ELMM's config_types.f90
     # has one.
-    modes = "module modes\n  integer, parameter :: A = 1, &\n  ! the masked solver\n    B = -4\nend module\n"
+    modes = """module modes
+  integer, parameter :: A = 1, &
+  ! the masked solver
+    B = -4
+end module
+"""
     assert collect_integer_parameters([modes]) == {"a": 1, "b": -4}
 
 
@@ -92,11 +98,16 @@ def test_decided_branches_are_folded_in_a_copy_of_the_body():
         ("bc(west) == PERIODIC", "bc(east) == PERIODIC"),
         constants,
     )
-    head, rest = result.split(
-        "    if ((bc(west) == PERIODIC) .and. &\n        (bc(east) == PERIODIC)) then\n"
-    )
+    head, rest = result.split("""\
+    if ((bc(west) == PERIODIC) .and. &
+        (bc(east) == PERIODIC)) then
+""")
     folded, original = rest.split(
-        "    else\n    if (bc(west)==INLET .and. mode/=2) then\n", 1
+        """\
+    else
+    if (bc(west)==INLET .and. mode/=2) then
+""",
+        1,
     )
 
     # Declarations and the comment before the first statement come first,
@@ -106,19 +117,33 @@ def test_decided_branches_are_folded_in_a_copy_of_the_body():
     assert (
         original
         == SOURCE.split(first)[1].split("  end subroutine")[0]
-        + "    end if\n  end subroutine\nend module\n"
+        + """\
+    end if
+  end subroutine
+end module
+"""
     )
 
     # The two decided chains leave their periodic nests next to each other.
-    assert folded.startswith(
-        "      do i = 0, 0\n        u(i) = u(n)\n      end do\n"
-        "      do i = n+1, n+1\n        u(i) = u(1)\n      end do\n"
-    )
+    assert folded.startswith("""\
+      do i = 0, 0
+        u(i) = u(n)
+      end do
+      do i = n+1, n+1
+        u(i) = u(1)
+      end do
+""")
 
     # An undecided branch stays, a decided false one goes, and a decided true
     # one becomes the ELSE.
     assert (
-        "    if (mode==2) then\n      u(1) = 0\n    else\n      u(1) = 3\n    end if\n"
+        """\
+    if (mode==2) then
+      u(1) = 0
+    else
+      u(1) = 3
+    end if
+"""
         in folded
     )
     assert "u(1) = 2" not in folded
@@ -133,19 +158,29 @@ def test_an_else_if_that_becomes_the_first_branch_is_an_if():
         SOURCE, ["faces::apply"], ("bc(west) == WALL",), constants
     )
     folded = result.split("    if ((bc(west) == WALL)) then\n")[1].split(
-        "    else\n    if (bc(west)==INLET .and. mode/=2) then\n"
+        """\
+    else
+    if (bc(west)==INLET .and. mode/=2) then
+"""
     )[0]
 
     # The inlet branch needs another kind and goes; the wall branch after it is
     # decided and replaces the chain.
-    assert folded.startswith(
-        "      u(0) = -u(1)\n    if (bc(east)==PERIODIC) then\n"
-    )
+    assert folded.startswith("""\
+      u(0) = -u(1)
+    if (bc(east)==PERIODIC) then
+""")
 
     # In the third chain the first branch is undecided, so the decided one after
     # it becomes its ELSE.
     assert (
-        "    if (mode==2) then\n      u(1) = 0\n    else\n      u(1) = 2\n    end if\n"
+        """\
+    if (mode==2) then
+      u(1) = 0
+    else
+      u(1) = 2
+    end if
+"""
         in folded
     )
 
@@ -176,16 +211,28 @@ def test_an_order_comparison_of_known_values_is_decided_too():
         source, ["faces::apply"], ("bc(west) == PERIODIC",), constants
     ).split("    else\n    if (bc(west)==INLET")[0]
     assert (
-        "      do i = 0, 0\n        u(i) = u(n)\n      end do\n    if (bc(east)==PERIODIC) then\n"
+        """\
+      do i = 0, 0
+        u(i) = u(n)
+      end do
+    if (bc(east)==PERIODIC) then
+"""
         in folded
     )
+
     folded = specialize(
         source.replace("< INLET", "> INLET"),
         ["faces::apply"],
         ("bc(west) == PERIODIC",),
         constants,
     ).split("    else\n    if (bc(west)==INLET")[0]
-    assert "      u(0) = u(1)\n    if (bc(east)==PERIODIC) then\n" in folded
+    assert (
+        """\
+      u(0) = u(1)
+    if (bc(east)==PERIODIC) then
+"""
+        in folded
+    )
     assert "u(i) = u(n)" not in folded
 
 
@@ -219,8 +266,14 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
     named = SOURCE.replace(
         "      do i = 0, 0\n", "      halo: do i = 0, 0\n"
     ).replace(
-        "        u(i) = u(n)\n      end do\n",
-        "        u(i) = u(n)\n      end do halo\n",
+        """\
+        u(i) = u(n)
+      end do
+""",
+        """\
+        u(i) = u(n)
+      end do halo
+""",
     )
     with pytest.raises(ValueError, match="cannot be written twice"):
         specialize(
@@ -229,6 +282,7 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             ("bc(west) == PERIODIC",),
             collect_integer_parameters([PARAMETERS]),
         )
+
     with pytest.raises(
         ValueError, match="Expected the procedure faces::missing"
     ):
@@ -246,7 +300,10 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
         "bc(west) = WALL",
         "call reset(bc)",
         "mode = 2",
-        "do mode = 1, 2\n        u(mode) = 0\n      end do",
+        dedent("""\
+            do mode = 1, 2
+                    u(mode) = 0
+                  end do"""),
     ],
 )
 def test_a_body_that_may_change_what_a_condition_tests_is_refused(statement):
@@ -299,12 +356,20 @@ end module
     # the statements stays.
     assert "stop_run" not in folded
     assert (
-        "      if (u(i) > 0) then\n        u(i) = viscosity * u(i)\n      end if\n"
+        """\
+      if (u(i) > 0) then
+        u(i) = viscosity * u(i)
+      end if
+"""
         in folded
     )
     assert "if (viscosity < 1) u(i) = 2 * u(i)" in folded
     assert (
-        "    do i = 1, n   ! every point\n\n      if (u(i) > 0) then" in folded
+        """\
+    do i = 1, n   ! every point
+
+      if (u(i) > 0) then"""
+        in folded
     )
 
 
@@ -334,7 +399,14 @@ end module
         )
     ]
     assert "2 * u(i)" not in folded
-    assert "      if (moist) then\n        u(i) = 0\n      end if\n" in folded
+    assert (
+        """\
+      if (moist) then
+        u(i) = 0
+      end if
+"""
+        in folded
+    )
 
 
 @pytest.mark.skipif(

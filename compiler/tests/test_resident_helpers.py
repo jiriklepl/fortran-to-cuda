@@ -157,7 +157,10 @@ end module
     # the record says why.
     shared = source.replace(
         "if (present(s)) a = a * s\n",
-        "if (present(s)) then; a = a * s\nend if\n",
+        dedent("""\
+            if (present(s)) then; a = a * s
+            end if
+            """),
     )
     _text, records = prepare_helpers(shared, ["m::caller"])
     assert next(item for item in records if item.get("callee") == "m::helper")[
@@ -254,7 +257,10 @@ def test_a_procedure_that_changes_a_module_variable_is_not_inlined(tmp_path):
     source.write_text(
         WALLS.replace(
             "  call flat_visc(wall, points(i)%ustar, dist, vel)\n",
-            "  call flat_visc(wall, points(i)%ustar, dist, vel)\n  call counted(wall)\n",
+            """\
+  call flat_visc(wall, points(i)%ustar, dist, vel)
+  call counted(wall)
+""",
         )
     )
     prepared = prepare(
@@ -405,7 +411,13 @@ def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end
                 end do""")
         )
     )
-    assert "  logical :: fort_go_1\n  logical :: fort_on_1\n" in newton
+    assert (
+        """\
+  logical :: fort_go_1
+  logical :: fort_on_1
+"""
+        in newton
+    )
 
     # A loop whose variable is read after it keeps its EXIT: the rewritten loop
     # would count on.
@@ -698,7 +710,14 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
 
     # Outside loops, an array assignment of a selected procedure becomes a loop
     # nest elsewhere.
-    assert "end do\nh = 0\n" in model
+    assert (
+        dedent("""\
+            end do
+            h = 0
+            """)
+        in model
+    )
+
     sigmas = text[text.index("pure subroutine sigmas") :]
     assert "gr(2, 2) = REAL(grads(2, 2), wide) * scale\n" in sigmas
 
@@ -717,9 +736,15 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
     # such as in the module; a variable from there could be an array.
     outside = MATRICES.replace(
         "integer, parameter :: knd = 8\n",
-        "integer, parameter :: knd = 8, wide = 8\nreal(wide) :: scale\n",
+        dedent("""\
+            integer, parameter :: knd = 8, wide = 8
+            real(wide) :: scale
+            """),
     ).replace(
-        "integer, parameter :: wide = 8\nreal(wide) :: gr(2,2), v(2), scale\n",
+        dedent("""\
+            integer, parameter :: wide = 8
+            real(wide) :: gr(2,2), v(2), scale
+            """),
         "real(wide) :: gr(2,2), v(2)\n",
     )
     assert outside.count("wide = 8") == 1
@@ -734,7 +759,13 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
     # scalars.
     source = tmp_path / "sgs.f90"
     source.write_text(
-        MATRICES.replace("gr = gr * gr(1,1)\ngr = matmul(gr, gr)\n", "")
+        MATRICES.replace(
+            dedent("""\
+                gr = gr * gr(1,1)
+                gr = matmul(gr, gr)
+                """),
+            "",
+        )
     )
     prepared = prepare(
         ResidentProject((source,), Selection(("sgs::model",), minimum_nests=1)),
@@ -956,6 +987,7 @@ def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or
         < ustar.index("if (.not. fort_left_1) then")
         < ustar.index("do fort_trip_1 = 2, 30")
     )
+
     source = tmp_path / "rough.f90"
     source.write_text(ROUGH)
     prepared = prepare(
@@ -1033,6 +1065,7 @@ def test_a_function_that_a_statement_gives_fewer_arguments_gets_a_version_withou
     ]
     assert "steep_fort_1 = x" in version
     assert "factor" not in version
+
     alone, records = prepare_helpers(
         FUNCTIONS.replace(" * limited(a(i), a(i+1), 1.5d0)", ""),
         ["slopes::limit"],
@@ -1135,7 +1168,11 @@ end module
     text, records = prepare_helpers(source, ["m::s"])
     assert {"procedure": "m::s", "associate": 11} in records
     assert (
-        "  obj%total = obj%total + obj%a(i)\n  out = f(v=obj%total)\n" in text
+        """\
+  obj%total = obj%total + obj%a(i)
+  out = f(v=obj%total)
+"""
+        in text
     )
 
 
@@ -1341,7 +1378,10 @@ def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_
     )
     assert "subroutine stress_fort_1(u, s, tangent)\n" in texts["law"]
     assert (
-        "subroutine force(f, u)\n  use law, only: stress_fort_1\n"
+        dedent("""\
+            subroutine force(f, u)
+              use law, only: stress_fort_1
+            """)
         in texts["forces"]
     )
     assert "  call stress_fort_1(u(1:3,m), s, tangent = t)\n" in texts["forces"]
@@ -1363,6 +1403,7 @@ def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_
     ] == [
         "the procedure is selected, in another source: the edits of a description name it there"
     ]
+
     fortran = require_fortran()
     printed = []
     for name, sources in (
@@ -1473,7 +1514,10 @@ def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
     law = (
         LAW.replace(
             "public :: stress, speed\n",
-            "public :: stress, speed, kappa\nreal(8) :: kappa = 0.4d0\n",
+            dedent("""\
+                public :: stress, speed, kappa
+                real(8) :: kappa = 0.4d0
+                """),
         )
         .replace("s = s + 1\n", "if (s > 2) s = s + kappa\n")
         .replace("if (s > 100) return\n", "")

@@ -60,7 +60,13 @@ def build_function_with_assignment(target, value):
     )
 
 
-def query(function):
+def prove_loop(function):
+    """
+    Prove that the iterations of the loop of ``function`` are independent.
+
+    The proof knows ``n`` as its parameter ``p3``, and no statement follows
+    the loop.
+    """
     return prove_region(
         0,
         function.body.statements[0],
@@ -91,7 +97,7 @@ def test_integer_guard_proves_periodic_halo_copy_only_on_disjoint_domain(
     function = replace(
         build_function_with_assignment(POINT, ONE), body=Block((loop,))
     )
-    region = query(function)
+    region = prove_loop(function)
     assert not region.report.conservative
 
     # Without the guard in the source the region is independent only where the
@@ -118,7 +124,7 @@ def test_integer_guard_does_not_hide_conflicts_in_else_arm():
         LOCATION,
     )
     loop = Loop(ITERATOR, ONE, three, Block((branch,)), LOCATION)
-    region = query(
+    region = prove_loop(
         replace(build_function_with_assignment(POINT, ONE), body=Block((loop,)))
     )
 
@@ -152,7 +158,7 @@ def build_halo_copy(*before):
 
 
 def test_region_independent_only_under_a_condition_reports_its_relations_under_it():
-    region = query(build_halo_copy())
+    region = prove_loop(build_halo_copy())
     assert region.assumptions
 
     # The copies meet where n is 1 or 2 away from 0: the region runs for no such
@@ -186,7 +192,7 @@ def test_scalar_failure_stands_where_a_condition_would_separate_the_copies():
     with pytest.raises(
         ParallelizationError, match="before its per-iteration definition"
     ) as error:
-        query(build_halo_copy(carried))
+        prove_loop(build_halo_copy(carried))
     assert "conflict" not in error.value.message
 
 
@@ -225,7 +231,7 @@ def test_success_preserves_model_precision_and_existing_entry_points(indirect):
         else POINT
     )
     function = build_function_with_assignment(POINT, value)
-    region = query(function)
+    region = prove_loop(function)
     plan = build_execution_plan(function)
     assert region == plan.regions[0]
     assert region.report.conservative is indirect
@@ -265,7 +271,7 @@ def test_conflicts_return_evidence_and_strict_compilation_still_rejects(
 ):
     function = build_function_with_assignment(target, value)
     with pytest.raises(ParallelizationError) as proof:
-        query(function)
+        prove_loop(function)
     failure = proof.value
     assert kind in failure.message
     assert failure.location == LOCATION
@@ -294,7 +300,7 @@ def test_compilation_errors_propagate_instead_of_becoming_proof_results(
             body=Block((replace(function.body.statements[0], step=0),)),
         )
     with pytest.raises(CompilationError) as error:
-        query(function)
+        prove_loop(function)
     assert not isinstance(error.value, ParallelizationError)
 
 
@@ -304,7 +310,7 @@ def test_internal_errors_propagate(monkeypatch):
 
     monkeypatch.setattr(dependence, "_region_model", fail_region_model)
     with pytest.raises(RuntimeError, match="proof engine failed"):
-        query(build_function_with_assignment(POINT, ONE))
+        prove_loop(build_function_with_assignment(POINT, ONE))
 
 
 def build_conditional_function(target, *, predicate=None):
@@ -324,7 +330,7 @@ def build_conditional_function(target, *, predicate=None):
 
 def test_affine_branch_success_reports_exact_dependence_model():
     function = build_conditional_function(POINT)
-    assert not query(function).report.conservative
+    assert not prove_loop(function).report.conservative
     assert "dependence model: exact" in format_plan(
         build_execution_plan(function)
     )
@@ -334,7 +340,7 @@ def test_affine_branch_excludes_a_conflict_that_cannot_execute():
     # Only i=1 writes.
     # The exact predicate eliminates the spurious WAW witness.
     function = build_conditional_function(ArrayAccess(A, (ONE,)))
-    assert not query(function).report.conservative
+    assert not prove_loop(function).report.conservative
 
 
 def test_branch_predicate_reads_remain_in_conservative_dependence_model():
@@ -342,7 +348,7 @@ def test_branch_predicate_reads_remain_in_conservative_dependence_model():
         ">", ArrayAccess(A, (Binary("-", Reference(ITERATOR), ONE),)), ONE
     )
     with pytest.raises(ParallelizationError) as proof:
-        query(build_conditional_function(POINT, predicate=predicate))
+        prove_loop(build_conditional_function(POINT, predicate=predicate))
     assert proof.value.conservative
     assert "RAW possible loop-carried conflict" in proof.value.message
     assert proof.value.witness

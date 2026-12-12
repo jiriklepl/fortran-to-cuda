@@ -5,6 +5,7 @@ what its native build writes.
 
 import os
 import subprocess
+from typing import NamedTuple
 
 import pytest
 
@@ -17,6 +18,21 @@ from compiler.tests.resident_application_support import (
 )
 
 pytestmark = pytest.mark.cuda
+
+
+class RunResult(NamedTuple):
+    """What one run of the solver wrote."""
+
+    # Standard output: at every tenth sweep, the largest change and the largest
+    # value.
+    output: str
+
+    # Standard error, which holds the runtime's trace when the run asked for
+    # one.
+    trace: str
+
+    # The bytes of `field.bin`.
+    field: bytes
 
 
 def test_the_time_loop_of_a_main_program_runs_its_nests_on_the_device(tmp_path):
@@ -57,7 +73,7 @@ def test_the_time_loop_of_a_main_program_runs_its_nests_on_the_device(tmp_path):
             check=False,
         )
         assert result.returncode == 0, result.stderr[-4000:]
-        return (
+        return RunResult(
             result.stdout,
             result.stderr,
             (directory / "field.bin").read_bytes(),

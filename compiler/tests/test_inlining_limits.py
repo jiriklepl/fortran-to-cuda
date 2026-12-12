@@ -65,7 +65,7 @@ def test_calls_nested_8_deep_are_inlined(tmp_path: Path) -> None:
     function = lower_file(path, "entry")
 
     # Tuple unpacking
-    # Checks there is exactly one elemnent and unpacks it into the variable
+    # Checks there is exactly one element and unpacks it into the variable
     (assignment,) = function.body.statements
 
     assert assignment.location.line == find_line(path, "a(1) = 1")

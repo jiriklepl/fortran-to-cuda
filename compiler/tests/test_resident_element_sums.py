@@ -114,7 +114,16 @@ def test_the_sum_into_an_element_goes_through_a_partial_sum_of_each_outer_iterat
 def test_a_nest_that_does_anything_else_with_the_array_stays_as_it_is(old, new):
     changed = SUMS.replace(old, new)
     if new.startswith("do k"):
-        changed = changed.replace("enddo\nenddo\nenddo\nenddo", "enddo\nenddo")
+        changed = changed.replace(
+            dedent("""\
+                enddo
+                enddo
+                enddo
+                enddo"""),
+            dedent("""\
+                enddo
+                enddo"""),
+        )
     assert changed != SUMS
     assert lower_element_sums(changed, ["sums::exchange"]) == (changed, [])
 
@@ -130,7 +139,15 @@ def test_where_the_description_leaves_the_order_of_sums_free_a_nest_needs_no_dir
     )
 
     alone = plain.replace("do l = 0, 1\n", "l = 0\n").replace(
-        "enddo\nenddo\nenddo\nenddo", "enddo\nenddo\nenddo"
+        dedent("""\
+            enddo
+            enddo
+            enddo
+            enddo"""),
+        dedent("""\
+            enddo
+            enddo
+            enddo"""),
     )
     assert alone.count("enddo") == 3
     assert lower_element_sums(alone, ["sums::exchange"]) == (alone, [])

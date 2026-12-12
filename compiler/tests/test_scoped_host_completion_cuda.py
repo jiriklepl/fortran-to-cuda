@@ -178,6 +178,7 @@ def cuda_completion_executable(tmp_path_factory):
     host = shutil.which("g++-14") or shutil.which("g++")
     if not nvcc or not host:
         pytest.skip("CUDA toolkit unavailable")
+
     directory = tmp_path_factory.mktemp("scoped_host_completion_cuda")
     source = directory / "client.cu"
     source.write_text(CLIENT)
@@ -243,6 +244,7 @@ def test_host_completion_with_pending_real_gpu_work(
     )
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
+
     assert result.returncode == 0, result.stdout + result.stderr
 
 

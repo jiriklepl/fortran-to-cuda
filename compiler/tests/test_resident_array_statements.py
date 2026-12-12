@@ -247,7 +247,10 @@ end program
     printed = []
     source = (
         HEAD
-        + "    a(1:2, :) = a(n-1:n, :) * w\n    a(2:n, 1) = a(1:n-1, 1)\n"
+        + """\
+    a(1:2, :) = a(n-1:n, :) * w
+    a(2:n, 1) = a(1:n-1, 1)
+"""
         + TAIL
     )
     for name, text in (
@@ -339,9 +342,10 @@ def test_an_allocatable_array_assigned_as_a_whole_is_a_nest_where_it_has_the_sha
         "      if (size(total,1) == max(0, (n) - (1) + 1) .and. size(total,2) == size(b,2)) fort_arr1_fit = 1\n"
         in body
     )
-    assert body.startswith(
-        "    integer :: fort_arr1_1, fort_arr1_2, fort_arr1_fit\n    if (w > 0) then\n"
-    )
+    assert body.startswith("""\
+    integer :: fort_arr1_1, fort_arr1_2, fort_arr1_fit
+    if (w > 0) then
+""")
     assert body.endswith("""\
     else
         total = b(1 : n, :)
@@ -360,10 +364,18 @@ def test_an_allocatable_array_assigned_as_a_whole_is_a_nest_where_it_has_the_sha
 
     # Where the statement runs only while the array is not allocated, it
     # allocates it every time: it stays.
+    # lower_statement indents the first line of a statement, and only that one.
     for statement in (
         "if (.not. allocated(total)) total = other",
-        "if (.not. (allocated(total) .or. w > 0)) then\n      total = b(1:n, :)\n    end if",
-        "if (w > 0) then\n    else if (.not. allocated(total)) then\n      total = other\n    end if",
+        """\
+if (.not. (allocated(total) .or. w > 0)) then
+      total = b(1:n, :)
+    end if""",
+        """\
+if (w > 0) then
+    else if (.not. allocated(total)) then
+      total = other
+    end if""",
     ):
         body, records = lower_statement(statement)
         assert body == "    " + statement + "\n"
@@ -377,7 +389,11 @@ def test_working_storage_of_the_procedure_is_not_looked_at():
     # statements around it.
     source = (
         HEAD.replace(
-            "    integer :: j\n", "    integer :: j\n    real(8) :: flux(6)\n"
+            "    integer :: j\n",
+            """\
+    integer :: j
+    real(8) :: flux(6)
+""",
         )
         + "    flux = 0\n"
         + TAIL
@@ -529,6 +545,7 @@ def test_an_assignment_that_may_allocate_its_array_anew_is_an_entry_where_the_sh
     fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
+
     source = tmp_path / "masked.f90"
     source.write_text(MASKED)
     project = ResidentProject(

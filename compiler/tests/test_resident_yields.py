@@ -21,7 +21,13 @@ from compiler.tests.resident_application_support import (
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def package(*entries):
+def make_package(*entries):
+    """
+    Make a package of compiled entries.
+
+    Each of `entries` is a procedure and the number of nests of its entry,
+    such as `("m::step", 2)`.
+    """
     # An entry of the walls runs one loop inside its parallel ones, in each of
     # two regions.
     return {
@@ -43,17 +49,17 @@ def package(*entries):
     }
 
 
-def rejected(procedure, reason, **flags):
+def make_rejection(procedure, reason, **flags):
     return {"procedure": procedure, "reason": reason, **flags}
 
 
 def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_the_device():
     summary = {
         "rejected": [
-            rejected(
+            make_rejection(
                 "m::step", "/tmp/build/fort_inline_1.f90:12: Cannot parallelize"
             ),
-            rejected(
+            make_rejection(
                 "m::step",
                 "unsupported inline numerical statement: Exit_Stmt",
                 leave=True,
@@ -66,7 +72,7 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
         {"procedure": "m::walls", "text": "CALL peek", "access": "publish"},
     ]
     found = compute_yield(
-        [package(("m::step", 2), ("m::step", 1), ("m::walls", 1))],
+        [make_package(("m::step", 2), ("m::step", 1), ("m::walls", 1))],
         summary,
         audit,
     )
@@ -83,7 +89,9 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
     # another.
     assert (
         compute_yield(
-            [package(("other::step", 3), ("m::walls", 1))], {"rejected": []}, []
+            [make_package(("other::step", 3), ("m::walls", 1))],
+            {"rejected": []},
+            [],
         )["compiled"]
         == found["compiled"]
     )
@@ -189,10 +197,10 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
     # what its last iteration left, so it runs its iterations one after another.
     # Every nest is still in an entry, and the results are right.
     shutil.copytree(ROOT / "benchmarks/cdu", tmp_path / "cdu")
-    kernel = tmp_path / "cdu/src/cdu.f90"
-    assert "          arr(i,j,k) = val\n" in kernel.read_text()
-    kernel.write_text(
-        kernel.read_text().replace(
+    source = tmp_path / "cdu/src/cdu.f90"
+    assert "          arr(i,j,k) = val\n" in source.read_text()
+    source.write_text(
+        source.read_text().replace(
             "          arr(i,j,k) = val\n",
             "          arr(i,j,k) = val + 0 * arr(i-1,j,k)\n",
         )
@@ -247,6 +255,7 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
 
     # Said before anything is prepared.
     assert not (tmp_path / "none").exists()
+
     (tmp_path / "first/prepared.json").write_text(
         json.dumps(
             {key: value for key, value in first.items() if key != "yields"}

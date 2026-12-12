@@ -7,7 +7,7 @@ import pytest
 
 from compiler.tests.test_scoped_runtime import (  # noqa: F401
     Scope,
-    access,
+    make_access,
     runtime,
 )
 
@@ -27,18 +27,18 @@ def test_sparse_faces_preserve_host_interior_and_readonly_mirrors(
     host = (c.c_double * count)(*([-7.0] * count))
     status, buffer = scope.register(host, [x, y, z], lower=[-10, 2, -100])
     scope.check(status)
-    device = scope.gpu(buffer, access(flags=6))
+    device = scope.gpu_begin(buffer, make_access(flags=6))
     for i in range(count):
         device[i] = 1000000.0 + i
     scope.gpu_end(buffer)
     interior = [([3, 3, 2], [131, 67, 68])]
-    scope.cpu_begin(buffer, access(write=interior, overwrite=interior))
+    scope.cpu_begin(buffer, make_access(write=interior, overwrite=interior))
     for k in range(2, 68):
         for j in range(3, 67):
             for i in range(3, 131):
                 host[i + x * (j + y * k)] = -42.0
     scope.cpu_end(buffer)
-    scope.cpu_begin(buffer, access(flags=1))
+    scope.cpu_begin(buffer, make_access(flags=1))
     scope.cpu_end(buffer)
     halo_bytes = (count - 128 * 64 * 66) * 8
     downloaded = scope.stats()
@@ -49,15 +49,15 @@ def test_sparse_faces_preserve_host_interior_and_readonly_mirrors(
                 at = i + x * (j + y * k)
                 interior_point = 3 <= i < 131 and 3 <= j < 67 and 2 <= k < 68
                 assert host[at] == (-42.0 if interior_point else 1000000.0 + at)
-    scope.gpu(buffer, access(flags=1))
+    scope.gpu_begin(buffer, make_access(flags=1))
     scope.gpu_end(buffer)
     mirrored = scope.stats()
     assert mirrored.uploads == 1
     assert mirrored.upload_bytes == 128 * 64 * 66 * 8
     for _ in range(20):
-        scope.cpu_begin(buffer, access(flags=1))
+        scope.cpu_begin(buffer, make_access(flags=1))
         scope.cpu_end(buffer)
-        scope.gpu(buffer, access(flags=1))
+        scope.gpu_begin(buffer, make_access(flags=1))
         scope.gpu_end(buffer)
     final = scope.stats()
     assert (final.uploads, final.downloads, final.allocations) == (

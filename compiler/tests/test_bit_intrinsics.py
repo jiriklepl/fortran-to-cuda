@@ -352,9 +352,9 @@ end module filters
 
 
 def test_the_nests_of_elmm_s_filter_eligibility_become_entries(tmp_path):
-    # Filter3ord's lines that only filter between points of the complete stencil
-    # (BTEST of the eligibility) and FilterEligibility's points (IBSET), as at
-    # ELMM's revision fb4342d.
+    # The nests are Filter3ord's lines that only filter between points of the
+    # complete stencil (BTEST of the eligibility) and FilterEligibility's points
+    # (IBSET), as at ELMM's revision fb4342d.
     source = tmp_path / "filters.f90"
     source.write_text(FILTERS)
     selection = Selection(

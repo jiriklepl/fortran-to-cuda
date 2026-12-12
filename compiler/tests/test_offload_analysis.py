@@ -23,6 +23,14 @@ from compiler.offload.analysis import _build_unit
 
 
 def analyze(tmp_path, declarations, body):
+    """
+    Compile a subroutine `work` and build the unit of each region of its plan.
+
+    A unit is a region with the footprints of its arrays; the result's `units`
+    hold them in the order of the regions.
+    The subroutine takes the arrays `a` and `b`, and the scalars `n` and `m`
+    where `body` names them; `declarations` declares the rest.
+    """
     source = tmp_path / "physical.f90"
 
     # Footprint fixtures need only the scalars their body actually consumes.
@@ -36,16 +44,15 @@ def analyze(tmp_path, declarations, body):
     scalar_declarations = (
         "integer, intent(in) :: " + ",".join(scalars) + "\n" if scalars else ""
     )
-    source.write_text(
-        "module physical\ncontains\nsubroutine work("
-        + dummy_arguments
-        + ")\n"
-        + scalar_declarations
-        + declarations
-        + "\n"
-        + body
-        + "\nend subroutine\nend module\n"
-    )
+    source.write_text(f"""\
+module physical
+contains
+subroutine work({dummy_arguments})
+{scalar_declarations}{declarations}
+{body}
+end subroutine
+end module
+""")
     function = lower_file(source, "work")
     plan = build_execution_plan(function, options=CompilerOptions(opt_level=0))
     invariants = frozenset(function.parameters)
@@ -139,7 +146,11 @@ RANK2 = dedent("""\
 def test_same_iteration_definition_does_not_require_an_incoming_replica(
     tmp_path, body, incoming
 ):
-    analysis = analyze(tmp_path, RANK1, "do i=1,n\n" + body + "\nend do")
+    loop = f"""\
+do i=1,n
+{body}
+end do"""
+    analysis = analyze(tmp_path, RANK1, loop)
     result = find_footprint(analysis, "a")
     assert bool(result.reads or result.full_read) is incoming
     assert result.writes

@@ -11,7 +11,7 @@ from compiler.tests.test_scoped_runtime import (  # noqa: F401
     SIZE,
     TOKEN,
     Scope,
-    access,
+    make_access,
     runtime,
 )
 
@@ -48,6 +48,12 @@ def residency(runtime):
 
 
 def reserve(scope, *handles, outputs=None):
+    """
+    Reserve device storage for all `handles` in one batch.
+
+    Return the status and the device addresses, written to `outputs` when it
+    is given.
+    """
     packed = (TOKEN * len(handles))(*(handle.value for handle in handles))
     outputs = outputs if outputs is not None else (c.c_void_p * len(handles))()
     status = scope.lib.fort_scope_device_reserve_many_v1(
@@ -56,7 +62,7 @@ def reserve(scope, *handles, outputs=None):
     return status, outputs
 
 
-def statistics(scope):
+def read_residency_stats(scope):
     stats = Residency()
     scope.check(
         scope.lib.fort_scope_residency_stats_get_v1(
@@ -68,6 +74,10 @@ def statistics(scope):
 
 
 def register(scope, identity, *, initialized=True, defined=None):
+    """
+    Register an array of the eight values `100 * identity + i` under the
+    identity `identity`; return the host values and the handle.
+    """
     host = (c.c_double * 8)(*(identity * 100 + i for i in range(8)))
     status, handle = scope.register(
         host, [8], identity=identity, initialized=initialized, defined=defined
@@ -83,11 +93,11 @@ def test_lru_dirty_eviction_preserves_values_and_reloads_exactly(residency):
     host_a, a = register(scope, 1)
     _, b = register(scope, 2)
     _, other = register(scope, 3)
-    device = scope.gpu(a, access(flags=3))
+    device = scope.gpu_begin(a, make_access(flags=3))
     for i in range(8):
         device[i] += 1000
     scope.gpu_end(a)
-    scope.gpu(b, access(flags=1))
+    scope.gpu_begin(b, make_access(flags=1))
     scope.gpu_end(b)
     before = scope.stats()
 
@@ -95,7 +105,7 @@ def test_lru_dirty_eviction_preserves_values_and_reloads_exactly(residency):
     scope.check(reserve(scope, other, b)[0])
     assert list(host_a) == [1100 + i for i in range(8)]
     assert scope.stats().download_bytes - before.download_bytes == 64
-    observed = statistics(scope)
+    observed = read_residency_stats(scope)
     assert (
         observed.evictions,
         observed.evicted_bytes,
@@ -107,7 +117,8 @@ def test_lru_dirty_eviction_preserves_values_and_reloads_exactly(residency):
         1,
         64,
     )
-    device = scope.gpu(a, access(flags=1))
+
+    device = scope.gpu_begin(a, make_access(flags=1))
     assert list(device[:8]) == list(host_a)
     scope.gpu_end(a)
     assert (
@@ -123,22 +134,25 @@ def test_clean_replica_is_evicted_before_older_dirty_storage(residency):
     host_a, a = register(scope, 1)
     _, b = register(scope, 2)
     _, other = register(scope, 3)
-    device = scope.gpu(a, access(flags=3))
+    device = scope.gpu_begin(a, make_access(flags=3))
     for i in range(8):
         device[i] += 1000
     scope.gpu_end(a)
-    scope.gpu(b, access(flags=1))
+    scope.gpu_begin(b, make_access(flags=1))
     scope.gpu_end(b)
     before = scope.stats()
     scope.check(reserve(scope, other)[0])
     assert list(host_a) == [100 + i for i in range(8)]
     assert scope.stats().download_bytes == before.download_bytes == 0
-    assert (statistics(scope).evictions, statistics(scope).dirty_evictions) == (
+    assert (
+        read_residency_stats(scope).evictions,
+        read_residency_stats(scope).dirty_evictions,
+    ) == (
         1,
         0,
     )
     allocations, uploads = scope.stats().allocations, scope.stats().upload_bytes
-    device = scope.gpu(a, access(flags=1))
+    device = scope.gpu_begin(a, make_access(flags=1))
     assert list(device[:8]) == [1100 + i for i in range(8)]
     scope.gpu_end(a)
     assert (scope.stats().allocations, scope.stats().upload_bytes) == (
@@ -151,10 +165,14 @@ def test_clean_replica_is_evicted_before_older_dirty_storage(residency):
     scope.check(reserve(scope, b, other)[0])
     assert list(host_a) == [1100 + i for i in range(8)]
     assert scope.stats().download_bytes == 64
-    assert (statistics(scope).evictions, statistics(scope).dirty_evictions) == (
+    assert (
+        read_residency_stats(scope).evictions,
+        read_residency_stats(scope).dirty_evictions,
+    ) == (
         2,
         1,
     )
+
     scope.close()
 
 
@@ -164,15 +182,18 @@ def test_read_mirror_eviction_preserves_host_without_download(residency):
     scope.check(residency.fort_scope_set_device_budget(scope.handle, 64))
     host, a = register(scope, 1)
     _, b = register(scope, 2)
-    scope.gpu(a, access(flags=1))
+    scope.gpu_begin(a, make_access(flags=1))
     scope.gpu_end(a)
     before = scope.stats()
     scope.check(reserve(scope, b)[0])
-    scope.cpu_begin(a, access(flags=1))
+    scope.cpu_begin(a, make_access(flags=1))
     assert list(host) == [100 + i for i in range(8)]
     scope.cpu_end(a)
     assert scope.stats().download_bytes == before.download_bytes == 0
-    assert (statistics(scope).evictions, statistics(scope).dirty_evictions) == (
+    assert (
+        read_residency_stats(scope).evictions,
+        read_residency_stats(scope).dirty_evictions,
+    ) == (
         1,
         0,
     )
@@ -187,18 +208,18 @@ def test_impossible_task_is_rejected_before_dirty_eviction_or_output_mutation(
     scope.check(residency.fort_scope_set_device_budget(scope.handle, 64))
     host, a = register(scope, 1)
     _, b = register(scope, 2)
-    device = scope.gpu(a, access(flags=6))
+    device = scope.gpu_begin(a, make_access(flags=6))
     for i in range(8):
         device[i] = 999 + i
     scope.gpu_end(a)
-    before, metrics = scope.stats(), statistics(scope)
+    before, metrics = scope.stats(), read_residency_stats(scope)
     outputs = (c.c_void_p * 2)(0x1234, 0x5678)
     assert reserve(scope, a, b, outputs=outputs)[0] == 4
     assert list(outputs) == [0x1234, 0x5678]
     assert bytes(scope.stats()) == bytes(before)
-    assert bytes(statistics(scope)) == bytes(metrics)
+    assert bytes(read_residency_stats(scope)) == bytes(metrics)
     assert host[0] == 100
-    device = scope.gpu(a, access(flags=1))
+    device = scope.gpu_begin(a, make_access(flags=1))
     assert device[0] == 999
     scope.gpu_end(a)
     scope.close()
@@ -217,14 +238,15 @@ def test_whole_task_pins_duplicates_and_updates_lru_on_reuse(residency):
     assert duplicate[0] == duplicate[1]
     scope.check(reserve(scope, a, other)[0])
     allocations = scope.stats().allocations
-    scope.check(reserve(scope, a)[0])
 
     # Touched A survived.
+    scope.check(reserve(scope, a)[0])
     assert scope.stats().allocations == allocations
-    scope.check(reserve(scope, b)[0])
 
     # Cold B was evicted.
+    scope.check(reserve(scope, b)[0])
     assert scope.stats().allocations == allocations + 1
+
     scope.close()
 
 
@@ -236,10 +258,10 @@ def test_eviction_publishes_exact_defined_partial_values_and_preserves_holes(
     scope.check(residency.fort_scope_set_device_budget(scope.handle, 64))
     host, a = register(scope, 1, defined=[([2], [6])])
     _, b = register(scope, 2)
-    effect = access(
+    effect = make_access(
         read=[([2], [6])], write=[([2], [6])], overwrite=[([3], [4])]
     )
-    device = scope.gpu(a, effect)
+    device = scope.gpu_begin(a, effect)
     for i in range(2, 6):
         device[i] = 1000 + i
     scope.gpu_end(a)
@@ -248,11 +270,11 @@ def test_eviction_publishes_exact_defined_partial_values_and_preserves_holes(
     assert scope.stats().upload_bytes == scope.stats().download_bytes == 32
     assert (
         residency.fort_scope_host_begin(
-            scope.handle, a, c.byref(access(flags=1))
+            scope.handle, a, c.byref(make_access(flags=1))
         )
         == 7
     )
-    scope.cpu_begin(a, access(read=[([2], [6])]))
+    scope.cpu_begin(a, make_access(read=[([2], [6])]))
     scope.cpu_end(a)
     scope.close()
 
@@ -263,14 +285,14 @@ def test_prepared_access_cannot_be_evicted_or_reserved(residency):
     scope.check(residency.fort_scope_set_device_budget(scope.handle, 64))
     host, a = register(scope, 1)
     _, b = register(scope, 2)
-    device = scope.gpu(a, access(flags=3))
+    device = scope.gpu_begin(a, make_access(flags=3))
     assert reserve(scope, a)[0] == 8
     assert reserve(scope, b)[0] == 4
-    assert not statistics(scope).evictions
+    assert not read_residency_stats(scope).evictions
     device[0] = 987
     scope.gpu_end(a)
     scope.check(reserve(scope, b)[0])
-    scope.cpu_begin(a, access(flags=1))
+    scope.cpu_begin(a, make_access(flags=1))
     assert host[0] == 987
     scope.cpu_end(a)
     scope.close()
@@ -284,7 +306,7 @@ def test_eviction_preserves_physically_dirty_values_after_semantic_definition_ki
     scope.check(residency.fort_scope_set_device_budget(scope.handle, 64))
     host, a = register(scope, 1)
     _, b = register(scope, 2)
-    device = scope.gpu(a, access(flags=6))
+    device = scope.gpu_begin(a, make_access(flags=6))
     for i in range(8):
         device[i] = 5000 + i
     scope.gpu_end(a)
@@ -295,7 +317,7 @@ def test_eviction_preserves_physically_dirty_values_after_semantic_definition_ki
     assert scope.stats().download_bytes == 64
     assert (
         residency.fort_scope_host_begin(
-            scope.handle, a, c.byref(access(flags=1))
+            scope.handle, a, c.byref(make_access(flags=1))
         )
         == 7
     )

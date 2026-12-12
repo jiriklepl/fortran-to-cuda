@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+from typing import NamedTuple
 
 import pytest
 
@@ -72,7 +73,27 @@ def test_the_procedures_that_open_a_stay_are_found_by_their_directives():
     assert stays.staying == {"$program::main"}
 
 
-def _audited(tmp_path, work, main, **options):
+class _Finding(NamedTuple):
+    """What the audit says of one statement of host code."""
+
+    # The procedure the statement stands in, such as `$program::main`.
+    procedure: str
+
+    # "arrays" where it takes arrays from the device, "publish" where it
+    # brings every value back, "leave" where it ends the stay.
+    access: str
+
+    arrays: list[str]
+
+
+def _audit_host_code(tmp_path, work, main, **options):
+    """
+    Prepare the module `work` and the program `main`, and read the audit.
+
+    `work::scale` is selected, and `options` go to the project.
+    The findings are keyed by the text of their statement, such as
+    `x(1 : 50) = x(1 : 50) + 1`.
+    """
     module, source = tmp_path / "work.f90", tmp_path / "main.f90"
     module.write_text(work)
     source.write_text(main)
@@ -84,7 +105,7 @@ def _audited(tmp_path, work, main, **options):
         fortran=require_fortran(),
     )
     return {
-        item["text"].strip(): (
+        item["text"].strip(): _Finding(
             item["procedure"],
             item["access"],
             item["arrays"],
@@ -94,7 +115,7 @@ def _audited(tmp_path, work, main, **options):
 
 
 def test_host_code_of_a_caller_runs_in_the_stay_its_callee_opened(tmp_path):
-    audit = _audited(tmp_path, WORK, MAIN)
+    audit = _audit_host_code(tmp_path, WORK, MAIN)
 
     # The caller hands x to a call in which entries run: x may be on the device
     # when its statement runs.
@@ -106,7 +127,7 @@ def test_host_code_of_a_caller_runs_in_the_stay_its_callee_opened(tmp_path):
 
 
 def test_host_code_runs_in_a_stay_that_an_edit_opens(tmp_path):
-    def edit(texts):
+    def insert_enter_directive(texts):
         return {
             path: text.replace(
                 "call scale(x, n)", "!$fort enter\ncall scale(x, n)"
@@ -115,8 +136,11 @@ def test_host_code_runs_in_a_stay_that_an_edit_opens(tmp_path):
             if "call scale(x, n)" in text
         }
 
-    audit = _audited(
-        tmp_path, WORK.replace("!$fort enter\n", ""), MAIN, edit=edit
+    audit = _audit_host_code(
+        tmp_path,
+        WORK.replace("!$fort enter\n", ""),
+        MAIN,
+        edit=insert_enter_directive,
     )
     assert audit["x(1 : 50) = x(1 : 50) + 1"] == (
         "$program::main",
@@ -127,7 +151,7 @@ def test_host_code_runs_in_a_stay_that_an_edit_opens(tmp_path):
 
 def test_host_code_outside_every_stay_is_not_looked_at(tmp_path):
     work = WORK.replace("!$fort enter\n", "")
-    audit = _audited(
+    audit = _audit_host_code(
         tmp_path,
         work,
         MAIN.replace("!$fort leave\n", "").replace("!$fort close\n", ""),
@@ -341,7 +365,8 @@ end program
 """
 
 
-def _procedure_text(text, name):
+def _find_procedure_text(text, name):
+    """Find the subroutine `name` in `text`, without its `end subroutine`."""
     return text[
         text.index(f"subroutine {name}") : text.index(
             "end subroutine", text.index(f"subroutine {name}")
@@ -364,8 +389,8 @@ def test_a_selection_reaches_into_what_the_threads_of_a_construct_it_reaches_cal
     # stage is selected, so one thread runs its construct; add, which only stage
     # calls, is selected with it and its loop is an entry.
     assert (reached["selection"]["entries"], reached["followed"]) == (2, [])
-    assert "!$omp" not in _procedure_text(text, "stage")
-    assert "!$omp" not in _procedure_text(text, "add")
+    assert "!$omp" not in _find_procedure_text(text, "stage")
+    assert "!$omp" not in _find_procedure_text(text, "add")
 
 
 def test_a_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
@@ -382,7 +407,7 @@ def test_a_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
     # The threads of count call add too: add keeps its directive, and its loop
     # stays theirs.
     assert reached["selection"]["entries"] == 1
-    assert "!$omp do" in _procedure_text(text, "add")
+    assert "!$omp do" in _find_procedure_text(text, "add")
 
 
 NOISE = """module noise
@@ -434,8 +459,8 @@ def test_a_selection_leaves_to_its_team_what_asks_which_thread_runs_it(
     # team: stir, and mix, whose construct runs it, keep their directives, and
     # only advance's loop is an entry.
     assert reached["selection"]["entries"] == 1
-    assert "!$omp do" in _procedure_text(text, "stir")
-    assert "!$omp parallel" in _procedure_text(text, "mix")
+    assert "!$omp do" in _find_procedure_text(text, "stir")
+    assert "!$omp parallel" in _find_procedure_text(text, "mix")
 
 
 PLANES = """module planes
@@ -513,8 +538,8 @@ def test_a_generic_call_with_a_component_reaches_the_specific_procedure_its_argu
     # The team of generator_step calls set_2d, which keeps its directive;
     # set_3d, which advance calls, is an entry.
     assert reached["selection"]["entries"] == 1
-    assert "!$omp parallel do" in _procedure_text(text, "set_2d")
-    assert "!$omp" not in _procedure_text(text, "set_3d")
+    assert "!$omp parallel do" in _find_procedure_text(text, "set_2d")
+    assert "!$omp" not in _find_procedure_text(text, "set_3d")
 
 
 POINTS = """module points
@@ -619,8 +644,8 @@ def test_a_selection_reaches_what_a_loop_over_objects_calls_of_each(tmp_path):
     # field is large: frame_save is selected, and asks for the field only where
     # a frame is due.
     assert reached["selection"]["entries"] == 1
-    assert "resident" not in _procedure_text(text, "save_frames")
-    saving = _procedure_text(text, "frame_save")
+    assert "resident" not in _find_procedure_text(text, "save_frames")
+    saving = _find_procedure_text(text, "frame_save")
     assert (
         saving.index("if (due > this%written)")
         < saving.index("resident%observe")
@@ -858,11 +883,11 @@ def test_writers_that_save_now_and_then_keep_the_stay_open(tmp_path):
         for finding in reached["audit"]
         if finding["access"] == "leave"
     ] == []
-    assert "resident" not in _procedure_text(text, "save_all")
+    assert "resident" not in _find_procedure_text(text, "save_all")
 
     # C may call write_sums, on a thread of its own: it is not selected, and
     # nothing in it asks the domain.
-    assert "resident" not in _procedure_text(text, "write_sums")
+    assert "resident" not in _find_procedure_text(text, "write_sums")
 
 
 HANDED_TO_C = """module reports
@@ -901,7 +926,7 @@ def test_a_selection_leaves_to_the_host_what_c_may_call(tmp_path):
     # C may call report on a thread of its own, at any time: it is not selected,
     # and nothing in it asks the domain.
     # Its call from advance gets the array report reads.
-    assert "resident" not in _procedure_text(text, "report")
+    assert "resident" not in _find_procedure_text(text, "report")
     assert [
         (finding["text"], finding["arrays"]) for finding in reached["audit"]
     ] == [("CALL report", ["a"])]

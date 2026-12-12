@@ -98,6 +98,7 @@ def test_arrays_handed_through_copies_get_the_native_results(
         fortran = shutil.which(compiler_name)
         if fortran is None:
             pytest.skip(f"{compiler_name} unavailable")
+
     module, source = tmp_path / "work.f90", tmp_path / "main.f90"
     module.write_text(WORK)
     source.write_text(MAIN)

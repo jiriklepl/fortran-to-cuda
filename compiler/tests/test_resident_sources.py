@@ -5,6 +5,7 @@ guards.
 
 import shutil
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -59,12 +60,27 @@ def test_an_anchor_survives_reformatting_and_comments_but_must_be_unique():
 
     # The anchor's own text counts as code only: not inside a longer name, and
     # not in a comment.
-    assert find_unique_span("  max = 10\n  x = 1\n", "x = 1") == (13, 18)
-    assert find_unique_span("  ! x = 1 was here\n  x = 1\n", "x = 1") == (
-        21,
-        26,
-    )
-    assert find_unique_span("  ! halo\n  x = 1\n", "! halo") == (2, 8)
+    assert find_unique_span(
+        """\
+  max = 10
+  x = 1
+""",
+        "x = 1",
+    ) == (13, 18)
+    assert find_unique_span(
+        """\
+  ! x = 1 was here
+  x = 1
+""",
+        "x = 1",
+    ) == (21, 26)
+    assert find_unique_span(
+        """\
+  ! halo
+  x = 1
+""",
+        "! halo",
+    ) == (2, 8)
 
 
 def test_procedures_and_calls_are_located_through_the_parse():
@@ -79,16 +95,24 @@ def test_procedures_and_calls_are_located_through_the_parse():
     # A call without arguments ends with its name, whatever follows on the line;
     # a call of a procedure bound to an object of the name is none of the
     # procedure.
-    text = "  call start ! now\n  call start%run(1)\n  call stop; n = 1\n"
+    text = """\
+  call start ! now
+  call start%run(1)
+  call stop; n = 1
+"""
     assert [call.text for call in find_all_calls(text, "start")] == [
         "  call start"
     ]
 
     # A procedure that an element of an array binds is no call of the array.
-    bound = "call cells(i)%update(x)\ncall cells(n)\n"
+    bound = dedent("""\
+        call cells(i)%update(x)
+        call cells(n)
+        """)
     assert [call.text for call in find_all_calls(bound, "cells")] == [
         "call cells(n)"
     ]
+
     assert find_call_span(text, "stop").text == "  call stop"
     with pytest.raises(ValueError, match="one complete original"):
         find_routine_span(STEP, "absent")
@@ -127,7 +151,14 @@ end module exchange
 
 
 def test_a_text_holds_a_selected_procedure_only_where_it_declares_one_of_its_name():
-    text = "module walls\ncontains\nsubroutine stress(a)\nend subroutine\nend module\nprogram driver\nend program\n"
+    text = """module walls
+contains
+subroutine stress(a)
+end subroutine
+end module
+program driver
+end program
+"""
     assert Selected.make(["walls::stress"]).may_hold(text)
     assert Selected.make(["walls::*"]).may_hold(text)
     assert Selected.make(["*::stress"]).may_hold(text)
@@ -182,6 +213,7 @@ def test_sources_are_preprocessed_and_only_selected_procedures_lose_their_direct
     fortran = shutil.which("gfortran")
     if fortran is None:
         pytest.skip("GNU Fortran is required for preprocessing")
+
     source = tmp_path / "numerics.F90"
     source.write_text(CONFIGURED)
     (tmp_path / "body.inc").write_text("      a(i) = 2 * a(i)\n")
@@ -206,7 +238,13 @@ def test_sources_are_preprocessed_and_only_selected_procedures_lose_their_direct
 
     # Each statement stands on a line of its own, so that what a pass writes in
     # place of one loses no other.
-    assert "    a(1) = 0\n    a(2) = 0   ! ends\n" in text
+    assert (
+        """\
+    a(1) = 0
+    a(2) = 0   ! ends
+"""
+        in text
+    )
 
     # Line numbers of the selected procedure are kept: its directives become
     # empty lines.
@@ -217,6 +255,7 @@ def test_sources_are_preprocessed_and_only_selected_procedures_lose_their_direct
         "numerics::selected"
     ] * 2
     assert record["procedures"] == ["numerics::selected"]
+
     with pytest.raises(FileExistsError):
         configure_sources(
             [source], [], tmp_path / "configured", fortran=fortran
@@ -395,11 +434,20 @@ def test_a_form_feed_ends_no_line_of_a_prepared_source(tmp_path):
     # Python takes a form feed for the end of a line and the parser does not:
     # the lines a pass edits must be the lines of the tree's statements.
     source = tmp_path / "paged.f90"
-    source.write_text(
-        "module paged\n\x0c\ncontains\nsubroutine s(a, n)\ninteger, intent(in) :: n\n"
-        "real(8), intent(inout) :: a(:)\ninteger :: i\n\x0c\ndo i = 1, n\n  a(i) = 2 * a(i)\nend do\n"
-        "end subroutine\nend module\n"
-    )
+    source.write_text("""module paged
+\x0c
+contains
+subroutine s(a, n)
+integer, intent(in) :: n
+real(8), intent(inout) :: a(:)
+integer :: i
+\x0c
+do i = 1, n
+  a(i) = 2 * a(i)
+end do
+end subroutine
+end module
+""")
     prepared = prepare(
         ResidentProject((source,), Selection(("paged::s",))),
         tmp_path / "prepared",
@@ -409,5 +457,8 @@ def test_a_form_feed_ends_no_line_of_a_prepared_source(tmp_path):
     text = (tmp_path / "prepared/sources/paged.f90").read_text()
     assert "\x0c" not in text
     assert text.index("call resident_require(fort_device_run(") < text.index(
-        "do i = 1, n\n  a(i) = 2 * a(i)\nend do"
+        dedent("""\
+            do i = 1, n
+              a(i) = 2 * a(i)
+            end do""")
     )

@@ -43,14 +43,7 @@ end module
     )
 
 
-def loop(target, value, upper):
-    return dedent(f"""\
-        do i=1,{upper}
-        {target}(i)={value}
-        enddo""")
-
-
-def groups(emitted):
+def list_merged_groups(emitted):
     return [
         group["regions"]
         for group in emitted.report["graph_execution"]["groups"]
@@ -61,16 +54,19 @@ def groups(emitted):
 def test_independent_regions_of_different_extent_share_one_launch():
     # Different trip counts keep loop fusion away; the arrays are distinct.
     plan, emitted = emit(
-        "\n".join(
-            (
-                loop("u", "2*u(i)", "n"),
-                loop("v", "x(i)+v(i)", "n-1"),
-                loop("w", "x(i)", "n-2"),
-            )
-        )
+        dedent("""\
+            do i=1,n
+            u(i)=2*u(i)
+            enddo
+            do i=1,n-1
+            v(i)=x(i)+v(i)
+            enddo
+            do i=1,n-2
+            w(i)=x(i)
+            enddo""")
     )
     assert len(plan.regions) == 3
-    assert groups(emitted) == [[0, 1, 2]]
+    assert list_merged_groups(emitted) == [[0, 1, 2]]
     cuda = emitted.cuda
     assert cuda.count("static __global__ void kernel_group_0_1_2_device(") == 1
 
@@ -107,43 +103,48 @@ def test_independent_regions_of_different_extent_share_one_launch():
     "body",
     [
         # The second region reads what the first writes.
-        "\n".join((loop("u", "x(i)", "n"), loop("v", "u(i)", "n-1"))),
+        dedent("""\
+            do i=1,n
+            u(i)=x(i)
+            enddo
+            do i=1,n-1
+            v(i)=u(i)
+            enddo"""),
         # Both write the same array, and the second section lies inside the
         # first whenever both loops run.
-        "\n".join(
-            (
-                loop("u", "x(i)", "n"),
-                dedent("""\
-                    do i=2,n-1
-                    u(i)=0
-                    enddo"""),
-            )
-        ),
+        dedent("""\
+            do i=1,n
+            u(i)=x(i)
+            enddo
+            do i=2,n-1
+            u(i)=0
+            enddo"""),
         # The second region writes what the first reads.
-        "\n".join((loop("u", "v(i)", "n"), loop("v", "x(i)", "n-1"))),
+        dedent("""\
+            do i=1,n
+            u(i)=v(i)
+            enddo
+            do i=1,n-1
+            v(i)=x(i)
+            enddo"""),
         # A condition does not help sections whose bounds do meet.
-        "\n".join(
-            (
-                dedent("""\
-                    do i=1,n
-                    if (n>=3) then
-                    u(i)=x(i)
-                    endif
-                    enddo"""),
-                dedent("""\
-                    do i=2,n-1
-                    if (n>=3) then
-                    u(i)=0
-                    endif
-                    enddo"""),
-            )
-        ),
+        dedent("""\
+            do i=1,n
+            if (n>=3) then
+            u(i)=x(i)
+            endif
+            enddo
+            do i=2,n-1
+            if (n>=3) then
+            u(i)=0
+            endif
+            enddo"""),
     ],
 )
 def test_regions_that_may_depend_on_each_other_keep_their_own_launches(body):
     plan, emitted = emit(body)
     assert len(plan.regions) == 2
-    assert groups(emitted) == []
+    assert list_merged_groups(emitted) == []
     assert "kernel_group_" not in emitted.cuda
     assert "fort_scope_graph_enqueue_members_v1" not in emitted.cuda
     assert emitted.cuda.count("fort_scope_graph_enqueue_v1(") == 2
@@ -154,45 +155,36 @@ def test_regions_that_may_depend_on_each_other_keep_their_own_launches(body):
     [
         # The sections never meet: the ghost layers of two opposite faces are
         # like this.
-        "\n".join(
-            (
-                loop("u", "x(i)", "n-2"),
-                dedent("""\
-                    do i=n-1,n
-                    u(i)=0
-                    enddo"""),
-            )
-        ),
+        dedent("""\
+            do i=1,n-2
+            u(i)=x(i)
+            enddo
+            do i=n-1,n
+            u(i)=0
+            enddo"""),
         # Whether they meet depends on n; the runtime decides on the actual
         # sections.
-        "\n".join(
-            (
-                loop("u", "x(i)", "3"),
-                dedent("""\
-                    do i=n-1,n
-                    u(i)=0
-                    enddo"""),
-            )
-        ),
+        dedent("""\
+            do i=1,3
+            u(i)=x(i)
+            enddo
+            do i=n-1,n
+            u(i)=0
+            enddo"""),
         # Under a condition the sections are upper bounds, and bounds that never
         # meet are enough: this is what a selection's guard makes of the ghost
         # layers of two opposite faces.
-        "\n".join(
-            (
-                dedent("""\
-                    do i=1,n-2
-                    if (n>=3) then
-                    u(i)=x(i)
-                    endif
-                    enddo"""),
-                dedent("""\
-                    do i=n-1,n
-                    if (n>=3) then
-                    u(i)=0
-                    endif
-                    enddo"""),
-            )
-        ),
+        dedent("""\
+            do i=1,n-2
+            if (n>=3) then
+            u(i)=x(i)
+            endif
+            enddo
+            do i=n-1,n
+            if (n>=3) then
+            u(i)=0
+            endif
+            enddo"""),
     ],
 )
 def test_regions_that_write_sections_of_one_array_not_known_to_meet_share_a_launch(
@@ -200,7 +192,7 @@ def test_regions_that_write_sections_of_one_array_not_known_to_meet_share_a_laun
 ):
     plan, emitted = emit(body)
     assert len(plan.regions) == 2
-    assert groups(emitted) == [[0, 1]]
+    assert list_merged_groups(emitted) == [[0, 1]]
     assert "kernel_group_0_1_device" in emitted.cuda
 
     # The members' own tasks stay behind the group launch for the case that the
@@ -209,26 +201,35 @@ def test_regions_that_write_sections_of_one_array_not_known_to_meet_share_a_laun
 
 
 def test_a_dependent_region_splits_the_run_and_later_regions_regroup():
-    body = "\n".join(
-        (
-            loop("u", "x(i)", "n"),
-            loop("v", "u(i)", "n-1"),
-            loop("w", "x(i)", "n-2"),
-        )
-    )
+    body = dedent("""\
+        do i=1,n
+        u(i)=x(i)
+        enddo
+        do i=1,n-1
+        v(i)=u(i)
+        enddo
+        do i=1,n-2
+        w(i)=x(i)
+        enddo""")
     plan, emitted = emit(body)
     assert len(plan.regions) == 3
 
     # The first cannot join the second, which reads its result; the second and
     # third can share.
-    assert groups(emitted) == [[1, 2]]
+    assert list_merged_groups(emitted) == [[1, 2]]
     assert "kernel_group_1_2_device" in emitted.cuda
     assert emitted.cuda.count("fort_scope_graph_enqueue_members_v1(") == 1
 
 
 def test_members_keep_their_own_code_as_the_fallback():
     _plan, emitted = emit(
-        "\n".join((loop("u", "2*u(i)", "n"), loop("v", "x(i)", "n-1")))
+        dedent("""\
+            do i=1,n
+            u(i)=2*u(i)
+            enddo
+            do i=1,n-1
+            v(i)=x(i)
+            enddo""")
     )
     cuda = emitted.cuda
     attempt = cuda.index("fort_scope_graph_enqueue_members_v1(")

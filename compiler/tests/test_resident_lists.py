@@ -3,12 +3,15 @@ The lists of a table's elements: ``table(i, j)%points`` is an array of derived
 type like any other.
 """
 
+from textwrap import dedent
+
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_lists_support import LISTS, MAIN
 
 # both writes a field under the name of its array beside the same field of a
-# list; firsts goes from list to list in a loop that is no nest; normals reads a
-# vector field of a list.
+# list.
+# firsts goes from list to list in a loop that is no nest.
+# normals reads a vector field of a list.
 RULES = """module rules
 use lists
 implicit none
@@ -38,7 +41,13 @@ end module
 """
 
 
-def _procedure(text, name):
+def _find_procedure(text, name):
+    """
+    Find the text of the procedure ``name``, such as ``subroutine shift``.
+
+    It runs from that header up to the next ``end subroutine``, or the next
+    ``end function`` for a function.
+    """
     start = text.index(name)
     return text[start : text.index("end " + name.split()[0], start)]
 
@@ -92,7 +101,7 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_the_lists_under_
     spliced = next(
         (tmp_path / "prepared" / "spliced").glob("*_lists.f90")
     ).read_text()
-    shift = _procedure(spliced, "subroutine shift")
+    shift = _find_procedure(spliced, "subroutine shift")
     one = "table(i, 2)%points"
     block = shift[shift.index("do i = 1, 3") :]
 
@@ -102,9 +111,10 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_the_lists_under_
         f"if (fort_resident) fort_resident = associated({one})",
         f"if (fort_resident) fort_resident = size({one}) > 0",
         f"if (fort_resident) fort_resident = is_contiguous({one})",
-        f"resident%bind_field(c_loc({one}(lbound({one},1))%ustar), &\n"
-        f"          int(storage_size({one})/8,c_size_t),size({one},kind=c_size_t),FORT_SCOPE_REAL64, &\n"
-        "          .true.,origin='lists::shift::table(i, 2)%points%ustar')",
+        dedent(f"""\
+            resident%bind_field(c_loc({one}(lbound({one},1))%ustar), &
+                      int(storage_size({one})/8,c_size_t),size({one},kind=c_size_t),FORT_SCOPE_REAL64, &
+                      .true.,origin='lists::shift::table(i, 2)%points%ustar')"""),
         # A list may be a part of an array that is kept in another way, which
         # the binding ends.
         "fort_resident = resident%kept([fort_handle_fort_region_field_1])",
@@ -116,10 +126,13 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_the_lists_under_
     assert [block.index(text) for text in order] == sorted(
         block.index(text) for text in order
     )
-    step = _procedure(spliced, "subroutine step")
+    step = _find_procedure(spliced, "subroutine step")
     assert (
-        "call resident%observe_field(c_loc(upper(lbound(upper, 1))%ustar), size(upper))\n      end if\n"
-        "total = total + upper(3)%ustar" in step
+        dedent("""\
+            call resident%observe_field(c_loc(upper(lbound(upper, 1))%ustar), size(upper))
+                  end if
+            total = total + upper(3)%ustar""")
+        in step
     )
 
     # A statement that changes the field of a list's elements has what the
@@ -142,7 +155,7 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_the_lists_under_
         "      if (resident%active) call resident%publish()\nbox%points(2)%ustar = box%points(2)%ustar + 4 * by"
         in step
     )
-    mean = _procedure(spliced, "function mean")
+    mean = _find_procedure(spliced, "function mean")
 
     # One entry sums a short list at once, another a long one in parts: neither
     # brings a field to the host, but where the device does not run them, their
@@ -204,7 +217,7 @@ def test_what_one_binding_of_a_list_does_not_cover_stays_with_the_host(
     spliced = next(
         (tmp_path / "prepared" / "spliced").glob("*_rules.f90")
     ).read_text()
-    both = _procedure(spliced, "subroutine both")
+    both = _find_procedure(spliced, "subroutine both")
 
     # The field it writes comes back and is forgotten, and every list of the
     # table it reads comes up to date.
@@ -220,7 +233,7 @@ def test_what_one_binding_of_a_list_does_not_cover_stays_with_the_host(
 
     # Statements that choose the list themselves have every list of the table
     # brought up to date, once around the loop they stand in.
-    firsts = _procedure(spliced, "subroutine firsts")
+    firsts = _find_procedure(spliced, "subroutine firsts")
     one = "table(fort_t1, fort_t2)%points"
     order = [
         "do fort_t2 = lbound(table, 2), ubound(table, 2)",
@@ -236,7 +249,7 @@ def test_what_one_binding_of_a_list_does_not_cover_stays_with_the_host(
 
     # A vector field of the elements of a list is bound with its own axis, as
     # that of a named array is.
-    normals = _procedure(spliced, "subroutine normals")
+    normals = _find_procedure(spliced, "subroutine normals")
     one = "table(1, 1)%points"
     assert f"extent=size({one}(lbound({one},1))%pad,kind=c_size_t))" in normals
     assert (

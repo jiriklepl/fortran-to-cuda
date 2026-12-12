@@ -6,6 +6,7 @@ it is private to.
 import json
 import re
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -37,7 +38,7 @@ BODY = """  line = u(:, j)
   end do"""
 
 
-def line(
+def write_line_source(
     body=BODY,
     *,
     bounds="0:n",
@@ -47,6 +48,11 @@ def line(
     private="",
     after="",
 ):
+    """
+    Write the module LINE with `body` as the body of its loop.
+
+    Each keyword argument stands for the placeholder of its name in LINE.
+    """
     return LINE.format(
         body=body,
         bounds=bounds,
@@ -59,7 +65,9 @@ def line(
 
 
 def test_the_array_gets_a_dimension_for_the_loop_and_its_statements_get_the_loop_each_for_itself():
-    text, records = expand_private_arrays(line(), ["lines::smooth"])
+    text, records = expand_private_arrays(
+        write_line_source(), ["lines::smooth"]
+    )
     assert records == [
         {
             "procedure": "lines::smooth",
@@ -93,17 +101,28 @@ deallocate(line)
 
     # A directive may name the array for a loop that never touches it: that loop
     # stays as it is.
-    idle = "do j = 1, m  !$fort private(i, j, line)\n  u(0, j) = 0\nend do\n"
-    text, records = expand_private_arrays(line(after=idle), ["lines::smooth"])
+    idle = dedent("""\
+        do j = 1, m  !$fort private(i, j, line)
+          u(0, j) = 0
+        end do
+        """)
+    text, records = expand_private_arrays(
+        write_line_source(after=idle), ["lines::smooth"]
+    )
     assert len(records) == 1
     assert text.count("allocate(line(") == 1
     assert idle in text
 
     # Nothing of it for a procedure that is not selected, nor for an array of
     # constant size.
-    assert expand_private_arrays(line(), ["lines::other"]) == (line(), [])
-    assert expand_private_arrays(line(bounds="0:8"), ["lines::smooth"]) == (
-        line(bounds="0:8"),
+    assert expand_private_arrays(write_line_source(), ["lines::other"]) == (
+        write_line_source(),
+        [],
+    )
+    assert expand_private_arrays(
+        write_line_source(bounds="0:8"), ["lines::smooth"]
+    ) == (
+        write_line_source(bounds="0:8"),
         [],
     )
 
@@ -113,7 +132,9 @@ def test_two_loops_that_stand_directly_in_one_another_both_carry_the_array():
     line(0) = u(i, j)
     u(i, j) = line(0) + size(line) + ubound(line, 1)
   end do"""
-    text, records = expand_private_arrays(line(body), ["lines::smooth"])
+    text, records = expand_private_arrays(
+        write_line_source(body), ["lines::smooth"]
+    )
     assert records[0]["loops"] == 2
     assert "REAL, allocatable :: line(:, :, :)\n" in text
     assert "allocate(line(0:n, 1:m, 1:n - 1))\n" in text
@@ -146,7 +167,7 @@ def test_a_logical_array_is_kept_as_ones_and_zeros():
     on(i) = on(i+1)
   end do"""
     text, records = expand_private_arrays(
-        line(body, more="logical :: on(0:n)\n", private=", on"),
+        write_line_source(body, more="logical :: on(0:n)\n", private=", on"),
         ["lines::smooth"],
     )
     assert [
@@ -158,7 +179,11 @@ def test_a_logical_array_is_kept_as_ones_and_zeros():
         in text
     )
     assert (
-        "  if (j == 1) then\n    do fort_prv2_1 = 0, 1\n      on(fort_prv2_1, j) = merge(1, 0, .FALSE.)\n"
+        """\
+  if (j == 1) then
+    do fort_prv2_1 = 0, 1
+      on(fort_prv2_1, j) = merge(1, 0, .FALSE.)
+"""
         in text
     )
     assert (
@@ -169,7 +194,7 @@ def test_a_logical_array_is_kept_as_ones_and_zeros():
 
     # A bit of each element is a value of each element.
     text, records = expand_private_arrays(
-        line(
+        write_line_source(
             "  on = btest(nint(u(:, j)), 0)\n  u(1, j) = merge(1., 0., on(1))",
             more="logical :: on(0:n)\n",
             private=", on",
@@ -193,7 +218,12 @@ def test_a_logical_array_is_kept_as_ones_and_zeros():
             {
                 "first": "contains_ = 0\n",
                 "more": "integer :: contains_\n",
-                "after": "contains\nsubroutine inner()\nline = 0\nend subroutine\n",
+                "after": dedent("""\
+                    contains
+                    subroutine inner()
+                    line = 0
+                    end subroutine
+                    """),
             },
             "internal procedure",
         ),
@@ -204,7 +234,7 @@ def test_a_logical_array_is_kept_as_ones_and_zeros():
 def test_an_array_that_is_more_than_an_iterations_own_stays_as_it_is(
     changes, reason
 ):
-    source = line(**changes)
+    source = write_line_source(**changes)
     text, records = expand_private_arrays(source, ["lines::smooth"])
     if reason is None:
         # Leaving the loop early is no reason: the statements only stay together
@@ -223,7 +253,7 @@ def test_a_logical_array_that_is_used_as_a_whole_stays_and_the_others_do_not():
   line = u(:, j)
   if (any(on)) u(1, j) = line(1)"""
     text, records = expand_private_arrays(
-        line(body, more="logical :: on(0:n)\n", private=", on"),
+        write_line_source(body, more="logical :: on(0:n)\n", private=", on"),
         ["lines::smooth"],
     )
     assert {
@@ -239,13 +269,18 @@ def test_a_logical_array_that_is_used_as_a_whole_stays_and_the_others_do_not():
 
 def test_bounds_that_may_change_are_taken_when_the_procedure_starts():
     text, _records = expand_private_arrays(
-        line(bounds="0:nmod", first="call resize()\n"), ["lines::smooth"]
+        write_line_source(bounds="0:nmod", first="call resize()\n"),
+        ["lines::smooth"],
     )
 
     # The array was declared with the value the module's variable had then.
     assert "integer :: fort_prvb1\n" in text
     assert (
-        "fort_prvb1 = nmod\ncall resize()\nallocate(line(0:fort_prvb1, 1:m))\n"
+        dedent("""\
+            fort_prvb1 = nmod
+            call resize()
+            allocate(line(0:fort_prvb1, 1:m))
+            """)
         in text
     )
 
@@ -257,10 +292,17 @@ def test_statements_stay_in_one_run_of_the_loop_where_one_needs_what_another_lea
   do i = 1, n - 1
     u(i, j) = line(i) - s
   end do"""
-    text, _records = expand_private_arrays(line(body), ["lines::smooth"])
+    text, _records = expand_private_arrays(
+        write_line_source(body), ["lines::smooth"]
+    )
     assert text.count("do j = 1, m  !$fort private(i, j)") == 2
     assert (
-        "end do\ndo j = 1, m  !$fort private(i, j)\n  s = line(0, j)\n  do i = 1, n - 1\n"
+        dedent("""\
+            end do
+            do j = 1, m  !$fort private(i, j)
+              s = line(0, j)
+              do i = 1, n - 1
+            """)
         in text
     )
 
@@ -270,13 +312,17 @@ def test_statements_stay_in_one_run_of_the_loop_where_one_needs_what_another_lea
   do i = 1, n - 1
     u(i, m + 1 - j) = line(i)
   end do"""
-    text, _records = expand_private_arrays(line(body), ["lines::smooth"])
+    text, _records = expand_private_arrays(
+        write_line_source(body), ["lines::smooth"]
+    )
     assert text.count("do j = 1, m  !$fort private(i, j)") == 1
 
     # A procedure may do anything.
     body = """  line = u(:, j)
   call other(u, j)"""
-    text, _records = expand_private_arrays(line(body), ["lines::smooth"])
+    text, _records = expand_private_arrays(
+        write_line_source(body), ["lines::smooth"]
+    )
     assert text.count("do j = 1, m  !$fort private(i, j)") == 1
 
 
@@ -289,11 +335,14 @@ def test_a_statement_alone_under_a_condition_the_loops_leave_alone_takes_it_outs
     u(i, j) = line(i)
   end do"""
     source = (
-        line(body)
+        write_line_source(body)
         .replace("subroutine smooth(u, n, m)", "subroutine smooth(u, n, m, w)")
         .replace(
             "real :: s\n",
-            "real :: s\nreal, intent(in), optional :: w(0:n, m)\n",
+            dedent("""\
+                real :: s
+                real, intent(in), optional :: w(0:n, m)
+                """),
         )
     )
     text, _records = expand_private_arrays(source, ["lines::smooth"])
@@ -317,7 +366,11 @@ do j = 1, m  !$fort private(i, j)
 
     # The loop's own variable is not.
     assert (
-        "do j = 1, m  !$fort private(i, j)\n  if (j > 3) then\n    do fort_prv4_1 = 1, 2\n"
+        dedent("""\
+            do j = 1, m  !$fort private(i, j)
+              if (j > 3) then
+                do fort_prv4_1 = 1, 2
+            """)
         in text
     )
 
@@ -346,19 +399,26 @@ end module
 """
 
 
-def rows(mask="u(j, :, k)", last="size(line)"):
+def expand_rows(mask="u(j, :, k)", last="size(line)"):
+    """
+    Expand the private arrays of ROWS, with `mask` and `last` for its
+    placeholders, and return the text.
+    """
     return expand_private_arrays(
         ROWS.format(mask=mask, last=last), ["lines::rows"]
     )[0]
 
 
 def test_an_array_filled_from_a_section_of_another_is_laid_out_like_that_one():
-    text = rows()
+    text = expand_rows()
 
     # The loops' dimensions stand where the section has their variables, around
     # the array's own.
     assert (
-        "allocate(line(1:m, 0:ubound(u,2), 1:l))\nallocate(on(1:m, 0:ubound(u,2), 1:l))\n"
+        dedent("""\
+            allocate(line(1:m, 0:ubound(u,2), 1:l))
+            allocate(on(1:m, 0:ubound(u,2), 1:l))
+            """)
         in text
     )
     assert (
@@ -381,18 +441,26 @@ def test_an_array_filled_from_a_section_of_another_is_laid_out_like_that_one():
 
     # A section that does not name every loop's variable says nothing of a
     # layout: the other one decides.
-    assert "allocate(on(1:m, 0:ubound(u,2), 1:l))\n" in rows(mask="v(:, j)")
+    assert "allocate(on(1:m, 0:ubound(u,2), 1:l))\n" in expand_rows(
+        mask="v(:, j)"
+    )
     assert (
         "on(j, fort_prv2_1, k) = merge(1, 0, v(fort_prv2_1 - (lbound(on,2)) + (lbound(v,1)), j) > 0)"
-        in rows(mask="v(:, j)")
+        in expand_rows(mask="v(:, j)")
     )
 
 
 def test_the_loops_dimensions_follow_the_arrays_own_where_no_one_layout_is_named():
     # Two sections that disagree, and an inquiry whose dimension is no number.
-    for text in (rows(mask="w(k, :, j)"), rows(last="ubound(line, dim=1)")):
+    for text in (
+        expand_rows(mask="w(k, :, j)"),
+        expand_rows(last="ubound(line, dim=1)"),
+    ):
         assert (
-            "allocate(line(0:ubound(u,2), 1:l, 1:m))\nallocate(on(0:ubound(u,2), 1:l, 1:m))\n"
+            dedent("""\
+                allocate(line(0:ubound(u,2), 1:l, 1:m))
+                allocate(on(0:ubound(u,2), 1:l, 1:m))
+                """)
             in text
         )
         assert (

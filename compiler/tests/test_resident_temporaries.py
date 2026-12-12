@@ -3,6 +3,8 @@ A procedure's temporary arrays get storage the domain lends, instead of an
 allocation in every call.
 """
 
+from textwrap import dedent
+
 from fparser.two.Fortran2003 import Allocate_Stmt, Deallocate_Stmt
 from fparser.two.utils import walk
 
@@ -40,7 +42,13 @@ end module
 """
 
 
-def prepared(tmp_path, *, use="", more=""):
+def prepare_source(tmp_path, *, use="", more=""):
+    """
+    Prepare `SOURCE` with `use` and `more` filled in.
+
+    Return what `prepare` returns, with `smooth::twice` selected, and the
+    prepared text of the module.
+    """
     tmp_path.mkdir(exist_ok=True)
     source = tmp_path / "smooth.f90"
     source.write_text(SOURCE.format(use=use, more=more))
@@ -55,7 +63,7 @@ def prepared(tmp_path, *, use="", more=""):
 def test_an_array_allocated_and_deallocated_in_each_call_is_lent_by_the_domain(
     tmp_path,
 ):
-    result, text = prepared(tmp_path)
+    result, text = prepare_source(tmp_path)
     assert result["temporaries"] == [
         {"procedure": "smooth::twice", "name": "old"}
     ]
@@ -79,7 +87,7 @@ def test_an_array_allocated_and_deallocated_in_each_call_is_lent_by_the_domain(
 def test_host_code_that_reads_a_lent_array_asks_whether_the_pointer_is_there(
     tmp_path,
 ):
-    result, text = prepared(tmp_path, use="n = n + 0 * int(old(1,1,1))")
+    result, text = prepare_source(tmp_path, use="n = n + 0 * int(old(1,1,1))")
     assert result["temporaries"] == [
         {"procedure": "smooth::twice", "name": "old"}
     ]
@@ -138,37 +146,80 @@ def test_an_array_used_in_a_way_a_pointer_would_change_stays_an_allocation(
 
 
 def test_each_allocation_needs_its_deallocation_among_the_same_statements():
-    def paired(body):
-        tree = parse_fortran(
-            f"subroutine s(n)\ninteger :: n, i\nreal, allocatable :: a(:,:,:)\n{body}end subroutine\n"
-        )
+    def are_paired(body):
+        tree = parse_fortran(f"""\
+subroutine s(n)
+integer :: n, i
+real, allocatable :: a(:,:,:)
+{body}end subroutine
+""")
         return _are_paired(
             walk(tree, Allocate_Stmt), walk(tree, Deallocate_Stmt)
         )
 
-    pair = "allocate(a(n,n,n))\na = 0\ndeallocate(a)\n"
+    pair = dedent("""\
+        allocate(a(n,n,n))
+        a = 0
+        deallocate(a)
+        """)
 
     # One pair, a pair in each branch, and a pair in each run of a loop.
-    assert paired(pair)
-    assert paired(f"if (n > 1) then\n{pair}else\n{pair}end if\n")
-    assert paired(f"do i = 1, n\n{pair}end do\n")
+    assert are_paired(pair)
+    assert are_paired(f"""\
+if (n > 1) then
+{pair}else
+{pair}end if
+""")
+    assert are_paired(f"""\
+do i = 1, n
+{pair}end do
+""")
 
     # A loop inside the pair may be left; the pair itself may not, nor may its
     # halves stand in two branches.
-    assert paired(
-        "allocate(a(n,n,n))\ndo i = 1, n\nif (i > 2) exit\nend do\ndeallocate(a)\n"
+    assert are_paired(
+        dedent("""\
+            allocate(a(n,n,n))
+            do i = 1, n
+            if (i > 2) exit
+            end do
+            deallocate(a)
+            """)
     )
-    assert not paired(
-        "do i = 1, n\nallocate(a(n,n,n))\nif (i > 2) exit\ndeallocate(a)\nend do\n"
+    assert not are_paired(
+        dedent("""\
+            do i = 1, n
+            allocate(a(n,n,n))
+            if (i > 2) exit
+            deallocate(a)
+            end do
+            """)
     )
-    assert not paired(
-        "if (n > 1) then\nallocate(a(n,n,n))\nelse\ndeallocate(a)\nend if\n"
+    assert not are_paired(
+        dedent("""\
+            if (n > 1) then
+            allocate(a(n,n,n))
+            else
+            deallocate(a)
+            end if
+            """)
     )
-    assert not paired(
-        "allocate(a(n,n,n))\nif (n > 1) then\ndeallocate(a)\nend if\n"
+    assert not are_paired(
+        dedent("""\
+            allocate(a(n,n,n))
+            if (n > 1) then
+            deallocate(a)
+            end if
+            """)
     )
-    assert not paired("allocate(a(n,n,n))\nallocate(a(n,n,n))\ndeallocate(a)\n")
-    assert not paired("allocate(a(n,n,n))\n")
+    assert not are_paired(
+        dedent("""\
+            allocate(a(n,n,n))
+            allocate(a(n,n,n))
+            deallocate(a)
+            """)
+    )
+    assert not are_paired("allocate(a(n,n,n))\n")
 
 
 def test_arrays_that_share_statements_through_others_are_lent_together_or_not_at_all(

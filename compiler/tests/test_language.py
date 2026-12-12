@@ -18,12 +18,23 @@ from compiler.ir import (
 
 
 def lower(tmp_path, body, declarations="", arguments="a,n"):
+    """Write an entry whose statements are `body` to a file, and lower it."""
     path = tmp_path / "language.f90"
-    path.write_text(
-        "! kernels\nmodule language_case\ninteger,parameter::knd=kind(1.d0)\ncontains\n! kernel\n"
-        f"subroutine entry({arguments})\nreal(knd),intent(inout)::a(:)\ninteger,intent(in)::n\n"
-        f"integer::i\n{declarations}\n{body}\nend subroutine\nend module\n"
-    )
+    path.write_text(f"""\
+! kernels
+module language_case
+integer,parameter::knd=kind(1.d0)
+contains
+! kernel
+subroutine entry({arguments})
+real(knd),intent(inout)::a(:)
+integer,intent(in)::n
+integer::i
+{declarations}
+{body}
+end subroutine
+end module
+""")
     return lower_file(path, "entry")
 
 
@@ -196,7 +207,7 @@ def test_many_argument_minmax_rendering_grows_linearly():
     from compiler.emission.common.c_family import render_expression
     from compiler.ir import Binary, Literal
 
-    def rendered(count):
+    def render_max(count):
         arguments = tuple(
             Binary(
                 "-",
@@ -209,5 +220,5 @@ def test_many_argument_minmax_rendering_grows_linearly():
             IntrinsicCall("max", arguments, ScalarType.REAL32)
         )
 
-    assert len(rendered(64)) < 10 * len(rendered(8))
-    assert rendered(64).count("- 40.0f") == 64
+    assert len(render_max(64)) < 10 * len(render_max(8))
+    assert render_max(64).count("- 40.0f") == 64

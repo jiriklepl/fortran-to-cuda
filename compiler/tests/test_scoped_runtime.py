@@ -104,7 +104,7 @@ class Costs(c.Structure):
     ]
 
 
-def costs():
+def make_costs():
     result = Costs(2, 1, 1 << 26)
     for name, _ in Costs._fields_[3:]:
         setattr(result, name, 1e-9)
@@ -116,7 +116,19 @@ def costs():
     return result
 
 
-def access(*, read=(), write=(), overwrite=(), flags=0):
+def make_access(*, read=(), write=(), overwrite=(), flags=0):
+    """
+    Make the `Access` that says which sections of a buffer an access reads,
+    writes and overwrites.
+
+    Each of `read`, `write` and `overwrite` is a list of boxes
+    `(lower, upper)` of offsets from the first element, `upper` excluded:
+    `([2], [6])` covers the elements at offsets 2 to 5 of a one-dimensional
+    array, whatever its lower bound.
+    `flags` adds effects on the whole buffer: 1 reads it, 2 writes it and 4
+    overwrites it (`FORT_SCOPE_READ_ALL` and the others in
+    `scoped_runtime.h`).
+    """
     result = Access(flags=flags)
 
     # Keep coordinate storage alive for the entire foreign call.
@@ -158,6 +170,15 @@ class Scope:
         lower=None,
         defined=None,
     ):
+        """
+        Register `values`, a REAL64 array of extents `shape`, and return the
+        status and the buffer.
+
+        `lower` holds the lower bounds, zero by default.
+        With `defined`, a list of boxes as `make_access` takes them, only
+        those sections hold values; otherwise `initialized` says whether all
+        do.
+        """
         shape_values = (SIZE * len(shape))(*shape)
         bounds = (c.c_int64 * len(shape))(*(lower or [0] * len(shape)))
         layout = Layout(
@@ -181,7 +202,7 @@ class Scope:
         )
         if defined and not status:
             # Only the defined sections hold values: the host defines them.
-            effects = access(write=defined, overwrite=defined)
+            effects = make_access(write=defined, overwrite=defined)
             self.references.append(effects)
             status = self.lib.fort_scope_host_begin(
                 self.handle, buffer, c.byref(effects)
@@ -190,7 +211,11 @@ class Scope:
                 status = self.lib.fort_scope_host_end(self.handle, buffer)
         return status, buffer
 
-    def gpu(self, buffer, effects):
+    def gpu_begin(self, buffer, effects):
+        """
+        Begin a device access to `buffer`, and return a pointer to the doubles
+        of its device copy.
+        """
         pointer = c.c_void_p()
         self.check(
             self.lib.fort_scope_device_begin(
@@ -227,6 +252,7 @@ def runtime(tmp_path_factory):
     compiler = shutil.which("g++")
     if not compiler:
         pytest.skip("g++ unavailable")
+
     target = directory / "runtime.so"
     command = [
         compiler,
@@ -291,14 +317,14 @@ def test_read_mirror_retains_device_and_shares_identity(runtime):
     status, duplicate = scope.register(host, [8], lower=[-2])
     scope.check(status)
     assert duplicate.value == buffer.value
-    gpu = scope.gpu(buffer, access(flags=3))
+    gpu = scope.gpu_begin(buffer, make_access(flags=3))
     for i in range(8):
         gpu[i] += 10
     scope.gpu_end(buffer)
-    scope.cpu_begin(buffer, access(flags=1))
+    scope.cpu_begin(buffer, make_access(flags=1))
     assert list(host) == [i + 10 for i in range(8)]
     scope.cpu_end(buffer)
-    gpu = scope.gpu(duplicate, access(flags=1))
+    gpu = scope.gpu_begin(duplicate, make_access(flags=1))
     assert gpu[7] == 17
     scope.gpu_end(duplicate)
     stats = scope.stats()
@@ -314,18 +340,20 @@ def test_gpu_interior_cpu_opposite_faces_preserve_both(runtime):
     status, buffer = scope.register(host, [4, 4, 4], lower=[-2, -2, -2])
     scope.check(status)
     interior = [([1, 1, 1], [3, 3, 3])]
-    gpu = scope.gpu(buffer, access(write=interior, overwrite=interior))
+    gpu = scope.gpu_begin(
+        buffer, make_access(write=interior, overwrite=interior)
+    )
     for k in (1, 2):
         for j in (1, 2):
             for i in (1, 2):
                 gpu[i + 4 * j + 16 * k] = 1000 + i + 4 * j + 16 * k
     scope.gpu_end(buffer)
     faces = [([0, 0, 0], [4, 4, 1]), ([0, 0, 3], [4, 4, 4])]
-    scope.cpu_begin(buffer, access(write=faces, overwrite=faces))
+    scope.cpu_begin(buffer, make_access(write=faces, overwrite=faces))
     for i in list(range(16)) + list(range(48, 64)):
         host[i] = -i - 1
     scope.cpu_end(buffer)
-    gpu = scope.gpu(buffer, access(flags=1))
+    gpu = scope.gpu_begin(buffer, make_access(flags=1))
     expected = list(range(64))
     for i in list(range(16)) + list(range(48, 64)):
         expected[i] = -i - 1
@@ -379,8 +407,8 @@ def test_coalesced_stencil_transfers_preserve_undefined_corners_and_negative_bou
         host, shape, lower=[-2, -5, -9], defined=boxes
     )
     scope.check(status)
-    effect = access(read=boxes, write=boxes)
-    device = scope.gpu(handle, effect)
+    effect = make_access(read=boxes, write=boxes)
+    device = scope.gpu_begin(handle, effect)
     assert scope.stats().uploads == 3
     assert scope.stats().upload_bytes == len(offsets) * 8
     for offset in offsets:
@@ -393,12 +421,12 @@ def test_coalesced_stencil_transfers_preserve_undefined_corners_and_negative_bou
     before = bytes(scope.stats())
     assert (
         runtime.fort_scope_host_begin(
-            scope.handle, handle, c.byref(access(flags=1))
+            scope.handle, handle, c.byref(make_access(flags=1))
         )
         == 7
     )
     assert bytes(scope.stats()) == before
-    scope.cpu_begin(handle, access(read=boxes))
+    scope.cpu_begin(handle, make_access(read=boxes))
     scope.cpu_end(handle)
     assert scope.stats().downloads == 3
     assert scope.stats().download_bytes == len(offsets) * 8
@@ -414,10 +442,10 @@ def test_conditional_holes_and_overwrite_skip_input(runtime):
     host = (c.c_double * 8)(*range(8))
     status, buffer = scope.register(host, [8])
     scope.check(status)
-    gpu = scope.gpu(buffer, access(write=[([2], [6])]))
+    gpu = scope.gpu_begin(buffer, make_access(write=[([2], [6])]))
     gpu[2], gpu[4] = 102, 104
     scope.gpu_end(buffer)
-    scope.cpu_begin(buffer, access(read=[([1], [7])]))
+    scope.cpu_begin(buffer, make_access(read=[([1], [7])]))
     assert list(host) == [0, 1, 102, 3, 104, 5, 6, 7]
     scope.cpu_end(buffer)
     stats = scope.stats()
@@ -431,11 +459,14 @@ def test_conditional_holes_and_overwrite_skip_input(runtime):
     pointer = c.c_void_p()
     assert (
         runtime.fort_scope_device_begin(
-            scope.handle, buffer, c.byref(access(flags=1)), c.byref(pointer)
+            scope.handle,
+            buffer,
+            c.byref(make_access(flags=1)),
+            c.byref(pointer),
         )
         == 7
     )
-    gpu = scope.gpu(buffer, access(flags=6))
+    gpu = scope.gpu_begin(buffer, make_access(flags=6))
     for i in range(8):
         gpu[i] = i * 2
     scope.gpu_end(buffer)
@@ -458,12 +489,12 @@ def test_fragmentation_reconciles_current_values(runtime):
     for i in range(2 * RECTANGLE_LIMIT + 16):
         box = [([i], [i + 1])]
         if i % 2:
-            scope.cpu_begin(buffer, access(write=box, overwrite=box))
+            scope.cpu_begin(buffer, make_access(write=box, overwrite=box))
             host[i] = -100 - i
             scope.cpu_end(buffer)
             expected[i] = -100 - i
         else:
-            gpu = scope.gpu(buffer, access(write=box, overwrite=box))
+            gpu = scope.gpu_begin(buffer, make_access(write=box, overwrite=box))
             gpu[i] = 1000 + i
             scope.gpu_end(buffer)
             expected[i] = 1000 + i
@@ -486,7 +517,7 @@ def test_generation_alias_empty_and_overflow(runtime):
     assert first.value != second.value
     assert (
         runtime.fort_scope_host_begin(
-            scope.handle, first, c.byref(access(flags=1))
+            scope.handle, first, c.byref(make_access(flags=1))
         )
         == 2
     )
@@ -494,7 +525,7 @@ def test_generation_alias_empty_and_overflow(runtime):
     assert scope.register(host, [huge], identity=3)[0] == 1
     status, empty = scope.register(None, [huge, 0], identity=3)
     scope.check(status)
-    gpu = scope.gpu(empty, access(flags=1))
+    gpu = scope.gpu_begin(empty, make_access(flags=1))
     assert not gpu
     scope.gpu_end(empty)
     assert scope.stats().allocations == 0
@@ -510,13 +541,13 @@ def test_partial_initialization_limit_is_preexecution_boundary(runtime):
     scope.check(status)
     for i in range(RECTANGLE_LIMIT):
         box = [([2 * i], [2 * i + 1])]
-        scope.cpu_begin(buffer, access(write=box, overwrite=box))
+        scope.cpu_begin(buffer, make_access(write=box, overwrite=box))
         host[2 * i] = i + 10
         scope.cpu_end(buffer)
     box = [([2 * RECTANGLE_LIMIT], [2 * RECTANGLE_LIMIT + 1])]
     assert (
         runtime.fort_scope_host_begin(
-            scope.handle, buffer, c.byref(access(write=box, overwrite=box))
+            scope.handle, buffer, c.byref(make_access(write=box, overwrite=box))
         )
         == 5
     )
@@ -537,7 +568,7 @@ def test_resource_failure_exports_existing_work_without_replay(
     host, other = (c.c_double * 8)(*range(8)), (c.c_double * 8)()
     status, buffer = scope.register(host, [8])
     scope.check(status)
-    gpu = scope.gpu(buffer, access(flags=3))
+    gpu = scope.gpu_begin(buffer, make_access(flags=3))
     for i in range(8):
         gpu[i] += 10
     scope.gpu_end(buffer)
@@ -547,16 +578,19 @@ def test_resource_failure_exports_existing_work_without_replay(
     pointer = c.c_void_p()
     assert (
         runtime.fort_scope_device_begin(
-            scope.handle, unused, c.byref(access(flags=6)), c.byref(pointer)
+            scope.handle,
+            unused,
+            c.byref(make_access(flags=6)),
+            c.byref(pointer),
         )
         == 4
     )
 
     # Materialize the previous result and continue at the failed operation.
-    scope.cpu_begin(buffer, access(flags=1))
+    scope.cpu_begin(buffer, make_access(flags=1))
     assert list(host) == [i + 10 for i in range(8)]
     scope.cpu_end(buffer)
-    scope.cpu_begin(unused, access(flags=6))
+    scope.cpu_begin(unused, make_access(flags=6))
     for i in range(8):
         other[i] = host[i] * 2
     scope.cpu_end(unused)
@@ -572,13 +606,13 @@ def test_completion_failure_poisoned_scope_cannot_continue(
     host = (c.c_double * 8)(*range(8))
     status, buffer = scope.register(host, [8])
     scope.check(status)
-    gpu = scope.gpu(buffer, access(flags=3))
+    gpu = scope.gpu_begin(buffer, make_access(flags=3))
     gpu[0] = 100
     scope.gpu_end(buffer)
     monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_WAIT", "1")
     assert (
         runtime.fort_scope_host_begin(
-            scope.handle, buffer, c.byref(access(flags=1))
+            scope.handle, buffer, c.byref(make_access(flags=1))
         )
         == 6
     )
@@ -587,7 +621,7 @@ def test_completion_failure_poisoned_scope_cannot_continue(
         runtime.fort_scope_device_begin(
             scope.handle,
             buffer,
-            c.byref(access(flags=1)),
+            c.byref(make_access(flags=1)),
             c.byref(c.c_void_p()),
         )
         == 6
@@ -604,7 +638,7 @@ def test_independent_concurrent_contexts(runtime):
         host = (c.c_double * 32)(*[seed + i for i in range(32)])
         status, buffer = scope.register(host, [32])
         scope.check(status)
-        gpu = scope.gpu(buffer, access(flags=3))
+        gpu = scope.gpu_begin(buffer, make_access(flags=3))
         for i in range(32):
             gpu[i] *= 2
         scope.gpu_end(buffer)
@@ -623,6 +657,7 @@ def test_fortran_public_interface_and_negative_bounds(runtime, tmp_path):
     fortran = shutil.which("gfortran-15") or shutil.which("gfortran")
     if not fortran:
         pytest.skip("gfortran unavailable")
+
     source = tmp_path / "caller.f90"
     source.write_text("""program caller
   use iso_c_binding
@@ -696,12 +731,12 @@ def test_partial_initialization_never_copies_or_reads_undefined_halos(runtime):
     defined = [([2], [6])]
     status, buffer = scope.register(host, [8], defined=defined, lower=[-2])
     scope.check(status)
-    pointer = scope.gpu(buffer, access(read=defined, write=defined))
+    pointer = scope.gpu_begin(buffer, make_access(read=defined, write=defined))
     for i in range(2, 6):
         pointer[i] += 10
     scope.gpu_end(buffer)
     assert scope.stats().upload_bytes == 4 * 8
-    unknown = access(read=[([0], [1])])
+    unknown = make_access(read=[([0], [1])])
     assert (
         runtime.fort_scope_host_begin(scope.handle, buffer, c.byref(unknown))
         == 7
@@ -727,7 +762,7 @@ def test_definition_change_retains_physical_values_and_reuses_allocation(
     host = (c.c_double * 8)(*range(8))
     status, buffer = scope.register(host, [8])
     scope.check(status)
-    device = scope.gpu(buffer, access(flags=6))
+    device = scope.gpu_begin(buffer, make_access(flags=6))
     for i in range(8):
         device[i] = 1000 + i
     scope.gpu_end(buffer)
@@ -735,12 +770,14 @@ def test_definition_change_retains_physical_values_and_reuses_allocation(
     assert scope.stats().downloads == 0
     assert (
         runtime.fort_scope_host_begin(
-            scope.handle, buffer, c.byref(access(flags=1))
+            scope.handle, buffer, c.byref(make_access(flags=1))
         )
         == 7
     )
     middle = [([2], [6])]
-    device = scope.gpu(buffer, access(write=middle, overwrite=middle))
+    device = scope.gpu_begin(
+        buffer, make_access(write=middle, overwrite=middle)
+    )
     for i in range(2, 6):
         device[i] = 2000 + i
     scope.gpu_end(buffer)
@@ -754,7 +791,8 @@ def test_definition_kill_cannot_lose_executed_gpu_prefix_on_native_boundary(
     runtime,
 ):
     """
-    Reject undefined reads while preserving physical state for source fallback.
+    Check that undefined reads are rejected while physical state is preserved
+    for source fallback.
 
     Ordinary intrinsic INTENT(OUT) has no physical entry operation. A later
     source boundary must therefore publish earlier device writes even when a
@@ -766,7 +804,9 @@ def test_definition_kill_cannot_lose_executed_gpu_prefix_on_native_boundary(
     status, buffer = scope.register(host, [8])
     scope.check(status)
     written = [([1], [7])]
-    device = scope.gpu(buffer, access(write=written, overwrite=written))
+    device = scope.gpu_begin(
+        buffer, make_access(write=written, overwrite=written)
+    )
     for i in range(1, 7):
         device[i] = 3000 + i
     scope.gpu_end(buffer)
@@ -774,7 +814,7 @@ def test_definition_kill_cannot_lose_executed_gpu_prefix_on_native_boundary(
     scope.check(runtime.fort_scope_forget_definition(scope.handle, buffer))
     assert scope.stats().download_bytes == before.download_bytes
     assert scope.stats().waits == before.waits
-    forbidden = access(read=[([3], [4])])
+    forbidden = make_access(read=[([3], [4])])
     assert (
         runtime.fort_scope_host_begin(scope.handle, buffer, c.byref(forbidden))
         == 7
@@ -798,33 +838,33 @@ def test_read_only_fragmentation_reconciliation_retains_original_current_copy(
     status, buffer = scope.register(host, [size])
     scope.check(status)
     if device_source:
-        device = scope.gpu(buffer, access(flags=6))
+        device = scope.gpu_begin(buffer, make_access(flags=6))
         for i in range(size):
             device[i] = i + 100
         scope.gpu_end(buffer)
     else:
         # First allocate without acquiring the payload on the device.
-        device = scope.gpu(buffer, access())
+        device = scope.gpu_begin(buffer, make_access())
         scope.gpu_end(buffer)
     for i in range(RECTANGLE_LIMIT + 1):
-        effects = access(read=[([2 * i], [2 * i + 1])])
+        effects = make_access(read=[([2 * i], [2 * i + 1])])
         if device_source:
             scope.cpu_begin(buffer, effects)
             assert host[2 * i] == 2 * i + 100
             scope.cpu_end(buffer)
         else:
-            device = scope.gpu(buffer, effects)
+            device = scope.gpu_begin(buffer, effects)
             assert device[2 * i] == 2 * i
             scope.gpu_end(buffer)
     assert scope.stats().reconciliations
     before = scope.stats()
     if device_source:
-        device = scope.gpu(buffer, access(flags=1))
+        device = scope.gpu_begin(buffer, make_access(flags=1))
         assert list(device[:size]) == [i + 100 for i in range(size)]
         scope.gpu_end(buffer)
         assert scope.stats().upload_bytes == before.upload_bytes
     else:
-        scope.cpu_begin(buffer, access(flags=1))
+        scope.cpu_begin(buffer, make_access(flags=1))
         scope.cpu_end(buffer)
         assert scope.stats().download_bytes == before.download_bytes
     scope.close()
@@ -837,7 +877,7 @@ def test_definition_change_cannot_cancel_a_prepared_operation(runtime):
     host = (c.c_double * 8)(*range(8))
     status, buffer = scope.register(host, [8])
     scope.check(status)
-    scope.cpu_begin(buffer, access(flags=3))
+    scope.cpu_begin(buffer, make_access(flags=3))
     assert runtime.fort_scope_forget_definition(scope.handle, buffer) == 8
     scope.cpu_end(buffer)
     scope.close()
@@ -853,7 +893,7 @@ def test_invalid_partial_initialization_is_rejected(runtime):
     scope.check(status)
     assert (
         runtime.fort_scope_host_begin(
-            scope.handle, buffer, c.byref(access(flags=1))
+            scope.handle, buffer, c.byref(make_access(flags=1))
         )
         == 7
     )
@@ -871,7 +911,7 @@ def test_declared_device_budget_evicts_dirty_cache_and_keeps_native_continuation
     status, second = scope.register(other, [8], identity=2, initialized=False)
     scope.check(status)
     scope.check(runtime.fort_scope_set_device_budget(scope.handle, 64))
-    device = scope.gpu(first, access(flags=3))
+    device = scope.gpu_begin(first, make_access(flags=3))
     for i in range(8):
         device[i] += 100
     scope.gpu_end(first)
@@ -879,7 +919,10 @@ def test_declared_device_budget_evicts_dirty_cache_and_keeps_native_continuation
     pointer = c.c_void_p()
     scope.check(
         runtime.fort_scope_device_begin(
-            scope.handle, second, c.byref(access(flags=6)), c.byref(pointer)
+            scope.handle,
+            second,
+            c.byref(make_access(flags=6)),
+            c.byref(pointer),
         )
     )
     assert (
@@ -887,9 +930,9 @@ def test_declared_device_budget_evicts_dirty_cache_and_keeps_native_continuation
     )
     assert list(host) == [i + 100 for i in range(8)]
     scope.check(runtime.fort_scope_cancel_access(scope.handle, second))
-    scope.cpu_begin(first, access(flags=1))
+    scope.cpu_begin(first, make_access(flags=1))
     scope.cpu_end(first)
-    scope.cpu_begin(second, access(flags=6))
+    scope.cpu_begin(second, make_access(flags=6))
     for i in range(8):
         other[i] = host[i] * 2
     scope.cpu_end(second)
@@ -908,12 +951,12 @@ def test_zero_device_budget_never_initializes_cuda(runtime):
         runtime.fort_scope_device_begin(
             scope.handle,
             buffer,
-            c.byref(access(flags=1)),
+            c.byref(make_access(flags=1)),
             c.byref(c.c_void_p()),
         )
         == 4
     )
     assert scope.stats().allocations == 0
-    scope.cpu_begin(buffer, access(flags=1))
+    scope.cpu_begin(buffer, make_access(flags=1))
     scope.cpu_end(buffer)
     scope.close()

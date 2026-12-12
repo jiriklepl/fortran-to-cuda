@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FILL = Path(__file__).parent / "fixtures" / "fill_array.f90"
 
 
-def _prepare_fortran_runtime(executable: str, output: Path) -> None:
+def _compile_fortran_runtime(executable: str, output: Path) -> None:
     result = subprocess.run(
         [executable, "-c", "fort_scoped_memory.f90", "-o", "runtime.o"],
         cwd=output,
@@ -68,7 +68,7 @@ def test_custom_common_header_compiles(compiler: str, tmp_path: Path) -> None:
     assert compilation.returncode == 0, compilation.stdout + compilation.stderr
 
 
-def _entry_source(name: str) -> str:
+def _write_entry_source(name: str) -> str:
     return f"""! kernels
 module emission_names
   implicit none
@@ -92,7 +92,7 @@ def _generate_entry(
     name: str, tmp_path: Path
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     source = tmp_path / "input.f90"
-    source.write_text(_entry_source(name))
+    source.write_text(_write_entry_source(name))
     output = tmp_path / "generated"
     result = subprocess.run(
         [
@@ -134,7 +134,7 @@ def test_iso_kind_entry_names_compile(entry: str, tmp_path: Path) -> None:
         pytest.skip("Native capability unavailable: gfortran is not installed")
     generation, output = _generate_entry(entry, tmp_path)
     assert generation.returncode == 0, generation.stdout + generation.stderr
-    _prepare_fortran_runtime(executable, output)
+    _compile_fortran_runtime(executable, output)
     compilation = subprocess.run(
         [executable, "-c", "shared_interface.f90", "-o", "generated.o"],
         cwd=output,
@@ -215,7 +215,7 @@ def test_generic_array_abi_compiles(compiler: str, tmp_path: Path) -> None:
     )
     assert generation.returncode == 0, generation.stdout + generation.stderr
     if compiler == "gfortran":
-        _prepare_fortran_runtime(executable, output)
+        _compile_fortran_runtime(executable, output)
         arguments = ["-c", "shared_interface.f90"]
     else:
         arguments = ["-std=c++17", "-c", "shared_entry.cu"]
@@ -278,7 +278,7 @@ end module long_rank
         timeout=30,
     )
     assert generation.returncode == 0, generation.stdout + generation.stderr
-    _prepare_fortran_runtime(executable, output)
+    _compile_fortran_runtime(executable, output)
     compilation = subprocess.run(
         [executable, "-c", "shared_interface.f90", "-o", "generated.o"],
         cwd=output,

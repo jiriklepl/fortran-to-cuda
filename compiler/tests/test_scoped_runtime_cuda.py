@@ -320,6 +320,7 @@ def cuda_runtime_executable(tmp_path_factory):
     host = shutil.which("g++-14") or shutil.which("g++")
     if not nvcc or not host:
         pytest.skip("CUDA toolkit unavailable")
+
     directory = tmp_path_factory.mktemp("scoped_cuda")
     objects = []
     for name, code in (

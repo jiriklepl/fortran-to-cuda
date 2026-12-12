@@ -22,7 +22,8 @@ contains
     integer :: i, j
     real(8) :: t
 """
-TAIL = """  end subroutine
+TAIL = """\
+  end subroutine
 end module
 """
 
@@ -45,7 +46,8 @@ def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
     # Split, the sums run with j in parallel, i inside.
     function, plan = optimize_body(
         tmp_path,
-        """    do i = 1, n
+        """\
+    do i = 1, n
       b(i) = 0
       do j = 1, m
         b(i) = b(i) + a(j, i) * x(j)
@@ -77,7 +79,8 @@ def test_the_statements_of_an_inner_loop_are_split_first(
     # bicg: one loop over j sums into c(j) over i, and into b(i) over j.
     _function, plan = optimize_body(
         tmp_path,
-        """    do i = 1, n
+        """\
+    do i = 1, n
       b(i) = 0
       do j = 1, m
         c(j) = c(j) + x(i) * a(i, j)
@@ -96,7 +99,8 @@ def test_a_part_that_reads_what_an_earlier_part_wrote_in_an_earlier_iteration_ma
 ) -> None:
     _function, plan = optimize_body(
         tmp_path,
-        """    do i = 2, n
+        """\
+    do i = 2, n
       b(i) = x(i) * 2
       c(i) = b(i - 1) + 1
     end do
@@ -110,14 +114,16 @@ def test_a_part_that_reads_what_an_earlier_part_wrote_in_an_earlier_iteration_ma
     [
         # The second part writes in one iteration what the first reads in the
         # next.
-        """    do i = 2, n
+        """\
+    do i = 2, n
       c(i) = b(i - 1) + 1
       b(i) = c(i) * 2
     end do
 """,
         # A scalar hands a value from one part to the other, and the second part
         # sums over i.
-        """    do i = 1, n
+        """\
+    do i = 1, n
       t = x(i) * 2
       do j = 1, m
         y(j) = y(j) + t * a(j, i)
@@ -142,7 +148,8 @@ def test_a_loop_whose_header_reads_what_its_body_writes_is_not_split(
     with pytest.raises(ParallelizationError):
         optimize_body(
             tmp_path,
-            """    do i = 1, n
+            """\
+    do i = 1, n
       do j = 1, nint(b(i))
         b(i) = b(i) + 1
         y(j) = y(j) + x(i)

@@ -9,9 +9,9 @@ import ctypes as c
 
 import pytest
 
-from compiler.tests.test_scoped_domains import binding, execute
 from compiler.tests.test_scoped_domains import domain_runtime as _domain_runtime
-from compiler.tests.test_scoped_runtime import TOKEN, Scope, access
+from compiler.tests.test_scoped_domains import execute, make_binding
+from compiler.tests.test_scoped_runtime import TOKEN, Scope, make_access
 
 domain_runtime = _domain_runtime
 pytestmark = pytest.mark.native
@@ -39,7 +39,7 @@ def test_publication_retires_every_field_but_retains_explicit_workspace(
     retired = []
     interior = [([1], [3])]
 
-    def provider(_opaque, views, count, _stream, started):
+    def record_and_double(_opaque, views, count, _stream, started):
         assert count == 2
         incoming = c.cast(views[0].device, c.POINTER(c.c_double))
         outgoing = c.cast(views[1].device, c.POINTER(c.c_double))
@@ -56,7 +56,7 @@ def test_publication_retires_every_field_but_retains_explicit_workspace(
                 lib.fort_scope_device_begin(
                     scope.handle,
                     handle,
-                    c.byref(access(flags=1)),
+                    c.byref(make_access(flags=1)),
                     c.byref(pointer),
                 )
                 == 2
@@ -78,10 +78,12 @@ def test_publication_retires_every_field_but_retains_explicit_workspace(
         status, report = execute(
             scope,
             [
-                binding(source, access(read=interior)),
-                binding(target, access(write=interior, overwrite=interior)),
+                make_binding(source, make_access(read=interior)),
+                make_binding(
+                    target, make_access(write=interior, overwrite=interior)
+                ),
             ],
-            provider,
+            record_and_double,
             lease=lease.value,
             workspace=64,
         )

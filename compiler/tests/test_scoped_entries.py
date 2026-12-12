@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -21,7 +22,7 @@ from compiler.tests.test_scoped_runtime import (
     Layout,
     Scope,
     Stats,
-    access,
+    make_access,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -167,6 +168,24 @@ def _run(command, *, directory, env=None):
     return result
 
 
+class GeneratedEntries(NamedTuple):
+    """What the `generated` fixture builds."""
+
+    # The directory that holds the sources, the outputs and the libraries.
+    directory: Path
+
+    # One library of every generated entry, the runtime and `gpu_count`.
+    library: c.CDLL
+
+    # The compiler's JSON report for each Fortran subroutine, by its name.
+    reports: dict
+
+    # The original `native_host_coherence` and `native_device_bounds`,
+    # compiled natively and called through `reference_host` and
+    # `reference_bounds`.
+    native: c.CDLL
+
+
 @pytest.fixture(scope="module")
 def generated(tmp_path_factory):
     directory = tmp_path_factory.mktemp("shared_entries")
@@ -175,6 +194,7 @@ def generated(tmp_path_factory):
     fortran = shutil.which("gfortran-15") or shutil.which("gfortran")
     if not nvcc or not host or not fortran:
         pytest.skip("CUDA/Fortran toolchain unavailable")
+
     checkout = directory / "independent-compiler"
     shutil.copytree(
         ROOT / "compiler",
@@ -199,6 +219,7 @@ def generated(tmp_path_factory):
         # Fusion can legally merge guarded_value's two loops into one
         # native worker, which would stop exercising the mixed continuation.
         optimization = ["--opt-level", "0"] if name == "guarded_value" else []
+
         report = json.loads(
             _run(
                 [
@@ -409,10 +430,17 @@ end subroutine
         ],
         directory=directory,
     )
-    return directory, lib, reports, c.CDLL(str(native))
+
+    return GeneratedEntries(directory, lib, reports, c.CDLL(str(native)))
 
 
 def invoke(scope, reports, entry, buffers, scalars, mode):
+    """
+    Call the shared entry generated for the Fortran subroutine `entry`, and
+    check that it succeeds.
+
+    `mode` is 0 to run it on the host and 1 to run it on the GPU.
+    """
     function = getattr(scope.lib, reports[entry]["scoped"]["entry"])
     scope.check(
         function(scope.handle, mode, *buffers, *[c.byref(s) for s in scalars])
@@ -435,6 +463,7 @@ def test_local_integer_setup_preserves_device_values_and_zero_trip_paths(
     _, lib, reports, _ = generated
     if mode:
         require_gpu(lib)
+
     scope = Scope(lib)
     a, b = (c.c_double * 16)(*([-9] * 16)), (c.c_double * 16)(*([-7] * 16))
     handles = []
@@ -495,6 +524,7 @@ def test_independent_generated_entries_and_cpu_mirrors(generated, mode):
     _, lib, reports, _ = generated
     if mode == 1:
         require_gpu(lib)
+
     scope = Scope(lib)
     n = c.c_int(16)
     a = (c.c_double * 16)(*[i * 0.25 + 1 for i in range(16)])
@@ -512,13 +542,13 @@ def test_independent_generated_entries_and_cpu_mirrors(generated, mode):
     before = scope.stats()
     assert before.uploads == int(mode == 1)
     assert before.downloads == 0
-    scope.cpu_begin(handles[1], access(flags=1))
+    scope.cpu_begin(handles[1], make_access(flags=1))
     expected_b = [2 * a[i] + i - 2 for i in range(16)]
     assert list(b) == expected_b
     scope.cpu_end(handles[1])
     invoke(scope, reports, "consumer", handles, [n], mode)
     assert scope.stats().uploads == before.uploads
-    scope.cpu_begin(handles[1], access(flags=3))
+    scope.cpu_begin(handles[1], make_access(flags=3))
     for i in range(16):
         b[i] *= 10
     scope.cpu_end(handles[1])
@@ -538,6 +568,7 @@ def test_host_preparation_and_gpu_produced_bounds(generated, mode):
     _, lib, reports, native = generated
     if mode == 1:
         require_gpu(lib)
+
     scope = Scope(lib)
     shape = (6, 4, 5)
     host = (c.c_double * 120)(*[i * 0.125 for i in range(120)])
@@ -593,6 +624,7 @@ def test_native_continuation_after_gpu_work_without_replay(
 ):
     _, lib, reports, _ = generated
     require_gpu(lib)
+
     scope = Scope(lib)
     n = c.c_int(16)
     a = (c.c_double * 16)(*range(16))
@@ -715,6 +747,7 @@ def test_active_worker_keeps_conditional_scalar_protected(
     directory, lib, reports, _ = generated
     if mode == 1:
         require_gpu(lib)
+
     public = reports[entry]["scoped"]
     assert [r["gpu_available"] for r in public["region_execution"]] == [
         entry == "guarded_host",
@@ -776,6 +809,7 @@ def test_fortran_generated_modules_with_changing_shapes(generated, mode):
     directory, lib, reports, _ = generated
     if mode:
         require_gpu(lib)
+
     source = directory / "fortran_caller.f90"
     source.write_text(f"""program caller
   use iso_c_binding

@@ -44,12 +44,12 @@ end module halos
 """
 
 
-def inlined(source=SOURCE, callers=("halos::both",)):
+def inline_edge_calls(source=SOURCE, callers=("halos::both",)):
     return inline_calls(source, callers, ["halos::edge"])
 
 
 def test_each_call_becomes_the_statements_its_arguments_select():
-    text, records = inlined()
+    text, records = inline_edge_calls()
     assert records == [
         {
             "caller": "halos::both",
@@ -67,13 +67,18 @@ def test_each_call_becomes_the_statements_its_arguments_select():
     # branch assigned is put in its place: nothing but the loop is left of each
     # call, on the caller's array.
     assert (
-        "    ! what the field's own cells hold, doubled\n"
-        "    do fort_inl1_i = 1, unx\n"
-        "      u(fort_inl1_i) = 2 * u(fort_inl1_i)\n"
-        "    end do\n"
+        """\
+    ! what the field's own cells hold, doubled
+    do fort_inl1_i = 1, unx
+      u(fort_inl1_i) = 2 * u(fort_inl1_i)
+    end do
+"""
     ) in body
     assert (
-        "    do fort_inl2_i = 1, vnx\n      v(fort_inl2_i) = 2 * v(fort_inl2_i)\n"
+        """\
+    do fort_inl2_i = 1, vnx
+      v(fort_inl2_i) = 2 * v(fort_inl2_i)
+"""
         in body
     )
     assert "call edge" not in body
@@ -99,7 +104,7 @@ def test_each_call_becomes_the_statements_its_arguments_select():
         text[: text.index("subroutine both")]
         == SOURCE[: SOURCE.index("subroutine both")]
     )
-    assert inlined(callers=("halos::edge",)) == (SOURCE, [])
+    assert inline_edge_calls(callers=("halos::edge",)) == (SOURCE, [])
 
 
 @pytest.mark.parametrize(
@@ -127,12 +132,20 @@ def test_each_call_becomes_the_statements_its_arguments_select():
         ),
         (
             "    integer :: i, n\n",
-            "    integer :: i, n\n    real(knd) :: work(4)\n",
+            """\
+    integer :: i, n
+    real(knd) :: work(4)
+""",
             "its local work is more than a plain scalar",
         ),
         (
-            "    do i = 1, n\n      a(i)",
-            "    if (n < 1) return\n    do i = 1, n\n      a(i)",
+            """\
+    do i = 1, n
+      a(i)""",
+            """\
+    if (n < 1) return
+    do i = 1, n
+      a(i)""",
             "it has a RETURN statement",
         ),
         (
@@ -151,7 +164,7 @@ def test_a_call_that_text_substitution_would_not_reproduce_stays_a_call(
 ):
     assert old in SOURCE
     changed = SOURCE.replace(old, new)
-    text, records = inlined(changed)
+    text, records = inline_edge_calls(changed)
     assert "reason" in records[0]
     assert reason in records[0]["reason"]
     assert "call edge(u" in text
@@ -202,7 +215,7 @@ def test_a_call_that_an_if_statement_guards_stays_a_call():
         "    call edge(u, 1)\n", "    if (n > 0) call edge(u, 1)\n"
     )
     assert guarded != SOURCE
-    text, records = inlined(guarded)
+    text, records = inline_edge_calls(guarded)
     assert records[0]["reason"] == "the call is not a statement of its own"
     assert "if (n > 0) call edge(u, 1)" in text
 
@@ -295,13 +308,24 @@ def test_an_argument_the_statements_change_is_not_substituted():
     # n is assigned in the callee; a caller variable of that name passed for a
     # scalar would change meaning.
     changed = SOURCE.replace(
-        "    integer, intent(in) :: component\n    integer :: i, n\n",
-        "    integer, intent(in) :: component\n    integer :: i, n\n",
+        """\
+    integer, intent(in) :: component
+    integer :: i, n
+""",
+        """\
+    integer, intent(in) :: component
+    integer :: i, n
+""",
     ).replace(
-        "    integer :: i\n    call edge(u, 1)",
-        "    integer :: i, n\n    n = 1\n    call edge(u, n)",
+        """\
+    integer :: i
+    call edge(u, 1)""",
+        """\
+    integer :: i, n
+    n = 1
+    call edge(u, n)""",
     )
-    text, records = inlined(changed)
+    text, records = inline_edge_calls(changed)
     assert "reason" in records[0]
     assert (
         "the statements change what the argument n names"
@@ -323,7 +347,7 @@ def test_the_nests_of_inlined_calls_share_the_callers_entry(tmp_path):
     source = tmp_path / "halos.f90"
     source.write_text(SOURCE)
 
-    def summary(name, **options):
+    def prepare_and_summarize(name, **options):
         project = ResidentProject(
             sources=(source,),
             selection=Selection(("halos::both", "halos::edge"), **options),
@@ -334,11 +358,11 @@ def test_the_nests_of_inlined_calls_share_the_callers_entry(tmp_path):
 
     # As calls, the callee's nest and the caller's are entries of their own
     # procedures.
-    assert summary("calls")[1] == (2, 2, [])
+    assert prepare_and_summarize("calls")[1] == (2, 2, [])
 
     # In place of the calls, the two copied nests and the caller's own form one
     # entry.
-    prepared, counts = summary("inlined", inline=("halos::edge",))
+    prepared, counts = prepare_and_summarize("inlined", inline=("halos::edge",))
     assert [item.get("inlined") for item in prepared["inlined"]] == [True, True]
     assert counts == (2, 4, [])
     text = (tmp_path / "inlined/sources/halos.f90").read_text()
@@ -382,7 +406,12 @@ end module rows
 """
 
 
-def unasked(source):
+def inline_unasked_calls(source):
+    """
+    Inline calls in `rows::sweep` without naming a callee.
+
+    Only a call that keeps its nest on the host may then be replaced.
+    """
     return inline_calls(
         source, ["rows::sweep"], [], collect_integer_parameters([source])
     )
@@ -394,13 +423,19 @@ def unasked(source):
         # A line of the field: an entry passes whole arrays only.
         (
             "call half(u(:, j))",
-            "      do fort_inl1_i = 1, size(u(:, j))\n        u(fort_inl1_i, j) = u(fort_inl1_i, j) / 2\n",
+            """\
+      do fort_inl1_i = 1, size(u(:, j))
+        u(fort_inl1_i, j) = u(fort_inl1_i, j) / 2
+""",
         ),
         # An array of the caller's that the loop makes private, of a size the
         # run decides: an entry has none.
         (
             "call half(line)",
-            "      do fort_inl1_i = 1, size(line)\n        line(fort_inl1_i) = line(fort_inl1_i) / 2\n",
+            """\
+      do fort_inl1_i = 1, size(line)
+        line(fort_inl1_i) = line(fort_inl1_i) / 2
+""",
         ),
     ],
 )
@@ -408,7 +443,7 @@ def test_a_call_in_a_loop_that_passes_what_an_entry_cannot_is_replaced_unasked(
     call, body
 ):
     source = ROWS.replace("call half(u(:, j))", call)
-    text, records = unasked(source)
+    text, records = inline_unasked_calls(source)
     assert records == [
         {
             "caller": "rows::sweep",
@@ -418,7 +453,11 @@ def test_a_call_in_a_loop_that_passes_what_an_entry_cannot_is_replaced_unasked(
         }
     ]
     assert (
-        f"    do j = 1, size(u, 2)  !$fort private(j, line, fixed)\n{body}      end do\n    end do\n"
+        f"""\
+    do j = 1, size(u, 2)  !$fort private(j, line, fixed)
+{body}      end do
+    end do
+"""
         in text
     )
 
@@ -433,7 +472,11 @@ def test_a_call_in_a_loop_that_passes_what_an_entry_cannot_is_replaced_unasked(
         ("call half(u(:, j))", "call twice(u(:, j))"),
         # Outside loops a call keeps no nest on the host.
         (
-            "    do j = 1, size(u, 2)  !$fort private(j, line, fixed)\n      call half(u(:, j))\n    end do\n",
+            """\
+    do j = 1, size(u, 2)  !$fort private(j, line, fixed)
+      call half(u(:, j))
+    end do
+""",
             "    call half(u(:, 1))\n",
         ),
     ],
@@ -443,7 +486,7 @@ def test_a_call_that_an_entry_can_make_stays_a_call_unless_its_procedure_is_name
 ):
     assert old in ROWS
     source = ROWS.replace(old, new)
-    assert unasked(source) == (source, [])
+    assert inline_unasked_calls(source) == (source, [])
 
 
 @pytest.mark.parametrize(
@@ -455,8 +498,13 @@ def test_a_call_that_an_entry_can_make_stays_a_call_unless_its_procedure_is_name
             "u(1 : 2, j) is less than whole lines of u",
         ),
         (
-            "      integer :: i\n      do i",
-            "      integer :: i\n      if (size(a) == 0) return\n      do i",
+            """\
+      integer :: i
+      do i""",
+            """\
+      integer :: i
+      if (size(a) == 0) return
+      do i""",
             "it has a RETURN statement",
         ),
     ],
@@ -466,7 +514,7 @@ def test_a_call_that_keeps_its_nest_on_the_host_and_does_not_fit_stays_with_its_
 ):
     assert old in ROWS
     source = ROWS.replace(old, new)
-    assert unasked(source) == (
+    assert inline_unasked_calls(source) == (
         source,
         [
             {

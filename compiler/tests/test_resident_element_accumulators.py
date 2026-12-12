@@ -371,7 +371,10 @@ def test_a_small_array_that_a_nest_sums_into_element_by_element_gets_a_scalar_fo
     text, records = lower_element_accumulators(text, ["masked::remove_mean"])
     assert [record["elements"] for record in records] == [["s(1)", "s(2)"]]
     assert (
-        "      fort_elt2 = fort_elt2 + dz(k)\n      fort_elt1 = fort_elt1 + a(i,j,k) * dz(k)\n"
+        """\
+      fort_elt2 = fort_elt2 + dz(k)
+      fort_elt1 = fort_elt1 + a(i,j,k) * dz(k)
+"""
         in text
     )
 

@@ -232,6 +232,7 @@ def domain_cuda_executable(tmp_path_factory):
     )
     if not nvcc or not host:
         pytest.skip("CUDA toolkit unavailable")
+
     directory = tmp_path_factory.mktemp("domain_cuda")
     source = directory / "client.cu"
     source.write_text(CLIENT)
@@ -300,6 +301,7 @@ def test_actual_domain_external_transaction(domain_cuda_executable, mode):
     (directory / (mode + ".stderr")).write_text(result.stderr)
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
+
     assert result.returncode == 0, result.stdout + result.stderr
     if mode == "chain":
         uploads = re.findall(

@@ -39,21 +39,36 @@ from compiler.scheduling import schedule_plan
 LOCATION = SourceLocation("schedules.f90", 8)
 
 
-def _integer(value: int) -> Literal:
+def _make_integer(value: int) -> Literal:
     return Literal(str(value), ScalarType.INTEGER)
 
 
-def _example(
+def _build_example(
     rank: int = 2, bounds: tuple[tuple[int, int, int], ...] | None = None
 ) -> tuple[FunctionIR, ExecutionPlan]:
+    """
+    Build a function of one nest of `rank` loops, and its plan of one region.
+
+    `bounds` holds the lower bound, the upper bound and the step of each
+    loop, the outermost first; by default each loop runs from 1 to 3.
+    For rank 2 the nest is:
+
+        do i0 = 1, 3
+            do i1 = 1, 3
+                a(i0, i1) = 0 + 1 * i0 + 10 * i1
+            end do
+        end do
+    """
     array = Symbol(0, "a", ScalarType.INTEGER, rank, "inout", True)
     iterators = tuple(
         Symbol(axis + 1, f"i{axis}", ScalarType.INTEGER) for axis in range(rank)
     )
-    value = _integer(0)
+    value = _make_integer(0)
     for axis, iterator in enumerate(iterators):
         value = Binary(
-            "+", value, Binary("*", _integer(10**axis), Reference(iterator))
+            "+",
+            value,
+            Binary("*", _make_integer(10**axis), Reference(iterator)),
         )
     assignment = Assignment(
         ArrayAccess(
@@ -69,7 +84,12 @@ def _example(
         tuple(zip(iterators, bounds, strict=True))
     ):
         loop = Loop(
-            iterator, _integer(lower), _integer(upper), body, LOCATION, stride
+            iterator,
+            _make_integer(lower),
+            _make_integer(upper),
+            body,
+            LOCATION,
+            stride,
         )
         loops.insert(0, loop)
         body = Block((loop,))
@@ -93,7 +113,7 @@ def _example(
     return function, ExecutionPlan((region,))
 
 
-def _launch(region: ParallelRegion) -> list[str]:
+def _write_launch(region: ParallelRegion) -> list[str]:
     return generate_launch(
         region,
         stream="stream",
@@ -102,18 +122,20 @@ def _launch(region: ParallelRegion) -> list[str]:
     )
 
 
-def _scheduled(rank: int = 2, **kwargs) -> tuple[FunctionIR, ExecutionPlan]:
-    function, plan = _example(rank)
+def _schedule_example(
+    rank: int = 2, **kwargs
+) -> tuple[FunctionIR, ExecutionPlan]:
+    function, plan = _build_example(rank)
     return function, schedule_plan(plan, options=CompilerOptions(**kwargs))
 
 
 def test_auto_schedule_favors_fortran_contiguity_and_source_option_preserves_order() -> (
     None
 ):
-    _, auto = _scheduled()
-    _, source = _scheduled(schedule="source")
-    _, level_zero = _scheduled(opt_level=0)
-    _, explicit_auto = _scheduled(opt_level=0, schedule="auto")
+    _, auto = _schedule_example()
+    _, source = _schedule_example(schedule="source")
+    _, level_zero = _schedule_example(opt_level=0)
+    _, explicit_auto = _schedule_example(opt_level=0, schedule="auto")
     assert auto.regions[0].schedule.axis_order == (0, 1)
     assert source.regions[0].schedule.axis_order == (1, 0)
     assert level_zero.regions[0].schedule == source.regions[0].schedule
@@ -123,7 +145,7 @@ def test_auto_schedule_favors_fortran_contiguity_and_source_option_preserves_ord
 
 
 def test_unscheduled_plan_api_keeps_source_order() -> None:
-    _, plan = _example()
+    _, plan = _build_example()
     scheduled = schedule_plan(plan, options=CompilerOptions(schedule="source"))
 
     # The shared package records explicit plan provenance.
@@ -132,11 +154,11 @@ def test_unscheduled_plan_api_keeps_source_order() -> None:
     assert generate_kernel(plan.regions[0]) == generate_kernel(
         scheduled.regions[0]
     )
-    assert _launch(plan.regions[0]) == _launch(scheduled.regions[0])
+    assert _write_launch(plan.regions[0]) == _write_launch(scheduled.regions[0])
 
 
 def test_writes_have_twice_the_locality_weight_of_reads() -> None:
-    _, plan = _example()
+    _, plan = _build_example()
     region = plan.regions[0]
     assignment = region.assignments[0]
     transposed = ArrayAccess(
@@ -156,7 +178,7 @@ def test_writes_have_twice_the_locality_weight_of_reads() -> None:
 def test_unknown_accesses_and_runtime_strides_receive_no_locality_credit() -> (
     None
 ):
-    _, plan = _example()
+    _, plan = _build_example()
     region = plan.regions[0]
     assignment = region.assignments[0]
     i, j = assignment.target.indices
@@ -185,14 +207,14 @@ def test_unknown_accesses_and_runtime_strides_receive_no_locality_credit() -> (
 def test_the_loop_along_which_an_iteration_reaches_furthest_follows_the_fastest_one() -> (
     None
 ):
-    _, plan = _example(3)
+    _, plan = _build_example(3)
     region = plan.regions[0]
     array = region.assignments[0].target.symbol
     first, second, third = (Reference(loop.iterator) for loop in region.loops)
     other = Symbol(50, "b", ScalarType.INTEGER, 3, "in", True)
     lower = Symbol(51, "lb", ScalarType.INTEGER)
 
-    def body(*values: ArrayAccess) -> ParallelRegion:
+    def build_region(*values: ArrayAccess) -> ParallelRegion:
         value = values[0]
         for more in values[1:]:
             value = Binary("+", value, more)
@@ -208,20 +230,22 @@ def test_the_loop_along_which_an_iteration_reaches_furthest_follows_the_fastest_
             .schedule.axis_order
         )
 
-    def shifted(index: Reference, by: int) -> Binary:
+    def shift(index: Reference, by: int) -> Binary:
         # A subscript as an entry has it: counted from the lower bound that the
         # array was bound with.
         return Binary(
             "+",
-            Binary("-", Binary("+", index, _integer(by)), Reference(lower)),
-            _integer(1),
+            Binary(
+                "-", Binary("+", index, _make_integer(by)), Reference(lower)
+            ),
+            _make_integer(1),
         )
 
     # Elements three to either side along the last loop: that loop comes right
     # after the fastest one.
-    reaching = body(
-        ArrayAccess(other, (first, second, shifted(third, -3))),
-        ArrayAccess(other, (first, second, shifted(third, 3))),
+    reaching = build_region(
+        ArrayAccess(other, (first, second, shift(third, -3))),
+        ArrayAccess(other, (first, second, shift(third, 3))),
     )
     assert order(region) == (0, 1, 2)
     assert order(reaching) == (0, 2, 1)
@@ -242,8 +266,8 @@ def test_the_loop_along_which_an_iteration_reaches_furthest_follows_the_fastest_
     )
     inner = Loop(
         counter,
-        Binary("-", third, _integer(3)),
-        Binary("+", third, _integer(3)),
+        Binary("-", third, _make_integer(3)),
+        Binary("+", third, _make_integer(3)),
         Block((summed,)),
         LOCATION,
     )
@@ -253,33 +277,35 @@ def test_the_loop_along_which_an_iteration_reaches_furthest_follows_the_fastest_
     # A loop along which an iteration reaches no further than a compact stencil
     # keeps the order of the dimensions, and so do loops that reach equally far.
     assert order(
-        body(
-            ArrayAccess(other, (first, second, shifted(third, -2))),
-            ArrayAccess(other, (first, second, shifted(third, 2))),
+        build_region(
+            ArrayAccess(other, (first, second, shift(third, -2))),
+            ArrayAccess(other, (first, second, shift(third, 2))),
         )
     ) == (0, 1, 2)
     assert order(
-        body(
-            ArrayAccess(
-                other, (first, shifted(second, -3), shifted(third, -3))
-            ),
-            ArrayAccess(other, (first, shifted(second, 3), shifted(third, 3))),
+        build_region(
+            ArrayAccess(other, (first, shift(second, -3), shift(third, -3))),
+            ArrayAccess(other, (first, shift(second, 3), shift(third, 3))),
         )
     ) == (0, 1, 2)
     assert order(
-        body(
-            ArrayAccess(other, (shifted(first, -4), second, third)),
-            ArrayAccess(other, (shifted(first, 4), second, third)),
+        build_region(
+            ArrayAccess(other, (shift(first, -4), second, third)),
+            ArrayAccess(other, (shift(first, 4), second, third)),
         )
     ) == (0, 1, 2)
-    assert order(body(ArrayAccess(array, (first, second, third)))) == (0, 1, 2)
+    assert order(build_region(ArrayAccess(array, (first, second, third)))) == (
+        0,
+        1,
+        2,
+    )
 
 
 def test_schedule_handles_conditional_branches_and_mixed_ranks() -> None:
-    _, plan = _example(3)
-    _, branch = _example(1)
+    _, plan = _build_example(3)
+    _, branch = _build_example(1)
     conditional = ConditionalRegion(
-        _integer(1), branch, ExecutionPlan(()), LOCATION
+        _make_integer(1), branch, ExecutionPlan(()), LOCATION
     )
     nested = ExecutionPlan((*plan.steps, conditional))
     scheduled = schedule_plan(nested, options=CompilerOptions())
@@ -288,8 +314,8 @@ def test_schedule_handles_conditional_branches_and_mixed_ranks() -> None:
 
 
 def test_cuda_launch_is_bounded_and_products_are_checked() -> None:
-    _, plan = _scheduled()
-    launch = "\n".join(_launch(plan.regions[0]))
+    _, plan = _schedule_example()
+    launch = "\n".join(_write_launch(plan.regions[0]))
     kernel = "\n".join(generate_kernel(plan.regions[0]))
     assert "fort_internal_needed_blocks > 65535 ? 65535" in launch
     assert "overflows size_t" in "\n".join(
@@ -332,12 +358,12 @@ def _compile_shared(
 
 
 def test_constant_integer_division_stride_receives_locality_credit() -> None:
-    _, plan = _example()
+    _, plan = _build_example()
     region = plan.regions[0]
     region = replace(
         region,
         loops=tuple(
-            replace(loop, step=Binary("/", _integer(4), _integer(4)))
+            replace(loop, step=Binary("/", _make_integer(4), _make_integer(4)))
             for loop in region.loops
         ),
     )

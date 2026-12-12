@@ -12,6 +12,7 @@ fields come back and, where they change, be forgotten.
 """
 
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -88,10 +89,11 @@ def objects(tmp_path_factory):
     return prepared, (directory / "prepared/sources/objects.f90").read_text()
 
 
-def before(text, statement):
+def find_access_before(text, statement):
     """
-    The block of access that stands before a statement: from the last question
-    of the domain before it.
+    Find the block of access that stands before `statement`.
+
+    It begins at the last question of the domain before the statement.
     """
     end = text.index(statement)
     return text[text.rindex("fort_host = resident%active", 0, end) : end]
@@ -142,9 +144,13 @@ def test_the_opening_statement_of_a_construct_that_changes_an_array_takes_it_bef
     objects,
 ):
     _prepared, text = objects
-    access = before(text, "    if (bump(a)) then")
+    access = find_access_before(text, "    if (bump(a)) then")
     assert (
-        "call resident%host_takes([ &\n          resident%held(a)])\n    end block\n"
+        dedent("""\
+            call resident%host_takes([ &
+                      resident%held(a)])
+                end block
+            """)
         in access
     )
 
@@ -153,7 +159,7 @@ def test_a_dummy_that_may_be_absent_and_unallocated_is_asked_whether_it_is_prese
     objects,
 ):
     _prepared, text = objects
-    access = before(text, "    v(1) = 0")
+    access = find_access_before(text, "    v(1) = 0")
     assert (
         access.index("fort_host1 = present(v)")
         < access.index("if (fort_host1) fort_host1 = allocated(v)")
@@ -168,7 +174,7 @@ def test_a_field_or_an_array_of_derived_type_that_changes_has_its_copies_forgott
 ):
     _prepared, text = objects
     for statement in ("    pts(2)%x = 0", "      pts = saved"):
-        access = before(text, statement)
+        access = find_access_before(text, statement)
         assert "call resident%host_objects(.true., c_loc(pts), &\n" in access
         assert (
             "int(size(pts,kind=c_size_t)*(storage_size(pts)/8),c_size_t))"
@@ -181,7 +187,7 @@ def test_a_field_or_an_array_of_derived_type_that_changes_has_its_copies_forgott
 
 def test_a_released_array_of_any_type_is_let_go_by_itself(objects):
     _prepared, text = objects
-    assert "if (fort_host1) call resident%release(marks)" in before(
+    assert "if (fort_host1) call resident%release(marks)" in find_access_before(
         text, "    deallocate(marks)"
     )
 
@@ -190,9 +196,12 @@ def test_a_write_in_a_loop_that_control_leaves_takes_its_array_before_the_loop(
     objects,
 ):
     _prepared, text = objects
-    access = before(
+    access = find_access_before(
         text,
-        "    do i = 1, n\n      a(i) = a(i) + 1\n      if (a(i) > 9) stop 'too large'",
+        """\
+    do i = 1, n
+      a(i) = a(i) + 1
+      if (a(i) > 9) stop 'too large'""",
     )
     assert (
         "call resident%host_takes([ &\n          resident%held(a)])" in access

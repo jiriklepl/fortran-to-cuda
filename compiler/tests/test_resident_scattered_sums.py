@@ -4,6 +4,7 @@ the arrays for each of many slots.
 """
 
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -99,11 +100,18 @@ end module
 COUNTS = (
     HISTOGRAM.split("!$fort")[0]
     + HISTOGRAM.split("!$fort reduction(+: hist)\n")[1].split("!$fort")[0]
-    + "end subroutine\nend module\n"
+    + dedent("""\
+        end subroutine
+        end module
+        """)
 )
 
 # A function of the module, which may read what the nest sums into.
-PICK = "integer function pick(i)\ninteger, intent(in), optional :: i\npick = 0\nend function\n"
+PICK = """integer function pick(i)
+integer, intent(in), optional :: i
+pick = 0
+end function
+"""
 
 MAIN = """program main
 use params
@@ -159,28 +167,40 @@ def test_a_sum_that_a_value_of_the_nest_chooses_the_element_of_goes_into_a_copy_
     # allocated or has more elements than the copies take; its bounds are asked
     # for only where it is allocated.
     assert (
-        "fort_sct1_on = fort_sct1_wide > 0 .and. fort_sct1_wide <= huge(fort_sct1_total)\n"
-        "if (fort_sct1_on) fort_sct1_on = allocated(current_profiles%uwsgs)\n"
-        "if (fort_sct1_on) fort_sct1_on = size(current_profiles%uwsgs) <= 4096\n"
-        "if (fort_sct1_on) then\n"
+        dedent("""\
+            fort_sct1_on = fort_sct1_wide > 0 .and. fort_sct1_wide <= huge(fort_sct1_total)
+            if (fort_sct1_on) fort_sct1_on = allocated(current_profiles%uwsgs)
+            if (fort_sct1_on) fort_sct1_on = size(current_profiles%uwsgs) <= 4096
+            if (fort_sct1_on) then
+            """)
     ) in text
-    assert "else\ndo l = 1, size(lower)\n  k = lower(l)%zk\n" in text
+    assert (
+        dedent("""\
+            else
+            do l = 1, size(lower)
+              k = lower(l)%zk
+            """)
+        in text
+    )
 
     # Each slot takes every 256th point and sums into its copy, at the level the
     # point chooses.
     assert (
-        "  do fort_sct1_slot = 1, fort_sct1_used\n"
-        "    do fort_sct1_t = fort_sct1_slot, fort_sct1_total, 256\n"
-        "      fort_sct1_v_l = fort_sct1_l1 + (fort_sct1_t - 1) * fort_sct1_s1\n"
-        "  fort_sct1_v_k = lower(fort_sct1_v_l)%zk\n"
-        "  fort_sct1_p1(fort_sct1_v_k-1, fort_sct1_slot) = fort_sct1_p1(fort_sct1_v_k-1, fort_sct1_slot) "
-        "+ lower(fort_sct1_v_l)%fluxp * dz(fort_sct1_v_k)\n"
+        """\
+  do fort_sct1_slot = 1, fort_sct1_used
+    do fort_sct1_t = fort_sct1_slot, fort_sct1_total, 256
+      fort_sct1_v_l = fort_sct1_l1 + (fort_sct1_t - 1) * fort_sct1_s1
+  fort_sct1_v_k = lower(fort_sct1_v_l)%zk
+  fort_sct1_p1(fort_sct1_v_k-1, fort_sct1_slot) = fort_sct1_p1(fort_sct1_v_k-1, fort_sct1_slot) + lower(fort_sct1_v_l)%fluxp * dz(fort_sct1_v_k)
+"""
     ) in text
 
     # Then each level is the sum of the copies, slot after slot.
     assert (
-        "    do fort_sct1_slot = 1, fort_sct1_used\n      current_profiles%uwsgs(fort_sct1_e) = "
-        "current_profiles%uwsgs(fort_sct1_e) + fort_sct1_p1(fort_sct1_e, fort_sct1_slot)\n"
+        """\
+    do fort_sct1_slot = 1, fort_sct1_used
+      current_profiles%uwsgs(fort_sct1_e) = current_profiles%uwsgs(fort_sct1_e) + fort_sct1_p1(fort_sct1_e, fort_sct1_slot)
+"""
     ) in text
 
 
@@ -346,8 +366,15 @@ def test_a_sum_in_an_order_nothing_leaves_free_stays_as_it_is():
         (":: hist(0:)\n", ", optional :: hist(0:)\n"),
         # What the nest computes is read after it.
         (
-            "  hist(c) = hist(c) + 1\nend do\n",
-            "  hist(c) = hist(c) + 1\nend do\nhist(0) = c\n",
+            dedent("""\
+                  hist(c) = hist(c) + 1
+                end do
+                """),
+            dedent("""\
+                  hist(c) = hist(c) + 1
+                end do
+                hist(0) = c
+                """),
         ),
         # One iteration reads what one before it left.
         ("  c = cell(i)\n", "  c = c + cell(i)\n"),
@@ -356,8 +383,21 @@ def test_a_sum_in_an_order_nothing_leaves_free_stays_as_it_is():
         ("  c = cell(i)\n", "  c = pick()\n"),
         # The nest stands in a loop that no directive speaks of.
         (
-            "do i = 1, size(cell)\n  c = cell(i)\n  hist(c) = hist(c) + 1\nend do\n",
-            "do j = 1, 2\nprint *, j\ndo i = 1, size(cell)\n  c = cell(i)\n  hist(c) = hist(c) + 1\nend do\nend do\n",
+            dedent("""\
+                do i = 1, size(cell)
+                  c = cell(i)
+                  hist(c) = hist(c) + 1
+                end do
+                """),
+            dedent("""\
+                do j = 1, 2
+                print *, j
+                do i = 1, size(cell)
+                  c = cell(i)
+                  hist(c) = hist(c) + 1
+                end do
+                end do
+                """),
         ),
     ],
 )
@@ -404,7 +444,10 @@ def test_copies_of_a_type_of_a_kind_the_procedure_sees_otherwise_are_not_declare
     # component.
     shadowed = STRESS.replace(
         "subroutine stress_profiles()\n",
-        "subroutine stress_profiles()\ninteger, parameter :: knd = 4\n",
+        dedent("""\
+            subroutine stress_profiles()
+            integer, parameter :: knd = 4
+            """),
     )
     assert lower_scattered_sums(
         shadowed, ["kernels::stress_profiles"], unordered=["*"]

@@ -144,7 +144,8 @@ def exported(tmp_path_factory):
     )
 
 
-def entries(exported, procedure):
+def list_entries(exported, procedure):
+    """List the exported entries of the procedure `walls::procedure`."""
     return [
         entry
         for entry in exported[1]["entries"]
@@ -153,7 +154,7 @@ def entries(exported, procedure):
 
 
 def test_each_field_is_one_array_resource_with_the_shape_of_its_array(exported):
-    (entry,) = entries(exported, "relax")
+    (entry,) = list_entries(exported, "relax")
     resources = {item["name"]: item for item in entry["resources"]}
     assert set(resources) == {"u", "points%flux", "points%xi", "points%yj"}
     assert (
@@ -196,7 +197,7 @@ def test_each_field_is_one_array_resource_with_the_shape_of_its_array(exported):
 
 
 def test_nests_over_different_lists_get_entries_of_their_own(exported):
-    first, second = entries(exported, "two_lists")
+    first, second = list_entries(exported, "two_lists")
     assert [item["structures"][0]["name"] for item in (first, second)] == [
         "points",
         "others",
@@ -224,7 +225,7 @@ def test_fields_the_entry_cannot_represent_are_rejected_with_their_reason(
     # A default LOGICAL field is read as the words it is stored in; a vector
     # field is an array of two axes, its own first, of which a reference may
     # select one element.
-    (kept,) = entries(exported, "unsupported")
+    (kept,) = list_entries(exported, "unsupported")
     assert [
         (item["name"], item["rank"])
         for item in kept["resources"]
@@ -236,7 +237,7 @@ def test_fields_the_entry_cannot_represent_are_rejected_with_their_reason(
 
 
 def test_a_write_through_indices_names_what_the_caller_must_check(exported):
-    (scatter,) = entries(exported, "correct")
+    (scatter,) = list_entries(exported, "correct")
     assert scatter["injective"] == [
         {
             "resource": "argument::u",
@@ -247,7 +248,7 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
             "values": [],
         }
     ]
-    (plain,) = entries(exported, "by_index")
+    (plain,) = list_entries(exported, "by_index")
 
     # The answer holds while the scalars the check reads keep their values: n
     # here.
@@ -264,7 +265,7 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
 
     # Every subscript tuple the array is written through is named, across the
     # nests of an entry.
-    (both,) = entries(exported, "pair")
+    (both,) = list_entries(exported, "pair")
     assert [(item["loops"], item["indices"]) for item in both["injective"]] == [
         (["DO i = 1, n"], ["cell(i)"]),
         (["DO i = 1, n"], ["cell(i) + 1"]),
@@ -274,22 +275,22 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
     # stands for those values.
     assert [
         (item["indices"], item["index_resources"])
-        for item in entries(exported, "computed")[0]["injective"]
+        for item in list_entries(exported, "computed")[0]["injective"]
     ] == [(["(cell(i))"], ["walls::cell"])]
 
     # So does one that an inner loop sets at the top of its own iteration; the
     # check covers the loops around it.
     assert [
         (item["loops"], item["indices"], item["values"])
-        for item in entries(exported, "coloured")[0]["injective"]
+        for item in list_entries(exported, "coloured")[0]["injective"]
     ] == [(["DO c = 1, 2", "DO l = 1, n"], ["(cells(l, c))"], ["n"])]
 
     # A tuple that is only read, or one that does not go through index values,
     # cannot be checked.
     # Nor can a subscript the nest computes from what an earlier iteration left
     # (see the rejection below).
-    assert entries(exported, "shifted")[0]["injective"] == []
-    assert entries(exported, "mixed")[0]["injective"] == []
+    assert list_entries(exported, "shifted")[0]["injective"] == []
+    assert list_entries(exported, "mixed")[0]["injective"] == []
 
 
 def test_the_check_is_what_lets_the_scatter_run_on_the_device(
@@ -366,7 +367,7 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
 def test_the_call_block_binds_fields_and_checks_before_it_runs(
     exported, tmp_path
 ):
-    (entry,) = entries(exported, "correct")
+    (entry,) = list_entries(exported, "correct")
     package = compile_resident_entries(
         {**exported[1], "entries": [entry], "rejected": []},
         tmp_path / "entries",
@@ -378,9 +379,10 @@ def test_the_call_block_binds_fields_and_checks_before_it_runs(
         in block
     )
     assert (
-        "resident%bind_field(c_loc(points(lbound(points,1))%flux), &\n"
-        "          int(storage_size(points)/8,c_size_t),size(points,kind=c_size_t),FORT_SCOPE_REAL64, &\n"
-        "          .false.,origin='walls::correct::points%flux')"
+        """\
+resident%bind_field(c_loc(points(lbound(points,1))%flux), &
+          int(storage_size(points)/8,c_size_t),size(points,kind=c_size_t),FORT_SCOPE_REAL64, &
+          .false.,origin='walls::correct::points%flux')"""
     ) in block
 
     # The fields' lower bounds are those of the list.
@@ -404,7 +406,10 @@ def test_the_call_block_binds_fields_and_checks_before_it_runs(
         )
     ]
     assert order == sorted(order)
-    assert block.rstrip().endswith("@ORIGINAL@\n      endif\n    end block")
+    assert block.rstrip().endswith("""\
+@ORIGINAL@
+      endif
+    end block""")
 
 
 def test_the_answer_of_the_check_is_kept_while_what_it_read_stays(
@@ -412,7 +417,7 @@ def test_the_answer_of_the_check_is_kept_while_what_it_read_stays(
 ):
     # A later call with another n, or with the array written reallocated, visits
     # other tuples: it checks again.
-    (entry,) = entries(exported, "by_index")
+    (entry,) = list_entries(exported, "by_index")
     package = compile_resident_entries(
         {**exported[1], "entries": [entry], "rejected": []},
         tmp_path / "entries",
@@ -425,7 +430,7 @@ def test_the_answer_of_the_check_is_kept_while_what_it_read_stays(
 
 
 def test_all_tuples_of_an_array_are_checked_in_one_mask(exported, tmp_path):
-    (entry,) = entries(exported, "pair")
+    (entry,) = list_entries(exported, "pair")
     package = compile_resident_entries(
         {**exported[1], "entries": [entry], "rejected": []},
         tmp_path / "entries",

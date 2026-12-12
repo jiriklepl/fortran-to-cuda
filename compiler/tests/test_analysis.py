@@ -4,6 +4,7 @@ Dependence mathematics and scalar lifetime checks, independent of emission.
 
 from itertools import product
 from textwrap import dedent
+from typing import NamedTuple
 
 import islpy as isl
 import pytest
@@ -668,6 +669,20 @@ def test_constant_integer_stride_expression_keeps_exact_congruence(tmp_path):
     assert not plan.regions[0].report.conservative
 
 
+class Instance(NamedTuple):
+    """
+    One run of a statement, and the elements `a(i, j)` it reads and writes,
+    as pairs `(i, j)`.
+    """
+
+    # The statement and the values of its iterators, as ISL writes them, such
+    # as `S1[2,3]`.
+    name: str
+
+    reads: set[tuple[int, int]]
+    writes: set[tuple[int, int]]
+
+
 def test_structured_conflicts_match_bruteforce_lexical_execution(tmp_path):
     region = plan_entry(
         tmp_path,
@@ -686,17 +701,21 @@ def test_structured_conflicts_match_bruteforce_lexical_execution(tmp_path):
     ).regions[0]
     instances = []
     for i in range(1, 4):
-        instances.append((f"S0[{i}]", {(i, 1)}, {(i, 1)}))
+        instances.append(Instance(f"S0[{i}]", {(i, 1)}, {(i, 1)}))
         instances.extend(
-            (f"S1[{i},{j}]", {(i, j)}, {(i, j)}) for j in (3, 2, 1)
+            Instance(f"S1[{i},{j}]", {(i, j)}, {(i, j)}) for j in (3, 2, 1)
         )
-        instances.append((f"S2[{i}]", {(i, 1)}, {(i, 2)}))
-    for kind, source, sink in (("raw", 2, 1), ("war", 1, 2), ("waw", 2, 2)):
+        instances.append(Instance(f"S2[{i}]", {(i, 1)}, {(i, 2)}))
+    for kind, source, sink in (
+        ("raw", "writes", "reads"),
+        ("war", "reads", "writes"),
+        ("waw", "writes", "writes"),
+    ):
         clauses = [
-            f"{earlier[0]} -> {later[0]}"
+            f"{earlier.name} -> {later.name}"
             for index, earlier in enumerate(instances)
             for later in instances[index + 1 :]
-            if earlier[source] & later[sink]
+            if getattr(earlier, source) & getattr(later, sink)
         ]
         expected = isl.UnionMap.read_from_str(
             isl.DEFAULT_CONTEXT, "{ " + "; ".join(clauses) + " }"

@@ -56,6 +56,7 @@ def test_the_budget_follows_the_device_unless_it_is_stated(tmp_path):
     fc = shutil.which("gfortran-15") or shutil.which("gfortran")
     if not Path(nvcc).exists() or not all((host, fc)):
         pytest.skip("CUDA/Fortran toolchain unavailable")
+
     cuda, source = tmp_path / "available.cu", tmp_path / "main.f90"
     cuda.write_text(CUDA)
     source.write_text(FORTRAN)
@@ -132,6 +133,7 @@ def test_the_budget_follows_the_device_unless_it_is_stated(tmp_path):
     result = run_with_budget(None)
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
+
     assert result.returncode == 0, result.stdout + result.stderr
     words = result.stdout.split()
     derived, free = int(words[1]), int(words[3])

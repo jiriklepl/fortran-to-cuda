@@ -86,16 +86,18 @@ subroutine apart(a, n, top)
 end subroutine
 """
 
-    def found(*patterns):
+    def list_procedures_found(*patterns):
         return [
             record["procedure"]
             for record in lower_reductions(source, patterns)[1]
         ]
 
-    assert found("$program::drive") == ["$program::drive"]
-    assert found("$program::drive::inside") == ["$program::drive::inside"]
-    assert found("$external::*") == ["$external::apart"]
-    assert found("drive", "apart", "other::apart") == []
+    assert list_procedures_found("$program::drive") == ["$program::drive"]
+    assert list_procedures_found("$program::drive::inside") == [
+        "$program::drive::inside"
+    ]
+    assert list_procedures_found("$external::*") == ["$external::apart"]
+    assert list_procedures_found("drive", "apart", "other::apart") == []
 
 
 def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):

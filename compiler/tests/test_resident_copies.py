@@ -115,16 +115,20 @@ def prepare_work(
 
 
 def find_procedure(text, name):
-    """The text of one subroutine of a source."""
+    """Find the text of one subroutine of a source, by its name."""
     start = text.index(f"subroutine {name}(")
     return text[start : text.index("end subroutine", start)]
 
 
 def dump_compiled_tree(result, tmp_path, name):
     """
-    The tree that the compiler makes of a resident source before it optimizes,
-    where it packs arrays: gfortran 11's where there is one, which packs for a
-    CONTIGUOUS dummy whatever the array is when the program runs.
+    Dump the tree that gfortran makes of a resident source before it optimizes.
+
+    The tree shows where the compiler packs arrays.
+    It is gfortran 11's where there is one, which packs for a CONTIGUOUS dummy
+    whatever the array is when the program runs.
+    The argument result is what prepare returned, and name is the file name of
+    the resident source, such as work.f90.
     """
     fortran = shutil.which("gfortran-11") or require_fortran()
     units = [
@@ -177,15 +181,15 @@ def dump_compiled_tree(result, tmp_path, name):
 
 
 def find_body(tree, name):
-    """What the compiler makes of one procedure."""
+    """Find what the compiler makes of one procedure in its tree."""
     found = tree[tree.index(f"void {name} (") :]
     return found[: found.index("\n}\n")]
 
 
 def packs_array(code):
     """
-    Whether the compiler packs an array into a temporary: with a pack call, or,
-    as gfortran 11 does, with an allocation of its own.
+    Tell whether the compiler packs an array into a temporary: with a pack call,
+    or, as gfortran 11 does, with an allocation of its own.
     """
     return "_gfortran_internal_pack" in code or "__builtin_malloc" in code
 
@@ -323,7 +327,11 @@ def test_a_dummy_that_hands_on_to_such_a_dummy_is_left_as_it_is(tmp_path):
 
 def test_each_call_of_one_text_is_written_anew(tmp_path):
     twice = WORK.replace(
-        "    call scale(y)\n", "    call scale(y)\n    call scale(y)\n"
+        "    call scale(y)\n",
+        """\
+    call scale(y)
+    call scale(y)
+""",
     )
     result, text = prepare_work(tmp_path, "call middle(a)", work=twice)
     middle = find_procedure(text, "middle")
@@ -402,7 +410,10 @@ def test_a_pointer_is_pointed_at_and_its_temporary_follows_the_dummy(tmp_path):
         defined.index("allocate(fort_copy2, mold=fort_copy2_target)")
         < defined.index("call filler(fort_copy2)")
         < defined.index("fort_copy2_target = fort_copy2")
-        < defined.index("      end if\n    end if\n")
+        < defined.index("""\
+      end if
+    end if
+""")
     )
     dump_compiled_tree(result, tmp_path, "work.f90")
 
@@ -411,12 +422,11 @@ def test_a_section_that_a_procedure_with_entries_only_reads_is_copied_and_releas
     tmp_path,
 ):
     # The copy of a section stands at an address the domain would keep a
-    # registration of after it is freed,
-    # and the next copy of another section may stand there again.
-    # One the callee may change makes the stay
-    # end before the call already, one handed to a procedure without entries is
-    # not bound at all, and a section that is simply contiguous is handed over
-    # as it stands.
+    # registration of after it is freed, and the next copy of another section
+    # may stand there again.
+    # One the callee may change makes the stay end before the call already, one
+    # handed to a procedure without entries is not bound at all, and a section
+    # that is simply contiguous is handed over as it stands.
     # A section asks nothing when the call runs.
     more = """  subroutine reader(x, total)
     real(8), intent(in) :: x(6, *)
@@ -608,7 +618,9 @@ def test_calls_that_hand_contiguous_arrays_or_procedures_on_the_host_are_left_as
   end subroutine"""
     result, text = prepare_work(
         tmp_path,
-        "call scale(a)\n  call plain(a)\n  call host(a(1:10:2, :))",
+        """call scale(a)
+  call plain(a)
+  call host(a(1:10:2, :))""",
         more=more,
         procedures=("work::scale", "work::plain", "work::host"),
         follow=False,

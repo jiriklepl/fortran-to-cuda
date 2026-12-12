@@ -10,17 +10,17 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
-@pytest.mark.parametrize("kernel", ["fill_array", "scale_array"])
-def test_generate_trivial_kernel(kernel: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize("entry", ["fill_array", "scale_array"])
+def test_generate_trivial_entry(entry: str, tmp_path: Path) -> None:
     result = subprocess.run(
         [
             sys.executable,
             "-m",
             "compiler",
             "--input",
-            str(FIXTURES / f"{kernel}.f90"),
+            str(FIXTURES / f"{entry}.f90"),
             "--kernel",
-            kernel,
+            entry,
             "--output-dir",
             str(tmp_path),
         ],

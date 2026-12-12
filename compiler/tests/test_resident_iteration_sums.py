@@ -46,7 +46,10 @@ def test_the_sums_of_all_iterations_go_into_arrays_that_a_nest_adds_to():
         {"procedure": "prof::planes", "line": 11, "sums": ["m", "s"]}
     ]
     assert (
-        "  INTEGER, allocatable, save :: fort_acc1(:)\n  REAL(KIND = 8), allocatable, save :: fort_acc2(:)\n"
+        """\
+  INTEGER, allocatable, save :: fort_acc1(:)
+  REAL(KIND = 8), allocatable, save :: fort_acc2(:)
+"""
         in text
     )
     body = text[
@@ -99,7 +102,7 @@ end do
 
 
 def test_a_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
-    def kept(old, new):
+    def is_left_as_it_is(old, new):
         assert PROFILE.count(old) == 1
         return (
             lower_iteration_sums(
@@ -111,26 +114,52 @@ def test_a_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
     # The nest sets something besides its sums, a sum has no first value before
     # the nest, the first value is one that the loop computes, or the sum is not
     # one.
-    assert kept(
-        "        m = m + 1\n", "        m = m + 1\n        counted(k) = i\n"
+    assert is_left_as_it_is(
+        "        m = m + 1\n",
+        """\
+        m = m + 1
+        counted(k) = i
+""",
     )
-    assert kept("  m = 0\n", "")
-    assert kept("  s = 0\n", "  s = m\n")
-    assert kept("        s = s + u(i,j,k)\n", "        s = max(s, u(i,j,k))\n")
+    assert is_left_as_it_is("  m = 0\n", "")
+    assert is_left_as_it_is("  s = 0\n", "  s = m\n")
+    assert is_left_as_it_is(
+        "        s = s + u(i,j,k)\n", "        s = max(s, u(i,j,k))\n"
+    )
 
     # The statements after the nest change what a later iteration's nest reads:
     # all nests would run first.
-    assert kept(
-        "  counted(k) = m\n", "  counted(k) = m\n  kind_of(1,1,k+1) = m\n"
+    assert is_left_as_it_is(
+        "  counted(k) = m\n",
+        """\
+  counted(k) = m
+  kind_of(1,1,k+1) = m
+""",
     )
-    assert kept(
-        "  counted(k) = m\n", "  counted(k) = m\n  if (m > 0) nx = nx - 1\n"
+    assert is_left_as_it_is(
+        "  counted(k) = m\n",
+        """\
+  counted(k) = m
+  if (m > 0) nx = nx - 1
+""",
     )
-    assert kept("  counted(k) = m\n", "  counted(k) = m\n  call adjust(u)\n")
+    assert is_left_as_it_is(
+        "  counted(k) = m\n",
+        """\
+  counted(k) = m
+  call adjust(u)
+""",
+    )
 
     # One loop inside has no loop to spare for running its iterations at once.
     single = PROFILE.replace("  do j = 1, ny\n", "  j = 1\n").replace(
-        "    end do\n  end do\n  profile", "    end do\n  profile"
+        """\
+    end do
+  end do
+  profile""",
+        """\
+    end do
+  profile""",
     )
     assert single != PROFILE
     assert (

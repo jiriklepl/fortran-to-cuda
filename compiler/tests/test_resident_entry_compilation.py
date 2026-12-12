@@ -49,6 +49,11 @@ end module
 
 
 def export(tmp_path, procedures=("fields::step", "fields::carried")):
+    """
+    Export the entries of `procedures` in SOURCE.
+
+    Nothing of it may be rejected.
+    """
     source = tmp_path / "input.f90"
     source.write_text(SOURCE)
     result = export_resident_entries(
@@ -394,7 +399,12 @@ def test_a_constant_of_a_called_procedure_is_evaluated_where_the_entry_is_called
     shadowed = tmp_path / "shadowed.f90"
     shadowed.write_text(
         CONSTANTS.replace(
-            "integer :: i\n", "integer :: i\nreal(knd) :: acos(2)\n", 1
+            "integer :: i\n",
+            dedent("""\
+                integer :: i
+                real(knd) :: acos(2)
+                """),
+            1,
         )
     )
     (rejection,) = export_resident_entries(
@@ -457,7 +467,15 @@ def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
     # it: each iteration of that loop gives it a value first, and that loop
     # alone runs in parallel.
     partly = tmp_path / "partly.f90"
-    partly.write_text(BRANCHES.replace("    else\n      d = 0\n", ""))
+    partly.write_text(
+        BRANCHES.replace(
+            """\
+    else
+      d = 0
+""",
+            "",
+        )
+    )
     exported = export_resident_entries(
         [partly], ["sgs::model"], tmp_path / "partly"
     )
@@ -530,7 +548,13 @@ def test_a_named_loop_gives_its_private_scalars_their_first_values(tmp_path):
         [source], ["m::s"], tmp_path / "exported"
     )
     (entry,) = exported["entries"]
-    assert "outer:DO i = 1, n\nt = 0\n" in Path(entry["input_path"]).read_text()
+    assert (
+        dedent("""\
+            outer:DO i = 1, n
+            t = 0
+            """)
+        in Path(entry["input_path"]).read_text()
+    )
 
 
 @pytest.mark.parametrize("result", ["", " result(r)"])

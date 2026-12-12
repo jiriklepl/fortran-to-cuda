@@ -5,6 +5,7 @@ of the native build.
 
 import os
 import subprocess
+from typing import NamedTuple
 
 import pytest
 
@@ -43,17 +44,35 @@ end program
 """
 
 
+class Filter(NamedTuple):
+    """A module that filters a field, and what its preparation and run show."""
+
+    module_text: str
+
+    # The name of the module, which names its file and which the main program
+    # uses.
+    name: str
+
+    selection: Selection
+
+    # The buffers that the domain lends to the entries of `smooth`.
+    buffers: list[str]
+
+    # The launches that one call of `smooth` makes.
+    launches: int
+
+
 @pytest.mark.parametrize(
     ("module_text", "name", "selection", "buffers", "launches"),
     [
-        (
+        Filter(
             FILTER,
             "filters",
             Selection(("filters::smooth",), minimum_nests=4),
             ["tmp"],
             2,
         ),
-        (
+        Filter(
             EXCHANGE,
             "exchange",
             Selection(

@@ -33,14 +33,28 @@ LONG_VALUE = "long_value_argument_" + "v" * 43
 
 @dataclass(frozen=True)
 class Case:
+    """An entry of a fixture file, and the program that calls it."""
+
     name: str
-    kernel: str
+    entry: str
     source: Path
+
+    # The module that holds the entry.
     module: str
+
+    # The extents of the array that `_write_driver` makes, without the halo.
     shape: tuple[int, int, int] = (5, 4, 3)
+
+    # The number of cells added at each end of every axis.
     halo: int = 0
+
+    # A program of the case's own; None to have `_write_driver` write one.
     driver: Path | None = None
+
+    # The names of the dummy arguments when the call passes the arguments by
+    # keyword; empty to pass them by position.
     keyword_arguments: tuple[str, ...] = ()
+
     expected_count: int | None = None
     integer_output: bool = False
 
@@ -282,7 +296,7 @@ def _run(
     return result
 
 
-def _tool(name: str) -> str:
+def _require_tool(name: str) -> str:
     executable = shutil.which(name)
     if executable is None:
         pytest.skip(f"Native capability unavailable: {name} is not installed")
@@ -299,7 +313,7 @@ def _generate(
         "--input",
         str(case.source),
         "--kernel",
-        case.kernel,
+        case.entry,
         "--output-dir",
         str(output),
         "--opt-level",
@@ -311,7 +325,14 @@ def _generate(
     return json.loads(_run(command, ROOT).stdout)
 
 
-def _driver(case: Case, destination: Path) -> Path:
+def _write_driver(case: Case, destination: Path) -> Path:
+    """
+    Write a program that calls the entry of `case` and prints every cell.
+
+    Return the path of the program, `destination`.
+    A case that has a driver of its own keeps it: its path is returned and
+    nothing is written.
+    """
     if case.driver is not None:
         return case.driver
     nx, ny, nz = case.shape
@@ -340,7 +361,7 @@ def _driver(case: Case, destination: Path) -> Path:
       end do
     end do
   end do
-  call {case.kernel}( &
+  call {case.entry}( &
       {call_arguments})
   do k = 1, size(arr, 3)
     do j = 1, size(arr, 2)
@@ -377,7 +398,11 @@ def generated(
     output = directory / "generated"
     report = _generate(case, output, opt_level=opt_level)
     return Generated(
-        case, output, _driver(case, directory / "driver.f90"), opt_level, report
+        case,
+        output,
+        _write_driver(case, directory / "driver.f90"),
+        opt_level,
+        report,
     )
 
 
@@ -408,7 +433,7 @@ def test_generation_is_deterministic(
     "existing_outputs", [False, True], ids=["new-directory", "existing-outputs"]
 )
 @pytest.mark.parametrize(
-    "kernel",
+    "entry",
     [
         "native_recurrence",
         "native_indirect_conflict",
@@ -416,7 +441,7 @@ def test_generation_is_deterministic(
     ],
 )
 def test_rejected_program_preserves_outputs(
-    tmp_path: Path, kernel: str, *, existing_outputs: bool
+    tmp_path: Path, entry: str, *, existing_outputs: bool
 ) -> None:
     output = tmp_path / "output"
     expected = (
@@ -428,7 +453,7 @@ def test_rejected_program_preserves_outputs(
         output.mkdir()
         for filename, contents in expected.items():
             (output / filename).write_text(contents)
-    source = FIXTURES / f"{kernel}.f90"
+    source = FIXTURES / f"{entry}.f90"
     result = subprocess.run(
         [
             sys.executable,
@@ -437,7 +462,7 @@ def test_rejected_program_preserves_outputs(
             "--input",
             str(source),
             "--kernel",
-            kernel,
+            entry,
             "--output-dir",
             str(output),
         ],
@@ -448,7 +473,7 @@ def test_rejected_program_preserves_outputs(
         timeout=30,
     )
     assert result.returncode != 0, result.stdout
-    assert re.search(rf"{kernel}\.f90:\d+", result.stderr), result.stderr
+    assert re.search(rf"{entry}\.f90:\d+", result.stderr), result.stderr
     assert "arr" in result.stderr, result.stderr
     actual = (
         {path.name: path.read_text() for path in output.iterdir()}
@@ -460,7 +485,7 @@ def test_rejected_program_preserves_outputs(
 
 @pytest.fixture(scope="module")
 def cuda_object(generated: Generated) -> Path:
-    compiler = _tool("nvcc")
+    compiler = _require_tool("nvcc")
     directory = generated.directory.parent / "cuda"
     directory.mkdir()
     destination = directory / "generated.o"

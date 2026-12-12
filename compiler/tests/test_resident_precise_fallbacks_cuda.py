@@ -14,6 +14,8 @@ than for a few.
 import os
 import subprocess
 from pathlib import Path
+from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
@@ -122,14 +124,33 @@ MAIN = """program main
 end program
 """
 
+
+class Case(NamedTuple):
+    """The module of a case, and what the main program adds for it."""
+
+    # The source of the module `work`, whose `step` the program calls.
+    work: str
+
+    # The statements that stand for `{setup}` in MAIN, before the stay.
+    setup: str
+
+    # The statements that stand for `{report}` in MAIN, after the stay.
+    report: str
+
+
 CASES = {
-    "declining": (DECLINING, "", ""),
-    "fields": (
+    "declining": Case(DECLINING, "", ""),
+    "fields": Case(
         FIELDS,
-        "allocate(pts(n))\n  do i = 1, n\n    pts(i)%x = i\n    pts(i)%w = 1d0 / i\n  end do",
+        dedent("""\
+            allocate(pts(n))
+              do i = 1, n
+                pts(i)%x = i
+                pts(i)%w = 1d0 / i
+              end do"""),
         "print '(2es24.16)', sum(pts%x), sum(pts%w)",
     ),
-    "leaving": (LEAVING, "", ""),
+    "leaving": Case(LEAVING, "", ""),
 }
 
 
@@ -185,7 +206,7 @@ def test_host_code_between_entries_takes_what_it_touches(tmp_path, case):
         assert result.returncode == 0, result.stderr[-4000:]
         return result.stdout, result.stderr
 
-    def events(trace, name):
+    def count_events(trace, name):
         return sum(
             line.startswith(f"FORT_SCOPED {name} ")
             for line in trace.splitlines()
@@ -195,8 +216,8 @@ def test_host_code_between_entries_takes_what_it_touches(tmp_path, case):
     many, long = run("main", 12, FORT_RUNTIME_TRACE="1")
     assert few == run("main-native", 3)[0]
     assert many == run("main-native", 12)[0]
-    assert events(long, "launch") + events(long, "graph_kernel") > 0
+    assert count_events(long, "launch") + count_events(long, "graph_kernel") > 0
     if case != "fields":
         # Nothing is let go between the steps: the arrays keep their device
         # storage.
-        assert events(short, "allocate") == events(long, "allocate")
+        assert count_events(short, "allocate") == count_events(long, "allocate")

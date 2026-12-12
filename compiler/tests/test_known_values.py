@@ -1,9 +1,8 @@
 """
 A nest that writes the elements where an integer mask says one thing and reads
-those where it says another
-is independent: an element it writes is never one it reads, whatever the mask
-holds. Assignments whose values nothing reads go first, with the arrays they
-read.
+those where it says another is independent: an element it writes is never one
+it reads, whatever the mask holds.
+Assignments whose values nothing reads go first, with the arrays they read.
 """
 
 from pathlib import Path
@@ -26,10 +25,19 @@ NEIGHBOURS = [
 ]
 
 
-def fill(read: str = "<=0", join: str = ".and.", extra: str = "") -> str:
+def write_fill_source(
+    read: str = "<=0", join: str = ".and.", extra: str = ""
+) -> str:
     """
-    Solid cells (mask > 0) take the mean of their free neighbours; with none, a
-    sum that nothing reads.
+    Write a module whose entry gives each solid cell the mean of its free
+    neighbours.
+
+    A cell is solid where `mask > 0`.
+    Where a solid cell has no free neighbour, the entry computes a sum that
+    nothing reads.
+    `read` is the test of a neighbour's mask that makes it free, `join` joins
+    that test to the test of the edge, and `extra` holds lines that come first
+    where a cell is solid.
     """
     free = "".join(
         f"""          if ({condition} {join} mask({element}){read}) then
@@ -76,22 +84,24 @@ end module
 """
 
 
-def lowered(tmp_path: Path, source: str):
+def lower_source(tmp_path: Path, source: str):
     path = tmp_path / "fill.f90"
     path.write_text(source)
     return lower_file(path, "entry")
 
 
 def test_the_sums_that_nothing_reads_go(tmp_path: Path) -> None:
-    function = lowered(tmp_path, fill())
+    function = lower_source(tmp_path, write_fill_source())
     text = format_ir(drop_dead_assignments(function))
 
     # What is left reads the neighbours only where they are free.
     assert text.count("fort_v0_a(") == 7
     assert "else" not in text
-    unchanged = lowered(
+    unchanged = lower_source(
         tmp_path,
-        fill().replace("a(i,j,k) = t / n", "a(i,j,k) = t / n + mask(i,j,k)"),
+        write_fill_source().replace(
+            "a(i,j,k) = t / n", "a(i,j,k) = t / n + mask(i,j,k)"
+        ),
     )
     assert drop_dead_assignments(
         drop_dead_assignments(unchanged)
@@ -101,7 +111,9 @@ def test_the_sums_that_nothing_reads_go(tmp_path: Path) -> None:
 def test_a_nest_that_writes_where_the_mask_reads_elsewhere_is_one_region(
     tmp_path: Path,
 ) -> None:
-    _function, plan = optimize_function(lowered(tmp_path, fill()))
+    _function, plan = optimize_function(
+        lower_source(tmp_path, write_fill_source())
+    )
     (region,) = plan.regions
     assert len(region.loops) == 3
 
@@ -110,19 +122,19 @@ def test_a_nest_that_writes_where_the_mask_reads_elsewhere_is_one_region(
     "source",
     [
         # It reads solid neighbours, which it may write.
-        fill(read=">0"),
+        write_fill_source(read=">0"),
         # A neighbour is read where it is free or at the edge: that says nothing
         # of its value.
-        fill(join=".or."),
+        write_fill_source(join=".or."),
         # It writes the mask, which then says nothing of what it held before.
-        fill(extra="          mask(i,j,k) = 1\n"),
+        write_fill_source(extra="          mask(i,j,k) = 1\n"),
     ],
 )
 def test_what_does_not_tell_the_elements_apart_leaves_the_nest_dependent(
     tmp_path: Path, source: str
 ) -> None:
     with pytest.raises(ParallelizationError, match="Cannot parallelize"):
-        optimize_function(lowered(tmp_path, source))
+        optimize_function(lower_source(tmp_path, source))
 
 
 MODULE = """module cells

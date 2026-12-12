@@ -20,7 +20,7 @@ from compiler.tests.test_scoped_runtime import (
     Layout,
     Scope,
     Stats,
-    access,
+    make_access,
 )
 
 pytestmark = pytest.mark.native
@@ -82,6 +82,7 @@ def domain_runtime(tmp_path_factory):
     compiler = shutil.which("g++-14") or shutil.which("g++")
     if not compiler:
         pytest.skip("g++ unavailable")
+
     target = directory / "runtime.so"
     command = [
         compiler,
@@ -157,6 +158,12 @@ def domain_runtime(tmp_path_factory):
 
 
 def execute(scope, bindings, worker, *, lease=0, workspace=0):
+    """
+    Run `worker` as an external call on the arrays of `bindings`.
+
+    The call uses `workspace` bytes of the workspace claim `lease`.
+    Return the status of `fort_scope_external_execute_v1` and its report.
+    """
     packed = (Binding * len(bindings))(*bindings)
     descriptor = Call(1, 0, packed, len(bindings), lease, workspace)
     callback, report = Worker(worker), Report()
@@ -166,7 +173,11 @@ def execute(scope, bindings, worker, *, lease=0, workspace=0):
     return status, report
 
 
-def binding(handle, effects):
+def make_binding(handle, effects):
+    """
+    Make the binding of `handle`, a one-dimensional REAL64 array, to an
+    external call that accesses it as `effects` say.
+    """
     return Binding(handle, 2, 1, 8, effects)
 
 
@@ -205,13 +216,13 @@ def test_storage_retirement_and_aba_never_reuse_handles_or_definitions(
     pointer = c.c_void_p()
     assert (
         domain_runtime.fort_scope_device_begin(
-            scope.handle, old, c.byref(access(flags=1)), c.byref(pointer)
+            scope.handle, old, c.byref(make_access(flags=1)), c.byref(pointer)
         )
         == 2
     )
     assert (
         domain_runtime.fort_scope_device_begin(
-            scope.handle, new, c.byref(access(flags=1)), c.byref(pointer)
+            scope.handle, new, c.byref(make_access(flags=1)), c.byref(pointer)
         )
         == 7
     )
@@ -236,7 +247,10 @@ def test_workspace_claims_share_exact_payload_budget_and_hold_close(
     pointer = c.c_void_p()
     assert (
         domain_runtime.fort_scope_device_begin(
-            scope.handle, handle, c.byref(access(flags=1)), c.byref(pointer)
+            scope.handle,
+            handle,
+            c.byref(make_access(flags=1)),
+            c.byref(pointer),
         )
         == 4
     )
@@ -246,7 +260,7 @@ def test_workspace_claims_share_exact_payload_budget_and_hold_close(
             scope.handle, lease, 32
         )
     )
-    scope.gpu(handle, access(flags=1))
+    scope.gpu_begin(handle, make_access(flags=1))
     scope.gpu_end(handle)
     assert (
         domain_runtime.fort_scope_domain_workspace_resize_v1(
@@ -291,16 +305,17 @@ def test_contexts_never_adopt_foreign_buffer_handles(domain_runtime):
     assert handle.value != owned.value
     assert (
         domain_runtime.fort_scope_host_begin(
-            foreign.handle, owned, c.byref(access(flags=1))
+            foreign.handle, owned, c.byref(make_access(flags=1))
         )
         == 2
     )
     assert (
         domain_runtime.fort_scope_host_begin(
-            owner.handle, handle, c.byref(access(flags=1))
+            owner.handle, handle, c.byref(make_access(flags=1))
         )
         == 2
     )
+
     owner.close()
     foreign.close()
 
@@ -316,12 +331,12 @@ def test_external_typed_partial_effects_and_workspace_are_checked(
     scope.check(status)
     box = [([1], [5])]
     bindings = [
-        binding(a, access(read=box)),
-        binding(b, access(write=box, overwrite=box)),
+        make_binding(a, make_access(read=box)),
+        make_binding(b, make_access(write=box, overwrite=box)),
     ]
     observations = []
 
-    def worker(_user, views, count, stream, started):
+    def record_and_triple(_user, views, count, stream, started):
         observations.append(
             (
                 count,
@@ -348,12 +363,12 @@ def test_external_typed_partial_effects_and_workspace_are_checked(
         )
     )
     status, report = execute(
-        scope, bindings, worker, lease=lease.value, workspace=25
+        scope, bindings, record_and_triple, lease=lease.value, workspace=25
     )
     assert status == 4
     assert observations == []
     status, report = execute(
-        scope, bindings, worker, lease=lease.value, workspace=24
+        scope, bindings, record_and_triple, lease=lease.value, workspace=24
     )
     scope.check(status)
     assert (
@@ -364,7 +379,7 @@ def test_external_typed_partial_effects_and_workspace_are_checked(
     ) == (1, 0, 1, 1)
     assert observations == [(2, None, 11, 6, 8, -3, 48)]
     assert list(output) == [-99] * 6
-    scope.cpu_begin(b, access(read=box))
+    scope.cpu_begin(b, make_access(read=box))
     scope.cpu_end(b)
     assert list(output) == [-99, 3, 6, 9, 12, -99]
     assert (scope.stats().upload_bytes, scope.stats().download_bytes) == (
@@ -392,8 +407,8 @@ def test_external_preflight_rejects_before_callback_and_preserves_prepared_acces
         host, [4], initialized=invalid != "undefined"
     )
     scope.check(status)
-    effects = access(flags=1)
-    item = binding(handle, effects)
+    effects = make_access(flags=1)
+    item = make_binding(handle, effects)
     bindings, calls = [item], []
     expected = 1
     if invalid == "type":
@@ -406,19 +421,21 @@ def test_external_preflight_rejects_before_callback_and_preserves_prepared_acces
     else:
         expected = 7
 
-    def worker(_user, _views, _count, _stream, started):
+    def record_call(_user, _views, _count, _stream, started):
         calls.append(True)
         started[0] = 1
         return 0
 
-    status, report = execute(scope, bindings, worker)
+    status, report = execute(scope, bindings, record_call)
     assert status == expected
     assert (report.started, report.committed) == (0, 0)
     assert calls == []
     assert scope.stats().allocations == 0
     if invalid != "undefined":
-        scope.gpu(handle, effects)
-        status, report = execute(scope, [binding(handle, effects)], worker)
+        scope.gpu_begin(handle, effects)
+        status, report = execute(
+            scope, [make_binding(handle, effects)], record_call
+        )
         assert status == 8
         assert domain_runtime.fort_scope_close(scope.handle) == 8
         scope.gpu_end(handle)
@@ -437,16 +454,18 @@ def test_external_checked_rejection_grants_no_output_definitions_and_allows_host
         started[0] = 0
         return 4
 
-    status, report = execute(scope, [binding(handle, access(flags=6))], reject)
+    status, report = execute(
+        scope, [make_binding(handle, make_access(flags=6))], reject
+    )
     assert status == report.status == 4
     assert (report.started, report.committed) == (0, 0)
     assert (
         domain_runtime.fort_scope_host_begin(
-            scope.handle, handle, c.byref(access(flags=1))
+            scope.handle, handle, c.byref(make_access(flags=1))
         )
         == 7
     )
-    scope.cpu_begin(handle, access(flags=6))
+    scope.cpu_begin(handle, make_access(flags=6))
     for i in range(4):
         host[i] = 2 * i
     scope.cpu_end(handle)
@@ -486,13 +505,17 @@ def test_external_uncertain_or_started_failure_poison_context_without_publicatio
 
     if mode == "commit_failure":
         monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_EXTERNAL_COMMIT", "1")
-    status, report = execute(scope, [binding(handle, access(flags=3))], fail)
+    status, report = execute(
+        scope, [make_binding(handle, make_access(flags=3))], fail
+    )
     assert status == report.status == 6
     assert report.committed == 0
     assert len(calls) == 1
     assert domain_runtime.fort_scope_wait(scope.handle) == 6
     assert domain_runtime.fort_scope_close(scope.handle) == 6
-    status, _report = execute(scope, [binding(handle, access(flags=3))], fail)
+    status, _report = execute(
+        scope, [make_binding(handle, make_access(flags=3))], fail
+    )
     assert status == 6
     assert len(calls) == 1
     assert list(host) == [1, 2, 3, 4]
@@ -516,7 +539,7 @@ def test_failed_context_still_takes_back_provider_workspace(domain_runtime):
 
     status, _report = execute(
         scope,
-        [binding(handle, access(flags=3))],
+        [make_binding(handle, make_access(flags=3))],
         fail,
         lease=lease.value,
         workspace=16,
@@ -546,11 +569,11 @@ def test_empty_external_request_never_touches_storage(domain_runtime):
     scope = Scope(domain_runtime)
     calls = []
 
-    def worker(_user, _views, _count, _stream, _started):
+    def record_call(_user, _views, _count, _stream, _started):
         calls.append(True)
         return 0
 
-    status, report = execute(scope, [], worker)
+    status, report = execute(scope, [], record_call)
     scope.check(status)
     assert (report.status, report.started, report.committed) == (0, 0, 0)
     assert calls == []
@@ -570,7 +593,7 @@ def test_close_publishes_and_keeps_explicit_source_attribution(
     host = (c.c_double * 2)(1, 2)
     status, handle = scope.register(host, [2])
     scope.check(status)
-    device = scope.gpu(handle, access(flags=3))
+    device = scope.gpu_begin(handle, make_access(flags=3))
     device[1] += 10
     scope.gpu_end(handle)
     assert list(host) == [1, 2]
@@ -621,6 +644,9 @@ int main() {
 """)
     target = tmp_path / "throws"
     compiler = shutil.which("g++-14") or shutil.which("g++")
+
+    # The already-built runtime is passed as an absolute DT_NEEDED path, so
+    # this client does not compile another implementation or select by PATH.
     command = [
         compiler,
         "-std=c++17",
@@ -631,11 +657,9 @@ int main() {
         "-o",
         str(target),
     ]
-
-    # The already-built runtime is passed as an absolute DT_NEEDED path, so
-    # this client does not compile another implementation or select by PATH.
     built = subprocess.run(command, capture_output=True, text=True, timeout=30)
     assert built.returncode == 0, built.stderr
+
     run = subprocess.run(
         [str(target)], capture_output=True, text=True, timeout=10
     )

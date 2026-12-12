@@ -61,7 +61,10 @@ def test_enter_starts_an_epoch_once_under_its_condition():
     ]
     unconditional, _ = expand("!$fort enter budget(1024)")
     assert (
-        "  if (.not. resident%active) then\n    call resident%begin_epoch(int(0, c_int), int(1024, c_size_t))\n"
+        """\
+  if (.not. resident%active) then
+    call resident%begin_epoch(int(0, c_int), int(1024, c_size_t))
+"""
         in unconditional
     )
 
@@ -138,6 +141,7 @@ def test_a_stay_is_for_a_part_of_the_computation_and_stands_inside_a_longer_one(
     end block
 """
     )
+
     assert records == [
         {
             "line": 2,

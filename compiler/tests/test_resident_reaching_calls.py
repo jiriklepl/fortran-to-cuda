@@ -80,7 +80,7 @@ end program
 SELECTED = ("flow::axpy", "flow::grow", "flow::total", "flow::stage")
 
 
-def _audit(tmp_path, **options):
+def _read_audit(tmp_path, **options):
     source = tmp_path / "flow.f90"
     source.write_text(FLOW)
     prepared = prepare(
@@ -95,7 +95,7 @@ def _audit(tmp_path, **options):
 
 
 def test_a_function_referenced_without_arguments_is_a_call(tmp_path):
-    audit = _audit(tmp_path)
+    audit = _read_audit(tmp_path)
 
     # total's entry needs w on the device, and the statement writes w once it
     # returns: no hand-over of w to the host covers that.
@@ -105,7 +105,7 @@ def test_a_function_referenced_without_arguments_is_a_call(tmp_path):
 def test_an_array_a_statement_only_reads_comes_back_before_its_calls_and_the_stay_goes_on(
     tmp_path,
 ):
-    audit = _audit(tmp_path)
+    audit = _read_audit(tmp_path)
 
     # beta(k) is read for the argument before axpy runs; u and w are axpy's.
     assert audit["flow::stage", "CALL axpy(u, w, beta(k))"] == (
@@ -115,7 +115,7 @@ def test_an_array_a_statement_only_reads_comes_back_before_its_calls_and_the_sta
 
 
 def test_an_array_that_host_code_behind_a_call_reads_ends_the_stay(tmp_path):
-    audit = _audit(tmp_path, follow=False)
+    audit = _read_audit(tmp_path, follow=False)
 
     # peek reads beta after its entry ran, where the call cannot see when.
     assert audit["flow::stage", "CALL peek(k)"][0] == "leave"
@@ -210,8 +210,9 @@ def test_a_section_that_a_dummy_of_assumed_shape_takes_where_it_stands_is_the_pr
     audit = {item["text"]: item["access"] for item in prepared["audit"]}
 
     # double's entry binds the part, or gives the values back first and runs its
-    # loop where it cannot: the stay goes on. triple's dummy of explicit shape
-    # may get a copy of the section, made from host memory.
+    # loop where it cannot: the stay goes on.
+    # triple's dummy of explicit shape may get a copy of the section, made from
+    # host memory.
     assert audit == {"CALL triple(line(2 : n - 1), n - 2)": "leave"}
 
 

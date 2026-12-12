@@ -19,7 +19,7 @@ from compiler.tests.test_scoped_runtime import (
     Layout,
     Scope,
     Stats,
-    access,
+    make_access,
 )
 
 
@@ -175,7 +175,7 @@ def test_entry_downloads_all_resources_before_one_host_wait(acquisition):
     arrays = [
         register(scope, identity, initialized=False) for identity in range(1, 6)
     ]
-    bindings = pack(*[(handle, access(flags=6)) for _, handle in arrays])
+    bindings = pack(*[(handle, make_access(flags=6)) for _, handle in arrays])
     pointers = (c.c_void_p * len(arrays))()
     scope.check(begin(scope, bindings, device=True, outputs=pointers))
     for identity, ((_, handle), pointer) in enumerate(
@@ -206,21 +206,21 @@ def test_invalid_late_binding_changes_no_resource(acquisition, device, failure):
     scope = Scope(acquisition)
     values, first = register(scope, 1)
     _, second = register(scope, 2, initialized=False)
-    pointer = scope.gpu(first, access(flags=3))
+    pointer = scope.gpu_begin(first, make_access(flags=3))
     pointer[0] = 987
     scope.gpu_end(first)
-    first_read = access(flags=1)
+    first_read = make_access(flags=1)
     if failure == "stale":
-        final = (TOKEN(2**63), access(flags=1))
+        final = (TOKEN(2**63), make_access(flags=1))
         expected = 2
     elif failure == "effects":
-        final = (second, access(write=[([0], [9])]))
+        final = (second, make_access(write=[([0], [9])]))
         expected = 1
     elif failure == "undefined":
-        final = (second, access(flags=1))
+        final = (second, make_access(flags=1))
         expected = 7
     else:
-        final = (first, access(flags=1))
+        final = (first, make_access(flags=1))
         expected = 3
     bindings = pack((first, first_read), final)
     outputs = (c.c_void_p * 2)(123, 456)
@@ -238,7 +238,7 @@ def test_invalid_late_binding_changes_no_resource(acquisition, device, failure):
     scope.cpu_end(first)
     assert (
         acquisition.fort_scope_host_begin(
-            scope.handle, second, c.byref(access(flags=1))
+            scope.handle, second, c.byref(make_access(flags=1))
         )
         == 7
     )
@@ -252,7 +252,9 @@ def test_device_allocation_failure_retains_no_prepared_or_written_state(
     scope = Scope(acquisition)
     _, first = register(scope, 1, initialized=False)
     _, second = register(scope, 2, initialized=False)
-    bindings = pack((first, access(flags=6)), (second, access(flags=6)))
+    bindings = pack(
+        (first, make_access(flags=6)), (second, make_access(flags=6))
+    )
     outputs = (c.c_void_p * 2)(123, 456)
     monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_ALLOC_AFTER", "1")
     assert begin(scope, bindings, device=True, outputs=outputs) == 4
@@ -262,11 +264,11 @@ def test_device_allocation_failure_retains_no_prepared_or_written_state(
     for handle in (first, second):
         assert (
             acquisition.fort_scope_host_begin(
-                scope.handle, handle, c.byref(access(flags=1))
+                scope.handle, handle, c.byref(make_access(flags=1))
             )
             == 7
         )
-        scope.cpu_begin(handle, access(flags=6))
+        scope.cpu_begin(handle, make_access(flags=6))
         scope.check(acquisition.fort_scope_cancel_access(scope.handle, handle))
     scope.close()
 
@@ -281,7 +283,7 @@ def test_aggregate_budget_failure_allocates_nothing(acquisition):
     assert (
         begin(
             scope,
-            pack((first, access(flags=1)), (second, access(flags=1))),
+            pack((first, make_access(flags=1)), (second, make_access(flags=1))),
             device=True,
             outputs=outputs,
         )
@@ -300,38 +302,42 @@ def test_cancellation_preserves_partial_definedness_and_maywrite_values(
     values, first = register(scope, 1, initialized=False)
     _, second = register(scope, 2, initialized=False)
     middle = [([2], [6])]
-    pointer = scope.gpu(first, access(write=middle, overwrite=middle))
+    pointer = scope.gpu_begin(
+        first, make_access(write=middle, overwrite=middle)
+    )
     for i in range(2, 6):
         pointer[i] = 1000 + i
     scope.gpu_end(first)
 
     # May-write without overwrite must bring existing values to the host.
-    bindings = pack((first, access(write=middle)), (second, access(flags=6)))
+    bindings = pack(
+        (first, make_access(write=middle)), (second, make_access(flags=6))
+    )
     scope.check(begin(scope, bindings))
     assert list(values)[2:6] == [1002, 1003, 1004, 1005]
     for handle in (first, second):
         scope.check(acquisition.fort_scope_cancel_access(scope.handle, handle))
     assert (
         acquisition.fort_scope_host_begin(
-            scope.handle, first, c.byref(access(flags=1))
+            scope.handle, first, c.byref(make_access(flags=1))
         )
         == 7
     )
     assert (
         acquisition.fort_scope_host_begin(
-            scope.handle, second, c.byref(access(flags=1))
+            scope.handle, second, c.byref(make_access(flags=1))
         )
         == 7
     )
 
     # Cancelled writes leave the GPU's latest values valid.
-    pointer = scope.gpu(first, access(read=middle))
+    pointer = scope.gpu_begin(first, make_access(read=middle))
     assert [pointer[i] for i in range(2, 6)] == [1002, 1003, 1004, 1005]
     scope.gpu_end(first)
     scope.check(acquisition.entry_cancel(scope.handle, second))
     assert (
         acquisition.fort_scope_host_begin(
-            scope.handle, second, c.byref(access(flags=1))
+            scope.handle, second, c.byref(make_access(flags=1))
         )
         == 7
     )
@@ -344,7 +350,7 @@ def test_empty_task_does_not_wait_and_host_overwrite_fences_pending_upload(
 ):
     scope = Scope(acquisition)
     values, handle = register(scope, 1)
-    pointer = scope.gpu(handle, access(flags=1))
+    pointer = scope.gpu_begin(handle, make_access(flags=1))
     scope.gpu_end(handle)
     before = scope.stats().waits
     monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_WAIT", "1")
@@ -353,11 +359,11 @@ def test_empty_task_does_not_wait_and_host_overwrite_fences_pending_upload(
     )
     assert scope.stats().waits == before
     monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_WAIT")
-    scope.check(begin(scope, pack((handle, access(flags=6)))))
+    scope.check(begin(scope, pack((handle, make_access(flags=6)))))
     assert scope.stats().waits == before + 1
     values[0] = 555
     scope.cpu_end(handle)
-    pointer = scope.gpu(handle, access(flags=1))
+    pointer = scope.gpu_begin(handle, make_access(flags=1))
     assert pointer[0] == 555
     scope.gpu_end(handle)
     scope.close()
@@ -370,11 +376,11 @@ def test_wait_failure_poisons_task_without_enabling_replay(
     scope = Scope(acquisition)
     arrays = [register(scope, identity) for identity in (1, 2)]
     for _, handle in arrays:
-        pointer = scope.gpu(handle, access(flags=3))
+        pointer = scope.gpu_begin(handle, make_access(flags=3))
         pointer[0] += 100
         scope.gpu_end(handle)
     monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_WAIT", "1")
-    bindings = pack(*[(handle, access(flags=1)) for _, handle in arrays])
+    bindings = pack(*[(handle, make_access(flags=1)) for _, handle in arrays])
     assert begin(scope, bindings) == 6
     assert begin(scope, bindings) == 6
     assert acquisition.fort_scope_close(scope.handle) == 6
@@ -400,16 +406,19 @@ def test_validation_failure_preserves_an_existing_foreign_acquisition(
     scope = Scope(acquisition)
     _, first = register(scope, 1)
     _, second = register(scope, 2)
-    scope.cpu_begin(first, access(flags=1))
+    scope.cpu_begin(first, make_access(flags=1))
     assert (
-        begin(scope, pack((second, access(flags=1)), (first, access(flags=1))))
+        begin(
+            scope,
+            pack((second, make_access(flags=1)), (first, make_access(flags=1))),
+        )
         == 8
     )
 
     # The transaction owns neither acquisition: the existing one remains
     # valid, and the earlier staged second resource was never installed.
     scope.cpu_end(first)
-    scope.cpu_begin(second, access(flags=1))
+    scope.cpu_begin(second, make_access(flags=1))
     scope.cpu_end(second)
     scope.close()
 
@@ -427,7 +436,7 @@ def test_retired_generation_is_rejected_before_any_transfer(acquisition):
     assert (
         begin(
             scope,
-            pack((first, access(flags=1)), (old, access(flags=1))),
+            pack((first, make_access(flags=1)), (old, make_access(flags=1))),
             device=True,
             outputs=outputs,
         )
@@ -437,7 +446,9 @@ def test_retired_generation_is_rejected_before_any_transfer(acquisition):
     scope.check(
         begin(
             scope,
-            pack((first, access(flags=1)), (current, access(flags=1))),
+            pack(
+                (first, make_access(flags=1)), (current, make_access(flags=1))
+            ),
             device=True,
             outputs=outputs,
         )
@@ -461,12 +472,15 @@ def test_zero_size_resources_and_empty_tasks_do_not_allocate_or_wait(
     outputs = (c.c_void_p * 1)(123)
     scope.check(
         begin(
-            scope, pack((handle, access(flags=7))), device=True, outputs=outputs
+            scope,
+            pack((handle, make_access(flags=7))),
+            device=True,
+            outputs=outputs,
         )
     )
     assert outputs[0] is None
     scope.gpu_end(handle)
-    scope.check(begin(scope, pack((handle, access(flags=1)))))
+    scope.check(begin(scope, pack((handle, make_access(flags=1)))))
     scope.cpu_end(handle)
     assert bytes(scope.stats()) == bytes(Stats())
     scope.close()

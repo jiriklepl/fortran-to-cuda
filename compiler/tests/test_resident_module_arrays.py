@@ -4,6 +4,7 @@ selected procedures.
 """
 
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -355,7 +356,13 @@ def test_a_short_module_array_that_nests_only_read_is_given_to_the_entry_as_its_
     first = text[text.index("block") : text.index("end block")]
     assert "bind_real64(a," in first
     assert "(kinds," not in first
-    assert "          kinds(1), &\n          kinds(2), &\n" in first
+    assert (
+        """\
+          kinds(1), &
+          kinds(2), &
+"""
+        in first
+    )
 
     # Should an entry elsewhere keep it, its values come back before the call
     # reads them.
@@ -372,7 +379,10 @@ def test_a_short_module_array_that_nests_only_read_is_given_to_the_entry_as_its_
     )
     assert "integer :: kinds(1:2)\n" in region
     assert (
-        "kinds(1) = fort_region_value_1\nkinds(2) = fort_region_value_2\n"
+        dedent("""\
+            kinds(1) = fort_region_value_1
+            kinds(2) = fort_region_value_2
+            """)
         in region
     )
 
@@ -466,7 +476,7 @@ end module
 def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blocks_own(
     tmp_path,
 ):
-    def prepared(name, public):
+    def prepare_cells(name, public):
         directory = tmp_path / name
         directory.mkdir()
         (directory / "fields.f90").write_text(CELLS.format(public=public))
@@ -482,7 +492,7 @@ def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blo
 
     # The module lets others use the array: the block that calls the entry does,
     # under a name no other has.
-    summary, text = prepared("public", ", mask")
+    summary, text = prepare_cells("public", ", mask")
     assert (summary["nests"], summary["rejected"]) == (1, [])
     assert "      use cells, only: fort_cells_mask => mask\n" in text
     assert (
@@ -497,7 +507,7 @@ def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blo
 
     # The module keeps it to itself: nothing outside can hand it to an entry,
     # and the nest stays with the host.
-    summary, text = prepared("private", "")
+    summary, text = prepare_cells("private", "")
     assert [item["reason"] for item in summary["rejected"]] == [
         "a variable of a procedure the nest calls has no name here: cells::mask"
     ]

@@ -1,6 +1,7 @@
 """Check fusion legality rather than particular emitted string formatting."""
 
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -30,7 +31,7 @@ def test_stencil_scalar_motion_and_fusion(case: str, filename: str) -> None:
     assert any("moved 3 scalar" in report for report in plan.reports)
 
 
-def _function(
+def _lower_two_loops(
     tmp_path: Path,
     first: str,
     second: str,
@@ -39,6 +40,12 @@ def _function(
     header="1, n",
     setup="factor=2.0_knd",
 ):
+    """
+    Write an entry with two loops `do i={header}`, whose bodies are `first`
+    and `second`, and lower it.
+
+    `setup` comes before the loops and `middle` between them.
+    """
     source = tmp_path / "fusion.f90"
     source.write_text(f"""! kernels
 module fusion_cases
@@ -70,7 +77,9 @@ end module
 def test_same_point_dependencies_preserve_order(
     tmp_path: Path, header: str
 ) -> None:
-    function = _function(tmp_path, "a(i)=i", "b(i)=a(i)+factor", header=header)
+    function = _lower_two_loops(
+        tmp_path, "a(i)=i", "b(i)=a(i)+factor", header=header
+    )
     _, plan = optimize_function(function)
     assert len(plan.regions) == 1
 
@@ -78,7 +87,7 @@ def test_same_point_dependencies_preserve_order(
 def test_explicit_scoped_pipeline_honors_requested_optimization(tmp_path):
     from compiler.driver.pipeline import prepare_function
 
-    function = _function(tmp_path, "a(i)=i", "b(i)=a(i)+factor")
+    function = _lower_two_loops(tmp_path, "a(i)=i", "b(i)=a(i)+factor")
     _, source = prepare_function(function, options=CompilerOptions(opt_level=0))
     _, optimized = prepare_function(
         function, options=CompilerOptions(opt_level=1)
@@ -99,7 +108,7 @@ def test_explicit_scoped_pipeline_honors_requested_optimization(tmp_path):
 def test_cross_pass_dependencies_prevent_fusion(
     tmp_path: Path, first: str, second: str
 ) -> None:
-    function = _function(tmp_path, first, second, header="2, n")
+    function = _lower_two_loops(tmp_path, first, second, header="2, n")
     unchanged, plan = optimize_function(function)
     assert unchanged is function
     assert len(plan.regions) == 2
@@ -112,13 +121,17 @@ def test_cross_pass_dependencies_prevent_fusion(
 def test_unsafe_setup_motion_is_not_performed(
     tmp_path: Path, middle: str
 ) -> None:
-    function = _function(tmp_path, "a(i)=factor", "b(i)=a(i)", middle=middle)
+    function = _lower_two_loops(
+        tmp_path, "a(i)=factor", "b(i)=a(i)", middle=middle
+    )
     _, plan = optimize_function(function)
     assert len(plan.regions) == 2
 
 
 def test_runtime_strides_retain_original_regions(tmp_path: Path) -> None:
-    function = _function(tmp_path, "a(i)=i", "b(i)=a(i)", header="1,n,stride")
+    function = _lower_two_loops(
+        tmp_path, "a(i)=i", "b(i)=a(i)", header="1,n,stride"
+    )
     _, plan = optimize_function(function)
     assert len(plan.regions) == 2
 
@@ -128,7 +141,7 @@ def test_unequal_domains_retain_original_regions(tmp_path: Path) -> None:
 
     from compiler.ir import Block, Literal, ScalarType
 
-    function = _function(tmp_path, "a(i)=i", "b(i)=a(i)")
+    function = _lower_two_loops(tmp_path, "a(i)=i", "b(i)=a(i)")
     setup, first, second = function.body.statements
     second = replace(second, lower=Literal("2", ScalarType.INTEGER))
     function = replace(function, body=Block((setup, first, second)))
@@ -201,7 +214,7 @@ end module
 def test_conservative_cross_pass_accesses_prevent_fusion(
     tmp_path: Path,
 ) -> None:
-    function = _function(tmp_path, "a(i)=i", "b(i)=a(i*i+i)")
+    function = _lower_two_loops(tmp_path, "a(i)=i", "b(i)=a(i*i+i)")
     unchanged, plan = optimize_function(function)
     assert unchanged is function
     assert len(plan.regions) == 2
@@ -210,7 +223,7 @@ def test_conservative_cross_pass_accesses_prevent_fusion(
 
 
 def test_hoisted_definitions_retain_their_order(tmp_path: Path) -> None:
-    function = _function(
+    function = _lower_two_loops(
         tmp_path,
         "a(i)=i",
         "b(i)=a(i)*factor",
@@ -289,7 +302,7 @@ end module
 
 
 def test_conflicting_branch_passes_remain_separate(tmp_path: Path) -> None:
-    function = _function(tmp_path, "a(i)=i", "b(i)=a(i-1)", header="2,n")
+    function = _lower_two_loops(tmp_path, "a(i)=i", "b(i)=a(i-1)", header="2,n")
     from dataclasses import replace
 
     from compiler.ir import Binary, Block, If, Literal, Reference, ScalarType
@@ -406,7 +419,14 @@ end module
     )
 
 
-def _private_scalar_function(tmp_path, first, second, *, tail=""):
+def _lower_private_scalar_loops(tmp_path, first, second, *, tail=""):
+    """
+    Write an entry with two loops `do i=1,n`, whose bodies are `first` and
+    `second`, and lower it.
+
+    Both bodies may use the REAL(8) scalar `t`, which is 0 before the loops.
+    `tail` comes after the loops.
+    """
     path = tmp_path / "reuse.f90"
     path.write_text(f"""module reuse
 contains
@@ -434,9 +454,15 @@ def test_reused_definite_private_temporary_can_fuse(tmp_path, guarded):
     first = "t=a(i)+1; a(i)=t"
     second = "t=b(i)+2; b(i)=t+a(i)"
     if guarded:
-        first = "if(a(i)>0)then\n" + first + "\nendif"
-        second = "if(b(i)>0)then\n" + second + "\nendif"
-    function = _private_scalar_function(tmp_path, first, second)
+        first = dedent(f"""\
+            if(a(i)>0)then
+            {first}
+            endif""")
+        second = dedent(f"""\
+            if(b(i)>0)then
+            {second}
+            endif""")
+    function = _lower_private_scalar_loops(tmp_path, first, second)
     _, original = optimize_function(
         function, options=CompilerOptions(opt_level=0)
     )
@@ -446,7 +472,7 @@ def test_reused_definite_private_temporary_can_fuse(tmp_path, guarded):
 
 
 def test_private_temporary_does_not_hide_array_dependence(tmp_path):
-    function = _private_scalar_function(
+    function = _lower_private_scalar_loops(
         tmp_path, "t=a(i)+1; a(i)=t", "t=b(i)+2; b(i)=t+a(i+1)"
     )
     _, plan = optimize_function(function)
@@ -466,7 +492,7 @@ def test_escaping_or_carried_scalar_does_not_become_private(
 ):
     from compiler.analysis import ParallelizationError
 
-    function = _private_scalar_function(
+    function = _lower_private_scalar_loops(
         tmp_path, "t=a(i)+1; a(i)=t", second, tail=tail
     )
     with pytest.raises(

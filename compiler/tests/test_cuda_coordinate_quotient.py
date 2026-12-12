@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 from dataclasses import replace
+from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
@@ -26,6 +28,7 @@ from compiler.ir import (
     Assignment,
     Binary,
     Block,
+    ParallelRegion,
     Reference,
     RegionSchedule,
     ScalarType,
@@ -33,13 +36,44 @@ from compiler.ir import (
 )
 from compiler.tests.test_scheduling import (
     LOCATION,
+    _build_example,
     _compile_shared,
-    _example,
-    _integer,
+    _make_integer,
 )
 
 
-def _cases():
+class LoopBounds(NamedTuple):
+    """The header of a counted loop, `do i = lower, upper, step`."""
+
+    lower: int
+    upper: int
+    step: int
+
+
+class Case(NamedTuple):
+    """The region of one case, and the loops it runs."""
+
+    region: ParallelRegion
+
+    # One for each loop, the outermost first.
+    bounds: tuple[LoopBounds, ...]
+
+    # The number of iterations of each loop.
+    counts: tuple[int, ...]
+
+
+class CompiledCase(NamedTuple):
+    """A case as the compiled program has it, and the loops it runs."""
+
+    # The number in the names of the case's functions, `case_<n>` and
+    # `decode_<n>`.
+    identifier: int
+
+    bounds: tuple[LoopBounds, ...]
+    counts: tuple[int, ...]
+
+
+def _list_cases():
     cases = []
     for rank in range(1, 6):
         natural = tuple(range(rank))
@@ -59,23 +93,27 @@ def _cases():
     return cases
 
 
-CASES = _cases()
+CASES = _list_cases()
 COUNTS = (5, 3, 4, 2, 3)
 LOWERS = (-9, 8, -11, 6, -17)
 SENTINEL = -87654321
 
 
-def _case(rank, order, reverse, identifier):
+def _build_case(rank, order, reverse, identifier):
+    """
+    Build the region of one case: `rank` loops run in the schedule `order`,
+    with every step negated when `reverse` is set.
+    """
     counts = COUNTS[:rank]
     steps = tuple(
         (2 if axis % 2 == 0 else -3) * (-1 if reverse else 1)
         for axis in range(rank)
     )
     bounds = tuple(
-        (lower, lower + (count - 1) * step, step)
+        LoopBounds(lower, lower + (count - 1) * step, step)
         for lower, count, step in zip(LOWERS[:rank], counts, steps, strict=True)
     )
-    _function, plan = _example(rank, bounds)
+    _function, plan = _build_example(rank, bounds)
     original = plan.regions[0]
     assignment = original.assignments[0]
 
@@ -87,10 +125,10 @@ def _case(rank, order, reverse, identifier):
             "+",
             Binary(
                 "/",
-                Binary("-", Reference(loop.iterator), _integer(lower)),
-                _integer(step),
+                Binary("-", Reference(loop.iterator), _make_integer(lower)),
+                _make_integer(step),
             ),
-            _integer(1),
+            _make_integer(1),
         )
         for loop, (lower, _upper, step) in zip(
             original.loops, bounds, strict=True
@@ -101,7 +139,9 @@ def _case(rank, order, reverse, identifier):
     )
     visits = Symbol(100, "visits", ScalarType.INTEGER, rank, "inout", True)
     cell = ArrayAccess(visits, indices)
-    count_visit = Assignment(cell, Binary("+", cell, _integer(1)), LOCATION)
+    count_visit = Assignment(
+        cell, Binary("+", cell, _make_integer(1)), LOCATION
+    )
     region = replace(
         original,
         id=identifier,
@@ -110,14 +150,17 @@ def _case(rank, order, reverse, identifier):
         captured_symbols=(*original.captured_symbols, visits),
         schedule=RegionSchedule(order),
     )
-    return region, bounds, counts
+    return Case(region, bounds, counts)
 
 
 @pytest.fixture(scope="module")
 def coordinate_program(tmp_path_factory):
     directory = tmp_path_factory.mktemp("coordinate_quotient")
     source = [
-        '#include <cstdlib>\n#include "support.cuh"\n#define __global__',
+        dedent("""\
+            #include <cstdlib>
+            #include "support.cuh"
+            #define __global__"""),
         "struct dimension { unsigned x; };",
         "dimension blockIdx, threadIdx, blockDim, gridDim;",
         "using namespace generated_kernels::indexing;",
@@ -125,8 +168,8 @@ def coordinate_program(tmp_path_factory):
     cases = {}
     for identifier, parameter in enumerate(CASES):
         rank, order, reverse = parameter.values
-        region, bounds, counts = _case(rank, order, reverse, identifier)
-        cases[(rank, order, reverse)] = (identifier, bounds, counts)
+        region, bounds, counts = _build_case(rank, order, reverse, identifier)
+        cases[(rank, order, reverse)] = CompiledCase(identifier, bounds, counts)
         kernel = generate_kernel(region)
         source.extend(kernel)
         arguments = [
@@ -272,6 +315,7 @@ def test_emitted_decoder_matches_divmod_near_size_t_limits(
 ):
     if ctypes.sizeof(ctypes.c_size_t) != 8:
         pytest.skip("64-bit size_t required for the wide-domain fixture")
+
     library, cases = coordinate_program
     identifier, _bounds, _counts = cases[(rank, order, reverse)]
     extents = WIDE_EXTENTS[rank]
@@ -319,6 +363,7 @@ def test_launch_product_keeps_empty_first_and_overflow_rejection(
 ):
     if ctypes.sizeof(ctypes.c_size_t) != 8:
         pytest.skip("64-bit size_t required for the checked-product fixture")
+
     library, _cases = coordinate_program
 
     # An overflow intentionally aborts in the existing launch guard.
@@ -354,7 +399,7 @@ print(lib.product(*(int(value) for value in sys.argv[2:])))
 def test_only_the_final_axis_uses_the_quotient_and_launch_policy_is_preserved():
     for identifier, parameter in enumerate(CASES):
         rank, order, reverse = parameter.values
-        region, _bounds, _counts = _case(rank, order, reverse, identifier)
+        region, _bounds, _counts = _build_case(rank, order, reverse, identifier)
         kernel = "\n".join(generate_kernel(region))
         final = order[-1]
         assert f"fort_internal_ordinal{final} = fort_internal_index;" in kernel
@@ -386,8 +431,9 @@ def test_actual_device_decoder_matches_full_width_divmod(tmp_path):
     )
     if not nvcc or not host:
         pytest.skip("CUDA toolkit required")
+
     order = (4, 2, 0, 3, 1)
-    region, _, _ = _case(5, order, False, 0)
+    region, _, _ = _build_case(5, order, False, 0)
     lines = generate_kernel(region)
     start = next(
         i
@@ -435,6 +481,7 @@ def test_actual_device_decoder_matches_full_width_divmod(tmp_path):
     )
     if run.returncode == 77:
         pytest.skip("CUDA device unavailable")
+
     assert run.returncode == 0, run.stdout + run.stderr
     assert "DEVICE_DECODER_PASS" in run.stdout
 
