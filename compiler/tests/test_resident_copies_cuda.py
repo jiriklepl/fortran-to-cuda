@@ -20,7 +20,7 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import cuda_toolchain
+from compiler.tests.resident_application_support import require_cuda_toolchain
 
 pytestmark = pytest.mark.cuda
 
@@ -93,7 +93,7 @@ end program
 def test_arrays_handed_through_copies_get_the_native_results(
     tmp_path, compiler_name
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     if compiler_name is not None:
         fortran = shutil.which(compiler_name)
         if fortran is None:
@@ -150,7 +150,7 @@ def test_arrays_handed_through_copies_get_the_native_results(
     ].stderr[-4000:]
     assert results[0].stdout == results[1].stdout
 
-    def events(name):
+    def count_events(name):
         return sum(
             line.startswith(f"FORT_SCOPED {name} ")
             for line in results[0].stderr.splitlines()
@@ -160,5 +160,5 @@ def test_arrays_handed_through_copies_get_the_native_results(
     # Of the four steps' temporaries, the domain forgets those of the strided
     # columns and of the section, which entries bound; middle's call takes its
     # pointer, which needs none.
-    assert events("launch") + events("graph_kernel") > 0
-    assert events("retire") == 2 * 4
+    assert count_events("launch") + count_events("graph_kernel") > 0
+    assert count_events("retire") == 2 * 4

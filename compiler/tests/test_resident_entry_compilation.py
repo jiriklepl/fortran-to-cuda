@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -78,6 +79,7 @@ def test_supported_entries_are_written_and_a_rejected_span_stays_with_the_caller
         "runtime.hpp",
         "compiler-report.json",
     }
+
     report = json.loads((directory / "compiler-report.json").read_text())
     assert report["supported"]
     assert report["scoped"] == json.loads(json.dumps(item["entry"]))
@@ -273,6 +275,7 @@ def test_a_helper_whose_array_argument_has_a_lower_bound_is_copied_from_position
     compact = helper.replace(" ", "")
     assert "a((i+1)-(-2)+1)" in compact
     assert "a((i-1)-(-2)+1)" in compact
+
     report = compile_resident_entry(
         entry["input_path"], entry["entry"], tmp_path / "entry"
     )
@@ -437,7 +440,14 @@ def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
     text = Path(entry["input_path"]).read_text()
 
     # Nothing stands between the two loops, so both of them run in parallel.
-    assert "DO j = 1, m\n  !$fort private(i, j, d)\n  DO i = 1, n\n" in text
+    assert (
+        dedent("""\
+            DO j = 1, m
+              !$fort private(i, j, d)
+              DO i = 1, n
+            """)
+        in text
+    )
     report = compile_resident_entry(
         entry["input_path"], entry["entry"], tmp_path / "entry"
     )
@@ -453,7 +463,12 @@ def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
     )
     (entry,) = exported["entries"]
     assert (
-        "DO j = 1, m\nd = 0\n  !$fort private(i, j, d)\n  DO i = 1, n\n"
+        dedent("""\
+            DO j = 1, m
+            d = 0
+              !$fort private(i, j, d)
+              DO i = 1, n
+            """)
         in Path(entry["input_path"]).read_text()
     )
     report = compile_resident_entry(
@@ -497,9 +512,19 @@ end subroutine""",
 def test_a_named_loop_gives_its_private_scalars_their_first_values(tmp_path):
     source = tmp_path / "named.f90"
     source.write_text(
-        "module m\ncontains\nsubroutine s(a, n)\ninteger :: n, i\nreal :: a(n), t\n"
-        "outer: do i = 1, n  !$fort private(t)\n  if (a(i) > 0) t = a(i)\n  a(i) = t\n"
-        "end do outer\nend subroutine\nend module\n"
+        dedent("""\
+            module m
+            contains
+            subroutine s(a, n)
+            integer :: n, i
+            real :: a(n), t
+            outer: do i = 1, n  !$fort private(t)
+              if (a(i) > 0) t = a(i)
+              a(i) = t
+            end do outer
+            end subroutine
+            end module
+            """)
     )
     exported = export_resident_entries(
         [source], ["m::s"], tmp_path / "exported"
@@ -517,8 +542,19 @@ def test_a_nest_that_sets_the_result_of_its_function_stays_with_the_function(
     value = "r" if result else "f"
     source = tmp_path / "f.f90"
     source.write_text(
-        f"module m\ncontains\nfunction f(a, n){result}\ninteger :: n, i\nreal :: a(n), {value}\n"
-        f"{value} = 0\ndo i = 1, n\n  {value} = a(i) * 2\nend do\nend function\nend module\n"
+        dedent(f"""\
+            module m
+            contains
+            function f(a, n){result}
+            integer :: n, i
+            real :: a(n), {value}
+            {value} = 0
+            do i = 1, n
+              {value} = a(i) * 2
+            end do
+            end function
+            end module
+            """)
     )
     exported = export_resident_entries(
         [source], ["m::f"], tmp_path / "exported"
@@ -530,8 +566,19 @@ def test_a_nest_that_sets_the_result_of_its_function_stays_with_the_function(
 
     # One that only reads the result is an entry like any other.
     source.write_text(
-        f"module m\ncontains\nfunction f(a, n){result}\ninteger :: n, i\nreal :: a(n), {value}\n"
-        f"{value} = 2\ndo i = 1, n\n  a(i) = a(i) * {value}\nend do\nend function\nend module\n"
+        dedent(f"""\
+            module m
+            contains
+            function f(a, n){result}
+            integer :: n, i
+            real :: a(n), {value}
+            {value} = 2
+            do i = 1, n
+              a(i) = a(i) * {value}
+            end do
+            end function
+            end module
+            """)
     )
     exported = export_resident_entries([source], ["m::f"], tmp_path / "reading")
     assert [
@@ -567,7 +614,13 @@ end module
 def test_a_short_array_of_limits_that_nests_only_read_reaches_them_whatever_reads_it_next(
     tmp_path,
 ):
-    def entries(name, then):
+    def compile_limits(name, then):
+        """
+        Compile the entry of LIMITS, with the statements `then` after its nest.
+
+        Return the source of the entry and the loops of each schedule of its
+        plan, such as `["j,k"]`.
+        """
         directory = tmp_path / name
         directory.mkdir()
         source = directory / "limits.f90"
@@ -587,21 +640,34 @@ def test_a_short_array_of_limits_that_nests_only_read_reaches_them_whatever_read
     # A host statement reads the array after the nest.
     # The nest only reads it too, so it takes the values: the bounds of the
     # loops ahead of where its own copy is filled are the values themselves.
-    text, schedules = entries("one", "a(1, 1, 1) = n(1)\n")
+    text, schedules = compile_limits("one", "a(1, 1, 1) = n(1)\n")
     assert (
-        "DO k = 1, fort_region_value_5\n  DO j = 1, fort_region_value_4\nn(1) = fort_region_value_3\n"
-        "n(2) = fort_region_value_4\nn(3) = fort_region_value_5\n    IF (closed) THEN\n"
-        "      DO i = n(dir) + 1, "
-    ) in text
+        dedent("""\
+            DO k = 1, fort_region_value_5
+              DO j = 1, fort_region_value_4
+            n(1) = fort_region_value_3
+            n(2) = fort_region_value_4
+            n(3) = fort_region_value_5
+                IF (closed) THEN
+                  DO i = n(dir) + 1, """)
+        in text
+    )
     assert schedules == ["j,k"]
 
     # A second nest reads the element n(dir) in every iteration, so the one
     # under the condition may be read ahead of the nests like it: each element
     # is a scalar of the entry, and nothing stands between the loops.
-    text, schedules = entries(
+    text, schedules = compile_limits(
         "both",
-        "do k = 1, n(3)\n  do j = 1, n(2)\n    do i = 1, n(dir)\n"
-        "      a(i, j, k) = 2 * a(i, j, k)\n    end do\n  end do\nend do\n",
+        dedent("""\
+            do k = 1, n(3)
+              do j = 1, n(2)
+                do i = 1, n(dir)
+                  a(i, j, k) = 2 * a(i, j, k)
+                end do
+              end do
+            end do
+            """),
     )
     assert " n(" not in text
     assert "      DO i = fort_fixed_3 + 1, " in text

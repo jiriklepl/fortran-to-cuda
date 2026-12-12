@@ -4,9 +4,9 @@ sources of its tests.
 """
 
 # A step hands each tracer and its change to procedures that take them as arrays
-# of two dimensions, and
-# an internal procedure names elements of the same parts in the arrays of all
-# tracers: once in a nest over the grid, once at the points of a list.
+# of two dimensions, and an internal procedure names elements of the same parts
+# in the arrays of all tracers: once in a nest over the grid, once at the points
+# of a list.
 # What a step records goes from tracer to tracer as well: the total of each, by
 # a function that is handed the tracer, and the sums of all, in one assignment
 # of the whole arrays.

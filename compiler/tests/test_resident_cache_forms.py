@@ -4,13 +4,14 @@ and its strips are joined.
 """
 
 import subprocess
+from textwrap import dedent
 
 import pytest
 
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
 from compiler.resident.configure import serialize_openmp
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 
 STRIPS = """module tiles
 implicit none
@@ -56,14 +57,14 @@ end module
 """
 
 
-def serialized(text):
+def serialize(text):
     lines = text.splitlines(keepends=True)
     serialize_openmp(lines, 0, len(lines))
     return "".join(lines)
 
 
 def test_what_a_parallel_construct_makes_private_reaches_the_loops_it_stands_in_only():
-    text = serialized(STRIPS)
+    text = serialize(STRIPS)
 
     # The construct's clause speaks for both loops: each name stands in them and
     # nowhere else in the construct.
@@ -76,7 +77,7 @@ def test_what_a_parallel_construct_makes_private_reaches_the_loops_it_stands_in_
 
     # A name that the construct also uses between its loops keeps its value into
     # them, and a collapse clause says how many loops the directive spoke of.
-    text = serialized(
+    text = serialize(
         STRIPS.replace(
             "!$omp do schedule(runtime)",
             "sq = 0\n!$omp do collapse(2) private(v)",
@@ -92,7 +93,7 @@ def test_what_a_parallel_construct_makes_private_reaches_the_loops_it_stands_in_
 
 
 def test_a_scratch_array_is_read_as_what_defines_it_and_the_strips_are_joined():
-    text, records = forward_scratch_arrays(serialized(STRIPS), ["tiles::diff"])
+    text, records = forward_scratch_arrays(serialize(STRIPS), ["tiles::diff"])
     assert records == [
         {
             "procedure": "tiles::diff",
@@ -140,15 +141,29 @@ def test_a_joined_bound_keeps_the_quotient_it_multiplies():
     # In Fortran 2*n/2 is (2*n)/2: the joined loop must say 2*(n/2), as the
     # strips did.
     source = STRIPS.replace(
-        "!$omp do\ndo bi = 1, n, strip\n  do i = bi - 2, min(bi + strip, n) + 1\n",
-        "!$omp do\ndo bi = 1, 2*(n/2), strip\n  do i = bi - 2, min(bi + strip, 2*(n/2)) + 1\n",
+        dedent("""\
+            !$omp do
+            do bi = 1, n, strip
+              do i = bi - 2, min(bi + strip, n) + 1
+            """),
+        dedent("""\
+            !$omp do
+            do bi = 1, 2*(n/2), strip
+              do i = bi - 2, min(bi + strip, 2*(n/2)) + 1
+            """),
     )
     source = source.replace(
-        "  do i = bi, min(bi + strip - 1, n)\n    li = i - bi + 1\n    v(i) = v(i) * wide",
-        "  do i = bi, min(bi + strip - 1, 2*(n/2))\n    li = i - bi + 1\n    v(i) = v(i) * wide",
+        """\
+  do i = bi, min(bi + strip - 1, n)
+    li = i - bi + 1
+    v(i) = v(i) * wide""",
+        """\
+  do i = bi, min(bi + strip - 1, 2*(n/2))
+    li = i - bi + 1
+    v(i) = v(i) * wide""",
     )
     assert source.count("2*(n/2)") == 3
-    text, _records = forward_scratch_arrays(serialized(source), ["tiles::diff"])
+    text, _records = forward_scratch_arrays(serialize(source), ["tiles::diff"])
     text, records = join_strips(text, ["tiles::diff"])
     assert [record["line"] for record in records] == [13, 23]
     assert "do i = 1, 2*(n/2)  !$fort private(i, li, sq)\n" in text
@@ -179,8 +194,17 @@ def test_a_joined_bound_keeps_the_quotient_it_multiplies():
         ),
         (
             (
-                "end do\n!$omp end do\n!$omp do\n",
-                "print *, line(1)\nend do\n!$omp end do\n!$omp do\n",
+                dedent("""\
+                    end do
+                    !$omp end do
+                    !$omp do
+                    """),
+                dedent("""\
+                    print *, line(1)
+                    end do
+                    !$omp end do
+                    !$omp do
+                    """),
             ),
             "a Print_Stmt follows the nest that assigns it",
         ),
@@ -189,8 +213,8 @@ def test_a_joined_bound_keeps_the_quotient_it_multiplies():
 def test_a_scratch_array_stays_where_a_read_is_not_shown_to_be_what_the_nest_assigned(
     change, reason
 ):
-    source = serialized(STRIPS.replace(*change))
-    assert source != serialized(STRIPS)
+    source = serialize(STRIPS.replace(*change))
+    assert source != serialize(STRIPS)
     text, records = forward_scratch_arrays(source, ["tiles::diff"])
     assert {
         "procedure": "tiles::diff",
@@ -202,7 +226,7 @@ def test_a_scratch_array_stays_where_a_read_is_not_shown_to_be_what_the_nest_ass
 
 def test_strips_stay_where_something_but_the_bounds_names_them_or_their_order_was_not_free():
     source, _records = forward_scratch_arrays(
-        serialized(STRIPS), ["tiles::diff"]
+        serialize(STRIPS), ["tiles::diff"]
     )
 
     # A statement that reads the strip's start.
@@ -220,7 +244,7 @@ def test_strips_stay_where_something_but_the_bounds_names_them_or_their_order_wa
         .replace("!$omp do\n", "")
         .replace("!$omp end do\n", "")
     )
-    assert join_strips(serialized(plain), ["tiles::diff"])[1] == []
+    assert join_strips(serialize(plain), ["tiles::diff"])[1] == []
 
     # A constant step needs no question.
     constant, records = join_strips(
@@ -260,8 +284,8 @@ end program
 
 
 def test_the_rewritten_nest_computes_what_the_original_did(tmp_path):
-    fortran = required_fortran()
-    text, _records = forward_scratch_arrays(serialized(STRIPS), ["tiles::diff"])
+    fortran = require_fortran()
+    text, _records = forward_scratch_arrays(serialize(STRIPS), ["tiles::diff"])
     text, _records = join_strips(text, ["tiles::diff"])
     (tmp_path / "tiles.f90").write_text(STRIPS)
     (tmp_path / "joined.f90").write_text(
@@ -299,7 +323,7 @@ def test_a_preparation_compiles_the_nests_and_records_what_it_took_back(
     prepared = prepare(
         ResidentProject((source,), Selection(("tiles::diff",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = prepared["selection"]
     assert (summary["nests"], summary["rejected"]) == (2, [])

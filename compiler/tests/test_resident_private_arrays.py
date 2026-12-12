@@ -11,7 +11,7 @@ import pytest
 
 from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 
 # A procedure as the preparation leaves it: the loop's OpenMP directive is the
 # comment at the end of its DO statement.
@@ -465,7 +465,7 @@ def test_a_filter_with_a_line_buffer_becomes_entries_whose_loops_all_run_at_once
     result = prepare(
         ResidentProject((source,), Selection(("filters::smooth",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert [
         (record["array"], record["expanded"], record["loops"])
@@ -590,7 +590,7 @@ def test_a_line_handed_to_an_internal_procedure_is_filtered_by_entries_too(
     result = prepare(
         ResidentProject((source,), selection),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert [record.get("inlined") for record in result["inlined"]] == [
         True,

@@ -14,8 +14,8 @@ from compiler.resident.yields import (
     compute_yield,
 )
 from compiler.tests.resident_application_support import (
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_fortran,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -148,7 +148,7 @@ def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_i
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_on_request(
@@ -160,7 +160,7 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
         {},
         tmp_path / "first",
         variant="default",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     found = first["yields"]
     assert sum(found["compiled"].values()) >= 4
@@ -177,7 +177,7 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
         {},
         tmp_path / "same",
         variant="default",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
         earlier=tmp_path / "first",
     )
     assert (
@@ -206,7 +206,7 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
             {},
             tmp_path / "less",
             variant="default",
-            fortran=required_fortran(),
+            fortran=require_fortran(),
             earlier=tmp_path / "first",
         )
     assert (
@@ -225,7 +225,7 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
         {},
         tmp_path / "more",
         variant="default",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
         earlier=tmp_path / "less",
     )
     assert (
@@ -241,7 +241,7 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
             {},
             tmp_path / "none",
             variant="default",
-            fortran=required_fortran(),
+            fortran=require_fortran(),
             earlier=tmp_path / "missing",
         )
 
@@ -260,6 +260,6 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
             {},
             tmp_path / "old",
             variant="default",
-            fortran=required_fortran(),
+            fortran=require_fortran(),
             earlier=tmp_path / "first",
         )

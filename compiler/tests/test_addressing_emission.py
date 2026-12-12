@@ -48,11 +48,11 @@ LOCATION = SourceLocation("addressing.f90", 10)
 REPORT = RegionReport("", "", "", "", "", "", "")
 
 
-def integer(value):
+def make_integer(value):
     return Literal(str(value), ScalarType.INTEGER)
 
 
-def address_plan(*wide, source=(), iterators=(ITERATOR,)):
+def make_address_plan(*wide, source=(), iterators=(ITERATOR,)):
     interval = IntegerRange(INTEGER_MIN, INTEGER_MAX)
     decisions = tuple(
         SubscriptDecision(expr, "wide", interval, "proved fixture")
@@ -68,25 +68,25 @@ def address_plan(*wide, source=(), iterators=(ITERATOR,)):
 
 
 def test_selected_subscript_preserves_identical_scalar_expression():
-    expression = Binary("+", Reference(ITERATOR), integer(1))
+    expression = Binary("+", Reference(ITERATOR), make_integer(1))
     assignment = Assignment(ArrayAccess(A, (expression,)), expression, LOCATION)
     rendered = render_assignment(
-        assignment, addressing=address_plan(expression)
+        assignment, addressing=make_address_plan(expression)
     )
     assert (
         rendered
         == f"{A.cpp_name}[F_IDX(({name_wide_iterator(ITERATOR)} + 1LL), {A.cpp_name}_dim1)] = ({ITERATOR.cpp_name} + 1);"
     )
     assert render_expression(
-        expression, addressing=address_plan(expression)
+        expression, addressing=make_address_plan(expression)
     ) == render_expression(expression)
 
 
 def test_selected_and_declined_subscripts_coexist():
-    selected = Binary("-", Reference(ITERATOR), integer(1))
+    selected = Binary("-", Reference(ITERATOR), make_integer(1))
     declined = Binary("+", Reference(ITERATOR), Reference(N))
     matrix = replace(A, rank=2)
-    addressing = address_plan(selected, source=(declined,))
+    addressing = make_address_plan(selected, source=(declined,))
     rendered = render_expression(
         ArrayAccess(matrix, (selected, declined)), addressing=addressing
     )
@@ -101,7 +101,7 @@ def test_nested_array_load_can_keep_source_value_with_independently_wide_address
     inner = ArrayAccess(INDICES, (Reference(ITERATOR),))
     rendered = render_expression(
         ArrayAccess(A, (inner,)),
-        addressing=address_plan(Reference(ITERATOR), source=(inner,)),
+        addressing=make_address_plan(Reference(ITERATOR), source=(inner,)),
     )
     assert rendered == (
         f"{A.cpp_name}[F_IDX({INDICES.cpp_name}[F_IDX({name_wide_iterator(ITERATOR)}, {INDICES.cpp_name}_dim1)], "
@@ -120,7 +120,7 @@ def test_wide_outer_arithmetic_preserves_load_and_size_source_conversions():
     )
     rendered = render_expression(
         ArrayAccess(A, (index,)),
-        addressing=address_plan(index, Reference(ITERATOR)),
+        addressing=make_address_plan(index, Reference(ITERATOR)),
     )
     assert (
         f"static_cast<long long>({INDICES.cpp_name}[F_IDX({name_wide_iterator(ITERATOR)},"
@@ -135,19 +135,19 @@ def test_wide_outer_arithmetic_preserves_load_and_size_source_conversions():
 
 
 def test_predicate_and_nested_body_accesses_promote_but_retained_headers_stay_source():
-    index = Binary("+", Reference(ITERATOR), integer(1))
+    index = Binary("+", Reference(ITERATOR), make_integer(1))
     access = ArrayAccess(INDICES, (index,))
     assignment = Assignment(
         ArrayAccess(A, (index,)), Reference(ITERATOR), LOCATION
     )
     conditional = If(
-        Binary(">", access, integer(0)),
+        Binary(">", access, make_integer(0)),
         Block((assignment,)),
         Block((assignment,)),
         LOCATION,
     )
     retained = Loop(J, access, access, Block((conditional,)), LOCATION, access)
-    addressing = address_plan(index)
+    addressing = make_address_plan(index)
     rendered = write_sequential_block(
         Block((retained,)), 0, [0], addressing=addressing
     )
@@ -178,25 +178,26 @@ def test_promoted_integer_intrinsics_and_grouping_have_signed_wide_types(
     compiler = shutil.which("g++")
     if compiler is None:
         pytest.skip("Native capability unavailable: g++")
+
     point = Reference(ITERATOR)
     loaded = ArrayAccess(INDICES, (point,))
     expressions = (
-        (Binary("/", Unary("-", point), integer(3)), -2),
-        (Binary("+", point, Unary("-", integer(-1))), 8),
-        (Binary("*", Binary("+", point, integer(1)), integer(2)), 16),
-        (IntrinsicCall("min", (integer(2), point), ScalarType.INTEGER), 2),
+        (Binary("/", Unary("-", point), make_integer(3)), -2),
+        (Binary("+", point, Unary("-", make_integer(-1))), 8),
+        (Binary("*", Binary("+", point, make_integer(1)), make_integer(2)), 16),
+        (IntrinsicCall("min", (make_integer(2), point), ScalarType.INTEGER), 2),
         (IntrinsicCall("max", (loaded, point), ScalarType.INTEGER), 7),
         (IntrinsicCall("abs", (Unary("-", point),), ScalarType.INTEGER), 7),
         (IntrinsicCall("min", (Size(A, 1), point), ScalarType.INTEGER), 4),
         (IntrinsicCall("min", (Reference(N), point), ScalarType.INTEGER), 5),
         (
             IntrinsicCall(
-                "min", (integer(INTEGER_MIN), point), ScalarType.INTEGER
+                "min", (make_integer(INTEGER_MIN), point), ScalarType.INTEGER
             ),
             INTEGER_MIN,
         ),
     )
-    addressing = address_plan(
+    addressing = make_address_plan(
         point, *(expression for expression, _ in expressions)
     )
     numeric = Path(__file__).parents[1] / "runtime" / "numeric.hpp"

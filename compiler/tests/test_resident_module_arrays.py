@@ -13,12 +13,12 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
 )
 from compiler.tests.resident_application_support import (
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_fortran,
 )
 
 pytestmark = pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 
@@ -110,9 +110,7 @@ def prepared(tmp_path_factory):
         ),
         follow=False,
     )
-    record = prepare(
-        project, directory / "prepared", fortran=required_fortran()
-    )
+    record = prepare(project, directory / "prepared", fortran=require_fortran())
     text = Path(record["sources"][0]["resident"]).read_text()
 
     # The procedures of the second module, where the calls are.
@@ -272,7 +270,7 @@ end module
     record = prepare(
         ResidentProject((source,), Selection(("walls::relax",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
 
     # The statement of the procedure itself, and the one of the procedure it
@@ -347,7 +345,7 @@ def test_a_short_module_array_that_nests_only_read_is_given_to_the_entry_as_its_
     prepared = prepare(
         ResidentProject((source,), Selection(("flow::step",), minimum_nests=2)),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
 
     # The array has no place on the device, so the condition on it in host code
@@ -477,7 +475,7 @@ def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blo
                 (directory / "fields.f90",), Selection(("fields::clear",))
             ),
             directory / "prepared",
-            fortran=required_fortran(),
+            fortran=require_fortran(),
         )
         summary = result["selection"]
         return summary, (directory / "prepared/sources/fields.f90").read_text()
@@ -557,7 +555,7 @@ def test_a_component_of_a_module_object_that_a_called_procedure_changes_is_hande
     prepare(
         ResidentProject((source,), Selection(("first::init", "second::step"))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     text = (tmp_path / "prepared/sources/objects.f90").read_text()
     step = text[text.index("subroutine step") :]

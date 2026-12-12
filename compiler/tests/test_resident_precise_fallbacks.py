@@ -17,12 +17,12 @@ import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_fortran,
 )
 
 pytestmark = pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 
@@ -83,7 +83,7 @@ def objects(tmp_path_factory):
             follow=False,
         ),
         directory / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     return prepared, (directory / "prepared/sources/objects.f90").read_text()
 
@@ -235,7 +235,7 @@ def test_a_field_is_named_as_the_procedure_names_its_array(tmp_path):
             follow=False,
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     text = (tmp_path / "prepared/sources/mover.f90").read_text()
 
@@ -259,7 +259,7 @@ def test_the_prepared_source_compiles(objects, tmp_path):
 
     prepared, text = objects
     runtime = Path(__file__).resolve().parents[1] / "runtime"
-    fortran = required_fortran()
+    fortran = require_fortran()
     units = [
         runtime / "scoped_memory.f90",
         runtime / "resident_domain.f90",

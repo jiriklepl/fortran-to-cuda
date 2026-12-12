@@ -3,6 +3,8 @@ The helpers that the source-to-source passes share: edits of lines, text of a
 line, and the model of a loop.
 """
 
+from textwrap import dedent
+
 import pytest
 from fparser.two.utils import walk
 
@@ -112,17 +114,24 @@ def test_edits_that_would_lose_one_another_are_refused():
 
 
 def test_statements_that_share_a_line_are_put_on_lines_of_their_own():
-    text = "  a = 1; b = 'x;y'   ! c; d\n  s = 'ab&\n  &c;d'; e = 1\n10 f = 2;\n  ! g = 1; h = 2\n  t = 'don''t; stop'\n"
-    assert separate_statements(text) == (
-        "  a = 1\n"
-        "  b = 'x;y'   ! c; d\n"
-        "  s = 'ab&\n"
-        "  &c;d'\n"
-        "  e = 1\n"
-        "10 f = 2\n"
-        "  ! g = 1; h = 2\n"
-        "  t = 'don''t; stop'\n"
-    )
+    text = dedent("""\
+          a = 1; b = 'x;y'   ! c; d
+          s = 'ab&
+          &c;d'; e = 1
+        10 f = 2;
+          ! g = 1; h = 2
+          t = 'don''t; stop'
+        """)
+    assert separate_statements(text) == dedent("""\
+          a = 1
+          b = 'x;y'   ! c; d
+          s = 'ab&
+          &c;d'
+          e = 1
+        10 f = 2
+          ! g = 1; h = 2
+          t = 'don''t; stop'
+        """)
     assert [shares_lines([line]) for line in text.splitlines()] == [
         True,
         False,
@@ -135,6 +144,7 @@ def test_statements_that_share_a_line_are_put_on_lines_of_their_own():
     # A character constant that goes on in the next line holds its semicolons
     # there too.
     assert not shares_lines(["  s = 'ab&\n", "  &c;d'\n"])
+
     assert separate_statements(
         separate_statements(text)
     ) == separate_statements(text)
@@ -253,7 +263,15 @@ def test_declarations_and_calls_of_a_procedure():
 def test_a_tree_is_shared_until_one_takes_it_for_itself():
     from compiler.frontend.syntax import parse_fortran, take_fortran_tree
 
-    text = "module shared_tree\ncontains\nsubroutine s(a)\nreal :: a\na = 1\nend subroutine\nend module\n"
+    text = dedent("""\
+        module shared_tree
+        contains
+        subroutine s(a)
+        real :: a
+        a = 1
+        end subroutine
+        end module
+        """)
     shared = parse_fortran(text)
     assert parse_fortran(text) is shared
 

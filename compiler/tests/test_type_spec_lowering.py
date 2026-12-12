@@ -32,7 +32,7 @@ from compiler.ir import (
     ScalarType,
     format_ir,
 )
-from compiler.tests.test_frontend import source_file
+from compiler.tests.test_frontend import write_source_file
 
 
 @dataclass(frozen=True)
@@ -74,7 +74,7 @@ class Row(NamedTuple):
     array_constructor: ScalarType | Rejected
 
 
-# `source_file` puts every test's routines in a module that declares
+# `write_source_file` puts every test's routines in a module that declares
 # `integer, parameter :: knd = kind(1.0d0)`.
 # `1.0d0` is a double precision literal, whose kind is 8,
 # so there `real(knd)` means `real(8)`.
@@ -342,7 +342,7 @@ def test_accepted_type_gives_expected_scalar_type(
     source = place.write_source(type_spec)
     assert (
         place.find_scalar_type(
-            lower_file(source_file(tmp_path, source.routines), "entry")
+            lower_file(write_source_file(tmp_path, source.routines), "entry")
         )
         is expected
     )
@@ -368,7 +368,7 @@ def test_rejected_type_raises_expected_message(
     tmp_path: Path, place: Place, type_spec: str, expected: Rejected
 ) -> None:
     source = place.write_source(type_spec)
-    path = source_file(tmp_path, source.routines)
+    path = write_source_file(tmp_path, source.routines)
     with pytest.raises(CompilationError) as failure:
         lower_file(path, "entry")
     assert failure.value.message == expected.message

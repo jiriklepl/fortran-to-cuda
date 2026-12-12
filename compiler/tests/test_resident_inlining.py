@@ -8,7 +8,7 @@ import pytest
 from compiler.resident.inlining import inline_calls
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.specialize import collect_integer_parameters
-from compiler.tests.resident_application_support import fortran_compiler
+from compiler.tests.resident_application_support import find_fortran_compiler
 
 SOURCE = """module halos
   implicit none
@@ -317,7 +317,7 @@ def test_an_argument_the_statements_change_is_not_substituted():
 
 
 def test_the_nests_of_inlined_calls_share_the_callers_entry(tmp_path):
-    fortran = fortran_compiler()
+    fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
     source = tmp_path / "halos.f90"
@@ -546,7 +546,7 @@ end module filters
 def test_a_filter_whose_line_procedure_takes_private_arrays_of_run_time_size_compiles_unasked(
     tmp_path,
 ):
-    fortran = fortran_compiler()
+    fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
     source = tmp_path / "filters.f90"

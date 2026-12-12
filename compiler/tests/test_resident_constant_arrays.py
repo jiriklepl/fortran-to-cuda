@@ -7,7 +7,7 @@ from pathlib import Path
 
 from compiler.resident.constant_arrays import fold_constant_arrays
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 
 MASKS = """module masks
 implicit none
@@ -52,12 +52,12 @@ end module
 """
 
 
-def folded(text, procedure="masks::smooth"):
+def fold(text, procedure="masks::smooth"):
     return fold_constant_arrays(text, [procedure])
 
 
 def test_reads_become_the_constant_and_what_made_the_array_goes():
-    text, records = folded(MASKS)
+    text, records = fold(MASKS)
     assert [
         (record["array"], record.get("constant")) for record in records
     ] == [("on", ".true."), ("use", "1")]
@@ -82,8 +82,8 @@ def test_reads_become_the_constant_and_what_made_the_array_goes():
 
 
 def test_the_folded_procedure_computes_what_the_original_did(tmp_path):
-    fortran = required_fortran()
-    text, _records = folded(MASKS)
+    fortran = require_fortran()
+    text, _records = fold(MASKS)
     (tmp_path / "masks.f90").write_text(MASKS)
     (tmp_path / "folded.f90").write_text(
         text.replace("module masks", "module folded")
@@ -130,7 +130,7 @@ end program
     assert "same" in result.stdout
 
 
-def changed(old, new):
+def change_masks(old, new):
     assert old in MASKS
     return MASKS.replace(old, new)
 
@@ -138,55 +138,57 @@ def changed(old, new):
 def test_an_array_stays_where_something_else_could_give_it_a_value_or_uses_it_whole():
     for text, array, reason in (
         (
-            changed("deallocate(use)\n", "call other(use)\ndeallocate(use)\n"),
+            change_masks(
+                "deallocate(use)\n", "call other(use)\ndeallocate(use)\n"
+            ),
             "use",
             "it is used by more than its elements",
         ),
         (
-            changed(
+            change_masks(
                 "allocate(on(n))\n", "allocate(on(n))\nprint *, size(on)\n"
             ),
             "on",
             "it is used by more than its elements",
         ),
         (
-            changed("and. on(j)) u", "and. all(on(j:j))) u"),
+            change_masks("and. on(j)) u", "and. all(on(j:j))) u"),
             "on",
             "it is read by sections",
         ),
         (
-            changed("and. on(j)) u", "and. taken(on(j))) u"),
+            change_masks("and. on(j)) u", "and. taken(on(j))) u"),
             "on",
             "it is an argument of a function",
         ),
         (
-            changed(
+            change_masks(
                 "allocate(use(0:m, 1:n))\n", "allocate(use(0:m, 1:n), stat=i)\n"
             ),
             "use",
             "a statement allocates it with other arrays, or with options",
         ),
         (
-            changed("allocate(on(n))\n", "allocate(on(extent(n)))\n"),
+            change_masks("allocate(on(n))\n", "allocate(on(extent(n)))\n"),
             "on",
             "its bounds call a function",
         ),
         (
-            changed("  on(j) = .true.\n", "  on(j) = .true.; i = 0\n"),
+            change_masks("  on(j) = .true.\n", "  on(j) = .true.; i = 0\n"),
             "on",
             "a statement that names it shares its lines, or has a label",
         ),
         # The loop that only fills the array would go, and the statement after
         # it reads where it stopped.
         (
-            changed(
+            change_masks(
                 "if (.not. open) then\n", "u(0, 1) = i\nif (.not. open) then\n"
             ),
             "use",
             "a loop that would go leaves i to a later statement",
         ),
     ):
-        result, records = folded(text)
+        result, records = fold(text)
         assert {
             record["array"]: record.get("reason") for record in records
         }.get(array) == reason, (array, records)
@@ -195,13 +197,13 @@ def test_an_array_stays_where_something_else_could_give_it_a_value_or_uses_it_wh
     # An array that is given two values, or values by sections, is none of them:
     # it has no record.
     for text in (
-        changed(
+        change_masks(
             "    use(i, j) = merge(1, 0, .TRUE.)\n",
             "    use(i, j) = merge(1, 0, .TRUE.)\n    use(0, j) = 2\n",
         ),
-        changed("  on(j) = .true.\n", "  on(j:j) = .true.\n"),
+        change_masks("  on(j) = .true.\n", "  on(j:j) = .true.\n"),
     ):
-        assert len(folded(text)[1]) == 1
+        assert len(fold(text)[1]) == 1
 
 
 def test_an_array_of_the_caller_or_of_another_kind_is_not_looked_at():
@@ -209,7 +211,7 @@ def test_an_array_of_the_caller_or_of_another_kind_is_not_looked_at():
         "integer, allocatable :: use(:, :), act(:, :)",
         "integer(8), allocatable :: use(:, :), act(:, :)",
     )
-    assert [record["array"] for record in folded(kept)[1]] == ["on"]
+    assert [record["array"] for record in fold(kept)[1]] == ["on"]
     text = """module m
 contains
 subroutine fill(a, n)
@@ -222,7 +224,7 @@ end do
 end subroutine
 end module
 """
-    assert folded(text, "m::fill") == (text, [])
+    assert fold(text, "m::fill") == (text, [])
 
 
 LINES = """module lines
@@ -266,7 +268,7 @@ def test_a_version_without_an_optional_argument_loses_the_mask_the_argument_woul
             (source,), Selection(("lines::smooth", "lines::twice"))
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert prepared["selection"]["rejected"] == []
     constant = [

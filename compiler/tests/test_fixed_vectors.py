@@ -1,5 +1,7 @@
 """Bounded vectors disappear into ordered scalar numerical IR."""
 
+from textwrap import dedent
+
 import pytest
 
 from compiler.analysis import build_execution_plan
@@ -93,7 +95,10 @@ def test_typed_constructor_converts_after_original_kind_arithmetic(tmp_path):
         source(
             tmp_path,
             "real(8),parameter::weights(3)=[real(8)::1._4/10._4,1._8/10._8,1]",
-            "do i=1,n\nb(i)=sum(weights*a(i))\nenddo",
+            dedent("""\
+                do i=1,n
+                b(i)=sum(weights*a(i))
+                enddo"""),
         ),
         "evaluate",
     )
@@ -255,7 +260,10 @@ def test_parameter_vector_readonly_helper_forwarding_preserves_rebased_bounds(
         source(
             tmp_path,
             "real(8),parameter::weights(-1:1)=[1.d0,2.d0,3.d0]",
-            "do i=1,n\nb(i)=weight(weights)*a(i)\nenddo",
+            dedent("""\
+                do i=1,n
+                b(i)=weight(weights)*a(i)
+                enddo"""),
             helpers="""contains
 pure function weight(g) result(value)
 real(8),intent(in)::g(0:2)
@@ -278,7 +286,11 @@ def test_real_vector_reductions_retain_environment_requirement(
         source(
             tmp_path,
             f"real({precision})::g(3)",
-            f"do i=1,n\ng=a(i:i+2)\nb(i)={expression}\nenddo",
+            dedent(f"""\
+                do i=1,n
+                g=a(i:i+2)
+                b(i)={expression}
+                enddo"""),
             precision=precision,
         ),
         "evaluate",
@@ -355,8 +367,20 @@ end function""",
 @pytest.mark.parametrize(
     ("work", "floating"),
     [
-        ("do k=1,m\nif (x(k)>0.0d0) value=value+1\nenddo", True),
-        ("do k=1,m\nvalue=value+k\nenddo", False),
+        (
+            dedent("""\
+                do k=1,m
+                if (x(k)>0.0d0) value=value+1
+                enddo"""),
+            True,
+        ),
+        (
+            dedent("""\
+                do k=1,m
+                value=value+k
+                enddo"""),
+            False,
+        ),
     ],
 )
 def test_integer_vector_helper_loops_carry_the_float_environment_of_their_bodies(
@@ -415,7 +439,10 @@ def test_real_two_operand_vectors_and_integer_varargs_remain_supported(
         source(
             tmp_path,
             "integer::g(3),h(3)",
-            f"g=[1,2,3]\nh={intrinsic}(g,g+1,g+2)\nb(1)=h(1)",
+            dedent(f"""\
+                g=[1,2,3]
+                h={intrinsic}(g,g+1,g+2)
+                b(1)=h(1)"""),
         ),
         "evaluate",
     )
@@ -576,8 +603,18 @@ enddo""",
     # A loop from a point to a bound has no such number of iterations, nor has
     # one around a variable that is no loop's.
     for body in (
-        "do i=2,n-1\ndo ii=i,n\nb(i)=b(i)+w(ii-i)*a(ii)\nenddo\nenddo",
-        "do i=2,n-1\ndo ii=origin-1,origin+1\nb(i)=b(i)+w(ii-origin)*a(ii)\nenddo\nenddo",
+        dedent("""\
+            do i=2,n-1
+            do ii=i,n
+            b(i)=b(i)+w(ii-i)*a(ii)
+            enddo
+            enddo"""),
+        dedent("""\
+            do i=2,n-1
+            do ii=origin-1,origin+1
+            b(i)=b(i)+w(ii-origin)*a(ii)
+            enddo
+            enddo"""),
     ):
         with pytest.raises(CompilationError, match="bounded constant ranges"):
             lower_file(source(tmp_path, weights, body), "evaluate")

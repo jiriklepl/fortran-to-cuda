@@ -14,7 +14,7 @@ from compiler.resident.editing import rename_in_lines
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import DIRECT, FINAL, SLOTS, lower_reductions
 from compiler.scopes.segments import parse_license, write_license_line
-from compiler.tests.resident_application_support import fortran_compiler
+from compiler.tests.resident_application_support import find_fortran_compiler
 
 SOURCE = """module measures
   implicit none
@@ -658,7 +658,7 @@ end module sums
 def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_what_compiled(
     tmp_path,
 ):
-    fortran = fortran_compiler()
+    fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
     source = tmp_path / "sums.f90"

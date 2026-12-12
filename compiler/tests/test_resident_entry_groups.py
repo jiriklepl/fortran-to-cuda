@@ -3,6 +3,7 @@ Resident extraction shares interfaces without crossing source control/effects.
 """
 
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 from fparser.two.utils import walk
@@ -17,6 +18,11 @@ from compiler.transforms.fusion import optimize_function
 
 
 def export(tmp_path, body):
+    """
+    Export the entries of `grouped::step`, whose statements are `body`.
+
+    Nothing of it may be rejected.
+    """
     source = tmp_path / "input.f90"
     source.write_text(
         """module grouped
@@ -44,8 +50,16 @@ end module
     return result
 
 
-FIRST = "do i=1,n\na(i)=a(i)+1\nenddo\n"
-SECOND = "do i=2,n\nb(i)=a(i-1)\nenddo\n"
+FIRST = """\
+do i=1,n
+a(i)=a(i)+1
+enddo
+"""
+SECOND = """\
+do i=2,n
+b(i)=a(i-1)
+enddo
+"""
 
 
 def test_adjacent_nests_share_entry_but_keep_cross_point_dependency(tmp_path):
@@ -58,7 +72,15 @@ def test_adjacent_nests_share_entry_but_keep_cross_point_dependency(tmp_path):
 
 
 def test_grouping_exposes_legal_same_coordinate_fusion(tmp_path):
-    result = export(tmp_path, FIRST + "do i=1,n\nb(i)=a(i)\nenddo\n")
+    result = export(
+        tmp_path,
+        FIRST
+        + dedent("""\
+            do i=1,n
+            b(i)=a(i)
+            enddo
+            """),
+    )
     (entry,) = result["entries"]
     function = lower_file(Path(entry["input_path"]), entry["entry"])
     _, plan = optimize_function(function)

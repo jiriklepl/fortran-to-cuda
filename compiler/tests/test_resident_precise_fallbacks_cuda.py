@@ -19,7 +19,7 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import cuda_toolchain
+from compiler.tests.resident_application_support import require_cuda_toolchain
 
 pytestmark = pytest.mark.cuda
 
@@ -135,7 +135,7 @@ CASES = {
 
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_host_code_between_entries_takes_what_it_touches(tmp_path, case):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     work, setup, report = CASES[case]
     module, source = tmp_path / "work.f90", tmp_path / "main.f90"
     module.write_text(work)

@@ -8,7 +8,7 @@ import pytest
 
 from compiler.resident.array_statements import lower_array_statements
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import fortran_compiler
+from compiler.tests.resident_application_support import find_fortran_compiler
 
 HEAD = """module work
   implicit none
@@ -28,7 +28,7 @@ end module
 """
 
 
-def lowered(statement):
+def lower_statement(statement):
     text, records = lower_array_statements(
         HEAD + "    " + statement + "\n" + TAIL, ["work::step"]
     )
@@ -39,7 +39,7 @@ def lowered(statement):
 
 
 def test_a_whole_array_statement_becomes_a_nest_over_the_assigned_array():
-    body, records = lowered("a = a + b * w")
+    body, records = lower_statement("a = a + b * w")
     assert records == [
         {
             "procedure": "work::step",
@@ -54,30 +54,34 @@ def test_a_whole_array_statement_becomes_a_nest_over_the_assigned_array():
     # One loop per dimension, the last outermost; the other array is read at the
     # same position of its own bounds.
     assert body == (
-        "    integer :: fort_arr1_1, fort_arr1_2\n"
-        "    do fort_arr1_2 = lbound(a,2), ubound(a,2)\n"
-        "      do fort_arr1_1 = lbound(a,1), ubound(a,1)\n"
-        "        a(fort_arr1_1, fort_arr1_2) = a(fort_arr1_1, fort_arr1_2) + b(fort_arr1_1 - (lbound(a,1)) + &\n"
-        "          (lbound(b,1)), fort_arr1_2 - (lbound(a,2)) + (lbound(b,2))) * w\n"
-        "      end do\n"
-        "    end do\n"
+        """\
+    integer :: fort_arr1_1, fort_arr1_2
+    do fort_arr1_2 = lbound(a,2), ubound(a,2)
+      do fort_arr1_1 = lbound(a,1), ubound(a,1)
+        a(fort_arr1_1, fort_arr1_2) = a(fort_arr1_1, fort_arr1_2) + b(fort_arr1_1 - (lbound(a,1)) + &
+          (lbound(b,1)), fort_arr1_2 - (lbound(a,2)) + (lbound(b,2))) * w
+      end do
+    end do
+"""
     )
 
 
 def test_sections_run_over_their_own_bounds_and_scalar_subscripts_stay():
-    body, _records = lowered(
+    body, _records = lower_statement(
         "a(2:n, j) = sqrt(b(1:n-1, j)) + a(2:n, j) - max(b(0, 0), w)"
     )
     assert body == (
-        "    integer :: fort_arr1_1\n"
-        "    do fort_arr1_1 = 2, n\n"
-        "      a(fort_arr1_1, j) = SQRT(b(fort_arr1_1 - (2) + (1), j)) + a(fort_arr1_1, j) - MAX(b(0, 0), w)\n"
-        "    end do\n"
+        """\
+    integer :: fort_arr1_1
+    do fort_arr1_1 = 2, n
+      a(fort_arr1_1, j) = SQRT(b(fort_arr1_1 - (2) + (1), j)) + a(fort_arr1_1, j) - MAX(b(0, 0), w)
+    end do
+"""
     )
 
     # A step is the loop's step; a section with another step is read at the
     # matching element.
-    body, _records = lowered("a(n:1:-1, 1) = b(1:2*n:2, 1)")
+    body, _records = lower_statement("a(n:1:-1, 1) = b(1:2*n:2, 1)")
     assert "do fort_arr1_1 = n, 1, - 1\n" in body
     assert (
         "a(fort_arr1_1, 1) = b((1) + ((fort_arr1_1 - (n)) / (- 1)) * (2), 1)\n"
@@ -85,38 +89,46 @@ def test_sections_run_over_their_own_bounds_and_scalar_subscripts_stay():
     )
 
     # A scalar on the right is assigned to every element.
-    body, _records = lowered("total = 0")
+    body, _records = lower_statement("total = 0")
     assert "do fort_arr1_2 = lbound(total,2), ubound(total,2)" in body
     assert "total(fort_arr1_1, fort_arr1_2) = 0\n" in body
 
 
 def test_a_one_line_if_keeps_its_condition_around_the_nest():
-    body, _records = lowered("if (w > 0) a(:, 1) = b(:, 1)")
+    body, _records = lower_statement("if (w > 0) a(:, 1) = b(:, 1)")
     assert body == (
-        "    integer :: fort_arr1_1\n"
-        "    if (w > 0) then\n"
-        "      do fort_arr1_1 = lbound(a,1), ubound(a,1)\n"
-        "        a(fort_arr1_1, 1) = b(fort_arr1_1 - (lbound(a,1)) + (lbound(b,1)), 1)\n"
-        "      end do\n"
-        "    end if\n"
+        """\
+    integer :: fort_arr1_1
+    if (w > 0) then
+      do fort_arr1_1 = lbound(a,1), ubound(a,1)
+        a(fort_arr1_1, 1) = b(fort_arr1_1 - (lbound(a,1)) + (lbound(b,1)), 1)
+      end do
+    end if
+"""
     )
 
 
 def test_a_where_statement_asks_its_mask_of_each_element():
-    body, records = lowered("where (b(1:2, :) > w) a(3:4, :) = 2 * a(3:4, :)")
+    body, records = lower_statement(
+        "where (b(1:2, :) > w) a(3:4, :) = 2 * a(3:4, :)"
+    )
     assert records[0]["arrays"] == ["a", "b"]
     assert body == (
-        "    integer :: fort_arr1_1, fort_arr1_2\n"
-        "    do fort_arr1_2 = lbound(a,2), ubound(a,2)\n"
-        "      do fort_arr1_1 = 3, 4\n"
-        "        if (b(fort_arr1_1 - (3) + (1), fort_arr1_2 - (lbound(a,2)) + (lbound(b,2))) > w) a(fort_arr1_1, &\n"
-        "          fort_arr1_2) = 2 * a(fort_arr1_1, fort_arr1_2)\n"
-        "      end do\n"
-        "    end do\n"
+        """\
+    integer :: fort_arr1_1, fort_arr1_2
+    do fort_arr1_2 = lbound(a,2), ubound(a,2)
+      do fort_arr1_1 = 3, 4
+        if (b(fort_arr1_1 - (3) + (1), fort_arr1_2 - (lbound(a,2)) + (lbound(b,2))) > w) a(fort_arr1_1, &
+          fort_arr1_2) = 2 * a(fort_arr1_1, fort_arr1_2)
+      end do
+    end do
+"""
     )
 
     # An allocatable array keeps its shape under a mask: none is given anew.
-    assert lowered("where (total > 0) total = other")[1][0].get("lowered")
+    assert lower_statement("where (total > 0) total = other")[1][0].get(
+        "lowered"
+    )
 
 
 @pytest.mark.parametrize(
@@ -163,7 +175,7 @@ def test_a_where_statement_asks_its_mask_of_each_element():
 def test_a_statement_that_a_nest_would_not_repeat_exactly_stays(
     statement, reason
 ):
-    body, records = lowered(statement)
+    body, records = lower_statement(statement)
     assert body == "    " + statement + "\n"
     assert records == [
         {"procedure": "work::step", "line": 13, "reason": reason}
@@ -174,7 +186,7 @@ def test_a_copy_between_sections_of_one_array_is_a_nest_where_they_share_no_elem
     # The layers at one side of a field, copied to the ghost layers at the
     # other: the statement reads all of them first, and a nest reads what it has
     # not assigned as long as the two sections are apart.
-    body, records = lowered("a(1:2, j:n) = a(n-1:n, j:n) * w")
+    body, records = lower_statement("a(1:2, j:n) = a(n-1:n, j:n) * w")
     assert records == [
         {
             "procedure": "work::step",
@@ -186,27 +198,29 @@ def test_a_copy_between_sections_of_one_array_is_a_nest_where_they_share_no_elem
         }
     ]
     assert body == (
-        "    integer :: fort_arr1_1, fort_arr1_2, fort_arr1_apart\n"
-        "    fort_arr1_apart = 0\n"
-        "    if (((2) < (n - 1) .or. (n) < (1))) fort_arr1_apart = 1\n"
-        "    if (fort_arr1_apart == 1) then\n"
-        "      do fort_arr1_2 = j, n\n"
-        "        do fort_arr1_1 = 1, 2\n"
-        "          a(fort_arr1_1, fort_arr1_2) = a(fort_arr1_1 - (1) + (n - 1), fort_arr1_2) * w\n"
-        "        end do\n"
-        "      end do\n"
-        "    else\n"
-        "      a(1:2, j:n) = a(n-1:n, j:n) * w\n"
-        "    end if\n"
+        """\
+    integer :: fort_arr1_1, fort_arr1_2, fort_arr1_apart
+    fort_arr1_apart = 0
+    if (((2) < (n - 1) .or. (n) < (1))) fort_arr1_apart = 1
+    if (fort_arr1_apart == 1) then
+      do fort_arr1_2 = j, n
+        do fort_arr1_1 = 1, 2
+          a(fort_arr1_1, fort_arr1_2) = a(fort_arr1_1 - (1) + (n - 1), fort_arr1_2) * w
+        end do
+      end do
+    else
+      a(1:2, j:n) = a(n-1:n, j:n) * w
+    end if
+"""
     )
 
     # Each section that is read has to be apart; one at another place of a
     # dimension is, where the places differ.
-    body, _records = lowered("a(:, 1) = a(:, n) + a(:, j)")
+    body, _records = lower_statement("a(:, 1) = a(:, n) + a(:, j)")
     assert "    if ((1 /= n) .and. (1 /= j)) fort_arr1_apart = 1\n" in body
 
     # Without a bound the section runs to the array's.
-    body, _records = lowered("a(:2, 1) = a(n:, 1)")
+    body, _records = lower_statement("a(:2, 1) = a(n:, 1)")
     assert (
         "    if (((2) < (n) .or. ubound(a,1) < lbound(a,1))) fort_arr1_apart = 1\n"
         in body
@@ -216,7 +230,7 @@ def test_a_copy_between_sections_of_one_array_is_a_nest_where_they_share_no_elem
 def test_such_a_copy_gives_what_the_statement_gives_where_the_sections_overlap_too(
     tmp_path,
 ):
-    fortran = fortran_compiler()
+    fortran = find_fortran_compiler()
     main = """program main
   use work
   implicit none
@@ -287,7 +301,7 @@ def test_an_allocatable_array_assigned_as_a_whole_is_a_nest_where_it_has_the_sha
     # side, allocated anew where it has another or none.
     # The nest runs where it is allocated with that shape; the statement as it
     # stands elsewhere.
-    body, records = lowered("total = other * w")
+    body, records = lower_statement("total = other * w")
     assert records == [
         {
             "procedure": "work::step",
@@ -299,26 +313,28 @@ def test_an_allocatable_array_assigned_as_a_whole_is_a_nest_where_it_has_the_sha
         }
     ]
     assert body == (
-        "    integer :: fort_arr1_1, fort_arr1_2, fort_arr1_fit\n"
-        "    fort_arr1_fit = 0\n"
-        "    if (allocated(total)) then\n"
-        "      if (size(total,1) == size(other,1) .and. size(total,2) == size(other,2)) fort_arr1_fit = 1\n"
-        "    end if\n"
-        "    if (fort_arr1_fit == 1) then\n"
-        "      do fort_arr1_2 = lbound(total,2), ubound(total,2)\n"
-        "        do fort_arr1_1 = lbound(total,1), ubound(total,1)\n"
-        "          total(fort_arr1_1, fort_arr1_2) = other(fort_arr1_1 - (lbound(total,1)) + (lbound(other,1)), &\n"
-        "            fort_arr1_2 - (lbound(total,2)) + (lbound(other,2))) * w\n"
-        "        end do\n"
-        "      end do\n"
-        "    else\n"
-        "      total = other * w\n"
-        "    end if\n"
+        """\
+    integer :: fort_arr1_1, fort_arr1_2, fort_arr1_fit
+    fort_arr1_fit = 0
+    if (allocated(total)) then
+      if (size(total,1) == size(other,1) .and. size(total,2) == size(other,2)) fort_arr1_fit = 1
+    end if
+    if (fort_arr1_fit == 1) then
+      do fort_arr1_2 = lbound(total,2), ubound(total,2)
+        do fort_arr1_1 = lbound(total,1), ubound(total,1)
+          total(fort_arr1_1, fort_arr1_2) = other(fort_arr1_1 - (lbound(total,1)) + (lbound(other,1)), &
+            fort_arr1_2 - (lbound(total,2)) + (lbound(other,2))) * w
+        end do
+      end do
+    else
+      total = other * w
+    end if
+"""
     )
 
     # A section has the extents its bounds give, and a one-line IF holds the
     # whole of it.
-    body, records = lowered("if (w > 0) total = b(1:n, :)")
+    body, records = lower_statement("if (w > 0) total = b(1:n, :)")
     assert (
         "      if (size(total,1) == max(0, (n) - (1) + 1) .and. size(total,2) == size(b,2)) fort_arr1_fit = 1\n"
         in body
@@ -326,15 +342,21 @@ def test_an_allocatable_array_assigned_as_a_whole_is_a_nest_where_it_has_the_sha
     assert body.startswith(
         "    integer :: fort_arr1_1, fort_arr1_2, fort_arr1_fit\n    if (w > 0) then\n"
     )
-    assert body.endswith(
-        "    else\n        total = b(1 : n, :)\n      end if\n    end if\n"
-    )
+    assert body.endswith("""\
+    else
+        total = b(1 : n, :)
+      end if
+    end if
+""")
 
     # Under a mask, or with itself on the right as a whole, the array keeps its
     # shape: no question is asked.
-    assert "fort_arr1_fit" not in lowered("where (total > 0) total = other")[0]
-    assert "fort_arr1_fit" not in lowered("total = total + other")[0]
-    assert "fort_arr1_fit" not in lowered("total = 0")[0]
+    assert (
+        "fort_arr1_fit"
+        not in lower_statement("where (total > 0) total = other")[0]
+    )
+    assert "fort_arr1_fit" not in lower_statement("total = total + other")[0]
+    assert "fort_arr1_fit" not in lower_statement("total = 0")[0]
 
     # Where the statement runs only while the array is not allocated, it
     # allocates it every time: it stays.
@@ -343,7 +365,7 @@ def test_an_allocatable_array_assigned_as_a_whole_is_a_nest_where_it_has_the_sha
         "if (.not. (allocated(total) .or. w > 0)) then\n      total = b(1:n, :)\n    end if",
         "if (w > 0) then\n    else if (.not. allocated(total)) then\n      total = other\n    end if",
     ):
-        body, records = lowered(statement)
+        body, records = lower_statement(statement)
         assert body == "    " + statement + "\n"
         assert [record["reason"] for record in records] == [
             "it may give total a new shape"
@@ -351,7 +373,8 @@ def test_an_allocatable_array_assigned_as_a_whole_is_a_nest_where_it_has_the_sha
 
 
 def test_working_storage_of_the_procedure_is_not_looked_at():
-    # A small local array belongs to the host statements around it.
+    # A small array that the procedure declares for itself belongs to the host
+    # statements around it.
     source = (
         HEAD.replace(
             "    integer :: j\n", "    integer :: j\n    real(8) :: flux(6)\n"
@@ -376,7 +399,12 @@ def test_a_name_from_another_module_is_looked_up_where_it_is_declared():
   real(8) :: weight
 end module
 """
-    sizes = "module sizes\n  integer :: n\n  real(8) :: other(4)\nend module\n"
+    sizes = """\
+module sizes
+  integer :: n
+  real(8) :: other(4)
+end module
+"""
     source = """module work
   use store
 contains
@@ -455,7 +483,13 @@ def test_other_statements_and_other_procedures_are_left_alone():
     # end's), a field of a type.
     source = (
         HEAD
-        + "    j = 1\n    a(1, 1) = w\n    do j = 1, n\n      a(:, j) = b(:, j)\n    end do\n"
+        + """\
+    j = 1
+    a(1, 1) = w
+    do j = 1, n
+      a(:, j) = b(:, j)
+    end do
+"""
         + TAIL
     )
     assert lower_array_statements(source, ["work::step"]) == (source, [])
@@ -492,7 +526,7 @@ end module
 def test_an_assignment_that_may_allocate_its_array_anew_is_an_entry_where_the_shape_holds(
     tmp_path,
 ):
-    fortran = fortran_compiler()
+    fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
     source = tmp_path / "masked.f90"

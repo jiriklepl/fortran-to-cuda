@@ -14,8 +14,8 @@ from compiler.frontend import lower_file
 from compiler.ir import CompilationError, IntrinsicCall, ScalarType, walk_expr
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_fortran,
 )
 
 ENTRY = """module bits
@@ -34,8 +34,13 @@ end module
 """
 
 
-def call_in(tmp_path, statement):
-    """The intrinsic call that the one statement of an entry lowers to."""
+def find_intrinsic_call(tmp_path, statement):
+    """
+    Find the intrinsic call that the one statement of an entry lowers to.
+
+    For `a(1) = merge(1, 0, btest(n, m))` it is the call of `btest`: a MERGE
+    around the call is passed over.
+    """
     source = tmp_path / "bits.f90"
     source.write_text(ENTRY.format(statement=statement))
     (assignment,) = lower_file(source, "entry").body.statements
@@ -66,7 +71,7 @@ def call_in(tmp_path, statement):
 def test_bit_intrinsics_and_hypot_lower_to_calls_of_their_result_type(
     tmp_path, statement, name, dtype
 ):
-    call = call_in(tmp_path, statement)
+    call = find_intrinsic_call(tmp_path, statement)
     assert (call.name, call.dtype) == (name, dtype)
 
 
@@ -130,7 +135,9 @@ def test_the_bits_are_the_runtime_helpers_and_hypot_is_the_math_library_s(
 ):
     # HYPOT is the library's hypot, which does not overflow where the squares of
     # the arguments would.
-    assert render_expression(call_in(tmp_path, statement)) == rendered
+    assert (
+        render_expression(find_intrinsic_call(tmp_path, statement)) == rendered
+    )
 
 
 BITS_CPP = """#include <cstdio>
@@ -170,9 +177,10 @@ end program
 def test_the_runtime_bits_are_gnu_fortran_s_also_beyond_the_allowed_positions(
     tmp_path,
 ):
-    compiler, fortran = shutil.which("g++"), fortran_compiler()
+    compiler, fortran = shutil.which("g++"), find_fortran_compiler()
     if compiler is None or fortran is None:
         pytest.skip("Native capability unavailable: g++ and gfortran")
+
     numeric = (
         Path(__file__).parents[1] / "runtime" / "numeric.hpp"
     ).read_text()
@@ -356,7 +364,7 @@ def test_the_nests_of_elmm_s_filter_eligibility_become_entries(tmp_path):
     prepared = prepare(
         ResidentProject((source,), selection),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     entries = [
         (Path(entry) / "shared_entry.cu").read_text()

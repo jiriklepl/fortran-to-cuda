@@ -5,7 +5,7 @@ is not there.
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_absent_support import HEAT, PROCEDURES
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 
 
 def test_an_array_without_an_element_that_nests_read_under_conditions_gets_a_stand_in(
@@ -16,7 +16,7 @@ def test_an_array_without_an_element_that_nests_read_under_conditions_gets_a_sta
     prepared = prepare(
         ResidentProject((module,), Selection(PROCEDURES)),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert prepared["selection"]["rejected"] == []
     text = (tmp_path / "prepared/sources/heat.f90").read_text()
@@ -25,13 +25,18 @@ def test_an_array_without_an_element_that_nests_read_under_conditions_gets_a_sta
         for name in ("step", "spread", "add")
     )
 
-    # The dummy is there, with or without elements.
+    # The dummy argument is there, with or without elements.
     # Without, the entry is handed one element of the block's.
     assert (
-        "        if (size(t) > 0) then\n          fort_low_t = lbound(t)\n"
-        "          fort_handle_t=resident%bind_real64(t,lbound(t),.true., &\n"
-        "          origin='heat::step::t',tolerant=.true.)\n        else\n          fort_low_t = 1\n"
-        "          fort_handle_t=resident%bind_real64(fort_none_t,fort_low_t,.true., &\n"
+        """\
+        if (size(t) > 0) then
+          fort_low_t = lbound(t)
+          fort_handle_t=resident%bind_real64(t,lbound(t),.true., &
+          origin='heat::step::t',tolerant=.true.)
+        else
+          fort_low_t = 1
+          fort_handle_t=resident%bind_real64(fort_none_t,fort_low_t,.true., &
+"""
     ) in step
     assert (
         "      real(c_double), save, target :: fort_none_t(1,1) = 0\n" in step
@@ -40,9 +45,12 @@ def test_an_array_without_an_element_that_nests_read_under_conditions_gets_a_sta
     # An allocatable array is asked first whether it is allocated.
     for name in ("extra", "absent"):
         assert (
-            f"        fort_some_{name} = allocated({name})\n"
-            f"        if (fort_some_{name}) fort_some_{name} = size({name}) > 0\n"
-            f"        if (fort_some_{name}) then\n          fort_low_{name} = lbound({name})\n"
+            f"""\
+        fort_some_{name} = allocated({name})
+        if (fort_some_{name}) fort_some_{name} = size({name}) > 0
+        if (fort_some_{name}) then
+          fort_low_{name} = lbound({name})
+"""
         ) in step
 
     # The arrays that the nests name wherever they run are bound as they are.

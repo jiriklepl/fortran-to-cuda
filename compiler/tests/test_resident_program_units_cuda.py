@@ -12,16 +12,18 @@ from compiler.resident.build import build
 from compiler.resident.project import prepare
 from compiler.tests.resident_application_support import (
     RELAX,
-    cuda_toolchain,
-    relax_project,
+    make_relax_project,
+    require_cuda_toolchain,
 )
 
 pytestmark = pytest.mark.cuda
 
 
 def test_the_time_loop_of_a_main_program_runs_its_nests_on_the_device(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
-    prepared = prepare(relax_project(), tmp_path / "prepared", fortran=fortran)
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
+    prepared = prepare(
+        make_relax_project(), tmp_path / "prepared", fortran=fortran
+    )
     binaries = build(
         prepared,
         tmp_path / "built",

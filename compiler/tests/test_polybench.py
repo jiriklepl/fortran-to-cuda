@@ -14,14 +14,15 @@ import subprocess
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
 from compiler.resident.application import build, load, prepare
 from compiler.tests.resident_application_support import (
-    cuda_toolchain,
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_cuda_toolchain,
+    require_fortran,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,39 +32,50 @@ _SPEC = importlib.util.spec_from_file_location(
 describe = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(describe)
 
-# What the compiler takes of each kernel: entries, the source nests they cover,
-# and the loops it leaves to the host.
+
+class Coverage(NamedTuple):
+    """What the compiler takes of the kernel of one benchmark."""
+
+    entries: int
+
+    # The loop nests of the source that the entries cover.
+    nests: int
+
+    # The loops that the compiler leaves to the host.
+    rejected: int
+
+
 COVERAGE = {
-    "2mm": (1, 2, 0),
-    "3mm": (1, 3, 0),
-    "adi": (1, 6, 0),
-    "atax": (1, 2, 0),
-    "bicg": (1, 2, 0),
-    "cholesky": (1, 1, 1),
-    "correlation": (1, 4, 0),
-    "covariance": (1, 3, 0),
-    "doitgen": (1, 1, 0),
-    "durbin": (2, 2, 1),
-    "dynprog": (1, 1, 1),
-    "fdtd-2d": (1, 4, 0),
-    "fdtd-apml": (1, 1, 0),
-    "floyd-warshall": (1, 1, 0),
-    "gemm": (1, 1, 0),
-    "gemver": (1, 4, 0),
-    "gesummv": (1, 1, 0),
-    "gramschmidt": (1, 2, 1),
-    "jacobi-1d-imper": (1, 2, 0),
-    "jacobi-2d-imper": (1, 2, 0),
-    "lu": (1, 2, 0),
-    "ludcmp": (1, 2, 2),
-    "mvt": (1, 2, 0),
-    "reg_detect": (4, 4, 0),
-    "seidel-2d": (0, 0, 1),
-    "symm": (1, 1, 0),
-    "syr2k": (1, 2, 0),
-    "syrk": (1, 2, 0),
-    "trisolv": (0, 0, 1),
-    "trmm": (0, 0, 1),
+    "2mm": Coverage(1, 2, 0),
+    "3mm": Coverage(1, 3, 0),
+    "adi": Coverage(1, 6, 0),
+    "atax": Coverage(1, 2, 0),
+    "bicg": Coverage(1, 2, 0),
+    "cholesky": Coverage(1, 1, 1),
+    "correlation": Coverage(1, 4, 0),
+    "covariance": Coverage(1, 3, 0),
+    "doitgen": Coverage(1, 1, 0),
+    "durbin": Coverage(2, 2, 1),
+    "dynprog": Coverage(1, 1, 1),
+    "fdtd-2d": Coverage(1, 4, 0),
+    "fdtd-apml": Coverage(1, 1, 0),
+    "floyd-warshall": Coverage(1, 1, 0),
+    "gemm": Coverage(1, 1, 0),
+    "gemver": Coverage(1, 4, 0),
+    "gesummv": Coverage(1, 1, 0),
+    "gramschmidt": Coverage(1, 2, 1),
+    "jacobi-1d-imper": Coverage(1, 2, 0),
+    "jacobi-2d-imper": Coverage(1, 2, 0),
+    "lu": Coverage(1, 2, 0),
+    "ludcmp": Coverage(1, 2, 2),
+    "mvt": Coverage(1, 2, 0),
+    "reg_detect": Coverage(4, 4, 0),
+    "seidel-2d": Coverage(0, 0, 1),
+    "symm": Coverage(1, 1, 0),
+    "syr2k": Coverage(1, 2, 0),
+    "syrk": Coverage(1, 2, 0),
+    "trisolv": Coverage(0, 0, 1),
+    "trmm": Coverage(0, 0, 1),
 }
 
 # The benchmarks whose GPU build launches kernels at the size the tests run.
@@ -95,6 +107,7 @@ ON_DEVICE = {
     "syr2k",
     "syrk",
 }
+
 SIZE = "mini"
 
 
@@ -130,7 +143,7 @@ def test_the_suite_has_the_benchmarks_the_tests_expect(descriptions):
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 @pytest.mark.parametrize("name", sorted(COVERAGE))
@@ -142,7 +155,7 @@ def test_every_benchmark_prepares_what_the_compiler_takes_of_its_kernel(
         {"polybench": archive},
         tmp_path / "build",
         variant=SIZE,
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = json.loads(
         (tmp_path / "build/resident/prepared.json").read_text()
@@ -159,7 +172,7 @@ def test_every_benchmark_prepares_what_the_compiler_takes_of_its_kernel(
 def test_every_benchmark_prints_its_native_checksums_from_the_device(
     name, archive, descriptions, tmp_path
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     application = load(descriptions[name])
     given = {"polybench": archive}
     prepared = prepare(

@@ -6,13 +6,13 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_reductions
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.resident_application_support import (
-    fortran_compiler,
-    relax_project,
-    required_fortran,
+    find_fortran_compiler,
+    make_relax_project,
+    require_fortran,
 )
 
 pytestmark = pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 
@@ -42,7 +42,7 @@ end subroutine
         (source,), Selection(("$external::relax",), minimum_nests=4)
     )
     prepared = prepare(
-        project, tmp_path / "prepared", fortran=required_fortran()
+        project, tmp_path / "prepared", fortran=require_fortran()
     )
 
     # The stencil, and the three nests of the sum; the directives are gone as in
@@ -100,7 +100,7 @@ end subroutine
 
 def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
     prepared = prepare(
-        relax_project(), tmp_path / "prepared", fortran=required_fortran()
+        make_relax_project(), tmp_path / "prepared", fortran=require_fortran()
     )
 
     # Three initial assignments in one entry, the sweep, the three nests of each

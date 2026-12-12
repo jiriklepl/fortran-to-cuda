@@ -4,6 +4,7 @@ recomputes the variables.
 """
 
 from hashlib import sha256
+from textwrap import dedent
 
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.scopes.resident_splice import splice_resident_entries
@@ -24,6 +25,11 @@ end module
 
 
 def export(tmp_path, body):
+    """
+    Export the entries of `halo::faces`, whose statements are `body`.
+
+    Return the source file and the record of the export.
+    """
     source = tmp_path / "halo.f90"
     source.write_text(HEAD + body + TAIL)
     return source, export_resident_entries(
@@ -159,10 +165,24 @@ def test_a_value_the_statements_compute_cannot_be_recomputed(tmp_path):
     for number, body in enumerate(
         (
             # The last iteration's value of an ordinary scalar.
-            "do k = 1, m\n  t = a(1,1,k)\n  a(0,1,k) = t\nend do\nlast = int(t)\n",
+            dedent("""\
+                do k = 1, m
+                  t = a(1,1,k)
+                  a(0,1,k) = t
+                end do
+                last = int(t)
+                """),
             # A loop that runs only when the statements say so.
-            "do k = 1, m\n  if (a(1,1,k) > 0) then\n    do j = 1, n\n      a(0,j,k) = a(n,j,k)\n    end do\n  end if\n"
-            "end do\nlast = j\n",
+            dedent("""\
+                do k = 1, m
+                  if (a(1,1,k) > 0) then
+                    do j = 1, n
+                      a(0,j,k) = a(n,j,k)
+                    end do
+                  end if
+                end do
+                last = j
+                """),
         )
     ):
         directory = tmp_path / str(number)
@@ -213,8 +233,14 @@ last = j + k
     assert active.split("call resident_require(fort_device_run(", 1)[1].split(
         "))\n", 1
     )[1] == (
-        "        do k = 1, m\n          do j = 1, n\n          end do\n        end do\n"
+        """\
+        do k = 1, m
+          do j = 1, n
+          end do
+        end do
+"""
     )
+
     assert "a(0,j,k) = a(n,j,k)" in native
     assert "last = j + k" in native.split("end block", 1)[1]
 

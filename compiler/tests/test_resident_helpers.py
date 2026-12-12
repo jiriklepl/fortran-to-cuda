@@ -5,18 +5,19 @@ and are inlined into it.
 
 import subprocess
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
 from compiler.resident.helpers import prepare_helpers, prepare_helpers_across
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_fortran,
 )
 
 pytestmark = pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 
@@ -225,7 +226,7 @@ def test_a_point_loop_that_calls_them_is_an_entry(tmp_path):
             (source,), Selection(("walls::viscs",), minimum_nests=1)
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -259,7 +260,7 @@ def test_a_procedure_that_changes_a_module_variable_is_not_inlined(tmp_path):
     prepared = prepare(
         ResidentProject((source,), Selection(("walls::viscs",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     (rejection,) = prepared["selection"]["rejected"]
     assert (
@@ -370,8 +371,14 @@ def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end
     # the comment stays.
     skipping = text[text.index("do i = 2") : text.index("end subroutine")]
     assert skipping == (
-        "do i = 2, size(a) - 1\n  ! inactive points keep their values\n"
-        "  if (.not. (.NOT. act(i))) then\n  a(i) = 2 * a(i)\n  end if\nend do\n"
+        dedent("""\
+            do i = 2, size(a) - 1
+              ! inactive points keep their values
+              if (.not. (.NOT. act(i))) then
+              a(i) = 2 * a(i)
+              end if
+            end do
+            """)
     )
 
     # An EXIT clears the flag that guards the body; one that ends a branch also
@@ -389,7 +396,14 @@ def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end
         < newton.index("fort_on_1 = .true.")
         < newton.index("fort_on_1 = .false.; fort_go_1 = .false.")
         < newton.index("if (fort_on_1) then")
-        < newton.index("z = z_new\n  end if\n  end if\n  end if\nend do")
+        < newton.index(
+            dedent("""\
+                z = z_new
+                  end if
+                  end if
+                  end if
+                end do""")
+        )
     )
     assert "  logical :: fort_go_1\n  logical :: fort_on_1\n" in newton
 
@@ -431,8 +445,17 @@ def test_a_line_of_a_loop_that_cycle_leaves_is_written_once():
     text, records = prepare_helpers(SHARED, ["m::count"])
     assert records == [{"procedure": "m::count", "left": 8}]
     assert text[text.index("do k") : text.index("end subroutine")] == (
-        "do k = 1, n  ! the planes\n  c = c + 1  ! all of them\n  c = c + 1; a(1,k) = 0  ! twice\n"
-        "  if (.not. (k > 3)) then\n  do i = 2, n\n    a(i,k) = 1  ! set\n  end do  ! i\n  end if\nend do  ! k\n"
+        dedent("""\
+            do k = 1, n  ! the planes
+              c = c + 1  ! all of them
+              c = c + 1; a(1,k) = 0  ! twice
+              if (.not. (k > 3)) then
+              do i = 2, n
+                a(i,k) = 1  ! set
+              end do  ! i
+              end if
+            end do  ! k
+            """)
     )
 
     # A CYCLE that shares its line with another statement stays, and the loop
@@ -454,7 +477,7 @@ def test_a_point_loop_that_skips_points_and_iterates_a_counted_loop_is_an_entry(
             (source,), Selection(("walls::viscs",), minimum_nests=1)
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -490,12 +513,20 @@ def test_a_point_loop_that_skips_points_and_iterates_a_counted_loop_is_an_entry(
 VECTORS = (
     WALLS.replace(
         "  real(knd) :: distx, disty, distz, ustar\n",
-        "  real(knd) :: distx, disty, distz, ustar\n  real(knd) :: mean(3) = 0\n  logical :: seen = .false.\n",
+        """\
+  real(knd) :: distx, disty, distz, ustar
+  real(knd) :: mean(3) = 0
+  logical :: seen = .false.
+""",
     )
     .replace(
         "  vel = [u(xi), 0.5_knd * u(xi), 0._knd]\n",
-        "  vel = [u(xi), 0.5_knd * u(xi), 0._knd]\n  call relax(points(i)%mean, points(i)%seen, vel)\n"
-        "  if (points(i)%seen) vel = points(i)%mean\n  if (vel(1) > 1.45_knd) points(i)%seen = .false.\n",
+        """\
+  vel = [u(xi), 0.5_knd * u(xi), 0._knd]
+  call relax(points(i)%mean, points(i)%seen, vel)
+  if (points(i)%seen) vel = points(i)%mean
+  if (vel(1) > 1.45_knd) points(i)%seen = .false.
+""",
     )
     .replace("  visc(i) = wall\n", "  visc(i) = wall + points(i)%mean(2)\n")
     .replace(
@@ -533,7 +564,7 @@ def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_proc
             (source,), Selection(("walls::viscs",), minimum_nests=1)
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -546,11 +577,13 @@ def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_proc
     # The field is bound with the number of values each point holds, and its own
     # lower bound comes first.
     assert (
-        "bind_field(c_loc(points(lbound(points,1))%mean), &\n"
-        "          int(storage_size(points)/8,c_size_t),size(points,kind=c_size_t),FORT_SCOPE_REAL64, &\n"
-        "          .true.,origin='walls::viscs::points%mean', &\n"
-        "          extent=size(points(lbound(points,1))%mean,kind=c_size_t))"
-    ) in text
+        dedent("""\
+            bind_field(c_loc(points(lbound(points,1))%mean), &
+                      int(storage_size(points)/8,c_size_t),size(points,kind=c_size_t),FORT_SCOPE_REAL64, &
+                      .true.,origin='walls::viscs::points%mean', &
+                      extent=size(points(lbound(points,1))%mean,kind=c_size_t))""")
+        in text
+    )
     assert "lbound(points(lbound(points,1))%mean,1)" in text
     entry = Path(prepared["entries"][0]).parent.parent / "extracted"
     region = next(entry.glob("*.f90")).read_text()
@@ -587,7 +620,7 @@ def test_a_flag_stands_for_a_logical_field_that_a_call_hands_with_the_dummys_key
             (source,), Selection(("walls::viscs",), minimum_nests=1)
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -652,9 +685,16 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
     # In the order of the array's elements; a scalar on the right side is the
     # same for each.
     assert (
-        "  g(1, 1) = a(i)\n  g(2, 1) = a(i)\n  g(1, 2) = a(i)\n  g(2, 2) = a(i)\n"
-        "  h(1, 1) = 2 * g(1, 1) + 1\n  h(2, 1) = 2 * g(2, 1) + 1\n"
-    ) in model
+        """\
+  g(1, 1) = a(i)
+  g(2, 1) = a(i)
+  g(1, 2) = a(i)
+  g(2, 2) = a(i)
+  h(1, 1) = 2 * g(1, 1) + 1
+  h(2, 1) = 2 * g(2, 1) + 1
+"""
+        in model
+    )
 
     # Outside loops, an array assignment of a selected procedure becomes a loop
     # nest elsewhere.
@@ -664,7 +704,14 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
 
     # A vector, an element of the array itself and a function of whole arrays
     # stay as they are.
-    assert "v = gr(:,1)\ngr = gr * gr(1,1)\ngr = matmul(gr, gr)\n" in sigmas
+    assert (
+        dedent("""\
+            v = gr(:,1)
+            gr = gr * gr(1,1)
+            gr = matmul(gr, gr)
+            """)
+        in sigmas
+    )
 
     # The kind a value is converted to is a constant wherever it is declared,
     # such as in the module; a variable from there could be an array.
@@ -692,7 +739,7 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
     prepared = prepare(
         ResidentProject((source,), Selection(("sgs::model",), minimum_nests=1)),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -916,7 +963,7 @@ def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or
             (source,), Selection(("rough::step",), minimum_nests=1)
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = prepared["selection"]
 
@@ -1176,7 +1223,7 @@ def test_an_elemental_function_that_a_nest_calls_with_scalars_is_inlined(
     result = prepare(
         ResidentProject((source,), Selection(("damping::profile",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
 
     # ELEMENTAL is PURE: the nest takes the function in.
@@ -1285,7 +1332,11 @@ def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_
     # The module offers the version, and the caller names it in a USE statement
     # of its own.
     assert (
-        "public :: stress, speed\n  public :: stress_fort_1\ncontains\n"
+        dedent("""\
+            public :: stress, speed
+              public :: stress_fort_1
+            contains
+            """)
         in texts["law"]
     )
     assert "subroutine stress_fort_1(u, s, tangent)\n" in texts["law"]
@@ -1312,7 +1363,7 @@ def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_
     ] == [
         "the procedure is selected, in another source: the edits of a description name it there"
     ]
-    fortran = required_fortran()
+    fortran = require_fortran()
     printed = []
     for name, sources in (
         ("before", (LAW, FORCES)),
@@ -1437,7 +1488,7 @@ def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
             Selection(("forces::force",), minimum_nests=1),
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (

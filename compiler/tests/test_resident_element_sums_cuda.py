@@ -10,14 +10,14 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import cuda_toolchain
+from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.resident_element_sums_support import MAIN, SUMS
 
 pytestmark = pytest.mark.cuda
 
 
 def test_a_profile_summed_through_partial_sums_is_the_native_one(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "sums.f90", tmp_path / "summing.f90"
     module.write_text(SUMS)
     source.write_text(MAIN)
@@ -73,6 +73,7 @@ def test_a_profile_summed_through_partial_sums_is_the_native_one(tmp_path):
         for earlier, later in zip(profiles, profiles[1:], strict=False)
     )
     assert values == run("summing-native")[0]
+
     assert (
         sum(
             line.startswith(

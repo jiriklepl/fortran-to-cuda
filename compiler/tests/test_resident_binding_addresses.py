@@ -53,10 +53,11 @@ def test_no_packed_copy_is_made_of_an_array_that_is_handed_to_the_domain(
     tmp_path, compiler_name
 ):
     # For an actual argument that it cannot see to be contiguous, a compiler
-    # hands a CONTIGUOUS dummy the result of a pack call. gfortran 13 to 16
-    # return the array itself from that call when it is contiguous; with
-    # gfortran 11 an application stopped in the filter of ELMM, which forwards
-    # its arrays this way: the domain had registered the address of a copy.
+    # hands a CONTIGUOUS dummy the result of a pack call.
+    # gfortran 13 to 16 return the array itself from that call when it is
+    # contiguous; with gfortran 11 an application stopped in the filter of ELMM,
+    # which forwards its arrays this way: the domain had registered the address
+    # of a copy.
     # The domain's procedures therefore take application arrays through dummies
     # that leave nothing to pack.
     compiler = shutil.which(compiler_name)

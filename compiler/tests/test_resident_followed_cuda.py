@@ -10,7 +10,7 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import cuda_toolchain
+from compiler.tests.resident_application_support import require_cuda_toolchain
 
 pytestmark = pytest.mark.cuda
 
@@ -66,7 +66,7 @@ end program
 def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for_the_call(
     tmp_path,
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "sweeps.f90", tmp_path / "sweeping.f90"
     module.write_text(SWEEPS)
     source.write_text(MAIN)
@@ -78,17 +78,18 @@ def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for
     # The main program runs in the stay it enters, and is looked at like a
     # followed procedure.
     assert prepared["followed"] == ["$program::sweeping", "sweeps::clear"]
-    found = {
-        finding["text"]: finding["access"]
-        for finding in prepared["audit"]
-        if finding["procedure"] == "sweeps::step"
-    }
 
     # The procedure asks for the array it is handed where its statements stand,
     # so nothing can be held for the host across the call that gives it a part:
     # the array comes up to date before the call and is the host's after it.
     # All of the array, written as a section, is handed on like the array.
+    found = {
+        finding["text"]: finding["access"]
+        for finding in prepared["audit"]
+        if finding["procedure"] == "sweeps::step"
+    }
     assert found == {"CALL clear(a(1 : 2), 0.5D0)": "arrays"}
+
     binaries = build(
         prepared,
         tmp_path / "built",
@@ -208,7 +209,7 @@ end program
 def test_an_array_that_is_bound_whole_and_part_by_part_is_kept_as_it_was_bound_last(
     tmp_path,
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "components.f90", tmp_path / "fields.f90"
     module.write_text(COMPONENTS)
     source.write_text(FIELDS)
@@ -259,14 +260,14 @@ def test_an_array_that_is_bound_whole_and_part_by_part_is_kept_as_it_was_bound_l
     # The sum that host code prints in every step is of all components, of which
     # the last smoothing kept one.
     assert values == run("fields-native")[0]
-    launches = sum(
-        line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
-        for line in trace.splitlines()
-    )
 
     # Every nest ran on the device: four smoothings and a scaling in each of the
     # two steps.
     # The mask is not allocated, and one element stands for it.
+    launches = sum(
+        line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
+        for line in trace.splitlines()
+    )
     assert launches == 2 * 5
 
     # Each of the two places said once that it took the array from the other.

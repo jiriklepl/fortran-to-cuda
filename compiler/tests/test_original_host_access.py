@@ -26,7 +26,7 @@ def runtime(shared_runtime):  # noqa: F811 - imported pytest fixture
     return shared_runtime
 
 
-def begin(scope, buffer, effects):
+def begin_original_host_access(scope, buffer, effects):
     scope.check(
         scope.lib.fort_scope_original_host_begin_v1(
             scope.handle, c.byref(Binding(buffer, effects)), 1
@@ -34,7 +34,13 @@ def begin(scope, buffer, effects):
     )
 
 
-def strict_read(scope, buffer, effects):
+def begin_strict_read(scope, buffer, effects):
+    """
+    Begin a device access to `buffer` and return its status, unchecked.
+
+    The status is 7, FORT_SCOPE_UNINITIALIZED, when the access reads a section
+    that is not initialized.
+    """
     pointer = c.c_void_p()
     return scope.lib.fort_scope_device_begin(
         scope.handle, buffer, c.byref(effects), c.byref(pointer)
@@ -49,10 +55,10 @@ def test_unknown_original_host_reads_do_not_authorize_numerical_uploads(
     values = (c.c_double * 8)(*range(8))
     status, buffer = scope.register(values, [8], initialized=False)
     scope.check(status)
-    begin(scope, buffer, access(flags=1))
+    begin_original_host_access(scope, buffer, access(flags=1))
     assert values[3] == 3
     scope.cpu_end(buffer)
-    assert strict_read(scope, buffer, access(flags=1)) == 7
+    assert begin_strict_read(scope, buffer, access(flags=1)) == 7
     stats = scope.stats()
     assert stats.uploads == stats.downloads == stats.allocations == 0
     scope.close()
@@ -74,12 +80,12 @@ def test_original_host_reads_publish_only_tracked_cells_and_keep_device_replica(
     scope.gpu_end(buffer)
     if forget:
         scope.check(runtime.fort_scope_forget_definition(scope.handle, buffer))
-    begin(scope, buffer, access(flags=1))
+    begin_original_host_access(scope, buffer, access(flags=1))
     assert list(host) == [-99, -99, 14, 21, 28, -99, -99, -99]
     scope.cpu_end(buffer)
-    assert strict_read(scope, buffer, access(flags=1)) == 7
+    assert begin_strict_read(scope, buffer, access(flags=1)) == 7
     if forget:
-        assert strict_read(scope, buffer, access(read=cells)) == 7
+        assert begin_strict_read(scope, buffer, access(read=cells)) == 7
     else:
         again = scope.gpu(buffer, access(read=cells))
         assert [again[i] for i in range(2, 5)] == [14, 21, 28]
@@ -103,12 +109,12 @@ def test_possible_writes_preserve_unknown_holes_and_invalidate_device_values(
     for i in range(2, 5):
         device[i] = i
     scope.gpu_end(buffer)
-    begin(scope, buffer, access(flags=2))
+    begin_original_host_access(scope, buffer, access(flags=2))
     host[3] += 10
     host[0] = 17
     scope.cpu_end(buffer)
     assert list(host) == [17, -99, 2, 13, 4, -99, -99, -99]
-    assert strict_read(scope, buffer, access(read=[([0], [1])])) == 7
+    assert begin_strict_read(scope, buffer, access(read=[([0], [1])])) == 7
     again = scope.gpu(buffer, access(read=known))
     assert [again[i] for i in range(2, 5)] == [2, 13, 4]
     scope.gpu_end(buffer)
@@ -124,10 +130,10 @@ def test_only_proved_overwrites_define_previously_unknown_values(runtime):
     status, buffer = scope.register(host, [8], initialized=False)
     scope.check(status)
     cells = [([1], [3])]
-    begin(scope, buffer, access(flags=2, overwrite=cells))
+    begin_original_host_access(scope, buffer, access(flags=2, overwrite=cells))
     host[1], host[2] = 7, 9
     scope.cpu_end(buffer)
-    assert strict_read(scope, buffer, access(flags=1)) == 7
+    assert begin_strict_read(scope, buffer, access(flags=1)) == 7
     device = scope.gpu(buffer, access(read=cells))
     assert [device[1], device[2]] == [7, 9]
     scope.gpu_end(buffer)
@@ -158,7 +164,7 @@ def test_later_invalid_binding_cannot_publish_or_prepare_an_earlier_resource(
     )
     assert list(host) == [-99] * 8
     assert scope.stats().download_bytes == 0
-    begin(scope, buffer, access(flags=1))
+    begin_original_host_access(scope, buffer, access(flags=1))
     scope.cpu_end(buffer)
     assert list(host) == [-99, -99, 7, 9, -99, -99, -99, -99]
     scope.close()
@@ -171,10 +177,10 @@ def test_cancelled_original_host_write_cannot_publish_a_definition(runtime):
     registered, buffer = scope.register(host, [8], initialized=False)
     scope.check(registered)
     cells = [([2], [5])]
-    begin(scope, buffer, access(flags=2, overwrite=cells))
+    begin_original_host_access(scope, buffer, access(flags=2, overwrite=cells))
     scope.check(runtime.fort_scope_cancel_access(scope.handle, buffer))
-    assert strict_read(scope, buffer, access(read=cells)) == 7
-    begin(scope, buffer, access(flags=1))
+    assert begin_strict_read(scope, buffer, access(read=cells)) == 7
+    begin_original_host_access(scope, buffer, access(flags=1))
     scope.cpu_end(buffer)
     assert list(host) == [-99] * 8
     assert scope.stats().uploads == scope.stats().downloads == 0

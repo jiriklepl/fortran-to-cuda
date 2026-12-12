@@ -117,7 +117,7 @@ def test_the_budget_follows_the_device_unless_it_is_stated(tmp_path):
         ]
     )
 
-    def budgets(value):
+    def run_with_budget(value):
         env = {
             key: item
             for key, item in os.environ.items()
@@ -129,7 +129,7 @@ def test_the_budget_follows_the_device_unless_it_is_stated(tmp_path):
             [str(binary)], env=env, text=True, capture_output=True, timeout=60
         )
 
-    result = budgets(None)
+    result = run_with_budget(None)
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -149,10 +149,10 @@ def test_the_budget_follows_the_device_unless_it_is_stated(tmp_path):
         ("5m", 5 << 20),
         ("1G", 1 << 30),
     ):
-        words = budgets(value).stdout.split()
+        words = run_with_budget(value).stdout.split()
         assert (words[1], words[4:]) == (str(expected), ["stated", "1048576"])
     for value in ("lots", "-5", "0", "12Q", "1.5G"):
-        refused = budgets(value)
+        refused = run_with_budget(value)
         assert refused.returncode != 0
         assert (
             "FORT_RESIDENT_DEVICE_BUDGET must be a positive count of bytes"

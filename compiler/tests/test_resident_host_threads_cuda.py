@@ -143,7 +143,12 @@ def test_the_team_is_narrowed_only_while_the_epoch_lasts(tmp_path):
         ]
     )
 
-    def teams(value):
+    def run_with_host_threads(value):
+        """
+        Run the program with FORT_RESIDENT_HOST_THREADS set to `value`.
+
+        None leaves the variable unset.
+        """
         env = {
             key: item
             for key, item in os.environ.items()
@@ -155,7 +160,7 @@ def test_the_team_is_narrowed_only_while_the_epoch_lasts(tmp_path):
             [str(binary)], env=env, text=True, capture_output=True, timeout=60
         )
 
-    result = teams("2")
+    result = run_with_host_threads("2")
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -183,19 +188,20 @@ def test_the_team_is_narrowed_only_while_the_epoch_lasts(tmp_path):
 
     # Without the variable, or with a count that would widen the team, nothing
     # changes.
-    assert teams(None).stdout.split() == [
+    assert run_with_host_threads(None).stdout.split() == [
         *["inside", "4", "outside", "4"] * 2,
         "kept",
         "4",
         *stays,
     ]
-    assert teams("9").stdout.split() == [
+    assert run_with_host_threads("9").stdout.split() == [
         *["inside", "4", "outside", "4"] * 2,
         "kept",
         "4",
         *stays,
     ]
-    refused = teams("none")
+
+    refused = run_with_host_threads("none")
     assert refused.returncode != 0
     assert (
         "FORT_RESIDENT_HOST_THREADS must be a positive integer"

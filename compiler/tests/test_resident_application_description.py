@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 from fnmatch import fnmatchcase
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -39,8 +40,8 @@ from compiler.resident.build import (
 )
 from compiler.resident.project import Assumption, Selection, _qualify
 from compiler.tests.resident_application_support import (
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_fortran,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,33 +62,49 @@ end module m
 """
 
 
-def edited(**fields):
+def apply_edit_to_source(**fields):
     return apply_edit(SOURCE, Edit(file="m.f90", **fields))
 
 
 def test_an_edit_inserts_before_or_after_an_anchor_found_once_in_its_procedure():
     # "a = a + 1" occurs in both procedures: confined to one, it is found once.
-    text = edited(
+    text = apply_edit_to_source(
         procedure="second",
         at="    a = a + 1\n",
         action="after",
         text="    a = 2 * a\n",
     )
-    assert "    a = a + 1\n    a = 2 * a\n  end subroutine second" in text
+    assert (
+        """\
+    a = a + 1
+    a = 2 * a
+  end subroutine second"""
+        in text
+    )
     with pytest.raises(ValueError, match="expected one"):
-        edited(at="    a = a + 1\n", action="after", text="x")
+        apply_edit_to_source(at="    a = a + 1\n", action="after", text="x")
 
 
 def test_a_replacement_keeps_what_it_replaces_where_it_says_original():
     # A CALL statement is replaced from the start of its line.
-    text = edited(
+    text = apply_edit_to_source(
         procedure="first",
         call="helper",
         action="replace",
-        text="    if (on) then\n{original}\n    end if",
+        text="""\
+    if (on) then
+{original}
+    end if""",
     )
-    assert "    if (on) then\n    call helper(a)\n    end if\n" in text
-    text = edited(
+    assert (
+        """\
+    if (on) then
+    call helper(a)
+    end if
+"""
+        in text
+    )
+    text = apply_edit_to_source(
         procedure="first",
         between=["call helper", "a = a + 1"],
         action="replace",
@@ -97,14 +114,23 @@ def test_a_replacement_keeps_what_it_replaces_where_it_says_original():
 
 
 def test_an_edit_can_add_a_procedure_before_another_or_at_the_end_of_a_module():
-    text = edited(
+    text = apply_edit_to_source(
         procedure="second",
         action="before",
         text="  subroutine third\n  end subroutine third\n\n",
     )
     assert text.index("subroutine third") < text.index("subroutine second(a)")
-    text = edited(module_end="m", action="before", text="\n  ! last\n")
-    assert text.endswith("  end subroutine second\n\n  ! last\nend module m\n")
+    text = apply_edit_to_source(
+        module_end="m", action="before", text="\n  ! last\n"
+    )
+    assert text.endswith(
+        dedent("""\
+              end subroutine second
+
+              ! last
+            end module m
+            """)
+    )
 
     # Right before END MODULE, after the blank lines before it.
     spaced = apply_edit(
@@ -112,42 +138,74 @@ def test_an_edit_can_add_a_procedure_before_another_or_at_the_end_of_a_module():
         Edit(file="m.f90", module_end="m", action="before", text="  ! last\n"),
     )
     assert spaced.endswith(
-        "  end subroutine second\n\n\n  ! last\nend module m\n"
+        dedent("""\
+              end subroutine second
+
+
+              ! last
+            end module m
+            """)
     )
 
 
 def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_and_indented_like_it():
     # Before the first line of the place, also where the place starts inside
     # that line.
-    text = edited(
+    text = apply_edit_to_source(
         procedure="first", at="a + 1", action="before", lines=("!$fort enter",)
     )
     assert (
-        "    call helper(a)\n    !$fort enter\n    a = a + 1\n  end subroutine first"
+        """\
+    call helper(a)
+    !$fort enter
+    a = a + 1
+  end subroutine first"""
         in text
     )
 
     # After its last line.
-    text = edited(
+    text = apply_edit_to_source(
         procedure="first",
         call="helper",
         action="after",
         lines=("x = 1", "y = 2"),
     )
-    assert "    call helper(a)\n    x = 1\n    y = 2\n    a = a + 1\n" in text
+    assert (
+        """\
+    call helper(a)
+    x = 1
+    y = 2
+    a = a + 1
+"""
+        in text
+    )
 
     # The END statement of a procedure is a place.
-    text = edited(
+    text = apply_edit_to_source(
         procedure_end="first", action="before", lines=("!$fort end stay",)
     )
-    assert "    a = a + 1\n  !$fort end stay\n  end subroutine first" in text
+    assert (
+        """\
+    a = a + 1
+  !$fort end stay
+  end subroutine first"""
+        in text
+    )
 
     # A CALL statement is found in a function as in a subroutine, and only in
     # the procedure the edit names.
-    function = (
-        "module m\ncontains\n  function f(a)\n    call helper(a)\n    f = a\n  end function f\n"
-        "  subroutine s(a)\n    call helper(a)\n  end subroutine s\nend module m\n"
-    )
+    function = dedent("""\
+        module m
+        contains
+          function f(a)
+            call helper(a)
+            f = a
+          end function f
+          subroutine s(a)
+            call helper(a)
+          end subroutine s
+        end module m
+        """)
     text = apply_edit(
         function,
         Edit(
@@ -159,7 +217,14 @@ def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_an
             lines=("!$fort enter",),
         ),
     )
-    assert "  function f(a)\n    !$fort enter\n    call helper(a)\n" in text
+    assert (
+        """\
+  function f(a)
+    !$fort enter
+    call helper(a)
+"""
+        in text
+    )
     with pytest.raises(ValueError, match="m.f90: expected one call to helper"):
         apply_edit(
             function,
@@ -193,46 +258,63 @@ def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_an
 
 
 def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
-    def edits(text):
+    def load_description(text):
         (tmp_path / "app.toml").write_text(
-            'name = "a"\nsources = ["m.f90"]\nprogram = "m.f90"\n[variants.default]\n'
+            dedent("""\
+                name = "a"
+                sources = ["m.f90"]
+                program = "m.f90"
+                [variants.default]
+                """)
             + text
         )
         return load(tmp_path / "app.toml")
 
-    place = '[[edit]]\nfile = "m.f90"\ncall = "helper"\naction = "before"\n'
+    place = dedent("""\
+        [[edit]]
+        file = "m.f90"
+        call = "helper"
+        action = "before"
+        """)
 
     # A stay that an edit opens in a procedure ends with it, unless an edit ends
     # it there.
-    opened = edits(
+    opened = load_description(
         place + 'procedure = "work"\ndirective = "stay  if(on)"\n'
     ).edits
     assert [(edit.lines, edit.procedure_end) for edit in opened] == [
         (("!$fort stay if(on)",), None),
         (("!$fort end stay",), "work"),
     ]
-    ended = '[[edit]]\nfile = "m.f90"\nprocedure_end = "work"\ndirective = "end stay"\n'
+    ended = dedent("""\
+        [[edit]]
+        file = "m.f90"
+        procedure_end = "work"
+        directive = "end stay"
+        """)
     assert (
         len(
-            edits(
+            load_description(
                 place + 'procedure = "work"\ndirective = "stay"\n' + ended
             ).edits
         )
         == 2
     )
     with pytest.raises(ValueError, match="no edit ends it"):
-        edits(place + 'directive = "stay"\n')
-    assert edits(place + 'checksum = ["A", "b"]\n').edits[0].lines == (
+        load_description(place + 'directive = "stay"\n')
+    assert load_description(place + 'checksum = ["A", "b"]\n').edits[
+        0
+    ].lines == (
         "write(*, '(a, es24.16)') 'checksum a: ', sum([real(A, kind=8)])",
         "write(*, '(a, es24.16)') 'checksum b: ', sum([real(b, kind=8)])",
     )
-    assert not edits(place + 'directive = "enter"\n').clocked
-    assert edits(place + 'phase = "loop"\n').clocked
+    assert not load_description(place + 'directive = "enter"\n').clocked
+    assert load_description(place + 'phase = "loop"\n').clocked
 
     # A piece of code is a file of its own.
     (tmp_path / "piece.f90").write_text("    a = 2 * a\n")
     assert (
-        edits(place + 'template = "piece.f90"\n').edits[0].text
+        load_description(place + 'template = "piece.f90"\n').edits[0].text
         == "    a = 2 * a\n"
     )
     for wrong, message in (
@@ -244,36 +326,61 @@ def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
         ("", "needs one of"),
     ):
         with pytest.raises(ValueError, match=message):
-            edits(place + wrong)
+            load_description(place + wrong)
     with pytest.raises(ValueError, match="needs an action: before or after"):
-        edits(
-            '[[edit]]\nfile = "m.f90"\ncall = "helper"\naction = "replace"\ndirective = "enter"\n'
+        load_description(
+            dedent("""\
+                [[edit]]
+                file = "m.f90"
+                call = "helper"
+                action = "replace"
+                directive = "enter"
+                """)
         )
 
     # Without a file, an edit applies to the one source its place is in; a
     # directive goes before its place.
     assert [
         (edit.file, edit.action)
-        for edit in edits(
-            '[[edit]]\ncall = "helper"\ndirective = "enter"\n'
+        for edit in load_description(
+            dedent("""\
+                [[edit]]
+                call = "helper"
+                directive = "enter"
+                """)
         ).edits
     ] == [("", "before")]
 
     # An edit of an option is one of the main program, whatever its file.
-    assert edits(
-        '[[edit]]\noption = "timing"\ncall = "helper"\naction = "after"\nreport = "phases"\n'
+    assert load_description(
+        dedent("""\
+            [[edit]]
+            option = "timing"
+            call = "helper"
+            action = "after"
+            report = "phases"
+            """)
     ).clocked
 
 
 def test_an_edit_says_who_gets_it(tmp_path):
-    def described(text):
+    def load_description(text):
         (tmp_path / "app.toml").write_text(
-            'name = "a"\nsources = ["m.f90"]\nprogram = "m.f90"\n[variants.default]\n'
+            dedent("""\
+                name = "a"
+                sources = ["m.f90"]
+                program = "m.f90"
+                [variants.default]
+                """)
             + text
         )
         return load(tmp_path / "app.toml")
 
-    place = 'call = "helper"\naction = "before"\nchecksum = ["a"]\n'
+    place = dedent("""\
+        call = "helper"
+        action = "before"
+        checksum = ["a"]
+        """)
 
     # The GPU build alone, unless the edit lists both builds, by name or by
     # pattern.
@@ -284,19 +391,25 @@ def test_an_edit_says_who_gets_it(tmp_path):
         ('builds = ["gpu", "native"]\n', True),
         ('builds = ["*"]\n', True),
     ):
-        application = described("[[edit]]\n" + builds + place)
+        application = load_description("[[edit]]\n" + builds + place)
         assert (len(application.patches), len(application.edits)) == (
             (1, 0) if both else (0, 1)
         )
 
     # Or the executables that list the option it names: the edits of an option
     # keep their order.
-    application = described(
+    application = load_description(
         '[[edit]]\noption = "sums"\n'
         + place
         + "[[edit]]\n"
         + place
-        + '[[edit]]\noption = "sums"\ncall = "helper"\naction = "after"\nchecksum = ["a"]\n'
+        + dedent("""\
+            [[edit]]
+            option = "sums"
+            call = "helper"
+            action = "after"
+            checksum = ["a"]
+            """)
     )
     assert (len(application.patches), len(application.edits)) == (0, 1)
     assert [edit.action for edit in application.option_edits["sums"]] == [
@@ -325,7 +438,7 @@ def test_an_edit_says_who_gets_it(tmp_path):
         ),
     ):
         with pytest.raises(ValueError, match=message):
-            described(
+            load_description(
                 "[[edit]]\n"
                 + wrong
                 + (
@@ -339,20 +452,31 @@ def test_an_edit_says_who_gets_it(tmp_path):
 def test_the_build_table_is_of_both_builds_and_its_gpu_table_adds_for_the_gpu_build_alone(
     tmp_path,
 ):
-    def described(text):
+    def load_build(text):
         (tmp_path / "app.toml").write_text(
-            'name = "a"\nsources = ["m.f90"]\nprogram = "m.f90"\n[variants.default]\n'
+            dedent("""\
+                name = "a"
+                sources = ["m.f90"]
+                program = "m.f90"
+                [variants.default]
+                """)
             + text
         )
         return load(tmp_path / "app.toml").build
 
-    build = described(
-        '[build]\nextra_sources = ["c.c"]\nlink = ["m"]\n'
-        '[build.gpu]\nextra_sources = ["adapter.f90"]\nlink = ["CUDA::cudart"]\n'
+    build = load_build(
+        dedent("""\
+            [build]
+            extra_sources = ["c.c"]
+            link = ["m"]
+            [build.gpu]
+            extra_sources = ["adapter.f90"]
+            link = ["CUDA::cudart"]
+            """)
     )
     assert (build.extra_sources, build.link) == (("c.c",), ("m",))
     assert build.gpu == GpuBuild(("adapter.f90",), ("CUDA::cudart",))
-    assert described('[build]\nlink = ["m"]\n').gpu == GpuBuild()
+    assert load_build('[build]\nlink = ["m"]\n').gpu == GpuBuild()
     for wrong, message in (
         (
             '[build.native]\nlink = ["m"]\n',
@@ -372,23 +496,33 @@ def test_the_build_table_is_of_both_builds_and_its_gpu_table_adds_for_the_gpu_bu
         ('[build]\nextra = ["c.c"]\n', "Unknown keys in build: extra"),
     ):
         with pytest.raises(ValueError, match=message):
-            described(wrong)
+            load_build(wrong)
 
 
 def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_not_strict(
     tmp_path,
 ):
-    def described(text):
+    def load_build(text):
         (tmp_path / "app.toml").write_text(
-            'name = "a"\nsources = ["m.f90"]\nprogram = "m.f90"\n[variants.default]\n'
+            dedent("""\
+                name = "a"
+                sources = ["m.f90"]
+                program = "m.f90"
+                [variants.default]
+                """)
             + text
         )
         return load(tmp_path / "app.toml").build
 
-    build = described(
-        '[build]\nfortran_options = ["-O3", "-fopenmp"]\n'
-        '[build.native]\nfortran_options = ["-O3", "-ffast-math", "-flto=auto"]\n'
-        'c_options = ["-O3", "-flto=auto"]\nlink_options = ["-ffast-math", "-flto=auto"]\n'
+    build = load_build(
+        dedent("""\
+            [build]
+            fortran_options = ["-O3", "-fopenmp"]
+            [build.native]
+            fortran_options = ["-O3", "-ffast-math", "-flto=auto"]
+            c_options = ["-O3", "-flto=auto"]
+            link_options = ["-ffast-math", "-flto=auto"]
+            """)
     )
     assert build.native == NativeBuild(
         ("-O3", "-ffast-math", "-flto=auto"),
@@ -396,7 +530,7 @@ def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_
         ("-ffast-math", "-flto=auto"),
     )
     assert (
-        described('[build]\nfortran_options = ["-O3"]\n').native
+        load_build('[build]\nfortran_options = ["-O3"]\n').native
         == NativeBuild()
     )
     for wrong, message in (
@@ -411,13 +545,13 @@ def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_
         ),
     ):
         with pytest.raises(ValueError, match=message):
-            described(wrong)
+            load_build(wrong)
 
     # A strict build compiles the control like the GPU build; one that is not,
     # as the application's own does.
     assert make_native_options(build, strict_fp=True) == {}
     assert make_native_options(
-        described('[build]\nfortran_options = ["-O3"]\n'), strict_fp=False
+        load_build('[build]\nfortran_options = ["-O3"]\n'), strict_fp=False
     ) == {
         "fortran_options": None,
         "c_options": None,
@@ -467,8 +601,16 @@ def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_
 
 def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):
     texts = {
-        tmp_path / "a.f90": "subroutine work\ncall helper\nend subroutine\n",
-        tmp_path / "b.f90": "subroutine rest\ncall other\nend subroutine\n",
+        tmp_path / "a.f90": dedent("""\
+            subroutine work
+            call helper
+            end subroutine
+            """),
+        tmp_path / "b.f90": dedent("""\
+            subroutine rest
+            call other
+            end subroutine
+            """),
     }
     edit = Edit(
         file="",
@@ -499,9 +641,11 @@ def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):
                 lines=("!$fort close",),
             ),
         )
-    texts[tmp_path / "c.f90"] = (
-        "subroutine again\ncall helper\nend subroutine\n"
-    )
+    texts[tmp_path / "c.f90"] = dedent("""\
+        subroutine again
+        call helper
+        end subroutine
+        """)
     with pytest.raises(ValueError, match="in 2 sources: a.f90, c.f90"):
         find_source_of(
             texts,
@@ -514,12 +658,33 @@ def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):
 def test_a_directive_among_the_edits_of_a_main_program_becomes_code_in_the_resident_executable(
     tmp_path,
 ):
-    (tmp_path / "main.f90").write_text("program p\ncall work\nend program\n")
+    (tmp_path / "main.f90").write_text(
+        dedent("""\
+            program p
+            call work
+            end program
+            """)
+    )
     (tmp_path / "app.toml").write_text(
-        'name = "a"\nsources = ["main.f90"]\nprogram = "main.f90"\n[variants.default]\n'
-        '[[executable]]\nname = "a"\nkind = "gpu"\noptions = ["stay"]\n'
-        '[[executable]]\nname = "a-native"\nkind = "native"\noptions = ["stay"]\n'
-        '[[edit]]\noption = "stay"\ncall = "work"\naction = "before"\ndirective = "enter"\n'
+        dedent("""\
+            name = "a"
+            sources = ["main.f90"]
+            program = "main.f90"
+            [variants.default]
+            [[executable]]
+            name = "a"
+            kind = "gpu"
+            options = ["stay"]
+            [[executable]]
+            name = "a-native"
+            kind = "native"
+            options = ["stay"]
+            [[edit]]
+            option = "stay"
+            call = "work"
+            action = "before"
+            directive = "enter"
+            """)
     )
     program = str(tmp_path / "main.f90")
     mains = _write_mains(
@@ -572,7 +737,10 @@ end subroutine mean
         "  !$omp master\n  !$fort reduction(+: s)\n",
     ).replace(
         "  !$omp end do\n  !$omp do",
-        "  !$omp end master\n  !$omp barrier\n  !$omp do",
+        """\
+  !$omp end master
+  !$omp barrier
+  !$omp do""",
     )
     with pytest.raises(ValueError, match="no OpenMP loop sums u"):
         apply_edit(source, Edit(file="m.f90", action="replace", serial=("u",)))
@@ -582,29 +750,60 @@ end subroutine mean
             Edit(file="m.f90", action="replace", serial=("s",)),
         )
     (tmp_path / "app.toml").write_text(
-        'name = "a"\nsources = ["m.f90"]\nprogram = "m.f90"\n[variants.default]\n'
-        '[[edit]]\nbuilds = ["native", "gpu"]\nfile = "m.f90"\nprocedure = "mean"\n'
-        'serial_reductions = ["s"]\n'
+        dedent("""\
+            name = "a"
+            sources = ["m.f90"]
+            program = "m.f90"
+            [variants.default]
+            [[edit]]
+            builds = ["native", "gpu"]
+            file = "m.f90"
+            procedure = "mean"
+            serial_reductions = ["s"]
+            """)
     )
     assert load(tmp_path / "app.toml").patches[0].serial == ("s",)
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required to run the program",
 )
 def test_a_program_prints_the_time_of_the_phases_that_its_description_names(
     tmp_path,
 ):
     (tmp_path / "main.f90").write_text(
-        "program p\ninteger :: step\nprint *, 'start'\ndo step = 1, 3\n"
-        "  print *, 'work'\n  print *, 'rest'\nend do\nprint *, 'done'\nend program\n"
+        dedent("""\
+            program p
+            integer :: step
+            print *, 'start'
+            do step = 1, 3
+              print *, 'work'
+              print *, 'rest'
+            end do
+            print *, 'done'
+            end program
+            """)
     )
     (tmp_path / "app.toml").write_text(
-        'name = "a"\nsources = ["main.f90"]\nprogram = "main.f90"\n[variants.default]\n'
-        '[[executable]]\nname = "a"\nkind = "native"\noptions = ["timing"]\n'
+        dedent("""\
+            name = "a"
+            sources = ["main.f90"]
+            program = "main.f90"
+            [variants.default]
+            [[executable]]
+            name = "a"
+            kind = "native"
+            options = ["timing"]
+            """)
         + "".join(
-            f'[[edit]]\noption = "timing"\nat = "print *, \'{place}\'"\naction = "{action}"\n{what}\n'
+            dedent(f"""\
+                [[edit]]
+                option = "timing"
+                at = "print *, '{place}'"
+                action = "{action}"
+                {what}
+                """)
             for place, action, what in (
                 ("start", "before", 'phase = "setup"'),
                 ("work", "before", 'phase = "work"'),
@@ -619,7 +818,7 @@ def test_a_program_prints_the_time_of_the_phases_that_its_description_names(
     (tmp_path / "timed.f90").write_text(text)
     clock = ROOT / "compiler/runtime" / PHASE_CLOCK
     subprocess.run(
-        [required_fortran(), str(clock), "timed.f90", "-o", "timed"],
+        [require_fortran(), str(clock), "timed.f90", "-o", "timed"],
         cwd=tmp_path,
         check=True,
     )
@@ -639,25 +838,48 @@ def test_a_program_prints_the_time_of_the_phases_that_its_description_names(
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required to run the program",
 )
 def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
     tmp_path,
 ):
     (tmp_path / "fields.f90").write_text(
-        "module fields\nreal(8), allocatable :: average(:,:)\nend module\n"
+        dedent("""\
+            module fields
+            real(8), allocatable :: average(:,:)
+            end module
+            """)
     )
     (tmp_path / "main.f90").write_text(
-        "program p\nuse fields\nreal, allocatable :: u(:), unused(:)\n"
-        "allocate(u(-1:2), average(2,3))\nu = [1., 2., 3., 4.]\naverage = 0.5d0\n"
-        "print *, 'done'\nend program\n"
+        dedent("""\
+            program p
+            use fields
+            real, allocatable :: u(:), unused(:)
+            allocate(u(-1:2), average(2,3))
+            u = [1., 2., 3., 4.]
+            average = 0.5d0
+            print *, 'done'
+            end program
+            """)
     )
     (tmp_path / "app.toml").write_text(
-        'name = "a"\nsources = ["fields.f90", "main.f90"]\nprogram = "main.f90"\n[variants.default]\n'
-        '[[executable]]\nname = "a"\nkind = "native"\noptions = ["fields"]\n'
-        '[[edit]]\noption = "fields"\nfile = "main.f90"\nat = "print *, \'done\'"\naction = "before"\n'
-        'dump = ["u", "unused", "fields::average"]\n'
+        dedent("""\
+            name = "a"
+            sources = ["fields.f90", "main.f90"]
+            program = "main.f90"
+            [variants.default]
+            [[executable]]
+            name = "a"
+            kind = "native"
+            options = ["fields"]
+            [[edit]]
+            option = "fields"
+            file = "main.f90"
+            at = "print *, 'done'"
+            action = "before"
+            dump = ["u", "unused", "fields::average"]
+            """)
     )
     (edit,) = load(tmp_path / "app.toml").option_edits["fields"]
     text = apply_edit((tmp_path / "main.f90").read_text(), edit)
@@ -665,7 +887,7 @@ def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
     assert text.index("end block") < text.index("print *, 'done'")
     (tmp_path / "dumping.f90").write_text(text)
     subprocess.run(
-        [required_fortran(), "fields.f90", "dumping.f90", "-o", "dumping"],
+        [require_fortran(), "fields.f90", "dumping.f90", "-o", "dumping"],
         cwd=tmp_path,
         check=True,
     )
@@ -705,18 +927,32 @@ def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
 
 
 def test_a_module_that_the_application_build_generates_goes_with_the_calls_of_what_it_imports():
-    source = (
-        "program p\n  use BuildInfo, only: PrintBuildInfo\n  use, intrinsic :: iso_fortran_env, only: output_unit\n"
-        "  if (master) call PrintBuildInfo(output_unit)\n  call PrintBuildInfo( &\n     6)\n"
-        "  print *, 'PrintBuildInfo'\n  call work\nend program\n"
-    )
-    assert remove_generated(source, ["buildinfo"], "p.f90") == (
-        "program p\n  use, intrinsic :: iso_fortran_env, only: output_unit\n  print *, 'PrintBuildInfo'\n  call work\n"
-        "end program\n"
-    )
+    source = dedent("""\
+        program p
+          use BuildInfo, only: PrintBuildInfo
+          use, intrinsic :: iso_fortran_env, only: output_unit
+          if (master) call PrintBuildInfo(output_unit)
+          call PrintBuildInfo( &
+             6)
+          print *, 'PrintBuildInfo'
+          call work
+        end program
+        """)
+    assert remove_generated(source, ["buildinfo"], "p.f90") == dedent("""\
+        program p
+          use, intrinsic :: iso_fortran_env, only: output_unit
+          print *, 'PrintBuildInfo'
+          call work
+        end program
+        """)
 
     # An imported procedure is called by the name the USE statement gives it.
-    renamed = "program p\nuse BuildInfo, only: show => PrintBuildInfo\ncall show(6)\nend program\n"
+    renamed = dedent("""\
+        program p
+        use BuildInfo, only: show => PrintBuildInfo
+        call show(6)
+        end program
+        """)
     assert (
         remove_generated(renamed, ["BuildInfo"], "p.f90")
         == "program p\nend program\n"
@@ -724,12 +960,19 @@ def test_a_module_that_the_application_build_generates_goes_with_the_calls_of_wh
 
     # Sources that do not use the module, as at a revision from before it, stay
     # as they are.
-    assert (
-        remove_generated(
-            "program p\ncall work\nend program\n", ["BuildInfo"], "p.f90"
-        )
-        == "program p\ncall work\nend program\n"
-    )
+    assert remove_generated(
+        dedent("""\
+            program p
+            call work
+            end program
+            """),
+        ["BuildInfo"],
+        "p.f90",
+    ) == dedent("""\
+        program p
+        call work
+        end program
+        """)
     for wrong, message in (
         ("use BuildInfo\n", "USE BuildInfo lists nothing it imports"),
         (
@@ -747,13 +990,26 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
     def write(text):
         path = tmp_path / "app.toml"
         path.write_text(
-            'name = "app"\nsources = ["a.f90"]\nprogram = "a.f90"\n' + text
+            dedent("""\
+                name = "app"
+                sources = ["a.f90"]
+                program = "a.f90"
+                """)
+            + text
         )
         return path
 
     assert load(write("[variants.default]\n")).sources == ("a.f90",)
     with pytest.raises(ValueError, match="Unknown keys in selection"):
-        load(write("[selection]\nprocedures = []\nfloor = 3\n"))
+        load(
+            write(
+                dedent("""\
+                    [selection]
+                    procedures = []
+                    floor = 3
+                    """)
+            )
+        )
     with pytest.raises(
         ValueError, match="assume names procedures and the conditions"
     ):
@@ -761,13 +1017,24 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
     with pytest.raises(ValueError, match="locates no place"):
         load(
             write(
-                '[[edit]]\nfile = "a.f90"\naction = "after"\ndirective = "enter"\n'
+                dedent("""\
+                    [[edit]]
+                    file = "a.f90"
+                    action = "after"
+                    directive = "enter"
+                    """)
             )
         )
     with pytest.raises(ValueError, match="goes before its END MODULE"):
         load(
             write(
-                '[[edit]]\nfile = "a.f90"\nmodule_end = "m"\naction = "after"\ndirective = "enter"\n'
+                dedent("""\
+                    [[edit]]
+                    file = "a.f90"
+                    module_end = "m"
+                    action = "after"
+                    directive = "enter"
+                    """)
             )
         )
 
@@ -775,8 +1042,14 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
     # named.
     described = load(
         write(
-            '[selection]\nprocedures = ["step", "grid::*"]\ninline = ["halo"]\n'
-            '[[assume]]\nprocedures = ["walls"]\nconditions = ["kind == 1"]\n'
+            dedent("""\
+                [selection]
+                procedures = ["step", "grid::*"]
+                inline = ["halo"]
+                [[assume]]
+                procedures = ["walls"]
+                conditions = ["kind == 1"]
+                """)
         )
     )
     assert described.selection == Selection(
@@ -797,7 +1070,15 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
     with pytest.raises(ValueError, match="not described"):
         load(write('[build]\ninclude = ["solver:include"]\n'))
     with pytest.raises(ValueError, match="a digest, not a revision"):
-        load(write('[inputs.suite]\nsha256 = "0"\nrevision = "0"\n'))
+        load(
+            write(
+                dedent("""\
+                    [inputs.suite]
+                    sha256 = "0"
+                    revision = "0"
+                    """)
+            )
+        )
 
     # A list is a list of strings, and what has to be there is.
     for wrong, message in (
@@ -810,27 +1091,62 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
             "Unknown keys in variants.dp: define",
         ),
         (
-            '[[edit]]\nbuilds = ["*"]\nfile = "a.f90"\ncall = "f"\naction = "after"\nchecksum = "ab"\n',
+            dedent("""\
+                [[edit]]
+                builds = ["*"]
+                file = "a.f90"
+                call = "f"
+                action = "after"
+                checksum = "ab"
+                """),
             "edit: checksum is a list of strings",
         ),
         (
-            '[[executable]]\nname = "a"\nkind = "native"\n[[executable]]\nname = "a"\nkind = "gpu"\n',
+            dedent("""\
+                [[executable]]
+                name = "a"
+                kind = "native"
+                [[executable]]
+                name = "a"
+                kind = "gpu"
+                """),
             "Two executables are called a",
         ),
         (
-            '[[executable]]\nname = "a"\nkind = "resident"\n',
+            dedent("""\
+                [[executable]]
+                name = "a"
+                kind = "resident"
+                """),
             "needs its kind: native or gpu",
         ),
         (
-            '[[executable]]\nname = "a"\nkind = "gpu"\noptions = ["timing"]\n',
+            dedent("""\
+                [[executable]]
+                name = "a"
+                kind = "gpu"
+                options = ["timing"]
+                """),
             "list options that no edit is of: timing",
         ),
         (
-            '[[edit]]\nfile = "solver:x.f90"\ncall = "f"\naction = "after"\ndirective = "close"\n',
+            dedent("""\
+                [[edit]]
+                file = "solver:x.f90"
+                call = "f"
+                action = "after"
+                directive = "close"
+                """),
             "not described: solver",
         ),
         (
-            '[[edit]]\nfile = "a.f90"\ncall = "f"\naction = "after"\ndirective = "enter budget"\n',
+            dedent("""\
+                [[edit]]
+                file = "a.f90"
+                call = "f"
+                action = "after"
+                directive = "enter budget"
+                """),
             "no residency directive: 'enter budget'",
         ),
         (
@@ -842,15 +1158,32 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
             "selection: minimum_nests is a whole number",
         ),
         (
-            '[[edit]]\nfile = "a.f90"\ncall = "f"\naction = "replace"\ntemplate = 3\n',
+            dedent("""\
+                [[edit]]
+                file = "a.f90"
+                call = "f"
+                action = "replace"
+                template = 3
+                """),
             "edit needs template, a string",
         ),
         (
-            '[[edit]]\nfile = "a.f90"\nbetween = "ab"\ndirective = "enter"\n',
+            dedent("""\
+                [[edit]]
+                file = "a.f90"
+                between = "ab"
+                directive = "enter"
+                """),
             "edit: between is a list of strings",
         ),
         (
-            '[[edit]]\nfile = "a.f90"\ncall = "f"\nfunction = "yes"\ndirective = "enter"\n',
+            dedent("""\
+                [[edit]]
+                file = "a.f90"
+                call = "f"
+                function = "yes"
+                directive = "enter"
+                """),
             "edit: function is true or false",
         ),
     ):
@@ -882,8 +1215,15 @@ def test_an_archive_input_is_checked_against_its_digest_and_unpacked_without_its
     def snapshot(given, sha256=digest):
         path = tmp_path / "app.toml"
         path.write_text(
-            'name = "app"\nsources = ["suite:src/a.f90"]\nprogram = "suite:src/a.f90"\n'
-            f'[inputs.suite]\nsha256 = "{sha256}"\ncopy = ["src"]\nsuffixes = [".f90"]\n'
+            dedent(f"""\
+                name = "app"
+                sources = ["suite:src/a.f90"]
+                program = "suite:src/a.f90"
+                [inputs.suite]
+                sha256 = "{sha256}"
+                copy = ["src"]
+                suffixes = [".f90"]
+                """)
         )
         output = tmp_path / "snapshot"
         shutil.rmtree(output, ignore_errors=True)
@@ -911,7 +1251,7 @@ def test_an_archive_input_is_checked_against_its_digest_and_unpacked_without_its
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_a_procedure_inside_a_main_program_is_selected_by_itself_with_its_header_from_an_include_directory(
@@ -942,9 +1282,16 @@ end program scale
     def describe(procedure, include='include = ["include"]\n'):
         path = tmp_path / "scale.toml"
         path.write_text(
-            f'name = "scale"\nsources = ["main.F90"]\nprogram = "main.F90"\n[variants.default]\n'
-            f'[selection]\nprocedures = ["{procedure}"]\nminimum_nests = 1\n'
-            f"[build]\n{include}"
+            f"""\
+name = "scale"
+sources = ["main.F90"]
+program = "main.F90"
+[variants.default]
+[selection]
+procedures = ["{procedure}"]
+minimum_nests = 1
+[build]
+{include}"""
         )
         return path
 
@@ -953,7 +1300,7 @@ end program scale
         {},
         tmp_path / "prepared",
         variant="default",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
 
     # A procedure is also named by its name alone, or after the procedure it
@@ -964,7 +1311,7 @@ end program scale
             {},
             tmp_path / f"named-{number}",
             variant="default",
-            fortran=required_fortran(),
+            fortran=require_fortran(),
         )
         assert prepared["yields"]["compiled"] == {"scale::twice": 1}
     with pytest.raises(RuntimeError, match="Preprocessing failed"):
@@ -973,7 +1320,7 @@ end program scale
             {},
             tmp_path / "unfound",
             variant="default",
-            fortran=required_fortran(),
+            fortran=require_fortran(),
         )
 
     # The driver reports a compiler error in one line.
@@ -984,7 +1331,7 @@ end program scale
                 "--output",
                 str(tmp_path / "missing"),
                 "--fortran",
-                required_fortran(),
+                require_fortran(),
                 "--prepare-only",
             ]
         )
@@ -1000,7 +1347,7 @@ end program scale
             "--output",
             str(tmp_path / "again"),
             "--fortran",
-            required_fortran(),
+            require_fortran(),
             "--prepare-only",
             "--compare",
             str(tmp_path / "prepared"),
@@ -1017,7 +1364,7 @@ end program scale
                 "--output",
                 str(tmp_path / "again"),
                 "--fortran",
-                required_fortran(),
+                require_fortran(),
                 "--build-prepared",
                 "--compare",
                 str(tmp_path / "prepared"),
@@ -1032,15 +1379,26 @@ end program scale
 def test_a_name_stands_for_the_qualified_names_of_its_procedure():
     units = {"$program", "$external", "walls"}
     programs = {
-        "box": "contains\n  subroutine report(a)\n  pure function mean(a)\n"
+        "box": dedent("""\
+            contains
+              subroutine report(a)
+              pure function mean(a)
+            """)
     }
-    elsewhere = "module walls\ncontains\nsubroutine stress(a)\ncontains\nsubroutine face(a)\nsubroutine mean(a)\n"
+    elsewhere = dedent("""\
+        module walls
+        contains
+        subroutine stress(a)
+        contains
+        subroutine face(a)
+        subroutine mean(a)
+        """)
 
-    def qualified(name):
+    def qualify_name(name):
         return _qualify(name, units, programs, elsewhere)
 
     # Whichever module holds it, and whichever procedure holds its host.
-    assert (qualified("Stress"), qualified("stress::face")) == (
+    assert (qualify_name("Stress"), qualify_name("stress::face")) == (
         "*::Stress",
         "*::stress::face",
     )
@@ -1054,18 +1412,18 @@ def test_a_name_stands_for_the_qualified_names_of_its_procedure():
         "$external::solve",
         "$program::box::report",
     ):
-        assert qualified(name) == name
+        assert qualify_name(name) == name
 
     # The main program itself, and a procedure that only the main program holds.
-    assert (qualified("box"), qualified("report")) == (
+    assert (qualify_name("box"), qualify_name("report")) == (
         "$program::box",
         "$program::box::report",
     )
-    assert qualified("mean") == "*::mean"
+    assert qualify_name("mean") == "*::mean"
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_a_source_is_one_file_however_the_description_spells_its_path(tmp_path):
@@ -1076,24 +1434,47 @@ def test_a_source_is_one_file_however_the_description_spells_its_path(tmp_path):
     ):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(
-            f"module {module}\ncontains\nsubroutine s()\n  call work()\nend subroutine s\nend module {module}\n"
+            dedent(f"""\
+                module {module}
+                contains
+                subroutine s()
+                  call work()
+                end subroutine s
+                end module {module}
+                """)
         )
     (tmp_path / "app/main.f90").write_text("program p\nend program\n")
     (tmp_path / "app/note.f90").write_text("  ! rewritten\n")
     (tmp_path / "app/app.toml").write_text(
-        'name = "a"\nsources = ["one/util.f90", "two/util.f90", "../shared/grid.f90", "main.f90"]\n'
-        'program = "main.f90"\n[variants.default]\n'
+        dedent("""\
+            name = "a"
+            sources = ["one/util.f90", "two/util.f90", "../shared/grid.f90", "main.f90"]
+            program = "main.f90"
+            [variants.default]
+            """)
         # Of two sources of one name, the one the rewrite names by its path.
-        '[[rewrite]]\nfile = "one/util.f90"\ncall = "work"\naction = "before"\ntemplate = "note.f90"\n'
+        + dedent("""\
+            [[rewrite]]
+            file = "one/util.f90"
+            call = "work"
+            action = "before"
+            template = "note.f90"
+            """)
         # A source beside the description's directory, by its name.
-        '[[edit]]\nfile = "grid.f90"\ncall = "work"\naction = "before"\ndirective = "publish"\n'
+        + dedent("""\
+            [[edit]]
+            file = "grid.f90"
+            call = "work"
+            action = "before"
+            directive = "publish"
+            """)
     )
     prepare(
         load(tmp_path / "app/app.toml"),
         {},
         tmp_path / "prepared",
         variant="default",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     sources = json.loads(
         (tmp_path / "prepared/resident/prepared.json").read_text()
@@ -1189,7 +1570,7 @@ def test_a_build_step_that_runs_too_long_is_stopped_and_says_where_it_was(
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_the_driver_refuses_a_compiler_it_cannot_find_before_it_prepares(
@@ -1202,7 +1583,7 @@ def test_the_driver_refuses_a_compiler_it_cannot_find_before_it_prepares(
                 "--output",
                 str(tmp_path / "cdu"),
                 "--fortran",
-                required_fortran(),
+                require_fortran(),
                 "--cxx",
                 "no-such-cxx",
                 "--nvcc",
@@ -1219,7 +1600,7 @@ def test_an_input_is_a_checkout_of_its_revision_or_of_a_descendant(tmp_path):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
 
-    def git(*arguments):
+    def run_git(*arguments):
         return subprocess.run(
             [
                 "git",
@@ -1236,17 +1617,24 @@ def test_an_input_is_a_checkout_of_its_revision_or_of_a_descendant(tmp_path):
             check=True,
         ).stdout.strip()
 
-    git("init", "-q")
+    run_git("init", "-q")
     (checkout / "a.f90").write_text("! pinned\n")
-    git("add", "a.f90")
-    git("commit", "-qm", "pinned")
-    pinned = git("rev-parse", "HEAD")
+    run_git("add", "a.f90")
+    run_git("commit", "-qm", "pinned")
+    pinned = run_git("rev-parse", "HEAD")
 
     def check(clean, revision=pinned):
         path = tmp_path / f"app-{clean}.toml"
         path.write_text(
-            f'name = "app"\nsources = ["in:a.f90"]\nprogram = "in:a.f90"\n[variants.default]\n'
-            f'[inputs.in]\nrevision = "{revision}"\nclean = {str(clean).lower()}\n'
+            dedent(f"""\
+                name = "app"
+                sources = ["in:a.f90"]
+                program = "in:a.f90"
+                [variants.default]
+                [inputs.in]
+                revision = "{revision}"
+                clean = {str(clean).lower()}
+                """)
         )
         return snapshot_inputs(
             load(path), {"in": checkout}, tmp_path / "snapshot", ["in"]
@@ -1254,7 +1642,7 @@ def test_an_input_is_a_checkout_of_its_revision_or_of_a_descendant(tmp_path):
 
     check(clean=True)
     (checkout / "a.f90").write_text("! a local change\n")
-    git("commit", "-qam", "local")
+    run_git("commit", "-qam", "local")
     check(clean=False)
     with pytest.raises(ValueError, match="clean checkout"):
         check(clean=True)
@@ -1291,8 +1679,14 @@ def test_a_pattern_of_sources_stands_for_the_files_that_are_there(tmp_path):
     ):
         (tmp_path / "src" / name).write_text("")
     (tmp_path / "app.toml").write_text(
-        'name = "app"\nsources = ["src/main.f90", "src/*.f90", "src/walls.f90"]\nprogram = "src/main.f90"\n'
-        'exclude = ["src/*-inc.f90", "src/*mpi*"]\n[variants.default]\ndefines = []\n'
+        dedent("""\
+            name = "app"
+            sources = ["src/main.f90", "src/*.f90", "src/walls.f90"]
+            program = "src/main.f90"
+            exclude = ["src/*-inc.f90", "src/*mpi*"]
+            [variants.default]
+            defines = []
+            """)
     )
     application = load(tmp_path / "app.toml")
 
@@ -1345,7 +1739,7 @@ def test_the_driver_refuses_to_build_inside_the_directory_of_the_description(
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_the_kernel_example_prepares_its_entries_and_keeps_the_fields_on_the_device(
@@ -1357,7 +1751,7 @@ def test_the_kernel_example_prepares_its_entries_and_keeps_the_fields_on_the_dev
         {},
         tmp_path / "build",
         variant="default",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = json.loads(
         (tmp_path / "build/resident/prepared.json").read_text()

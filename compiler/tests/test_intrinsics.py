@@ -4,6 +4,7 @@ Intrinsic typing and execution compared with native Fortran on each backend.
 
 import shutil
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -154,7 +155,13 @@ def test_ir_validation_checks_conversion_kind_and_result_type():
 def test_merge_sources_still_participate_in_dependence_and_definition_checks(
     tmp_path,
 ):
-    function = lower(tmp_path, "do i=2,n\na(i)=merge(a(i-1),a(i),i>2)\nenddo")
+    function = lower(
+        tmp_path,
+        dedent("""\
+            do i=2,n
+            a(i)=merge(a(i-1),a(i),i>2)
+            enddo"""),
+    )
     with pytest.raises(ParallelizationError, match="RAW"):
         build_execution_plan(function)
     function = lower(tmp_path, "a(1)=merge(t,1.d0,n>0)", "real(8)::t")

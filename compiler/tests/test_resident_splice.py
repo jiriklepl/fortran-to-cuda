@@ -8,7 +8,7 @@ import pytest
 
 from compiler.resident.storage import make_arrays_addressable
 from compiler.scopes.resident_splice import splice_resident_entries
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 
 SOURCE = """subroutine update(u, mask, n)
   u=1
@@ -383,7 +383,7 @@ def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(
     assert "      real(8), intent(inout) :: a(n)\n" in solver
     assert walls.count("REAL(KIND = 8), INTENT(INOUT), TARGET :: a(:)") == 3
     assert "  real(8), allocatable :: heights(:)\n" in walls
-    fortran = required_fortran()
+    fortran = require_fortran()
     for name, text in (("solver.f90", solver), ("walls.f90", walls)):
         (tmp_path / name).write_text(text)
         result = subprocess.run(
@@ -416,7 +416,7 @@ def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labe
     prepare(
         ResidentProject((source,), Selection(("m::s",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     text = (tmp_path / "prepared/sources/m.f90").read_text()
 

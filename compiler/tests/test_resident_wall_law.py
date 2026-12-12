@@ -9,12 +9,12 @@ import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_fortran,
 )
 
 pytestmark = pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 
@@ -109,7 +109,7 @@ def test_the_flux_loop_of_a_wall_law_is_an_entry(tmp_path):
             (source,), Selection(("law::fluxes",), minimum_nests=1)
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -194,7 +194,7 @@ def test_a_loop_that_sets_a_short_private_vector_at_an_index_its_point_gives_is_
             (source,), Selection(("viscous::stress",), minimum_nests=1)
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (

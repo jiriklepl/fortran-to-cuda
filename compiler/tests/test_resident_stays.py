@@ -15,8 +15,8 @@ from compiler.resident.build import build
 from compiler.resident.directives import find_stay_holders
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    cuda_toolchain,
-    required_fortran,
+    require_cuda_toolchain,
+    require_fortran,
 )
 
 WORK = """module work
@@ -81,7 +81,7 @@ def _audited(tmp_path, work, main, **options):
             (module, source), Selection(("work::scale",)), **options
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     return {
         item["text"].strip(): (
@@ -139,7 +139,7 @@ def test_host_code_outside_every_stay_is_not_looked_at(tmp_path):
 def test_host_code_in_a_stay_opened_by_a_callee_sees_and_leaves_the_newest_values(
     tmp_path,
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "work.f90", tmp_path / "main.f90"
     module.write_text(WORK)
     source.write_text(MAIN)
@@ -241,12 +241,12 @@ def test_a_selection_reaches_from_a_procedure_to_all_it_calls(tmp_path):
     named = prepare(
         ResidentProject((source,), Selection(("grid::step",))),
         tmp_path / "named",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("step",))),
         tmp_path / "reached",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
 
     # Named alone, step compiles its own nest; relax and smooth are followed,
@@ -268,7 +268,7 @@ def test_a_selection_reaches_from_a_procedure_to_all_it_calls(tmp_path):
     staged = prepare(
         ResidentProject((source,), Selection((), reach=("stages",))),
         tmp_path / "staged",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert (staged["selection"]["entries"], staged["followed"]) == (1, [])
 
@@ -357,7 +357,7 @@ def test_a_selection_reaches_into_what_the_threads_of_a_construct_it_reaches_cal
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     text = (tmp_path / "reached/sources/sums.f90").read_text()
 
@@ -375,7 +375,7 @@ def test_a_selection_leaves_to_threads_what_threads_elsewhere_call(tmp_path):
     reached = prepare(
         ResidentProject((source, other), Selection((), reach=("advance",))),
         tmp_path / "reached",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     text = (tmp_path / "reached/sources/sums.f90").read_text()
 
@@ -426,7 +426,7 @@ def test_a_selection_leaves_to_its_team_what_asks_which_thread_runs_it(
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     text = (tmp_path / "reached/sources/noise.f90").read_text()
 
@@ -506,7 +506,7 @@ def test_a_generic_call_with_a_component_reaches_the_specific_procedure_its_argu
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     text = (tmp_path / "reached/sources/planes.f90").read_text()
 
@@ -551,7 +551,7 @@ def test_a_selection_reaches_what_it_calls_where_entries_run_wherever_else_it_is
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
 
     # advance calls clear where entries may run: clear is selected, and its loop
@@ -611,7 +611,7 @@ def test_a_selection_reaches_what_a_loop_over_objects_calls_of_each(tmp_path):
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     text = (tmp_path / "reached/sources/frames.f90").read_text()
 
@@ -650,7 +650,7 @@ end program
 
 @pytest.mark.cuda
 def test_a_field_comes_back_only_for_the_frames_that_are_due(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "frames.f90", tmp_path / "main.f90"
     module.write_text(FRAMES)
     source.write_text(FRAMES_MAIN)
@@ -848,7 +848,7 @@ def test_writers_that_save_now_and_then_keep_the_stay_open(tmp_path):
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     text = (tmp_path / "reached/sources/writers.f90").read_text()
 
@@ -894,7 +894,7 @@ def test_a_selection_leaves_to_the_host_what_c_may_call(tmp_path):
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     text = (tmp_path / "reached/sources/reports.f90").read_text()
 
@@ -909,7 +909,7 @@ def test_a_selection_leaves_to_the_host_what_c_may_call(tmp_path):
 
 @pytest.mark.cuda
 def test_writers_bring_back_what_they_write_when_they_write_it(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "writers.f90", tmp_path / "main.f90"
     module.write_text(WRITERS)
     source.write_text(WRITERS_MAIN)
@@ -971,7 +971,7 @@ def test_writers_bring_back_what_they_write_when_they_write_it(tmp_path):
 def test_what_the_threads_of_a_reached_construct_call_runs_on_the_device(
     tmp_path,
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "sums.f90", tmp_path / "main.f90"
     module.write_text(SUMS)
     source.write_text(SUMS_MAIN)
@@ -1039,7 +1039,7 @@ def test_an_entry_has_the_same_names_wherever_it_is_prepared(tmp_path):
                 (source,), Selection(("grid::step", "grid::relax"))
             ),
             directory / "prepared",
-            fortran=required_fortran(),
+            fortran=require_fortran(),
         )
         packages = json.loads(
             (directory / "prepared/packages.json").read_text()
@@ -1100,7 +1100,7 @@ def test_a_buffer_that_host_code_reaches_through_an_address_stays_on_the_host(
     reached = prepare(
         ResidentProject((source,), Selection((), reach=("advance",))),
         tmp_path / "reached",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
 
     # Kept on the device, the buffer would bring every value back wherever
@@ -1141,7 +1141,7 @@ end program
 def test_a_buffer_that_host_code_reaches_through_an_address_has_its_values_there(
     tmp_path,
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "addressed.f90", tmp_path / "main.f90"
     module.write_text(ADDRESSED)
     source.write_text(ADDRESSED_MAIN)

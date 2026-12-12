@@ -151,7 +151,7 @@ def _interpret(block, scalars, arrays, extents):
             raise AssertionError(type(statement))
 
 
-def _ordered_points(region, scalars, arrays, extents):
+def _list_ordered_points(region, scalars, arrays, extents):
     schedule = region.schedule
     ranges = []
     for loop in region.loops:
@@ -231,7 +231,7 @@ end module
                         statement.value, scalars, actual, shape
                     )
             region = plan.regions[0]
-            points = _ordered_points(region, scalars, actual, shape)
+            points = _list_ordered_points(region, scalars, actual, shape)
             if reverse:
                 points.reverse()
             for coordinates in points:

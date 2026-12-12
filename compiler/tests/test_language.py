@@ -1,5 +1,7 @@
 """Structured conditions, scalar logical values, and typed scalar intrinsics."""
 
+from textwrap import dedent
+
 import pytest
 
 from compiler.analysis import ParallelizationError, build_execution_plan
@@ -28,7 +30,15 @@ def lower(tmp_path, body, declarations="", arguments="a,n"):
 def test_block_elseif_and_single_line_conditions_are_typed(tmp_path):
     function = lower(
         tmp_path,
-        "if (n > 2) then\na(1)=1\nelse if(n==2)then\na(1)=2\nelse\na(1)=3\nendif\nif(n/=0) a(1)=a(1)+1",
+        dedent("""\
+            if (n > 2) then
+            a(1)=1
+            else if(n==2)then
+            a(1)=2
+            else
+            a(1)=3
+            endif
+            if(n/=0) a(1)=a(1)+1"""),
     )
     first, second = function.body.statements
     assert isinstance(first, If)
@@ -98,7 +108,15 @@ def test_branch_definition_join_uses_intersection(tmp_path):
     with pytest.raises(CompilationError, match="read before definition"):
         build_execution_plan(function, options=CompilerOptions())
     function = lower(
-        tmp_path, "if(n>0) then\nt=1\nelse\nt=2\nendif\na(1)=t", "real(knd)::t"
+        tmp_path,
+        dedent("""\
+            if(n>0) then
+            t=1
+            else
+            t=2
+            endif
+            a(1)=t"""),
+        "real(knd)::t",
     )
     assert len(build_execution_plan(function).steps) == 2
 
@@ -106,7 +124,15 @@ def test_branch_definition_join_uses_intersection(tmp_path):
 def test_private_branch_definitions_and_condition_reads(tmp_path):
     function = lower(
         tmp_path,
-        "do i=1,n\nif(a(i)>0)then\nt=1\nelse\nt=2\nendif\na(i)=t\nenddo",
+        dedent("""\
+            do i=1,n
+            if(a(i)>0)then
+            t=1
+            else
+            t=2
+            endif
+            a(i)=t
+            enddo"""),
         "real(knd)::t",
     )
     region = build_execution_plan(function).regions[0]
@@ -115,14 +141,28 @@ def test_private_branch_definitions_and_condition_reads(tmp_path):
 
 
 def test_predicate_array_access_participates_in_dependence_proof(tmp_path):
-    function = lower(tmp_path, "do i=2,n\nif(a(i-1)>0) a(i)=1\nenddo")
+    function = lower(
+        tmp_path,
+        dedent("""\
+            do i=2,n
+            if(a(i-1)>0) a(i)=1
+            enddo"""),
+    )
     with pytest.raises(ParallelizationError, match="RAW"):
         build_execution_plan(function)
 
 
 def test_recursive_host_plan_retains_parallel_regions(tmp_path):
     function = lower(
-        tmp_path, "if(n>0)then\ndo i=1,n\na(i)=1\nenddo\nelse\na(1)=2\nendif"
+        tmp_path,
+        dedent("""\
+            if(n>0)then
+            do i=1,n
+            a(i)=1
+            enddo
+            else
+            a(1)=2
+            endif"""),
     )
     plan = build_execution_plan(function)
     assert isinstance(plan.steps[0], ConditionalRegion)
@@ -133,7 +173,15 @@ def test_recursive_host_plan_retains_parallel_regions(tmp_path):
 def test_host_branch_snapshots_have_distinct_symbolic_parameters(tmp_path):
     function = lower(
         tmp_path,
-        "m=index(1)\nold=m\nif(n>0)then\nm=index(2)\ndo i=old,m\na(i)=1\nenddo\nendif",
+        dedent("""\
+            m=index(1)
+            old=m
+            if(n>0)then
+            m=index(2)
+            do i=old,m
+            a(i)=1
+            enddo
+            endif"""),
         "integer,intent(in)::index(:)\ninteger::m,old",
         "a,n,index",
     )

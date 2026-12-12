@@ -11,8 +11,8 @@ import pytest
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    cuda_toolchain,
-    required_fortran,
+    require_cuda_toolchain,
+    require_fortran,
 )
 
 FILLS = """module fills
@@ -63,7 +63,7 @@ def test_a_nest_that_converts_to_a_kind_of_an_intrinsic_module_is_an_entry(
     result = prepare(
         ResidentProject((source,), Selection(("fills::fill",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert (
         result["selection"]["entries"],
@@ -75,7 +75,7 @@ def test_a_nest_that_converts_to_a_kind_of_an_intrinsic_module_is_an_entry(
 def test_a_conversion_to_a_kind_of_an_intrinsic_module_runs_on_the_device(
     tmp_path,
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "fills.f90", tmp_path / "main.f90"
     module.write_text(FILLS)
     source.write_text(MAIN)

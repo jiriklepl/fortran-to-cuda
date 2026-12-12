@@ -15,8 +15,8 @@ from compiler.resident.project import (
 )
 from compiler.resident.specialize import collect_integer_parameters, specialize
 from compiler.tests.resident_application_support import (
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_fortran,
 )
 
 PARAMETERS = """module kinds
@@ -338,7 +338,7 @@ end module
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_a_selection_with_assumed_conditions_names_its_procedure_whichever_module_it_is_in(
@@ -357,7 +357,7 @@ def test_a_selection_with_assumed_conditions_names_its_procedure_whichever_modul
             ),
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     text = Path(
         next(
@@ -387,5 +387,5 @@ def test_a_selection_with_assumed_conditions_names_its_procedure_whichever_modul
                 ),
             ),
             tmp_path / "ambiguous",
-            fortran=required_fortran(),
+            fortran=require_fortran(),
         )

@@ -4,6 +4,7 @@ The default INTEGER ABI has checked constants and unchanged runtime arithmetic.
 
 import shutil
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -84,7 +85,15 @@ def function(expression):
 )
 @pytest.mark.parametrize(
     "context",
-    ["a(1)={}", "a({})=1", "do i=1,{}\na(1)=1\nenddo", "a(1)=min(n,{})"],
+    [
+        "a(1)={}",
+        "a({})=1",
+        dedent("""\
+            do i=1,{}
+            a(1)=1
+            enddo"""),
+        "a(1)=min(n,{})",
+    ],
 )
 def test_source_literal_tokens_must_fit_before_unary_signs(
     tmp_path, token, context

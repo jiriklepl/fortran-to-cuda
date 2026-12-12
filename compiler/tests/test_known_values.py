@@ -207,9 +207,11 @@ def test_the_device_fills_the_masked_cells_as_the_source_does(
 
     from compiler.resident.build import build
     from compiler.resident.project import ResidentProject, Selection, prepare
-    from compiler.tests.resident_application_support import cuda_toolchain
+    from compiler.tests.resident_application_support import (
+        require_cuda_toolchain,
+    )
 
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "cells.f90", tmp_path / "main.f90"
     module.write_text(MODULE)
     source.write_text(MAIN)

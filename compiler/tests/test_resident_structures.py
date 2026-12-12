@@ -15,7 +15,7 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
 )
 from compiler.scopes.resident_splice import write_entry_call_block
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 
 SOURCE = """module walls
 implicit none
@@ -484,7 +484,7 @@ def test_a_component_of_a_type_that_another_extends_is_a_field_of_the_extending_
     result = prepare(
         ResidentProject((source,), Selection(("sources::add_sources",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = result["selection"]
     assert (summary["nests"], summary["rejected"]) == (1, [])

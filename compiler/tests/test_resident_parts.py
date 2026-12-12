@@ -6,7 +6,7 @@ own.
 import re
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 from compiler.tests.resident_parts_support import PROCEDURES, TRACERS
 
 
@@ -16,7 +16,7 @@ def prepared_text(directory, text, procedures=PROCEDURES):
     prepared = prepare(
         ResidentProject((module,), Selection(procedures)),
         directory / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert prepared["selection"]["rejected"] == []
     return prepared, (directory / "prepared/sources/tracers.f90").read_text()

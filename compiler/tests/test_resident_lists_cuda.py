@@ -10,14 +10,14 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import cuda_toolchain
+from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.resident_lists_support import LISTS, MAIN
 
 pytestmark = pytest.mark.cuda
 
 
 def test_fields_of_lists_are_kept_as_the_arrays_they_are(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "lists.f90", tmp_path / "listing.f90"
     module.write_text(LISTS)
     source.write_text(MAIN)

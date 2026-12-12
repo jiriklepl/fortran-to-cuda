@@ -5,6 +5,7 @@ Addressing policy is independent of fusion and safe for legacy stage callers.
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -36,7 +37,13 @@ def test_indexing_policy_defaults_and_explicit_overrides(
 ):
     options = CompilerOptions(opt_level=opt_level, indexing=indexing)
     assert options.resolved_indexing == expected
-    function = lower(tmp_path, "do i=2,n\na(i)=i\nenddo")
+    function = lower(
+        tmp_path,
+        dedent("""\
+            do i=2,n
+            a(i)=i
+            enddo"""),
+    )
     _, plan = prepare_function(function, options=options)
     decisions = plan.regions[0].addressing.decisions
     assert decisions
@@ -55,7 +62,13 @@ def test_invalid_indexing_options_reject(indexing):
 
 @pytest.mark.parametrize("existing", [False, True])
 def test_invalid_cli_indexing_leaves_outputs_intact(tmp_path, existing):
-    function = lower(tmp_path, "do i=2,n\na(i)=i\nenddo")
+    function = lower(
+        tmp_path,
+        dedent("""\
+            do i=2,n
+            a(i)=i
+            enddo"""),
+    )
     output = tmp_path / "generated"
     expected = (
         {filename: f"original {filename}" for filename in OUTPUTS}

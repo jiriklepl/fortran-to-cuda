@@ -9,7 +9,7 @@ from fparser.two.utils import walk
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_temporaries import _are_paired
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 
 SOURCE = """module smooth
 integer :: n
@@ -47,7 +47,7 @@ def prepared(tmp_path, *, use="", more=""):
     result = prepare(
         ResidentProject((source,), Selection(("smooth::twice",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     return result, (tmp_path / "prepared/sources/smooth.f90").read_text()
 
@@ -128,7 +128,7 @@ def test_an_array_used_in_a_way_a_pointer_would_change_stays_an_allocation(
         result = prepare(
             ResidentProject((path,), Selection(("smooth::twice",))),
             directory / "prepared",
-            fortran=required_fortran(),
+            fortran=require_fortran(),
         )
         assert result["temporaries"] == [], use or more
         assert (

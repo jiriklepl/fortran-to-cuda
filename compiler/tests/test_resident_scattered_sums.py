@@ -10,8 +10,8 @@ import pytest
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_scattered_sums
 from compiler.tests.resident_application_support import (
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_fortran,
 )
 
 # The stresses of the wall model, each point's added to the level of the profile
@@ -185,7 +185,7 @@ def test_a_sum_that_a_value_of_the_nest_chooses_the_element_of_goes_into_a_copy_
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None, reason="GNU Fortran is required"
+    find_fortran_compiler() is None, reason="GNU Fortran is required"
 )
 def test_the_sums_into_copies_give_what_the_loops_give(tmp_path):
     # Every term is a multiple of a quarter, so that every order of the sums
@@ -204,7 +204,7 @@ def test_the_sums_into_copies_give_what_the_loops_give(tmp_path):
         (tmp_path / "main.f90").write_text(MAIN)
         subprocess.run(
             [
-                required_fortran(),
+                require_fortran(),
                 "-ffree-line-length-none",
                 f"{name}.f90",
                 "main.f90",
@@ -261,7 +261,7 @@ end program
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None, reason="GNU Fortran is required"
+    find_fortran_compiler() is None, reason="GNU Fortran is required"
 )
 def test_the_slots_take_the_iterations_of_all_the_loops_and_leave_the_loop_variables_as_the_loops_do(
     tmp_path,
@@ -273,7 +273,7 @@ def test_the_slots_take_the_iterations_of_all_the_loops_and_leave_the_loop_varia
         (tmp_path / f"{name}.f90").write_text(text)
         subprocess.run(
             [
-                required_fortran(),
+                require_fortran(),
                 "-ffree-line-length-none",
                 f"{name}.f90",
                 "-o",
@@ -412,7 +412,7 @@ def test_copies_of_a_type_of_a_kind_the_procedure_sees_otherwise_are_not_declare
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_the_loops_over_the_wall_points_become_entries(tmp_path):
@@ -424,7 +424,7 @@ def test_the_loops_over_the_wall_points_become_entries(tmp_path):
             Selection(("kernels::stress_profiles",), reorder_sums=("*",)),
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert [record["arrays"] for record in prepared["scattered_sums"]] == [
         ["current_profiles%uwsgs"]
@@ -442,7 +442,7 @@ def test_the_loops_over_the_wall_points_become_entries(tmp_path):
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_an_openmp_reduction_into_a_histogram_becomes_entries(tmp_path):
@@ -458,7 +458,7 @@ def test_an_openmp_reduction_into_a_histogram_becomes_entries(tmp_path):
     prepared = prepare(
         ResidentProject((source,), Selection(("counts::histogram",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert [record["arrays"] for record in prepared["scattered_sums"]] == [
         ["hist"],

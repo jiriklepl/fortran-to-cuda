@@ -12,8 +12,8 @@ import pytest
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    cuda_toolchain,
-    required_fortran,
+    require_cuda_toolchain,
+    require_fortran,
 )
 
 FLOW = """module flow
@@ -86,7 +86,7 @@ def _audit(tmp_path, **options):
     prepared = prepare(
         ResidentProject((source,), Selection(SELECTED), **options),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     return {
         (item["procedure"], item["text"]): (item["access"], item["arrays"])
@@ -123,7 +123,7 @@ def test_an_array_that_host_code_behind_a_call_reads_ends_the_stay(tmp_path):
 
 @pytest.mark.cuda
 def test_the_values_a_statement_reads_before_its_calls_are_the_newest(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "flow.f90", tmp_path / "main.f90"
     module.write_text(FLOW)
     source.write_text(MAIN)
@@ -205,7 +205,7 @@ def test_a_section_that_a_dummy_of_assumed_shape_takes_where_it_stands_is_the_pr
     prepared = prepare(
         ResidentProject((source,), Selection(("parts::*",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     audit = {item["text"]: item["access"] for item in prepared["audit"]}
 
@@ -279,7 +279,7 @@ def test_an_array_component_handed_whole_is_the_procedures(tmp_path):
     prepared = prepare(
         ResidentProject((source,), Selection(("held::*",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     audit = {item["text"]: item["access"] for item in prepared["audit"]}
 
@@ -291,7 +291,7 @@ def test_an_array_component_handed_whole_is_the_procedures(tmp_path):
 
 @pytest.mark.cuda
 def test_an_array_component_handed_whole_keeps_its_newest_values(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "held.f90", tmp_path / "main.f90"
     module.write_text(HELD)
     source.write_text(HELD_MAIN)

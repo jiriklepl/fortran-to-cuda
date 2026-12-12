@@ -10,7 +10,7 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import cuda_toolchain
+from compiler.tests.resident_application_support import require_cuda_toolchain
 
 pytestmark = pytest.mark.cuda
 
@@ -80,7 +80,7 @@ end program
 def test_the_entry_runs_for_the_values_it_was_compiled_for_and_the_host_for_the_others(
     tmp_path,
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "levels.f90", tmp_path / "march.f90"
     module.write_text(MODULE)
     source.write_text(MAIN)

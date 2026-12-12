@@ -11,8 +11,8 @@ import pytest
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    cuda_toolchain,
-    required_fortran,
+    require_cuda_toolchain,
+    require_fortran,
 )
 
 MOLDS = """module molds
@@ -58,7 +58,7 @@ def test_an_allocation_after_the_shape_of_a_kept_array_reads_none_of_it(
     result = prepare(
         ResidentProject((source,), Selection(("molds::step",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
 
     # MOLD takes the type and the shape of a; SOURCE takes its values as well.
@@ -71,7 +71,7 @@ def test_an_allocation_after_the_shape_of_a_kept_array_reads_none_of_it(
 def test_an_allocation_after_the_shape_of_a_kept_array_leaves_it_on_the_device(
     tmp_path,
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "molds.f90", tmp_path / "main.f90"
     module.write_text(MOLDS)
     source.write_text(MAIN)

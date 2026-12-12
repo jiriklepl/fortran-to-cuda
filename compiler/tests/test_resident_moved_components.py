@@ -12,8 +12,8 @@ import pytest
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    cuda_toolchain,
-    required_fortran,
+    require_cuda_toolchain,
+    require_fortran,
 )
 
 FACES = """module faces
@@ -70,7 +70,7 @@ def test_moving_the_allocation_of_a_component_releases_only_what_the_receiving_o
     result = prepare(
         ResidentProject((source,), Selection(("faces::smooth", "faces::step"))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     text = (tmp_path / "prepared/sources/faces.f90").read_text()
     assert result["followed"] == ["faces::swap"]
@@ -98,7 +98,7 @@ def test_moving_the_allocation_of_a_component_releases_only_what_the_receiving_o
 
 @pytest.mark.cuda
 def test_moved_components_keep_their_values_on_the_device(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "faces.f90", tmp_path / "main.f90"
     module.write_text(FACES)
     source.write_text(MAIN)

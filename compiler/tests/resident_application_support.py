@@ -6,6 +6,7 @@ that builds one needs.
 import shutil
 import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -23,9 +24,9 @@ UNITS = (
 )
 
 
-def box_project(sources=BOX, *, defines=("DOUBLE",)):
+def make_box_project(sources=BOX, *, defines=("DOUBLE",)):
     """
-    The whole description the box needs: its sources, its selection and a
+    Build the whole description the box needs: its sources, its selection and a
     precision.
     """
     return ResidentProject(
@@ -52,30 +53,44 @@ def box_project(sources=BOX, *, defines=("DOUBLE",)):
     )
 
 
-def fortran_compiler():
+def find_fortran_compiler():
     return shutil.which("gfortran-15") or shutil.which("gfortran")
 
 
-def required_fortran():
+def require_fortran():
     """
-    The Fortran compiler, for a test that its module or marker skips without
-    one.
+    Find the Fortran compiler, for a test that its module or marker skips
+    without one.
     """
-    fortran = fortran_compiler()
+    fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("GNU Fortran is required for preprocessing")
+
     return fortran
 
 
-def cuda_toolchain():
+class CudaToolchain(NamedTuple):
+    """The paths of the compilers a CUDA test builds with, and its device."""
+
+    nvcc: str
+    host: str
+    fortran: str
+
+    # The compute capability of the first device without its point, such as
+    # `89` for 8.9.
+    architecture: str
+
+
+def require_cuda_toolchain():
     """
-    The CUDA, C++ and Fortran compilers and the device's architecture; skips the
-    test that lacks one.
+    Find the CUDA, C++ and Fortran compilers and the device's architecture.
+
+    Skips the test that lacks one.
     """
     nvcc, host, fortran = (
         shutil.which("nvcc"),
         shutil.which("g++-14") or shutil.which("g++"),
-        fortran_compiler(),
+        find_fortran_compiler(),
     )
     if (
         nvcc is None
@@ -90,6 +105,7 @@ def cuda_toolchain():
         )
     ):
         pytest.skip("CUDA, Fortran, CMake and Ninja are required")
+
     probe = subprocess.run(
         ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
         capture_output=True,
@@ -98,21 +114,22 @@ def cuda_toolchain():
     )
     if probe.returncode or not probe.stdout.strip():
         pytest.skip("CUDA device unavailable")
-    return (
+
+    return CudaToolchain(
         nvcc,
         host,
         fortran,
-        probe.stdout.splitlines()[0].strip().replace(".", ""),
+        architecture=probe.stdout.splitlines()[0].strip().replace(".", ""),
     )
 
 
 RELAX = Path(__file__).resolve().parent / "apps/relax/relax.f90"
 
 
-def relax_project():
+def make_relax_project():
     """
-    A solver written as one main program and one external procedure, both
-    selected.
+    Describe a solver written as one main program and one external procedure,
+    both selected.
     """
     return ResidentProject(
         sources=(RELAX,),

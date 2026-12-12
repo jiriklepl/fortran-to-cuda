@@ -5,6 +5,7 @@ chooses, accumulates in a scalar.
 
 import os
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -15,9 +16,9 @@ from compiler.resident.reductions import (
     lower_reductions,
 )
 from compiler.tests.resident_application_support import (
-    cuda_toolchain,
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_cuda_toolchain,
+    require_fortran,
 )
 
 # The flow through two faces of a box, each summed into its element of a small
@@ -61,18 +62,40 @@ def test_the_element_becomes_a_scalar_that_the_nest_accumulates_in():
     ]
     assert "REAL(KIND = 8) :: fort_elt1\n" in text
     assert (
-        "  fort_elt1 = flux(We)\n  do k = 1, size(u, 3)\n    do j = 1, size(u, 2)\n"
-        "      if (kinds(0,j,k) <= 0) fort_elt1 = fort_elt1 + u(0,j,k)\n    end do\n  end do\n"
-        "  flux(We) = fort_elt1\nend if\n"
-    ) in text
+        dedent("""\
+              fort_elt1 = flux(We)
+              do k = 1, size(u, 3)
+                do j = 1, size(u, 2)
+                  if (kinds(0,j,k) <= 0) fort_elt1 = fort_elt1 + u(0,j,k)
+                end do
+              end do
+              flux(We) = fort_elt1
+            end if
+            """)
+        in text
+    )
 
     # The directive stands right before its nest, and says of the scalar what it
     # says of the array.
     assert (
-        "fort_elt2 = flux(ea)\n!$fort reduction(+: flux) reduction(+: fort_elt2)\ndo k = 1, size(u, 3)\n"
-        "  do j = 1, size(u, 2)\n    fort_elt2 = fort_elt2 - u(nx,j,k)\n"
-    ) in text
-    assert "end do\nflux(ea) = fort_elt2\nflows = flux(1:2)\n" in text
+        dedent("""\
+            fort_elt2 = flux(ea)
+            !$fort reduction(+: flux) reduction(+: fort_elt2)
+            do k = 1, size(u, 3)
+              do j = 1, size(u, 2)
+                fort_elt2 = fort_elt2 - u(nx,j,k)
+            """)
+        in text
+    )
+
+    assert (
+        dedent("""\
+            end do
+            flux(ea) = fort_elt2
+            flows = flux(1:2)
+            """)
+        in text
+    )
 
     # The nests then only accumulate scalars: the one the directive names is
     # rewritten, the other where the description leaves the order of sums free.
@@ -123,10 +146,11 @@ def test_the_element_becomes_a_scalar_that_the_nest_accumulates_in():
     ],
 )
 def test_a_nest_that_does_more_with_the_array_stays_as_it_is(old, new):
-    first = (
-        FACES.split("!$fort")[0]
-        + "flows = flux(1:2)\nend subroutine\nend module\n"
-    )
+    first = FACES.split("!$fort")[0] + dedent("""\
+        flows = flux(1:2)
+        end subroutine
+        end module
+        """)
     assert first.count(old) == 1
     changed = first.replace(old, new)
     assert lower_element_accumulators(changed, ["faces::through"]) == (
@@ -144,6 +168,7 @@ def test_a_nest_in_a_loop_takes_a_directive_and_an_array_of_the_module_stays():
         record["line"]
         for record in lower_element_accumulators(looped, ["faces::through"])[1]
     ] == [22]
+
     held = FACES.replace("real(8) :: flux(6)\n", "").replace(
         "real(8), allocatable :: u",
         "real(8) :: flux(6)\nreal(8), allocatable :: u",
@@ -175,7 +200,7 @@ end program
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_both_nests_become_entries_where_the_order_of_sums_is_free(tmp_path):
@@ -186,7 +211,7 @@ def test_both_nests_become_entries_where_the_order_of_sums_is_free(tmp_path):
             (module,), Selection(("faces::through",), reorder_sums=("*",))
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert prepared["selection"]["rejected"] == []
     assert [
@@ -197,7 +222,7 @@ def test_both_nests_become_entries_where_the_order_of_sums_is_free(tmp_path):
 
 @pytest.mark.cuda
 def test_the_device_sums_the_faces_as_the_host_does(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "faces.f90", tmp_path / "main.f90"
     module.write_text(FACES)
     source.write_text(MAIN)
@@ -241,6 +266,7 @@ def test_the_device_sums_the_faces_as_the_host_does(tmp_path):
     # Every term is a multiple of a quarter, so that every order of the sums
     # gives the same values.
     assert outputs[0].stdout == outputs[1].stdout
+
     assert any(
         line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
         for line in outputs[0].stderr.splitlines()
@@ -287,6 +313,7 @@ end do
 end subroutine
 end module
 """
+
 DIRECTIVE = "!$omp parallel do private(i,j,k) reduction(+:s)"
 
 
@@ -301,16 +328,30 @@ def test_a_small_array_that_a_nest_sums_into_whole_gets_a_scalar_for_each_elemen
         }
     ]
     assert (
-        "fort_elt1 = s(1)\nfort_elt2 = s(2)\n"
-        "!$fort reduction(+: s) private(i, j, k) reduction(+: fort_elt1) reduction(+: fort_elt2)\n"
-    ) in text
+        dedent("""\
+            fort_elt1 = s(1)
+            fort_elt2 = s(2)
+            !$fort reduction(+: s) private(i, j, k) reduction(+: fort_elt1) reduction(+: fort_elt2)
+            """)
+        in text
+    )
     assert (
-        "      if (active(i,j,k)) then\n"
-        "        fort_elt1 = fort_elt1 + (a(i, j, k) * dz(k))\n"
-        "        fort_elt2 = fort_elt2 + (dz(k))\n"
-        "      end if\n"
-    ) in text
-    assert "end do\ns(1) = fort_elt1\ns(2) = fort_elt2\n" in text
+        """\
+      if (active(i,j,k)) then
+        fort_elt1 = fort_elt1 + (a(i, j, k) * dz(k))
+        fort_elt2 = fort_elt2 + (dz(k))
+      end if
+"""
+        in text
+    )
+    assert (
+        dedent("""\
+            end do
+            s(1) = fort_elt1
+            s(2) = fort_elt2
+            """)
+        in text
+    )
 
     # The nest then only accumulates scalars, in the order the directive leaves
     # free.
@@ -373,7 +414,7 @@ def test_a_nest_that_does_more_with_a_small_array_stays_as_it_is(old, new):
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_an_openmp_reduction_over_a_small_array_becomes_an_entry(tmp_path):
@@ -382,7 +423,7 @@ def test_an_openmp_reduction_over_a_small_array_becomes_an_entry(tmp_path):
     prepared = prepare(
         ResidentProject((source,), Selection(("masked::remove_mean",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert prepared["selection"]["rejected"] == []
     assert [
@@ -400,7 +441,7 @@ def test_an_openmp_reduction_over_a_small_array_becomes_an_entry(tmp_path):
     prepared = prepare(
         ResidentProject((source,), Selection(("masked::remove_mean",))),
         tmp_path / "unordered",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert [record["reason"] for record in prepared["reductions"]] == [
         "the sum fort_elt1 depends on the order of its terms; a reduction(+: fort_elt1) directive, an OpenMP "

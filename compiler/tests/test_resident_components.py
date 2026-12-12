@@ -7,22 +7,22 @@ import re
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_entries import export_resident_entries
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 from compiler.tests.resident_components_support import PROCEDURES, PROFILING
 
 
-def prepared_text(directory, text):
+def prepare_text(directory, text):
     module = directory / "profiling.f90"
     module.write_text(text)
     prepared = prepare(
         ResidentProject((module,), Selection(PROCEDURES)),
         directory / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     return prepared, (directory / "prepared/sources/profiling.f90").read_text()
 
 
-def procedure(text, name):
+def find_procedure(text, name):
     return re.split(
         r"\nend (?:subroutine|function)", text[text.index(name) :], maxsplit=1
     )[0]
@@ -31,9 +31,9 @@ def procedure(text, name):
 def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where_they_stand(
     tmp_path,
 ):
-    prepared, text = prepared_text(tmp_path, PROFILING)
+    prepared, text = prepare_text(tmp_path, PROFILING)
     assert prepared["selection"]["rejected"] == []
-    planes = procedure(text, "subroutine planes")
+    planes = find_procedure(text, "subroutine planes")
 
     # Each array is bound under the object's name, with its own bounds.
     for name in ("energy", "flux"):
@@ -47,7 +47,7 @@ def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where
     # It asks for the array it reads by the name it has there, and for the one
     # it changes through its polymorphic dummy.
     assert prepared["followed"] == ["profiling::add"]
-    add = procedure(text, "subroutine add")
+    add = find_procedure(text, "subroutine add")
     order = [
         "fort_host1 = allocated(profs%energy)",
         "fort_host2 = allocated(self%energy)",
@@ -58,7 +58,7 @@ def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where
     assert [add.index(item) for item in order] == sorted(
         add.index(item) for item in order
     )
-    step = procedure(text, "subroutine step")
+    step = find_procedure(text, "subroutine step")
 
     # A function that is not looked into is handed the object whole: every array
     # of it comes up to date.
@@ -89,7 +89,7 @@ def test_an_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arra
         "runs(1)%profs%flux(1) = runs(1)%profs%flux(1) + dt\n",
         "if (dt < 0) current = runs(1)%profs\n",
     )
-    prepared, text = prepared_text(tmp_path, text)
+    prepared, text = prepare_text(tmp_path, text)
     finding = next(
         item for item in prepared["audit"] if "current = runs" in item["text"]
     )
@@ -97,7 +97,7 @@ def test_an_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arra
         "arrays",
         ["current%energy", "current%flux"],
     )
-    step = procedure(text, "subroutine step")
+    step = find_procedure(text, "subroutine step")
 
     # The assignment may allocate the arrays anew: the domain lets go of them
     # first.

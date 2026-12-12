@@ -2,12 +2,19 @@
 Residency directives become calls on the domain; malformed ones are refused.
 """
 
+from textwrap import dedent
+
 import pytest
 
 from compiler.resident.directives import expand_directives
 
 
 def expand(line):
+    """
+    Expand the directive `line`, which stands between two statements.
+
+    Return the text that replaced the line, and the records of the directives.
+    """
     text, records = expand_directives(
         "  x = 1\n" + line + "\n  y = 2\n", origin="unit"
     )
@@ -17,7 +24,11 @@ def expand(line):
 
 
 def test_text_without_directives_is_unchanged():
-    source = "  !$omp parallel do\n  ! $fort is not a directive\n  a = '!$fort publish'\n"
+    source = """\
+  !$omp parallel do
+  ! $fort is not a directive
+  a = '!$fort publish'
+"""
     assert expand_directives(source) == (source, [])
 
 
@@ -26,14 +37,15 @@ def test_enter_starts_an_epoch_once_under_its_condition():
         "    !$FORT enter budget(2*1024**3) if(supported() .and. (n > 1)) device(gpu)"
     )
     assert block == (
-        "    block\n"
-        "      use, intrinsic :: iso_c_binding\n"
-        "      use fort_resident_application, only: resident\n"
-        "      if (.not. resident%active) then\n"
-        "        if (supported() .and. (n > 1)) call resident%begin_epoch(int(gpu, c_int), "
-        "int(2*1024**3, c_size_t))\n"
-        "      endif\n"
-        "    end block\n"
+        """\
+    block
+      use, intrinsic :: iso_c_binding
+      use fort_resident_application, only: resident
+      if (.not. resident%active) then
+        if (supported() .and. (n > 1)) call resident%begin_epoch(int(gpu, c_int), int(2*1024**3, c_size_t))
+      endif
+    end block
+"""
     )
     assert records == [
         {
@@ -65,9 +77,21 @@ def test_active_tells_the_source_and_host_and_reduction_generate_nothing():
     assert "      on_device = resident%active\n" in block
     assert records[0]["directive"] == "active"
     text, records = expand_directives(
-        "  do i = 1, n\n    !$fort host\n    s = s + a(i)\n  end do\n  !$fort reduction(+: s) private(i)\n"
+        """\
+  do i = 1, n
+    !$fort host
+    s = s + a(i)
+  end do
+  !$fort reduction(+: s) private(i)
+"""
     )
-    assert text == "  do i = 1, n\n    s = s + a(i)\n  end do\n"
+    assert text == (
+        """\
+  do i = 1, n
+    s = s + a(i)
+  end do
+"""
+    )
     assert [item["directive"] for item in records] == ["host", "reduction"]
     for line, message in (
         ("!$fort host(a)", "Malformed"),
@@ -89,6 +113,7 @@ def test_leave_close_and_publish_act_on_the_whole_domain():
     # Closing is unconditional: it is also valid when the domain was never
     # entered.
     assert "  call resident%close()\n" in expand("!$fort close")[0]
+
     assert (
         "if (resident%active) call resident%publish()"
         in expand("!$fort publish")[0]
@@ -105,11 +130,13 @@ def test_a_stay_is_for_a_part_of_the_computation_and_stands_inside_a_longer_one(
     # Whether anything begins is the domain's to decide: it counts the stays
     # that are open.
     assert block == (
-        "    block\n"
-        "      use, intrinsic :: iso_c_binding\n"
-        "      use fort_resident_application, only: resident\n"
-        "      call resident%begin_stay((solvable()), int(gpu, c_int))\n"
-        "    end block\n"
+        """\
+    block
+      use, intrinsic :: iso_c_binding
+      use fort_resident_application, only: resident
+      call resident%begin_stay((solvable()), int(gpu, c_int))
+    end block
+"""
     )
     assert records == [
         {
@@ -138,35 +165,36 @@ def test_a_stay_is_for_a_part_of_the_computation_and_stands_inside_a_longer_one(
 def test_observe_binds_the_named_arrays_and_keeps_their_device_copies():
     block, records = expand("  !$fort observe(U, state%pressure) if(mode == 2)")
     assert block == (
-        "  block\n"
-        "    use, intrinsic :: iso_c_binding\n"
-        "    use fort_resident_application, only: resident\n"
-        "    integer(c_int64_t) :: fort_observed(2)\n"
-        "    if (resident%active .and. (mode == 2)) then\n"
-        "      fort_observed(1) = resident%bind(U, lbound(U), .true., origin='unit::u')\n"
-        "      fort_observed(2) = resident%bind(state%pressure, lbound(state%pressure), .true., "
-        "origin='unit::state%pressure')\n"
-        "      call resident%observe(fort_observed)\n"
-        "    endif\n"
-        "  end block\n"
+        """\
+  block
+    use, intrinsic :: iso_c_binding
+    use fort_resident_application, only: resident
+    integer(c_int64_t) :: fort_observed(2)
+    if (resident%active .and. (mode == 2)) then
+      fort_observed(1) = resident%bind(U, lbound(U), .true., origin='unit::u')
+      fort_observed(2) = resident%bind(state%pressure, lbound(state%pressure), .true., origin='unit::state%pressure')
+      call resident%observe(fort_observed)
+    endif
+  end block
+"""
     )
     assert records[0]["arrays"] == ["U", "state%pressure"]
 
 
 def test_observe_brings_one_field_of_an_array_of_derived_type_back():
     block, records = expand("!$fort observe(points(:)%seen, u) if(ready)")
-    assert block == (
-        "block\n"
-        "  use, intrinsic :: iso_c_binding\n"
-        "  use fort_resident_application, only: resident\n"
-        "  integer(c_int64_t) :: fort_observed(1)\n"
-        "  if (resident%active .and. (ready)) then\n"
-        "    fort_observed(1) = resident%bind(u, lbound(u), .true., origin='unit::u')\n"
-        "    call resident%observe(fort_observed)\n"
-        "    if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points,1))%seen), size(points))\n"
-        "  endif\n"
-        "end block\n"
-    )
+    assert block == dedent("""\
+        block
+          use, intrinsic :: iso_c_binding
+          use fort_resident_application, only: resident
+          integer(c_int64_t) :: fort_observed(1)
+          if (resident%active .and. (ready)) then
+            fort_observed(1) = resident%bind(u, lbound(u), .true., origin='unit::u')
+            call resident%observe(fort_observed)
+            if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points,1))%seen), size(points))
+          endif
+        end block
+        """)
     assert records[0]["arrays"] == ["points(:)%seen", "u"]
     only_field, _ = expand("!$fort observe(points(:)%seen)")
     assert "fort_observed" not in only_field
@@ -177,7 +205,11 @@ def test_observe_brings_one_field_of_an_array_of_derived_type_back():
 def test_release_retires_temporaries_without_bringing_them_back():
     block, _ = expand("!$fort release(tmp, work)")
     assert (
-        "if (resident%active) then\n    call resident%release(tmp)\n    call resident%release(work)\n  endif"
+        dedent("""\
+            if (resident%active) then
+                call resident%release(tmp)
+                call resident%release(work)
+              endif""")
         in block
     )
 

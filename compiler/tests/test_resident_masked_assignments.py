@@ -12,8 +12,8 @@ import pytest
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    cuda_toolchain,
-    required_fortran,
+    require_cuda_toolchain,
+    require_fortran,
 )
 
 MASKED = """module masked
@@ -66,7 +66,7 @@ def test_a_where_statement_of_a_selected_procedure_is_a_nest(tmp_path):
     result = prepare(
         ResidentProject((source,), Selection(("masked::step",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
 
     # Both nests are entries, and no host statement takes an array.
@@ -76,7 +76,7 @@ def test_a_where_statement_of_a_selected_procedure_is_a_nest(tmp_path):
 
 @pytest.mark.cuda
 def test_a_where_statement_runs_on_the_device(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "masked.f90", tmp_path / "main.f90"
     module.write_text(MASKED)
     source.write_text(MAIN)
@@ -157,7 +157,7 @@ def test_a_nest_that_sets_the_scalars_of_the_block_around_it_is_an_entry(
     result = prepare(
         ResidentProject((source,), Selection(("blocks::smooth",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
 
     # The block's own scalars are private to the nest, as the procedure's own
@@ -190,7 +190,7 @@ end program
 def test_a_nest_that_sets_the_scalars_of_the_block_around_it_runs_on_the_device(
     tmp_path,
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "blocks.f90", tmp_path / "main.f90"
     module.write_text(BLOCKS)
     source.write_text(BLOCKS_MAIN)

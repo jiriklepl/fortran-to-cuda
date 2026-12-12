@@ -390,7 +390,7 @@ def test_nests_that_share_an_entry_inside_a_loop_the_host_runs_are_exported_one_
 
 def test_a_form_feed_ends_no_line_of_a_prepared_source(tmp_path):
     from compiler.resident.project import ResidentProject, Selection, prepare
-    from compiler.tests.resident_application_support import required_fortran
+    from compiler.tests.resident_application_support import require_fortran
 
     # Python takes a form feed for the end of a line and the parser does not:
     # the lines a pass edits must be the lines of the tree's statements.
@@ -403,7 +403,7 @@ def test_a_form_feed_ends_no_line_of_a_prepared_source(tmp_path):
     prepared = prepare(
         ResidentProject((source,), Selection(("paged::s",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert prepared["selection"]["entries"] == 1
     text = (tmp_path / "prepared/sources/paged.f90").read_text()

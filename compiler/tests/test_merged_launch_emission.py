@@ -6,6 +6,7 @@ launch.
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 
 import pytest
 
@@ -43,7 +44,10 @@ end module
 
 
 def loop(target, value, upper):
-    return f"do i=1,{upper}\n{target}(i)={value}\nenddo"
+    return dedent(f"""\
+        do i=1,{upper}
+        {target}(i)={value}
+        enddo""")
 
 
 def groups(emitted):
@@ -106,14 +110,32 @@ def test_independent_regions_of_different_extent_share_one_launch():
         "\n".join((loop("u", "x(i)", "n"), loop("v", "u(i)", "n-1"))),
         # Both write the same array, and the second section lies inside the
         # first whenever both loops run.
-        "\n".join((loop("u", "x(i)", "n"), "do i=2,n-1\nu(i)=0\nenddo")),
+        "\n".join(
+            (
+                loop("u", "x(i)", "n"),
+                dedent("""\
+                    do i=2,n-1
+                    u(i)=0
+                    enddo"""),
+            )
+        ),
         # The second region writes what the first reads.
         "\n".join((loop("u", "v(i)", "n"), loop("v", "x(i)", "n-1"))),
         # A condition does not help sections whose bounds do meet.
         "\n".join(
             (
-                "do i=1,n\nif (n>=3) then\nu(i)=x(i)\nendif\nenddo",
-                "do i=2,n-1\nif (n>=3) then\nu(i)=0\nendif\nenddo",
+                dedent("""\
+                    do i=1,n
+                    if (n>=3) then
+                    u(i)=x(i)
+                    endif
+                    enddo"""),
+                dedent("""\
+                    do i=2,n-1
+                    if (n>=3) then
+                    u(i)=0
+                    endif
+                    enddo"""),
             )
         ),
     ],
@@ -132,17 +154,43 @@ def test_regions_that_may_depend_on_each_other_keep_their_own_launches(body):
     [
         # The sections never meet: the ghost layers of two opposite faces are
         # like this.
-        "\n".join((loop("u", "x(i)", "n-2"), "do i=n-1,n\nu(i)=0\nenddo")),
+        "\n".join(
+            (
+                loop("u", "x(i)", "n-2"),
+                dedent("""\
+                    do i=n-1,n
+                    u(i)=0
+                    enddo"""),
+            )
+        ),
         # Whether they meet depends on n; the runtime decides on the actual
         # sections.
-        "\n".join((loop("u", "x(i)", "3"), "do i=n-1,n\nu(i)=0\nenddo")),
+        "\n".join(
+            (
+                loop("u", "x(i)", "3"),
+                dedent("""\
+                    do i=n-1,n
+                    u(i)=0
+                    enddo"""),
+            )
+        ),
         # Under a condition the sections are upper bounds, and bounds that never
         # meet are enough: this is what a selection's guard makes of the ghost
         # layers of two opposite faces.
         "\n".join(
             (
-                "do i=1,n-2\nif (n>=3) then\nu(i)=x(i)\nendif\nenddo",
-                "do i=n-1,n\nif (n>=3) then\nu(i)=0\nendif\nenddo",
+                dedent("""\
+                    do i=1,n-2
+                    if (n>=3) then
+                    u(i)=x(i)
+                    endif
+                    enddo"""),
+                dedent("""\
+                    do i=n-1,n
+                    if (n>=3) then
+                    u(i)=0
+                    endif
+                    enddo"""),
             )
         ),
     ],

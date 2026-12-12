@@ -10,7 +10,7 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import cuda_toolchain
+from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.test_resident_private_arrays import EXCHANGE, FILTER
 
 pytestmark = pytest.mark.cuda
@@ -69,7 +69,7 @@ end program
 def test_the_filtered_field_is_the_native_one(
     tmp_path, module_text, name, selection, buffers, launches
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / f"{name}.f90", tmp_path / "filtering.f90"
     module.write_text(module_text)
     source.write_text(MAIN.replace("use filters", f"use {name}"))

@@ -10,7 +10,7 @@ import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.storage import keep_automatic_arrays
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 
 COLUMNS = """module columns
 implicit none
@@ -31,12 +31,12 @@ end module
 """
 
 
-def columns(declared="real(8) :: az(0:n+1)", *, prefix="", marker=""):
+def write_columns(declared="real(8) :: az(0:n+1)", *, prefix="", marker=""):
     return COLUMNS.format(declared=declared, prefix=prefix, marker=marker)
 
 
 def test_the_array_is_allocated_with_the_bounds_of_the_call_and_kept():
-    text, records = keep_automatic_arrays(columns(), ["columns::diffuse"])
+    text, records = keep_automatic_arrays(write_columns(), ["columns::diffuse"])
     assert records == [
         {"procedure": "columns::diffuse", "array": "az", "line": 9}
     ]
@@ -63,7 +63,7 @@ def test_each_array_of_a_declaration_is_judged_for_itself():
     declared = (
         "real(8) :: az(0:n+1), weights(levels), plane(n, 2:n), idle(n), s"
     )
-    body = columns(declared).replace(
+    body = write_columns(declared).replace(
         "az(k) *", "az(k) * weights(1) * plane(1, 2) *"
     )
     text, records = keep_automatic_arrays(
@@ -103,7 +103,7 @@ def test_an_array_that_is_not_one_calls_own_storage_of_real_values_stays(
     changes,
 ):
     constants = ["levels"]
-    source = columns(**changes)
+    source = write_columns(**changes)
     assert keep_automatic_arrays(source, ["columns::diffuse"], constants) == (
         source,
         [],
@@ -111,11 +111,11 @@ def test_an_array_that_is_not_one_calls_own_storage_of_real_values_stays(
 
 
 def test_a_procedure_that_is_not_selected_keeps_its_arrays():
-    assert keep_automatic_arrays(columns(), ["columns::other"]) == (
-        columns(),
+    assert keep_automatic_arrays(write_columns(), ["columns::other"]) == (
+        write_columns(),
         [],
     )
-    assert keep_automatic_arrays(columns(), ["*::diffuse"])[1] != []
+    assert keep_automatic_arrays(write_columns(), ["*::diffuse"])[1] != []
 
 
 # A limited advection step: an automatic array, a function that is left an
@@ -204,7 +204,7 @@ def prepare_transport(directory, fortran):
 def test_a_step_with_an_automatic_array_a_shorter_reference_and_a_mask_becomes_entries(
     tmp_path,
 ):
-    _module, prepared = prepare_transport(tmp_path, required_fortran())
+    _module, prepared = prepare_transport(tmp_path, require_fortran())
     summary = prepared["selection"]
     assert summary["rejected"] == []
     assert [

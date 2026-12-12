@@ -6,12 +6,13 @@ decide, through subscripts it does not know, and for nothing else.
 
 import json
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
 from compiler.resident.configure import find_procedures_without_openmp
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 
 # The temperature of a list of solid cells: each cell takes the mean of its free
 # neighbours (ELMM's FillSolidTemperature).
@@ -47,10 +48,11 @@ do l = 1, size(cells, 2)
 end subroutine
 end module
 """
+
 DIRECTIVE = "!$omp parallel do private(i, j, k, n, t)"
 
 
-def fill(
+def write_fill_source(
     directive=DIRECTIVE, update="", after="", closing="!$omp end parallel do"
 ):
     return FILL.format(
@@ -58,17 +60,17 @@ def fill(
     )
 
 
-def prepared(tmp_path, source, procedure):
+def prepare_source(tmp_path, source, procedure):
     path = tmp_path / "work.f90"
     path.write_text(source)
     return prepare(
         ResidentProject((path,), Selection((procedure,))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
 
 
-def plans(result):
+def read_plans(result):
     return [
         json.loads((Path(entry) / "compiler-report.json").read_text())[
             "execution_plan"
@@ -77,17 +79,17 @@ def plans(result):
     ]
 
 
-def reasons(result):
+def list_reasons(result):
     return [item["reason"] for item in result["selection"]["rejected"]]
 
 
 def test_a_list_loop_runs_on_the_device_on_the_promise_of_its_directive(
     tmp_path,
 ):
-    result = prepared(tmp_path, fill(), "solid::fill")
+    result = prepare_source(tmp_path, write_fill_source(), "solid::fill")
     assert result["selection"]["entries"] == 1
-    assert reasons(result) == []
-    (plan,) = plans(result)
+    assert list_reasons(result) == []
+    (plan,) = read_plans(result)
     assert "1 mapped dimensions" in plan
     assert (
         "independence: promised by the OpenMP directive of the loop at" in plan
@@ -99,20 +101,25 @@ def test_the_promise_covers_what_a_pure_function_of_the_loop_reads(tmp_path):
     # solid: the frontend inlines the function, whose statements stand on its
     # own lines.
     source = (
-        fill()
+        write_fill_source()
         .replace("prtype(i-1,j,k) <= 0", ".not. solid(i-1,j,k)")
         .replace("prtype(i+1,j,k) <= 0", ".not. solid(i+1,j,k)")
         .replace(
             "end module",
-            "pure logical function solid(i, j, k)\ninteger, intent(in) :: i, j, k\n"
-            "solid = prtype(i,j,k) > 0\nend function\nend module",
+            dedent("""\
+                pure logical function solid(i, j, k)
+                integer, intent(in) :: i, j, k
+                solid = prtype(i,j,k) > 0
+                end function
+                end module"""),
         )
     )
-    result = prepared(tmp_path, source, "solid::fill")
-    assert (result["selection"]["entries"], reasons(result)) == (1, [])
+
+    result = prepare_source(tmp_path, source, "solid::fill")
+    assert (result["selection"]["entries"], list_reasons(result)) == (1, [])
     assert (
         "independence: promised by the OpenMP directive of the loop at"
-        in plans(result)[0]
+        in read_plans(result)[0]
     )
 
 
@@ -133,9 +140,9 @@ def test_the_promise_covers_what_a_pure_function_of_the_loop_reads(tmp_path):
 def test_no_promise_without_the_directive_or_with_a_construct_that_orders_iterations(
     tmp_path, directive, update, after
 ):
-    result = prepared(
+    result = prepare_source(
         tmp_path,
-        fill(
+        write_fill_source(
             directive,
             update,
             after,
@@ -144,7 +151,7 @@ def test_no_promise_without_the_directive_or_with_a_construct_that_orders_iterat
         "solid::fill",
     )
     assert result["selection"]["entries"] == 0
-    (reason,) = reasons(result)
+    (reason,) = list_reasons(result)
     assert (
         "RAW possible loop-carried conflict involving temperature; conservative dependence model"
         in reason
@@ -171,9 +178,9 @@ end module
 def test_a_conflict_between_exactly_modelled_accesses_keeps_the_loop_on_the_host(
     tmp_path,
 ):
-    result = prepared(tmp_path, SHIFT, "shift::step")
+    result = prepare_source(tmp_path, SHIFT, "shift::step")
     assert result["selection"]["entries"] == 0
-    (reason,) = reasons(result)
+    (reason,) = list_reasons(result)
     assert (
         "Cannot parallelize: RAW loop-carried conflict involving a;" in reason
     )
@@ -210,8 +217,10 @@ end module
 def test_the_promise_covers_the_loops_the_directive_covers(
     tmp_path, collapse, mapped
 ):
-    result = prepared(tmp_path, ROWS.format(collapse=collapse), "rows::add")
-    (plan,) = plans(result)
+    result = prepare_source(
+        tmp_path, ROWS.format(collapse=collapse), "rows::add"
+    )
+    (plan,) = read_plans(result)
     assert f"{mapped} mapped dimensions" in plan
     assert "independence: promised by the OpenMP directive" in plan
 
@@ -243,8 +252,8 @@ end module
 
 
 def test_promised_loops_are_not_joined_on_their_promises(tmp_path):
-    result = prepared(tmp_path, PAIR, "pair::both")
-    (plan,) = plans(result)
+    result = prepare_source(tmp_path, PAIR, "pair::both")
+    (plan,) = read_plans(result)
     assert plan.count("parallel legality PROVEN") == 2
     assert plan.count("independence: promised by the OpenMP directive") == 2
 
@@ -271,9 +280,9 @@ end module
 
 
 def test_no_promise_where_the_directive_makes_an_array_private(tmp_path):
-    result = prepared(tmp_path, SCRATCH, "scratch::smooth")
+    result = prepare_source(tmp_path, SCRATCH, "scratch::smooth")
     assert result["selection"]["entries"] == 0
-    (reason,) = reasons(result)
+    (reason,) = list_reasons(result)
     assert "possible loop-carried conflict" in reason
 
 
@@ -281,20 +290,27 @@ def test_a_call_in_the_loop_leaves_no_promise_for_what_its_callee_may_synchroniz
     tmp_path,
 ):
     source = (
-        fill()
+        write_fill_source()
         .replace(
             "  temperature(i,j,k) = t / n\n",
             "  call store(temperature, i, j, k, t / n)\n",
         )
         .replace(
             "end subroutine\nend module",
-            "end subroutine\nsubroutine store(temperature, i, j, k, value)\n"
-            "real(8), intent(inout) :: temperature(-2:,-2:,-2:)\ninteger, intent(in) :: i, j, k\n"
-            "real(8), intent(in) :: value\n!$omp critical\ntemperature(i,j,k) = value\n!$omp end critical\n"
-            "end subroutine\nend module",
+            dedent("""\
+                end subroutine
+                subroutine store(temperature, i, j, k, value)
+                real(8), intent(inout) :: temperature(-2:,-2:,-2:)
+                integer, intent(in) :: i, j, k
+                real(8), intent(in) :: value
+                !$omp critical
+                temperature(i,j,k) = value
+                !$omp end critical
+                end subroutine
+                end module"""),
         )
     )
-    result = prepared(tmp_path, source, "solid::fill")
+    result = prepare_source(tmp_path, source, "solid::fill")
     (configured,) = (tmp_path / "prepared" / "configured").glob("*.f90")
     assert "!$fort private(i, j, k, n, t)" in configured.read_text()
     assert "!$fort independent" not in configured.read_text()
@@ -305,27 +321,37 @@ def test_a_call_of_a_procedure_that_runs_no_openmp_keeps_the_promise(tmp_path):
     # The same callee without its CRITICAL construct, reached through another
     # procedure that holds none either.
     source = (
-        fill()
+        write_fill_source()
         .replace(
             "  temperature(i,j,k) = t / n\n",
             "  call store(temperature, i, j, k, t / n)\n",
         )
         .replace(
             "end subroutine\nend module",
-            "end subroutine\nsubroutine store(temperature, i, j, k, value)\n"
-            "real(8), intent(inout) :: temperature(-2:,-2:,-2:)\ninteger, intent(in) :: i, j, k\n"
-            "real(8), intent(in) :: value\ncall put(temperature(i,j,k), value)\nend subroutine\n"
-            "subroutine put(element, value)\nreal(8), intent(out) :: element\nreal(8), intent(in) :: value\n"
-            "element = value\nend subroutine\nend module",
+            dedent("""\
+                end subroutine
+                subroutine store(temperature, i, j, k, value)
+                real(8), intent(inout) :: temperature(-2:,-2:,-2:)
+                integer, intent(in) :: i, j, k
+                real(8), intent(in) :: value
+                call put(temperature(i,j,k), value)
+                end subroutine
+                subroutine put(element, value)
+                real(8), intent(out) :: element
+                real(8), intent(in) :: value
+                element = value
+                end subroutine
+                end module"""),
         )
     )
-    result = prepared(tmp_path, source, "solid::fill")
+
+    result = prepare_source(tmp_path, source, "solid::fill")
     (configured,) = (tmp_path / "prepared" / "configured").glob("*.f90")
     assert (
         "!$fort private(i, j, k, n, t) !$fort independent(1)"
         in configured.read_text()
     )
-    assert (result["selection"]["entries"], reasons(result)) == (1, [])
+    assert (result["selection"]["entries"], list_reasons(result)) == (1, [])
 
 
 def test_the_procedures_that_run_no_openmp_are_those_that_hold_and_call_none():

@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 
 # Every combination of zero of either sign, finite values, NaN and the
 # infinities.
@@ -64,7 +64,7 @@ def test_the_native_compiler_takes_the_operands_of_min_and_max_one_after_another
     (tmp_path / "fold.f90").write_text(PROGRAM)
     subprocess.run(
         [
-            required_fortran(),
+            require_fortran(),
             *options,
             "-ffree-line-length-none",
             "fold.f90",

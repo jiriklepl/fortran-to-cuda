@@ -20,9 +20,9 @@ from compiler.resident.names import Modules, Names
 from compiler.resident.procedures import list_procedures
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    cuda_toolchain,
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_cuda_toolchain,
+    require_fortran,
 )
 
 FLOWS = """module flows
@@ -380,7 +380,7 @@ def test_a_maxval_the_loops_could_not_compute_stays_with_its_reason(
 def test_the_maximum_of_a_dummy_called_with_a_section_is_a_reduction_on_the_device(
     tmp_path,
 ):
-    fortran = fortran_compiler()
+    fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
     source = tmp_path / "norms.f90"
@@ -446,7 +446,7 @@ end program
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_a_flow_rate_through_planes_is_an_entry(tmp_path):
@@ -457,7 +457,7 @@ def test_a_flow_rate_through_planes_is_an_entry(tmp_path):
             (module,), Selection(("plane::flow",), reorder_sums=("*",))
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert prepared["selection"]["rejected"] == []
 
@@ -478,7 +478,7 @@ def test_a_flow_rate_through_planes_is_an_entry(tmp_path):
 
 @pytest.mark.cuda
 def test_the_device_gives_the_flow_rate_the_host_gives(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "plane.f90", tmp_path / "main.f90"
     module.write_text(PLANE)
     source.write_text(MAIN)

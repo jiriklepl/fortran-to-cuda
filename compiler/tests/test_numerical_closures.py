@@ -14,11 +14,15 @@ from compiler.ir import (
 )
 
 
-def source(tmp_path, routines, module="renamed_math"):
+def write_source(tmp_path, routines, module="renamed_math"):
     path = tmp_path / "closures.f90"
-    path.write_text(
-        f"module {module}\nimplicit none\ncontains\n{routines}\nend module\n"
-    )
+    path.write_text(f"""\
+module {module}
+implicit none
+contains
+{routines}
+end module
+""")
     return path
 
 
@@ -60,8 +64,8 @@ end subroutine
 """
 
 
-def test_internal_closure_private_arrays_and_formal_rebasing(tmp_path):
-    function = lower_file(source(tmp_path, CLOSURE), "advance")
+def test_internal_closure_private_arrays_and_dummy_argument_rebasing(tmp_path):
+    function = lower_file(write_source(tmp_path, CLOSURE), "advance")
     assert all(
         symbol.rank == 0 for symbol in function.symbols if not symbol.parameter
     )
@@ -75,16 +79,16 @@ def test_internal_closure_private_arrays_and_formal_rebasing(tmp_path):
         "determinant" in " ".join(statement.location.call_stack)
         for statement in loop.body.statements
     )
-    records = discover_file(source(tmp_path, CLOSURE))
+    records = discover_file(write_source(tmp_path, CLOSURE))
     assert [(item.name, item.lowerable) for item in records] == [
         ("advance", True)
     ]
 
 
-def test_pure_module_functions_return_values_and_scalar_expression_actuals(
+def test_pure_module_functions_return_values_and_scalar_expression_actual_arguments(
     tmp_path,
 ):
-    path = source(
+    path = write_source(
         tmp_path,
         """
 pure real(8) function square(x)
@@ -113,7 +117,7 @@ end subroutine
 
 
 def test_function_preludes_remain_inside_protected_else_branch(tmp_path):
-    path = source(
+    path = write_source(
         tmp_path,
         """
 subroutine advance(a,n)
@@ -143,7 +147,7 @@ end subroutine
 def test_negative_private_bounds_inquiries_and_strided_vector_sections(
     tmp_path,
 ):
-    path = source(
+    path = write_source(
         tmp_path,
         """
 subroutine advance(a,n)
@@ -209,12 +213,12 @@ def test_unsafe_or_unproved_helper_closures_are_rejected(
 ):
     with pytest.raises(CompilationError, match=message):
         build_execution_plan(
-            lower_file(source(tmp_path, change(CLOSURE)), "advance")
+            lower_file(write_source(tmp_path, change(CLOSURE)), "advance")
         )
 
 
 def test_pure_writable_arguments_cannot_alias(tmp_path):
-    path = source(
+    path = write_source(
         tmp_path,
         """
 subroutine advance(a,n)
@@ -240,8 +244,8 @@ end subroutine
         lower_file(path, "advance")
 
 
-def test_private_fixed_array_budget_is_bounded(tmp_path):
-    path = source(
+def test_private_array_budget_is_bounded(tmp_path):
+    path = write_source(
         tmp_path,
         """
 subroutine advance(a)
@@ -255,8 +259,8 @@ end subroutine
         lower_file(path, "advance")
 
 
-def test_bounded_private_index_loops_unroll_in_fortran_order(tmp_path):
-    path = source(
+def test_bounded_private_index_loops_scalarize_in_fortran_order(tmp_path):
+    path = write_source(
         tmp_path,
         """
 subroutine advance(a,n)
@@ -284,7 +288,7 @@ end subroutine
 
 
 def test_empty_private_vector_dot_product_is_zero(tmp_path):
-    path = source(
+    path = write_source(
         tmp_path,
         """
 subroutine advance(a)

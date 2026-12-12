@@ -10,7 +10,7 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import cuda_toolchain
+from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.test_resident_wall_law import LAW
 
 pytestmark = pytest.mark.cuda
@@ -48,7 +48,7 @@ end program
 
 
 def test_the_wall_law_runs_on_the_device_with_the_host_bits(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "law.f90", tmp_path / "run_law.f90"
     module.write_text(LAW)
     source.write_text(MAIN)

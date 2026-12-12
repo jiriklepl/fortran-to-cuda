@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 from fparser.two.Fortran2003 import Assignment_Stmt, Call_Stmt
@@ -61,7 +62,7 @@ def _lower(tmp_path: Path, body: str, name: str = "k"):
     return lower_file(path, name)
 
 
-# --- 1. Analysis, dependence proof & fusion ---
+# Section 1: the analysis, the dependence proof and fusion.
 
 
 def test_stale_definitions_do_not_certify_square_waw_race(tmp_path: Path):
@@ -162,7 +163,8 @@ end module
     assert len(plan.regions) == 2
 
 
-# --- 2. Frontend lowering, source_effects & component_bindings ---
+# Section 2: the lowering of the frontend, source_effects and
+# component_bindings.
 
 
 def test_pure_copy_back_goes_to_the_element_passed_when_the_call_changes_its_subscript(
@@ -376,8 +378,10 @@ def test_an_associate_alias_of_a_component_is_refused_as_a_call_actual(
     tmp_path: Path,
 ):
     """
-    An alias is no declared binding: the component's alias is refused like the
-    variable's, not with a crash.
+    Check that the alias of a component is refused like the alias of a
+    variable, not with a crash.
+
+    An alias is no declared binding.
     """
     p = tmp_path / "assoc.f90"
     p.write_text(
@@ -467,10 +471,15 @@ def test_the_rank_of_a_component_is_the_number_of_its_dimensions(
     from compiler.frontend.component_bindings import find_member
 
     source = tmp_path / "m.f90"
-    source.write_text(
-        "module m\ntype t\n  real :: w(max(2,3))\n  real, dimension(2, 3) :: v\n"
-        "  real, allocatable :: a(:,:,:)\n  real :: s\nend type\nend module\n"
-    )
+    source.write_text("""module m
+type t
+  real :: w(max(2,3))
+  real, dimension(2, 3) :: v
+  real, allocatable :: a(:,:,:)
+  real :: s
+end type
+end module
+""")
     analysis = SourceEffects([source])
     assert [
         find_member(analysis, analysis.modules["m"], "type(t)", name).rank
@@ -478,7 +487,7 @@ def test_the_rank_of_a_component_is_the_number_of_its_dimensions(
     ] == [1, 2, 3, 0]
 
 
-# --- 3. Resident passes & scopes ---
+# Section 3: the resident passes and the scopes.
 
 
 def test_specialize_fold_does_not_duplicate_inline_comments_or_semicolons():
@@ -705,7 +714,7 @@ end module
     assert is_declared_pure(se.routines["m::f"]) is False
 
 
-# --- 4. Emission, offload & build ---
+# Section 4: emission, offload and the build.
 
 
 def test_c_family_unary_negative_literal_parenthesized():
@@ -717,7 +726,8 @@ def test_c_family_unary_negative_literal_parenthesized():
 def test_scoped_entry_fixes_cpu_worker_invariants_exact_false_and_wide_assumptions(
     tmp_path: Path,
 ):
-    # 1) Guarded stencil inside If (exact=False) clamps/falls back rather than rejecting with FORT_SCOPE_ARGUMENT.
+    # First, a guarded stencil inside an If (exact=False) clamps or falls back
+    # rather than rejecting with FORT_SCOPE_ARGUMENT.
     fn_guard = _lower(
         tmp_path,
         """module m
@@ -739,9 +749,16 @@ end module
     assert "fallback" in entry.cuda
     assert "std::size_t fort_internal_total, int tid, int team" in entry.cuda
     assert "flat += team" not in entry.cuda
-    assert "#ifdef _OPENMP\n#include <omp.h>\n#endif" in entry.cuda
+    assert (
+        dedent("""\
+            #ifdef _OPENMP
+            #include <omp.h>
+            #endif""")
+        in entry.cuda
+    )
 
-    # 2) HostBlock integer local overwritten inside ParallelRegion is not treated as invariant.
+    # Second, an integer local of a HostBlock that is overwritten inside a
+    # ParallelRegion is not treated as invariant.
     fn_inv = _lower(
         tmp_path,
         """module m
@@ -764,7 +781,8 @@ end module
     entry_inv = generate_scoped(fn_inv, plan_inv, OffloadConfig(), "common.cuh")
     assert "FORT_SCOPE_READ_ALL" in entry_inv.cuda
 
-    # 3) Non-safe loop bound intrinsic (abs(n)) falls back to full footprint without crashing.
+    # Third, a loop bound with an intrinsic that is not safe, abs(n), falls back
+    # to the full footprint without crashing.
     fn_abs = _lower(
         tmp_path,
         """module m
@@ -807,7 +825,7 @@ def test_cmake_lists_quotes_source_options_and_keeps_single_file_links(
         write_cmake_path(Path("/tmp/bad\\path"))
 
 
-# --- 5. What the first pass left: regressions and incomplete fixes ---
+# Section 5: what the first pass left, regressions and incomplete fixes.
 
 
 def test_specialize_writes_each_line_once_and_refuses_a_decided_if_that_shares_one():
@@ -844,6 +862,7 @@ end module
     assert version.count("x = x + 2.0; y = y * 3.0") == 1
     assert "end if" not in version
     assert version.count("1.0 ! continued") == 1
+
     with pytest.raises(ValueError, match="shares a line"):
         specialize(
             src.replace(

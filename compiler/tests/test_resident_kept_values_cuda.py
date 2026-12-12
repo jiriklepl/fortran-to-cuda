@@ -10,14 +10,14 @@ import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import cuda_toolchain
+from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.resident_kept_values_support import KEPT, MAIN
 
 pytestmark = pytest.mark.cuda
 
 
 def test_a_kept_sum_comes_to_the_host_only_where_host_code_names_it(tmp_path):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "kept.f90", tmp_path / "keeping.f90"
     module.write_text(KEPT)
     source.write_text(MAIN)

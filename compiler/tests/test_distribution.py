@@ -27,7 +27,12 @@ end module
 """
 
 
-def planned(tmp_path: Path, body: str):
+def optimize_body(tmp_path: Path, body: str):
+    """
+    Lower and optimize an entry whose statements are `body`.
+
+    Returns the optimized function and its plan.
+    """
     source = tmp_path / "distribution.f90"
     source.write_text(HEAD + body + TAIL)
     return optimize_function(lower_file(source, "entry"))
@@ -36,9 +41,9 @@ def planned(tmp_path: Path, body: str):
 def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
     tmp_path: Path,
 ) -> None:
-    # atax: b(i) is made over j, then every y(j) sums over i. Split, the sums
-    # run with j in parallel, i inside.
-    function, plan = planned(
+    # atax: b(i) is made over j, then every y(j) sums over i.
+    # Split, the sums run with j in parallel, i inside.
+    function, plan = optimize_body(
         tmp_path,
         """    do i = 1, n
       b(i) = 0
@@ -70,7 +75,7 @@ def test_the_statements_of_an_inner_loop_are_split_first(
     tmp_path: Path,
 ) -> None:
     # bicg: one loop over j sums into c(j) over i, and into b(i) over j.
-    _function, plan = planned(
+    _function, plan = optimize_body(
         tmp_path,
         """    do i = 1, n
       b(i) = 0
@@ -89,7 +94,7 @@ def test_the_statements_of_an_inner_loop_are_split_first(
 def test_a_part_that_reads_what_an_earlier_part_wrote_in_an_earlier_iteration_may_follow_it(
     tmp_path: Path,
 ) -> None:
-    _function, plan = planned(
+    _function, plan = optimize_body(
         tmp_path,
         """    do i = 2, n
       b(i) = x(i) * 2
@@ -128,14 +133,14 @@ def test_parts_that_depend_on_each_other_stay_one_loop(
         ParallelizationError,
         match="Cannot parallelize|per-iteration definition",
     ):
-        planned(tmp_path, body)
+        optimize_body(tmp_path, body)
 
 
 def test_a_loop_whose_header_reads_what_its_body_writes_is_not_split(
     tmp_path: Path,
 ) -> None:
     with pytest.raises(ParallelizationError):
-        planned(
+        optimize_body(
             tmp_path,
             """    do i = 1, n
       do j = 1, nint(b(i))
@@ -215,9 +220,11 @@ def test_split_loops_run_on_the_device_as_the_source_runs(
 
     from compiler.resident.build import build
     from compiler.resident.project import ResidentProject, Selection, prepare
-    from compiler.tests.resident_application_support import cuda_toolchain
+    from compiler.tests.resident_application_support import (
+        require_cuda_toolchain,
+    )
 
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "products.f90", tmp_path / "main.f90"
     module.write_text(PRODUCTS)
     source.write_text(PRODUCTS_MAIN)

@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -14,9 +15,14 @@ from compiler.ir import CompilationError, ScalarType
 
 def write_module(tmp_path, routines, specification=""):
     path = tmp_path / "ordinary.f90"
-    path.write_text(
-        f"module ordinary\n{specification}\nimplicit none\ncontains\n{routines}\nend module\n"
-    )
+    path.write_text(f"""\
+module ordinary
+{specification}
+implicit none
+contains
+{routines}
+end module
+""")
     return path
 
 
@@ -98,9 +104,16 @@ def test_real_precision_comes_from_declarations(
     # USE precedes IMPLICIT NONE; PARAMETER follows it in ordinary source.
     path = tmp_path / "kinds.f90"
     path.write_text(
-        f"module precision_case\n{specification}\ncontains\n"
-        f"subroutine advance(a)\nreal({kind}),intent(out)::a(:)\na(1)=0.25_{kind}\n"
-        "end subroutine\nend module\n"
+        dedent(f"""\
+            module precision_case
+            {specification}
+            contains
+            subroutine advance(a)
+            real({kind}),intent(out)::a(:)
+            a(1)=0.25_{kind}
+            end subroutine
+            end module
+            """)
     )
     function = lower_file(path, "advance")
     assert function.parameters[0].dtype is expected
@@ -132,8 +145,16 @@ def test_unresolved_or_unsupported_kind_is_never_assumed_double(
 ):
     path = tmp_path / "kinds.f90"
     path.write_text(
-        f"module example\n{specification}\ncontains\nsubroutine entry(a)\n"
-        f"real({selector})::a(:)\na(1)=1\nend subroutine\nend module\n"
+        dedent(f"""\
+            module example
+            {specification}
+            contains
+            subroutine entry(a)
+            real({selector})::a(:)
+            a(1)=1
+            end subroutine
+            end module
+            """)
     )
     with pytest.raises(CompilationError, match=message):
         lower_file(path, "entry")
@@ -268,7 +289,12 @@ def test_module_qualification_disambiguates_same_named_entries(tmp_path):
     path = tmp_path / "modules.f90"
     path.write_text(
         "\n".join(
-            f"module {module}\ncontains\nsubroutine entry\nend subroutine\nend module"
+            dedent(f"""\
+                module {module}
+                contains
+                subroutine entry
+                end subroutine
+                end module""")
             for module in ("left", "right")
         )
     )

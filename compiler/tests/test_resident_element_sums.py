@@ -5,14 +5,15 @@ outer loops at a time first.
 
 import json
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_element_sums
 from compiler.tests.resident_application_support import (
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_fortran,
 )
 from compiler.tests.resident_element_sums_support import SUMS
 
@@ -44,10 +45,13 @@ def test_the_sum_into_an_element_goes_through_a_partial_sum_of_each_outer_iterat
         )
     ]
     assert (
-        "  if (any(lbound(fort_sum1_p1) > [min(1, n), min(1 + l, n - 1)]) .or. "
-        "any(ubound(fort_sum1_p1) < [max(1, n), max(1 + l, n - 1)])) then\n"
-        "    !$fort release(fort_sum1_p1)\n    deallocate(fort_sum1_p1)\n"
-    ) in allocation
+        """\
+  if (any(lbound(fort_sum1_p1) > [min(1, n), min(1 + l, n - 1)]) .or. any(ubound(fort_sum1_p1) < [max(1, n), max(1 + l, n - 1)])) then
+    !$fort release(fort_sum1_p1)
+    deallocate(fort_sum1_p1)
+"""
+        in allocation
+    )
     assert (
         "if (.not. allocated(fort_sum1_p1)) "
         "allocate(fort_sum1_p1(min(1, n):max(1, n), min(1 + l, n - 1):max(1 + l, n - 1)))\n"
@@ -56,8 +60,20 @@ def test_the_sum_into_an_element_goes_through_a_partial_sum_of_each_outer_iterat
     # A nest sets them to zero before the nest, and one adds them to the
     # elements after it; the directive stays before the nest for what else it
     # names.
-    zero = "do k = 1 + l, n - 1, 2\n  do j = 1, n, 1\n    fort_sum1_p1(j, k) = 0\n  end do\nend do\n"
-    fold = "do k = 1 + l, n - 1, 2\n  do j = 1, n, 1\n    profile(k) = profile(k) + fort_sum1_p1(j, k)\n  end do\nend do\n"
+    zero = dedent("""\
+        do k = 1 + l, n - 1, 2
+          do j = 1, n, 1
+            fort_sum1_p1(j, k) = 0
+          end do
+        end do
+        """)
+    fold = dedent("""\
+        do k = 1 + l, n - 1, 2
+          do j = 1, n, 1
+            profile(k) = profile(k) + fort_sum1_p1(j, k)
+          end do
+        end do
+        """)
     assert (
         text.index(zero)
         < text.index("!$fort reduction(+: profile)\n" + NEST)
@@ -85,7 +101,14 @@ def test_the_sum_into_an_element_goes_through_a_partial_sum_of_each_outer_iterat
             "profile(k+1) = profile(k+1) + part",
         ),
         # A single loop.
-        (NEST, "do k = 1 + l, n - 1, 2\nj = 1\ni = 1\n"),
+        (
+            NEST,
+            dedent("""\
+                do k = 1 + l, n - 1, 2
+                j = 1
+                i = 1
+                """),
+        ),
     ],
 )
 def test_a_nest_that_does_anything_else_with_the_array_stays_as_it_is(old, new):
@@ -105,6 +128,7 @@ def test_where_the_description_leaves_the_order_of_sums_free_a_nest_needs_no_dir
         plain,
         [],
     )
+
     alone = plain.replace("do l = 0, 1\n", "l = 0\n").replace(
         "enddo\nenddo\nenddo\nenddo", "enddo\nenddo\nenddo"
     )
@@ -145,7 +169,7 @@ def test_a_difference_and_a_sum_written_the_other_way_round_are_sums_too():
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_only_the_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
@@ -156,7 +180,7 @@ def test_only_the_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
     prepared = prepare(
         ResidentProject((source,), Selection(("sums::exchange",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -175,6 +199,7 @@ def test_only_the_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
             "source": str(source),
         }
     ]
+
     plan = json.loads(
         (Path(prepared["entries"][0]) / "compiler-report.json").read_text()
     )["execution_plan"]

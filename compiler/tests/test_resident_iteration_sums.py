@@ -5,7 +5,7 @@ from pathlib import Path
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_iteration_sums
-from compiler.tests.resident_application_support import required_fortran
+from compiler.tests.resident_application_support import require_fortran
 
 # The profile of a field: its sum over each plane, and with it the number of
 # points that count.
@@ -150,7 +150,7 @@ def test_the_planes_of_a_profile_are_summed_by_many_threads_each(tmp_path):
             Selection(("prof::planes",), reorder_sums=("prof::planes",)),
         ),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     summary = result["selection"]
     assert summary["rejected"] == []

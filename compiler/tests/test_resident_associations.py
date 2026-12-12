@@ -13,9 +13,9 @@ from compiler.resident.associations import expand_associations
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    cuda_toolchain,
-    fortran_compiler,
-    required_fortran,
+    find_fortran_compiler,
+    require_cuda_toolchain,
+    require_fortran,
 )
 
 HEAD = """module lists
@@ -37,12 +37,12 @@ end module
 """
 
 
-def written(body):
+def write_out_associations(body):
     return expand_associations(HEAD + body + TAIL, ["lists::step"])
 
 
 def test_the_names_of_a_construct_in_a_loop_become_the_variables_they_stand_for():
-    text, records = written("""    do j = 1, n
+    text, records = write_out_associations("""    do j = 1, n
       associate(p => points(j), w => a(j))
         if (p%k > 0) flux(p%i) = flux(p%i) + p%weight * w ! p stays p in a comment
         w = w + p%x(2)
@@ -65,7 +65,7 @@ def test_the_names_of_a_construct_in_a_loop_become_the_variables_they_stand_for(
 
 
 def test_an_inner_construct_is_written_out_with_the_names_of_the_outer_one():
-    text, records = written("""    do j = 1, n
+    text, records = write_out_associations("""    do j = 1, n
       associate(p => points(j))
         associate(c => p%x(m))
           c = c + 1
@@ -79,7 +79,7 @@ def test_an_inner_construct_is_written_out_with_the_names_of_the_outer_one():
 
 
 def test_a_keyword_and_a_string_are_no_uses_of_a_name():
-    text, _records = written("""    do j = 1, n
+    text, _records = write_out_associations("""    do j = 1, n
       associate(p => a(j))
         call report(p, p = 1, label = 'p')
       end associate
@@ -89,7 +89,7 @@ def test_a_keyword_and_a_string_are_no_uses_of_a_name():
 
 
 def test_a_comment_before_a_construct_stays_before_its_statements():
-    text, records = written("""    do j = 1, n
+    text, records = write_out_associations("""    do j = 1, n
       ! The weight of the point.
       associate(w => a(j))
         w = 2 * w
@@ -97,14 +97,18 @@ def test_a_comment_before_a_construct_stays_before_its_statements():
     end do
 """)
     assert (
-        "      ! The weight of the point.\n        a(j) = 2 * a(j)\n    end do\n"
+        """\
+      ! The weight of the point.
+        a(j) = 2 * a(j)
+    end do
+"""
         in text
     )
     assert records == [{"procedure": "lists::step", "line": 16, "names": ["w"]}]
 
 
 def test_a_component_after_a_blank_is_no_use_of_a_name():
-    text, _records = written("""    do j = 1, n
+    text, _records = write_out_associations("""    do j = 1, n
       associate(p => points(j), k => m)
         p % k = k
       end associate
@@ -168,7 +172,7 @@ def test_a_component_after_a_blank_is_no_use_of_a_name():
     ],
 )
 def test_a_construct_whose_names_could_mean_other_variables_stays(body, reason):
-    text, records = written(body)
+    text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
     assert records == [
         {"procedure": "lists::step", "line": 15, "reason": reason}
@@ -180,8 +184,14 @@ def test_a_construct_outside_every_loop_and_other_procedures_are_left_alone():
       p%k = 0
     end associate
 """
-    assert written(body) == (HEAD + body + TAIL, [])
-    looped = "    do j = 1, n\n      associate(p => points(j))\n        p%k = 0\n      end associate\n    end do\n"
+    assert write_out_associations(body) == (HEAD + body + TAIL, [])
+    looped = """\
+    do j = 1, n
+      associate(p => points(j))
+        p%k = 0
+      end associate
+    end do
+"""
     assert expand_associations(HEAD + looped + TAIL, ["lists::other"]) == (
         HEAD + looped + TAIL,
         [],
@@ -189,7 +199,7 @@ def test_a_construct_outside_every_loop_and_other_procedures_are_left_alone():
 
 
 @pytest.mark.skipif(
-    fortran_compiler() is None,
+    find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",
 )
 def test_a_loop_over_points_that_associates_each_is_an_entry(tmp_path: Path):
@@ -207,7 +217,7 @@ def test_a_loop_over_points_that_associates_each_is_an_entry(tmp_path: Path):
     result = prepare(
         ResidentProject((source,), Selection(("lists::step",))),
         tmp_path / "prepared",
-        fortran=required_fortran(),
+        fortran=require_fortran(),
     )
     assert (
         result["selection"]["entries"],
@@ -241,7 +251,7 @@ end program
 def test_a_loop_over_points_that_associates_each_runs_on_the_device(
     tmp_path: Path,
 ):
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "lists.f90", tmp_path / "main.f90"
     module.write_text(
         HEAD
