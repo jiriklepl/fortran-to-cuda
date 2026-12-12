@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from .integers import INTEGER_MAX, constant_integer
+from .integers import INTEGER_MAX, evaluate_integer
 from .kinds import DEFAULT_KIND, KIND_OF, REAL_OF_KIND, REAL_TYPES
 from .nodes import CompilationError, Expr, Literal, ScalarType, SourceLocation
 
@@ -67,10 +67,13 @@ class _BitOperand(NamedTuple):
     values: range
 
 
-# The bits of a default INTEGER, the intrinsics whose second argument is the
-# position of one of them, and those whose second argument Fortran limits.
+# The bits of a default INTEGER.
 _BIT_SIZE = 32
+
+# The intrinsics whose second argument is the position of one of the bits.
 _BIT_POSITIONS = frozenset(("btest", "ibset", "ibclr"))
+
+# The intrinsics whose second argument Fortran limits.
 _BIT_OPERANDS = {
     **{
         name: _BitOperand("bit position", range(_BIT_SIZE))
@@ -78,6 +81,7 @@ _BIT_OPERANDS = {
     },
     "ishft": _BitOperand("shift", range(-_BIT_SIZE, _BIT_SIZE + 1)),
 }
+
 INTRINSICS = {
     "abs": IntrinsicSignature(("a",), 1, _NUMERIC),
     **{
@@ -128,17 +132,22 @@ INTRINSICS = {
 }
 
 
-def intrinsic_kind(
+def evaluate_intrinsic_kind(
     name: str, arguments: Sequence[object], location: SourceLocation | None
 ) -> int | None:
     """
-    The KIND an intrinsic that takes one is given; its other argument may be of
-    any form, such as a fixed vector.
+    Evaluate the KIND that an intrinsic is given, such as 8 in ``real(n, 8)``.
+
+    Returns None for an intrinsic that takes no KIND, and for one that is given
+    none. A KIND that is no constant INTEGER expression raises
+    ``CompilationError``. The other argument may be of any form, such as a
+    fixed vector.
     """
     if name.lower() not in KIND_ARGUMENT or len(arguments) != 2:
         return None
+
     kind = (
-        constant_integer(arguments[1], location)
+        evaluate_integer(arguments[1], location)
         if isinstance(arguments[1], Expr)
         else None
     )
@@ -154,13 +163,15 @@ def check_bit_operands(
     name: str, arguments: Sequence[Expr], location: SourceLocation | None
 ) -> None:
     """
-    Refuse a constant bit position or shift outside what Fortran allows for a
-    default INTEGER, as GNU Fortran does; one known only when the code runs is
-    the program's to keep within them.
+    Check that a constant bit position or shift is one that Fortran allows.
+
+    One outside what Fortran allows for a default INTEGER is refused, as GNU
+    Fortran does: ``ibset(i, 32)`` raises ``CompilationError``. One known only
+    when the code runs is the program's to keep within them.
     """
     operand = _BIT_OPERANDS.get(name)
     value = (
-        None if operand is None else constant_integer(arguments[1], location)
+        None if operand is None else evaluate_integer(arguments[1], location)
     )
     if (
         operand is not None
@@ -173,17 +184,26 @@ def check_bit_operands(
         )
 
 
-def intrinsic_type(
+def infer_intrinsic_type(
     name: str,
     types: tuple[ScalarType, ...],
     location: SourceLocation | None,
     *,
     kind: int | None = None,
 ) -> ScalarType:
+    """
+    Infer the type of an intrinsic's result from the types of its arguments.
+
+    ``max`` of two REAL32 values is a REAL32, and ``real(n, 8)`` is a REAL.
+    ``kind`` is the value of the KIND argument, None where none is given. An
+    intrinsic that is not supported, or that does not take arguments of this
+    number, these types or this kind, raises ``CompilationError``.
+    """
     name = name.lower()
     signature = INTRINSICS.get(name)
     if signature is None or not signature.types:
         raise CompilationError(f"unsupported intrinsic {name}", location)
+
     if len(types) < signature.minimum_arguments or (
         signature.maximum_arguments is not None
         and len(types) > signature.maximum_arguments
@@ -191,6 +211,7 @@ def intrinsic_type(
         raise CompilationError(
             f"wrong number of arguments for intrinsic {name.upper()}", location
         )
+
     if name == "merge":
         valid = types[0] == types[1] and types[2] is ScalarType.LOGICAL
     elif name in KIND_ARGUMENT:
@@ -203,12 +224,14 @@ def intrinsic_type(
         raise CompilationError(
             f"invalid argument types for intrinsic {name.upper()}", location
         )
+
     if name in KIND_ARGUMENT:
         if len(types) == 2 and kind is None:
             raise CompilationError(
                 f"{name.upper()} KIND must be a constant INTEGER expression",
                 location,
             )
+
         kind = DEFAULT_KIND if kind is None else kind
         supported = set(REAL_OF_KIND) if name == "real" else {DEFAULT_KIND}
         if kind not in supported:
@@ -216,6 +239,7 @@ def intrinsic_type(
                 f"unsupported {name.upper()} result kind {kind}", location
             )
         return REAL_OF_KIND[kind] if name == "real" else ScalarType.INTEGER
+
     if name == "dble":
         return ScalarType.REAL
     if name == "btest":
@@ -223,18 +247,25 @@ def intrinsic_type(
     return types[0]
 
 
-def model_inquiry(
+def evaluate_model_inquiry(
     name: str, dtype: ScalarType, location: SourceLocation
 ) -> Literal:
-    """Inquiries depend on the declared type, never on the argument's value."""
+    """
+    Evaluate ``kind``, ``epsilon``, ``tiny`` or ``huge`` for a scalar type.
+
+    Inquiries depend on the declared type, never on the argument's value.
+    ``huge`` of an INTEGER is ``2147483647``.
+    """
     if name == "kind":
         return Literal(str(KIND_OF[dtype]), ScalarType.INTEGER)
     if name == "huge" and dtype is ScalarType.INTEGER:
         return Literal(str(INTEGER_MAX), dtype)
+
     if dtype not in REAL_TYPES:
         raise CompilationError(
             f"invalid argument types for intrinsic {name.upper()}", location
         )
+
     binary32 = dtype is ScalarType.REAL32
     values = {
         "epsilon": 2.0 ** (-23 if binary32 else -52),

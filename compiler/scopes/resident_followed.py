@@ -14,11 +14,11 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine
 from compiler.frontend.syntax import (
-    ancestors,
-    children_of,
-    item_span,
+    find_statement_of,
     kind_of,
-    statement_of,
+    list_children,
+    read_item_span,
+    walk_ancestors,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.reach import closure, inverse
@@ -92,7 +92,7 @@ def _threaded(execution: Base) -> tuple[set[int], bool]:
             elif isinstance(getattr(group, "content", None), list):
                 scan(tuple(group.content))
 
-    scan(tuple(children_of(execution)))
+    scan(tuple(list_children(execution)))
     return inside, orphaned
 
 
@@ -164,7 +164,7 @@ def _beside_entries(
 
     ``entered`` keeps the answer for each loop of the procedure, by identity.
     """
-    for above in ancestors(call):
+    for above in walk_ancestors(call):
         if above is routine.execution:
             break
         if kind_of(above) == DO_CONSTRUCT:
@@ -248,7 +248,7 @@ def _naming_arrays(
         routine = facts.analysis.routines[name]
         try:
             arrays = array_uses(
-                facts, routine, tuple(children_of(routine.execution))
+                facts, routine, tuple(list_children(routine.execution))
             ).arrays
         except CompilationError:
             unknown.add(name)
@@ -558,14 +558,14 @@ def stay_spans(
         return None
     nodes = _own_nodes(routine)
     places = [
-        item_span(node)[0]
+        read_item_span(node)[0]
         for node in nodes
         if kind_of(node) == "Comment"
         and node.item is not None
         and _OPENING.match(str(node))
     ]
     places += [
-        statement_span(statement_of(site.node))[0]
+        statement_span(find_statement_of(site.node))[0]
         for site in call_sites(facts, routine)
         if not set(site.names).isdisjoint(opening)
     ]
@@ -573,12 +573,12 @@ def stay_spans(
         return None
     end = statement_span(routine.execution)[1]
     closing = [
-        item_span(node)[0]
+        read_item_span(node)[0]
         for node in routine.execution.content
         if kind_of(node) == "Comment"
         and node.item is not None
         and _CLOSING.match(str(node))
-        and item_span(node)[0] > max(places)
+        and read_item_span(node)[0] > max(places)
     ]
     spans = [(min(places), min(closing, default=end))]
     for node in nodes:
@@ -690,7 +690,7 @@ def host_procedure_records(
             return None
         try:
             arrays, calls, elsewhere, written, released, _sections = array_uses(
-                facts, routine, tuple(children_of(routine.execution))
+                facts, routine, tuple(list_children(routine.execution))
             )
         except CompilationError:
             arrays, calls, elsewhere, written, released, _sections = ArrayUses(
@@ -730,7 +730,7 @@ def host_procedure_records(
             }
         try:
             inside = fields_inside(
-                analysis, routine, tuple(children_of(routine.execution))
+                analysis, routine, tuple(list_children(routine.execution))
             )
         except CompilationError:
             inside, calls = [], calls | {OPAQUE}

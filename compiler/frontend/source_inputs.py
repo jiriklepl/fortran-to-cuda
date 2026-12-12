@@ -11,7 +11,7 @@ from fparser.common.readfortran import FortranFileReader
 from fparser.two.Fortran2003 import Program
 from fparser.two.utils import FortranSyntaxError
 
-from compiler.frontend.syntax import parser, take_fortran_tree
+from compiler.frontend.syntax import load_parser, take_fortran_tree
 from compiler.ir import CompilationError, SourceLocation
 
 # The suffixes of free-form sources, which the parser reads without a file.
@@ -20,8 +20,10 @@ _FREE_FORM = frozenset({".f90", ".f95", ".f03", ".f08"})
 
 class SourceInputs:
     """
-    Each file is read when the analysis starts; ``sources`` maps its path to the
-    hash of what was read.
+    The source files of an analysis, each read when the analysis starts.
+
+    ``sources`` maps the path of each file to the hash of what was read.
+    Creating one raises ``CompilationError`` if a file cannot be read.
     """
 
     def __init__(self, paths: Iterable[Path]):
@@ -44,20 +46,24 @@ class SourceInputs:
 
     def parse(self, path: Path) -> Program:
         """
-        The tree of a source, the analysis's own: it may change it.
+        Parse a source into a tree that is the analysis's own: it may change it.
 
         The parser consumes the exact bytes already hashed. A free-form
         source is read as the passes read their texts, and the tree their
         last parse of it left is taken; the filename of any other determines
-        its form and where its INCLUDE lines are looked up.
+        its form and where its INCLUDE lines are looked up. Invalid Fortran
+        raises ``CompilationError``.
         """
         text = self._texts[str(path)]
         try:
             if path.suffix.lower() in _FREE_FORM:
                 return take_fortran_tree(text)
+
             source = StringIO(text)
             source.name = str(path)
-            return parser()(FortranFileReader(source, ignore_comments=False))
+            return load_parser()(
+                FortranFileReader(source, ignore_comments=False)
+            )
         except FortranSyntaxError as error:
             raise CompilationError(
                 f"invalid Fortran syntax: {error}", SourceLocation(str(path))

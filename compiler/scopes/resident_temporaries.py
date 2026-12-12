@@ -21,7 +21,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.source_effects import Routine, SourceEffects
-from compiler.frontend.syntax import children_of, index_of, kind_of
+from compiler.frontend.syntax import find_index_of, kind_of, list_children
 from compiler.ir import CompilationError
 from compiler.scopes.reach import closure
 from compiler.scopes.resident_records import Temporary
@@ -60,11 +60,11 @@ def _leaves(nodes: Iterable[Base]) -> bool:
     def left(node: object, loops: int) -> bool:
         kind = kind_of(node)
         if kind in {"Exit_Stmt", "Cycle_Stmt"}:
-            return not loops or children_of(node)[1] is not None
+            return not loops or list_children(node)[1] is not None
         loops += kind == DO_CONSTRUCT or kind == "Block_Label_Do_Construct"
         return any(
             left(item, loops)
-            for item in children_of(node)
+            for item in list_children(node)
             if isinstance(item, Base)
         )
 
@@ -92,9 +92,9 @@ def _paired(allocations: Sequence[Base], deallocations: Sequence[Base]) -> bool:
             or first.parent is not second.parent
         ):
             return False
-        siblings = children_of(first.parent)
+        siblings = list_children(first.parent)
         between = siblings[
-            index_of(siblings, first) + 1 : index_of(siblings, second)
+            find_index_of(siblings, first) + 1 : find_index_of(siblings, second)
         ]
         if any(kind_of(item) in _BRANCHES for item in between) or _leaves(
             between
@@ -133,14 +133,14 @@ def _temporaries(
     inner: set[str] = set()
     for part in (
         item
-        for item in children_of(node)
+        for item in list_children(node)
         if kind_of(item) == "Internal_Subprogram_Part"
     ):
-        for internal in children_of(part):
+        for internal in list_children(part):
             own = {
                 str(entity.items[0]).lower()
                 for statement in walk(internal, Type_Declaration_Stmt)
-                for entity in children_of(statement.items[2])
+                for entity in list_children(statement.items[2])
             }
             inner |= {str(name).lower() for name in walk(internal, Name)} - own
     candidates = {
@@ -173,7 +173,7 @@ def _temporaries(
                 and statement.items[2] is None
                 and all(
                     item.items[1] is not None
-                    and len(children_of(item.items[1])) == _LENT_RANK
+                    and len(list_children(item.items[1])) == _LENT_RANK
                     for item in objects
                 )
             )
@@ -182,7 +182,7 @@ def _temporaries(
             parts = (
                 [listed]
                 if kind_of(listed) == "Name"
-                else list(children_of(listed))
+                else list(list_children(listed))
             )
             named = [str(item).lower() for item in parts]
             plain = statement.items[1] is None and all(
@@ -207,7 +207,7 @@ def _temporaries(
             and reference.items[1] is not None
         ):
             allowed.update(
-                id(item) for item in children_of(reference.items[1])[:1]
+                id(item) for item in list_children(reference.items[1])[:1]
             )
     for call in walk(execution, Call_Stmt):
         try:
@@ -215,7 +215,7 @@ def _temporaries(
         except CompilationError:
             callee = None
         for position, argument in enumerate(
-            children_of(call.items[1]) if call.items[1] is not None else ()
+            list_children(call.items[1]) if call.items[1] is not None else ()
         ):
             formal = (
                 callee.arguments[position]

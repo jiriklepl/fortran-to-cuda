@@ -40,7 +40,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two.Fortran2003 import Data_Ref
 from fparser.two.utils import Base
 
-from compiler.frontend.component_bindings import source_scope_for
+from compiler.frontend.component_bindings import find_source_scope
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
@@ -48,10 +48,10 @@ from compiler.frontend.source_effects import (
     SourceEffects,
 )
 from compiler.frontend.syntax import (
-    children_of,
-    item_span,
+    find_statement_of,
     kind_of,
-    statement_of,
+    list_children,
+    read_item_span,
 )
 from compiler.scopes.numerical import known_access
 from compiler.scopes.reach import closure
@@ -64,7 +64,7 @@ from compiler.scopes.resident_calls import (
 from compiler.scopes.resident_export import host_statement_id
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_followed import HostRecord
-from compiler.scopes.resident_parts import one_index
+from compiler.scopes.resident_parts import is_one_index
 from compiler.scopes.resident_syntax import spelling_of, subscripts_of, text_of
 from compiler.scopes.resident_uses import _takes_sections, associated_array
 
@@ -196,7 +196,7 @@ def _array(
     The array a name of a procedure stands for, an associate name for the array
     it is associated with.
     """
-    binding = analysis._binding(scope, name)
+    binding = analysis._find_binding(scope, name)
     if binding is None:
         binding = associated_array(analysis, routine, name)
     return binding if binding is not None and binding.rank else None
@@ -273,7 +273,7 @@ def _part(
     subscripts = subscripts_of(reference)
     if len(subscripts) != binding.rank:
         return None
-    rank = sum(not one_index(analysis, scope, item) for item in subscripts)
+    rank = sum(not is_one_index(analysis, scope, item) for item in subscripts)
     section = not all(_colon(item) for item in subscripts)
     if (
         not rank
@@ -314,7 +314,8 @@ def _simply_contiguous(
         all(_colon(item) for item in subscripts[:last])
         and subscripts[last].items[2] is None
         and all(
-            one_index(analysis, scope, item) for item in subscripts[last + 1 :]
+            is_one_index(analysis, scope, item)
+            for item in subscripts[last + 1 :]
         )
     )
 
@@ -329,7 +330,7 @@ def _arguments(node: Base) -> list[tuple[str | None, Base]]:
     for item in (
         ()
         if listed is None
-        else children_of(listed)
+        else list_children(listed)
         if kind_of(listed).endswith("_List")
         else (listed,)
     ):
@@ -417,7 +418,7 @@ def _handing_calls(
         if routine is None or routine.execution is None:
             continue
         for site in call_sites(facts, routine):
-            scope = source_scope_for(analysis, site.node, routine.scope)
+            scope = find_source_scope(analysis, site.node, routine.scope)
             reached: list[str] = []
             handed: dict[int, _Handed] = {}
             for callee, associated in _reached(
@@ -510,8 +511,8 @@ def _call_record(
     The record of a call that hands copies, by the place of each actual: the
     temporaries it manages, or why the stay ends before it.
     """
-    statement = statement_of(node)
-    first, last = item_span(statement)
+    statement = find_statement_of(node)
+    first, last = read_item_span(statement)
     arguments: list[CopiedArgument] = []
     leave: list[str] = []
     if kind_of(node) != "Call_Stmt":

@@ -1,1 +1,1 @@
-"""Compiler entry points and pipeline orchestration."""
+"""The compiler's command line and the orchestration of its pipeline."""

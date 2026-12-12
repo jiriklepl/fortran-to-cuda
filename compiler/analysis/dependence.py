@@ -40,16 +40,16 @@ from compiler.ir import (
     Unary,
     block_reads,
     block_writes,
-    referenced_symbols,
+    list_referenced_symbols,
     statement_reads,
     walk_expr,
 )
 from compiler.ir.integers import (
     LinearTerms,
-    constant_integer,
+    collect_linear_terms,
+    evaluate_integer,
     fits_integer,
-    integer_of,
-    linear_terms,
+    make_integer,
 )
 from compiler.ir.nodes import walk_statements
 
@@ -152,7 +152,7 @@ def affine_expression(
             return LinearTerms({size_name(node.symbol, node.dimension): 1}, 0)
         return None
 
-    value = linear_terms(expression, leaf)
+    value = collect_linear_terms(expression, leaf)
     return (
         None
         if value is None
@@ -169,7 +169,7 @@ def free_affine(expression: Expr) -> Affine | None:
         expression,
         {
             symbol: Affine.variable(value_name(symbol))
-            for symbol in referenced_symbols(expression)
+            for symbol in list_referenced_symbols(expression)
         },
         {},
     )
@@ -439,16 +439,18 @@ class _AffineRegionModel:
                     not fits_integer(value) for _name, value in coefficients
                 ):
                     return None
-                total: Expr = integer_of(constant)
+                total: Expr = make_integer(constant)
                 for name, value in coefficients:
                     total = Binary(
-                        "+", total, Binary("*", integer_of(value), known[name])
+                        "+",
+                        total,
+                        Binary("*", make_integer(value), known[name]),
                     )
                 terms.append(
                     Binary(
                         "==" if constraint.is_equality() else ">=",
                         total,
-                        integer_of(0),
+                        make_integer(0),
                     )
                 )
             if not terms:
@@ -637,12 +639,12 @@ def _scope(loop: Loop, live: AbstractSet[Symbol], depth: int) -> _Scope:
     ``live`` are the symbols that the statements after the nest read before
     they assign them: no scalar of the region may be one of them.
     """
-    loops, body = effects.mapped_prefix(loop)
+    loops, body = effects.split_mapped_prefix(loop)
     if depth < len(loops):
         # The prefix's inner loops run inside each parallel iteration, in their
         # order.
         loops, body = loops[:depth], loops[depth - 1].body
-    assignments = tuple(effects.assignments(body))
+    assignments = tuple(effects.walk_assignments(body))
     mapped = {item.iterator for item in loops}
     scalar_writes = {
         stmt.target.symbol
@@ -650,7 +652,7 @@ def _scope(loop: Loop, live: AbstractSet[Symbol], depth: int) -> _Scope:
         if isinstance(stmt.target, Reference)
     }
     private = scalar_writes | {
-        item.iterator for item in effects.all_loops(body)
+        item.iterator for item in effects.walk_loops(body)
     }
     if scalar_writes & mapped:
         raise CompilationError(
@@ -783,7 +785,7 @@ class _Scalars:
         for key in [
             k
             for k, expr in self.definitions.items()
-            if referenced_symbols(expr) & symbols
+            if list_referenced_symbols(expr) & symbols
         ]:
             self.definitions.pop(key, None)
 
@@ -805,7 +807,9 @@ class _Scalars:
         values cannot be modeled as one affine substitution reused for every
         iteration of the loop.
         """
-        carried = block_writes(loop.body) & effects.upward_reads(loop.body)
+        carried = block_writes(loop.body) & effects.collect_upward_reads(
+            loop.body
+        )
         changing = carried | {loop.iterator}
         return _Scalars(
             {
@@ -817,7 +821,7 @@ class _Scalars:
                 symbol: value
                 for symbol, value in self.definitions.items()
                 if symbol not in changing
-                and not (referenced_symbols(value) & changing)
+                and not (list_referenced_symbols(value) & changing)
             },
             self.available | {loop.iterator},
         )
@@ -880,8 +884,8 @@ def _fixed(expression: Expr, start_values: AbstractSet[Symbol]) -> bool:
     if any(_may_trap(node) for node in nodes):
         return False
     return (
-        bool(referenced_symbols(expression))
-        and referenced_symbols(expression) <= start_values
+        bool(list_referenced_symbols(expression))
+        and list_referenced_symbols(expression) <= start_values
     )
 
 
@@ -1038,13 +1042,13 @@ class _EventModel:
         for suffix, expression in (
             ("lower", item.lower),
             ("upper", item.upper),
-            ("step", item.step_expression()),
+            ("step", item.make_step_expression()),
         ):
             value = self.affine_or_unknown(expression, values, active)
             if value is None and (
                 is_mapped
                 or not (
-                    referenced_symbols(expression)
+                    list_referenced_symbols(expression)
                     & (set(active) | self.scope.private)
                 )
             ):
@@ -1106,7 +1110,7 @@ class _EventModel:
         """
         frame = _Frame({})
         for item in self.scope.loops:
-            self.captured.update(effects.header_reads(item))
+            self.captured.update(effects.collect_header_reads(item))
             frame = frame.inside(
                 item.iterator, self.axis(item, environment, frame.active, True)
             )
@@ -1174,7 +1178,7 @@ class _EventModel:
         )
         self.conservative |= predicate is None
         self.check_reads(
-            referenced_symbols(statement.condition),
+            list_referenced_symbols(statement.condition),
             scalars.available,
             statement.location,
         )
@@ -1245,7 +1249,7 @@ class _EventModel:
         ):
             return []
         try:
-            value = constant_integer(other)
+            value = evaluate_integer(other)
         except CompilationError:
             return []
         if value is None:
@@ -1275,11 +1279,11 @@ class _EventModel:
 
     def _loop(self, statement: Loop, scalars: _Scalars, frame: _Frame) -> None:
         self.check_reads(
-            effects.header_reads(statement),
+            effects.collect_header_reads(statement),
             scalars.available,
             statement.location,
         )
-        reads = _array_reads(statement.header_expressions())
+        reads = _array_reads(statement.list_header_expressions())
         if reads:
             self.events.append(
                 frame.at("0").event(statement, reads, (), scalars)
@@ -1795,7 +1799,7 @@ def _region_model(
         *(str(conflicts[kind]) for kind in CONFLICT_KINDS),
         conservative=model.conservative or read.wider or written.wider,
     )
-    read_arrays, write_arrays = effects.array_effects(Block((loop,)))
+    read_arrays, write_arrays = effects.collect_array_effects(Block((loop,)))
     region = ParallelRegion(
         region_id,
         scope.loops,
@@ -1881,7 +1885,7 @@ def _interchanged(
     return (
         nest
         if nest is not None
-        and len(effects.mapped_prefix(nest)[0]) == len(loops)
+        and len(effects.split_mapped_prefix(nest)[0]) == len(loops)
         else None
     )
 
@@ -1929,8 +1933,8 @@ def prove_region(
     cannot decide (see ``_AffineRegionModel.unpromised``), first for all the
     loops of the prefix, last for the promised loops alone.
     """
-    loops, body = effects.mapped_prefix(loop)
-    live = effects.upward_reads(later)
+    loops, body = effects.split_mapped_prefix(loop)
+    live = effects.collect_upward_reads(later)
 
     def modelled(nest: Loop, depth: int) -> _AffineRegionModel:
         """
@@ -2040,7 +2044,7 @@ def _fewer_loops(
     which failed, and ``modelled`` gives the model of a nest with its first
     loops as the region's.
     """
-    loops, body = effects.mapped_prefix(loop)
+    loops, body = effects.split_mapped_prefix(loop)
     if len(loops) == 1:
         # The one loop alone is the whole prefix.
         return None
@@ -2143,7 +2147,7 @@ def _scalar_parts(
         reads = [
             {
                 symbol
-                for symbol in effects.upward_reads(block)
+                for symbol in effects.collect_upward_reads(block)
                 if not symbol.rank
             }
             for block in blocks
@@ -2244,7 +2248,7 @@ def _model_and_places(
     """
     if not loop.body.statements or block_writes(
         loop.body
-    ) & effects.header_values(loop):
+    ) & effects.collect_header_values(loop):
         return None
     try:
         model = _region_model(
@@ -2304,7 +2308,9 @@ def _parts(
         if places[id(source.origin)][0] > places[id(sink.origin)][0]
     ]
     cuts = _scalar_parts(
-        statements, _cuts(len(statements), joined), effects.upward_reads(later)
+        statements,
+        _cuts(len(statements), joined),
+        effects.collect_upward_reads(later),
     )
     if not cuts:
         return None
@@ -2327,7 +2333,8 @@ def _distributed_inner(
         for index, statement in enumerate(statements)
         if isinstance(statement, Loop)
         and len(statement.body.statements) > 1
-        and not block_writes(statement.body) & effects.header_values(statement)
+        and not block_writes(statement.body)
+        & effects.collect_header_values(statement)
     ]
     if not splittable:
         return None
@@ -2372,8 +2379,8 @@ def _distributed_inner(
         )
         outside = (
             block_reads(others)
-            | effects.header_reads(loop)
-            | effects.upward_reads(later)
+            | effects.collect_header_reads(loop)
+            | effects.collect_upward_reads(later)
         )
         cuts = _scalar_parts(inner, _cuts(len(inner), joined[index]), outside)
         if not cuts:

@@ -21,25 +21,25 @@ from fparser.two.utils import Base, FortranSyntaxError
 from compiler.frontend.arguments import (
     Misplaced,
     MisplacedArgument,
-    by_dummy,
-    keyword_of,
-    sole_actual,
+    find_sole_actual,
+    match_actuals_to_dummies,
+    read_keyword,
 )
 from compiler.frontend.kinds import (
     INTRINSIC_KINDS,
     KindScope,
+    convert_intrinsic_type_spec,
     is_double_literal,
-    scalar_type,
 )
 from compiler.frontend.syntax import (
-    ancestors,
-    children_of,
+    find_part,
     kind_of,
-    parser,
-    part_of,
-    required_part,
+    list_children,
+    load_parser,
+    require_part,
+    walk_ancestors,
 )
-from compiler.frontend.uses import IEEE_MODULES, use_statement
+from compiler.frontend.uses import IEEE_MODULES, read_use_statement
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -64,10 +64,10 @@ from compiler.ir import (
 )
 from compiler.ir.integers import (
     LinearTerms,
-    constant_integer,
-    integer_literal,
-    integer_of,
-    linear_terms,
+    collect_linear_terms,
+    evaluate_integer,
+    make_integer,
+    parse_integer_literal,
 )
 from compiler.ir.intrinsics import (
     ARRAY_INQUIRIES,
@@ -75,17 +75,17 @@ from compiler.ir.intrinsics import (
     KIND_ARGUMENT,
     MODEL_INQUIRIES,
     check_bit_operands,
-    intrinsic_kind,
-    intrinsic_type,
-    model_inquiry,
+    evaluate_intrinsic_kind,
+    evaluate_model_inquiry,
+    infer_intrinsic_type,
 )
-from compiler.ir.kinds import DEFAULT_KIND, KIND_OF, REAL_TYPES, promoted
+from compiler.ir.kinds import DEFAULT_KIND, KIND_OF, REAL_TYPES, promote
 from compiler.ir.nodes import (
     ARITHMETIC_OPERATORS,
     BINARY_OPERATORS,
     LOGICAL_OPERATORS,
     UNARY_OPERATORS,
-    read_expressions,
+    list_read_expressions,
     walk_statements,
 )
 
@@ -288,7 +288,7 @@ def _subscripts_bounded(
         )
     kind = kind_of(node)
     if kind == "Block_Nonlabel_Do_Construct":
-        header = part_of(node, "Nonlabel_Do_Stmt")
+        header = find_part(node, "Nonlabel_Do_Stmt")
         control = header.items[1] if header is not None else None
         counted = control.items[1] if control is not None else None
         if counted and all(_names(bound, iterator) for bound in counted[1][:2]):
@@ -639,7 +639,7 @@ def _zero(dtype: ScalarType) -> Literal:
 
 def _written(value: int | Expr) -> Expr:
     """The value of the variable of an unrolled loop as an expression."""
-    return integer_of(value) if isinstance(value, int) else value
+    return make_integer(value) if isinstance(value, int) else value
 
 
 def _constant(values: tuple[int | None, ...]) -> TypeGuard[tuple[int, ...]]:
@@ -654,13 +654,13 @@ def _scalars(values: tuple[_Value, ...]) -> TypeGuard[tuple[Expr, ...]]:
 
 def _constant_value(value: _Value, location: SourceLocation) -> int | None:
     """
-    The value of a constant INTEGER expression, as ``constant_integer`` finds
+    The value of a constant INTEGER expression, as ``evaluate_integer`` finds
     it; None for a fixed vector.
     """
     return (
         None
         if isinstance(value, _FixedVector)
-        else constant_integer(value, location)
+        else evaluate_integer(value, location)
     )
 
 
@@ -749,7 +749,7 @@ class _Lowerer:
             span = getattr(getattr(child, "item", None), "span", None)
             if span:
                 return SourceLocation(self.path, span[0], stack)
-        for parent in ancestors(node):
+        for parent in walk_ancestors(node):
             span = getattr(getattr(parent, "item", None), "span", None)
             if span:
                 return SourceLocation(self.path, span[0], stack)
@@ -762,14 +762,14 @@ class _Lowerer:
 
     def discover(self, tree: Base) -> None:
         for module in (
-            node for node in children_of(tree) if kind_of(node) == "Module"
+            node for node in list_children(tree) if kind_of(node) == "Module"
         ):
-            module_name = str(required_part(module, "Module_Stmt").items[1])
+            module_name = str(require_part(module, "Module_Stmt").items[1])
             self.module_kinds[module_name.lower()] = KindScope(
-                part_of(module, "Specification_Part")
+                find_part(module, "Specification_Part")
             )
-            for subprogram in children_of(
-                part_of(module, "Module_Subprogram_Part")
+            for subprogram in list_children(
+                find_part(module, "Module_Subprogram_Part")
             ):
                 if kind_of(subprogram) not in _SUBPROGRAMS:
                     continue
@@ -796,7 +796,7 @@ class _Lowerer:
         self.parents[key] = parent
         if annotated:
             self.annotated.add(key)
-        for child in children_of(part_of(node, "Internal_Subprogram_Part")):
+        for child in list_children(find_part(node, "Internal_Subprogram_Part")):
             if kind_of(child) in _SUBPROGRAMS:
                 self.register_routine(child, module, key)
 
@@ -856,7 +856,7 @@ class _Lowerer:
         # The kind constants that the declarations can use, such as `knd` in
         # `real(knd)`: the routine's own, then those of its parent routine or
         # of its module.
-        specification = part_of(node, "Specification_Part")
+        specification = find_part(node, "Specification_Part")
         parent = self.parents[key]
         parent_kinds = (
             self.get_routine(parent).kinds
@@ -1047,7 +1047,7 @@ class _Lowerer:
                     self.read_declaration(child, arguments, kinds)
                 )
             elif kind == "Use_Stmt" and (
-                use := use_statement(child)
+                use := read_use_statement(child)
             ).module in {*INTRINSIC_KINDS, *IEEE_MODULES}:
                 if use.nature == "non_intrinsic":
                     raise self.error(
@@ -1112,7 +1112,7 @@ class _Lowerer:
         `kinds` resolves a named kind, such as `knd` in `real(knd)`.
         """
         dtype = (
-            scalar_type(type_spec, kinds, location)
+            convert_intrinsic_type_spec(type_spec, kinds, location)
             if kind_of(type_spec) == "Intrinsic_Type_Spec"
             else None
         )
@@ -1278,8 +1278,10 @@ class _Lowerer:
                 (
                     1
                     if item.items[0] is None
-                    else kinds.integer(item.items[0], self.location(node)),
-                    kinds.integer(item.items[1], self.location(node)),
+                    else kinds.evaluate_constant(
+                        item.items[0], self.location(node)
+                    ),
+                    kinds.evaluate_constant(item.items[1], self.location(node)),
                 )
                 for item in shape.items
             )
@@ -1336,7 +1338,9 @@ class _Lowerer:
                 (
                     If(
                         Binary(
-                            "==", Reference(index_symbol), integer_of(position)
+                            "==",
+                            Reference(index_symbol),
+                            make_integer(position),
                         ),
                         Block(
                             (
@@ -1798,7 +1802,7 @@ class _Lowerer:
         lower, upper = symbol.bounds[0]
         statements.extend(
             If(
-                Binary("==", chosen, integer_of(position)),
+                Binary("==", chosen, make_integer(position)),
                 Block(
                     (
                         Assignment(
@@ -2184,7 +2188,7 @@ class _Lowerer:
             "loop strides must be INTEGER expressions",
             location,
         )
-        if constant_integer(step, location) == 0:
+        if evaluate_integer(step, location) == 0:
             raise CompilationError("loop stride must not be zero", location)
         return step, prelude
 
@@ -2208,10 +2212,10 @@ class _Lowerer:
         the entry. `step` is 1 where the DO statement writes none. `frame` is
         the one outside the loop.
         """
-        start = constant_integer(lower, location)
-        stop = constant_integer(upper, location)
+        start = evaluate_integer(lower, location)
+        stop = evaluate_integer(upper, location)
         stride = (
-            step if isinstance(step, int) else constant_integer(step, location)
+            step if isinstance(step, int) else evaluate_integer(step, location)
         )
 
         # The bounds of a loop such as `do ii = i - 1, i + 1` are not constants,
@@ -2250,7 +2254,7 @@ class _Lowerer:
 
         # Raises an error when the value after the loop does not fit an INTEGER.
         # For `do ii = i - 1, i + 1`, it checks only the distance from `i`.
-        integer_literal(str(start + trip_count * stride), location)
+        parse_integer_literal(str(start + trip_count * stride), location)
 
         values: list[int | Expr] = []
         for ordinal in range(trip_count + 1):
@@ -2260,7 +2264,7 @@ class _Lowerer:
             elif ordinal == 0:
                 values.append(lower)
             else:
-                values.append(Binary("+", lower, integer_of(distance)))
+                values.append(Binary("+", lower, make_integer(distance)))
         return _IteratorValues(iterations=values[:-1], after_loop=values[-1])
 
     def lower_unrolled_loop(
@@ -2518,13 +2522,13 @@ class _Lowerer:
         keywords = [
             keyword
             for node in actual_nodes
-            if (keyword := keyword_of(node)) is not None
+            if (keyword := read_keyword(node)) is not None
         ]
 
         # Keyword arguments, after the positional ones, name the dummies they
         # are for.
         if keywords and any(
-            keyword_of(node) is None
+            read_keyword(node) is None
             for node in actual_nodes[len(actual_nodes) - len(keywords) :]
         ):
             raise CompilationError(
@@ -2532,7 +2536,7 @@ class _Lowerer:
                 location,
             )
         try:
-            ordered = by_dummy(callee.arguments, actual_nodes)
+            ordered = match_actuals_to_dummies(callee.arguments, actual_nodes)
         except MisplacedArgument as error:
             if not keywords:
                 raise CompilationError(
@@ -3019,7 +3023,7 @@ class _Lowerer:
             if isinstance(expression, _FixedVector)
             else (expression,)
         ):
-            constant_integer(value, location)
+            evaluate_integer(value, location)
         return expression
 
     def temporary(
@@ -3084,7 +3088,7 @@ class _Lowerer:
             )
             if any(
                 self.has_floating_value(expression)
-                for expression in (*read_expressions(statement), *defined)
+                for expression in (*list_read_expressions(statement), *defined)
             ):
                 return True
         return False
@@ -3103,7 +3107,7 @@ class _Lowerer:
         if dtype is ScalarType.INTEGER:
             return IntrinsicCall("int", (expression,), dtype)
         return IntrinsicCall(
-            "real", (expression, integer_of(KIND_OF[dtype])), dtype
+            "real", (expression, make_integer(KIND_OF[dtype])), dtype
         )
 
     def elementwise(
@@ -3141,7 +3145,7 @@ class _Lowerer:
             ):
                 values.append((value,) * extent)
             else:
-                constant_integer(value, location)
+                evaluate_integer(value, location)
                 values.append(
                     (
                         self.stored(
@@ -3170,7 +3174,7 @@ class _Lowerer:
         They do in ``w(ii - i)`` inside ``do ii = i-3, i+3``, where each
         iteration's ``ii`` is written as ``i`` and a constant.
         """
-        value = constant_integer(index, location)
+        value = evaluate_integer(index, location)
         if value is None and any(
             not isinstance(known, int)
             for known in self.unrolled_values.values()
@@ -3195,17 +3199,17 @@ class _Lowerer:
         """
         # Every constant in the expression is checked once, as the INTEGER ABI
         # has it.
-        constant_integer(expression, location)
+        evaluate_integer(expression, location)
 
         def part(node: Expr) -> LinearTerms:
-            value = constant_integer(node, location)
+            value = evaluate_integer(node, location)
             return (
                 LinearTerms({node: 1}, 0)
                 if value is None
                 else LinearTerms({}, value)
             )
 
-        value = linear_terms(expression, part)
+        value = collect_linear_terms(expression, part)
 
         # Every part has terms, and so has the expression.
         assert value is not None
@@ -3341,9 +3345,9 @@ class _Lowerer:
                 location,
             )
 
-        lower = integer_of(array.bounds[axis][0] if bounded else 1)
+        lower = make_integer(array.bounds[axis][0] if bounded else 1)
         upper = (
-            integer_of(array.bounds[axis][1])
+            make_integer(array.bounds[axis][1])
             if bounded
             else Size(array, axis + 1)
         )
@@ -3391,7 +3395,7 @@ class _Lowerer:
         return tuple(
             start
             if index == 0
-            else Binary("+", start, integer_of(index * stride))
+            else Binary("+", start, make_integer(index * stride))
             for index in range(extent)
         )
 
@@ -3520,7 +3524,7 @@ class _Lowerer:
         if name in _EXTREMA:
             parameters = tuple(f"a{index + 1}" for index in range(len(source)))
         try:
-            given = by_dummy(parameters, source)
+            given = match_actuals_to_dummies(parameters, source)
         except MisplacedArgument as error:
             raise CompilationError(
                 _MISPLACED[error.reason].format(
@@ -3555,7 +3559,7 @@ class _Lowerer:
         location: SourceLocation,
     ) -> Literal:
         if kind_of(node) == "Name" and str(node).lower() not in bindings:
-            value = self.active_kinds.integer(node, location)
+            value = self.active_kinds.evaluate_constant(node, location)
         else:
             value = _constant_value(
                 self.lower_expression(node, bindings, location), location
@@ -3564,7 +3568,7 @@ class _Lowerer:
             raise CompilationError(
                 "KIND must be a constant INTEGER expression", location
             )
-        return integer_of(value)
+        return make_integer(value)
 
     def array_inquiry(
         self,
@@ -3596,7 +3600,7 @@ class _Lowerer:
                     location,
                 )
             if isinstance(symbol, _BoundedArray):
-                return integer_of(_size(symbol.bounds))
+                return make_integer(_size(symbol.bounds))
             total: Expr = Size(symbol, 1)
             for dimension in range(2, symbol.rank + 1):
                 total = Binary("*", total, Size(symbol, dimension))
@@ -3607,8 +3611,8 @@ class _Lowerer:
             f"{name.upper()} dimension must be INTEGER",
             location,
         )
-        dimension = constant_integer(dim, location)
-        one = integer_of(1)
+        dimension = evaluate_integer(dim, location)
+        one = make_integer(1)
         if dimension is not None:
             if not 1 <= dimension <= symbol.rank:
                 raise CompilationError(
@@ -3628,7 +3632,7 @@ class _Lowerer:
                 # Fortran bounds inquiries on an empty dimension return 1/0.
                 if upper < lower and name in {"lbound", "ubound"}:
                     value = 1 if name == "lbound" else 0
-                return integer_of(value)
+                return make_integer(value)
             return one if name == "lbound" else Size(symbol, dimension)
         if isinstance(symbol, _BoundedArray):
             raise CompilationError(
@@ -3644,7 +3648,7 @@ class _Lowerer:
                 (
                     one if name == "lbound" else Size(symbol, dimension),
                     result,
-                    Binary("==", dim, integer_of(dimension)),
+                    Binary("==", dim, make_integer(dimension)),
                 ),
                 ScalarType.INTEGER,
             )
@@ -3712,7 +3716,7 @@ class _Lowerer:
         its square relative to the scale. The order of the operations is
         GNU Fortran's, so the result agrees with the host's to the last bit.
         """
-        argument = sole_actual(argument_list, "x")
+        argument = find_sole_actual(argument_list, "x")
         if argument is None:
             raise CompilationError(
                 "NORM2 supports one fixed real vector without DIM", location
@@ -3803,7 +3807,7 @@ class _Lowerer:
         The value is the sum of its elements, added one by one to zero:
         `sum(w)` with `real(8) :: w(3)` is `((0.0 + w_0) + w_1) + w_2`.
         """
-        argument = sole_actual(argument_list, "array")
+        argument = find_sole_actual(argument_list, "array")
         if argument is None:
             raise CompilationError(
                 "short SUM supports only one fixed numeric vector without DIM or MASK",
@@ -3910,7 +3914,7 @@ class _Lowerer:
                 dtype = self.dtype(
                     self.lower_expression(args[0], bindings, location)
                 )
-            return model_inquiry(name, dtype, location)
+            return evaluate_model_inquiry(name, dtype, location)
         arguments = tuple(
             self.kind_argument(arg, bindings, location)
             if name in KIND_ARGUMENT and index == 1
@@ -3928,11 +3932,11 @@ class _Lowerer:
                 else IntrinsicCall("dble", (arg,), ScalarType.REAL)
                 for arg in arguments
             )
-        dtype = intrinsic_type(
+        dtype = infer_intrinsic_type(
             name,
             tuple(self.dtype(arg) for arg in arguments),
             location,
-            kind=intrinsic_kind(name, arguments, location),
+            kind=evaluate_intrinsic_kind(name, arguments, location),
         )
         if (
             name in _EXTREMA
@@ -4037,7 +4041,9 @@ class _Lowerer:
         if str(node).lower() not in bindings and self.active_kinds.has_constant(
             str(node).lower()
         ):
-            return integer_of(self.active_kinds.integer(node, location))
+            return make_integer(
+                self.active_kinds.evaluate_constant(node, location)
+            )
         symbol = self.lookup(node, bindings, location)
         if isinstance(symbol, _BoundedArray) or symbol.rank:
             return self.lower_array_section(
@@ -4075,10 +4081,10 @@ class _Lowerer:
                 location,
             )
         if kind == "Int_Literal_Constant":
-            integer_literal(str(value), location, source_token=True)
+            parse_integer_literal(str(value), location, source_token=True)
             dtype = ScalarType.INTEGER
         elif literal_kind is not None:
-            dtype = self.active_kinds.real_type(literal_kind, location)
+            dtype = self.active_kinds.resolve_real_type(literal_kind, location)
         elif is_double_literal(str(value)):
             dtype = ScalarType.REAL
         else:
@@ -4261,7 +4267,7 @@ class _Lowerer:
             # A REAL power of a REAL is POW of the two, in the kind of the wider
             # one.
             self.requires_numerical_environment = True
-            dtype = promoted(self.dtype(left), self.dtype(right))
+            dtype = promote(self.dtype(left), self.dtype(right))
             widened = [
                 value
                 if self.dtype(value) is dtype
@@ -4380,14 +4386,16 @@ class _Lowerer:
             return self.dtype(expression.operand)
         if expression.operator not in ARITHMETIC_OPERATORS:
             return ScalarType.LOGICAL
-        return promoted(
+        return promote(
             self.dtype(expression.left), self.dtype(expression.right)
         )
 
 
 def _parse_file(path: Path) -> Program:
     try:
-        return parser()(FortranFileReader(str(path), ignore_comments=False))
+        return load_parser()(
+            FortranFileReader(str(path), ignore_comments=False)
+        )
     except OSError as error:
         raise CompilationError(
             f"cannot read source: {error}", SourceLocation(str(path))

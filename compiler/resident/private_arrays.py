@@ -81,7 +81,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import kind_of, part_of
+from compiler.frontend.syntax import find_part, kind_of
 from compiler.resident.editing import (
     INDENT,
     Code,
@@ -364,14 +364,14 @@ class _Private:
             set(dummy_names(scope.node)),
         )
         self.names = Names(scope, modules)
-        self.specification = part_of(scope.node, "Specification_Part")
+        self.specification = find_part(scope.node, "Specification_Part")
 
         # How often the statements and the specifications name each name.
         self.used, self.specified = (
             _names(execution),
             _names(self.specification),
         )
-        internal = part_of(scope.node, "Internal_Subprogram_Part")
+        internal = find_part(scope.node, "Internal_Subprogram_Part")
 
         # What the internal procedures name of this one's, and what they may
         # change: not what they declare.

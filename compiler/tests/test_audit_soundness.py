@@ -18,8 +18,8 @@ from compiler.emission.cuda.scoped import generate_scoped
 from compiler.frontend import lower_file
 from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.component_bindings import (
+    find_source_scope,
     register_associates,
-    source_scope_for,
 )
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import parse_fortran
@@ -32,22 +32,25 @@ from compiler.ir import (
     Unary,
     format_ir,
 )
-from compiler.offload.analysis import _unit_footprints
+from compiler.offload.analysis import _build_unit
 from compiler.offload.config import OffloadConfig
 from compiler.resident.array_statements import lower_array_statements
 from compiler.resident.build import (
     Executable,
     ObjectLibrary,
-    cmake_lists,
-    cmake_path,
+    write_cmake_lists,
+    write_cmake_path,
 )
 from compiler.resident.editing import renamed_lines
-from compiler.resident.helpers import _element_pointer, _select_case
+from compiler.resident.helpers import (
+    _replace_element_pointer,
+    _rewrite_select_case,
+)
 from compiler.resident.inlining import inline_calls
 from compiler.resident.procedures import declarations_of, procedures_of
 from compiler.resident.reductions import lower_reductions
-from compiler.resident.specialize import integer_parameters, specialize
-from compiler.scopes.helper_closure import declared_pure
+from compiler.resident.specialize import collect_integer_parameters, specialize
+from compiler.scopes.helper_closure import is_declared_pure
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.transforms.fusion import optimize_function
 
@@ -330,10 +333,10 @@ end module
     inner_assign = next(
         c for c in assoc.content if type(c).__name__ == "Assignment_Stmt"
     )
-    inner = source_scope_for(se, inner_assign, None)
+    inner = find_source_scope(se, inner_assign, None)
     assert inner is not None
-    assert se._binding(inner, "x") is None
-    assert se._binding(inner, "y") is se._binding(routine.scope, "y")
+    assert se._find_binding(inner, "x") is None
+    assert se._find_binding(inner, "y") is se._find_binding(routine.scope, "y")
 
 
 def test_an_unsupported_associate_alias_hides_a_procedure_of_its_name(
@@ -358,15 +361,15 @@ end module
     routine = se.routines["m::s"]
     assert routine.execution is not None
     inner_assign = walk(routine.execution, Assignment_Stmt)[0]
-    inner = source_scope_for(se, inner_assign, None)
+    inner = find_source_scope(se, inner_assign, None)
     assert inner is not None
     assert inner is not routine.scope
 
     # Inside the construct the alias is neither a variable nor the module's
     # procedure.
-    assert se._binding(inner, "take") is None
-    assert se._candidates(inner, "take") == []
-    assert se._candidates(routine.scope, "take") == ["m::take"]
+    assert se._find_binding(inner, "take") is None
+    assert se._list_candidates(inner, "take") == []
+    assert se._list_candidates(routine.scope, "take") == ["m::take"]
 
 
 def test_an_associate_alias_of_a_component_is_refused_as_a_call_actual(
@@ -400,7 +403,7 @@ end module
     )
     se = SourceEffects([p])
     for call in walk(se.routines["m::s"].execution, Call_Stmt):
-        scope = source_scope_for(se, call, None)
+        scope = find_source_scope(se, call, None)
         assert scope is not None
         assert scope.qualified == "m::s$associate:0"
         with pytest.raises(CompilationError, match="exact declared binding"):
@@ -451,9 +454,9 @@ end module
 """)
     analysis = SourceEffects([source])
     scope = analysis.routines["m::s"].scope
-    assert analysis._binding(scope, "ieee_scale").root == "m::ieee_scale"
-    assert analysis._candidates(scope, "ieee_helper") == ["m::ieee_helper"]
-    assert analysis._candidates(scope, "ieee_is_nan")[0].endswith(
+    assert analysis._find_binding(scope, "ieee_scale").root == "m::ieee_scale"
+    assert analysis._list_candidates(scope, "ieee_helper") == ["m::ieee_helper"]
+    assert analysis._list_candidates(scope, "ieee_is_nan")[0].endswith(
         "ieee_arithmetic::ieee_is_nan"
     )
 
@@ -461,7 +464,7 @@ end module
 def test_the_rank_of_a_component_is_the_number_of_its_dimensions(
     tmp_path: Path,
 ):
-    from compiler.frontend.component_bindings import member_of
+    from compiler.frontend.component_bindings import find_member
 
     source = tmp_path / "m.f90"
     source.write_text(
@@ -470,7 +473,7 @@ def test_the_rank_of_a_component_is_the_number_of_its_dimensions(
     )
     analysis = SourceEffects([source])
     assert [
-        member_of(analysis, analysis.modules["m"], "type(t)", name)[2]
+        find_member(analysis, analysis.modules["m"], "type(t)", name).rank
         for name in "wvas"
     ] == [1, 2, 3, 0]
 
@@ -517,7 +520,7 @@ contains
   end subroutine
 end module
 """
-    constants = integer_parameters([src])
+    constants = collect_integer_parameters([src])
     out = specialize(src, ["m2::step"], ("flag == 1",), constants)
     then_part = out[
         out.index("if ((flag == 1)) then") : out.index("\n    else\n")
@@ -681,8 +684,8 @@ end module
 """
     lines = src.splitlines(keepends=True)
     scope = next(procedures_of(parse_fortran(src)))
-    assert _element_pointer(scope, lines) is None
-    _first, _last, case_lines = _select_case(scope, lines)
+    assert _replace_element_pointer(scope, lines) is None
+    _first, _last, case_lines = _rewrite_select_case(scope, lines)
     assert "".join(case_lines).count("res(1) = 1.0; res(2) = 2.0") == 1
 
 
@@ -699,7 +702,7 @@ end module
 """
     )
     se = SourceEffects([p])
-    assert declared_pure(se.routines["m::f"]) is False
+    assert is_declared_pure(se.routines["m::f"]) is False
 
 
 # --- 4. Emission, offload & build ---
@@ -778,9 +781,7 @@ end module
 """,
     )
     plan_abs = build_execution_plan(fn_abs)
-    unit_abs = _unit_footprints(
-        plan_abs.regions[0], frozenset(fn_abs.parameters)
-    )
+    unit_abs = _build_unit(plan_abs.regions[0], frozenset(fn_abs.parameters))
     assert unit_abs.footprints[0].full_write is True
 
 
@@ -789,7 +790,7 @@ def test_cmake_lists_quotes_source_options_and_keeps_single_file_links(
 ):
     src = tmp_path / "main.f90"
     src.write_text("program p\nend program\n")
-    text = cmake_lists(
+    text = write_cmake_lists(
         "app",
         (ObjectLibrary("single", (), link=("mylib",)),),
         (Executable("app", src, "single"),),
@@ -803,7 +804,7 @@ def test_cmake_lists_quotes_source_options_and_keeps_single_file_links(
     )
     assert "target_include_directories(app PRIVATE" in text
     with pytest.raises(ValueError, match="Unsupported CMake path"):
-        cmake_path(Path("/tmp/bad\\path"))
+        write_cmake_path(Path("/tmp/bad\\path"))
 
 
 # --- 5. What the first pass left: regressions and incomplete fixes ---
@@ -871,7 +872,7 @@ contains
   end subroutine
 end module
 """
-    _first, _last, out = _select_case(
+    _first, _last, out = _rewrite_select_case(
         next(procedures_of(parse_fortran(src))), src.splitlines(keepends=True)
     )
     assert "".join(out).count("1.0 ! continued") == 1
@@ -879,7 +880,7 @@ end module
         "    case (1)\n      x = x + &\n", "    case (1); x = x + &\n"
     )
     assert (
-        _select_case(
+        _rewrite_select_case(
             next(procedures_of(parse_fortran(shared))),
             shared.splitlines(keepends=True),
         )
@@ -968,7 +969,7 @@ contains
 end module
 """
     assert (
-        _element_pointer(
+        _replace_element_pointer(
             next(procedures_of(parse_fortran(src))),
             src.splitlines(keepends=True),
         )

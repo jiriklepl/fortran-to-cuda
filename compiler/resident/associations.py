@@ -52,12 +52,12 @@ from fparser.two.Fortran2003 import (
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
-    children_of,
-    index_of,
-    inside,
+    find_index_of,
+    is_inside,
     kind_of,
+    list_children,
     parse_fortran,
-    required_part,
+    require_part,
 )
 from compiler.resident.editing import Edit, apply_edits, outside_literals
 from compiler.resident.procedures import LOOP, Selected, line_span, spaced
@@ -170,7 +170,7 @@ def _looked_at(
     body of a loop below ``top``.
     """
     for construct in walk(top, Associate_Construct):
-        if not in_loops_only or inside(construct, {LOOP}, top):
+        if not in_loops_only or is_inside(construct, {LOOP}, top):
             yield construct, _why_kept(construct)
 
 
@@ -198,7 +198,7 @@ def _associations(construct: Base) -> list[tuple[Base, Base]]:
     """The ``(associate name, selector)`` pairs of a construct."""
     return [
         (item.items[0], item.items[2])
-        for item in children_of(_opening(construct).items[1])
+        for item in list_children(_opening(construct).items[1])
     ]
 
 
@@ -207,7 +207,7 @@ def _opening(construct: Base) -> Base:
     The ASSOCIATE statement of a construct: comments before it belong to the
     construct too.
     """
-    return required_part(construct, "Associate_Stmt")
+    return require_part(construct, "Associate_Stmt")
 
 
 def _why_kept(construct: Base) -> str | None:
@@ -233,7 +233,7 @@ def _why_kept(construct: Base) -> str | None:
         for name, selector in _associations(construct)
     }
     for statement in construct.content[
-        index_of(construct.content, _opening(construct)) + 1 : -1
+        find_index_of(construct.content, _opening(construct)) + 1 : -1
     ]:
         changed = {
             name
@@ -275,7 +275,7 @@ def _variable(selector: Base) -> bool:
     if kind == "Part_Ref":
         return kind_of(selector.items[0]) == "Name" and all(
             kind_of(item) not in {"Subscript_Triplet", "Array_Constructor"}
-            for item in children_of(selector.items[1])
+            for item in list_children(selector.items[1])
         )
     if kind == "Data_Ref":
         return all(_variable(part) for part in selector.items)

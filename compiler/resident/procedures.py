@@ -18,11 +18,11 @@ from typing import Any, NamedTuple, TypedDict
 from fparser.two.utils import Base
 
 from compiler.frontend.syntax import (
-    children_of,
+    find_part,
     kind_of,
+    list_children,
     parse_fortran,
-    part_of,
-    required_part,
+    require_part,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
@@ -173,9 +173,9 @@ class Procedure:
 def heading_of(node: Base) -> Base:
     """The statement that opens a procedure or a main program."""
     heading = (
-        part_of(node, "Subroutine_Stmt")
-        or part_of(node, "Function_Stmt")
-        or part_of(node, "Program_Stmt")
+        find_part(node, "Subroutine_Stmt")
+        or find_part(node, "Function_Stmt")
+        or find_part(node, "Program_Stmt")
     )
     if heading is None:
         raise ValueError(
@@ -347,7 +347,7 @@ def procedures_of(tree: Base) -> Iterator[Procedure]:
             yield from internal(scope)
 
     def internal(scope: Procedure) -> Iterator[Procedure]:
-        container = part_of(scope.node, "Internal_Subprogram_Part")
+        container = find_part(scope.node, "Internal_Subprogram_Part")
         yield from subprograms(
             container.content if container is not None else (),
             scope.qualified,
@@ -355,8 +355,8 @@ def procedures_of(tree: Base) -> Iterator[Procedure]:
         )
 
     for module in (node for node in tree.content if kind_of(node) == "Module"):
-        name = str(required_part(module, "Module_Stmt").items[1]).lower()
-        container = part_of(module, "Module_Subprogram_Part")
+        name = str(require_part(module, "Module_Stmt").items[1]).lower()
+        container = find_part(module, "Module_Subprogram_Part")
         yield from subprograms(
             container.content if container is not None else (), name, (module,)
         )
@@ -366,7 +366,7 @@ def procedures_of(tree: Base) -> Iterator[Procedure]:
     for program in (
         node for node in tree.content if kind_of(node) == "Main_Program"
     ):
-        if (statement := part_of(program, "Program_Stmt")) is not None:
+        if (statement := find_part(program, "Program_Stmt")) is not None:
             scope = Procedure(
                 "$program::" + str(statement.items[1]).lower(), program, ()
             )
@@ -427,12 +427,12 @@ class Loop:
     @cached_property
     def statement(self) -> Base:
         """The DO statement."""
-        return required_part(self.node, "Nonlabel_Do_Stmt")
+        return require_part(self.node, "Nonlabel_Do_Stmt")
 
     @cached_property
     def end(self) -> Base:
         """The END DO statement."""
-        return required_part(self.node, "End_Do_Stmt")
+        return require_part(self.node, "End_Do_Stmt")
 
     @cached_property
     def counter(self) -> tuple[Base, list[Base]] | None:
@@ -591,7 +591,7 @@ class TypeDeclaration(NamedTuple):
         return cls(
             statement,
             str(dtype),
-            [str(item) for item in children_of(attributes)],
+            [str(item) for item in list_children(attributes)],
             list(entities.items),
         )
 
@@ -645,7 +645,7 @@ def type_declarations(node: Base) -> Iterator[TypeDeclaration]:
     """
     return (
         TypeDeclaration.of(statement)
-        for statement in children_of(part_of(node, "Specification_Part"))
+        for statement in list_children(find_part(node, "Specification_Part"))
         if kind_of(statement) == "Type_Declaration_Stmt"
     )
 
@@ -659,9 +659,9 @@ def _component_definitions(definition: Base) -> Iterator[TypeDeclaration]:
     # another.
     return (
         TypeDeclaration.of(statement)
-        for part in children_of(definition)
+        for part in list_children(definition)
         if kind_of(part) == "Component_Part"
-        for statement in children_of(part)
+        for statement in list_children(part)
         if kind_of(statement) == "Data_Component_Def_Stmt"
     )
 
@@ -708,7 +708,7 @@ def declarations_end(node: Base) -> int:
     """
     ends = [
         span[1]
-        for item in children_of(part_of(node, "Specification_Part"))
+        for item in list_children(find_part(node, "Specification_Part"))
         if kind_of(item) != "Comment"
         and (span := optional_line_span(item)) is not None
     ]
@@ -787,7 +787,9 @@ class Rewrite:
         part.
         """
         for scope in self.selected.within(self.tree):
-            if (execution := part_of(scope.node, "Execution_Part")) is not None:
+            if (
+                execution := find_part(scope.node, "Execution_Part")
+            ) is not None:
                 yield scope, execution
 
     def declare(

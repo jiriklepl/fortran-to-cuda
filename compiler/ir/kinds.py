@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from .nodes import ScalarType
 
-# The kind of a default INTEGER, REAL or LOGICAL, the kind of DOUBLE PRECISION
-# and that of a default CHARACTER.
+# The kind of a default INTEGER, REAL or LOGICAL.
 DEFAULT_KIND = 4
+
+# The kind of DOUBLE PRECISION.
 DOUBLE_KIND = 8
+
+# The kind of a default CHARACTER.
 CHARACTER_KIND = 1
+
 KIND_OF = {
     ScalarType.INTEGER: DEFAULT_KIND,
     ScalarType.REAL32: DEFAULT_KIND,
@@ -23,10 +27,12 @@ REAL_OF_KIND = {
 }
 
 
-def promoted(*types: ScalarType) -> ScalarType:
+def promote(*types: ScalarType) -> ScalarType:
     """
-    The type of arithmetic on operands of these types: the widest REAL among
-    them, else INTEGER.
+    Promote the types of operands to the type of their arithmetic.
+
+    It is the widest REAL among them, else INTEGER: an INTEGER and a REAL32
+    give REAL32.
     """
     if ScalarType.REAL in types:
         return ScalarType.REAL

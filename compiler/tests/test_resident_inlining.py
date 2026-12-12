@@ -7,7 +7,7 @@ import pytest
 
 from compiler.resident.inlining import inline_calls
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.resident.specialize import integer_parameters
+from compiler.resident.specialize import collect_integer_parameters
 from compiler.tests.resident_application_support import fortran_compiler
 
 SOURCE = """module halos
@@ -384,7 +384,7 @@ end module rows
 
 def unasked(source):
     return inline_calls(
-        source, ["rows::sweep"], [], integer_parameters([source])
+        source, ["rows::sweep"], [], collect_integer_parameters([source])
     )
 
 

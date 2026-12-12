@@ -18,8 +18,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from compiler.ir import CompilationError
-from compiler.resident.application import build, buildable_in, load, prepare
-from compiler.resident.build import compiler_path
+from compiler.resident.application import (
+    build,
+    check_buildable_in,
+    load,
+    prepare,
+)
+from compiler.resident.build import find_compiler_path
 from compiler.resident.project import PREPARED
 
 
@@ -102,7 +107,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             # Found before preparing, which can take minutes, rather than when
             # CMake is given them.
             for tool in (args.fortran, args.cxx, args.nvcc):
-                compiler_path(tool)
+                find_compiler_path(tool)
         given: dict[str, Path] = {}
         for item in args.input:
             name, separator, path = item.partition("=")
@@ -112,7 +117,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         application = load(args.application)
         if not args.prepare_only:
             # Before preparing, like the compilers.
-            buildable_in(application, args.output)
+            check_buildable_in(application, args.output)
         if args.build_prepared:
             prepared = json.loads((args.output / PREPARED).read_text())
         else:

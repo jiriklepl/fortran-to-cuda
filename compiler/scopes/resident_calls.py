@@ -18,10 +18,10 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.call_bindings import called_procedure
-from compiler.frontend.component_bindings import member_of
+from compiler.frontend.call_bindings import find_called_procedure
+from compiler.frontend.component_bindings import find_member
 from compiler.frontend.source_effects import Routine, SourceEffects
-from compiler.frontend.syntax import children_of, kind_of
+from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError
 from compiler.scopes.reach import closure, inverse
 from compiler.scopes.resident_facts import CallSite, ExportFacts
@@ -130,14 +130,14 @@ def given_procedures(
             else ()
         ):
             arguments = (
-                list(children_of(call.items[1]))
+                list(list_children(call.items[1]))
                 if call.items[1] is not None
                 else []
             )
             if any(
                 kind_of(item) == "Name"
                 and routine.qualified
-                in analysis._candidates(caller.scope, item)
+                in analysis._list_candidates(caller.scope, item)
                 for item in walk(arguments)
             ):
                 return ()
@@ -145,7 +145,7 @@ def given_procedures(
                 if routine.qualified in callees(facts, caller, call):
                     return ()
                 continue
-            targets = analysis._candidates(caller.scope, call.items[0])
+            targets = analysis._list_candidates(caller.scope, call.items[0])
             if routine.qualified not in targets:
                 continue
             if len(targets) != 1:
@@ -170,7 +170,7 @@ def given_procedures(
                 else None
             )
             given = (
-                analysis._candidates(caller.scope, actual)
+                analysis._list_candidates(caller.scope, actual)
                 if kind_of(actual) == "Name"
                 else []
             )
@@ -205,7 +205,7 @@ def object_type(
     ]
     if any(kind_of(part) != "Name" for part in parts):
         return None
-    declared = analysis._binding(routine.scope, parts[0])
+    declared = analysis._find_binding(routine.scope, parts[0])
     if declared is None:
         return None
     scope, dtype = (
@@ -215,13 +215,13 @@ def object_type(
     for part in parts[1:]:
         found = DERIVED_TYPE.fullmatch(dtype)
         member = (
-            member_of(analysis, scope, f"type({found[1]})", str(part).lower())
+            find_member(analysis, scope, f"type({found[1]})", str(part).lower())
             if found
             else None
         )
         if member is None:
             return None
-        dtype, scope = member[0].replace(" ", ""), member[3]
+        dtype, scope = member.dtype.replace(" ", ""), member.scope
     found = DERIVED_TYPE.fullmatch(dtype)
     return found[1] if found else None
 
@@ -293,18 +293,20 @@ def _callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:
         return []
     if kind_of(call) == "Call_Stmt":
         try:
-            return [called_procedure(analysis, routine.scope, call).qualified]
+            return [
+                find_called_procedure(analysis, routine.scope, call).qualified
+            ]
         except CompilationError:
             pass
         given = given_procedures(facts, routine, str(designator).lower())
         if given:
             return list(given)
-    elif analysis._binding(routine.scope, designator) is not None:
+    elif analysis._find_binding(routine.scope, designator) is not None:
         # An element of an array.
         return []
     return [
         name
-        for name in analysis._candidates(routine.scope, designator)
+        for name in analysis._list_candidates(routine.scope, designator)
         if not name.startswith("$")
     ]
 
@@ -327,7 +329,7 @@ def followable(analysis: SourceEffects, name: str) -> bool:
         return False
     heading = next(
         item
-        for item in children_of(routine.scope.node)
+        for item in list_children(routine.scope.node)
         if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"}
     )
     return not re.search(

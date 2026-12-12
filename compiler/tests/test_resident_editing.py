@@ -7,12 +7,12 @@ import pytest
 from fparser.two.utils import walk
 
 from compiler.frontend.syntax import (
-    ancestors,
-    index_of,
-    inside,
+    find_index_of,
+    find_statement_of,
+    is_inside,
     kind_of,
     parse_fortran_once,
-    statement_of,
+    walk_ancestors,
 )
 from compiler.resident.editing import (
     Code,
@@ -213,14 +213,14 @@ def test_a_node_knows_its_statement_and_what_it_stands_in():
     assignment = next(
         node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
     )
-    statement = statement_of(assignment.items[0])
+    statement = find_statement_of(assignment.items[0])
     assert kind_of(statement) == "If_Stmt"
-    assert statement_of(statement) is statement
-    assert inside(assignment, {LOOP}, tree)
-    assert not inside(assignment, {"If_Construct"}, tree)
-    assert tree in list(ancestors(assignment))
+    assert find_statement_of(statement) is statement
+    assert is_inside(assignment, {LOOP}, tree)
+    assert not is_inside(assignment, {"If_Construct"}, tree)
+    assert tree in list(walk_ancestors(assignment))
     loops = [node for node in walk(tree) if kind_of(node) == LOOP]
-    assert index_of(loops, loops[1]) == 1
+    assert find_index_of(loops, loops[1]) == 1
 
 
 def test_declarations_and_calls_of_a_procedure():

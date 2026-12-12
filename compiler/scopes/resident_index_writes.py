@@ -14,7 +14,12 @@ from fparser.two.Fortran2003 import Assignment_Stmt, Name, Part_Ref
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Routine, SourceEffects
-from compiler.frontend.syntax import ancestors, children_of, index_of, kind_of
+from compiler.frontend.syntax import (
+    find_index_of,
+    kind_of,
+    list_children,
+    walk_ancestors,
+)
 from compiler.scopes.resident_records import IndexRequirement
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
@@ -33,29 +38,37 @@ class _Accesses(TypedDict):
     """
 
     name: str
+
+    # The first reference with each subscript tuple, by the text of the tuple
+    # in lower case, such as ``idx(i)`` for ``a(idx(i))``.
     tuples: dict[str, Base]
+
+    # The texts of the subscript tuples that the nest assigns.
     written: set[str]
+
+    # Every reference to the array.
     references: list[Base]
 
 
-def indirect_writes(
+def list_indirect_writes(
     analysis: SourceEffects, routine: Routine, loops: Sequence[Base]
 ) -> list[IndexRequirement]:
     """
-    Arrays written through index values, and what a caller must check before
-    running the nests.
+    List what a caller must check before it runs nests that write arrays through
+    index values.
 
     A nest such as ``a(idx(i)) = a(idx(i)) + v(i)`` is independent across
     iterations when its subscript tuple addresses a different element each
     time. That depends on the index values, so it is left to a check the
     caller makes: each requirement names the array, the DO statements around
-    one subscript tuple and its subscripts, all in original source text. The
-    caller checks all requirements of an array together: no two tuples, in
-    any iterations of any of the nests, may address the same element. Then the
-    nests are also independent of each other. An array gets requirements only
-    when every nest that writes it is checkable: it is written through each of
-    its subscript tuples, all of which go through index values, with no scalar
-    the nest itself computes.
+    one subscript tuple and its subscripts, all in original source text.
+
+    The caller checks all requirements of an array together: no two tuples,
+    in any iterations of any of the nests, may address the same element. Then
+    the nests are also independent of each other. An array gets requirements
+    only when every nest that writes it is checkable: it is written through
+    each of its subscript tuples, all of which go through index values, with
+    no scalar the nest itself computes.
 
     Where every reference to the array stands under conditions on the fields
     of the element that the loop is at, as in a loop over points of which
@@ -71,7 +84,8 @@ def indirect_writes(
             for statement in walk(loop, Assignment_Stmt)
             if kind_of(statement.items[0]) == "Name"
         }
-        forwarded = _forwarded(analysis, routine, loop, computed)
+        forwarded = _find_forwarded_scalars(analysis, routine, loop, computed)
+
         accesses: dict[str, _Accesses] = {}
         for reference in walk(loop, Part_Ref):
             if (
@@ -81,13 +95,15 @@ def indirect_writes(
                 # Objects(i)%field: the element, not an access to a numeric
                 # array.
                 continue
-            binding = analysis._binding(routine.scope, reference.items[0])
+
+            binding = analysis._find_binding(routine.scope, reference.items[0])
             if (
                 binding is None
                 or not binding.rank
                 or str(binding.dtype).lower().startswith("type")
             ):
                 continue
+
             item = accesses.setdefault(
                 binding.root,
                 {
@@ -101,10 +117,11 @@ def indirect_writes(
                 text_of(reference.items[1]).lower(), reference
             )
             item["references"].append(reference)
+
         for statement in walk(loop, Assignment_Stmt):
             target = statement.items[0]
             binding = (
-                analysis._binding(routine.scope, target.items[0])
+                analysis._find_binding(routine.scope, target.items[0])
                 if kind_of(target) == "Part_Ref"
                 else None
             )
@@ -112,13 +129,15 @@ def indirect_writes(
                 accesses[binding.root]["written"].add(
                     text_of(target.items[1]).lower()
                 )
+
         for root, item in accesses.items():
             if not item["written"]:
                 continue
+
             uses_computed = False
             by_tuple: list[tuple[Base, dict[str, str]]] = []
             for reference in item["tuples"].values():
-                subscripts = children_of(reference.items[1])
+                subscripts = list_children(reference.items[1])
                 indexed: dict[str, str] = {}
                 named = {
                     str(name).lower()
@@ -130,9 +149,10 @@ def indirect_writes(
                 # stands for those values.
                 uses_computed |= any(
                     name not in forwarded
-                    or not _after(forwarded[name], reference)
+                    or not _is_after(forwarded[name], reference)
                     for name in named
                 )
+
                 for part in (
                     *subscripts,
                     *(
@@ -148,7 +168,9 @@ def indirect_writes(
                         ).items()
                     )
                     for inner in walk(part, Part_Ref):
-                        index = analysis._binding(routine.scope, inner.items[0])
+                        index = analysis._find_binding(
+                            routine.scope, inner.items[0]
+                        )
                         if (
                             index is not None
                             and index.rank
@@ -159,7 +181,9 @@ def indirect_writes(
                             )
                         ):
                             indexed[index.root] = index.name
+
                 by_tuple.append((reference, indexed))
+
             if (
                 not any(indexed for _, indexed in by_tuple)
                 and not uses_computed
@@ -167,6 +191,7 @@ def indirect_writes(
                 # Subscripts of loop variables only: the ordinary dependence
                 # proof decides.
                 continue
+
             if (
                 uses_computed
                 or not all(indexed for _, indexed in by_tuple)
@@ -176,14 +201,17 @@ def indirect_writes(
                 # nothing about.
                 refused.add(root)
                 continue
-            where, fields = _where(analysis, routine, item["references"], loop)
+
+            where, fields = _write_where_condition(
+                analysis, routine, item["references"], loop
+            )
             for reference, indexed in by_tuple:
                 enclosing = [
                     do_statement(node)
-                    for node in chain((reference,), ancestors(reference))
-                    if kind_of(node) == DO_CONSTRUCT and _inside_or(node, loop)
+                    for node in chain((reference,), walk_ancestors(reference))
+                    if kind_of(node) == DO_CONSTRUCT and _is_inside(node, loop)
                 ][::-1]
-                subscripts = children_of(reference.items[1])
+                subscripts = list_children(reference.items[1])
                 read = (
                     *enclosing,
                     *subscripts,
@@ -202,7 +230,7 @@ def indirect_writes(
                     "array": item["name"],
                     "loops": [text_of(statement) for statement in enclosing],
                     "indices": [
-                        _substituted(text_of(part), forwarded)
+                        _substitute_forwarded(text_of(part), forwarded)
                         for part in subscripts
                     ],
                     "index_resources": sorted(
@@ -210,7 +238,7 @@ def indirect_writes(
                     ),
                     "values": [
                         name
-                        for name in _integer_scalars(
+                        for name in _list_integer_scalars(
                             analysis, routine, read, enclosing
                         )
                         if name.lower() not in forwarded
@@ -227,21 +255,35 @@ def indirect_writes(
     ]
 
 
-def _reached_under(reference: Base, loop: Base) -> list[tuple[Base, bool]]:
+def _list_reach_conditions(
+    reference: Base, loop: Base
+) -> list[tuple[Base, bool]]:
     """
-    The conditions of the IF statements and constructs of a nest that decide
-    whether a reference is reached, each with whether it has to hold or not to.
+    List the conditions that decide whether a nest reaches a reference.
+
+    They are those of the IF statements and constructs of the nest around the
+    reference, each with whether it has to hold or not to. For ``a(i)`` in
+
+        if (mask(i)) then
+            b(i) = 0
+        else
+            a(i) = 0
+        end if
+
+    it is ``mask(i)`` with False.
     """
     found: list[tuple[Base, bool]] = []
     below = reference
-    for above in ancestors(reference):
+    for above in walk_ancestors(reference):
         kind = kind_of(above)
         if kind == "If_Stmt" and below is not above.items[0]:
             found.append((above.items[0], True))
         elif kind == "If_Construct":
             headers = [
                 item
-                for item in above.content[: index_of(above.content, below) + 1]
+                for item in above.content[
+                    : find_index_of(above.content, below) + 1
+                ]
                 if kind_of(item)
                 in {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt"}
             ]
@@ -252,28 +294,34 @@ def _reached_under(reference: Base, loop: Base) -> list[tuple[Base, bool]]:
             found += [(header.items[0], False) for header in headers[:-1]]
             if own is not None and kind_of(own) != "Else_Stmt":
                 found.append((own.items[0], True))
+
         if above is loop:
             break
+
         below = above
     return found
 
 
-def _of_the_element(
+def _find_element_fields(
     analysis: SourceEffects,
     routine: Routine,
     condition: Base,
     variables: Collection[str],
 ) -> set[str] | None:
     """
-    The fields that a condition compares, where it reads nothing but fields of
-    the elements at the loop variables and constants; None for any other
-    condition.
+    Find the fields that a condition on the loops' elements compares.
+
+    The condition reads nothing but literal constants and fields of the
+    elements at the loop variables, as ``points(i) % component == 2`` does
+    for the variable ``i``. Returns the resources of the fields, and None
+    for any other condition.
     """
     fields: set[str] = set()
     inside: set[int] = set()
     for reference in walk(condition):
         if kind_of(reference) != "Data_Ref":
             continue
+
         element = reference.items[0]
         known = structure_fields(analysis, routine.scope, reference)
         if (
@@ -281,12 +329,14 @@ def _of_the_element(
             or kind_of(element) != "Part_Ref"
             or any(
                 kind_of(part) != "Name" or str(part).lower() not in variables
-                for part in children_of(element.items[1])
+                for part in list_children(element.items[1])
             )
         ):
             return None
+
         fields.update(known)
         inside.update(id(node) for node in walk(reference))
+
     for node in walk(condition):
         if id(node) not in inside and (
             kind_of(node) == "Name"
@@ -297,16 +347,20 @@ def _of_the_element(
     return fields or None
 
 
-def _where(
+def _write_where_condition(
     analysis: SourceEffects,
     routine: Routine,
     references: Sequence[Base],
     loop: Base,
 ) -> tuple[str | None, set[str]]:
     """
-    The condition on the element's fields under which the nest reaches any of
-    the references, in source text, and the fields it reads; None where one of
-    them is reached whatever the fields are.
+    Write the condition on the element's fields under which the nest reaches any
+    of the references.
+
+    Returns the condition in source text and the fields it reads. For
+    references that all stand in ``if (points(i) % component == 2) ...``,
+    the condition is ``((points(i) % component == 2))``. Returns None and no
+    fields where one of the references is reached whatever the fields are.
 
     A condition that reads anything else is left out, which leaves more
     iterations to be checked than reach the reference.
@@ -318,8 +372,8 @@ def _where(
     fields: set[str] = set()
     for reference in references:
         terms: list[str] = []
-        for condition, holds in _reached_under(reference, loop):
-            read = _of_the_element(analysis, routine, condition, variables)
+        for condition, holds in _list_reach_conditions(reference, loop):
+            read = _find_element_fields(analysis, routine, condition, variables)
             if read is not None:
                 fields |= read
                 terms.append(
@@ -327,28 +381,32 @@ def _where(
                     if holds
                     else f".not. ({text_of(condition)})"
                 )
+
         if not terms:
             return None, set()
+
         text = " .and. ".join(terms)
         if text not in alternatives:
             alternatives.append(text)
     return " .or. ".join(f"({text})" for text in alternatives), fields
 
 
-def _inside_or(node: Base, loop: Base) -> bool:
-    """Whether ``node`` is ``loop`` or stands inside it."""
-    return node is loop or any(above is loop for above in ancestors(node))
+def _is_inside(node: Base, loop: Base) -> bool:
+    """Tell whether ``node`` is ``loop`` or stands inside it."""
+    return node is loop or any(above is loop for above in walk_ancestors(node))
 
 
-def _integer_scalars(
+def _list_integer_scalars(
     analysis: SourceEffects,
     routine: Routine,
     nodes: Sequence[Base],
     loops: Sequence[Base],
 ) -> list[str]:
     """
-    The integer scalars of the procedure that ``nodes`` read, other than the
-    variables of ``loops``.
+    List the integer scalars of the procedure that ``nodes`` read.
+
+    The variables of ``loops``, which are DO statements, are left out.
+    Returns the names, sorted.
     """
     variables = {
         str(statement.items[1].items[1][0]).lower() for statement in loops
@@ -356,7 +414,7 @@ def _integer_scalars(
     found: set[str] = set()
     for node in nodes:
         for name in walk(node, Name):
-            binding = analysis._binding(routine.scope, name)
+            binding = analysis._find_binding(routine.scope, name)
             if (
                 binding is not None
                 and not binding.rank
@@ -371,20 +429,28 @@ def _integer_scalars(
     return sorted(found)
 
 
-def _forwarded(
+def _find_forwarded_scalars(
     analysis: SourceEffects,
     routine: Routine,
     loop: Base,
     computed: Collection[str],
 ) -> dict[str, Base]:
     """
-    Scalars that ``loop`` sets once, at the top level of its body or of the body
-    of a loop in it, from values the loop does not change.
+    Find the scalars that ``loop`` sets once from values it does not change.
 
-    Each maps to its assignment. The values are those of loop variables,
-    constants, scalars the loop does not set and arrays it does not write,
-    so the scalar is the same function of the iteration wherever the body
-    that sets it reads it after the assignment.
+    Such a scalar is ``k`` in:
+
+        do i = 1, n
+            k = idx(i)
+            a(k) = a(k) + v(i)
+        end do
+
+    The assignment stands at the top level of the loop's body or of the body
+    of a loop in it, and each scalar maps to its assignment. The values are
+    those of loop variables, constants, scalars the loop does not set and
+    arrays it does not write, so the scalar is the same function of the
+    iteration wherever the body that sets it reads it after the assignment.
+    ``computed`` are the scalars that the loop assigns.
     """
     body = [
         statement
@@ -398,24 +464,30 @@ def _forwarded(
         )
         for statement in loop_body(inner)
     ]
+
+    # The arrays that the loop writes, as resources.
     written: set[str] = set()
     for statement in walk(loop, Assignment_Stmt):
         target = statement.items[0]
         while kind_of(target) in {"Part_Ref", "Data_Ref"}:
             target = target.items[0]
+
         binding = (
-            analysis._binding(routine.scope, target)
+            analysis._find_binding(routine.scope, target)
             if kind_of(target) == "Name"
             else None
         )
         if binding is not None and binding.rank:
             written.add(binding.root)
+
+    # How many assignments of the loop set each scalar.
     counts: dict[str, int] = {}
     for statement in walk(loop, Assignment_Stmt):
         if kind_of(statement.items[0]) == "Name":
             counts[str(statement.items[0]).lower()] = (
                 counts.get(str(statement.items[0]).lower(), 0) + 1
             )
+
     found: dict[str, Base] = {}
     for statement in body:
         if (
@@ -423,51 +495,56 @@ def _forwarded(
             or kind_of(statement.items[0]) != "Name"
         ):
             continue
+
         name = str(statement.items[0]).lower()
         if counts.get(name) != 1 or any(
             kind_of(item) in {"Call_Stmt", "Function_Reference"}
             for item in walk(statement)
         ):
             continue
+
         others = other_names(statement.items[2])
         names = [
             item
             for item in walk(statement.items[2], Name)
             if id(item) not in others
         ]
-        values = [analysis._binding(routine.scope, item) for item in names]
+        values = [analysis._find_binding(routine.scope, item) for item in names]
         if any(str(item).lower() in computed for item in names) or any(
             binding is not None and binding.rank and binding.root in written
             for binding in values
         ):
             continue
+
         found[name] = statement
     return found
 
 
-def _after(assignment: Base, reference: Base) -> bool:
+def _is_after(assignment: Base, reference: Base) -> bool:
     """
-    Whether ``reference`` stands in a statement after ``assignment`` in the body
-    of the loop that holds it.
+    Tell whether ``reference`` stands in a statement after ``assignment`` in the
+    body of the loop that holds it.
     """
     loop = assignment.parent
     node = next(
         (
             item
-            for item in chain((reference,), ancestors(reference))
+            for item in chain((reference,), walk_ancestors(reference))
             if getattr(item, "parent", None) is loop
         ),
         None,
     )
     return node is not None and any(
         item is assignment
-        for item in loop.content[: index_of(loop.content, node)]
+        for item in loop.content[: find_index_of(loop.content, node)]
     )
 
 
-def _substituted(text: str, forwarded: Mapping[str, Base]) -> str:
+def _substitute_forwarded(text: str, forwarded: Mapping[str, Base]) -> str:
     """
-    A subscript with each forwarded scalar written as the value it was set to.
+    Write a subscript with each forwarded scalar as the value it was set to.
+
+    Where ``k = idx(i)`` is forwarded, ``k`` becomes ``(idx(i))``.
     """
     for name, statement in forwarded.items():
         text = re.sub(

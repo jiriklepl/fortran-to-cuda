@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
-from compiler.analysis.effects import all_loops
+from compiler.analysis.effects import walk_loops
 from compiler.emission.common.abi import abi_arguments, dimension_name
 from compiler.emission.common.c_family import (
     TYPE_NAMES,
@@ -34,7 +34,7 @@ from compiler.emission.numerical_contract import (
     numerical_build_contract,
     numerical_source_prologue,
 )
-from compiler.ir import ExecutionPlan, FunctionIR, block_sized
+from compiler.ir import ExecutionPlan, FunctionIR, collect_sized_arrays
 from compiler.offload.config import OffloadConfig
 
 __all__ = [
@@ -407,7 +407,9 @@ def _report(
         # Any other array it only reaches into, so that a caller may hand it
         # something else where a right program reads none of its elements.
         "sized": sorted(
-            s.name.lower() for s in block_sized(function.body) if s in arrays
+            s.name.lower()
+            for s in collect_sized_arrays(function.body)
+            if s in arrays
         ),
         "parallel_regions": len(plan.regions),
         "source": function.source,
@@ -429,7 +431,7 @@ def _report(
                     else None
                 ),
                 "parallel_loops": len(r.loops),
-                "sequential_loops": sum(1 for _ in all_loops(r.body)),
+                "sequential_loops": sum(1 for _ in walk_loops(r.body)),
             }
             for r in plan.regions
         ],

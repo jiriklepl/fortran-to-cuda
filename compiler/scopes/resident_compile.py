@@ -29,14 +29,16 @@ if TYPE_CHECKING:
 # how many.
 HOST_THREADS = 4
 
-# The level at which the entries are optimized, and the header that the sources
-# of an entry share.
+# The level at which the entries are optimized.
 _OPT_LEVEL = 1
+
+# The header that the sources of an entry share.
 _COMMON_HEADER = "runtime.hpp"
 
-# What the directory of an entry and that of the compiled entries are given
-# besides sources.
+# The report that the directory of an entry is given besides its sources.
 REPORT_FILE = "compiler-report.json"
+
+# The record that the directory of the compiled entries is given.
 DEVICE_ENTRIES_FILE = "device-entries.json"
 
 
@@ -58,8 +60,10 @@ def compile_resident_entry(
     Returns the report; its ``scoped`` member is what a caller needs to bind
     arguments and call the entry. ``independent`` are the loops whose OpenMP
     directive promised their iterations independent.
+
+    Raises ``CompilationError`` where the entry does not compile.
     """
-    from compiler.driver.kernel_entry import emit_kernel_entry
+    from compiler.driver.kernel_entry import emit_entry
     from compiler.driver.options import CompilerOptions
     from compiler.offload.config import OffloadConfig
 
@@ -67,12 +71,14 @@ def compile_resident_entry(
         config = OffloadConfig(host_threads)
     except ValueError as error:
         raise CompilationError(str(error)) from error
+
     options = CompilerOptions(
         opt_level=_OPT_LEVEL,
         injective_arrays=injective,
         independent_loops=independent,
     )
-    report = emit_kernel_entry(
+
+    report = emit_entry(
         Path(source).resolve(),
         entry,
         directory,
@@ -93,22 +99,24 @@ class _Job(NamedTuple):
     directory: Path
     host_threads: int
 
-    # The parameters of the arrays that the caller checks to be written at
-    # distinct elements.
+    # The entry's dummy arguments for the arrays that the caller checks to be
+    # written at distinct elements, by name.
     injective: tuple[str, ...]
 
     # The loops whose OpenMP directive promised their iterations independent.
     independent: tuple[IndependentLoop, ...] = ()
 
 
-# What came of it: the report and None, or None and why the entry does not
-# compile.
+# What came of compiling an entry: the report and None, or None and why the
+# entry does not compile.
 _Outcome = tuple[dict[str, Any] | None, str | None]
 
 
 def _attempt(job: _Job) -> _Outcome:
     """
-    Compile one entry: its report and None, or None and why it does not compile.
+    Compile one entry, and catch the error of one that does not compile.
+
+    Returns its report and None, or None and why it does not compile.
     """
     try:
         return compile_resident_entry(
@@ -123,16 +131,18 @@ def _attempt(job: _Job) -> _Outcome:
         return None, str(error)
 
 
-def compiling_pool(jobs: int) -> ProcessPoolExecutor | None:
+def make_compiling_pool(jobs: int) -> ProcessPoolExecutor | None:
     """
-    A pool of ``jobs`` processes that compile entries, for
-    ``compile_resident_entries``; None for one job.
+    Make a pool of ``jobs`` processes that compile entries.
+
+    It is for ``compile_resident_entries``. Returns None for one job.
     """
     from concurrent.futures import ProcessPoolExecutor
     from multiprocessing import get_context
 
     if jobs <= 1:
         return None
+
     context = get_context("forkserver")
     context.set_forkserver_preload([__name__])
     return ProcessPoolExecutor(jobs, mp_context=context)
@@ -149,7 +159,10 @@ class _Attempts:
     output is the same either way.
     """
 
+    # The attempts that the pool was given, by job.
     started: dict[_Job, Future[_Outcome]]
+
+    # The directories of the entries whose results were asked for.
     used: set[Path]
 
     def __init__(self, pool: ProcessPoolExecutor | None) -> None:
@@ -163,21 +176,32 @@ class _Attempts:
         ):
             self.started[job] = self.pool.submit(_attempt, job)
 
-    def result(self, job: _Job) -> _Outcome:
+    def wait_for_result(self, job: _Job) -> _Outcome:
+        """
+        Wait for the outcome of a job, compiling it here unless the pool does.
+
+        An attempt of the pool that writes the same directory ends first.
+        """
         self.used.add(job.directory)
         future = self.started.get(job)
         if future is not None:
             return future.result()
+
         for other, running in self.started.items():
             if other.directory == job.directory:
                 running.result()
         return _attempt(job)
 
     def close(self) -> None:
+        """
+        End the attempts whose results were not asked for, and remove their
+        directories.
+        """
         for job, future in self.started.items():
             if job.directory not in self.used:
                 if not future.cancel():
                     future.exception()
+
                 shutil.rmtree(job.directory, ignore_errors=True)
 
 
@@ -213,23 +237,24 @@ class _Compiled:
     expanded_host_statements: list[HostStatement] = field(default_factory=list)
 
 
-def _counts(
-    item: Mapping[str, Any], opened: Collection[tuple[str, int, int]]
-) -> bool:
+def _counts(item: Mapping[str, Any], opened: Collection[_Span]) -> bool:
     """
-    Whether a record is no alternative, or one of spans that all turned out not
-    to be entries.
+    Tell whether a record counts: it is no alternative, or one of spans that
+    all turned out not to be entries (``opened``).
     """
     return all(
-        (item["procedure"], *span) in opened
+        _Span(item["procedure"], *span) in opened
         for span in item.get("alternative_of", ())
     )
 
 
-def _job(region: Mapping[str, Any], directory: Path, host_threads: int) -> _Job:
+def _make_job(
+    region: Mapping[str, Any], directory: Path, host_threads: int
+) -> _Job:
     """
-    What compiling a region's entry takes; its sources go to a directory of
-    ``directory`` of their own.
+    Make the job that compiles a region's entry.
+
+    The sources of the entry go to a directory of their own in ``directory``.
     """
     from compiler.driver.options import IndependentLoop
 
@@ -242,9 +267,9 @@ def _job(region: Mapping[str, Any], directory: Path, host_threads: int) -> _Job:
         directory / region["source_identity"][:ID_LENGTH],
         host_threads,
         tuple(
-            parameter["name"]
-            for parameter in region["parameters"]
-            if parameter["rank"] and parameter["resource"] in checked
+            dummy["name"]
+            for dummy in region["parameters"]
+            if dummy["rank"] and dummy["resource"] in checked
         ),
         tuple(
             IndependentLoop(
@@ -262,11 +287,14 @@ def _judge(
     report: dict[str, Any] | None, reason: str | None
 ) -> dict[str, Any] | None:
     """
-    Why an entry is not kept: it does not compile, or would leave a region on
-    the host; None where it is kept.
+    Judge whether an entry is kept, from what came of compiling it.
+
+    Returns why it is not kept: it does not compile, or would leave a region
+    on the host. Returns None where it is kept.
     """
     if report is None:
         return {"reason": reason}
+
     unavailable = [
         item
         for item in report["scoped"]["region_execution"]
@@ -298,12 +326,14 @@ def _compile_pending(
     compiled = _Compiled()
     pending: list[dict[str, Any]] = list(extracted["entries"])
     for region in pending:
-        attempts.start(_job(region, directory, host_threads))
+        attempts.start(_make_job(region, directory, host_threads))
+
     while pending:
         region = pending.pop(0)
         if not _counts(region, compiled.tried):
             continue
-        job = _job(region, directory, host_threads)
+
+        job = _make_job(region, directory, host_threads)
         span = {
             "procedure": region["procedure"],
             "source": region["source"],
@@ -318,7 +348,8 @@ def _compile_pending(
         key = _Span(
             region["procedure"], region["first_line"], region["last_line"]
         )
-        report, reason = attempts.result(job)
+
+        report, reason = attempts.wait_for_result(job)
         failure = _judge(report, reason)
         if failure is None:
             compiled.entries.append(
@@ -343,7 +374,8 @@ def _compile_pending(
             )
             pending[:0] = more["entries"]
             for item in more["entries"]:
-                attempts.start(_job(item, directory, host_threads))
+                attempts.start(_make_job(item, directory, host_threads))
+
             compiled.expanded_rejected += more["rejected"]
             compiled.expanded_host_statements += more["host_statements"]
         else:
@@ -353,8 +385,10 @@ def _compile_pending(
     return compiled
 
 
-def _why_inside(key: _Span, records: Iterable[Mapping[str, Any]]) -> list[str]:
-    """Why what a span holds did not compile either, for the report."""
+def _list_reasons_inside(
+    key: _Span, records: Iterable[Mapping[str, Any]]
+) -> list[str]:
+    """List why what a span holds did not compile either, for the report."""
     return sorted(
         {
             ": ".join(
@@ -379,20 +413,21 @@ def _settle(
     extracted: Mapping[str, Any], compiled: _Compiled
 ) -> dict[str, Any]:
     """
-    The record of the compiled entries: which spans the host runs around
-    entries, and what is rejected.
+    Build the record of the compiled entries.
 
+    It says which spans the host runs around entries, and what is rejected.
     A span is worth opening when an entry compiled somewhere inside it; one
     that is not is rejected as a whole, with why what it holds did not
     compile.
     """
     tried = compiled.tried
     fruitful = {
-        (item["region"]["procedure"], *span)
+        _Span(item["region"]["procedure"], *span)
         for item in compiled.entries
         for span in item["region"].get("alternative_of", ())
     }
     opened = {key for key in tried if key in fruitful}
+
     failed = [
         *extracted["rejected"],
         *compiled.expanded_rejected,
@@ -404,7 +439,7 @@ def _settle(
         {
             **item.rejection,
             **item.host_code,
-            "inside": _why_inside(key, unexplained),
+            "inside": _list_reasons_inside(key, unexplained),
         }
         for key, item in tried.items()
         if key not in opened and _counts(item.rejection, opened)
@@ -412,6 +447,7 @@ def _settle(
     rejected.sort(
         key=lambda item: (item["source"], item["first_line"], item["last_line"])
     )
+
     descended = [
         {
             name: value
@@ -421,6 +457,7 @@ def _settle(
         for key, item in tried.items()
         if key in opened
     ]
+
     return {
         "version": 1,
         "kind": "resident_device_entries",
@@ -448,27 +485,33 @@ def compile_resident_entries(
     pool: ProcessPoolExecutor | None = None,
 ) -> dict[str, Any]:
     """
-    Compile every exported entry; keep those whose regions all run on the
+    Compile every exported entry and keep those whose regions all run on the
     device.
 
     An entry that the compiler rejects, or that would leave a region on the
     host, joins the export's rejections with its source span, so the caller
-    keeps that span native. For a span marked ``descends`` (a loop the host
-    may run around nests, or nests that share an entry with one) the entries
-    exported for what it holds are compiled in its place, and they are kept
-    when at least one of them compiles: the span is then listed under
-    ``descended``, and the host statements of a loop's body under
-    ``host_statements``. When none compiles the span is rejected as a whole,
-    which hands its arrays to the host once instead of once per iteration; its
-    record says under ``inside`` why what it holds did not compile either.
+    keeps that span native.
+
+    For a span marked ``descends`` (a loop the host may run around nests, or
+    nests that share an entry with one) the entries exported for what it
+    holds are compiled in its place, and they are kept when at least one of
+    them compiles: the span is then listed under ``descended``, and the host
+    statements of a loop's body under ``host_statements``. When none compiles
+    the span is rejected as a whole, which hands its arrays to the host once
+    instead of once per iteration; its record says under ``inside`` why what
+    it holds did not compile either.
+
     Nests that share an entry which does not compile are tried one by one in
     the same way: ``expand(region)`` exports them when that happens (see the
     ``retry`` of an export), and returns their entries, rejections and host
-    statements. Writes and returns ``device-entries.json``. With a ``pool``
-    (see ``compiling_pool``), its processes compile entries at the same time.
+    statements.
+
+    Writes and returns ``device-entries.json``. With a ``pool`` (see
+    ``make_compiling_pool``), its processes compile entries at the same time.
     """
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
+
     attempts = _Attempts(pool)
     try:
         compiled = _compile_pending(
@@ -476,6 +519,7 @@ def compile_resident_entries(
         )
     finally:
         attempts.close()
+
     record = _settle(extracted, compiled)
     (directory / DEVICE_ENTRIES_FILE).write_text(
         json.dumps(record, indent=2) + "\n"

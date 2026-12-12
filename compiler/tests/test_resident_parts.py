@@ -174,7 +174,7 @@ def test_a_part_handed_on_is_one_plane_and_not_the_planes_an_array_of_indices_na
     from fparser.two.utils import walk
 
     from compiler.frontend.source_effects import SourceEffects
-    from compiler.scopes.resident_parts import whole_part
+    from compiler.scopes.resident_parts import is_whole_part
 
     source = tmp_path / "planes.f90"
     source.write_text("""module planes
@@ -196,9 +196,9 @@ end module
 """)
     analysis = SourceEffects([source])
     routine = analysis.routines["planes::s"]
-    binding = analysis._binding(routine.scope, "a")
+    binding = analysis._find_binding(routine.scope, "a")
     handed = [
-        whole_part(analysis, routine.scope, binding, walk(call, Part_Ref)[0])
+        is_whole_part(analysis, routine.scope, binding, walk(call, Part_Ref)[0])
         for call in walk(routine.execution, Call_Stmt)
     ]
 

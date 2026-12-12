@@ -16,8 +16,8 @@ from compiler.ir import CompilationError
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
     compile_resident_entry,
-    compiling_pool,
     export_resident_entries,
+    make_compiling_pool,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -113,7 +113,7 @@ def test_entries_compiled_at_the_same_time_are_those_compiled_one_by_one(
     tmp_path,
 ):
     exported = export(tmp_path)
-    pool = compiling_pool(2)
+    pool = make_compiling_pool(2)
     try:
         records = [
             compile_resident_entries(exported, tmp_path / name, pool=using)

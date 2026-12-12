@@ -27,7 +27,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.component_bindings import ComponentAccess
 from compiler.frontend.source_effects import Binding, PartRecord
-from compiler.frontend.syntax import children_of, kind_of
+from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import known_access
 from compiler.scopes.reach import closure
@@ -36,18 +36,18 @@ from compiler.scopes.regions import extract_region
 from compiler.scopes.resident_calls import callees
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
 from compiler.scopes.resident_followed import HostRecord
-from compiler.scopes.resident_index_writes import indirect_writes
+from compiler.scopes.resident_index_writes import list_indirect_writes
 from compiler.scopes.resident_loops import (
-    around_nests,
     holds_entries,
-    host_stated,
-    parts_of_nests,
-    runs_condition,
+    is_around_nests,
+    is_host_stated,
+    is_over_parts_of_nests,
+    write_runs_condition,
 )
 from compiler.scopes.resident_parts import (
-    as_sections,
-    fixed_sections,
-    handed_parts,
+    find_fixed_sections,
+    find_handed_parts,
+    rewrite_as_sections,
 )
 from compiler.scopes.resident_records import (
     ArrayItem,
@@ -340,7 +340,7 @@ class _ProcedureScan:
         self._answers = NodeAnswers()
 
     def run(self) -> Exported:
-        self.scan(tuple(children_of(self.routine.execution)))
+        self.scan(tuple(list_children(self.routine.execution)))
         return self.found
 
     def nests(
@@ -363,7 +363,7 @@ class _ProcedureScan:
         return self._answers(
             "runs",
             nodes,
-            lambda: runs_condition(self.analysis, self.routine, nodes),
+            lambda: write_runs_condition(self.analysis, self.routine, nodes),
         )
 
     def _structure_fields(self, node: Base) -> dict[str, ComponentAccess]:
@@ -423,7 +423,7 @@ class _ProcedureScan:
             if "element_field" not in binding.attributes
             else (entity, "", "")
         )
-        here = self.analysis._binding(self.routine.scope, variable)
+        here = self.analysis._find_binding(self.routine.scope, variable)
         item: ArrayItem = {
             "name": entity,
             "resource": root,
@@ -582,7 +582,7 @@ class _ProcedureScan:
                     id(nodes[0]) in follows,
                     outer,
                 )
-                self.scan(tuple(children_of(nodes[0])), outer)
+                self.scan(tuple(list_children(nodes[0])), outer)
             elif (
                 any(kind_of(node) == DO_CONSTRUCT for node in nodes)
                 and not carries
@@ -591,8 +591,8 @@ class _ProcedureScan:
             elif (
                 len(nodes) == 1
                 and kind_of(nodes[0]) == DO_CONSTRUCT
-                and around_nests(self.facts, nodes[0], conditional=True)
-                and not host_stated(nodes[0])
+                and is_around_nests(self.facts, nodes[0], conditional=True)
+                and not is_host_stated(nodes[0])
             ):
                 # A loop around nests, with directives between them or around
                 # them: the host runs it.
@@ -642,7 +642,7 @@ class _SelectedProcedure(_ProcedureScan):
 
     def __init__(self, setting: ExportSetting, procedure: str) -> None:
         super().__init__(setting, procedure)
-        self.handed = handed_parts(self.facts, self.routine)
+        self.handed = find_handed_parts(self.facts, self.routine)
 
     def nests(
         self, nodes: Sequence[Base], sequence: Sequence[Base], outer: Outer = ()
@@ -668,7 +668,7 @@ class _SelectedProcedure(_ProcedureScan):
         if (
             len(nodes) == 1
             and len(group.loops) == 1
-            and parts_of_nests(self.facts, self.routine, nodes[0])
+            and is_over_parts_of_nests(self.facts, self.routine, nodes[0])
             and self.descend(nodes[0], outer)
         ):
             return
@@ -692,7 +692,7 @@ class _SelectedProcedure(_ProcedureScan):
             )
         apart = [
             kind_of(node) == DO_CONSTRUCT
-            and parts_of_nests(self.facts, self.routine, node)
+            and is_over_parts_of_nests(self.facts, self.routine, node)
             for node in nodes
         ]
         if any(apart):
@@ -742,11 +742,11 @@ class _SelectedProcedure(_ProcedureScan):
     def _sectioned(self, group: _Group) -> dict[str, list[Base]]:
         """
         The arrays of which the group uses one part that the program hands on
-        (see ``fixed_sections``).
+        (see ``find_fixed_sections``).
         """
         if group.sectioned is None:
             group.sectioned = (
-                fixed_sections(
+                find_fixed_sections(
                     self.analysis,
                     self.routine,
                     group.selected,
@@ -783,7 +783,9 @@ class _SelectedProcedure(_ProcedureScan):
         sectioned = self._sectioned(group) if parts else {}
         edits = TreeEdits(self.routine)
         values = as_values(edits, self.analysis, self.routine, fixed)
-        sections = as_sections(edits, self.analysis, self.routine, sectioned)
+        sections = rewrite_as_sections(
+            edits, self.analysis, self.routine, sectioned
+        )
         decided = DecidedBranches(
             self.facts, self.routine, group.selected, self.launching
         )
@@ -809,7 +811,7 @@ class _SelectedProcedure(_ProcedureScan):
         edits.undo()
         entry = self._entry_record(group, extract, values, sections, unless)
         self.found.entries.append(entry)
-        if len(nodes) == 1 and around_nests(self.facts, nodes[0]):
+        if len(nodes) == 1 and is_around_nests(self.facts, nodes[0]):
             # Whether the loop runs its iterations independently is decided when
             # the entry is compiled.
             # In case it does not, its body is exported as well, to be used
@@ -852,7 +854,7 @@ class _SelectedProcedure(_ProcedureScan):
         if any(binding.root in sectioned for binding in extracted.bindings):
             return None
         path = extracted.write(self.setting.directory)
-        public = extracted.public()
+        public = extracted.make_record()
         fields = structure_fields(self.analysis, self.routine.scope, selected)
         lists_as_bound(fields, selected, public["written_resources"])
         self._annotate_resources(public["resources"], group, sections, fields)
@@ -962,7 +964,7 @@ class _SelectedProcedure(_ProcedureScan):
         if (
             len(nodes) == 1
             and (
-                around_nests(self.facts, nodes[0])
+                is_around_nests(self.facts, nodes[0])
                 or isinstance(error, ListChosenInside)
                 or holds_entries(
                     self.facts, self.routine, nodes[0], self.launching, True
@@ -1064,7 +1066,7 @@ class _SelectedProcedure(_ProcedureScan):
         }
         for node in nodes:
             for name in walk(node, Name):
-                binding = self.analysis._binding(self.routine.scope, name)
+                binding = self.analysis._find_binding(self.routine.scope, name)
                 if (
                     binding is not None
                     and spelled_binding(binding, name) is not binding
@@ -1086,7 +1088,7 @@ class _SelectedProcedure(_ProcedureScan):
                     requirement["resource"], requirement["resource"]
                 ),
             }
-            for requirement in indirect_writes(
+            for requirement in list_indirect_writes(
                 self.analysis, self.routine, loops
             )
         ]
@@ -1174,7 +1176,7 @@ class _SelectedProcedure(_ProcedureScan):
                 or root in found
             ):
                 continue
-            here = self.analysis._binding(self.routine.scope, entity)
+            here = self.analysis._find_binding(self.routine.scope, entity)
             if (
                 here is not None
                 and here.root == root

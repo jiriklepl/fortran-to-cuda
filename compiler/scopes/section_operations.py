@@ -16,7 +16,7 @@ from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base
 
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
-from compiler.frontend.syntax import children_of, kind_of
+from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import ARRAY_INQUIRIES, GUARD_KIND
 
@@ -59,11 +59,11 @@ def expand_full_sections(
     if kind_of(target) not in {"Name", "Part_Ref"}:
         return None
     base = target.items[0] if kind_of(target) == "Part_Ref" else target
-    output = analysis._binding(routine.scope, base)
+    output = analysis._find_binding(routine.scope, base)
     if output is None or not output.rank:
         return None
     indices = (
-        tuple(children_of(target.items[1]))
+        tuple(list_children(target.items[1]))
         if kind_of(target) == "Part_Ref"
         else (None,) * output.rank
     )
@@ -86,9 +86,9 @@ def expand_full_sections(
     iterators: list[str] = []
     for _axis in axes:
         name = _INDEX_PREFIX + str(len(variables) + 1)
-        if analysis._binding(routine.scope, name) or analysis._candidates(
+        if analysis._find_binding(
             routine.scope, name
-        ):
+        ) or analysis._list_candidates(routine.scope, name):
             raise CompilationError(
                 "nested array operation iterator conflicts with original source"
             )
@@ -113,7 +113,7 @@ def expand_full_sections(
         reference: Base, binding: Binding, *, writing: bool = False
     ) -> Base:
         own = (
-            tuple(children_of(reference.items[1]))
+            tuple(list_children(reference.items[1]))
             if kind_of(reference) == "Part_Ref"
             else (None,) * binding.rank
         )
@@ -176,7 +176,7 @@ def expand_full_sections(
         kind = kind_of(item)
         if kind in {"Name", "Part_Ref"}:
             name = item.items[0] if kind == "Part_Ref" else item
-            binding = analysis._binding(routine.scope, name)
+            binding = analysis._find_binding(routine.scope, name)
             if binding is None:
                 raise CompilationError(
                     "nested array expression requires resolved scalar operands"
@@ -192,9 +192,9 @@ def expand_full_sections(
             return result
         if kind == "Intrinsic_Function_Reference":
             name = str(item.items[0]).lower()
-            if analysis._binding(routine.scope, name) or analysis._candidates(
+            if analysis._find_binding(
                 routine.scope, name
-            ):
+            ) or analysis._list_candidates(routine.scope, name):
                 raise CompilationError(
                     "nested array expression intrinsic is shadowed"
                 )

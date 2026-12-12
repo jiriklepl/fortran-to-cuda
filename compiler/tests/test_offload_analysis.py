@@ -18,7 +18,7 @@ from compiler.ir import (
     Size,
     Unary,
 )
-from compiler.offload.analysis import _unit_footprints
+from compiler.offload.analysis import _build_unit
 
 
 def analyze(tmp_path, declarations, body):
@@ -48,9 +48,7 @@ def analyze(tmp_path, declarations, body):
     plan = build_execution_plan(function, options=CompilerOptions(opt_level=0))
     parameters = frozenset(function.parameters)
     return SimpleNamespace(
-        units=tuple(
-            _unit_footprints(region, parameters) for region in plan.regions
-        )
+        units=tuple(_build_unit(region, parameters) for region in plan.regions)
     )
 
 

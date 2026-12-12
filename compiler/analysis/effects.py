@@ -15,36 +15,44 @@ from compiler.ir import (
     Reference,
     Symbol,
     block_writes,
-    referenced_symbols,
+    list_referenced_symbols,
     statement_reads,
     walk_expr,
 )
-from compiler.ir.nodes import block_read_expressions, walk_statements
+from compiler.ir.nodes import walk_read_expressions, walk_statements
 
 
-def header_reads(loop: Loop) -> frozenset[Symbol]:
+def collect_header_reads(loop: Loop) -> frozenset[Symbol]:
+    """
+    Collect the symbols that the header of the loop refers to.
+
+    For `do i = 1, size(a, 1), k`: `a` and `k`.
+    """
     return frozenset().union(
         *(
-            referenced_symbols(expression)
-            for expression in loop.header_expressions()
+            list_referenced_symbols(expression)
+            for expression in loop.list_header_expressions()
         )
     )
 
 
-def header_values(loop: Loop) -> frozenset[Symbol]:
+def collect_header_values(loop: Loop) -> frozenset[Symbol]:
     """
-    The variables whose values the loop's header reads: not the arrays of which
-    it takes an extent alone.
+    Collect the variables whose values the header of the loop reads.
+
+    An array of which the header takes an extent alone is not one of them.
+    For `do i = m(1), size(a, 1)`: `m`.
     """
     return frozenset(
         node.symbol
-        for expression in loop.header_expressions()
+        for expression in loop.list_header_expressions()
         for node in walk_expr(expression)
         if isinstance(node, (Reference, ArrayAccess))
     )
 
 
-def all_loops(block: Block) -> Iterator[Loop]:
+def walk_loops(block: Block) -> Iterator[Loop]:
+    """Walk all loops of the block, those inside other statements included."""
     return (
         statement
         for statement in walk_statements(block)
@@ -52,7 +60,10 @@ def all_loops(block: Block) -> Iterator[Loop]:
     )
 
 
-def assignments(block: Block) -> Iterator[Assignment]:
+def walk_assignments(block: Block) -> Iterator[Assignment]:
+    """
+    Walk all assignments of the block, those inside other statements included.
+    """
     return (
         statement
         for statement in walk_statements(block)
@@ -60,22 +71,45 @@ def assignments(block: Block) -> Iterator[Assignment]:
     )
 
 
-def mapped_prefix(loop: Loop) -> tuple[tuple[Loop, ...], Block]:
-    """Map a rectangular perfect prefix; retain the remaining ordered body."""
+def split_mapped_prefix(loop: Loop) -> tuple[tuple[Loop, ...], Block]:
+    """
+    Split a loop nest into the loops to map and the body that they run.
+
+    The loops to map are the longest perfect, rectangular prefix of the nest:
+    each holds nothing but the next one, and no header reads the iterator of a
+    loop around it or a variable that the nest writes. The body retains the
+    remaining statements in their order, loops included.
+
+    In this nest the loops over `j` and `i` are mapped, and the loop over `k`
+    stays in the body, since its header reads `i`:
+
+        do j = 1, n
+          do i = 1, m
+            do k = 1, i
+              a(i, j) = a(i, j) + b(k)
+            end do
+          end do
+        end do
+    """
     loops, body = [loop], loop.body
     written = block_writes(body)
     while len(body.statements) == 1 and isinstance(body.statements[0], Loop):
         inner = body.statements[0]
-        if header_values(inner) & (written | {item.iterator for item in loops}):
+        if collect_header_values(inner) & (
+            written | {item.iterator for item in loops}
+        ):
             break
+
         loops.append(inner)
         body = inner.body
     return tuple(loops), body
 
 
-def definite_writes(block: Block) -> frozenset[Symbol]:
+def collect_definite_writes(block: Block) -> frozenset[Symbol]:
     """
-    Scalars defined on every control-flow path, excluding possibly empty loops.
+    Collect the scalars that the block defines on every control-flow path.
+
+    A loop may run no iteration, so it defines its iterator alone.
     """
     defined: set[Symbol] = set()
     for statement in block.statements:
@@ -85,15 +119,24 @@ def definite_writes(block: Block) -> frozenset[Symbol]:
             defined.add(statement.target.symbol)
         elif isinstance(statement, If):
             defined.update(
-                definite_writes(statement.then_body)
-                & definite_writes(statement.else_body)
+                collect_definite_writes(statement.then_body)
+                & collect_definite_writes(statement.else_body)
             )
         elif isinstance(statement, Loop):
             defined.add(statement.iterator)
     return frozenset(defined)
 
 
-def upward_reads(block: Block) -> frozenset[Symbol]:
+def collect_upward_reads(block: Block) -> frozenset[Symbol]:
+    """
+    Collect the symbols that the block reads before it defines them.
+
+    They are what the block takes from the statements before it. Here they are
+    `a`, `i` and `s`, not `t`:
+
+        t = a(i)
+        s = s + t
+    """
     reads, defined = set[Symbol](), set[Symbol]()
     for statement in block.statements:
         if isinstance(statement, Assignment):
@@ -102,39 +145,43 @@ def upward_reads(block: Block) -> frozenset[Symbol]:
                 defined.add(statement.target.symbol)
         elif isinstance(statement, If):
             incoming = (
-                referenced_symbols(statement.condition)
-                | upward_reads(statement.then_body)
-                | upward_reads(statement.else_body)
+                list_referenced_symbols(statement.condition)
+                | collect_upward_reads(statement.then_body)
+                | collect_upward_reads(statement.else_body)
             )
             reads.update(incoming - defined)
             defined.update(
-                definite_writes(statement.then_body)
-                & definite_writes(statement.else_body)
+                collect_definite_writes(statement.then_body)
+                & collect_definite_writes(statement.else_body)
             )
         else:
-            incoming = header_reads(statement) | (
-                upward_reads(statement.body) - {statement.iterator}
+            incoming = collect_header_reads(statement) | (
+                collect_upward_reads(statement.body) - {statement.iterator}
             )
             reads.update(incoming - defined)
             defined.add(statement.iterator)
     return frozenset(reads)
 
 
-def array_effects(
+def collect_array_effects(
     block: Block,
 ) -> tuple[tuple[Symbol, ...], tuple[Symbol, ...]]:
     """
-    Read data, excluding SIZE metadata; writes conservatively union branches.
+    Collect the arrays whose elements the block reads, and those it writes.
+
+    Both are in the order of the arrays' ids. An array of which the block takes
+    an extent alone, with SIZE, is not read. An array that only one branch of
+    an IF writes is written.
     """
     reads = {
         node.symbol
-        for expression in block_read_expressions(block)
+        for expression in walk_read_expressions(block)
         for node in walk_expr(expression)
         if isinstance(node, ArrayAccess)
     }
     writes = {
         statement.target.symbol
-        for statement in assignments(block)
+        for statement in walk_assignments(block)
         if isinstance(statement.target, ArrayAccess)
     }
     return tuple(sorted(reads, key=lambda s: s.id)), tuple(

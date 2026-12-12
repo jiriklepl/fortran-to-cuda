@@ -12,7 +12,7 @@ from compiler.ir import (
     Symbol,
     block_reads,
     block_writes,
-    referenced_symbols,
+    list_referenced_symbols,
 )
 
 if TYPE_CHECKING:
@@ -29,19 +29,19 @@ def host_symbols(
     for step in plan.steps:
         if isinstance(step, ParallelRegion):
             for loop in step.loops:
-                for expression in loop.header_expressions():
-                    used.update(referenced_symbols(expression))
+                for expression in loop.list_header_expressions():
+                    used.update(list_referenced_symbols(expression))
             used.update(
                 symbol for symbol in step.captured_symbols if not symbol.rank
             )
         elif isinstance(step, ConditionalRegion):
-            used.update(referenced_symbols(step.condition))
+            used.update(list_referenced_symbols(step.condition))
             used.update(host_symbols(function, step.then_plan))
             used.update(host_symbols(function, step.else_plan))
         elif isinstance(step, HostBlock):
             for assignment in step.assignments:
-                used.update(referenced_symbols(assignment.value))
-                used.update(referenced_symbols(assignment.target))
+                used.update(list_referenced_symbols(assignment.value))
+                used.update(list_referenced_symbols(assignment.target))
         else:
             raise TypeError(f"Unknown execution step: {type(step).__name__}")
     return tuple(

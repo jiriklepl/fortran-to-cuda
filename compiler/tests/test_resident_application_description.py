@@ -21,21 +21,21 @@ from compiler.resident.application import (
     Edit,
     GpuBuild,
     NativeBuild,
-    _mains,
-    _sources,
+    _list_sources,
+    _write_mains,
     apply_edit,
+    find_source_of,
     load,
-    native_options,
-    placed_in,
+    make_native_options,
     prepare,
+    remove_generated,
     snapshot_inputs,
-    without_generated,
 )
 from compiler.resident.build import (
     ObjectLibrary,
-    cmake_lists,
-    compiler_path,
     configure_and_compile,
+    find_compiler_path,
+    write_cmake_lists,
 )
 from compiler.resident.project import Assumption, Selection, _qualified
 from compiler.tests.resident_application_support import (
@@ -415,8 +415,8 @@ def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_
 
     # A strict build compiles the control like the GPU build; one that is not,
     # as the application's own does.
-    assert native_options(build, strict_fp=True) == {}
-    assert native_options(
+    assert make_native_options(build, strict_fp=True) == {}
+    assert make_native_options(
         described('[build]\nfortran_options = ["-O3"]\n'), strict_fp=False
     ) == {
         "fortran_options": None,
@@ -424,11 +424,11 @@ def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_
         "link_options": (),
     }
     sources = (tmp_path / "a.f90", tmp_path / "c.c")
-    text = cmake_lists(
+    text = write_cmake_lists(
         "a",
         [
             ObjectLibrary(
-                "native", sources, **native_options(build, strict_fp=False)
+                "native", sources, **make_native_options(build, strict_fp=False)
             ),
             ObjectLibrary("resident", sources),
         ],
@@ -477,9 +477,9 @@ def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):
         call="helper",
         lines=("!$fort enter",),
     )
-    assert placed_in(texts, edit) == tmp_path / "a.f90"
+    assert find_source_of(texts, edit) == tmp_path / "a.f90"
     assert (
-        placed_in(
+        find_source_of(
             texts,
             Edit(
                 file="", action="before", call="other", lines=("!$fort close",)
@@ -490,7 +490,7 @@ def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):
 
     # A place that no source has, or that two have, needs the file named.
     with pytest.raises(ValueError, match="in 0 sources"):
-        placed_in(
+        find_source_of(
             texts,
             Edit(
                 file="",
@@ -503,7 +503,7 @@ def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):
         "subroutine again\ncall helper\nend subroutine\n"
     )
     with pytest.raises(ValueError, match="in 2 sources: a.f90, c.f90"):
-        placed_in(
+        find_source_of(
             texts,
             Edit(
                 file="", action="before", call="helper", lines=("!$fort enter",)
@@ -522,7 +522,7 @@ def test_a_directive_among_the_edits_of_a_main_program_becomes_code_in_the_resid
         '[[edit]]\noption = "stay"\ncall = "work"\naction = "before"\ndirective = "enter"\n'
     )
     program = str(tmp_path / "main.f90")
-    mains = _mains(
+    mains = _write_mains(
         load(tmp_path / "app.toml"),
         {
             "program": program,
@@ -710,7 +710,7 @@ def test_a_module_that_the_application_build_generates_goes_with_the_calls_of_wh
         "  if (master) call PrintBuildInfo(output_unit)\n  call PrintBuildInfo( &\n     6)\n"
         "  print *, 'PrintBuildInfo'\n  call work\nend program\n"
     )
-    assert without_generated(source, ["buildinfo"], "p.f90") == (
+    assert remove_generated(source, ["buildinfo"], "p.f90") == (
         "program p\n  use, intrinsic :: iso_fortran_env, only: output_unit\n  print *, 'PrintBuildInfo'\n  call work\n"
         "end program\n"
     )
@@ -718,14 +718,14 @@ def test_a_module_that_the_application_build_generates_goes_with_the_calls_of_wh
     # An imported procedure is called by the name the USE statement gives it.
     renamed = "program p\nuse BuildInfo, only: show => PrintBuildInfo\ncall show(6)\nend program\n"
     assert (
-        without_generated(renamed, ["BuildInfo"], "p.f90")
+        remove_generated(renamed, ["BuildInfo"], "p.f90")
         == "program p\nend program\n"
     )
 
     # Sources that do not use the module, as at a revision from before it, stay
     # as they are.
     assert (
-        without_generated(
+        remove_generated(
             "program p\ncall work\nend program\n", ["BuildInfo"], "p.f90"
         )
         == "program p\ncall work\nend program\n"
@@ -738,7 +738,7 @@ def test_a_module_that_the_application_build_generates_goes_with_the_calls_of_wh
         ),
     ):
         with pytest.raises(ValueError, match=message):
-            without_generated(
+            remove_generated(
                 f"program p\n{wrong}end program\n", ["BuildInfo"], "p.f90"
             )
 
@@ -1131,17 +1131,17 @@ def test_a_compiler_is_a_path_or_a_name_looked_up_on_path_as_a_shell_would(
 
     # A bare name is found on PATH, even where the working directory has a file
     # of that name.
-    assert compiler_path("cxx") == tools / "cxx"
+    assert find_compiler_path("cxx") == tools / "cxx"
 
     # A name with a directory is a path, relative to the working directory.
-    assert compiler_path("bin/cxx") == Path.cwd() / "bin/cxx"
-    assert compiler_path("./cxx") == Path.cwd() / "cxx"
+    assert find_compiler_path("bin/cxx") == Path.cwd() / "bin/cxx"
+    assert find_compiler_path("./cxx") == Path.cwd() / "cxx"
 
     # A symbolic link stays the name it is called by, as a wrapper such as
     # ccache needs.
-    assert compiler_path("wrapper") == tools / "wrapper"
+    assert find_compiler_path("wrapper") == tools / "wrapper"
     with pytest.raises(FileNotFoundError, match="No such compiler: missing"):
-        compiler_path("missing")
+        find_compiler_path("missing")
 
     # CMake, which runs in the build directory, is given each compiler's path.
     commands = []
@@ -1298,13 +1298,13 @@ def test_a_pattern_of_sources_stands_for_the_files_that_are_there(tmp_path):
 
     # In the order of their names, without what is excluded; a file listed by
     # name stays where its name is.
-    assert [path.name for path in _sources(application, {})] == [
+    assert [path.name for path in _list_sources(application, {})] == [
         "main.f90",
         "flow.f90",
         "walls.f90",
     ]
     (tmp_path / "src/grid.f90").write_text("")
-    assert [path.name for path in _sources(application, {})] == [
+    assert [path.name for path in _list_sources(application, {})] == [
         "main.f90",
         "flow.f90",
         "grid.f90",
@@ -1314,7 +1314,7 @@ def test_a_pattern_of_sources_stands_for_the_files_that_are_there(tmp_path):
         (tmp_path / "app.toml").read_text().replace('"src/*.f90"', '"src/*.f"')
     )
     with pytest.raises(ValueError, match="matches no file"):
-        _sources(load(tmp_path / "app.toml"), {})
+        _list_sources(load(tmp_path / "app.toml"), {})
 
 
 def test_the_driver_refuses_to_build_inside_the_directory_of_the_description(

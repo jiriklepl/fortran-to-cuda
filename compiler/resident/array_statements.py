@@ -59,7 +59,7 @@ from typing import NamedTuple, NotRequired
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import ancestors, children_of, kind_of
+from compiler.frontend.syntax import kind_of, list_children, walk_ancestors
 from compiler.resident.editing import (
     INDENT,
     Edit,
@@ -495,11 +495,11 @@ class _Allocated(Decider):
     def __init__(self, name: str) -> None:
         self.name = name
 
-    def atom(self, node: Base) -> bool | None:
+    def decide_atom(self, node: Base) -> bool | None:
         asked = (
             kind_of(node) == "Intrinsic_Function_Reference"
             and str(node.items[0]).lower() == "allocated"
-            and [str(item).lower() for item in children_of(node.items[1])]
+            and [str(item).lower() for item in list_children(node.items[1])]
             == [self.name]
         )
         return True if asked else None
@@ -518,7 +518,7 @@ def _allocates(node: Base, name: str, top: Base) -> bool:
     if kind_of(node) == "If_Stmt" and decider.decide(node.items[0]) is False:
         return True
     for child, construct in zip(
-        (node, *ancestors(node)), ancestors(node), strict=False
+        (node, *walk_ancestors(node)), walk_ancestors(node), strict=False
     ):
         if construct is top:
             break
@@ -1109,7 +1109,7 @@ def _reduction(
     """
     function = str(call.items[0]).lower()
     keywords = _REDUCTIONS[function]
-    given = children_of(call.items[1])
+    given = list_children(call.items[1])
     if (
         keywords[1] == "dim"
         and len(given) > 1
@@ -1391,7 +1391,9 @@ def _in_nest(node: Base, top: Base) -> bool:
     """
     loops = [
         above
-        for above in takewhile(lambda above: above is not top, ancestors(node))
+        for above in takewhile(
+            lambda above: above is not top, walk_ancestors(node)
+        )
         if kind_of(above) == LOOP
     ]
     return bool(loops) and not any(

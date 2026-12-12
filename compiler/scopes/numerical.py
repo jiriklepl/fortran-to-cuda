@@ -15,7 +15,7 @@ from fparser.two.utils import Base
 
 from compiler.frontend.component_bindings import (
     ComponentAccess,
-    component_access,
+    find_component_access,
 )
 from compiler.frontend.lowering import SCALARIZED_ELEMENTS
 from compiler.frontend.source_effects import (
@@ -26,7 +26,7 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import kind_of
 from compiler.ir import CompilationError
-from compiler.ir.integers import fits_integer, integer_text
+from compiler.ir.integers import fits_integer, write_integer
 from compiler.scopes.reach import closure
 
 # The types an entry takes as arrays and scalar values: REAL of either kind and
@@ -75,7 +75,7 @@ def known_access(
     reference that does not resolve.
     """
     try:
-        return component_access(analysis, scope, node)
+        return find_component_access(analysis, scope, node)
     except CompilationError:
         return None
 
@@ -118,7 +118,7 @@ def resource_binding(
         candidates.update(scope.bindings)
         candidates.update(scope.imports)
     for name in sorted(candidates):
-        binding = analysis._binding(routine.scope, name)
+        binding = analysis._find_binding(routine.scope, name)
         if binding and binding.root == resource:
             return binding
     raise CompilationError(
@@ -144,11 +144,11 @@ def fixed_bounds(
             raise CompilationError(_CONSTANT_BOUNDS)
         try:
             lower = (
-                scope.constant(axis.items[0])
+                scope.evaluate_constant(axis.items[0])
                 if axis.items[0] is not None
                 else 1
             )
-            upper = scope.constant(axis.items[1])
+            upper = scope.evaluate_constant(axis.items[1])
         except CompilationError as error:
             raise CompilationError(_CONSTANT_BOUNDS) from error
         if not fits_integer(lower) or not fits_integer(upper):
@@ -170,6 +170,6 @@ def fixed_shape(routine: Routine, binding: Binding) -> tuple[str, ...]:
     it.
     """
     return tuple(
-        f"{integer_text(lower)}:{integer_text(upper)}"
+        f"{write_integer(lower)}:{write_integer(upper)}"
         for lower, upper in fixed_bounds(routine, binding)
     )

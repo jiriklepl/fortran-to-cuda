@@ -27,8 +27,17 @@ class IndependentLoop(NamedTuple):
 
 @dataclass(frozen=True)
 class CompilerOptions:
+    # 0 retains the passes of the source.
+    # 1 enables checked scalar motion, fusion and addressing.
     opt_level: int = 1
+
+    # The order in which the loops of a region run: "source" or "auto".
+    # None means "auto" at level 1 and "source" at level 0.
     schedule: str | None = None
+
+    # How array subscripts are computed: "source" for the INTEGER arithmetic of
+    # the source, "auto" for wide indices where their range is proved.
+    # None means "auto" at level 1 and "source" at level 0.
     indexing: str | None = None
 
     # Arrays whose subscript tuple the caller checks, before the entry runs, to
@@ -43,10 +52,13 @@ class CompilerOptions:
     def __post_init__(self) -> None:
         if self.opt_level not in (0, 1):
             raise CompilationError("optimization level must be 0 or 1")
+
         if self.schedule not in (None, "source", "auto"):
             raise CompilationError("schedule must be source or auto")
+
         if self.indexing not in (None, "source", "auto"):
             raise CompilationError("indexing must be source or auto")
+
         if any(
             not isinstance(name, str) or not name
             for name in self.injective_arrays
@@ -54,6 +66,7 @@ class CompilerOptions:
             raise CompilationError(
                 "injective arrays are named by their entry arguments"
             )
+
         if any(
             loop.loops < 1 or loop.first > loop.last
             for loop in self.independent_loops
@@ -71,5 +84,5 @@ class CompilerOptions:
         return self.indexing or ("auto" if self.opt_level else "source")
 
 
-# What an entry point compiles with when its caller gives no options.
+# What the public functions compile with when their caller gives no options.
 DEFAULT_OPTIONS = CompilerOptions()

@@ -5,7 +5,7 @@ What the extraction of a region refuses, and why: the same reason in every run.
 import pytest
 
 from compiler.frontend.source_effects import SourceEffects
-from compiler.frontend.syntax import ancestors, children_of, kind_of
+from compiler.frontend.syntax import kind_of, list_children, walk_ancestors
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_uses import array_uses
@@ -104,7 +104,7 @@ end module
     assert routine.execution is not None
     nests = tuple(
         item
-        for item in children_of(routine.execution)
+        for item in list_children(routine.execution)
         if kind_of(item) == "Block_Nonlabel_Do_Construct"
     )
     elements = fixed_elements(
@@ -118,7 +118,7 @@ end module
     # The element the second nest reads unconditionally comes first, the one
     # under the condition after it.
     assert [
-        any(above is nests[1] for above in ancestors(reference))
+        any(above is nests[1] for above in walk_ancestors(reference))
         for reference in references
     ] == [True, False]
 

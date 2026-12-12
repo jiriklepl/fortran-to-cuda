@@ -26,6 +26,10 @@ class ScalarType(Enum):
 class SourceLocation:
     path: str
     line: int = 1
+
+    # The inlined-through chain of the line, the outermost call first, such as
+    # ``("CDU at cdu.f90:128 -> CDUadv",)``.
+    # Empty for a line of the entry itself.
     call_stack: tuple[str, ...] = ()
 
     def __str__(self) -> str:
@@ -47,11 +51,11 @@ class CompilationError(Exception):
 @dataclass(frozen=True)
 class PrivateArrayOrigin:
     """
-    Which element of original fixed private storage a scalarized symbol holds.
+    Which element of a private array a scalarized symbol holds.
 
     ``group_id`` is local to the lowered function, including its inlined helper
     activations. Bounds describe the original declared storage, before a
-    helper's dummy association rebases coordinates. This provenance proves no
+    helper's dummy association rebases coordinates. This origin proves no
     numerical legality.
     """
 
@@ -67,9 +71,11 @@ class Symbol:
     dtype: ScalarType
     rank: int = 0
     intent: str | None = None
+
+    # Whether the symbol is a dummy argument of the entry.
     parameter: bool = False
 
-    # Provenance must not change numerical symbol identity or legality.
+    # The origin must not change numerical symbol identity or legality.
     private_array_origin: PrivateArrayOrigin | None = field(
         default=None, compare=False
     )
@@ -102,7 +108,7 @@ class ArrayAccess:
     indices: tuple[Expr, ...]
 
 
-# The operators of one operand, as the IR spells them.
+# The operators of one operand, as the IR writes them.
 UNARY_OPERATORS = frozenset({"+", "-", ".not."})
 
 # The operators of two operands, but for the power: those of numbers, those of
@@ -165,17 +171,17 @@ class Loop:
     location: SourceLocation
     step: Expr | int = 1
 
-    def header_expressions(self) -> tuple[Expr, ...]:
+    def list_header_expressions(self) -> tuple[Expr, ...]:
         """
-        The expressions of the DO statement: its bounds, and its step where one
-        is written.
+        List the expressions of the DO statement: its bounds, and its step where
+        one is written.
         """
         return (self.lower, self.upper) + (
             () if isinstance(self.step, int) else (self.step,)
         )
 
-    def step_expression(self) -> Expr:
-        """The step as an expression, the default 1 included."""
+    def make_step_expression(self) -> Expr:
+        """Make an expression of the step, the default 1 included."""
         return (
             Literal(str(self.step), ScalarType.INTEGER)
             if isinstance(self.step, int)
@@ -198,7 +204,10 @@ Statement = Assignment | Loop | If
 class FunctionIR:
     name: str
     module: str
+
+    # The dummy arguments of the entry, in the order of its header.
     parameters: tuple[Symbol, ...]
+
     symbols: tuple[Symbol, ...]
     body: Block
     source: str
@@ -224,7 +233,7 @@ def walk_expr(expression: Expr) -> Iterator[Expr]:
             yield from walk_expr(index)
 
 
-def referenced_symbols(expression: Expr) -> frozenset[Symbol]:
+def list_referenced_symbols(expression: Expr) -> frozenset[Symbol]:
     return frozenset(
         node.symbol
         for node in walk_expr(expression)
@@ -234,7 +243,8 @@ def referenced_symbols(expression: Expr) -> frozenset[Symbol]:
 
 def walk_statements(block: Block) -> Iterator[Statement]:
     """
-    Every statement of the block and of the blocks inside it, in source order.
+    Walk every statement of the block and of the blocks inside it, in source
+    order.
     """
     for statement in block.statements:
         yield statement
@@ -245,11 +255,13 @@ def walk_statements(block: Block) -> Iterator[Statement]:
             yield from walk_statements(statement.body)
 
 
-def read_expressions(statement: Statement) -> tuple[Expr, ...]:
+def list_read_expressions(statement: Statement) -> tuple[Expr, ...]:
     """
-    The expressions that the statement itself reads, not those of its blocks:
-    the value of an assignment and the subscripts of its target, a condition,
-    the header of a loop.
+    List the expressions that the statement itself reads, not those of its
+    blocks.
+
+    They are the value of an assignment and the subscripts of its target, a
+    condition, the header of a loop.
     """
     if isinstance(statement, Assignment):
         target = statement.target
@@ -258,20 +270,21 @@ def read_expressions(statement: Statement) -> tuple[Expr, ...]:
             if isinstance(target, ArrayAccess)
             else (statement.value,)
         )
+
     if isinstance(statement, If):
         return (statement.condition,)
-    return statement.header_expressions()
+    return statement.list_header_expressions()
 
 
-def block_read_expressions(block: Block) -> Iterator[Expr]:
+def walk_read_expressions(block: Block) -> Iterator[Expr]:
     """
-    The expressions that the statements of the block and of the blocks inside it
-    read, in source order.
+    Walk the expressions that the statements of the block and of the blocks
+    inside it read, in source order.
     """
     return (
         expression
         for statement in walk_statements(block)
-        for expression in read_expressions(statement)
+        for expression in list_read_expressions(statement)
     )
 
 
@@ -281,18 +294,18 @@ def statement_reads(statement: Statement) -> frozenset[Symbol]:
 
 def block_reads(block: Block) -> frozenset[Symbol]:
     return frozenset[Symbol]().union(
-        *map(referenced_symbols, block_read_expressions(block))
+        *map(list_referenced_symbols, walk_read_expressions(block))
     )
 
 
-def block_sized(block: Block) -> frozenset[Symbol]:
+def collect_sized_arrays(block: Block) -> frozenset[Symbol]:
     """
-    The arrays of whose extents the statements make a value: a loop bound, a
-    count, a condition.
+    Collect the arrays of whose extents the statements of a block make a value:
+    a loop bound, a count, a condition.
     """
     return frozenset(
         node.symbol
-        for expression in block_read_expressions(block)
+        for expression in walk_read_expressions(block)
         for node in walk_expr(expression)
         if isinstance(node, Size)
     )
@@ -312,8 +325,10 @@ def format_expr(
     expression: Expr, name: Callable[[Symbol], str] = attrgetter("cpp_name")
 ) -> str:
     """
-    The expression as Fortran-like text, with every operation in parentheses and
-    each symbol as ``name`` writes it.
+    Format the expression as Fortran-like text.
+
+    Every operation is in parentheses and each symbol is as ``name`` writes
+    it, such as ``(fort_v1_a(fort_v2_i) + 1)``.
     """
     if isinstance(expression, Literal):
         return expression.value
@@ -331,17 +346,17 @@ def format_expr(
 
 
 def format_ir(function: FunctionIR) -> str:
-    def block(value: Block, depth: int) -> Iterator[str]:
+    def format_block(value: Block, depth: int) -> Iterator[str]:
         for statement in value.statements:
             prefix = "  " * depth
             if isinstance(statement, Assignment):
                 yield f"{prefix}{format_expr(statement.target)} = {format_expr(statement.value)}"
             elif isinstance(statement, If):
                 yield f"{prefix}if ({format_expr(statement.condition)}) then"
-                yield from block(statement.then_body, depth + 1)
+                yield from format_block(statement.then_body, depth + 1)
                 if statement.else_body.statements:
                     yield prefix + "else"
-                    yield from block(statement.else_body, depth + 1)
+                    yield from format_block(statement.else_body, depth + 1)
                 yield prefix + "end if"
             else:
                 step = (
@@ -350,12 +365,12 @@ def format_ir(function: FunctionIR) -> str:
                     else format_expr(statement.step)
                 )
                 yield f"{prefix}do {statement.iterator.cpp_name} = {format_expr(statement.lower)}, {format_expr(statement.upper)}, {step}"
-                yield from block(statement.body, depth + 1)
+                yield from format_block(statement.body, depth + 1)
                 yield prefix + "end do"
 
     return "\n".join(
         [
             f"function {function.module}::{function.name}",
-            *block(function.body, 1),
+            *format_block(function.body, 1),
         ]
     )

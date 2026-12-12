@@ -18,12 +18,12 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
-    ancestors,
-    children_of,
-    item_span,
+    find_part,
     kind_of,
+    list_children,
     parse_fortran,
-    part_of,
+    read_item_span,
+    walk_ancestors,
 )
 from compiler.resident.editing import Edit, apply_edits, indent_of
 from compiler.resident.procedures import (
@@ -140,8 +140,8 @@ def keep_automatic_arrays(
 
         # A loop of an internal procedure names the arrays of its host that it
         # does not declare itself.
-        internal = part_of(scope.node, "Internal_Subprogram_Part")
-        for inner in children_of(internal) if internal is not None else ():
+        internal = find_part(scope.node, "Internal_Subprogram_Part")
+        for inner in list_children(internal) if internal is not None else ():
             if kind_of(inner) not in {
                 "Subroutine_Subprogram",
                 "Function_Subprogram",
@@ -150,7 +150,7 @@ def keep_automatic_arrays(
             own = {*declarations_of(inner), *dummy_names(inner)}
             in_loops |= {
                 str(name).lower()
-                for loop in walk(part_of(inner, "Execution_Part") or ())
+                for loop in walk(find_part(inner, "Execution_Part") or ())
                 if kind_of(loop) == LOOP
                 for name in walk(loop)
                 if kind_of(name) == "Name"
@@ -288,7 +288,7 @@ def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
             lent = _LENDERS[kind](node, names, lines, scope.qualified)
             if lent is None:
                 continue
-            local.append(Edit(*item_span(node), [lent.text]))
+            local.append(Edit(*read_item_span(node), [lent.text]))
             handled[kind].update(lent.names)
         if not all(found == names for found in handled.values()):
             raise ValueError(
@@ -356,7 +356,7 @@ def _domain_block(indent: str, calls: Iterable[str]) -> str:
 
 def _indent(node: Base, lines: Sequence[str]) -> str:
     """What the first line of a statement is indented by."""
-    return indent_of(lines[item_span(node)[0] - 1])
+    return indent_of(lines[read_item_span(node)[0] - 1])
 
 
 def _lent_declaration(
@@ -480,7 +480,7 @@ def _describes_external(body: Base) -> bool:
     host = next(
         (
             node
-            for node in ancestors(block)
+            for node in walk_ancestors(block)
             if kind_of(node) in _PROCEDURES | _BODIES
         ),
         None,
@@ -519,7 +519,8 @@ def addressable_arrays(text: str, *, own: bool = True) -> str:
             entity.items[1] is not None for entity in entities.items
         )
         parent = next(
-            (item for item in ancestors(node) if kind_of(item) in _OWNERS), None
+            (item for item in walk_ancestors(node) if kind_of(item) in _OWNERS),
+            None,
         )
         if (
             not is_array
@@ -546,7 +547,7 @@ def addressable_arrays(text: str, *, own: bool = True) -> str:
                 continue
         elif "allocatable" not in attrs or not own:
             continue
-        first, last = item_span(node)
+        first, last = read_item_span(node)
         before, after = str(node).split("::", 1)
         changes.append(
             Edit(first, last, [before.rstrip() + ", TARGET ::" + after + "\n"])

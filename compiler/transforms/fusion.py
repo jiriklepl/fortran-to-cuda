@@ -40,13 +40,13 @@ from compiler.ir import (
     Symbol,
     block_reads,
     block_writes,
-    referenced_symbols,
+    list_referenced_symbols,
     statement_reads,
     walk_expr,
 )
-from compiler.ir.integers import INTEGER_MAX, constant_integer
+from compiler.ir.integers import INTEGER_MAX, evaluate_integer
 
-from .dead import without_dead_assignments
+from .dead import drop_dead_assignments
 
 
 @overload
@@ -75,34 +75,49 @@ def _substitute(value: object, bindings: Mapping[Symbol, Expr]) -> object:
     return value
 
 
-def _domain_bindings(
+def _find_domain_bindings(
     left: ParallelRegion, right: ParallelRegion
 ) -> dict[Symbol, Expr] | None:
+    """
+    Find what the iterators of ``right`` are in an iteration of ``left``.
+
+    For ``do i = 1, n`` and ``do j = 1, n``: ``j`` is ``i``.
+    For ``do i = 1, 10`` and ``do j = 3, 12``: ``j`` is ``3 + (i - 1)``.
+
+    Returns None where the loops of the two regions do not pair up so: with
+    equal constant strides, and with equal bounds or, at stride 1, equal
+    constant lengths. Bounds that read an iterator of either region or an
+    array element do not pair up at all.
+    """
     if len(left.loops) != len(right.loops):
         return None
+
     bindings: dict[Symbol, Expr] = {}
     mapped = {loop.iterator for loop in (*left.loops, *right.loops)}
     for a, b in zip(left.loops, right.loops, strict=True):
-        stride = constant_integer(a.step_expression())
+        stride = evaluate_integer(a.make_step_expression())
         if (
             stride is None
             or stride == 0
-            or stride != constant_integer(b.step_expression())
+            or stride != evaluate_integer(b.make_step_expression())
         ):
             return None
+
         bounds = (a.lower, a.upper, b.lower, b.upper)
 
         # Header references denote values before iteration starts.
         # Renaming a self-referential lower/upper bound would conflate distinct
         # snapshots.
-        if any(referenced_symbols(bound) & mapped for bound in bounds):
+        if any(list_referenced_symbols(bound) & mapped for bound in bounds):
             return None
+
         if any(
             isinstance(node, ArrayAccess)
             for bound in bounds
             for node in walk_expr(bound)
         ):
             return None
+
         if a.lower == b.lower and a.upper == b.upper:
             bindings[b.iterator] = Reference(a.iterator)
             continue
@@ -115,12 +130,15 @@ def _domain_bindings(
         # origins or generalize this to runtime trip counts.
         if stride != 1:
             return None
+
         widths: list[Affine] = []
         for loop in (a, b):
             upper, lower = free_affine(loop.upper), free_affine(loop.lower)
             if upper is None or lower is None:
                 return None
+
             widths.append(upper.add(lower.scale(-1)))
+
         if (
             widths[0] != widths[1]
             or widths[0].terms
@@ -131,10 +149,11 @@ def _domain_bindings(
         # Shifted-origin reconstruction references a.lower and b.lower inside
         # the fused body; if either body writes a bound symbol, substituting it
         # would read the overwritten value instead of the loop-entry value.
-        if (referenced_symbols(a.lower) | referenced_symbols(b.lower)) & (
-            block_writes(left.body) | block_writes(right.body)
-        ):
+        if (
+            list_referenced_symbols(a.lower) | list_referenced_symbols(b.lower)
+        ) & (block_writes(left.body) | block_writes(right.body)):
             return None
+
         bindings[b.iterator] = Binary(
             "+", b.lower, Binary("-", Reference(a.iterator), a.lower)
         )
@@ -142,6 +161,13 @@ def _domain_bindings(
 
 
 def _can_hoist(assignments: Sequence[Statement], crossed: Statement) -> bool:
+    """
+    Tell whether the statements can move to before the statement ``crossed``.
+
+    They can where each assigns to a scalar that is no dummy argument and that
+    ``crossed`` neither reads nor writes, reads no array element, and reads
+    nothing that ``crossed`` writes.
+    """
     reads = statement_reads(crossed)
     writes = block_writes(Block((crossed,)))
     for assignment in assignments:
@@ -171,6 +197,12 @@ def _can_hoist(assignments: Sequence[Statement], crossed: Statement) -> bool:
 def _merge(
     left: ParallelRegion, right: ParallelRegion, bindings: Mapping[Symbol, Expr]
 ) -> Loop:
+    """
+    Merge two regions into one loop nest.
+
+    The loops of ``left`` run its body and then the body of ``right``, in which
+    ``bindings`` replace the iterators of ``right``.
+    """
     body = Block(
         (*left.body.statements, *_substitute(right.body, bindings).statements)
     )
@@ -180,10 +212,14 @@ def _merge(
     return merged
 
 
-def _regions(plan: ExecutionPlan, block: Block) -> dict[int, ParallelRegion]:
+def _collect_regions(
+    plan: ExecutionPlan, block: Block
+) -> dict[int, ParallelRegion]:
     """
-    The regions of a plan by the identity of the loop statement of ``block``
-    that each was made of.
+    Collect the regions of a plan by the loop statements they were made of.
+
+    The key of a region is the identity, ``id``, of its loop statement in
+    ``block``.
 
     The planner makes a step of each statement but the assignments, in
     order, and plans the branches of a condition apart. A region's own loops
@@ -198,20 +234,22 @@ def _regions(plan: ExecutionPlan, block: Block) -> dict[int, ParallelRegion]:
     ]
     for step, statement in zip(steps, statements, strict=True):
         if isinstance(step, ConditionalRegion) and isinstance(statement, If):
-            found.update(_regions(step.then_plan, statement.then_body))
-            found.update(_regions(step.else_plan, statement.else_body))
+            found.update(_collect_regions(step.then_plan, statement.then_body))
+            found.update(_collect_regions(step.else_plan, statement.else_body))
         elif isinstance(step, ParallelRegion):
             found[id(statement)] = step
     return found
 
 
-def _host_blocks(block: Block) -> Iterator[Block]:
-    """Visit host branch bodies, never the bodies of loops."""
+def _walk_host_blocks(block: Block) -> Iterator[Block]:
+    """
+    Walk the block and its host branch bodies, never the bodies of loops.
+    """
     yield block
     for statement in block.statements:
         if isinstance(statement, If):
-            yield from _host_blocks(statement.then_body)
-            yield from _host_blocks(statement.else_body)
+            yield from _walk_host_blocks(statement.then_body)
+            yield from _walk_host_blocks(statement.else_body)
 
 
 class _Pair(NamedTuple):
@@ -221,18 +259,21 @@ class _Pair(NamedTuple):
     """
 
     block: Block
+
+    # The places of the two nests among the statements of the block.
     first: int
     second: int
 
 
-def _candidate_pairs(
+def _find_candidate_pairs(
     block: Block, regions: Mapping[int, ParallelRegion]
 ) -> Iterator[_Pair]:
-    for current in _host_blocks(block):
+    for current in _walk_host_blocks(block):
         statements = current.statements
         for index, statement in enumerate(statements):
             if id(statement) not in regions:
                 continue
+
             next_index = index + 1
             while next_index < len(statements) and isinstance(
                 statements[next_index], Assignment
@@ -251,6 +292,7 @@ def _replace_host_block(block: Block, old: Block, new: Block) -> Block:
     """
     if block is old:
         return new
+
     statements: list[Statement] = []
     changed = False
     for statement in block.statements:
@@ -272,13 +314,20 @@ def _replace_host_block(block: Block, old: Block, new: Block) -> Block:
 def optimize_function(
     function: FunctionIR, *, options: CompilerOptions = DEFAULT_OPTIONS
 ) -> tuple[FunctionIR, ExecutionPlan]:
-    """Return a transformed function and freshly checked execution plan."""
+    """
+    Transform the function and return it with its freshly checked plan.
+
+    Dead assignments are dropped, and the nests that are no region are split.
+    At optimization level 1, two regions of equal domains that follow each
+    other are then fused where the fused nest is proved independent.
+    """
     proofs = ProofCache()
-    function = without_dead_assignments(function)
+    function = drop_dead_assignments(function)
 
     # The nests that are no region as they stand are split first: the passes
     # join what may be joined again.
     function, plan = plan_function(function, options=options, proofs=proofs)
+
     if not options.opt_level:
         return function, replace(
             plan,
@@ -291,9 +340,9 @@ def optimize_function(
     # Only parallel-proof failures are optimization skip reasons.
     reports: list[str] = list(plan.reports)
     while True:
-        regions = _regions(plan, function.body)
+        regions = _collect_regions(plan, function.body)
         changed = False
-        for block, index, next_index in _candidate_pairs(
+        for block, index, next_index in _find_candidate_pairs(
             function.body, regions
         ):
             statements = block.statements
@@ -303,7 +352,7 @@ def optimize_function(
                 regions[id(statements[next_index])],
             )
             label = f"fusion at {statement.location} and {statements[next_index].location}"
-            bindings = _domain_bindings(left, right)
+            bindings = _find_domain_bindings(left, right)
             if bindings is None:
                 reports.append(
                     f"{label}: skipped (different domains, runtime strides, or iterator/array-valued bounds)"
@@ -319,6 +368,7 @@ def optimize_function(
                     f"{label}: skipped (mapped iterator conflicts with second-region private scalar)"
                 )
                 continue
+
             setup = statements[index + 1 : next_index]
             if not _can_hoist(setup, statement):
                 reports.append(
@@ -331,8 +381,8 @@ def optimize_function(
             # The original right-region proof already establishes that each
             # private scalar is defined before every per-iteration read and
             # has no escaping value.
-            # Reusing such a temporary's source name
-            # does not carry a value between passes.
+            # Reusing such a temporary's source name does not carry a value
+            # between passes.
             if block_writes(left.body) & block_reads(right.body) - {
                 s for s in function.symbols if s.rank
             } - set(right.private_symbols):
@@ -340,6 +390,7 @@ def optimize_function(
                     f"{label}: skipped (scalar lifetime crosses source passes)"
                 )
                 continue
+
             fused = _merge(left, right, bindings)
             candidate_block = Block(
                 (
@@ -360,7 +411,8 @@ def optimize_function(
             except ParallelizationError as error:
                 reports.append(f"{label}: skipped ({error.message})")
                 continue
-            candidate_regions = _regions(checked, candidate.body)
+
+            candidate_regions = _collect_regions(checked, candidate.body)
             preserved = set(regions) - {
                 id(statement),
                 id(statements[next_index]),
@@ -392,12 +444,14 @@ def optimize_function(
                     f"{label}: skipped (combined independence holds only for some scalar values)"
                 )
                 continue
+
             reports.append(
                 f"{label}: applied; moved {len(setup)} scalar setup assignment(s)"
             )
             function, plan = candidate, checked
             changed = True
             break
+
         if not changed:
             return function, replace(
                 plan, reports=tuple(dict.fromkeys((*plan.reports, *reports)))

@@ -14,7 +14,7 @@ from compiler.analysis import ParallelizationError
 from compiler.frontend import lower_file
 from compiler.ir import format_ir
 from compiler.transforms import optimize_function
-from compiler.transforms.dead import without_dead_assignments
+from compiler.transforms.dead import drop_dead_assignments
 
 NEIGHBOURS = [
     ("i-1,j,k", "i>2"),
@@ -84,7 +84,7 @@ def lowered(tmp_path: Path, source: str):
 
 def test_the_sums_that_nothing_reads_go(tmp_path: Path) -> None:
     function = lowered(tmp_path, fill())
-    text = format_ir(without_dead_assignments(function))
+    text = format_ir(drop_dead_assignments(function))
 
     # What is left reads the neighbours only where they are free.
     assert text.count("fort_v0_a(") == 7
@@ -93,9 +93,9 @@ def test_the_sums_that_nothing_reads_go(tmp_path: Path) -> None:
         tmp_path,
         fill().replace("a(i,j,k) = t / n", "a(i,j,k) = t / n + mask(i,j,k)"),
     )
-    assert without_dead_assignments(
-        without_dead_assignments(unchanged)
-    ) == without_dead_assignments(unchanged)
+    assert drop_dead_assignments(
+        drop_dead_assignments(unchanged)
+    ) == drop_dead_assignments(unchanged)
 
 
 def test_a_nest_that_writes_where_the_mask_reads_elsewhere_is_one_region(

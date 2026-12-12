@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from compiler.resident.configure import procedures_without_openmp
+from compiler.resident.configure import find_procedures_without_openmp
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import required_fortran
 
@@ -368,7 +368,7 @@ call plain(x)
 end subroutine
 end module
 """
-    assert procedures_without_openmp([text]) == {
+    assert find_procedures_without_openmp([text]) == {
         "plain",
         "twice",
         "chain",

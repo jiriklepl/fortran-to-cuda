@@ -26,11 +26,11 @@ from compiler.ir import (
     Symbol,
     Unary,
     block_writes,
-    referenced_symbols,
+    list_referenced_symbols,
     statement_reads,
 )
-from compiler.ir.integers import constant_integer
-from compiler.ir.intrinsics import intrinsic_kind, intrinsic_type
+from compiler.ir.integers import evaluate_integer
+from compiler.ir.intrinsics import evaluate_intrinsic_kind, infer_intrinsic_type
 from compiler.ir.nodes import (
     ARITHMETIC_OPERATORS,
     BINARY_OPERATORS,
@@ -38,20 +38,30 @@ from compiler.ir.nodes import (
     UNARY_OPERATORS,
 )
 
-from .effects import header_reads
+from .effects import collect_header_reads
 
 
-def expression_type(
+def check_expression_type(
     expression: Expr, location: SourceLocation | None
 ) -> ScalarType:
-    dtype = _expression_type(expression, location)
-    constant_integer(expression, location)
+    """
+    Check the expression and return its type.
+
+    For `x + 1` with a REAL `x`: REAL.
+
+    Raises a CompilationError at `location` for an operand of a type that its
+    operator does not take, as in `x .and. 1`, and for an INTEGER constant that
+    does not fit default INTEGER.
+    """
+    dtype = _compute_expression_type(expression, location)
+    evaluate_integer(expression, location)
     return dtype
 
 
-def _expression_type(
+def _compute_expression_type(
     expression: Expr, location: SourceLocation | None
 ) -> ScalarType:
+    """Compute the type of the expression, checking the types of its parts."""
     if isinstance(expression, Literal):
         return expression.dtype
     if isinstance(expression, (Reference, ArrayAccess)):
@@ -59,11 +69,14 @@ def _expression_type(
             raise CompilationError(
                 "whole-array expressions are unsupported", location
             )
+
         if isinstance(expression, ArrayAccess):
             if len(expression.indices) != expression.symbol.rank:
                 raise CompilationError("array access rank mismatch", location)
+
             if any(
-                _expression_type(index, location) is not ScalarType.INTEGER
+                _compute_expression_type(index, location)
+                is not ScalarType.INTEGER
                 for index in expression.indices
             ):
                 raise CompilationError(
@@ -77,13 +90,14 @@ def _expression_type(
             )
         return ScalarType.INTEGER
     if isinstance(expression, IntrinsicCall):
-        dtype = intrinsic_type(
+        dtype = infer_intrinsic_type(
             expression.name,
             tuple(
-                _expression_type(arg, location) for arg in expression.arguments
+                _compute_expression_type(arg, location)
+                for arg in expression.arguments
             ),
             location,
-            kind=intrinsic_kind(
+            kind=evaluate_intrinsic_kind(
                 expression.name, expression.arguments, location
             ),
         )
@@ -97,7 +111,8 @@ def _expression_type(
             raise CompilationError(
                 "unsupported unary operator " + expression.operator, location
             )
-        dtype = _expression_type(expression.operand, location)
+
+        dtype = _compute_expression_type(expression.operand, location)
         if (expression.operator == ".not.") != (dtype is ScalarType.LOGICAL):
             raise CompilationError(
                 "invalid operand type for unary operator", location
@@ -108,9 +123,10 @@ def _expression_type(
             raise CompilationError(
                 "unsupported binary operator " + expression.operator, location
             )
+
         left, right = (
-            _expression_type(expression.left, location),
-            _expression_type(expression.right, location),
+            _compute_expression_type(expression.left, location),
+            _compute_expression_type(expression.right, location),
         )
         logical = expression.operator in LOGICAL_OPERATORS
         if any(
@@ -120,6 +136,7 @@ def _expression_type(
                 "invalid operand types for operator " + expression.operator,
                 location,
             )
+
         if expression.operator not in ARITHMETIC_OPERATORS:
             return ScalarType.LOGICAL
         return (
@@ -137,10 +154,20 @@ def validate_block(
     defined: AbstractSet[Symbol],
     active: AbstractSet[Symbol] = frozenset(),
 ) -> set[Symbol]:
+    """
+    Check the statements of the block and return the scalars defined after it.
+
+    `defined` holds the scalars defined before the block, and `active` the
+    iterators of the loops around it. Raises a CompilationError for a
+    statement that is not valid, such as one that reads a scalar before its
+    definition or assigns to the iterator of a loop around it.
+    """
     defined = set(defined)
     loop_written = set[Symbol]()
 
-    def require(symbols: Iterable[Symbol], location: SourceLocation) -> None:
+    def require_defined(
+        symbols: Iterable[Symbol], location: SourceLocation
+    ) -> None:
         for symbol in sorted(symbols, key=lambda s: s.id):
             if not symbol.rank and symbol not in defined:
                 detail = (
@@ -156,9 +183,11 @@ def validate_block(
 
     for statement in block.statements:
         if isinstance(statement, Assignment):
-            require(statement_reads(statement), statement.location)
-            dtype = expression_type(statement.value, statement.location)
-            target_type = expression_type(statement.target, statement.location)
+            require_defined(statement_reads(statement), statement.location)
+            dtype = check_expression_type(statement.value, statement.location)
+            target_type = check_expression_type(
+                statement.target, statement.location
+            )
             if (dtype is ScalarType.LOGICAL) != (
                 target_type is ScalarType.LOGICAL
             ):
@@ -166,32 +195,39 @@ def validate_block(
                     "assignment requires compatible logical or numeric types",
                     statement.location,
                 )
+
             symbol = statement.target.symbol
             if symbol in active:
                 raise CompilationError(
                     "cannot modify active loop iterator", statement.location
                 )
+
             if symbol.intent == "in":
                 raise CompilationError(
                     "cannot write INTENT(IN) variable " + symbol.name,
                     statement.location,
                 )
+
             if isinstance(statement.target, Reference):
                 if symbol.parameter:
                     raise CompilationError(
                         "Assignments to scalar dummy arguments are unsupported",
                         statement.location,
                     )
+
                 defined.add(symbol)
         elif isinstance(statement, If):
-            require(referenced_symbols(statement.condition), statement.location)
+            require_defined(
+                list_referenced_symbols(statement.condition), statement.location
+            )
             if (
-                expression_type(statement.condition, statement.location)
+                check_expression_type(statement.condition, statement.location)
                 is not ScalarType.LOGICAL
             ):
                 raise CompilationError(
                     "IF condition must be LOGICAL", statement.location
                 )
+
             then_defined = validate_block(statement.then_body, defined, active)
             else_defined = validate_block(statement.else_body, defined, active)
             defined.update(then_defined & else_defined)
@@ -201,35 +237,40 @@ def validate_block(
                 raise CompilationError(
                     "loop iterators must be INTEGER scalars", statement.location
                 )
+
             if iterator.parameter or iterator.intent == "in":
                 raise CompilationError(
                     "loop iterators must be writable local INTEGER scalars",
                     statement.location,
                 )
+
             if iterator in active:
                 raise CompilationError(
                     "nested loops cannot reuse an active iterator",
                     statement.location,
                 )
-            require(header_reads(statement), statement.location)
+
+            require_defined(collect_header_reads(statement), statement.location)
             if any(
-                expression_type(expr, statement.location)
+                check_expression_type(expr, statement.location)
                 is not ScalarType.INTEGER
                 for expr in (
                     statement.lower,
                     statement.upper,
-                    statement.step_expression(),
+                    statement.make_step_expression(),
                 )
             ):
                 raise CompilationError(
                     "loop bounds and strides must be INTEGER expressions",
                     statement.location,
                 )
-            stride = constant_integer(statement.step_expression())
+
+            stride = evaluate_integer(statement.make_step_expression())
             if stride == 0:
                 raise CompilationError(
                     "DO stride cannot be zero", statement.location
                 )
+
             loop_written.update(block_writes(statement.body))
             body_defined = validate_block(
                 statement.body,
@@ -238,8 +279,8 @@ def validate_block(
             )
             defined.add(statement.iterator)
             lower, upper = (
-                constant_integer(statement.lower),
-                constant_integer(statement.upper),
+                evaluate_integer(statement.lower),
+                evaluate_integer(statement.upper),
             )
             if (
                 lower is not None
@@ -257,6 +298,7 @@ def validate_block(
 
 
 def validate_function(function: FunctionIR) -> set[Symbol]:
+    """Check the function and return the scalars defined when it ends."""
     for symbol in function.symbols:
         if symbol.rank and symbol.dtype is ScalarType.LOGICAL:
             raise CompilationError("LOGICAL arrays are unsupported")

@@ -8,7 +8,7 @@ import pytest
 from compiler.addressing import plan_addressing
 from compiler.addressing.ranges import (
     FULL_INTEGER_RANGE,
-    iterator_range,
+    bound_iterator_range,
     prove_range,
 )
 from compiler.driver.options import CompilerOptions
@@ -280,24 +280,28 @@ def test_iterator_ranges_cover_signed_runtime_and_boundary_strides(
     lower, upper, step, expected
 ):
     item = region(lower=integer(lower), upper=integer(upper), step=step)
-    assert iterator_range(item.loops[0]) == expected
+    assert bound_iterator_range(item.loops[0]) == expected
 
 
 def test_bounded_runtime_headers_provide_only_proven_snapshot_ranges():
     item = region(
         upper=intrinsic("min", Reference(N), integer(INTEGER_MAX - 1))
     )
-    assert iterator_range(item.loops[0]) == IntegerRange(2, INTEGER_MAX - 1)
+    assert bound_iterator_range(item.loops[0]) == IntegerRange(
+        2, INTEGER_MAX - 1
+    )
 
     # n+1 need not be representable for arbitrary n; its snapshot has only type
     # facts.
-    assert iterator_range(region().loops[0]) == IntegerRange(2, INTEGER_MAX)
+    assert bound_iterator_range(region().loops[0]) == IntegerRange(
+        2, INTEGER_MAX
+    )
     item = region(
         lower=intrinsic("max", Reference(N), integer(3)),
         upper=integer(1),
         step=-1,
     )
-    assert iterator_range(item.loops[0]) == IntegerRange(1, INTEGER_MAX)
+    assert bound_iterator_range(item.loops[0]) == IntegerRange(1, INTEGER_MAX)
 
 
 def test_iterator_range_soundness_for_small_counted_domains():
@@ -307,7 +311,7 @@ def test_iterator_range_soundness_for_small_counted_domains():
         loop = region(
             lower=integer(lower), upper=integer(upper), step=step
         ).loops[0]
-        interval = iterator_range(loop)
+        interval = bound_iterator_range(loop)
         values = range(lower, upper + (1 if step > 0 else -1), step)
         assert all(
             interval.lower <= value <= interval.upper for value in values

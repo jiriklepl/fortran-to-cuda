@@ -31,12 +31,16 @@ if TYPE_CHECKING:
     # Only a type: importing it would load the whole preparation with the build.
     from compiler.resident.project import PreparedProject
 
+# The numerical options of CUDA sources in a build that is not strict.
 FAST_CUDA_OPTIONS = (
     "--fmad=true",
     "--ftz=false",
     "--prec-div=false",
     "--prec-sqrt=false",
 )
+
+# The environment variables through which a compiler would get options that the
+# build does not name; a build refuses to run with one of them set.
 HIDDEN_OPTIONS = (
     "CFLAGS",
     "CXXFLAGS",
@@ -48,6 +52,8 @@ HIDDEN_OPTIONS = (
     "NVCC_PREPEND_FLAGS",
     "NVCC_APPEND_FLAGS",
 )
+
+# The sources of a compiled entry, in its directory.
 ENTRY_SOURCES = ("shared_interface.f90", "shared_entry.cu")
 
 # The options a Fortran source is compiled with where the application names
@@ -57,8 +63,8 @@ C_OPTIONS = ("-O3", "-fopenmp", "-g")
 
 # Seconds CMake may take to configure a build, and to compile it: guards against
 # a step that hangs.
-# Configuring ELMM takes about 25 s on a workstation and once took more than 240
-# s on a shared node.
+# Configuring ELMM takes about 25 s on a workstation and once took more than
+# 240 s on a shared node.
 CONFIGURE_TIMEOUT, COMPILE_TIMEOUT = 1200, 2400
 
 # The object libraries of a build and where it lands.
@@ -66,6 +72,8 @@ NATIVE, RESIDENT, OUTPUT = "native", "resident", "build"
 
 # What of a directory is no source of a build.
 _NOT_SOURCES = ("__pycache__", "*.o", "*.mod", "*.py")
+
+# The ``source_options`` of a project in which no source has options of its own.
 _NO_SOURCE_OPTIONS: Mapping[Path, Sequence[str]] = MappingProxyType({})
 
 
@@ -82,7 +90,10 @@ class ObjectLibrary:
 
     name: str
     sources: tuple[Path, ...]
+
+    # What the objects are linked with, as CMake names it: targets or libraries.
     link: tuple[str, ...] = ()
+
     fortran_options: tuple[str, ...] | None = None
     c_options: tuple[str, ...] | None = None
     link_options: tuple[str, ...] = ()
@@ -94,10 +105,18 @@ class Executable:
 
     name: str
     source: Path
+
+    # The name of its ``ObjectLibrary``.
     library: str
 
 
-def cmake_path(path: Path) -> str:
+def write_cmake_path(path: Path) -> str:
+    """
+    Write a path as a CMake file names it: absolute, in double quotes.
+
+    Raises ValueError for a path with a character that CMake would not take as
+    it is.
+    """
     value = str(path.resolve())
     if any(
         character in value for character in ('"', ";", "\n", "\r", "$", "\\")
@@ -106,7 +125,7 @@ def cmake_path(path: Path) -> str:
     return '"' + value + '"'
 
 
-def cmake_lists(
+def write_cmake_lists(
     name: str,
     libraries: Sequence[ObjectLibrary],
     executables: Iterable[Executable],
@@ -120,7 +139,7 @@ def cmake_lists(
     strict_fp: bool = True,
 ) -> str:
     """
-    The text of a CMake project for the given object libraries and executables.
+    Write the text of a CMake project for object libraries and executables.
 
     ``prologue`` lines come before the targets, for dependencies the
     application brings (``find_library``, ``add_subdirectory``, interface
@@ -128,12 +147,30 @@ def cmake_lists(
     compile options that apply to that file only. Fortran sources are
     preprocessed; when ``strict_fp`` is true (default), every language gets the
     compiler's strict numerical options.
+
+    For a library ``native`` of ``/src/a.f90`` and an executable ``app`` of
+    ``/src/main.f90``, with dots for the lines of the properties and options:
+
+        cmake_minimum_required(VERSION 3.24)
+        project(app LANGUAGES C CXX Fortran CUDA)
+        ...
+        add_library(native_objects OBJECT
+          "/src/a.f90"
+        )
+        ...
+        add_executable(app "/src/main.f90")
+        target_link_libraries(app PRIVATE native_objects)
+        ...
     """
     host_options = HOST_OPTIONS if strict_fp else ()
     cuda_options = CUDA_OPTIONS if strict_fp else FAST_CUDA_OPTIONS
+
+    # The host options as they follow other options in a CMake list, in the
+    # list of ``-Xcompiler`` and among the words of a command.
     host_cmake = (";" + ";".join(host_options)) if host_options else ""
     host_xcompiler = ("," + ",".join(host_options)) if host_options else ""
     host_space = (" " + " ".join(host_options)) if host_options else ""
+
     lines = [
         "cmake_minimum_required(VERSION 3.24)",
         f"project({name} LANGUAGES C CXX Fortran CUDA)",
@@ -142,7 +179,7 @@ def cmake_lists(
         "find_package(OpenMP REQUIRED)",
         *prologue,
     ]
-    includes = " ".join(cmake_path(path) for path in include_directories)
+    includes = " ".join(write_cmake_path(path) for path in include_directories)
 
     # A program that is its application's only source has no library beside it.
     empty = {library.name for library in libraries if not library.sources}
@@ -150,11 +187,12 @@ def cmake_lists(
     for lib in libraries:
         if lib.name in empty:
             continue
+
         target = lib.name + "_objects"
         modules = "${CMAKE_BINARY_DIR}/" + lib.name + "-modules"
         lines += [
             f"add_library({target} OBJECT\n  "
-            + "\n  ".join(cmake_path(path) for path in lib.sources)
+            + "\n  ".join(write_cmake_path(path) for path in lib.sources)
             + "\n)",
             f'file(MAKE_DIRECTORY "{modules}")',
             f'set_target_properties({target} PROPERTIES Fortran_MODULE_DIRECTORY "{modules}")',
@@ -181,7 +219,7 @@ def cmake_lists(
 
     for source, options in source_options.items():
         lines.append(
-            f'set_source_files_properties({cmake_path(source)} PROPERTIES COMPILE_OPTIONS "'
+            f'set_source_files_properties({write_cmake_path(source)} PROPERTIES COMPILE_OPTIONS "'
             + ";".join(options)
             + '")'
         )
@@ -189,7 +227,7 @@ def cmake_lists(
     by_name = {library.name: library for library in libraries}
     for executable in executables:
         lines += [
-            f"add_executable({executable.name} {cmake_path(executable.source)})"
+            f"add_executable({executable.name} {write_cmake_path(executable.source)})"
         ]
         if executable.library in empty:
             extra_link = " ".join(by_name[executable.library].link)
@@ -206,6 +244,7 @@ def cmake_lists(
             lines += [
                 f"target_link_libraries({executable.name} PRIVATE {executable.library}_objects)"
             ]
+
         library = by_name[executable.library]
         of_fortran = (
             fortran_options
@@ -229,8 +268,13 @@ def cmake_lists(
     return "\n".join(lines) + "\n"
 
 
-def _hashes(root: Path) -> dict[str, str]:
-    """The digest of every source file under a directory, by its path there."""
+def _hash_sources(root: Path) -> dict[str, str]:
+    """
+    Hash every source file under a directory.
+
+    Returns the digest of each file by its path in the directory. What
+    ``_NOT_SOURCES`` names is left out.
+    """
     return {
         str(path.relative_to(root)): sha256(path.read_bytes()).hexdigest()
         for path in sorted(root.rglob("*"))
@@ -245,11 +289,13 @@ def _hashes(root: Path) -> dict[str, str]:
 
 def snapshot_directory(source: Path, target: Path) -> Path:
     """
-    Copy a source directory into the build, or check an earlier copy is still
-    what the source holds.
+    Copy a source directory into the build and return the copy, ``target``.
+
+    Where ``target`` exists, it is an earlier copy: nothing is copied, and a
+    copy that is no longer what the source holds is an error.
     """
     if target.exists():
-        if _hashes(source) != _hashes(target):
+        if _hash_sources(source) != _hash_sources(target):
             raise ValueError(
                 "Build dependency changed; prepare a fresh build: "
                 + str(source)
@@ -276,8 +322,12 @@ def run_logged(
     argv: Iterable[str | Path], directory: Path, label: str, *, timeout: float
 ) -> None:
     """
-    Run one build step in its own process group, with its output in
-    ``<label>.log``.
+    Run one build step in its own process group.
+
+    What it prints goes to ``<label>.log`` in ``directory``, and its command,
+    status and time to ``<label>-command.json``. Raises RuntimeError where the
+    step fails or takes more than ``timeout`` seconds. The process group is
+    killed when the step is over, however it ends.
     """
     record: _Receipt = {
         "argv": [str(item) for item in argv],
@@ -312,6 +362,7 @@ def run_logged(
                 raise RuntimeError(
                     f"{label} took more than {timeout:g} seconds; inspect {log}{last}"
                 ) from None
+
         record.update(
             returncode=returncode,
             status="passed" if returncode == 0 else "failed",
@@ -330,13 +381,14 @@ def run_logged(
         write_record(receipt, record)
 
 
-def compiler_path(tool: str) -> Path:
+def find_compiler_path(tool: str) -> Path:
     """
-    The absolute path of the compiler ``tool``, a path or a name a shell would
-    look up on ``PATH``.
+    Find the absolute path of the compiler ``tool``.
 
-    Symbolic links are kept, so that a wrapper such as ccache is still called by
-    the name it dispatches on.
+    ``tool`` is a path or a name a shell would look up on ``PATH``. Symbolic
+    links are kept, so that a wrapper such as ccache is still called by the
+    name it dispatches on. Raises FileNotFoundError where there is no such
+    compiler.
     """
     found = shutil.which(tool)
     if found is None:
@@ -356,20 +408,26 @@ def configure_and_compile(
     compile_timeout: float = COMPILE_TIMEOUT,
 ) -> Path:
     """
-    Run CMake on ``directory/CMakeLists.txt`` and build into
-    ``directory/build``.
+    Configure and compile ``directory/CMakeLists.txt`` with CMake.
+
+    Returns the directory of the build, ``directory/build``. ``fortran``,
+    ``cxx`` and ``nvcc`` are the compilers, as ``find_compiler_path`` takes
+    them, and ``architecture`` is the CUDA architecture. Raises ValueError
+    where the environment sets one of ``HIDDEN_OPTIONS``.
     """
     if jobs < 1:
         raise ValueError("Build jobs must be positive")
+
     for key in HIDDEN_OPTIONS:
         if os.environ.get(key):
             raise ValueError(
                 "Hidden compiler options are not supported: " + key
             )
+
     directory = directory.resolve()
     output = directory / OUTPUT
     fortran_path, cxx_path, nvcc_path = (
-        compiler_path(tool) for tool in (fortran, cxx, nvcc)
+        find_compiler_path(tool) for tool in (fortran, cxx, nvcc)
     )
     run_logged(
         [
@@ -400,15 +458,18 @@ def configure_and_compile(
     return output
 
 
-def resident_sources(
+def list_resident_sources(
     prepared: PreparedProject,
     runtime: Path,
     *,
     programs: Iterable[str | Path] = (),
 ) -> list[Path]:
     """
-    The sources of the resident object library: prepared sources, runtime and
-    compiled entries.
+    List the sources of the resident object library.
+
+    They are the prepared sources, the runtime's and those of the compiled
+    entries. The prepared sources of ``programs``, the originals of the main
+    programs, are left out: each executable compiles its own.
     """
     programs = {str(Path(path).resolve()) for path in programs}
     sources = [
@@ -464,10 +525,15 @@ def build(
         raise ValueError(
             "Program sources are not project sources: " + ", ".join(missing)
         )
+
     libraries = [
         ObjectLibrary(
             RESIDENT,
-            tuple(resident_sources(prepared, runtime, programs=mains.values())),
+            tuple(
+                list_resident_sources(
+                    prepared, runtime, programs=mains.values()
+                )
+            ),
             link=("CUDA::cudart",),
         )
     ]
@@ -488,9 +554,10 @@ def build(
             Executable(target + "-native", Path(source), NATIVE)
             for target, source in mains.items()
         ]
+
     include = sorted({Path(path).parent for path in known}) + [runtime]
     (directory / "CMakeLists.txt").write_text(
-        cmake_lists(
+        write_cmake_lists(
             name,
             libraries,
             executables,

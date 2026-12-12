@@ -17,7 +17,7 @@ from functools import lru_cache
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, NoMatchError, walk
 
-from compiler.frontend.syntax import kind_of, parse_fortran_once, parser
+from compiler.frontend.syntax import kind_of, load_parser, parse_fortran_once
 from compiler.resident.names import Unchanged
 from compiler.resident.procedures import names_in, normalized
 
@@ -194,7 +194,7 @@ def strict_form(text: str) -> Form | None:
     where it has none.
     """
     # The expression classes exist once a parser has been created.
-    parser()
+    load_parser()
     try:
         return form_of(Fortran2003.Expr(text), strict=True)
     except (NoMatchError, Unchanged):

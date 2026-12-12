@@ -9,10 +9,10 @@ from pathlib import Path
 
 from compiler.analysis import format_plan
 from compiler.driver.kernel_entry import (
-    compile_kernel_entry,
-    kernel_entry_outputs,
-    kernel_entry_report,
-    write_kernel_entry,
+    build_entry_report,
+    collect_entry_outputs,
+    compile_entry,
+    write_entry_outputs,
 )
 from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
@@ -110,7 +110,12 @@ def _parse_args() -> argparse.Namespace:
     return args
 
 
-def _offload_config(args: argparse.Namespace) -> OffloadConfig:
+def _build_offload_config(args: argparse.Namespace) -> OffloadConfig:
+    """
+    Build the offload configuration that the arguments ask for.
+
+    Raises a CompilationError for a configuration that they do not allow.
+    """
     try:
         return OffloadConfig(args.host_threads)
     except ValueError as error:
@@ -122,7 +127,8 @@ def _list_candidates(
 ) -> None:
     # A configuration the arguments do not allow is an error of the command, not
     # a reason of each candidate.
-    config = _offload_config(args)
+    config = _build_offload_config(args)
+
     records: list[dict[str, str | int | bool | None]] = []
     for candidate in discover_file(source_file):
         reason = candidate.reason
@@ -150,6 +156,7 @@ def _list_candidates(
                 "reason": reason,
             }
         )
+
     if args.json:
         print(json.dumps(records, indent=2))
     else:
@@ -189,6 +196,7 @@ def main() -> None:
     try:
         if not source_file.exists():
             raise CompilationError(f"input file not found: {source_file}")
+
         options = CompilerOptions(
             opt_level=args.opt_level,
             schedule=args.schedule,
@@ -197,14 +205,15 @@ def main() -> None:
         if args.list_candidates:
             _list_candidates(source_file, args, options)
             return
-        function, plan, sources = compile_kernel_entry(
+
+        function, plan, sources = compile_entry(
             source_file,
             args.kernel,
             options=options,
-            offload_config=_offload_config(args),
+            offload_config=_build_offload_config(args),
             common_header=args.common_header,
         )
-        outputs = kernel_entry_outputs(
+        outputs = collect_entry_outputs(
             sources, common_header=args.common_header
         )
     except CompilationError as error:
@@ -234,12 +243,12 @@ def main() -> None:
         )
 
     # Publish only after every stage has validated and generated successfully.
-    output_dir = write_kernel_entry(outputs, args.output_dir)
+    output_dir = write_entry_outputs(outputs, args.output_dir)
 
     if args.json:
         print(
             json.dumps(
-                kernel_entry_report(args.kernel, plan, sources, outputs),
+                build_entry_report(args.kernel, plan, sources, outputs),
                 indent=2,
             )
         )

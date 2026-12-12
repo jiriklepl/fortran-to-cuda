@@ -18,11 +18,11 @@ from typing import NamedTuple
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
-    children_of,
+    find_part,
     kind_of,
+    list_children,
     parse_fortran,
-    part_of,
-    required_part,
+    require_part,
 )
 from compiler.resident.editing import top_level_parts
 from compiler.resident.procedures import (
@@ -162,7 +162,7 @@ def _shaped_elsewhere(node: Base) -> set[str]:
     """
     return {
         str(name).lower()
-        for statement in children_of(part_of(node, "Specification_Part"))
+        for statement in list_children(find_part(node, "Specification_Part"))
         if kind_of(statement) in ELSEWHERE
         for name in walk(statement)
         if kind_of(name) == "Name"
@@ -175,10 +175,10 @@ def types_of(node: Base) -> dict[str, DerivedType]:
     name.
     """
     found: dict[str, DerivedType] = {}
-    for definition in children_of(part_of(node, "Specification_Part")):
+    for definition in list_children(find_part(node, "Specification_Part")):
         if kind_of(definition) != "Derived_Type_Def":
             continue
-        statement = required_part(definition, "Derived_Type_Stmt")
+        statement = require_part(definition, "Derived_Type_Stmt")
         extended = re.search(
             r"(?i)\bextends\s*\(\s*(\w+)\s*\)", str(statement.items[0] or "")
         )
@@ -192,7 +192,7 @@ def types_of(node: Base) -> dict[str, DerivedType]:
 def imports_of(node: Base) -> list[_Import]:
     """The USE statements of a scope."""
     found: list[_Import] = []
-    for statement in children_of(part_of(node, "Specification_Part")):
+    for statement in list_children(find_part(node, "Specification_Part")):
         if kind_of(statement) != "Use_Stmt":
             continue
         _nature, _colons, module, only, listed = statement.items
@@ -256,7 +256,7 @@ class Modules:
                         for item in parse_fortran(text).content
                         if kind_of(item) == "Module"
                         and str(
-                            required_part(item, "Module_Stmt").items[1]
+                            require_part(item, "Module_Stmt").items[1]
                         ).lower()
                         == module
                     ),

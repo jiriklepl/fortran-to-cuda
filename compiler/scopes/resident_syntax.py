@@ -21,7 +21,7 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import kind_of, part_of, required_part
+from compiler.frontend.syntax import find_part, kind_of, require_part
 
 DO_CONSTRUCT = "Block_Nonlabel_Do_Construct"
 DO_STATEMENT = "Nonlabel_Do_Stmt"
@@ -158,7 +158,7 @@ def module_alias(module: str, entity: str, resource: str) -> str:
 
 def do_statement(loop: Base) -> Base:
     """The DO statement of a DO construct."""
-    return required_part(loop, DO_STATEMENT)
+    return require_part(loop, DO_STATEMENT)
 
 
 def counted_loop(loop: Base) -> tuple[str | None, tuple[Base, ...]]:
@@ -166,7 +166,7 @@ def counted_loop(loop: Base) -> tuple[str | None, tuple[Base, ...]]:
     The variable and the bounds of a counted DO construct; (None, ()) for any
     other loop.
     """
-    statement = part_of(loop, DO_STATEMENT)
+    statement = find_part(loop, DO_STATEMENT)
     control = statement.items[1] if statement is not None else None
     counted = (
         control.items[1]

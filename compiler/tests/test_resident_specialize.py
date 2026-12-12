@@ -13,7 +13,7 @@ from compiler.resident.project import (
     Selection,
     prepare,
 )
-from compiler.resident.specialize import integer_parameters, specialize
+from compiler.resident.specialize import collect_integer_parameters, specialize
 from compiler.tests.resident_application_support import (
     fortran_compiler,
     required_fortran,
@@ -71,7 +71,7 @@ end module
 
 
 def test_named_integer_constants_are_collected_unless_their_value_is_ambiguous():
-    constants = integer_parameters([PARAMETERS])
+    constants = collect_integer_parameters([PARAMETERS])
     assert constants == {"wall": 1, "periodic": 3, "inlet": 4, "west": 1}
 
     # east has two values, shifted is not a literal, half is not an integer.
@@ -81,11 +81,11 @@ def test_a_named_constant_is_read_from_its_declaration_whatever_lines_it_spans()
     # A comment line inside a continued declaration, as ELMM's config_types.f90
     # has one.
     modes = "module modes\n  integer, parameter :: A = 1, &\n  ! the masked solver\n    B = -4\nend module\n"
-    assert integer_parameters([modes]) == {"a": 1, "b": -4}
+    assert collect_integer_parameters([modes]) == {"a": 1, "b": -4}
 
 
 def test_decided_branches_are_folded_in_a_copy_of_the_body():
-    constants = integer_parameters([PARAMETERS])
+    constants = collect_integer_parameters([PARAMETERS])
     result = specialize(
         SOURCE,
         ["faces::apply"],
@@ -128,7 +128,7 @@ def test_decided_branches_are_folded_in_a_copy_of_the_body():
 
 
 def test_an_else_if_that_becomes_the_first_branch_is_an_if():
-    constants = integer_parameters([PARAMETERS])
+    constants = collect_integer_parameters([PARAMETERS])
     result = specialize(
         SOURCE, ["faces::apply"], ("bc(west) == WALL",), constants
     )
@@ -155,7 +155,7 @@ def test_an_else_if_that_becomes_the_first_branch_is_an_if():
         SOURCE.replace("mode/=2) then", "mode==9) then"),
         ["faces::apply"],
         ("mode == 2",),
-        integer_parameters([PARAMETERS]),
+        collect_integer_parameters([PARAMETERS]),
     )
     folded = result.split("    if ((mode == 2)) then\n")[1].split(
         "    else\n    if (bc(west)==INLET"
@@ -171,7 +171,7 @@ def test_an_order_comparison_of_known_values_is_decided_too():
         "    else if (bc(west)==PERIODIC) then\n",
         "    else if (bc(west) < INLET .or. bc(west) >= 9) then\n",
     )
-    constants = integer_parameters([PARAMETERS])
+    constants = collect_integer_parameters([PARAMETERS])
     folded = specialize(
         source, ["faces::apply"], ("bc(west) == PERIODIC",), constants
     ).split("    else\n    if (bc(west)==INLET")[0]
@@ -211,7 +211,7 @@ def test_conditions_that_cannot_be_used_are_refused(conditions, message):
             SOURCE,
             ["faces::apply"],
             conditions,
-            integer_parameters([PARAMETERS]),
+            collect_integer_parameters([PARAMETERS]),
         )
 
 
@@ -227,7 +227,7 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             named,
             ["faces::apply"],
             ("bc(west) == PERIODIC",),
-            integer_parameters([PARAMETERS]),
+            collect_integer_parameters([PARAMETERS]),
         )
     with pytest.raises(
         ValueError, match="Expected the procedure faces::missing"
@@ -236,7 +236,7 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             SOURCE,
             ["faces::missing"],
             ("bc(west) == PERIODIC",),
-            integer_parameters([PARAMETERS]),
+            collect_integer_parameters([PARAMETERS]),
         )
 
 
@@ -263,7 +263,7 @@ def test_a_body_that_may_change_what_a_condition_tests_is_refused(statement):
             changing,
             ["faces::apply"],
             conditions,
-            integer_parameters([PARAMETERS]),
+            collect_integer_parameters([PARAMETERS]),
         )
 
 

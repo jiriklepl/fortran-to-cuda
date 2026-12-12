@@ -111,9 +111,11 @@ class ExecutionPlan:
         ],
     ) -> ExecutionPlan:
         """
-        The plan with each region, those in its conditions too, as ``change``
-        makes it; what ``change`` says of a region goes to the reports of the
-        plan that holds the region.
+        Make the plan with each region as ``change`` makes it, those in its
+        conditions too.
+
+        ``change`` returns the new region and what it says of it, which goes to
+        the reports of the plan that holds the region.
         """
         steps: list[HostBlock | ParallelRegion | ConditionalRegion] = []
         reports = list(self.reports)

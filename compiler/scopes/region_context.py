@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from fparser.two.utils import Base
 
 from compiler.frontend.source_effects import Routine
-from compiler.frontend.syntax import children_of, kind_of
+from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError
 from compiler.scopes.segments import SEQUENCE_CONSTRUCTS, Spans
 
@@ -92,6 +92,6 @@ def original_region_context(
                 for child in node.content:
                     collect_cyclic(child)
 
-    for node in children_of(routine.execution):
+    for node in list_children(routine.execution):
         visit(node)
     return OriginalRegionContext(tuple(before), tuple(after), tuple(cyclic))

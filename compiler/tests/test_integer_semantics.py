@@ -11,7 +11,7 @@ from compiler.addressing.ranges import prove_range
 from compiler.analysis import build_execution_plan
 from compiler.analysis.dependence import Affine, affine_expression
 from compiler.analysis.semantics import (
-    constant_integer as stage_constant_integer,
+    evaluate_integer as stage_constant_integer,
 )
 from compiler.driver.options import CompilerOptions
 from compiler.emission.common.c_family import render_expression
@@ -35,8 +35,8 @@ from compiler.ir import (
 from compiler.ir.integers import (
     INTEGER_MAX,
     INTEGER_MIN,
-    constant_integer,
-    truncated_quotient,
+    evaluate_integer,
+    truncate_quotient,
 )
 
 INTEGER = ScalarType.INTEGER
@@ -172,7 +172,7 @@ def test_invalid_constant_subexpressions_are_rejected(tmp_path, expression):
 def test_checked_evaluation_keeps_valid_values_and_unknown_runtime_values(
     expression, expected
 ):
-    assert constant_integer(expression) == expected
+    assert evaluate_integer(expression) == expected
     assert stage_constant_integer(expression) == expected
     build_execution_plan(function(expression))
 
@@ -192,8 +192,8 @@ def test_constant_integer_division_truncates_toward_zero_in_every_stage(
     left, right, quotient
 ):
     expression = Binary("/", literal(left), literal(right))
-    assert truncated_quotient(left, right) == quotient
-    assert constant_integer(expression) == quotient
+    assert truncate_quotient(left, right) == quotient
+    assert evaluate_integer(expression) == quotient
     assert affine_expression(expression, {}, {}) == Affine(quotient)
     assert prove_range(expression, {}).interval == IntegerRange(
         quotient, quotient

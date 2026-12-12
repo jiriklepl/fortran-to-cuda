@@ -92,7 +92,7 @@ def graph_group_eligible(
     return not any(
         isinstance(node, ArrayAccess)
         for loop in region.loops
-        for expression in loop.header_expressions()
+        for expression in loop.list_header_expressions()
         for node in walk_expr(expression)
     )
 

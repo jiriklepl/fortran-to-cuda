@@ -153,20 +153,25 @@ class UseItem:
 
 @dataclass(frozen=True)
 class UseStatement:
-    """A USE statement."""
+    """
+    What a USE statement says, such as
+    ``use, intrinsic :: iso_fortran_env, only: wp => real64``.
+    """
 
     # ``intrinsic`` or ``non_intrinsic`` where the statement says which module
     # it means, else empty.
     nature: str
+
     module: str
 
     # Whether the list is an ONLY list: no other name of the module comes into
     # the scope.
     only: bool
+
     items: tuple[UseItem, ...]
 
 
-def _item(node: Base) -> UseItem:
+def _read_use_item(node: Base) -> UseItem:
     if kind_of(node) == "Rename":
         return UseItem(
             str(node.items[1]).lower(), str(node.items[2]).lower(), True
@@ -174,12 +179,26 @@ def _item(node: Base) -> UseItem:
     return UseItem(str(node).lower(), str(node).lower(), False)
 
 
-def use_statement(node: Base) -> UseStatement:
-    """What a ``Use_Stmt`` says."""
+def read_use_statement(node: Base) -> UseStatement:
+    """
+    Read what a ``Use_Stmt`` says.
+
+    For ``use flow, only: scale, wp => real64``:
+
+        UseStatement(
+            nature="",
+            module="flow",
+            only=True,
+            items=(
+                UseItem("scale", "scale", renamed=False),
+                UseItem("wp", "real64", renamed=True),
+            ),
+        )
+    """
     nature, _, module, only, names = node.items
     return UseStatement(
         "" if nature is None else str(nature).lower(),
         str(module).lower(),
         str(only).upper().replace(" ", "") == ",ONLY:",
-        tuple(_item(name) for name in getattr(names, "items", ())),
+        tuple(_read_use_item(name) for name in getattr(names, "items", ())),
     )

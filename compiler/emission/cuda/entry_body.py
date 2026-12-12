@@ -276,7 +276,9 @@ class EntryBody:
         result: list[str] = []
         for axis, loop in enumerate(region.loops):
             active = " && ".join(f"{extent_name(k)} > 0" for k in range(axis))
-            reads = self.prefetch(_expression_reads(loop.header_expressions()))
+            reads = self.prefetch(
+                _expression_reads(loop.list_header_expressions())
+            )
             if reads:
                 result += [f"if ({active or 'true'}) {{", *indent(reads), "}"]
             result += loop_snapshot(loop, str(axis), active or None)

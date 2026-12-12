@@ -13,7 +13,7 @@ from collections.abc import Iterable, Sequence
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import children_of, kind_of
+from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError
 
 # A node of a sequence of statements, or a group of them that runs as one (see
@@ -303,7 +303,7 @@ def loop_body(loop: Base, *, comments: bool = False) -> list[Base]:
     """
     return [
         child
-        for child in children_of(loop)
+        for child in list_children(loop)
         if kind_of(child) not in _LOOP_FRAME
         and (comments or kind_of(child) != "Comment")
     ]
@@ -317,7 +317,7 @@ def loop_iterator(node: Base) -> tuple[str, tuple[Base, ...]]:
     header = next(
         (
             item
-            for item in children_of(node)
+            for item in list_children(node)
             if kind_of(item) == "Nonlabel_Do_Stmt"
         ),
         None,

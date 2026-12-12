@@ -212,7 +212,9 @@ class IndependentRecord(TypedDict):
 
 
 class RegionRecord(TypedDict):
-    """A region as its extraction reports it (``RegionExtraction.public``)."""
+    """
+    A region as its extraction reports it (``RegionExtraction.make_record``).
+    """
 
     source_identity: str
     entry: str
@@ -230,8 +232,8 @@ class RegionRecord(TypedDict):
 
 class EntryRegion(RegionRecord):
     """
-    Nests exported as one entry: what ``RegionExtraction.public`` reports and
-    what the export adds.
+    Nests exported as one entry: what ``RegionExtraction.make_record`` reports
+    and what the export adds.
     """
 
     procedure: str

@@ -15,11 +15,17 @@ from collections.abc import Set as AbstractSet
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.component_bindings import references, source_scope_for
+from compiler.frontend.component_bindings import (
+    find_references,
+    find_source_scope,
+)
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
-from compiler.frontend.syntax import children_of, kind_of, part_of
+from compiler.frontend.syntax import find_part, kind_of, list_children
 from compiler.ir import CompilationError
-from compiler.scopes.helper_closure import helper_actuals, helper_of
+from compiler.scopes.helper_closure import (
+    find_helper_of,
+    resolve_helper_actuals,
+)
 from compiler.scopes.segments import IF_PARTS, loop_body, loop_iterator
 
 
@@ -34,11 +40,11 @@ def _named(analysis: SourceEffects, routine: Routine, node: Base) -> set[str]:
     try:
         return {
             binding.root
-            for binding, _ in references(analysis, routine.scope, node)
+            for binding, _ in find_references(analysis, routine.scope, node)
         }
     except CompilationError:
         found = (
-            analysis._binding(routine.scope, name)
+            analysis._find_binding(routine.scope, name)
             for name in walk(node, F.Name)
         )
         return {binding.root for binding in found if binding is not None}
@@ -54,7 +60,7 @@ def _reads(analysis: SourceEffects, routine: Routine, node: Base) -> set[str]:
     # Passing a lexical procedure to a native call may expose its captures even
     # though no variable occurs in the actual argument text.
     for name in walk(node, F.Name):
-        helper = helper_of(analysis, routine, name)
+        helper = find_helper_of(analysis, routine, name)
         if helper is not None:
             result.update(_host_associated_reads(analysis, routine, helper))
     return result
@@ -86,7 +92,7 @@ def _host_associated_reads(
     found: set[str] = set()
     children: dict[str, Routine] = {}
     for part in (
-        part_of(helper.scope.node, "Specification_Part"),
+        find_part(helper.scope.node, "Specification_Part"),
         helper.execution,
     ):
         if part is None:
@@ -95,7 +101,9 @@ def _host_associated_reads(
             found.update(
                 [
                     binding.root
-                    for binding, _ in references(analysis, helper.scope, part)
+                    for binding, _ in find_references(
+                        analysis, helper.scope, part
+                    )
                     if binding.root in roots
                 ]
             )
@@ -103,7 +111,7 @@ def _host_associated_reads(
             # Something in it cannot be resolved: every name of the host that it
             # mentions counts as read.
             named = (
-                analysis._binding(helper.scope, name)
+                analysis._find_binding(helper.scope, name)
                 for name in walk(part, F.Name)
             )
             found.update(
@@ -112,7 +120,7 @@ def _host_associated_reads(
                 if binding is not None and binding.root in roots
             )
         for name in walk(part, F.Name):
-            child = helper_of(analysis, helper, name)
+            child = find_helper_of(analysis, helper, name)
             if child is not None:
                 children[child.qualified] = child
     for child in children.values():
@@ -147,8 +155,8 @@ def loop_control(
         raise refusal
 
     def variable(loop: Base) -> str:
-        return analysis._binding(
-            source_scope_for(analysis, loop, routine.scope),
+        return analysis._find_binding(
+            find_source_scope(analysis, loop, routine.scope),
             loop_iterator(loop)[0],
         ).root
 
@@ -156,7 +164,7 @@ def loop_control(
         name, bounds = loop_iterator(loop)
         root = variable(loop)
         inner: list[str] = []
-        for child in children_of(loop):
+        for child in list_children(loop):
             if kind_of(child) == "Block_Nonlabel_Do_Construct":
                 inner += control(child, enclosing | {root}, depth + 1)
             elif any(
@@ -170,7 +178,7 @@ def loop_control(
         read = {
             binding.root
             for bound in bounds
-            for binding, _ in references(analysis, routine.scope, bound)
+            for binding, _ in find_references(analysis, routine.scope, bound)
         }
         if read & (changed | (iterators - enclosing)):
             raise refusal
@@ -203,8 +211,8 @@ def _defined(
     statement stands in: a BLOCK construct has variables of its own, which its
     reads name as well.
     """
-    return analysis._binding(
-        source_scope_for(analysis, at, routine.scope), name
+    return analysis._find_binding(
+        find_source_scope(analysis, at, routine.scope), name
     )
 
 
@@ -270,7 +278,7 @@ def _exposed(
                 defined.add(index.root)
             reads |= upward_reads(analysis, routine, loop_body(node)) - defined
         elif kind == "Call_Stmt":
-            helper, actuals = helper_actuals(
+            helper, actuals = resolve_helper_actuals(
                 analysis, routine, node, allow_omitted_optional=True
             )
             if helper is None:
@@ -292,7 +300,7 @@ def _exposed(
                     reads |= _reads(analysis, routine, actual) - defined
                     if (
                         kind_of(actual) != "Name"
-                        or helper_of(analysis, routine, actual) is None
+                        or find_helper_of(analysis, routine, actual) is None
                     ):
                         # A dynamic callback may capture any original local;
                         # a later coherent native fallback cannot reconstruct
@@ -317,7 +325,7 @@ def _exposed(
         elif kind == "If_Construct":
             body: list[Base] = []
             branches: list[set[str]] = []
-            for child in children_of(node):
+            for child in list_children(node):
                 if kind_of(child) in IF_PARTS:
                     if kind_of(child) != "If_Then_Stmt":
                         exposed, known = _exposed(analysis, routine, body)
@@ -331,7 +339,7 @@ def _exposed(
             # What one branch sets is set after the IF only where one of the
             # branches always runs and each of them sets it.
             if any(
-                kind_of(child) == "Else_Stmt" for child in children_of(node)
+                kind_of(child) == "Else_Stmt" for child in list_children(node)
             ):
                 defined |= set.intersection(*branches)
         else:

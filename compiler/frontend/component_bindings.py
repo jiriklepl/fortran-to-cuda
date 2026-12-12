@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Iterator
 from copy import copy
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, NamedTuple, overload
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base
@@ -28,7 +28,11 @@ from compiler.frontend.source_scopes import (
     Scope,
     evaluate_kinds,
 )
-from compiler.frontend.syntax import children_of, declared_type, kind_of
+from compiler.frontend.syntax import (
+    kind_of,
+    list_children,
+    read_intrinsic_type_spec,
+)
 from compiler.ir import CompilationError, SourceLocation
 from compiler.ir.integers import fits_integer
 from compiler.ir.kinds import DEFAULT_KIND, DOUBLE_KIND
@@ -39,16 +43,17 @@ if TYPE_CHECKING:
 __all__ = [
     "ComponentAccess",
     "ComponentSchema",
-    "array_components",
-    "component_access",
-    "declaring",
-    "declaring_type",
-    "member_of",
-    "references",
+    "Member",
+    "find_component_access",
+    "find_declaring_schema",
+    "find_declaring_type",
+    "find_member",
+    "find_references",
+    "find_source_scope",
+    "list_array_components",
     "register_associates",
     "register_types",
     "resolve_binding",
-    "source_scope_for",
 ]
 
 # The types and kinds of the components that have fixed storage in an object.
@@ -59,52 +64,113 @@ _FIELD_TYPES = NUMERIC_TYPES | {
 }
 
 # How deep the objects that are components of an object are looked into for
-# arrays, and the highest rank of a component.
+# arrays.
 _NESTED_OBJECTS = 4
+
+# The highest rank of a component.
 _COMPONENT_RANK = 4
 
 # The attributes with which the storage of a variable may change behind the
-# statements that name it, and those with which an object is not one fixed place
-# for the statements that name it.
+# statements that name it.
 _UNSTEADY = frozenset({"volatile", "asynchronous"})
+
+# The attributes with which an object is not one fixed place for the statements
+# that name it.
 _UNCERTAIN = _UNSTEADY | {"pointer", "allocatable", "optional"}
 
-# The declared type of an object of derived type, as a binding has it.
+# The declared type of an object of derived type, as a binding has it:
+# ``type(name)`` or ``class(name)``.
 _DERIVED = re.compile(r"(type|class)\s*\(\s*([a-z][a-z0-9_]*)\s*\)")
 
 
 @dataclass(frozen=True)
 class ComponentAccess:
+    """
+    What a component reference accesses.
+
+    For ``a%b%c(i)``, where ``a`` is a scalar object: the binding of ``c``
+    under the name ``a%b%c``, the binding of ``a``, the path ``("b", "c")``
+    and the index ``i``.
+    """
+
+    # The component that the reference names.
     binding: Binding = field(compare=False, repr=False)
+
+    # The object, or the array of objects, that holds the component.
+    # It is ``binding`` itself for a variable that is no component and for a
+    # list that is named whole (``table(i, j)%list``).
     root_binding: Binding = field(compare=False, repr=False)
+
+    # The reference as the source writes it.
     selector: Base = field(compare=False, repr=False)
+
+    # The names of the components from the object to the one accessed, in lower
+    # case.
     path: tuple[str, ...] = ()
+
+    # The subscripts of the reference.
+    # For a field of the elements of an array, ``objects(i)%vector(k)``, those
+    # of the field come first and those of the array follow: ``k``, ``i``.
+    # For ``objects(i)%vector`` a section over the whole vector comes first.
     indices: tuple[Base, ...] = field(default=(), compare=False, repr=False)
+
+
+class Member(NamedTuple):
+    """A component of a derived type, as the type declares it."""
+
+    # The type as the declaration writes it, in lower case, such as ``real``
+    # or ``type(t)``.
+    dtype: str
+
+    # The names of the attributes, in lower case.
+    flags: frozenset[str]
+
+    # The number of the dimensions the component is declared with.
+    rank: int
+
+    # The scope that defines the type that declares the component.
+    scope: Scope
 
 
 def register_types(scope: Scope, spec: Base | None) -> None:
     """
-    Retain schemas, including unsupported fields, without global rejection.
+    Register the derived types that a specification part defines in ``scope``.
+
+    Nothing is rejected here. A component of any type is kept, and a type
+    that cannot be used whole, one with type parameters or with a component
+    declared twice, is kept with the ``reason``.
+
+    For
+
+        type, extends(base) :: t
+            real :: w(3)
+        end type
+
+    ``scope.component_types["t"]`` has the member ``w`` and the parent
+    ``base``.
     """
     schemas: dict[str, ComponentSchema] = {}
-    for node in children_of(spec):
+    for node in list_children(spec):
         if kind_of(node) != "Derived_Type_Def":
             continue
+
         header = next(
             (
                 item
-                for item in children_of(node)
+                for item in list_children(node)
                 if kind_of(item) == "Derived_Type_Stmt"
             ),
             None,
         )
         if header is None:
             continue
+
         attributes, name, parameters = header.items
         name = str(name).lower()
-        flags = tuple(str(item).lower() for item in children_of(attributes))
+        flags = tuple(str(item).lower() for item in list_children(attributes))
         if "public" in flags or "private" in flags:
             scope.access.setdefault(name, "public" in flags)
+
         reason = (
             "parameterized derived types require a complete field-layout proof"
             if parameters is not None
@@ -118,19 +184,21 @@ def register_types(scope: Scope, spec: Base | None) -> None:
             ),
             None,
         )
+
         members: dict[str, Component]
         members, private = {}, False
-        for part in children_of(node):
+        for part in list_children(node):
             if kind_of(part) == "Private_Components_Stmt":
                 private = True
             if kind_of(part) != "Component_Part":
                 continue
-            for declaration in children_of(part):
+
+            for declaration in list_children(part):
                 if kind_of(declaration) == "Private_Components_Stmt":
                     private = True
                 elif kind_of(declaration) == "Data_Component_Def_Stmt":
                     dtype, attrs, entities = declaration.items
-                    for entity in children_of(entities):
+                    for entity in list_children(entities):
                         member = str(entity.items[0]).lower()
                         if member in members:
                             reason = (
@@ -138,8 +206,9 @@ def register_types(scope: Scope, spec: Base | None) -> None:
                                 + member
                             )
                         members[member] = Component(
-                            dtype, tuple(children_of(attrs)), entity
+                            dtype, tuple(list_children(attrs)), entity
                         )
+
         schemas[name] = ComponentSchema(
             name,
             scope,
@@ -152,17 +221,20 @@ def register_types(scope: Scope, spec: Base | None) -> None:
     scope.component_types = schemas
 
 
-def declaring(
+def find_declaring_schema(
     schema: ComponentSchema,
     member: str,
     resolve: Callable[[Scope, str], ComponentSchema | None],
 ) -> tuple[ComponentSchema, Component] | None:
     """
-    The type that declares a component of a type, the type itself or one it
-    extends, and the declaration.
+    Find the type that declares a component of a type, and the declaration.
 
-    ``resolve`` gives the type a name means in a scope. None where no type of
-    the line declares the component, or where one of them is not known whole.
+    It is ``schema`` itself or one it extends: for ``type, extends(base) :: t``
+    and a component that only ``base`` declares, it is ``base``.
+
+    ``resolve`` gives the type a name means in a scope. Returns None where no
+    type of the line declares the component, or where one of them is not known
+    whole.
     """
     seen: set[int] = set()
     current: ComponentSchema | None = schema
@@ -174,46 +246,64 @@ def declaring(
         seen.add(id(current.node))
         if member in current.members:
             return current, current.members[member]
+
         current = (
             resolve(current.scope, current.parent) if current.parent else None
         )
     return None
 
 
-def _derived(keyword: str, dtype: Base | str) -> str | None:
+def _read_derived_name(keyword: str, dtype: Base | str) -> str | None:
     """
-    The name of the derived type that ``type(name)`` or ``class(name)``
-    declares, for the keyword asked for.
+    Read the name of a derived type from ``type(name)`` or ``class(name)``.
+
+    ``keyword`` says which of the two is asked for. With ``"type"``,
+    ``type(t)`` gives ``t``, and ``class(t)`` gives None like any other type.
     """
     match = _DERIVED.fullmatch(str(dtype).lower())
     return match.group(2) if match and match.group(1) == keyword else None
 
 
-def _typename(dtype: Base | str) -> str | None:
-    return _derived("type", dtype)
+def _read_typename(dtype: Base | str) -> str | None:
+    return _read_derived_name("type", dtype)
 
 
-def _classname(dtype: Base | str) -> str | None:
-    return _derived("class", dtype)
+def _read_classname(dtype: Base | str) -> str | None:
+    return _read_derived_name("class", dtype)
 
 
-def array_components(
+def list_array_components(
     analysis: SourceEffects, scope: Scope, owner: Binding, consumer_scope: Scope
 ) -> list[Binding]:
     """
-    The arrays of numbers that a scalar object of derived type holds as
-    components, to any depth.
+    List the arrays of numbers that a scalar object of derived type holds.
+
+    They are its components, or components of the objects that are its
+    components, down to the depth ``_NESTED_OBJECTS``. For
+
+        type t
+            real :: w(3)
+            real, allocatable :: a(:)
+        end type
+        type(t) :: object
+
+    they are the bindings ``object%w`` and ``object%a``.
 
     Whoever is handed the object, or assigns it, may reach each of them: an
     allocatable array of its own, or one of fixed size inside the object or
     inside an object that is a component. Those behind a pointer or inside an
-    allocatable or array-valued component are not found this way.
+    allocatable or array-valued component are not found this way. An object
+    that is itself an array, a pointer, allocatable or optional has none.
+
+    ``scope`` is where the type of the object is looked up when the binding
+    names no declaring scope. ``consumer_scope`` is the scope that names the
+    object: a component that is private to another module is left out.
     """
     found: list[Binding] = []
 
     def visit(parent: Binding, defining: Scope, name: str, depth: int) -> None:
-        typename = _typename(parent.dtype) or (
-            _classname(parent.dtype) if not depth else None
+        typename = _read_typename(parent.dtype) or (
+            _read_classname(parent.dtype) if not depth else None
         )
         schema = (
             analysis.derived_types.resolve(defining, typename)
@@ -230,7 +320,7 @@ def array_components(
             seen.add(id(schema.node))
             for member in schema.members:
                 try:
-                    binding, inner = _field_binding(
+                    binding, inner = _bind_field(
                         analysis,
                         defining,
                         parent,
@@ -241,11 +331,13 @@ def array_components(
                     )
                 except CompilationError:
                     continue
+
                 binding.name = name + "%" + member
                 if binding.rank and binding.dtype in PLAIN_TYPES:
                     found.append(binding)
-                elif not binding.rank and _typename(binding.dtype):
+                elif not binding.rank and _read_typename(binding.dtype):
                     visit(binding, inner, binding.name, depth + 1)
+
             schema = (
                 analysis.derived_types.resolve(schema.scope, schema.parent)
                 if schema.parent
@@ -261,54 +353,63 @@ def array_components(
     return found
 
 
-def _declaration(
+def _find_declaration(
     analysis: SourceEffects, scope: Scope, typename: str | None, member: str
 ) -> tuple[ComponentSchema, Component] | None:
     """
-    The type that declares a component of the type a name means in a scope, and
-    the declaration; None if unknown.
+    Find the type that declares a component of the type that ``typename`` means
+    in ``scope``, and the declaration.
+
+    Returns None if the type or the component is unknown.
     """
     schema = (
         analysis.derived_types.resolve(scope, typename) if typename else None
     )
     return (
-        declaring(schema, member, analysis.derived_types.resolve)
+        find_declaring_schema(schema, member, analysis.derived_types.resolve)
         if schema is not None
         else None
     )
 
 
-def declaring_type(
+def find_declaring_type(
     analysis: SourceEffects, scope: Scope, dtype: Base | str, member: str
 ) -> str | None:
     """
-    The name of the type that declares a component of a derived type: the type
-    itself or one it extends.
+    Find the name of the type that declares a component of a derived type.
+
+    It is the type itself or one it extends. ``dtype`` is the type as a binding
+    has it, such as ``type(t)``, and ``scope`` is where its name is looked up.
+    Returns None where the sources do not say.
     """
-    found = _declaration(
-        analysis, scope, _typename(dtype) or _classname(dtype), member
+    found = _find_declaration(
+        analysis, scope, _read_typename(dtype) or _read_classname(dtype), member
     )
     return found[0].name if found is not None else None
 
 
-def member_of(
+def find_member(
     analysis: SourceEffects, scope: Scope, dtype: Base | str, member: str
-) -> tuple[str, frozenset[str], int, Scope] | None:
+) -> Member | None:
     """
-    A component of a derived type: its type, attributes and rank, and the scope
-    that defines the type.
+    Find a component of a derived type: its type, attributes and rank, and the
+    scope that defines the type.
 
-    None where the sources do not say. Unlike a binding, this is also there
-    for a pointer or an allocatable component. The rank is the number of the
-    dimensions it is declared with.
+    For ``type(t)`` and the component ``real, allocatable :: a(:, :, :)`` of
+    ``t``, the type is ``real``, the attributes are ``{"allocatable"}`` and the
+    rank is 3.
+
+    Returns None where the sources do not say. Unlike a binding, this is also
+    there for a pointer or an allocatable component.
     """
-    found = _declaration(
-        analysis, scope, _typename(dtype) or _classname(dtype), member
+    found = _find_declaration(
+        analysis, scope, _read_typename(dtype) or _read_classname(dtype), member
     )
     if found is None:
         return None
+
     schema, component = found
-    return (
+    return Member(
         str(component.dtype).lower(),
         component.flags,
         len(component.axes),
@@ -316,7 +417,7 @@ def member_of(
     )
 
 
-def _field_binding(
+def _bind_field(
     analysis: SourceEffects,
     scope: Scope,
     parent: Binding,
@@ -327,24 +428,34 @@ def _field_binding(
     allocated: bool = False,
 ) -> tuple[Binding, Scope]:
     """
-    The binding of a component of ``parent``, and the scope that defines its
-    type.
+    Build the binding of the component ``member`` of the object ``parent``.
+
+    Also returns the scope that defines the type that declares the component.
+    The binding has the resource of ``parent`` with ``%member`` after it, and
+    is named as ``node`` is written, in lower case.
 
     With ``allocated``, the component may be an allocatable array of numbers:
     an array of its own, with a descriptor in the object, that is there or
     not and has the bounds it was allocated with. Its binding says so like
     that of any allocatable array.
+
+    ``scope`` is where the type of ``parent`` is looked up, and
+    ``consumer_scope`` is the scope of the reference. Raises
+    ``CompilationError`` for a component that cannot be bound, such as one
+    that no type declares, one that is private to a module other than that of
+    ``consumer_scope``, or a pointer.
     """
-    typename = _typename(parent.dtype)
+    typename = _read_typename(parent.dtype)
     if (
         typename is None
         and analysis.element_fields
         and not parent.rank
         and not hasattr(parent, "component_object")
     ):
-        # A polymorphic dummy has the components of its declared type, whatever
-        # else its object holds.
-        typename = _classname(parent.dtype)
+        # A polymorphic dummy argument has the components of its declared type,
+        # whatever else its object holds.
+        typename = _read_classname(parent.dtype)
+
     schema = (
         analysis.derived_types.resolve(scope, typename) if typename else None
     )
@@ -353,19 +464,25 @@ def _field_binding(
             "source component type is unavailable or ambiguous: "
             + str(parent.dtype)
         )
+
     if schema.reason:
         raise CompilationError(schema.reason)
-    found = declaring(schema, member, analysis.derived_types.resolve)
+
+    found = find_declaring_schema(
+        schema, member, analysis.derived_types.resolve
+    )
     if found is None:
         raise CompilationError(
             "source component declaration is unavailable: " + member
         )
+
     schema, component = found
     flags = component.flags
     if schema.hides(component, consumer_scope):
         raise CompilationError(
             "source component is private in its defining module: " + member
         )
+
     deferred = (
         allocated
         and "allocatable" in flags
@@ -379,13 +496,15 @@ def _field_binding(
         raise CompilationError(
             "source component association or lifetime is uncertain: " + member
         )
-    base, width = _field_type(component.dtype, schema.scope, scope, member)
+
+    base, width = _read_field_type(component.dtype, schema.scope, scope, member)
     axes = component.axes
-    lowers = _fixed_lower_bounds(axes, schema.scope, deferred, member)
+    lowers = _read_fixed_lower_bounds(axes, schema.scope, deferred, member)
     if len(axes) > _COMPONENT_RANK or deferred and not axes:
         raise CompilationError(
             "source component rank exceeds supported layout: " + member
         )
+
     inherited = parent.attributes & {"save", "target", "contiguous", "intent"}
     binding = Binding(
         str(node).lower(),
@@ -403,12 +522,19 @@ def _field_binding(
     return binding, schema.scope
 
 
-def _field_type(
+def _read_field_type(
     dtype: Base, defining: Scope, scope: Scope, member: str
 ) -> tuple[str, int | None]:
     """
-    The type and kind of a component of fixed storage: a number or truth value,
-    or an object without a kind.
+    Read the type and kind of a component of fixed storage.
+
+    A number or truth value has both, such as ``("real", 8)`` for ``real(8)``.
+    An object has its type as it is written, in lower case, and no kind, such
+    as ``("type(t)", None)``. Any other component raises ``CompilationError``.
+
+    ``defining`` is the scope that defines the type that declares the
+    component, where the kind is evaluated. ``scope`` and ``member`` say in an
+    error which file and component it is about.
     """
     if kind_of(dtype) == "Intrinsic_Type_Spec":
         if str(dtype.items[0]).lower() not in PLAIN_TYPES | {
@@ -417,65 +543,80 @@ def _field_type(
             raise CompilationError(
                 "source component requires fixed numeric storage: " + member
             )
+
         try:
-            base, width = declared_type(
+            base, width = read_intrinsic_type_spec(
                 dtype, defining.kinds, SourceLocation(str(scope.path))
             )
         except CompilationError as error:
             raise CompilationError(
                 "source component kind is not fixed: " + member
             ) from error
+
         if (base, width) not in _FIELD_TYPES:
             raise CompilationError(
                 "unsupported source component numeric kind: " + member
             )
         return base, width
-    if _typename(dtype):
+
+    if _read_typename(dtype):
         return str(dtype).lower(), None
     raise CompilationError(
         "source component requires nonpolymorphic fixed storage: " + member
     )
 
 
-def _fixed_lower_bounds(
+def _read_fixed_lower_bounds(
     axes: tuple[Base, ...], defining: Scope, deferred: bool, member: str
 ) -> list[str]:
     """
-    The lower bounds of a component whose extents are constants, or with
-    ``deferred`` come with its allocation.
+    Read the lower bounds of a component whose extents are constants.
+
+    For ``w(0:3, 2)`` they are ``["0", "1"]``.
+
+    With ``deferred``, the extents may also come with the allocation of the
+    component, as in ``a(:)``: the lower bound of such an axis is given as
+    ``"1"``. Any other axis raises ``CompilationError``. ``defining`` is the
+    scope that evaluates the bounds.
     """
     lowers: list[str] = []
     for axis in axes:
         if deferred and kind_of(axis) == "Deferred_Shape_Spec":
             lowers.append("1")
             continue
+
         if kind_of(axis) != "Explicit_Shape_Spec":
             raise CompilationError(
                 "source component requires fixed explicit extents: " + member
             )
+
         lower, upper = axis.items
         try:
-            lo = 1 if lower is None else defining.constant(lower)
-            hi = defining.constant(upper)
+            lo = 1 if lower is None else defining.evaluate_constant(lower)
+            hi = defining.evaluate_constant(upper)
         except CompilationError as error:
             raise CompilationError(
                 "source component extents are not fixed: " + member
             ) from error
+
         if not fits_integer(lo) or not fits_integer(hi):
             raise CompilationError(
                 "source component bounds exceed supported INTEGER ABI: "
                 + member
             )
+
         lowers.append(str(lo))
     return lowers
 
 
-def _list(
+def _bind_list(
     analysis: SourceEffects, scope: Scope, element: Base, member: str
 ) -> Binding:
     """
-    ``table(i, j)%list``: the rank-one array of derived type that one element of
-    a table has for itself.
+    Build the binding of ``table(i, j)%list``: the rank-one array of derived
+    type that one element of a table has for itself.
+
+    ``element`` is ``table(i, j)`` and ``member`` is ``list``.
 
     A pointer associates the list with an array, or it is allocated for the
     element. It is an array of derived type like any other, and is bound
@@ -485,8 +626,8 @@ def _list(
     stay as they are while the list is used, and that nothing is written
     where another name may reach.
     """
-    table = analysis._binding(scope, element.items[0])
-    subscripts = tuple(children_of(element.items[1]))
+    table = analysis._find_binding(scope, element.items[0])
+    subscripts = tuple(list_children(element.items[1]))
     unsupported = CompilationError(
         "source component needs one element of a rank-one array of derived type: "
         + str(element)
@@ -503,29 +644,37 @@ def _list(
         )
     ):
         raise unsupported
+
     if table.attributes & (_UNSTEADY | {"pointer", "optional"}):
         raise CompilationError(
             "source component object association or lifetime is uncertain: "
             + table.root
         )
-    found = _declaration(
-        analysis, table.declaring_scope or scope, _typename(table.dtype), member
+
+    found = _find_declaration(
+        analysis,
+        table.declaring_scope or scope,
+        _read_typename(table.dtype),
+        member,
     )
     if found is None:
         raise unsupported
+
     schema, component = found
     flags, axes = component.flags, component.axes
     if (
         len(axes) != 1
         or not flags & {"pointer", "allocatable"}
         or flags & _UNSTEADY
-        or _typename(component.dtype) is None
+        or _read_typename(component.dtype) is None
     ):
         raise unsupported
+
     if schema.hides(component, scope):
         raise CompilationError(
             "source component is private in its defining module: " + member
         )
+
     selected = (
         "("
         + ", ".join(str(item).lower() for item in subscripts)
@@ -551,12 +700,12 @@ def _list(
     )
 
 
-def _element_field(
+def _read_element_field(
     analysis: SourceEffects, scope: Scope, node: Base
 ) -> ComponentAccess:
     """
-    ``objects(i)%field``: one numeric field of the elements of a rank-one array
-    of derived type.
+    Read what ``objects(i)%field`` accesses: one numeric field of the elements
+    of a rank-one array of derived type.
 
     The field of all elements is one array resource, ``objects%field``, with the
     shape and bounds of ``objects``. Its storage is strided through the array of
@@ -564,7 +713,7 @@ def _element_field(
     that is itself a vector of fixed size, ``objects(i)%vector`` or one element
     of it, ``objects(i)%vector(k)``, is an array of two axes: the vector's
     first, then that of ``objects``. The array of derived type may be the list
-    of one element of a table, ``table(i, j)%objects`` (see ``_list``).
+    of one element of a table, ``table(i, j)%objects`` (see ``_bind_list``).
     """
     *selector, reference, member = node.items
 
@@ -572,17 +721,24 @@ def _element_field(
     # one.
     selected: tuple[Base, ...] = ()
     if kind_of(member) == "Part_Ref":
-        member, selected = member.items[0], tuple(children_of(member.items[1]))
+        member, selected = (
+            member.items[0],
+            tuple(list_children(member.items[1])),
+        )
+
     root = (
-        _list(analysis, scope, selector[0], str(reference.items[0]).lower())
+        _bind_list(
+            analysis, scope, selector[0], str(reference.items[0]).lower()
+        )
         if selector
-        else analysis._binding(scope, reference.items[0])
+        else analysis._find_binding(scope, reference.items[0])
     )
     if root is None:
         raise CompilationError(
             "source component object is unresolved: " + str(reference.items[0])
         )
-    indices = tuple(children_of(reference.items[1]))
+
+    indices = tuple(list_children(reference.items[1]))
     if (
         root.rank != 1
         or len(indices) != 1
@@ -592,6 +748,7 @@ def _element_field(
             "source component needs one element of a rank-one array of derived type: "
             + str(node)
         )
+
     if (
         root.attributes & (_UNSTEADY | {"optional"})
         or "pointer" in root.attributes
@@ -601,7 +758,8 @@ def _element_field(
             "source component object association or lifetime is uncertain: "
             + root.root
         )
-    field_binding, field_scope = _field_binding(
+
+    field_binding, field_scope = _bind_field(
         analysis,
         root.declaring_scope or scope,
         root,
@@ -651,7 +809,9 @@ def _element_field(
     )
     binding.component_object = root
     if vector and not selected:
-        upper = field_scope.constant(field_binding.shape_nodes[0].items[1])
+        upper = field_scope.evaluate_constant(
+            field_binding.shape_nodes[0].items[1]
+        )
         selected = (
             Fortran2003.Subscript_Triplet(
                 f"{field_binding.lower_bounds[0]}:{upper}"
@@ -662,25 +822,28 @@ def _element_field(
     )
 
 
-def component_access(
+def find_component_access(
     analysis: SourceEffects, scope: Scope, node: Base
 ) -> ComponentAccess | None:
     """
-    What a component reference (a ``Data_Ref``) accesses; None for any other
-    node.
+    Find what a component reference accesses.
+
+    A component reference is a ``Data_Ref``, such as ``object%field``. Returns
+    None for any other node, and raises ``CompilationError`` for a component
+    reference that cannot be followed.
     """
     if kind_of(node) != "Data_Ref":
         return None
-    return _component_access(analysis, scope, node)
+    return _read_component_access(analysis, scope, node)
 
 
-def _component_access(
+def _read_component_access(
     analysis: SourceEffects, scope: Scope, node: Base
 ) -> ComponentAccess:
-    """What a ``Data_Ref`` accesses."""
+    """Read what a ``Data_Ref`` accesses."""
     parts = tuple(node.items)
     if analysis._native_metadata and parts and kind_of(parts[0]) == "Part_Ref":
-        return _native_element(analysis, scope, node)
+        return _read_native_element(analysis, scope, node)
 
     # Resident entries bind a field of every element as one array; other
     # consumers keep the boundary.
@@ -695,23 +858,28 @@ def _component_access(
             # ``table(i, j)%list``, named whole to ask for its size, where the
             # component is such a list.
             try:
-                whole = _list(analysis, scope, parts[0], str(parts[1]).lower())
+                whole = _bind_list(
+                    analysis, scope, parts[0], str(parts[1]).lower()
+                )
             except CompilationError:
                 whole = None
             if whole is not None:
                 return ComponentAccess(
                     whole, whole, node, (str(parts[1]).lower(),)
                 )
-        return _element_field(analysis, scope, node)
+        return _read_element_field(analysis, scope, node)
+
     if len(parts) < 2 or kind_of(parts[0]) != "Name":
         raise CompilationError(
             "source component needs one scalar variable object: " + str(node)
         )
-    root = analysis._binding(scope, parts[0])
+
+    root = analysis._find_binding(scope, parts[0])
     if root is None:
         raise CompilationError(
             "source component object is unresolved: " + str(parts[0])
         )
+
     if root.rank or root.attributes & _UNCERTAIN:
         raise CompilationError(
             "source component object association or lifetime is uncertain: "
@@ -736,11 +904,12 @@ def _component_access(
             raise CompilationError(
                 "array-valued derived component needs an explicit element mapping"
             )
+
         if kind_of(part) == "Name":
             member = str(part).lower()
         elif kind_of(part) == "Part_Ref" and index == len(parts) - 1:
             member = str(part.items[0]).lower()
-            indices = tuple(children_of(part.items[1]))
+            indices = tuple(list_children(part.items[1]))
         else:
             raise CompilationError(
                 "source component selector needs a fixed field path: "
@@ -749,7 +918,7 @@ def _component_access(
 
         # The last component may be an allocatable array, where entries bind
         # arrays by where they stand.
-        current, defining_scope = _field_binding(
+        current, defining_scope = _bind_field(
             analysis,
             defining_scope,
             current,
@@ -759,10 +928,12 @@ def _component_access(
             allocated=index == len(parts) - 1 and analysis.element_fields,
         )
         path.append(member)
+
     if indices and (not current.rank or len(indices) != current.rank):
         raise CompilationError(
             "source component subscript rank differs from its declaration"
         )
+
     current.name = "%".join(
         str(part.items[0] if kind_of(part) == "Part_Ref" else part).lower()
         for part in parts
@@ -776,12 +947,12 @@ def _component_access(
     )
 
 
-def _native_element(
+def _read_native_element(
     analysis: SourceEffects, scope: Scope, node: Base
 ) -> ComponentAccess:
     """
-    ``objects(i)%field``: one fixed scalar field of an element of an original
-    native array of derived type.
+    Read what ``objects(i)%field`` accesses: one fixed scalar field of an
+    element of an original native array of derived type.
 
     Such objects never become numerical GPU captures. A consumer must reserve
     their original storage range with the scoped runtime before native
@@ -797,8 +968,9 @@ def _native_element(
         raise CompilationError(
             "native metadata requires an array element and one fixed scalar field"
         )
+
     base, subscripts = parts[0].items
-    root = analysis._binding(scope, base)
+    root = analysis._find_binding(scope, base)
     if (
         root is None
         or not root.rank
@@ -809,7 +981,8 @@ def _native_element(
         raise CompilationError(
             "native metadata requires an original nonpolymorphic array descriptor"
         )
-    indices = tuple(children_of(subscripts))
+
+    indices = tuple(list_children(subscripts))
     if len(indices) != root.rank or any(
         kind_of(index) == "Subscript_Triplet" for index in indices
     ):
@@ -828,7 +1001,7 @@ def _native_element(
         element.lower_bound_nodes,
     ) = 0, (), (), ()
     member = str(parts[1]).lower()
-    binding, _ = _field_binding(
+    binding, _ = _bind_field(
         analysis,
         root.declaring_scope or scope,
         element,
@@ -840,6 +1013,7 @@ def _native_element(
         raise CompilationError(
             "native metadata field requires fixed scalar numeric storage"
         )
+
     binding.component_object = root
     binding.name = str(node).lower()
     return ComponentAccess(binding, root, node, (member,), indices)
@@ -848,21 +1022,33 @@ def _native_element(
 def resolve_binding(
     analysis: SourceEffects, scope: Scope, node: Base
 ) -> Binding | None:
-    access = component_access(analysis, scope, node)
+    """
+    Resolve a component reference to the binding of the component.
+
+    Returns None for a node that is no component reference.
+    """
+    access = find_component_access(analysis, scope, node)
     return access.binding if access is not None else None
 
 
 @overload
-def source_scope_for(
+def find_source_scope(
     analysis: SourceEffects, node: Base, default: Scope
 ) -> Scope: ...
 @overload
-def source_scope_for(
+def find_source_scope(
     analysis: SourceEffects, node: Base, default: None = None
 ) -> Scope | None: ...
-def source_scope_for(
+def find_source_scope(
     analysis: SourceEffects, node: Base, default: Scope | None = None
 ) -> Scope | None:
+    """
+    Find the scope that a node of a routine's execution part stands in.
+
+    It is the scope of the innermost BLOCK or ASSOCIATE construct around the
+    node, or that of the routine. Returns ``default`` for a node that
+    ``register_associates`` has not indexed.
+    """
     registered = analysis._source_scopes.get(id(node))
     return registered if registered is not None else default
 
@@ -878,14 +1064,15 @@ class _ConstructScopes:
 
     def visit(self, node: Base, scope: Scope, path: tuple[int, ...]) -> None:
         """
-        Index a tree that stands in a scope; ``path`` is where the tree is in
-        the routine's execution part.
+        Index a tree that stands in a scope.
+
+        ``path`` is where the tree is in the routine's execution part.
         """
         self.analysis._source_scopes[id(node)] = scope
         if kind_of(node) == "Block_Construct":
-            child = self.block(node, scope, path)
+            child = self.build_block_scope(node, scope, path)
             entered = False
-            for index, item in enumerate(children_of(node)):
+            for index, item in enumerate(list_children(node)):
                 if kind_of(item) == "Block_Stmt":
                     self.visit(item, scope, (*path, index))
                     entered = True
@@ -897,29 +1084,32 @@ class _ConstructScopes:
             header = next(
                 (
                     item
-                    for item in children_of(node)
+                    for item in list_children(node)
                     if kind_of(item) == "Associate_Stmt"
                 ),
                 None,
             )
             if header is None:
                 return
-            child = self.association(node, header, scope, path)
-            for index, item in enumerate(children_of(node)):
+
+            child = self.build_association_scope(node, header, scope, path)
+            for index, item in enumerate(list_children(node)):
                 # Selector expressions execute in the enclosing scope.
                 self.visit(
                     item, scope if item is header else child, (*path, index)
                 )
         else:
-            for index, child in enumerate(children_of(node)):
+            for index, child in enumerate(list_children(node)):
                 if isinstance(child, (Base, tuple, list)) or hasattr(
                     child, "content"
                 ):
                     self.visit(child, scope, (*path, index))
 
-    def block(self, node: Base, scope: Scope, path: tuple[int, ...]) -> Scope:
+    def build_block_scope(
+        self, node: Base, scope: Scope, path: tuple[int, ...]
+    ) -> Scope:
         """
-        The scope of a BLOCK construct, with what its specification part
+        Build the scope of a BLOCK construct, with what its specification part
         declares.
         """
         child = Scope(scope.module, scope.path, node, scope)
@@ -927,19 +1117,22 @@ class _ConstructScopes:
             self.routine.qualified + "$block:" + ".".join(map(str, path))
         )
         start = len(self.analysis.kind_expressions)
-        child.issues = self.analysis._specification(
+        child.issues = self.analysis._read_specification(
             child, qualified=child.qualified
         )
-        KindImports(self.analysis).into(child)
+        KindImports(self.analysis).import_into(child)
         evaluate_kinds(self.analysis.kind_expressions[start:])
         return child
 
-    def association(
+    def build_association_scope(
         self, node: Base, header: Base, scope: Scope, path: tuple[int, ...]
     ) -> Scope:
         """
-        The scope of an ASSOCIATE construct, whose aliases are bound to what
-        they stand for.
+        Build the scope of an ASSOCIATE construct, whose aliases are bound to
+        what they stand for.
+
+        In ``associate (w => object%width)`` the alias ``w`` is bound to the
+        component ``object%width``.
 
         Where a selector is not a scalar variable that can be followed, no
         alias is bound. Inside the construct each then resolves to nothing, so
@@ -951,14 +1144,15 @@ class _ConstructScopes:
             self.routine.qualified + "$associate:" + ".".join(map(str, path))
         )
         try:
-            for association in children_of(header.items[1]):
+            for association in list_children(header.items[1]):
                 alias, _, selector = association.items
                 alias = str(alias).lower()
-                binding = self.selected(scope, selector)
+                binding = self.resolve_selector(scope, selector)
                 if alias in child.bindings:
                     raise CompilationError(
                         "duplicate source ASSOCIATE alias: " + alias
                     )
+
                 projected = copy(binding)
                 projected.name = alias
                 child.bindings[alias] = projected
@@ -966,27 +1160,33 @@ class _ConstructScopes:
             child.bindings = {}
             child.hidden = {
                 str(association.items[0]).lower()
-                for association in children_of(header.items[1])
+                for association in list_children(header.items[1])
             }
         return child
 
-    def selected(self, scope: Scope, selector: Base) -> Binding:
-        """The scalar variable that the selector of an association is."""
+    def resolve_selector(self, scope: Scope, selector: Base) -> Binding:
+        """
+        Resolve the selector of an association to the scalar variable it is.
+
+        Raises ``CompilationError`` for any other selector.
+        """
         if kind_of(selector) == "Name":
-            binding = self.analysis._binding(scope, selector)
+            binding = self.analysis._find_binding(scope, selector)
             if binding is None:
                 raise CompilationError(
                     "source ASSOCIATE selector is unresolved"
                 )
+
             access = ComponentAccess(
                 binding, getattr(binding, "component_object", binding), selector
             )
         elif kind_of(selector) == "Data_Ref":
-            access = _component_access(self.analysis, scope, selector)
+            access = _read_component_access(self.analysis, scope, selector)
         else:
             raise CompilationError(
                 "source ASSOCIATE requires an original scalar variable selector"
             )
+
         binding = access.binding
         if access.indices or binding.rank or binding.attributes & _UNCERTAIN:
             raise CompilationError(
@@ -997,8 +1197,10 @@ class _ConstructScopes:
 
 def register_associates(analysis: SourceEffects, routine: Routine) -> None:
     """
-    Index lexical scopes; an ASSOCIATE with a selector that is not a plain
-    scalar variable gets none.
+    Index the scopes of the BLOCK and ASSOCIATE constructs of a routine.
+
+    The aliases of an ASSOCIATE with a selector that is not a plain scalar
+    variable are bound to nothing.
     """
     if routine.execution is not None:
         _ConstructScopes(analysis, routine).visit(
@@ -1006,35 +1208,45 @@ def register_associates(analysis: SourceEffects, routine: Routine) -> None:
         )
 
 
-def references(
+def find_references(
     analysis: SourceEffects, scope: Scope, node: Base | None
 ) -> Iterator[tuple[Binding, Base]]:
     """
-    Yield whole resolved references; field names are never variable names. An
-    absent node has none.
+    Yield each variable that a tree references, with the node that references
+    it.
+
+    A reference is yielded whole: ``a%b(i)`` yields the binding of the
+    component ``a%b`` and then that of ``i``, since field names are never
+    variable names. A name that means no variable yields nothing, and an absent
+    node has no references. A component reference that cannot be followed
+    raises ``CompilationError``.
     """
     if node is None:
         return
-    scope = source_scope_for(analysis, node, scope)
+
+    scope = find_source_scope(analysis, node, scope)
     kind = kind_of(node)
     if kind == "Data_Ref":
-        access = _component_access(analysis, scope, node)
+        access = _read_component_access(analysis, scope, node)
         yield access.binding, node
         for index in access.indices:
-            yield from references(analysis, scope, index)
+            yield from find_references(analysis, scope, index)
         return
+
     if kind in {"Name", "Part_Ref"}:
         base = node.items[0] if kind == "Part_Ref" else node
-        binding = analysis._binding(scope, base)
+        binding = analysis._find_binding(scope, base)
         if binding is not None:
             yield binding, node
         if kind == "Part_Ref":
-            for index in children_of(node.items[1]):
-                yield from references(analysis, scope, index)
+            for index in list_children(node.items[1]):
+                yield from find_references(analysis, scope, index)
         return
+
     if kind == "Actual_Arg_Spec":
-        yield from references(analysis, scope, node.items[1])
+        yield from find_references(analysis, scope, node.items[1])
         return
-    for child in children_of(node):
+
+    for child in list_children(node):
         if isinstance(child, (Base, tuple, list)) or hasattr(child, "content"):
-            yield from references(analysis, scope, child)
+            yield from find_references(analysis, scope, child)

@@ -43,10 +43,10 @@ from compiler.resident.reductions import (
     lower_iteration_sums,
     lower_reductions,
     lower_scattered_sums,
-    original_marker,
-    switch,
+    write_original_marker,
+    write_switch,
 )
-from compiler.resident.specialize import integer_parameters, specialize
+from compiler.resident.specialize import collect_integer_parameters, specialize
 from compiler.resident.storage import (
     addressable_arrays,
     keep_automatic_arrays,
@@ -55,10 +55,10 @@ from compiler.resident.storage import (
 from compiler.scopes.reach import closure, inverse
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
-    compiling_pool,
     export_resident_entries,
     host_statement_id,
-    reached_procedures,
+    list_reached_procedures,
+    make_compiling_pool,
 )
 from compiler.scopes.resident_splice import (
     bound_fields,
@@ -214,8 +214,8 @@ class Selection:
     it is, for code the activation condition makes unreachable. ``reach``
     names procedures that are selected with all that the selection reaches
     by calls where its entries run (see
-    ``resident_entries.reached_procedures``), so that the selection need not
-    name it. In the procedures
+    ``resident_entries.list_reached_procedures``), so that the selection need
+    not name it. In the procedures
     ``reorder_sums`` names, a sum of reals may be summed in parts, in an
     order of the compiler's, as if an OpenMP ``reduction`` clause said so: its
     last bits can differ from the host's (see ``compiler.resident.reductions``).
@@ -855,7 +855,7 @@ def _original_spans(
     they name its marker.
     """
     lines = sources.texts[record["source"]].splitlines()
-    marker = original_marker(record["tag"])
+    marker = write_original_marker(record["tag"])
     return [
         item
         for item in items
@@ -1025,7 +1025,7 @@ def rewrite_sources(
     out optional arguments.
     """
     selected = selection.selected
-    constants = integer_parameters(sources.texts.values())
+    constants = collect_integer_parameters(sources.texts.values())
     integers = integer_variables(sources.texts.values())
 
     # Calls are replaced first, so that assumed conditions also fold what the
@@ -1314,7 +1314,7 @@ def prepare(
     # The nests of the array assignments that stay on the host, by the identity
     # of the assignment's record.
     host_nests: dict[int, list[dict[str, Any]]] = {}
-    with compiling_pool(jobs) or nullcontext() as pool:
+    with make_compiling_pool(jobs) or nullcontext() as pool:
         package = _compile(
             selected, extracted, directory, host_threads=host_threads, pool=pool
         )
@@ -1469,7 +1469,7 @@ def _with_reached(
         ),
     )
     sources = _configured(roots, directory / REACH, fortran=fortran, jobs=jobs)
-    reached = reached_procedures(
+    reached = list_reached_procedures(
         list(sources.files.values()), roots.selection.selected.patterns
     )
     return replace(
@@ -1572,13 +1572,14 @@ def _final_texts(
         if not record.get("compiled"):
             # Its original nest runs instead, after the device values are
             # published.
-            if texts[record["source"]].count(switch(record["tag"])) != 1:
+            if texts[record["source"]].count(write_switch(record["tag"])) != 1:
                 raise ValueError(
                     "Lost the switch of the rewritten reduction in "
                     + record["procedure"]
                 )
             texts[record["source"]] = texts[record["source"]].replace(
-                switch(record["tag"]), switch(record["tag"], compiled=False)
+                write_switch(record["tag"]),
+                write_switch(record["tag"], compiled=False),
             )
     added: dict[str, str] = {}
     if project.edit is not None:

@@ -17,10 +17,10 @@ from fparser.two.Fortran2003 import Call_Stmt, Name, Part_Ref
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
-from compiler.frontend.syntax import index_of, kind_of
+from compiler.frontend.syntax import find_index_of, kind_of
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import NUMERIC_TYPES, Parameter, resource_binding
-from compiler.scopes.regions import host_only
+from compiler.scopes.regions import is_host_only
 from compiler.scopes.resident_calls import callees
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_syntax import (
@@ -79,7 +79,7 @@ def fixed_elements(
     for node in nodes:
         for reference in walk(node, Part_Ref):
             binding = (
-                analysis._binding(routine.scope, reference.items[0])
+                analysis._find_binding(routine.scope, reference.items[0])
                 if kind_of(reference.items[0]) == "Name"
                 else None
             )
@@ -93,7 +93,11 @@ def fixed_elements(
                     kind_of(item) != "Name"
                     or (
                         str(item).lower() not in assigned
-                        and (scalar := analysis._binding(routine.scope, item))
+                        and (
+                            scalar := analysis._find_binding(
+                                routine.scope, item
+                            )
+                        )
                         is not None
                         and not scalar.rank
                         and scalar.dtype == "integer"
@@ -133,7 +137,8 @@ def fixed_elements(
                 seen.root
                 for node in nodes
                 for name in walk(node, Name)
-                if (seen := analysis._binding(routine.scope, name)) is not None
+                if (seen := analysis._find_binding(routine.scope, name))
+                is not None
             )
         return counted[root]
 
@@ -173,7 +178,7 @@ def as_values(
             name = texts.setdefault(
                 spelling_of(reference), f"{FIXED_NAME}{len(texts) + 1}"
             )
-            binding = analysis._binding(routine.scope, reference.items[0])
+            binding = analysis._find_binding(routine.scope, reference.items[0])
             edits.bind(
                 Binding(
                     name,
@@ -264,7 +269,9 @@ class DecidedBranches:
         return all(
             str(name).lower() not in self.assigned
             and not str(name).lower().startswith(FIXED_NAME)
-            and (binding := self.analysis._binding(self.routine.scope, name))
+            and (
+                binding := self.analysis._find_binding(self.routine.scope, name)
+            )
             is not None
             and not binding.rank
             for name in walk(condition, Name)
@@ -335,7 +342,7 @@ class DecidedBranches:
                 header = next(
                     item
                     for item in reversed(
-                        above.content[: index_of(above.content, below)]
+                        above.content[: find_index_of(above.content, below)]
                     )
                     if kind_of(item) in self._HEADERS
                 )
@@ -360,7 +367,7 @@ class DecidedBranches:
         headers: list[Base] = []
         for node in self.nodes:
             for statement in walk(node):
-                if kind_of(statement) in _HOST_ONLY and host_only(
+                if kind_of(statement) in _HOST_ONLY and is_host_only(
                     self.analysis, self.routine, statement
                 ):
                     header = self.around(statement, node)
@@ -441,7 +448,7 @@ def under_conditions(
         others = other_names(node)
         for name in walk(node, Name):
             binding = (
-                analysis._binding(routine.scope, name)
+                analysis._find_binding(routine.scope, name)
                 if id(name) not in others
                 else None
             )
@@ -488,7 +495,7 @@ def readable_scalar(
         # one: it is always there.
         return True
     name = parameter.resource.rsplit("::", 1)[-1]
-    binding = analysis._binding(routine.scope, name)
+    binding = analysis._find_binding(routine.scope, name)
     if binding is None or binding.root != parameter.resource:
         try:
             binding = resource_binding(analysis, routine, parameter.resource)

@@ -23,7 +23,7 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.analysis.semantics import expression_type
+from compiler.analysis.semantics import check_expression_type
 from compiler.frontend import lower_file
 from compiler.ir import (
     Assignment,
@@ -55,8 +55,8 @@ NOT_A_SUPPORTED_TYPE = Rejected(
     "only default INTEGER, LOGICAL, and REAL kinds 4 and 8 are supported"
 )
 
-# Raised by `KindScope.real_type`, which `convert_type_spec` uses for the kind
-# of a REAL.
+# Raised by `KindScope.resolve_real_type`, which `convert_type_spec` uses for
+# the kind of a REAL.
 NOT_A_REAL_KIND = Rejected(
     "unsupported REAL kind 16; supported kinds are 4 and 8"
 )
@@ -266,7 +266,7 @@ def find_first_assigned_value_type(function: FunctionIR) -> ScalarType:
     # If lowering no longer starts with the first element's assignment,
     # fail with the lowered entry to look at.
     assert isinstance(first, Assignment), format_ir(function)
-    return expression_type(first.value, first.location)
+    return check_expression_type(first.value, first.location)
 
 
 @dataclass(frozen=True)

@@ -693,13 +693,13 @@ def test_fast_fp_is_opt_in_across_cli_cmake_and_resident_build(tmp_path, monkeyp
 
     # CMake generation keeps strict FP by default and relaxes only when strict_fp=False.
     lib = (resident_build_cmake.ObjectLibrary("app", (tmp_path / "a.f90",)),)
-    default_cmake = resident_build_cmake.cmake_lists("app", lib, ())
+    default_cmake = resident_build_cmake.write_cmake_lists("app", lib, ())
     assert "-ffp-contract=off" in default_cmake
     assert "--fmad=false" in default_cmake
     assert "--prec-div=true" in default_cmake
     assert "--prec-sqrt=true" in default_cmake
 
-    fast_cmake = resident_build_cmake.cmake_lists("app", lib, (), strict_fp=False)
+    fast_cmake = resident_build_cmake.write_cmake_lists("app", lib, (), strict_fp=False)
     assert "-ffp-contract=off" not in fast_cmake
     assert "--fmad=false" not in fast_cmake
     assert "--fmad=true" in fast_cmake

@@ -14,7 +14,7 @@ from typing import NamedTuple, TypedDict, cast
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import SourceEffects
-from compiler.frontend.syntax import children_of, kind_of
+from compiler.frontend.syntax import kind_of, list_children
 
 
 class BoundProcedures(TypedDict):
@@ -78,7 +78,7 @@ class ExportFacts:
     )
 
     # By outermost procedure: the arrays of which it hands parts on
-    # (``parts.handed_parts``).
+    # (``parts.find_handed_parts``).
     handed_parts: dict[str, set[str]] = field(default_factory=dict)
 
     # By procedure: its calls and references in the order of its statements
@@ -142,7 +142,7 @@ def _bound_procedures(analysis: SourceEffects) -> BoundProcedures:
                     ).update(
                         str(item).lower()
                         for item in (
-                            children_of(names)
+                            list_children(names)
                             if kind_of(names) != "Name"
                             else (names,)
                         )

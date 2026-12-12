@@ -19,19 +19,21 @@ def _divides(expression: Expr) -> bool:
     )
 
 
-def _differences(ranges: Iterable[tuple[Expr, Expr]]) -> list[Affine] | None:
+def _compute_differences(
+    ranges: Iterable[tuple[Expr, Expr]],
+) -> list[Affine] | None:
     """
-    ``upper - lower`` for each range ``(lower, upper)``; None where a bound is
-    not affine.
+    Compute ``upper - lower`` for each range ``(lower, upper)``.
 
-    A bound that divides is not taken as affine, even where it divides two
-    constants.
+    Returns None where a bound is not affine. A bound that divides is not taken
+    as affine, even where it divides two constants.
     """
     result: list[Affine] = []
     for lower, upper in ranges:
         high, low = free_affine(upper), free_affine(lower)
         if high is None or low is None or _divides(upper) or _divides(lower):
             return None
+
         result.append(high.add(low.scale(-1)))
     return result
 
@@ -40,19 +42,18 @@ def must_overlap(
     first: Box, second: Box, nonempty: Iterable[tuple[Expr, Expr]] = ()
 ) -> bool:
     """
-    Whether the boxes ``first`` and ``second`` of one array share an element
-    whatever their bounds are.
+    Tell whether two boxes of one array share an element whatever their bounds.
 
     ``nonempty`` lists ``(lower, upper)`` ranges known to hold a value, as the
     loops of a nest that runs do; they are what relates the symbols in the
     bounds to each other. The answer is True as well when it cannot be
     decided because a bound is not an affine integer expression.
     """
-    facts = _differences(nonempty)
+    facts = _compute_differences(nonempty)
 
     # Two boxes share an element where, along each dimension, each starts before
     # the other ends.
-    wanted = _differences(
+    wanted = _compute_differences(
         pair
         for dimension in range(len(first.lower))
         for pair in (
@@ -60,8 +61,10 @@ def must_overlap(
             (second.lower[dimension], first.upper[dimension]),
         )
     )
+
     if facts is None or wanted is None:
         return True
+
     names = sorted(
         {name for item in (*facts, *wanted) for name, _ in item.terms}
     )

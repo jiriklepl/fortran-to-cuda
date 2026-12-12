@@ -51,7 +51,12 @@ from typing import NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import ancestors, kind_of, part_of, statement_of
+from compiler.frontend.syntax import (
+    find_part,
+    find_statement_of,
+    kind_of,
+    walk_ancestors,
+)
 from compiler.resident.editing import (
     Code,
     Edit,
@@ -169,7 +174,7 @@ def _content(node: Base) -> list[Base]:
 
 
 def _goes(node: Base, gone: Mapping[int, Base]) -> bool:
-    return any(id(part) in gone for part in (node, *ancestors(node)))
+    return any(id(part) in gone for part in (node, *walk_ancestors(node)))
 
 
 def _whole(node: Base, gone: dict[int, Base], lines: Sequence[str]) -> None:
@@ -238,7 +243,7 @@ def _left(gone: Mapping[int, Base], execution: Base) -> None:
         ):
             continue
         name = str(item).lower()
-        statement = statement_of(item)
+        statement = find_statement_of(item)
 
         # A statement that stays may count with the variable, stand in a loop
         # that does, or assign it.
@@ -253,7 +258,7 @@ def _left(gone: Mapping[int, Base], execution: Base) -> None:
         )
         inside = any(
             kind_of(part) == LOOP and Loop(part).variable == name
-            for part in ancestors(
+            for part in walk_ancestors(
                 statement.parent
                 if kind_of(statement) == "Nonlabel_Do_Stmt"
                 else statement
@@ -296,7 +301,7 @@ class _Array:
         for item in walk(execution):
             if kind_of(item) != "Name" or str(item).lower() != name:
                 continue
-            statement = statement_of(item)
+            statement = find_statement_of(item)
             kind = kind_of(statement)
             if kind in {"Allocate_Stmt", "Deallocate_Stmt"}:
                 self._allocation(statement)
@@ -371,10 +376,10 @@ class _Array:
             for item in subscripts_of(reference)
         ):
             raise Unchanged("it is read by sections")
-        statement = statement_of(reference)
+        statement = find_statement_of(reference)
         if kind_of(statement) not in _READING:
             raise Unchanged(f"a {kind_of(statement)} names it")
-        for part in ancestors(reference):
+        for part in walk_ancestors(reference):
             if part is statement:
                 break
             if kind_of(part) in {"Function_Reference", "Structure_Constructor"}:
@@ -395,7 +400,7 @@ def _fold(
     and a record for each candidate.
     """
     own, dummies = declarations_of(scope.node), set(dummy_names(scope.node))
-    internal = part_of(scope.node, "Internal_Subprogram_Part")
+    internal = find_part(scope.node, "Internal_Subprogram_Part")
 
     # What the internal procedures name of this one's: not what they declare
     # themselves.

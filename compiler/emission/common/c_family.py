@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
-from compiler.analysis.semantics import expression_type
+from compiler.analysis.semantics import check_expression_type
 from compiler.emission.common.abi import AbiArgument, dimension_name
 from compiler.ir import (
     ArrayAccess,
@@ -20,9 +20,9 @@ from compiler.ir import (
     Size,
     Symbol,
     Unary,
-    referenced_symbols,
+    list_referenced_symbols,
 )
-from compiler.ir.integers import integer_literal, integer_text
+from compiler.ir.integers import parse_integer_literal, write_integer
 from compiler.ir.intrinsics import REAL_MATH
 
 if TYPE_CHECKING:
@@ -117,7 +117,7 @@ def _wide_literal(value: str) -> str:
     constructed IR: parentheses keep a surrounding unary minus from becoming C++
     decrement.
     """
-    number = integer_literal(value)
+    number = parse_integer_literal(value)
     return f"({number}LL)" if number < 0 else f"{number}LL"
 
 
@@ -150,7 +150,7 @@ def query_expression(expression: Expr) -> str:
     hold (``offload::Wide``).
     """
     if isinstance(expression, Literal):
-        return f"offload::Wide({integer_literal(expression.value)}LL)"
+        return f"offload::Wide({parse_integer_literal(expression.value)}LL)"
     if isinstance(expression, Reference):
         return f"offload::Wide({expression.symbol.cpp_name})"
     if isinstance(expression, Size):
@@ -247,8 +247,8 @@ def render_expression(
             )
         if expression.dtype is ScalarType.INTEGER:
             # Fortran integer literals are decimal even with leading zeros.
-            value = integer_literal(expression.value)
-            return integer_text(value)
+            value = parse_integer_literal(expression.value)
+            return write_integer(value)
 
         # The frontend normalizes literals; accepting Fortran exponent spelling
         # here also makes standalone construction of the public IR convenient.
@@ -324,8 +324,8 @@ def render_expression(
             )
         divide = (
             operator == "/"
-            and referenced_symbols(expression.right)
-            and expression_type(expression, None)
+            and list_referenced_symbols(expression.right)
+            and check_expression_type(expression, None)
             in {ScalarType.REAL, ScalarType.REAL32}
         )
         left = render_expression(expression.left, addressing=addressing)

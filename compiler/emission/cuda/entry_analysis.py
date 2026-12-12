@@ -26,12 +26,12 @@ from compiler.ir import (
     ScalarType,
     Symbol,
     block_writes,
-    referenced_symbols,
+    list_referenced_symbols,
 )
 from compiler.offload.analysis import (
     Unit,
-    _unit_footprints,
-    protected_scalar_inputs,
+    _build_unit,
+    find_protected_scalar_inputs,
 )
 from compiler.offload.sections import must_overlap
 from compiler.scopes.provenance import Provenance
@@ -236,18 +236,18 @@ class EntryAnalysis:
         invariants: dict[int, frozenset[Symbol]] = {}
         _collect_invariants(plan, function.parameters, invariants)
         units = {
-            region.id: _unit_footprints(region, invariants[region.id])
+            region.id: _build_unit(region, invariants[region.id])
             for region in plan.regions
         }
         protected = {
-            region.id: protected_scalar_inputs(
+            region.id: find_protected_scalar_inputs(
                 region, frozenset(function.parameters)
             )
             for region in plan.regions
         }
         protected_footprints = {
             region.id: any(
-                referenced_symbols(expression) & protected[region.id]
+                list_referenced_symbols(expression) & protected[region.id]
                 for footprint in units[region.id].footprints
                 for box in (*footprint.reads, *footprint.writes)
                 for expression in (*box.lower, *box.upper)
@@ -326,8 +326,8 @@ def _captures(
     """
     used = set(region_symbols(region))
     for loop in region.loops:
-        for expression in loop.header_expressions():
-            used.update(referenced_symbols(expression))
+        for expression in loop.list_header_expressions():
+            used.update(list_referenced_symbols(expression))
     return tuple(symbol for symbol in host_locals if symbol in used)
 
 

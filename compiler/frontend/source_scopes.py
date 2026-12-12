@@ -18,7 +18,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two.utils import Base
 
 from compiler.frontend.kinds import KindScope, KindValue
-from compiler.frontend.syntax import children_of, kind_of
+from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError, SourceLocation
 
 
@@ -41,7 +41,7 @@ class PartRecord(TypedDict):
 
 
 class BindingRecord(TypedDict):
-    """What ``Binding.public`` reports of a binding."""
+    """What ``Binding.make_record`` reports of a binding."""
 
     name: str
     resource: str
@@ -63,12 +63,27 @@ class BindingRecord(TypedDict):
     part: NotRequired[PartRecord]
 
 
+class BindingSignature(NamedTuple):
+    """The type, kind and rank of a binding, such as ``("real", 8, 0)``."""
+
+    dtype: str
+
+    # None where the kind is not known.
+    kind: int | None
+
+    rank: int
+
+
 @dataclass
 class Binding:
     name: str
     root: str
     dtype: str
+
+    # None where it is not known, as for a kind selector that cannot be
+    # evaluated.
     kind: int | None
+
     rank: int
     intent: str | None = None
     attributes: frozenset[str] = frozenset()
@@ -83,8 +98,8 @@ class Binding:
     # has none (``hasattr`` tells).
     component_object: Binding = field(init=False, repr=False, compare=False)
 
-    def signature(self) -> tuple[str, int | None, int]:
-        return self.dtype, self.kind, self.rank
+    def make_signature(self) -> BindingSignature:
+        return BindingSignature(self.dtype, self.kind, self.rank)
 
     @property
     def contiguous(self) -> bool:
@@ -104,7 +119,7 @@ class Binding:
             )
         )
 
-    def public(self) -> BindingRecord:
+    def make_record(self) -> BindingRecord:
         return {
             "name": self.name,
             "resource": self.root,
@@ -150,10 +165,21 @@ class Scope:
     # they name nothing, neither what the enclosing scopes call so nor a
     # procedure.
     hidden: set[str] = field(default_factory=lambda: set())
+
+    # The names that the USE statements list, each with its module and its name
+    # there: ``use flow, only: s => scale`` gives ``{"s": ("flow", "scale")}``.
     imports: dict[str, tuple[str, str]] = field(default_factory=lambda: {})
+
+    # The modules that are used without ONLY.
     wildcards: list[str] = field(default_factory=lambda: [])
+
+    # By such a module, the names that it does not bring as they are, because
+    # every USE of it without ONLY renames them.
     wildcard_exclusions: dict[str, set[str]] = field(default_factory=lambda: {})
+
+    # The names to which two USE statements give different meanings.
     ambiguous_imports: set[str] = field(default_factory=lambda: set())
+
     generics: dict[str, list[tuple[str, str]]] = field(
         default_factory=lambda: {}
     )
@@ -166,6 +192,7 @@ class Scope:
     # Lexical procedure bindings are distinct from module exports.
     # In particular, equal helper names in two CONTAINS owners must not collide.
     procedures: dict[str, str] = field(default_factory=lambda: {})
+
     intrinsic_procedures: dict[str, str] = field(default_factory=lambda: {})
     intrinsic_wildcards: set[str] = field(default_factory=lambda: set())
 
@@ -179,12 +206,15 @@ class Scope:
         default_factory=lambda: {}, repr=False, compare=False
     )
 
-    def constant(self, node: KindValue) -> int:
+    def evaluate_constant(self, node: KindValue) -> int:
         """
-        The value of an INTEGER constant expression of this scope; raises
-        ``CompilationError`` if it has none.
+        Evaluate an INTEGER constant expression of this scope.
+
+        Raises ``CompilationError`` if it has no value.
         """
-        return self.kinds.integer(node, SourceLocation(str(self.path)))
+        return self.kinds.evaluate_constant(
+            node, SourceLocation(str(self.path))
+        )
 
 
 @dataclass
@@ -210,13 +240,14 @@ class KindSelector(NamedTuple):
 
 def evaluate_kinds(declared: Iterable[KindSelector]) -> None:
     """
-    Give declarations the kinds their selectors have now; none where a selector
-    cannot be evaluated.
+    Give declarations the kinds their selectors have now.
+
+    A declaration whose selector cannot be evaluated gets None.
     """
     for binding, scope, selector in declared:
         # An unresolved kind cannot select a generic overload.
         try:
-            binding.kind = scope.constant(selector)
+            binding.kind = scope.evaluate_constant(selector)
         except CompilationError:
             # The initial local specification may have resolved a direct
             # intrinsic export before the complete module import graph
@@ -261,7 +292,7 @@ class Component:
             None,
         )
         return tuple(
-            children_of(
+            list_children(
                 self.entity.items[1]
                 if self.entity.items[1] is not None
                 else dimension
@@ -284,22 +315,25 @@ class ComponentSchema:
 
     def hides(self, component: Component, scope: Scope) -> bool:
         """
-        Whether a component of the type is private to the module that defines
-        the type, as a scope sees it.
+        Tell whether the type hides one of its components from a scope.
+
+        It does when the component, or the type as a whole, is private and the
+        scope is of another module than the one that defines the type.
         """
         return (
             self.private or "private" in component.flags
         ) and scope.module != self.scope.module
 
 
-def exported(scope: Scope, name: str) -> bool:
+def is_exported(scope: Scope, name: str) -> bool:
     """
-    Whether a module makes one of its names accessible to the scopes that use
-    it.
+    Tell whether a module makes one of its names accessible to the scopes that
+    use it.
     """
     name = name.lower()
     if name in scope.access:
         return scope.access[name]
+
     binding = scope.bindings.get(name)
     if binding and "private" in binding.attributes:
         return False
@@ -308,9 +342,17 @@ def exported(scope: Scope, name: str) -> bool:
     return scope.default_public
 
 
-def use_sources(scope: Scope, name: str) -> tuple[tuple[str, str], ...] | None:
+def list_use_sources(
+    scope: Scope, name: str
+) -> tuple[tuple[str, str], ...] | None:
     """
-    Visible USE candidates, including exclusions on unrestricted renames.
+    List where the USE statements of a scope may take a name from.
+
+    Each place is a module and the name there, such as ``("flow", "scale")``.
+    The one that a USE statement lists for the name comes first, then every
+    module used without ONLY that does not exclude the name: a USE without
+    ONLY that renames a name does not bring it as it is. Returns None where
+    the imports of the name are ambiguous.
 
     Repeated unrestricted imports intersect exclusions: another USE can
     make the original name visible again. Explicit ONLY imports remain
@@ -318,6 +360,7 @@ def use_sources(scope: Scope, name: str) -> tuple[tuple[str, str], ...] | None:
     """
     if name in scope.ambiguous_imports:
         return None
+
     choices = [scope.imports[name]] if name in scope.imports else []
     choices += [
         (module, name)
@@ -356,17 +399,19 @@ class Resolver[Found]:
             visit,
         )
 
-        # What the names of modules mean, kept from ``remember`` on, and the
-        # lookups that ended at a scope and name they were already looking
-        # through.
+        # What the names of modules mean, kept from ``remember`` on.
+        # None before that.
         self._kept: dict[tuple[int, str], Found | None] | None = None
+
+        # The number of lookups that ended at a scope and name they were already
+        # looking through.
         self._cycles = 0
 
     def remember(self) -> None:
         """
-        Keep, from here on, what the names of modules mean: the declarations of
-        the modules are complete.
+        Keep, from here on, what the names of modules mean.
 
+        It is called once the declarations of the modules are complete.
         What a name means in a procedure or a construct is not kept, since a
         consumer may give such a scope names for a while.
         """
@@ -379,24 +424,31 @@ class Resolver[Found]:
         active: tuple[tuple[int, str], ...] = (),
     ) -> Found | None:
         """
-        What a name, in lower case, means in a scope; None where it means
-        nothing or more than one thing.
+        Find what a name, in lower case, means in a scope.
+
+        Returns None where it means nothing or more than one thing. ``active``
+        holds the lookups that this one is part of, each a scope, by identity,
+        and a name.
         """
         if scope is None:
             return None
+
         key = id(scope), name
         if key in active:
             self._cycles += 1
             return None
+
         self.visit(len(active))
         if self._kept is None or self.modules.get(scope.module) is not scope:
             return self._resolve(scope, name, (*active, key))
+
         if key not in self._kept:
             cycles = self._cycles
             found = self._resolve(scope, name, (*active, key))
             if cycles != self._cycles:
                 # A lookup that met itself depends on where it started.
                 return found
+
             self._kept[key] = found
         return self._kept[key]
 
@@ -406,11 +458,14 @@ class Resolver[Found]:
         local = self.local(scope, name)
         if local is not None:
             return local
+
         if self.closed(scope, name):
             return None
-        sources = use_sources(scope, name)
+
+        sources = list_use_sources(scope, name)
         if sources is None:
             return None
+
         found: dict[Hashable, Found] = {}
         for module, remote in sources:
             owner = self.modules.get(module)
@@ -418,10 +473,12 @@ class Resolver[Found]:
                 # A name of a module that is not among the sources shadows what
                 # the scope around calls so.
                 return None
-            if not exported(owner, remote):
+
+            if not is_exported(owner, remote):
                 if scope.imports.get(name) == (module, remote):
                     return None
                 continue
+
             result = self.resolve(owner, remote, active)
             if result is not None:
                 found[self.identity(result)] = result
@@ -432,12 +489,12 @@ class Resolver[Found]:
         )
 
 
-def schemas(
+def make_schema_resolver(
     modules: Mapping[str, Scope],
     *,
     visit: Callable[[int], None] = lambda depth: None,
 ) -> Resolver[ComponentSchema]:
-    """A resolver of the names of derived types."""
+    """Make a resolver of the names of derived types."""
     return Resolver(
         modules,
         lambda scope, name: scope.component_types.get(name),

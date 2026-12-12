@@ -40,7 +40,7 @@ from .dependence import (
     prove_region,
     value_name,
 )
-from .effects import all_loops, array_effects, upward_reads
+from .effects import collect_array_effects, collect_upward_reads, walk_loops
 from .proof import ParallelizationError
 from .semantics import validate_block, validate_function
 
@@ -56,7 +56,7 @@ class ProofCache:
     """
 
     def __init__(self) -> None:
-        # Each key names its nest by identity, so the entry holds the nest: no
+        # Each key names its nest by identity, so its value holds the nest: no
         # other can take its identity.
         self._proofs: dict[
             tuple[object, ...],
@@ -75,12 +75,16 @@ class ProofCache:
         promises: Mapping[int, IndependentLoop] = NO_PROMISES,
     ) -> ParallelRegion:
         """
-        What ``prove_region`` answers, the region or the ParallelizationError it
-        raises, from an earlier answer to the same question where there is one.
+        Prove the nest as ``prove_region`` does, from an earlier answer if any.
+
+        Returns the region that ``prove_region`` returns, or raises the
+        ParallelizationError that it raises. The answer is the one given
+        earlier to the same question where there is one.
         """
         # Of the statements after the nest only the scalars of the nest that
         # they read matter.
-        live = upward_reads(later) & block_writes(Block((loop,)))
+        live = collect_upward_reads(later) & block_writes(Block((loop,)))
+
         key = (
             region_id,
             id(loop),
@@ -93,7 +97,7 @@ class ProofCache:
         known = self._proofs.get(key)
         answer: ParallelRegion | ParallelizationError
         if known is not None:
-            answer = known[1]
+            _nest, answer = known
         else:
             try:
                 answer = prove_region(
@@ -116,6 +120,7 @@ class ProofCache:
                 or answer.loops[0] is loop
             ):
                 self._proofs[key] = (loop, answer)
+
         if isinstance(answer, ParallelizationError):
             raise answer.with_traceback(None)
         return answer
@@ -128,11 +133,11 @@ def build_execution_plan(
     proofs: ProofCache | None = None,
 ) -> ExecutionPlan:
     """
-    The plan of the function: its host statements, and its loop nests as regions
-    proved independent.
+    Build the plan of the function.
 
-    ``proofs`` keeps the proofs for the next plan of a function that shares
-    nests with this one.
+    The plan holds the function's host statements, and its loop nests as
+    regions proved independent. ``proofs`` keeps the proofs for the next plan
+    of a function that shares nests with this one.
     """
     return _plan(function, options, proofs, distribute=False)[1]
 
@@ -144,12 +149,12 @@ def plan_function(
     proofs: ProofCache | None = None,
 ) -> tuple[FunctionIR, ExecutionPlan]:
     """
-    The function and its plan, where a loop nest that is no region as it stands
-    is split into loops that are.
+    Plan the function, splitting each loop nest that is no region as it stands.
 
-    A loop is split as ``distribution`` allows, and only where every loop it
-    becomes is a region: the function then has those loops in its place, so
-    that each step of the plan stands for a statement of the function.
+    Returns the function and its plan. A loop is split as ``distribution``
+    allows, and only where every loop it becomes is a region: the function
+    then has those loops in its place, so that each step of the plan stands
+    for a statement of the function.
     """
     return _plan(function, options, proofs, distribute=True)
 
@@ -161,7 +166,15 @@ def _plan(
     *,
     distribute: bool,
 ) -> tuple[FunctionIR, ExecutionPlan]:
+    """
+    Validate the function and build its plan.
+
+    With ``distribute``, a loop nest that is no region is split as
+    ``plan_function`` describes, and the function returned has the loops it
+    became.
+    """
     validate_function(function)
+
     proofs = proofs or ProofCache()
     injective = frozenset(name.lower() for name in options.injective_arrays)
     promises = {loop.first: loop for loop in options.independent_loops}
@@ -174,10 +187,12 @@ def _plan(
     next_region, next_snapshot = count(), count()
     reports: list[str] = []
 
-    def snapshot(symbol: Symbol) -> Affine:
+    def make_snapshot(symbol: Symbol) -> Affine:
         """
-        A parameter for the value that host code gives the symbol and that is
-        not affine in the others.
+        Make a new affine variable for a value of the symbol.
+
+        It stands for a value that host code gives the symbol and that is not
+        affine in the other variables.
         """
         return Affine.variable(f"h{next(next_snapshot)}_{symbol.id}")
 
@@ -188,8 +203,11 @@ def _plan(
         continuation: Block,
     ) -> tuple[ExecutionPlan, Block]:
         """
-        The plan of the block, and the block with the loops split that are
-        split; the block itself where none is.
+        Build the plan of the block.
+
+        Returns the plan, and the block with the loops split that are split;
+        the block itself where none is. ``continuation`` holds the statements
+        that run after the block.
         """
         environment, defined = dict(environment), set(defined)
         steps, host = (
@@ -200,7 +218,7 @@ def _plan(
 
         def flush_host() -> None:
             if host:
-                reads, writes = array_effects(Block(tuple(host)))
+                reads, writes = collect_array_effects(Block(tuple(host)))
                 steps.append(HostBlock(tuple(host), reads, writes))
                 host.clear()
 
@@ -213,12 +231,15 @@ def _plan(
                             statement.value, environment, {}
                         )
                         environment[symbol] = (
-                            value if value is not None else snapshot(symbol)
+                            value
+                            if value is not None
+                            else make_snapshot(symbol)
                         )
                     defined.add(symbol)
                 host.append(statement)
                 statements.append(statement)
                 continue
+
             flush_host()
             later = Block(
                 (*block.statements[index + 1 :], *continuation.statements)
@@ -230,7 +251,7 @@ def _plan(
                 else_plan, else_body = build(
                     statement.else_body, environment, defined, later
                 )
-                reads, writes = array_effects(Block((statement,)))
+                reads, writes = collect_array_effects(Block((statement,)))
                 steps.append(
                     ConditionalRegion(
                         statement.condition,
@@ -273,6 +294,7 @@ def _plan(
                     )
                     if split is None:
                         raise
+
                     plan, loops = split
                     steps.extend(plan.steps)
                     statements.extend(loops.statements)
@@ -281,6 +303,7 @@ def _plan(
                     statements.append(statement)
                 defined = validate_block(Block((statement,)), defined)
                 written = block_writes(Block((statement,)))
+
             for symbol in written:
                 environment.pop(symbol, None)
                 if (
@@ -288,7 +311,8 @@ def _plan(
                     and symbol.dtype is ScalarType.INTEGER
                     and not symbol.rank
                 ):
-                    environment[symbol] = snapshot(symbol)
+                    environment[symbol] = make_snapshot(symbol)
+
         flush_host()
         rewritten = (
             block
@@ -308,18 +332,22 @@ def _plan(
         later: Block,
     ) -> tuple[ExecutionPlan, Block] | None:
         """
-        The plan of the loops that the loop is split into, and those loops,
-        where each is a region.
+        Split the loop into loops that are regions.
+
+        Returns their plan and the loops. Returns None where ``distribution``
+        allows no split or one of the loops is no region.
         """
         loops = distribution(
             loop, environment, defined, later, injective=injective
         )
         if loops is None:
             return None
+
         try:
             plan, block = build(Block(loops), environment, defined, later)
         except ParallelizationError:
             return None
+
         count = len(block.statements)
         reports.append(
             f"distribution at {loop.location}: applied; {count} loop{'s' if count != 1 else ''}"
@@ -361,7 +389,7 @@ def format_plan(plan: ExecutionPlan) -> str:
                 f"region {step.id}: {len(step.loops)} mapped dimensions, parallel legality PROVEN"
             )
             lines.append(
-                f"  retained sequential loops: {len(tuple(all_loops(step.body)))}"
+                f"  retained sequential loops: {len(tuple(walk_loops(step.body)))}"
             )
             lines.append(
                 f"  dependence model: {'conservative' if step.report.conservative else 'exact'}"

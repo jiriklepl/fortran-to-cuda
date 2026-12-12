@@ -30,26 +30,34 @@ INTEGER_MAX = (1 << 31) - 1
 
 
 def fits_integer(value: int) -> bool:
-    """Whether a value is one of the default INTEGER's."""
+    """Tell whether a value is one of the default INTEGER's."""
     return INTEGER_MIN <= value <= INTEGER_MAX
 
 
-def integer_of(value: int) -> Literal:
-    """The default INTEGER literal of a value."""
+def make_integer(value: int) -> Literal:
+    """Make the default INTEGER literal of a value."""
     return Literal(str(value), ScalarType.INTEGER)
 
 
-def integer_text(value: int) -> str:
+def write_integer(value: int) -> str:
     """
-    A default INTEGER value as an expression of Fortran or C: the most negative
-    one has no literal.
+    Write a default INTEGER value as an expression of Fortran or C.
+
+    The most negative one has no literal: it is written
+    ``(-2147483647 - 1)``.
     """
     return f"(-{INTEGER_MAX} - 1)" if value == INTEGER_MIN else str(value)
 
 
-def _checked(
+def _check_integer(
     value: int, location: SourceLocation | None, *, literal: bool = False
 ) -> int:
+    """
+    Check that a value is one of the default INTEGER's, and return it.
+
+    ``literal`` tells whether the value is that of a literal or of a constant
+    expression, which the error says.
+    """
     if not INTEGER_MIN <= value <= INTEGER_MAX:
         reason = (
             "literal is out of range"
@@ -62,14 +70,18 @@ def _checked(
     return value
 
 
-def integer_literal(
+def parse_integer_literal(
     value: str,
     location: SourceLocation | None = None,
     *,
     source_token: bool = False,
 ) -> int:
     """
-    Validate decimal literals; source tokens are unsigned, before unary signs.
+    Parse the text of a decimal default INTEGER literal and check its value.
+
+    A source token (``source_token``) is unsigned: a sign in the source is a
+    unary operator around the literal. Text that is no decimal integer, a
+    signed source token and a value out of range raise ``CompilationError``.
     """
     try:
         result = int(value, 10)
@@ -77,17 +89,19 @@ def integer_literal(
         raise CompilationError(
             "invalid default INTEGER literal", location
         ) from error
+
     if source_token and result < 0:
         raise CompilationError(
             "default INTEGER source literal must be unsigned", location
         )
-    return _checked(result, location, literal=True)
+    return _check_integer(result, location, literal=True)
 
 
-def truncated_quotient(left: int, right: int) -> int:
+def truncate_quotient(left: int, right: int) -> int:
     """
-    The quotient of INTEGER division, which truncates toward zero where Python's
-    ``//`` rounds down.
+    Divide as INTEGER division does: truncate the quotient toward zero.
+
+    Python's ``//`` rounds down, so ``-7 // 2`` is -4 where this gives -3.
     """
     quotient = abs(left) // abs(right)
     return -quotient if (left < 0) != (right < 0) else quotient
@@ -103,7 +117,7 @@ class LinearTerms(NamedTuple):
     constant: int
 
 
-def _scaled(value: LinearTerms, factor: int) -> LinearTerms:
+def _scale(value: LinearTerms, factor: int) -> LinearTerms:
     return LinearTerms(
         {
             term: coefficient * factor
@@ -128,12 +142,15 @@ def _sum(left: LinearTerms, right: LinearTerms) -> LinearTerms:
     )
 
 
-def linear_terms(
+def collect_linear_terms(
     expression: Expr, leaf: Callable[[Expr], LinearTerms | None]
 ) -> LinearTerms | None:
     """
-    An INTEGER expression as linear terms, to compare and cancel; None where a
-    part of it has none.
+    Collect the linear terms of an INTEGER expression, to compare and cancel.
+
+    For ``2 * (i + 1) - i``, where ``leaf`` gives the constants and ``i`` as a
+    term, they are ``LinearTerms({i: 1}, 2)``. Returns None where a part of the
+    expression has none.
 
     Signs, sums, differences, products with a constant and quotients of
     constants combine the terms of their operands; ``leaf`` gives those of every
@@ -141,28 +158,33 @@ def linear_terms(
     reassociated.
     """
     if isinstance(expression, Unary) and expression.operator in {"+", "-"}:
-        operand = linear_terms(expression.operand, leaf)
+        operand = collect_linear_terms(expression.operand, leaf)
         return (
             None
             if operand is None
-            else _scaled(operand, -1 if expression.operator == "-" else 1)
+            else _scale(operand, -1 if expression.operator == "-" else 1)
         )
+
     if (
         isinstance(expression, Binary)
         and expression.operator in ARITHMETIC_OPERATORS
     ):
-        left = linear_terms(expression.left, leaf)
-        right = None if left is None else linear_terms(expression.right, leaf)
+        left = collect_linear_terms(expression.left, leaf)
+        right = (
+            None
+            if left is None
+            else collect_linear_terms(expression.right, leaf)
+        )
         if left is not None and right is not None:
             if expression.operator in {"+", "-"}:
                 return _sum(
                     left,
-                    _scaled(right, -1) if expression.operator == "-" else right,
+                    _scale(right, -1) if expression.operator == "-" else right,
                 )
             if expression.operator == "*" and not left.terms:
-                return _scaled(right, left.constant)
+                return _scale(right, left.constant)
             if expression.operator == "*" and not right.terms:
-                return _scaled(left, right.constant)
+                return _scale(left, right.constant)
             if (
                 expression.operator == "/"
                 and not left.terms
@@ -170,16 +192,21 @@ def linear_terms(
                 and right.constant
             ):
                 return LinearTerms(
-                    {}, truncated_quotient(left.constant, right.constant)
+                    {}, truncate_quotient(left.constant, right.constant)
                 )
     return leaf(expression)
 
 
-def constant_integer(
+def evaluate_integer(
     expression: Expr, location: SourceLocation | None = None
 ) -> int | None:
     """
     Evaluate integer constants and check every subtree, even beneath unknowns.
+
+    Returns the value of a constant INTEGER expression, and None for any other
+    expression. A constant that overflows the default INTEGER, a literal out
+    of its range and an INTEGER division by a constant zero raise
+    ``CompilationError`` at ``location``.
 
     The internal type flag distinguishes an unknown integer from a real operand:
     ``n / 0`` is invalid integer division, while ``real_value / 0`` is not an
@@ -189,7 +216,7 @@ def constant_integer(
     def visit(node: Expr) -> tuple[bool, int | None]:
         if isinstance(node, Literal):
             integer = node.dtype is ScalarType.INTEGER
-            return integer, integer_literal(
+            return integer, parse_integer_literal(
                 node.value, location
             ) if integer else None
         if isinstance(node, Reference):
@@ -206,7 +233,7 @@ def constant_integer(
                 return False, None
             if value is None:
                 return True, None
-            return True, _checked(
+            return True, _check_integer(
                 -value if node.operator == "-" else value, location
             )
         if isinstance(node, Binary):
@@ -223,8 +250,10 @@ def constant_integer(
                 raise CompilationError(
                     "default INTEGER division by zero", location
                 )
+
             if left is None or right is None:
                 return True, None
+
             if node.operator == "+":
                 value = left + right
             elif node.operator == "-":
@@ -232,8 +261,8 @@ def constant_integer(
             elif node.operator == "*":
                 value = left * right
             else:
-                value = truncated_quotient(left, right)
-            return True, _checked(value, location)
+                value = truncate_quotient(left, right)
+            return True, _check_integer(value, location)
         if isinstance(node, IntrinsicCall):
             arguments = [visit(argument)[1] for argument in node.arguments]
             integer = node.dtype is ScalarType.INTEGER
@@ -247,8 +276,10 @@ def constant_integer(
                 raise CompilationError(
                     "default INTEGER division by zero", location
                 )
+
             if not integer or any(value is None for value in arguments):
                 return integer, None
+
             arguments = [value for value in arguments if value is not None]
             if name == "abs" and len(arguments) == 1:
                 value = abs(arguments[0])
@@ -269,7 +300,7 @@ def constant_integer(
                 value = arguments[0]
             else:
                 return integer, None
-            return True, _checked(value, location)
+            return True, _check_integer(value, location)
         return False, None
 
     return visit(expression)[1]

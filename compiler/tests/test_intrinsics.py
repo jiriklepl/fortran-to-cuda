@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 from compiler.analysis import ParallelizationError, build_execution_plan
-from compiler.analysis.semantics import expression_type
+from compiler.analysis.semantics import check_expression_type
 from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
 from compiler.emission import read_common_header
@@ -136,15 +136,17 @@ def test_ir_validation_checks_conversion_kind_and_result_type():
     location = SourceLocation("intrinsics.f90", 10)
     args = (Literal("1", ScalarType.INTEGER), Literal("8", ScalarType.INTEGER))
     assert (
-        expression_type(IntrinsicCall("real", args, ScalarType.REAL), location)
+        check_expression_type(
+            IntrinsicCall("real", args, ScalarType.REAL), location
+        )
         is ScalarType.REAL
     )
     with pytest.raises(CompilationError, match="result type does not match"):
-        expression_type(
+        check_expression_type(
             IntrinsicCall("real", args, ScalarType.REAL32), location
         )
     with pytest.raises(CompilationError, match="unsupported INT result kind"):
-        expression_type(
+        check_expression_type(
             IntrinsicCall("int", args, ScalarType.INTEGER), location
         )
 
