@@ -1,4 +1,6 @@
-"""Host code that runs between entries, at run time: the native results, and no publication of every value.
+"""
+Host code that runs between entries, at run time: the native results, and no
+publication of every value.
 
 An entry that declines every call (its index values repeat) runs its
 statements on the host between entries that keep their arrays; a host
@@ -195,5 +197,6 @@ def test_host_code_between_entries_takes_what_it_touches(tmp_path, case):
     assert many == run("main-native", 12)[0]
     assert events(long, "launch") + events(long, "graph_kernel") > 0
     if case != "fields":
-        # Nothing is let go between the steps: the arrays keep their device storage.
+        # Nothing is let go between the steps: the arrays keep their device
+        # storage.
         assert events(short, "allocate") == events(long, "allocate")

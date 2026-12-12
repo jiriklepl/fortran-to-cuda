@@ -1,5 +1,8 @@
-"""A WHERE statement in a selected procedure is a loop nest like an array assignment, and a nest may set the
-scalars of the BLOCK construct it stands in: the device runs both."""
+"""
+A WHERE statement in a selected procedure is a loop nest like an array
+assignment, and a nest may set the scalars of the BLOCK construct it stands in:
+the device runs both.
+"""
 
 import os
 import subprocess
@@ -65,6 +68,7 @@ def test_a_where_statement_of_a_selected_procedure_is_a_nest(tmp_path):
         tmp_path / "prepared",
         fortran=required_fortran(),
     )
+
     # Both nests are entries, and no host statement takes an array.
     assert (result["selection"]["entries"], result["audit"]) == (1, [])
     assert result["selection"]["nests"] == 2
@@ -115,6 +119,7 @@ def test_a_where_statement_runs_on_the_device(tmp_path):
 
     output, trace = run("main", FORT_RUNTIME_TRACE="1")
     assert output == run("main-native")[0]
+
     # q comes back once, for the print after the stay.
     assert (
         sum(
@@ -154,7 +159,9 @@ def test_a_nest_that_sets_the_scalars_of_the_block_around_it_is_an_entry(
         tmp_path / "prepared",
         fortran=required_fortran(),
     )
-    # The block's own scalars are private to the nest, as the procedure's own would be.
+
+    # The block's own scalars are private to the nest, as the procedure's own
+    # would be.
     assert (
         result["selection"]["entries"],
         result["selection"]["rejected"],

@@ -1,4 +1,7 @@
-"""An unproved region is a proof failure with its reason; invalid source is a semantic error."""
+"""
+An unproved region is a proof failure with its reason; invalid source is a
+semantic error.
+"""
 
 import pytest
 

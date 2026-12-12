@@ -1,5 +1,8 @@
-"""An OpenMP PARALLEL DO promises that the iterations of its loops are independent: the dependence proof takes the
-promise for the conflicts its model cannot decide, through subscripts it does not know, and for nothing else."""
+"""
+An OpenMP PARALLEL DO promises that the iterations of its loops are independent:
+the dependence proof takes the promise for the conflicts its model cannot
+decide, through subscripts it does not know, and for nothing else.
+"""
 
 import json
 from pathlib import Path
@@ -10,9 +13,10 @@ from compiler.resident.configure import procedures_without_openmp
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import required_fortran
 
-# The temperature of a list of solid cells: each cell takes the mean of its free neighbours (ELMM's
-# FillSolidTemperature). Which cells the list holds, and that no cell is the free neighbour of another, the
-# model cannot know.
+# The temperature of a list of solid cells: each cell takes the mean of its free
+# neighbours (ELMM's FillSolidTemperature).
+# Which cells the list holds, and that no cell is the free neighbour of another,
+# the model cannot know.
 FILL = """module solid
 implicit none
 integer, allocatable :: prtype(:,:,:)
@@ -91,8 +95,9 @@ def test_a_list_loop_runs_on_the_device_on_the_promise_of_its_directive(
 
 
 def test_the_promise_covers_what_a_pure_function_of_the_loop_reads(tmp_path):
-    # As ELMM's FillSolidTemperature asks ScalarSolid whether a neighbour is solid: the frontend inlines the
-    # function, whose statements stand on its own lines.
+    # As ELMM's FillSolidTemperature asks ScalarSolid whether a neighbour is
+    # solid: the frontend inlines the function, whose statements stand on its
+    # own lines.
     source = (
         fill()
         .replace("prtype(i-1,j,k) <= 0", ".not. solid(i-1,j,k)")
@@ -174,8 +179,9 @@ def test_a_conflict_between_exactly_modelled_accesses_keeps_the_loop_on_the_host
     )
 
 
-# Each row takes the element after each of its elements, through an index array: the rows may run at once, the
-# elements of one row one after another (the index array may well send one to the next).
+# Each row takes the element after each of its elements, through an index array:
+# the rows may run at once, the elements of one row one after another (the index
+# array may well send one to the next).
 ROWS = """module rows
 implicit none
 integer, allocatable :: chosen(:,:)
@@ -210,8 +216,9 @@ def test_the_promise_covers_the_loops_the_directive_covers(
     assert "independence: promised by the OpenMP directive" in plan
 
 
-# Two list loops: the second reads what the first wrote, at other cells. Each loop's promise speaks of its own
-# iterations, not of those of the two loops joined, where an iteration of the second would read a cell before an
+# Two list loops: the second reads what the first wrote, at other cells.
+# Each loop's promise speaks of its own iterations, not of those of the two
+# loops joined, where an iteration of the second would read a cell before an
 # iteration of the first wrote it.
 PAIR = """module pair
 implicit none
@@ -242,7 +249,8 @@ def test_promised_loops_are_not_joined_on_their_promises(tmp_path):
     assert plan.count("independence: promised by the OpenMP directive") == 2
 
 
-# The directive makes the scratch array each thread's own, which the entry's array is not: no promise is taken.
+# The directive makes the scratch array each thread's own, which the entry's
+# array is not: no promise is taken.
 SCRATCH = """module scratch
 implicit none
 integer, allocatable :: cells(:)
@@ -294,7 +302,8 @@ def test_a_call_in_the_loop_leaves_no_promise_for_what_its_callee_may_synchroniz
 
 
 def test_a_call_of_a_procedure_that_runs_no_openmp_keeps_the_promise(tmp_path):
-    # The same callee without its CRITICAL construct, reached through another procedure that holds none either.
+    # The same callee without its CRITICAL construct, reached through another
+    # procedure that holds none either.
     source = (
         fill()
         .replace(

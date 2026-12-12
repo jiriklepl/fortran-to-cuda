@@ -1,4 +1,6 @@
-"""The default INTEGER ABI has checked constants and unchanged runtime arithmetic."""
+"""
+The default INTEGER ABI has checked constants and unchanged runtime arithmetic.
+"""
 
 import shutil
 import subprocess

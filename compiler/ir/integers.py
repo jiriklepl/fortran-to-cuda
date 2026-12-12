@@ -1,4 +1,5 @@
-"""Checked constants for the compiler's default INTEGER (signed 32-bit) ABI.
+"""
+Checked constants for the compiler's default INTEGER (signed 32-bit) ABI.
 
 This models compile-time expressions only. Unknown runtime values stay unknown;
 no arithmetic is reassociated, widened, or replaced with wrapping arithmetic.
@@ -39,7 +40,10 @@ def integer_of(value: int) -> Literal:
 
 
 def integer_text(value: int) -> str:
-    """A default INTEGER value as an expression of Fortran or C: the most negative one has no literal."""
+    """
+    A default INTEGER value as an expression of Fortran or C: the most negative
+    one has no literal.
+    """
     return f"(-{INTEGER_MAX} - 1)" if value == INTEGER_MIN else str(value)
 
 
@@ -64,7 +68,9 @@ def integer_literal(
     *,
     source_token: bool = False,
 ) -> int:
-    """Validate decimal literals; source tokens are unsigned, before unary signs."""
+    """
+    Validate decimal literals; source tokens are unsigned, before unary signs.
+    """
     try:
         result = int(value, 10)
     except ValueError as error:
@@ -79,13 +85,19 @@ def integer_literal(
 
 
 def truncated_quotient(left: int, right: int) -> int:
-    """The quotient of INTEGER division, which truncates toward zero where Python's ``//`` rounds down."""
+    """
+    The quotient of INTEGER division, which truncates toward zero where Python's
+    ``//`` rounds down.
+    """
     quotient = abs(left) // abs(right)
     return -quotient if (left < 0) != (right < 0) else quotient
 
 
 class LinearTerms(NamedTuple):
-    """An INTEGER expression as a constant and integer multiples of terms, each a part whose value is not known."""
+    """
+    An INTEGER expression as a constant and integer multiples of terms, each a
+    part whose value is not known.
+    """
 
     terms: dict[Hashable, int]
     constant: int
@@ -119,10 +131,13 @@ def _sum(left: LinearTerms, right: LinearTerms) -> LinearTerms:
 def linear_terms(
     expression: Expr, leaf: Callable[[Expr], LinearTerms | None]
 ) -> LinearTerms | None:
-    """An INTEGER expression as linear terms, to compare and cancel; None where a part of it has none.
+    """
+    An INTEGER expression as linear terms, to compare and cancel; None where a
+    part of it has none.
 
-    Signs, sums, differences, products with a constant and quotients of constants combine the terms of their
-    operands; ``leaf`` gives those of every other part. This only reasons about values: nothing that runs is
+    Signs, sums, differences, products with a constant and quotients of
+    constants combine the terms of their operands; ``leaf`` gives those of every
+    other part. This only reasons about values: nothing that runs is
     reassociated.
     """
     if isinstance(expression, Unary) and expression.operator in {"+", "-"}:
@@ -163,7 +178,8 @@ def linear_terms(
 def constant_integer(
     expression: Expr, location: SourceLocation | None = None
 ) -> int | None:
-    """Evaluate integer constants and check every subtree, even beneath unknowns.
+    """
+    Evaluate integer constants and check every subtree, even beneath unknowns.
 
     The internal type flag distinguishes an unknown integer from a real operand:
     ``n / 0`` is invalid integer division, while ``real_value / 0`` is not an

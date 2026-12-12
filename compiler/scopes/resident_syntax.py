@@ -1,4 +1,6 @@
-"""What the export of resident entries asks of a parse tree, whatever the question is about.
+"""
+What the export of resident entries asks of a parse tree, whatever the question
+is about.
 
 The kinds of nodes and the sets of them that several modules name, and the
 readings of a loop, a reference or a list of statements that they share.
@@ -24,6 +26,7 @@ from compiler.frontend.syntax import kind_of, part_of, required_part
 DO_CONSTRUCT = "Block_Nonlabel_Do_Construct"
 DO_STATEMENT = "Nonlabel_Do_Stmt"
 SUBSCRIPTS = "Section_Subscript_List"
+
 # The intrinsic functions that ask about an array without reading a value of it.
 INQUIRIES = frozenset(
     {
@@ -40,18 +43,23 @@ INQUIRIES = frozenset(
         "is_contiguous",
     }
 )
-# The statements that open the parts of a construct whose own statements are host code.
+
+# The statements that open the parts of a construct whose own statements are
+# host code.
 CONSTRUCT_HEADERS = frozenset(
     {"If_Then_Stmt", "Else_If_Stmt", "Associate_Stmt", "Select_Case_Stmt"}
 )
+
 # The inquiry that says whether an array with the attribute exists.
 EXISTS = {
     "allocatable": "allocated",
     "pointer": "associated",
     "optional": "present",
 }
+
 # The attributes of an array that may not be there when it is named.
 ABSENT = frozenset(EXISTS)
+
 # The statements through which control leaves the statements around them.
 LEAVING = frozenset(
     {
@@ -64,11 +72,15 @@ LEAVING = frozenset(
         "Cycle_Stmt",
     }
 )
+
 # A declared derived type, with its name.
-# What names the procedure of a function reference: fparser reads one without arguments as a constructor of a type.
+# What names the procedure of a function reference: fparser reads one without
+# arguments as a constructor of a type.
 FUNCTION_NAMES = frozenset({"Name", "Type_Name"})
 DERIVED_TYPE = re.compile(r"(?:type|class)\s*\(\s*(\w+)\s*\)")
-# The constructs and statements under which a statement runs only where a condition holds.
+
+# The constructs and statements under which a statement runs only where a
+# condition holds.
 CONDITIONAL = frozenset(
     {
         "If_Construct",
@@ -81,6 +93,7 @@ CONDITIONAL = frozenset(
         "Select_Type_Construct",
     }
 )
+
 # What an expression of integer constants and scalars is made of.
 PLAIN = frozenset(
     {
@@ -96,12 +109,17 @@ PLAIN = frozenset(
         "NoneType",
     }
 )
-# A call that may reach a procedure of the sources that is not known, and one that names no known procedure.
+
+# A call that may reach a procedure of the sources that is not known, and one
+# that names no known procedure.
 OPAQUE = "$opaque"
 UNRESOLVED = "$unresolved"
+
 # The first part of the names that generated code gives to what it declares.
 GENERATED = "fort_"
-# The most characters a Fortran name may have, and those of a hash that stands for a longer one or names a record.
+
+# The most characters a Fortran name may have, and those of a hash that stands
+# for a longer one or names a record.
 NAME_LENGTH = 63
 ID_LENGTH = 16
 
@@ -112,17 +130,26 @@ def text_of(node: Base) -> str:
 
 
 def spelling_of(node: Base) -> str:
-    """A node as text in which neither case nor spaces tell two spellings of one expression apart."""
+    """
+    A node as text in which neither case nor spaces tell two spellings of one
+    expression apart.
+    """
     return text_of(node).lower().replace(" ", "")
 
 
 def short_id(text: str) -> str:
-    """The first characters of the hash of a text: an id that is stable while the text is."""
+    """
+    The first characters of the hash of a text: an id that is stable while the
+    text is.
+    """
     return sha256(text.encode()).hexdigest()[:ID_LENGTH]
 
 
 def module_alias(module: str, entity: str, resource: str) -> str:
-    """A name under which a block can use a variable of a module that has no name where the block stands."""
+    """
+    A name under which a block can use a variable of a module that has no name
+    where the block stands.
+    """
     alias = f"{GENERATED}{module}_{entity}"
     return (
         alias if len(alias) <= NAME_LENGTH else GENERATED + short_id(resource)
@@ -135,7 +162,10 @@ def do_statement(loop: Base) -> Base:
 
 
 def counted_loop(loop: Base) -> tuple[str | None, tuple[Base, ...]]:
-    """The variable and the bounds of a counted DO construct; (None, ()) for any other loop."""
+    """
+    The variable and the bounds of a counted DO construct; (None, ()) for any
+    other loop.
+    """
     statement = part_of(loop, DO_STATEMENT)
     control = statement.items[1] if statement is not None else None
     counted = (
@@ -155,7 +185,10 @@ def subscripts_of(reference: Base) -> tuple[Base, ...]:
 
 
 def other_names(node: Base) -> set[int]:
-    """The ids of the names in ``node`` that are components or argument keywords, not variables of the scope."""
+    """
+    The ids of the names in ``node`` that are components or argument keywords,
+    not variables of the scope.
+    """
     found: set[int] = set()
     for item in walk(node):
         kind = kind_of(item)
@@ -174,7 +207,9 @@ def other_names(node: Base) -> set[int]:
 def assigned_scalars(
     nodes: Iterable[Base], *, passed: bool = False
 ) -> set[str | None]:
-    """The names that statements may give a new value: assignment targets and DO variables.
+    """
+    The names that statements may give a new value: assignment targets and DO
+    variables.
 
     With ``passed``, also every name in the arguments of a CALL statement. A
     loop that counts nothing adds None.
@@ -196,8 +231,11 @@ def assigned_scalars(
 
 
 def allocation_shapes(node: Base) -> set[int]:
-    """The ids of what the ALLOCATE statements in ``node`` allocate, and of the arrays whose type and shape they
-    copy (``MOLD=``): no value of either is read."""
+    """
+    The ids of what the ALLOCATE statements in ``node`` allocate, and of the
+    arrays whose type and shape they copy (``MOLD=``): no value of either is
+    read.
+    """
     found: set[int] = set()
     for statement in walk(node, Allocate_Stmt):
         _, allocations, options = statement.items
@@ -222,7 +260,10 @@ def allocation_shapes(node: Base) -> set[int]:
 
 
 def inquired_arguments(node: Base) -> set[int]:
-    """The ids of the first arguments of the inquiry functions in ``node``: what is asked about, not read."""
+    """
+    The ids of the first arguments of the inquiry functions in ``node``: what is
+    asked about, not read.
+    """
     return {
         id(reference.items[1].items[0])
         for reference in walk(node, Intrinsic_Function_Reference)

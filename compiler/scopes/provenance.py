@@ -1,4 +1,6 @@
-"""Small compiler-owned identities for optional actual submission diagnostics."""
+"""
+Small compiler-owned identities for optional actual submission diagnostics.
+"""
 
 from __future__ import annotations
 

@@ -1,5 +1,8 @@
-"""A host statement whose calls come to entries keeps the values on the device where all it does with the arrays
-entries keep is read them, or hand them whole to procedures that see to their own."""
+"""
+A host statement whose calls come to entries keeps the values on the device
+where all it does with the arrays entries keep is read them, or hand them whole
+to procedures that see to their own.
+"""
 
 import os
 import subprocess
@@ -93,8 +96,9 @@ def _audit(tmp_path, **options):
 
 def test_a_function_referenced_without_arguments_is_a_call(tmp_path):
     audit = _audit(tmp_path)
-    # total's entry needs w on the device, and the statement writes w once it returns: no hand-over of w to the
-    # host covers that.
+
+    # total's entry needs w on the device, and the statement writes w once it
+    # returns: no hand-over of w to the host covers that.
     assert audit["flow::stage", "w(2) = total()"] == ("leave", ["w"])
 
 
@@ -102,6 +106,7 @@ def test_an_array_a_statement_only_reads_comes_back_before_its_calls_and_the_sta
     tmp_path,
 ):
     audit = _audit(tmp_path)
+
     # beta(k) is read for the argument before axpy runs; u and w are axpy's.
     assert audit["flow::stage", "CALL axpy(u, w, beta(k))"] == (
         "arrays",
@@ -111,6 +116,7 @@ def test_an_array_a_statement_only_reads_comes_back_before_its_calls_and_the_sta
 
 def test_an_array_that_host_code_behind_a_call_reads_ends_the_stay(tmp_path):
     audit = _audit(tmp_path, follow=False)
+
     # peek reads beta after its entry ran, where the call cannot see when.
     assert audit["flow::stage", "CALL peek(k)"][0] == "leave"
 
@@ -156,7 +162,8 @@ def test_the_values_a_statement_reads_before_its_calls_are_the_newest(tmp_path):
         assert result.returncode == 0, result.stderr[-4000:]
         return result.stdout
 
-    # grow changes beta on the device in every stage; the argument of the next call reads it on the host.
+    # grow changes beta on the device in every stage; the argument of the next
+    # call reads it on the host.
     assert run("main") == run("main-native")
 
 
@@ -201,8 +208,10 @@ def test_a_section_that_a_dummy_of_assumed_shape_takes_where_it_stands_is_the_pr
         fortran=required_fortran(),
     )
     audit = {item["text"]: item["access"] for item in prepared["audit"]}
-    # double's entry binds the part, or gives the values back first and runs its loop where it cannot: the
-    # stay goes on. triple's dummy of explicit shape may get a copy of the section, made from host memory.
+
+    # double's entry binds the part, or gives the values back first and runs its
+    # loop where it cannot: the stay goes on. triple's dummy of explicit shape
+    # may get a copy of the section, made from host memory.
     assert audit == {"CALL triple(line(2 : n - 1), n - 2)": "leave"}
 
 
@@ -273,8 +282,10 @@ def test_an_array_component_handed_whole_is_the_procedures(tmp_path):
         fortran=required_fortran(),
     )
     audit = {item["text"]: item["access"] for item in prepared["audit"]}
-    # A component of an object stands in memory as an array does: handed whole, or as a section that a dummy of
-    # assumed shape takes where it stands, it is double's, as a whole array would be.
+
+    # A component of an object stands in memory as an array does: handed whole,
+    # or as a section that a dummy of assumed shape takes where it stands, it is
+    # double's, as a whole array would be.
     assert audit == {"CALL triple(current % other(2 : n - 1), n - 2)": "leave"}
 
 

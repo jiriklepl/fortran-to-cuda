@@ -1,4 +1,6 @@
-"""Compile exported entries for the device, and settle which of them are used."""
+"""
+Compile exported entries for the device, and settle which of them are used.
+"""
 
 from __future__ import annotations
 
@@ -23,12 +25,17 @@ if TYPE_CHECKING:
 
     from compiler.driver.options import IndependentLoop
 
-# The threads of the host that an entry is compiled for unless the caller says how many.
+# The threads of the host that an entry is compiled for unless the caller says
+# how many.
 HOST_THREADS = 4
-# The level at which the entries are optimized, and the header that the sources of an entry share.
+
+# The level at which the entries are optimized, and the header that the sources
+# of an entry share.
 _OPT_LEVEL = 1
 _COMMON_HEADER = "runtime.hpp"
-# What the directory of an entry and that of the compiled entries are given besides sources.
+
+# What the directory of an entry and that of the compiled entries are given
+# besides sources.
 REPORT_FILE = "compiler-report.json"
 DEVICE_ENTRIES_FILE = "device-entries.json"
 
@@ -42,7 +49,8 @@ def compile_resident_entry(
     injective: tuple[str, ...] = (),
     independent: tuple[IndependentLoop, ...] = (),
 ) -> dict[str, Any]:
-    """Compile one entry for forced device placement and write its sources.
+    """
+    Compile one entry for forced device placement and write its sources.
 
     The directory receives the entry's sources, the common header they
     include and ``compiler-report.json``; the scoped runtime they include as
@@ -84,18 +92,24 @@ class _Job(NamedTuple):
     entry: str
     directory: Path
     host_threads: int
-    # The parameters of the arrays that the caller checks to be written at distinct elements.
+
+    # The parameters of the arrays that the caller checks to be written at
+    # distinct elements.
     injective: tuple[str, ...]
+
     # The loops whose OpenMP directive promised their iterations independent.
     independent: tuple[IndependentLoop, ...] = ()
 
 
-# What came of it: the report and None, or None and why the entry does not compile.
+# What came of it: the report and None, or None and why the entry does not
+# compile.
 _Outcome = tuple[dict[str, Any] | None, str | None]
 
 
 def _attempt(job: _Job) -> _Outcome:
-    """Compile one entry: its report and None, or None and why it does not compile."""
+    """
+    Compile one entry: its report and None, or None and why it does not compile.
+    """
     try:
         return compile_resident_entry(
             job.source,
@@ -110,7 +124,10 @@ def _attempt(job: _Job) -> _Outcome:
 
 
 def compiling_pool(jobs: int) -> ProcessPoolExecutor | None:
-    """A pool of ``jobs`` processes that compile entries, for ``compile_resident_entries``; None for one job."""
+    """
+    A pool of ``jobs`` processes that compile entries, for
+    ``compile_resident_entries``; None for one job.
+    """
     from concurrent.futures import ProcessPoolExecutor
     from multiprocessing import get_context
 
@@ -122,7 +139,9 @@ def compiling_pool(jobs: int) -> ProcessPoolExecutor | None:
 
 
 class _Attempts:
-    """Entries compiled ahead of the loop that decides which of them are used, by the processes of ``pool``.
+    """
+    Entries compiled ahead of the loop that decides which of them are used, by
+    the processes of ``pool``.
 
     Without a pool an entry is compiled when its result is asked for. With one,
     each entry that may be asked for is compiled as soon as it is known; the
@@ -171,7 +190,10 @@ class _Span(NamedTuple):
 
 
 class _Tried(NamedTuple):
-    """A span that did not compile as an entry but holds others: its rejection, and how it touches arrays."""
+    """
+    A span that did not compile as an entry but holds others: its rejection, and
+    how it touches arrays.
+    """
 
     rejection: Rejection
     host_code: HostCode | dict[str, Any]
@@ -184,7 +206,9 @@ class _Compiled:
     entries: list[CompiledEntry] = field(default_factory=list)
     rejected: list[Rejection] = field(default_factory=list)
     tried: dict[_Span, _Tried] = field(default_factory=dict)
-    # What the exports of nests one by one added to the export's rejections and host statements.
+
+    # What the exports of nests one by one added to the export's rejections and
+    # host statements.
     expanded_rejected: list[Rejection] = field(default_factory=list)
     expanded_host_statements: list[HostStatement] = field(default_factory=list)
 
@@ -192,7 +216,10 @@ class _Compiled:
 def _counts(
     item: Mapping[str, Any], opened: Collection[tuple[str, int, int]]
 ) -> bool:
-    """Whether a record is no alternative, or one of spans that all turned out not to be entries."""
+    """
+    Whether a record is no alternative, or one of spans that all turned out not
+    to be entries.
+    """
     return all(
         (item["procedure"], *span) in opened
         for span in item.get("alternative_of", ())
@@ -200,7 +227,10 @@ def _counts(
 
 
 def _job(region: Mapping[str, Any], directory: Path, host_threads: int) -> _Job:
-    """What compiling a region's entry takes; its sources go to a directory of ``directory`` of their own."""
+    """
+    What compiling a region's entry takes; its sources go to a directory of
+    ``directory`` of their own.
+    """
     from compiler.driver.options import IndependentLoop
 
     checked = {
@@ -231,7 +261,10 @@ def _job(region: Mapping[str, Any], directory: Path, host_threads: int) -> _Job:
 def _judge(
     report: dict[str, Any] | None, reason: str | None
 ) -> dict[str, Any] | None:
-    """Why an entry is not kept: it does not compile, or would leave a region on the host; None where it is kept."""
+    """
+    Why an entry is not kept: it does not compile, or would leave a region on
+    the host; None where it is kept.
+    """
     if report is None:
         return {"reason": reason}
     unavailable = [
@@ -254,7 +287,9 @@ def _compile_pending(
     expand: Callable[[dict[str, Any]], Mapping[str, Any]] | None,
     attempts: _Attempts,
 ) -> _Compiled:
-    """Compile the exported entries in their order, each unless a span it is an alternative of compiled.
+    """
+    Compile the exported entries in their order, each unless a span it is an
+    alternative of compiled.
 
     An entry that fails and holds others goes to ``tried`` for what was
     exported in its place, which is exported at that point (``expand``) for
@@ -294,12 +329,14 @@ def _compile_pending(
                 }
             )
         elif region.get("descends"):
-            # The host may run this loop; what its body holds was exported for this case.
+            # The host may run this loop; what its body holds was exported for
+            # this case.
             compiled.tried[key] = _Tried(
                 {**span, **failure}, region.get("host_code", {})
             )
         elif expand is not None and len(region["source_loop_spans"]) > 1:
-            # One nest may be all that stands in the way of the others: each is exported on its own.
+            # One nest may be all that stands in the way of the others: each is
+            # exported on its own.
             more = expand(region)
             compiled.tried[key] = _Tried(
                 {**span, **failure}, region.get("host_code", {})
@@ -341,7 +378,9 @@ def _why_inside(key: _Span, records: Iterable[Mapping[str, Any]]) -> list[str]:
 def _settle(
     extracted: Mapping[str, Any], compiled: _Compiled
 ) -> dict[str, Any]:
-    """The record of the compiled entries: which spans the host runs around entries, and what is rejected.
+    """
+    The record of the compiled entries: which spans the host runs around
+    entries, and what is rejected.
 
     A span is worth opening when an entry compiled somewhere inside it; one
     that is not is rejected as a whole, with why what it holds did not
@@ -408,7 +447,9 @@ def compile_resident_entries(
     expand: Callable[[dict[str, Any]], Mapping[str, Any]] | None = None,
     pool: ProcessPoolExecutor | None = None,
 ) -> dict[str, Any]:
-    """Compile every exported entry; keep those whose regions all run on the device.
+    """
+    Compile every exported entry; keep those whose regions all run on the
+    device.
 
     An entry that the compiler rejects, or that would leave a region on the
     host, joins the export's rejections with its source span, so the caller

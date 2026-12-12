@@ -1,4 +1,6 @@
-"""The scopes of the analysed sources: what their names are declared as, and what a name means in a scope.
+"""
+The scopes of the analysed sources: what their names are declared as, and what a
+name means in a scope.
 
 A scope is a module, a procedure, or a BLOCK or ASSOCIATE construct. A name
 means what the scope itself declares, else the one thing that the modules it
@@ -27,7 +29,10 @@ class _AxisRecord(TypedDict):
 
 
 class PartRecord(TypedDict):
-    """The part ``array(:, :, subscript)`` of an array: the array as the nests name it, and its resource."""
+    """
+    The part ``array(:, :, subscript)`` of an array: the array as the nests name
+    it, and its resource.
+    """
 
     array: str
     resource: str
@@ -47,10 +52,13 @@ class BindingRecord(TypedDict):
     attributes: list[str]
     lower_bounds: tuple[str, ...]
     shape: list[_AxisRecord]
-    # Of a field of the elements of an array of derived type that an entry binds: ``type%field``, and for
-    # the field of a list the resources of the arrays that the list may be.
+
+    # Of a field of the elements of an array of derived type that an entry
+    # binds: ``type%field``, and for the field of a list the resources of the
+    # arrays that the list may be.
     of: NotRequired[str]
     may_be: NotRequired[list[str]]
+
     # Of an array that stands for a part of another.
     part: NotRequired[PartRecord]
 
@@ -70,7 +78,9 @@ class Binding:
     declaring_scope: Scope | None = field(
         default=None, repr=False, compare=False
     )
-    # The object whose field a component binding is; a binding of no component has none (``hasattr`` tells).
+
+    # The object whose field a component binding is; a binding of no component
+    # has none (``hasattr`` tells).
     component_object: Binding = field(init=False, repr=False, compare=False)
 
     def signature(self) -> tuple[str, int | None, int]:
@@ -78,7 +88,9 @@ class Binding:
 
     @property
     def contiguous(self) -> bool:
-        """Whether the array's elements stand one after the other in memory, whatever is handed or associated.
+        """
+        Whether the array's elements stand one after the other in memory,
+        whatever is handed or associated.
 
         An allocatable array and one of explicit shape do; a pointer's target
         and an array of assumed shape may be a section with a stride.
@@ -133,8 +145,10 @@ class Scope:
     parent: Scope | None = None
     kinds: KindScope = field(default_factory=KindScope)
     bindings: dict[str, Binding] = field(default_factory=lambda: {})
-    # The aliases of an ASSOCIATE whose selectors are not followed: inside it they name nothing, neither what the
-    # enclosing scopes call so nor a procedure.
+
+    # The aliases of an ASSOCIATE whose selectors are not followed: inside it
+    # they name nothing, neither what the enclosing scopes call so nor a
+    # procedure.
     hidden: set[str] = field(default_factory=lambda: set())
     imports: dict[str, tuple[str, str]] = field(default_factory=lambda: {})
     wildcards: list[str] = field(default_factory=lambda: [])
@@ -148,20 +162,28 @@ class Scope:
     access: dict[str, bool] = field(default_factory=lambda: {})
     externals: set[str] = field(default_factory=lambda: set())
     procedure_arguments: set[str] = field(default_factory=lambda: set())
-    # Lexical procedure bindings are distinct from module exports. In
-    # particular, equal helper names in two CONTAINS owners must not collide.
+
+    # Lexical procedure bindings are distinct from module exports.
+    # In particular, equal helper names in two CONTAINS owners must not collide.
     procedures: dict[str, str] = field(default_factory=lambda: {})
     intrinsic_procedures: dict[str, str] = field(default_factory=lambda: {})
     intrinsic_wildcards: set[str] = field(default_factory=lambda: set())
-    # The procedure, BLOCK or ASSOCIATE a scope is, as ``module::procedure...``; a module's scope has none.
+
+    # The procedure, BLOCK or ASSOCIATE a scope is, as ``module::procedure...``;
+    # a module's scope has none.
     qualified: str = field(init=False, repr=False, compare=False)
-    # The derived types a scope defines, by name; set by ``component_bindings.register_types``.
+
+    # The derived types a scope defines, by name; set by
+    # ``component_bindings.register_types``.
     component_types: dict[str, ComponentSchema] = field(
         default_factory=lambda: {}, repr=False, compare=False
     )
 
     def constant(self, node: KindValue) -> int:
-        """The value of an INTEGER constant expression of this scope; raises ``CompilationError`` if it has none."""
+        """
+        The value of an INTEGER constant expression of this scope; raises
+        ``CompilationError`` if it has none.
+        """
         return self.kinds.integer(node, SourceLocation(str(self.path)))
 
 
@@ -176,7 +198,10 @@ class Routine:
 
 
 class KindSelector(NamedTuple):
-    """A declaration whose kind is evaluated once the constants its scope imports are known."""
+    """
+    A declaration whose kind is evaluated once the constants its scope imports
+    are known.
+    """
 
     binding: Binding
     scope: Scope
@@ -184,7 +209,10 @@ class KindSelector(NamedTuple):
 
 
 def evaluate_kinds(declared: Iterable[KindSelector]) -> None:
-    """Give declarations the kinds their selectors have now; none where a selector cannot be evaluated."""
+    """
+    Give declarations the kinds their selectors have now; none where a selector
+    cannot be evaluated.
+    """
     for binding, scope, selector in declared:
         # An unresolved kind cannot select a generic overload.
         try:
@@ -192,13 +220,17 @@ def evaluate_kinds(declared: Iterable[KindSelector]) -> None:
         except CompilationError:
             # The initial local specification may have resolved a direct
             # intrinsic export before the complete module import graph
-            # exposed a conflict. Never retain that provisional width.
+            # exposed a conflict.
+            # Never retain that provisional width.
             binding.kind = None
 
 
 @dataclass(frozen=True)
 class Component:
-    """A component declaration of a derived type: its type specification, its attributes and its entity."""
+    """
+    A component declaration of a derived type: its type specification, its
+    attributes and its entity.
+    """
 
     dtype: Base
     attributes: tuple[Base, ...]
@@ -206,14 +238,20 @@ class Component:
 
     @cached_property
     def flags(self) -> frozenset[str]:
-        """The names of the attributes, in lower case and without what one has in parentheses."""
+        """
+        The names of the attributes, in lower case and without what one has in
+        parentheses.
+        """
         return frozenset(
             str(item).split("(")[0].strip().lower() for item in self.attributes
         )
 
     @cached_property
     def axes(self) -> tuple[Base, ...]:
-        """The dimensions the entity is declared with: its own, else those of a DIMENSION attribute."""
+        """
+        The dimensions the entity is declared with: its own, else those of a
+        DIMENSION attribute.
+        """
         dimension = next(
             (
                 item.items[1]
@@ -239,18 +277,26 @@ class ComponentSchema:
     members: dict[str, Component] = field(compare=False, repr=False)
     private: bool = False
     reason: str | None = None
-    # The type this one extends: its components come first in an object, and are named like the type's own.
+
+    # The type this one extends: its components come first in an object, and are
+    # named like the type's own.
     parent: str | None = None
 
     def hides(self, component: Component, scope: Scope) -> bool:
-        """Whether a component of the type is private to the module that defines the type, as a scope sees it."""
+        """
+        Whether a component of the type is private to the module that defines
+        the type, as a scope sees it.
+        """
         return (
             self.private or "private" in component.flags
         ) and scope.module != self.scope.module
 
 
 def exported(scope: Scope, name: str) -> bool:
-    """Whether a module makes one of its names accessible to the scopes that use it."""
+    """
+    Whether a module makes one of its names accessible to the scopes that use
+    it.
+    """
     name = name.lower()
     if name in scope.access:
         return scope.access[name]
@@ -263,7 +309,8 @@ def exported(scope: Scope, name: str) -> bool:
 
 
 def use_sources(scope: Scope, name: str) -> tuple[tuple[str, str], ...] | None:
-    """Visible USE candidates, including exclusions on unrestricted renames.
+    """
+    Visible USE candidates, including exclusions on unrestricted renames.
 
     Repeated unrestricted imports intersect exclusions: another USE can
     make the original name visible again. Explicit ONLY imports remain
@@ -281,7 +328,8 @@ def use_sources(scope: Scope, name: str) -> tuple[tuple[str, str], ...] | None:
 
 
 class Resolver[Found]:
-    """Finds what a name means in a scope, for one kind of thing that names mean.
+    """
+    Finds what a name means in a scope, for one kind of thing that names mean.
 
     ``local`` gives what a scope itself declares under a name. Where it has
     nothing and ``closed`` tells that the scope gives the name another
@@ -307,13 +355,17 @@ class Resolver[Found]:
             closed,
             visit,
         )
-        # What the names of modules mean, kept from ``remember`` on, and the lookups that ended at a scope and
-        # name they were already looking through.
+
+        # What the names of modules mean, kept from ``remember`` on, and the
+        # lookups that ended at a scope and name they were already looking
+        # through.
         self._kept: dict[tuple[int, str], Found | None] | None = None
         self._cycles = 0
 
     def remember(self) -> None:
-        """Keep, from here on, what the names of modules mean: the declarations of the modules are complete.
+        """
+        Keep, from here on, what the names of modules mean: the declarations of
+        the modules are complete.
 
         What a name means in a procedure or a construct is not kept, since a
         consumer may give such a scope names for a while.
@@ -326,7 +378,10 @@ class Resolver[Found]:
         name: str,
         active: tuple[tuple[int, str], ...] = (),
     ) -> Found | None:
-        """What a name, in lower case, means in a scope; None where it means nothing or more than one thing."""
+        """
+        What a name, in lower case, means in a scope; None where it means
+        nothing or more than one thing.
+        """
         if scope is None:
             return None
         key = id(scope), name
@@ -360,7 +415,8 @@ class Resolver[Found]:
         for module, remote in sources:
             owner = self.modules.get(module)
             if owner is None:
-                # A name of a module that is not among the sources shadows what the scope around calls so.
+                # A name of a module that is not among the sources shadows what
+                # the scope around calls so.
                 return None
             if not exported(owner, remote):
                 if scope.imports.get(name) == (module, remote):

@@ -1,4 +1,6 @@
-"""Integer expressions of the source as sums of whole multiples of their parts, to compare bounds and subscripts.
+"""
+Integer expressions of the source as sums of whole multiples of their parts, to
+compare bounds and subscripts.
 
 A part is a name, the least or the greatest of several forms (``min``,
 ``max``), or any other expression that is no sum, difference or multiple: it
@@ -21,12 +23,16 @@ from compiler.resident.procedures import names_in, normalized
 
 # How deep the least and the greatest of forms are opened to compare two forms.
 _CHOICES_OPENED = 6
+
 # The texts of bounds whose strict forms are kept: a source's bounds repeat.
 _KEPT_FORMS = 1024
 
 
 class Form:
-    """An integer expression as a sum of whole multiples of its parts, and a constant."""
+    """
+    An integer expression as a sum of whole multiples of its parts, and a
+    constant.
+    """
 
     def __init__(
         self,
@@ -39,7 +45,9 @@ class Form:
             part: factor for part, factor in (terms or {}).items() if factor
         }
         self.constant = constant
-        # The names in each part, and what a part is the least or the greatest of.
+
+        # The names in each part, and what a part is the least or the greatest
+        # of.
         self.inside = {part: (inside or {})[part] for part in self.terms}
         self.choices = {
             part: choice
@@ -104,7 +112,10 @@ class Form:
 
 
 def _divides(part: str) -> bool:
-    """Whether a part's text divides outside parentheses: a factor before it would be a dividend."""
+    """
+    Whether a part's text divides outside parentheses: a factor before it would
+    be a dividend.
+    """
     depth = 0
     for character in part:
         depth += (character == "(") - (character == ")")
@@ -114,7 +125,10 @@ def _divides(part: str) -> bool:
 
 
 def choice(kind: str, forms: Sequence[Form]) -> Form:
-    """The least (``min``) or the greatest (``max``) of ``forms``, as a part of its own."""
+    """
+    The least (``min``) or the greatest (``max``) of ``forms``, as a part of its
+    own.
+    """
     part = kind + "(" + ",".join(sorted(form.text() for form in forms)) + ")"
     return Form(
         {part: 1},
@@ -125,7 +139,9 @@ def choice(kind: str, forms: Sequence[Form]) -> Form:
 
 
 def form_of(node: Base, strict: bool = False) -> Form:
-    """The form of an integer expression; with ``strict``, raises ``Unchanged`` where a part is no name.
+    """
+    The form of an integer expression; with ``strict``, raises ``Unchanged``
+    where a part is no name.
 
     A strict form takes an integer constant of any kind for its value.
     """
@@ -173,8 +189,12 @@ def form_of(node: Base, strict: bool = False) -> Form:
 
 @lru_cache(maxsize=_KEPT_FORMS)
 def strict_form(text: str) -> Form | None:
-    """The strict form of an integer expression's text (see ``form_of``); None where it has none."""
-    parser()  # the expression classes exist once a parser has been created
+    """
+    The strict form of an integer expression's text (see ``form_of``); None
+    where it has none.
+    """
+    # The expression classes exist once a parser has been created.
+    parser()
     try:
         return form_of(Fortran2003.Expr(text), strict=True)
     except (NoMatchError, Unchanged):
@@ -182,7 +202,8 @@ def strict_form(text: str) -> Form | None:
 
 
 def never_above(low: Form, high: Form, depth: int = 0) -> bool:
-    """Whether ``low <= high`` whatever their parts are.
+    """
+    Whether ``low <= high`` whatever their parts are.
 
     The least of several forms is below what one of them is below, and above
     what all of them are above; the greatest the other way round.

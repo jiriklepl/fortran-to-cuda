@@ -1,4 +1,6 @@
-"""The procedures that selected procedures call, written in a form a loop nest can take in.
+"""
+The procedures that selected procedures call, written in a form a loop nest can
+take in.
 
 A loop nest that calls a procedure can only be an entry when the procedure's
 statements can be inlined into it: the same statements, in a form the device
@@ -61,8 +63,9 @@ they call; the selected procedures themselves keep their statements. What
 cannot be rewritten stays as it is, with the reason in its record.
 
 ``prepare_helpers`` follows the calls inside one source: a name is the
-procedure of the caller, of its hosts or of its module. ``prepare_helpers_across``
-follows them through the sources of a project as well, where a name reaches
+procedure of the caller, of its hosts or of its module.
+``prepare_helpers_across`` follows them through the sources of a project as
+well, where a name reaches
 the caller from the module that defines the procedure, through a USE
 statement of the caller, of its hosts or of its module, with a rename or
 without. A CALL statement that leaves out optional arguments of such a
@@ -149,20 +152,28 @@ from .specialize import Decider, Folder
 
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
 _INTEGER = re.compile(r"-?\d+")
+
 # Each rewrite takes one step per round; a procedure has few of them.
 _ROUNDS = 64
-# How the numbers are found in a text that the flags and counters of rewritten loops carry, and those of the
-# flags that say a RETURN was reached: a rewrite takes the number after the greatest.
+
+# How the numbers are found in a text that the flags and counters of rewritten
+# loops carry, and those of the flags that say a RETURN was reached: a rewrite
+# takes the number after the greatest.
 _LOOP_NAMES = re.compile(
     rf"(?i)\b(?:{Prefix.LOOP_GOES}|{Prefix.ITERATION_GOES}|{Prefix.LOOP_TRIP})(\d+)\b"
 )
 _LEFT_NAMES = re.compile(rf"(?i)\b{Prefix.RETURNED}(\d+)\b")
-# How much of the name of a procedure a version of it keeps: a name is no longer than 63 characters.
+
+# How much of the name of a procedure a version of it keeps: a name is no longer
+# than 63 characters.
 _BASE_LENGTH = 50
 
 
 class VersionRecord(TypedDict):
-    """A call that leaves out optional arguments: the ``version`` it calls now, or the ``reason`` it stays."""
+    """
+    A call that leaves out optional arguments: the ``version`` it calls now, or
+    the ``reason`` it stays.
+    """
 
     caller: str
     callee: str
@@ -173,7 +184,10 @@ class VersionRecord(TypedDict):
 
 
 class RewriteRecord(TypedDict):
-    """A rewrite of a procedure (``pointer``, ``cases``, ``associate``, ``left``, ``elements``, ``returns`` or ``loop``), or the ``reason`` it has none."""
+    """
+    A rewrite of a procedure (``pointer``, ``cases``, ``associate``, ``left``,
+    ``elements``, ``returns`` or ``loop``), or the ``reason`` it has none.
+    """
 
     procedure: str
     pointer: NotRequired[int]
@@ -190,7 +204,9 @@ HelperRecord = VersionRecord | RewriteRecord
 
 
 class _Literals(Decider):
-    """Decides conditions made of the logical constants that ``present`` became."""
+    """
+    Decides conditions made of the logical constants that ``present`` became.
+    """
 
     def atom(self, node: Base) -> bool | None:
         return (
@@ -201,8 +217,11 @@ class _Literals(Decider):
 
 
 def _optional_dummies(scope: Procedure) -> tuple[list[str], set[str]]:
-    """The dummies of a procedure, in order, and those of them that are OPTIONAL."""
+    """
+    The dummies of a procedure, in order, and those of them that are OPTIONAL.
+    """
     heading = heading_of(scope.node)
+
     # The procedure's name: the names of its dummies are of its class.
     own_name: Base = heading.items[1]
     dummies = (
@@ -226,7 +245,10 @@ def _optional_dummies(scope: Procedure) -> tuple[list[str], set[str]]:
 
 
 def _given(call: Base, dummies: Sequence[str]) -> set[str] | None:
-    """The dummies a call gives an actual argument to, or None for an association that is not plain."""
+    """
+    The dummies a call gives an actual argument to, or None for an association
+    that is not plain.
+    """
     arguments = (
         list(getattr(call.items[1], "items", ()))
         if call.items[1] is not None
@@ -252,7 +274,10 @@ def _copy(
     absent: frozenset[str],
     optional: set[str],
 ) -> list[str] | None:
-    """The text of the procedure as a version without ``absent``, called ``name``; None where that is not exact."""
+    """
+    The text of the procedure as a version without ``absent``, called ``name``;
+    None where that is not exact.
+    """
     _first, last = line_span(scope.node)
     heading = heading_of(scope.node)
     head_first, head_last = line_span(heading)
@@ -315,7 +340,9 @@ def _copy(
                     ],
                 )
             )
-    # The statements, with present() of each dummy the constant it is here, and what that decides folded away.
+
+    # The statements, with present() of each dummy the constant it is here, and
+    # what that decides folded away.
     execution = part_of(scope.node, "Execution_Part")
     rest = lines[covered:last]
     if execution is not None:
@@ -383,7 +410,10 @@ def _returns(node: Base) -> int:
 
 
 def _branches(construct: Base) -> tuple[list[tuple[Base, list[Base]]], Base]:
-    """The parts of an IF construct: (opening statement, body), and the END IF statement."""
+    """
+    The parts of an IF construct: (opening statement, body), and the END IF
+    statement.
+    """
     branches: list[tuple[Base, list[Base]]] = []
     end: Base | None = None
     for item in construct.content:
@@ -401,13 +431,16 @@ def _branches(construct: Base) -> tuple[list[tuple[Base, list[Base]]], Base]:
 def _return_edit(
     statements: Sequence[Base], lines: list[str]
 ) -> Edit | str | None:
-    """One edit that takes a RETURN out of a statement list that ends where the procedure does, or None.
+    """
+    One edit that takes a RETURN out of a statement list that ends where the
+    procedure does, or None.
 
     Returns the edit, or a string with the reason when a RETURN stands where
     it cannot be taken out.
     """
-    # A directive after the last statement goes with what precedes it: it may close a region that opened among
-    # the statements. Other comment lines there stay where they are.
+    # A directive after the last statement goes with what precedes it: it may
+    # close a region that opened among the statements.
+    # Other comment lines there stay where they are.
     closing = [
         item
         for item in statements[
@@ -516,7 +549,9 @@ def _return_edit(
 def _flagged(
     statements: Sequence[Base], lines: list[str], flag: str
 ) -> list[str] | None:
-    """The lines of ``statements`` with each RETURN setting ``flag``, and what may follow one guarded by it.
+    """
+    The lines of ``statements`` with each RETURN setting ``flag``, and what may
+    follow one guarded by it.
 
     None where a RETURN stands in a loop or in another construct than IF.
     """
@@ -571,14 +606,19 @@ _RELATION = {">=": 0, ".GE.": 0, ">": 1, ".GT.": 1, "==": 0, ".EQ.": 0}
 
 
 def _exits(nodes: Iterable[object]) -> list[Base]:
-    """The EXIT statements among ``nodes`` and inside them that leave the loop around them (see ``_leaving``)."""
+    """
+    The EXIT statements among ``nodes`` and inside them that leave the loop
+    around them (see ``_leaving``).
+    """
     return [leave for leave in _leaving(nodes) if kind_of(leave) == "Exit_Stmt"]
 
 
 def _trip_bound(
     statements: Sequence[Base], loop: Base, body: Sequence[Base]
 ) -> int | None:
-    """How many iterations a loop without control can make at most; None if that is not known.
+    """
+    How many iterations a loop without control can make at most; None if that is
+    not known.
 
     The loop counts: its body adds one to an INTEGER variable at the top
     level, the last statement before the loop that sets that variable sets it
@@ -657,7 +697,10 @@ def _trip_bound(
 
 
 def _cap(condition: Base, counter: str) -> int | None:
-    """The value of ``counter`` at which ``condition`` is surely true, or None: ``i >= 50``, ``i >= 50 .or. x > 1``."""
+    """
+    The value of ``counter`` at which ``condition`` is surely true, or None:
+    ``i >= 50``, ``i >= 50 .or. x > 1``.
+    """
     while kind_of(condition) == "Parenthesis":
         condition = condition.items[1]
     if (
@@ -684,7 +727,10 @@ def _cap(condition: Base, counter: str) -> int | None:
 
 
 class _Capped(NamedTuple):
-    """The edit that writes a loop without control as a counted loop, and the flag and the counter it uses."""
+    """
+    The edit that writes a loop without control as a counted loop, and the flag
+    and the counter it uses.
+    """
 
     edit: Edit
     flag: str
@@ -694,7 +740,10 @@ class _Capped(NamedTuple):
 def _counted_loop(
     statements: Sequence[Base], lines: Sequence[str], number: int
 ) -> _Capped | str | None:
-    """One edit that writes a loop without control, that counts its iterations up to a cap, as a counted loop."""
+    """
+    One edit that writes a loop without control, that counts its iterations up
+    to a cap, as a counted loop.
+    """
     for statement in statements:
         if kind_of(statement) not in {"If_Construct", LOOP}:
             continue
@@ -762,7 +811,9 @@ def _counted_loop(
                 inner.append(f"{indent}    if ({flag}) then\n")
                 open_guards += 1
         inner += [f"{indent}    end if\n"] * open_guards
-        # The first iteration always runs: written ahead of the loop, what it sets is set after the loop too.
+
+        # The first iteration always runs: written ahead of the loop, what it
+        # sets is set after the loop too.
         replacement = [f"{indent}{flag} = .true.\n", *inner]
         if trips > 1:
             replacement += [
@@ -796,7 +847,10 @@ _OPERATIONS = {
 def _at_element(
     value: object, arrays: Collection[str], subscripts: str
 ) -> object:
-    """An expression of whole arrays as the expression of their elements at ``subscripts``."""
+    """
+    An expression of whole arrays as the expression of their elements at
+    ``subscripts``.
+    """
     if isinstance(value, (tuple, list)):
         return type(value)(
             _at_element(part, arrays, subscripts) for part in value
@@ -826,7 +880,10 @@ _CONVERSIONS = frozenset(
 def _element_assignments(
     scope: Procedure, lines: Sequence[str], inside_loops: bool
 ) -> Edit | None:
-    """One edit that writes the assignment of a small array of rank two or more as those of its elements."""
+    """
+    One edit that writes the assignment of a small array of rank two or more as
+    those of its elements.
+    """
     execution = part_of(scope.node, "Execution_Part")
     if execution is None:
         return None
@@ -840,7 +897,10 @@ def _element_assignments(
     scalars = {name for name, item in declared.items() if item.bounds is None}
 
     def elemental(value: object, bounds: tuple[tuple[int, int], ...]) -> bool:
-        """Whether an expression gives each element from scalars and the elements at its own place."""
+        """
+        Whether an expression gives each element from scalars and the elements
+        at its own place.
+        """
         if isinstance(value, (tuple, list)):
             return all(elemental(part, bounds) for part in value)
         if not isinstance(value, Base):
@@ -863,11 +923,13 @@ def _element_assignments(
                 and len(arguments) == 2
                 and kind_of(arguments[1]) != "Actual_Arg_Spec"
             ):
-                # The kind converted to is a constant wherever it is declared: in a host or a module too.
+                # The kind converted to is a constant wherever it is declared:
+                # in a host or a module too.
                 arguments = arguments[:1]
             return function in ELEMENTAL and elemental(arguments, bounds)
         if kind == "Part_Ref":
-            # One element of an array the procedure declares, at scalar subscripts: a scalar.
+            # One element of an array the procedure declares, at scalar
+            # subscripts: a scalar.
             array = declared.get(str(value.items[0]).lower())
             return (
                 array is not None
@@ -893,6 +955,7 @@ def _element_assignments(
             if kind_of(target) == "Name"
             else None
         )
+
         # A statement of its own, on lines of its own.
         if (
             bounds is None
@@ -905,6 +968,7 @@ def _element_assignments(
             value, bounds
         ):
             continue
+
         # One element of the array itself would be read after it was assigned.
         if any(
             str(reference.items[0]).lower() == str(target).lower()
@@ -944,7 +1008,10 @@ _LOOPS = frozenset({LOOP, "Block_Label_Do_Construct"})
 
 
 def _leaving(nodes: Iterable[object]) -> list[Base]:
-    """The EXIT and CYCLE statements among ``nodes`` and inside them that belong to the loop around them."""
+    """
+    The EXIT and CYCLE statements among ``nodes`` and inside them that belong to
+    the loop around them.
+    """
     found: list[Base] = []
     for node in nodes:
         if not isinstance(node, Base) or kind_of(node) in _LOOPS:
@@ -961,7 +1028,9 @@ def _leaving(nodes: Iterable[object]) -> list[Base]:
 
 
 def _read_outside(procedure: Base, loop: Base, variable: str) -> bool:
-    """Whether anything outside ``loop`` may read ``variable`` as the loop leaves it.
+    """
+    Whether anything outside ``loop`` may read ``variable`` as the loop leaves
+    it.
 
     Nothing does where every other mention of it stands in a loop that counts
     with it, which sets it first.
@@ -985,7 +1054,10 @@ def _read_outside(procedure: Base, loop: Base, variable: str) -> bool:
 
 
 class _Left(NamedTuple):
-    """The edit that writes a loop which EXIT or CYCLE leave as one that runs to its end, and the flags it uses."""
+    """
+    The edit that writes a loop which EXIT or CYCLE leave as one that runs to
+    its end, and the flags it uses.
+    """
 
     edit: Edit
     flags: list[str]
@@ -997,7 +1069,9 @@ def _left_loop(
     lines: Sequence[str],
     number: int,
 ) -> _Left | None:
-    """One edit that writes a counted loop which EXIT or CYCLE leave as one that runs to its end, or None.
+    """
+    One edit that writes a counted loop which EXIT or CYCLE leave as one that
+    runs to its end, or None.
 
     Returns the edit and the flags it uses. The innermost loop comes first; a
     loop that cannot be written so is left as it is.
@@ -1022,6 +1096,7 @@ def _left_loop(
             return edit
         leaves = _leaving(inside)
         variable = Loop(statement).variable
+
         # A leave that names its construct may leave another loop than this one.
         if (
             not leaves
@@ -1049,7 +1124,9 @@ def _left_loop(
             on: str = on,
             used: list[str] = used,
         ) -> list[str] | None:
-            """The statements of the body from here on, with what follows a leave under its condition.
+            """
+            The statements of the body from here on, with what follows a leave
+            under its condition.
 
             ``done`` is the last line written already. The lines of a
             statement are written once: with a comment after it on its line,
@@ -1165,7 +1242,9 @@ def _left_loop(
 def _reached(
     text: str, selected: Selected, also: Collection[str] = ()
 ) -> tuple[dict[str, Procedure], set[str]]:
-    """The parsed text, its procedures by qualified name, and those the selected procedures reach by calls.
+    """
+    The parsed text, its procedures by qualified name, and those the selected
+    procedures reach by calls.
 
     ``also`` are procedures of the text that other sources reach.
     """
@@ -1198,7 +1277,9 @@ def _reached(
 
 
 class _Versioning:
-    """The versions of procedures for calls that leave out optional arguments, and the edits that add them.
+    """
+    The versions of procedures for calls that leave out optional arguments, and
+    the edits that add them.
 
     ``versions`` holds the name of each version made so far, by its
     procedure and the dummies it is without.
@@ -1216,7 +1297,8 @@ class _Versioning:
     def version(
         self, callee: Procedure, absent: frozenset[str], optional: set[str]
     ) -> str:
-        """The name of the version of ``callee`` without ``absent``.
+        """
+        The name of the version of ``callee`` without ``absent``.
 
         A version that is not there yet is added right after the procedure.
         Raises ``Unchanged`` where its statements name one of them, and
@@ -1249,7 +1331,10 @@ class _Versioning:
 
 
 class _Reference(NamedTuple):
-    """A reference to a function of the source: the function, and the optional dummies it leaves out, of all it has."""
+    """
+    A reference to a function of the source: the function, and the optional
+    dummies it leaves out, of all it has.
+    """
 
     call: Base
     callee: Procedure
@@ -1263,7 +1348,10 @@ def _optional_versions(
     versions: dict[tuple[str, frozenset[str]], str],
     also: Collection[str] = (),
 ) -> tuple[str, list[VersionRecord]]:
-    """One round of copies for calls that leave out optional arguments: the new text and the records."""
+    """
+    One round of copies for calls that leave out optional arguments: the new
+    text and the records.
+    """
     lines = text.splitlines(keepends=True)
     scopes, reached = _reached(text, selected, also)
     versioning = _Versioning(lines, scopes, versions)
@@ -1272,10 +1360,13 @@ def _optional_versions(
     for qualified in sorted(reached):
         scope = scopes[qualified]
         execution = part_of(scope.node, "Execution_Part")
-        # The references of each statement to functions that are given fewer arguments than they take.
+
+        # The references of each statement to functions that are given fewer
+        # arguments than they take.
         references: dict[int, tuple[Base, list[_Reference]]] = {}
         for call in walk(execution) if execution is not None else ():
-            # A reference whose arguments are all plain values reads like the constructor of a structure.
+            # A reference whose arguments are all plain values reads like the
+            # constructor of a structure.
             if kind_of(call) in {
                 "Part_Ref",
                 "Function_Reference",
@@ -1309,6 +1400,7 @@ def _optional_versions(
             if not optional or given is None or optional <= given:
                 continue
             absent = frozenset(optional - given)
+
             # A call in an IF statement stands on the lines of the IF statement.
             first, _last = line_span(statement_of(call))
             record: VersionRecord = {
@@ -1341,8 +1433,10 @@ def _optional_versions(
             )
             edits.append(Edit(first, first, [changed]))
             records.append({**record, "version": version})
-        # A function of the source that a statement refers to without some of its optional arguments: the
-        # reference names the version without them. One statement is rewritten once, for all its references.
+
+        # A function of the source that a statement refers to without some of
+        # its optional arguments: the reference names the version without them.
+        # One statement is rewritten once, for all its references.
         for statement, found in references.values():
             first, last = line_span(statement)
             changed = lines[first - 1 : last]
@@ -1394,7 +1488,10 @@ def _optional_versions(
 
 
 class _Pointed(NamedTuple):
-    """A loop whose body points a pointer at the element its variable selects: the loop, the statement, the variable."""
+    """
+    A loop whose body points a pointer at the element its variable selects: the
+    loop, the statement, the variable.
+    """
 
     loop: Base
     statement: Base
@@ -1402,7 +1499,9 @@ class _Pointed(NamedTuple):
 
 
 def _element_pointer(scope: Procedure, lines: Sequence[str]) -> Edit | None:
-    """An edit that writes ``p%field`` as ``points(i)%field`` where ``p => points(i)`` opens the body of i's loop.
+    """
+    An edit that writes ``p%field`` as ``points(i)%field`` where
+    ``p => points(i)`` opens the body of i's loop.
 
     The pointer is a local scalar pointer that is used for nothing but its
     fields, and only in loops whose body it opens by such a statement, at the
@@ -1410,7 +1509,9 @@ def _element_pointer(scope: Procedure, lines: Sequence[str]) -> Edit | None:
     rewritten per call. Returns (first, last, lines) or None.
     """
     execution = part_of(scope.node, "Execution_Part")
-    # A pointer that leaves the procedure, or that a procedure inside it names, points at what it is set to.
+
+    # A pointer that leaves the procedure, or that a procedure inside it names,
+    # points at what it is set to.
     dummies = escaping_names(scope.node) | {
         str(name).lower()
         for name in walk(
@@ -1519,14 +1620,17 @@ def _element_pointer(scope: Procedure, lines: Sequence[str]) -> Edit | None:
 
 
 def _is_variable(node: Base) -> bool:
-    """Whether an expression is a variable, or a component of one or of an element that names or integers select.
+    """
+    Whether an expression is a variable, or a component of one or of an element
+    that names or integers select.
 
     Reading it again reads the same value: nothing in it is computed.
     """
     if kind_of(node) == "Name":
         return True
-    # The component of a function's result cannot be written so: what stands before a ``%`` with subscripts is
-    # an element of an array.
+
+    # The component of a function's result cannot be written so: what stands
+    # before a ``%`` with subscripts is an element of an array.
     return kind_of(node) == "Data_Ref" and all(
         kind_of(part) == "Name"
         or (
@@ -1542,7 +1646,9 @@ def _is_variable(node: Base) -> bool:
 
 
 def _select_case(scope: Procedure, lines: Sequence[str]) -> Edit | None:
-    """An edit that writes one SELECT CASE construct of the procedure as an IF construct, or None.
+    """
+    An edit that writes one SELECT CASE construct of the procedure as an IF
+    construct, or None.
 
     Each CASE becomes a condition on the selector, which is evaluated once
     per condition: that is done where the selector is a variable or a
@@ -1583,7 +1689,9 @@ def _select_case(scope: Procedure, lines: Sequence[str]) -> Edit | None:
             for value in walk(case)
         ):
             continue
-        # A statement on its CASE's line, after a semicolon, cannot be written without the CASE.
+
+        # A statement on its CASE's line, after a semicolon, cannot be written
+        # without the CASE.
         if any(
             kind_of(item) != "Comment"
             and line_span(item)[0] == line_span(case)[0]
@@ -1611,8 +1719,8 @@ def _select_case(scope: Procedure, lines: Sequence[str]) -> Edit | None:
             return " .or. ".join(terms)
 
         def emit_body(items: Iterable[Base]) -> list[str]:
-            # Lines are written whole and once: the second statement of a line, or the comment after a
-            # statement, is written with it.
+            # Lines are written whole and once: the second statement of a line,
+            # or the comment after a statement, is written with it.
             emitted: list[str] = []
             written = 0
             for item in items:
@@ -1640,7 +1748,10 @@ def _select_case(scope: Procedure, lines: Sequence[str]) -> Edit | None:
 
 
 class _Move(NamedTuple):
-    """An edit that was applied: the lines it replaced, and how many lines it added to the text."""
+    """
+    An edit that was applied: the lines it replaced, and how many lines it added
+    to the text.
+    """
 
     first: int
     last: int
@@ -1648,7 +1759,9 @@ class _Move(NamedTuple):
 
 
 def _moved(line: int, moves: Iterable[_Move]) -> int:
-    """Where a line of the text is after the edits made since, in their order."""
+    """
+    Where a line of the text is after the edits made since, in their order.
+    """
     for first, last, added in moves:
         if line > last:
             line += added
@@ -1658,7 +1771,10 @@ def _moved(line: int, moves: Iterable[_Move]) -> int:
 
 
 def _alone(lines: Sequence[str], first: int, last: int) -> Base:
-    """The node of the procedure on lines ``first`` to ``last``, parsed on its own at the same line numbers."""
+    """
+    The node of the procedure on lines ``first`` to ``last``, parsed on its own
+    at the same line numbers.
+    """
     tree = parse_fortran_once(
         "\n" * (first - 1) + "".join(lines[first - 1 : last])
     )
@@ -1672,12 +1788,17 @@ def _alone(lines: Sequence[str], first: int, last: int) -> Base:
 
 @dataclass
 class _Step:
-    """A procedure that is rewritten one step at a time: as it was parsed last, in the lines and text of its source."""
+    """
+    A procedure that is rewritten one step at a time: as it was parsed last, in
+    the lines and text of its source.
+    """
 
     scope: Procedure
     lines: list[str]
     text: str
-    # Whether the procedure is a selected one: it keeps its RETURN statements and its loops without control.
+
+    # Whether the procedure is a selected one: it keeps its RETURN statements
+    # and its loops without control.
     selected: bool
 
     @property
@@ -1685,14 +1806,20 @@ class _Step:
         return part_of(self.scope.node, "Execution_Part")
 
     def number(self, numbered: re.Pattern[str]) -> int:
-        """The number after the greatest that the names ``numbered`` finds in the text carry."""
+        """
+        The number after the greatest that the names ``numbered`` finds in the
+        text carry.
+        """
         return 1 + max(
             (int(found) for found in numbered.findall(self.text)), default=0
         )
 
 
 class _Rewrite(NamedTuple):
-    """A step of rewriting a procedure: its edits and its record; no edits where the record says why it has none."""
+    """
+    A step of rewriting a procedure: its edits and its record; no edits where
+    the record says why it has none.
+    """
 
     edits: list[Edit]
     record: RewriteRecord
@@ -1789,7 +1916,9 @@ def _returns_rule(step: _Step) -> _Rewrite | None:
     found = _return_edit(list(execution.content), step.lines)
     if found is not None and not isinstance(found, str):
         return _Rewrite([found], record)
-    # Where the statements after a RETURN cannot simply become a branch, a flag says it was reached.
+
+    # Where the statements after a RETURN cannot simply become a branch, a flag
+    # says it was reached.
     flag = f"{Prefix.RETURNED}{step.number(_LEFT_NAMES)}"
     flagged = _flagged(list(execution.content), step.lines, flag)
     if flagged is None:
@@ -1837,9 +1966,11 @@ def _capped_rule(step: _Step) -> _Rewrite | None:
     )
 
 
-# The rewrites, in the order they are tried, each with whether a selected procedure gets it too. A pointer to
-# the element of a list, a SELECT CASE, an ASSOCIATE construct, a counted loop that EXIT or CYCLE leave and the
-# assignment of a small array are rewritten in any procedure; the RETURN statements and the loops without
+# The rewrites, in the order they are tried, each with whether a selected
+# procedure gets it too.
+# A pointer to the element of a list, a SELECT CASE, an ASSOCIATE construct, a
+# counted loop that EXIT or CYCLE leave and the assignment of a small array are
+# rewritten in any procedure; the RETURN statements and the loops without
 # control only in those the selected ones call.
 _RULES: tuple[tuple[Callable[[_Step], _Rewrite | None], bool], ...] = (
     (_pointer_rule, True),
@@ -1853,7 +1984,8 @@ _RULES: tuple[tuple[Callable[[_Step], _Rewrite | None], bool], ...] = (
 
 
 def _rewrite(step: _Step) -> _Rewrite | None:
-    """The next step of rewriting a procedure, or None where there is none.
+    """
+    The next step of rewriting a procedure, or None where there is none.
 
     A step without edits says in its record why a rewrite cannot be made;
     the procedure gets no more of them then.
@@ -1872,7 +2004,9 @@ def prepare_helpers(
     also: Collection[str] = (),
     versions: dict[tuple[str, frozenset[str]], str] | None = None,
 ) -> tuple[str, list[HelperRecord]]:
-    """Rewrite what the selected procedures call so that their nests can take it in.
+    """
+    Rewrite what the selected procedures call so that their nests can take it
+    in.
 
     ``procedures`` are the selected ``module::name`` patterns. ``also`` are
     the qualified names of procedures of the text that are called from other
@@ -1895,7 +2029,9 @@ def prepare_helpers(
         versions = {}
     for _round in range(_ROUNDS):
         text, found = _optional_versions(text, selected, versions, also)
-        # A call that stays is seen again in every round, at a line that may have moved.
+
+        # A call that stays is seen again in every round, at a line that may
+        # have moved.
         by_call.update(
             (
                 (
@@ -1912,8 +2048,10 @@ def prepare_helpers(
         if not any("version" in record for record in found):
             break
     records: list[HelperRecord] = list(by_call.values())
-    # The rewrites of a procedure change its own lines only, and do not change what it calls: one procedure is
-    # rewritten after the other, and parsed alone again after each rewrite.
+
+    # The rewrites of a procedure change its own lines only, and do not change
+    # what it calls: one procedure is rewritten after the other, and parsed
+    # alone again after each rewrite.
     scopes, reached = _reached(text, selected, also)
     moves: list[_Move] = []
     for qualified in sorted(reached):
@@ -1952,7 +2090,9 @@ def prepare_helpers(
 
 
 class _Elsewhere[Source: Hashable]:
-    """The module procedures that the names of a project's procedures mean where their own source has none.
+    """
+    The module procedures that the names of a project's procedures mean where
+    their own source has none.
 
     It answers for the texts as they are when it is asked, and keeps what it
     read of the scopes that ask: one is made for each look through them.
@@ -1987,7 +2127,9 @@ class _Elsewhere[Source: Hashable]:
     def _procedure(self, source: Source, qualified: str) -> Procedure | None:
         text = self.texts[source]
         name = qualified.rsplit("::", 1)[-1]
-        # Most names that a module may bring are variables: a source is parsed for one it declares a procedure of.
+
+        # Most names that a module may bring are variables: a source is parsed
+        # for one it declares a procedure of.
         if (text, name) not in self._declared:
             self._declared[text, name] = (
                 re.search(
@@ -2008,7 +2150,9 @@ class _Elsewhere[Source: Hashable]:
     def defined(
         self, scope: Procedure, name: str
     ) -> tuple[Source, Procedure, str] | None:
-        """The source that defines the module procedure ``name`` means in ``scope``, the procedure and its module.
+        """
+        The source that defines the module procedure ``name`` means in
+        ``scope``, the procedure and its module.
 
         None where the scope or one of its hosts declares the name, where no
         USE statement of theirs brings it from the module that defines it,
@@ -2032,7 +2176,10 @@ class _Elsewhere[Source: Hashable]:
 
 
 def _published(text: str, callee: Procedure, version: str) -> str:
-    """``text`` with the version of a module procedure declared PUBLIC, right before the module's CONTAINS."""
+    """
+    ``text`` with the version of a module procedure declared PUBLIC, right
+    before the module's CONTAINS.
+    """
     if re.search(
         rf"(?im)^[ \t]*public[ \t]*::[ \t]*{re.escape(version)}[ \t]*$", text
     ):
@@ -2059,7 +2206,9 @@ def _published(text: str, callee: Procedure, version: str) -> str:
 def prepare_helpers_across[Source: Hashable](
     texts: Mapping[Source, str], procedures: Iterable[str]
 ) -> tuple[dict[Source, str], list[tuple[Source, HelperRecord]]]:
-    """``prepare_helpers`` for the sources of a project, with the calls that lead from one of them into another.
+    """
+    ``prepare_helpers`` for the sources of a project, with the calls that lead
+    from one of them into another.
 
     ``texts`` are the sources, by whatever names them. Returns their new
     texts and the records, each with its source. A procedure that the
@@ -2081,8 +2230,8 @@ def prepare_helpers_across[Source: Hashable](
     }
 
     def keep(source: Source, found: Iterable[HelperRecord]) -> None:
-        # A source is rewritten again when another reaches more of it: what stays is found again, on a line that
-        # may have moved.
+        # A source is rewritten again when another reaches more of it: what
+        # stays is found again, on a line that may have moved.
         for record in found:
             records[source].setdefault(
                 repr(

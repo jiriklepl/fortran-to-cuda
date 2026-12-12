@@ -1,4 +1,7 @@
-"""An automatic array that a loop of a selected procedure uses lives from one call to the next."""
+"""
+An automatic array that a loop of a selected procedure uses lives from one call
+to the next.
+"""
 
 import re
 from pathlib import Path
@@ -37,8 +40,9 @@ def test_the_array_is_allocated_with_the_bounds_of_the_call_and_kept():
     assert records == [
         {"procedure": "columns::diffuse", "array": "az", "line": 9}
     ]
-    # It is allocated before the first statement, and anew where a call comes with other bounds; what an entry
-    # keeps of the old one is released first.
+
+    # It is allocated before the first statement, and anew where a call comes
+    # with other bounds; what an entry keeps of the old one is released first.
     assert (
         """REAL(KIND = 8), allocatable, save :: az(:)
 integer :: k
@@ -66,7 +70,9 @@ def test_each_array_of_a_declaration_is_judged_for_itself():
         body, ["columns::diffuse"], constants=["levels"]
     )
     assert [record["array"] for record in records] == ["az", "plane"]
-    # What the loop does not name, and what has the bounds of constants, stays on the stack.
+
+    # What the loop does not name, and what has the bounds of constants, stays
+    # on the stack.
     assert "REAL(KIND = 8) :: weights(levels), idle(n), s\n" in text
     assert "REAL(KIND = 8), allocatable, save :: az(:)\n" in text
     assert "REAL(KIND = 8), allocatable, save :: plane(:, :)\n" in text
@@ -80,11 +86,16 @@ def test_each_array_of_a_declaration_is_judged_for_itself():
 @pytest.mark.parametrize(
     "changes",
     [
-        {"declared": "real(8) :: az(0:levels+1)"},  # the bounds are constants
-        {"declared": "real(8), allocatable :: az(:)"},  # no automatic array
-        {"declared": "integer :: az(0:n+1)"},  # no REAL array
-        {"marker": "!$fort private(k, az)"},  # each iteration has its own
-        {"prefix": "recursive "},  # each call needs its own
+        # The bounds are constants.
+        {"declared": "real(8) :: az(0:levels+1)"},
+        # No automatic array.
+        {"declared": "real(8), allocatable :: az(:)"},
+        # No REAL array.
+        {"declared": "integer :: az(0:n+1)"},
+        # Each iteration has its own.
+        {"marker": "!$fort private(k, az)"},
+        # Each call needs its own.
+        {"prefix": "recursive "},
         {"prefix": "pure "},
     ],
 )
@@ -107,8 +118,9 @@ def test_a_procedure_that_is_not_selected_keeps_its_arrays():
     assert keep_automatic_arrays(columns(), ["*::diffuse"])[1] != []
 
 
-# A limited advection step: an automatic array, a function that is left an optional argument out of, a minimum
-# of three values and a default LOGICAL mask.
+# A limited advection step: an automatic array, a function that is left an
+# optional argument out of, a minimum of three values and a default LOGICAL
+# mask.
 TRANSPORT = """module transport
 implicit none
 logical, allocatable :: open_face(:,:)
@@ -204,17 +216,23 @@ def test_a_step_with_an_automatic_array_a_shorter_reference_and_a_mask_becomes_e
         for record in prepared["helpers"]
         if "version" in record
     ] == ["limited_fort_1"]
-    # The statement that fills the kept array is a nest too: the array has the shape of its declaration.
+
+    # The statement that fills the kept array is a nest too: the array has the
+    # shape of its declaration.
     assert [
         record.get("lowered") for record in prepared["array_statements"]
     ] == [True]
     text = (tmp_path / "prepared/sources/transport.f90").read_text()
-    # The kept array is released where the bounds of a call differ, as a statement of the domain.
+
+    # The kept array is released where the bounds of a call differ, as a
+    # statement of the domain.
     assert re.search(
         r"if \(any\(lbound\(az\) /= \[0\]\)[^\n]*\n\s*block\n(?:[^\n]*\n){2}\s*call resident%release\(az\)",
         text,
     )
-    # The mask is bound as the words a default LOGICAL is stored in, and an entry reads a word for what it says.
+
+    # The mask is bound as the words a default LOGICAL is stored in, and an
+    # entry reads a word for what it says.
     assert re.search(r"resident%bind_logical32\(open_face\b", text)
     entries = [
         (Path(entry) / "shared_entry.cu").read_text()
@@ -223,7 +241,9 @@ def test_a_step_with_an_automatic_array_a_shorter_reference_and_a_mask_becomes_e
     masked = [entry for entry in entries if "open_face" in entry]
     (masked,) = (entry for entry in entries if "open_face" in entry)
     assert re.search(r"if \(\(\w*open_face\[.*\] != 0\)\) \{", masked)
-    # The smallest of three values is taken two at a time, in the order they are written in.
+
+    # The smallest of three values is taken two at a time, in the order they are
+    # written in.
     assert (
         "numeric::minimum(::generated_kernels::numeric::minimum((2 * ::fabs("
         in masked
@@ -251,6 +271,7 @@ end subroutine
 end module
 """
     text, records = keep_automatic_arrays(source, ["m::f", "m::s"])
+
     # The result is the caller's; w(2*n) is as automatic as v(1:2*n).
     assert [(record["procedure"], record["array"]) for record in records] == [
         ("m::s", "w"),
@@ -259,7 +280,8 @@ end module
     assert "real :: a(n), r(n)" in text
 
 
-# A profile that the procedure fills and only a loop of its internal procedure reads.
+# A profile that the procedure fills and only a loop of its internal procedure
+# reads.
 STAGES = """module stages
 implicit none
 contains
@@ -286,11 +308,14 @@ end module
 
 
 def test_an_array_that_only_a_loop_of_an_internal_procedure_uses_is_kept_too():
-    # The loop's entry binds the array where it stands, and may read it after the call that owns it has returned.
+    # The loop's entry binds the array where it stands, and may read it after
+    # the call that owns it has returned.
     text, records = keep_automatic_arrays(
         STAGES, ["stages::stage", "stages::stage::advance"]
     )
     assert records == [{"procedure": "stages::stage", "array": "g", "line": 7}]
     assert "REAL(KIND = 8), allocatable, save :: g(:)\n" in text
-    # A name that the internal procedure declares for itself is not the host's array.
+
+    # A name that the internal procedure declares for itself is not the host's
+    # array.
     assert "REAL(KIND = 8) :: w(n)\n" in text

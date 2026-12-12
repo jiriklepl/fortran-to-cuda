@@ -1,4 +1,6 @@
-"""Owned deferred tasks keep virtual definitions separate from executed state."""
+"""
+Owned deferred tasks keep virtual definitions separate from executed state.
+"""
 
 # ruff: noqa: F811 - imported pytest fixture.
 from __future__ import annotations
@@ -137,6 +139,7 @@ def test_independent_members_queue_as_one_launch_with_united_effects(queue):
     _, b = reserve(scope, 2)
     _, shared = reserve(scope, 3, initialized=True)
     host, other = reserve(scope, 4, initialized=True)
+
     # Two members write different arrays and read different halves of a third.
     scope.check(
         enqueue_members(
@@ -149,6 +152,7 @@ def test_independent_members_queue_as_one_launch_with_united_effects(queue):
     result = stats(scope)
     assert result.accepted_tasks == result.pending_tasks == 1
     assert scope.stats().launches == 0
+
     # The one queued launch reads both halves: a host write to either half
     # must run it first, which the reference backend cannot do.
     for lower in (1, 6):
@@ -160,7 +164,9 @@ def test_independent_members_queue_as_one_launch_with_united_effects(queue):
             )
             == 4
         )
-    # Work on an unrelated array leaves it queued, as does reading the shared one.
+
+    # Work on an unrelated array leaves it queued, as does reading the shared
+    # one.
     scope.cpu_begin(other, access(flags=3))
     host[0] = 5
     scope.cpu_end(other)
@@ -184,7 +190,9 @@ def test_members_of_one_array_are_judged_on_their_actual_sections(queue):
     )
     assert stats(scope).pending_tasks == 1
     before = bytes(stats(scope))
-    # Overlapping writes, and a read of what another member writes, are refused whole.
+
+    # Overlapping writes, and a read of what another member writes, are refused
+    # whole.
     overlap = access(write=[([3], [5])], overwrite=[([3], [5])])
     assert (
         enqueue_members(scope, 22, pack((a, halves[0])), pack((a, overlap)))
@@ -200,13 +208,15 @@ def test_members_of_one_array_are_judged_on_their_actual_sections(queue):
         == 5
     )
     assert bytes(stats(scope)) == before
+
     # A refused launch leaves no trace in the definitions later work sees.
     scope.check(
         enqueue_members(scope, 24, pack((a, access(read=[([0], [8])]))))
     )
     assert stats(scope).pending_tasks == 2
-    # The same lists again are the same launch: what the members come to is remembered, and a list that
-    # differs in one member is judged anew.
+
+    # The same lists again are the same launch: what the members come to is
+    # remembered, and a list that differs in one member is judged anew.
     scope.check(
         enqueue_members(scope, 21, pack((a, halves[0])), pack((a, halves[1])))
     )
@@ -232,6 +242,7 @@ def test_member_launch_validates_like_a_single_task(queue):
     scope = Scope(queue)
     _, a = reserve(scope, 1)
     _, b = reserve(scope, 2)
+
     # No members, a repeated buffer inside one member, and an undefined read.
     assert enqueue_members(scope, 31) == 1
     assert (
@@ -274,8 +285,10 @@ def test_virtual_definitions_span_entries_and_native_independent_work(queue):
         == 0
     )
     assert stats(scope).accepted_tasks == stats(scope).pending_tasks == 2
-    # The reference backend cannot execute CUDA. Failed drain must retain all
-    # accepted work and leave physical/semantic execution state uncommitted.
+
+    # The reference backend cannot execute CUDA.
+    # Failed drain must retain all accepted work and leave physical/semantic
+    # execution state uncommitted.
     assert (
         queue.fort_scope_host_begin(scope.handle, out, c.byref(access(flags=1)))
         == 4
@@ -297,14 +310,18 @@ def test_queued_work_sees_what_the_host_defines_beside_it(queue):
     scope.check(
         enqueue(scope, 1, pack((a, access(write=[lower], overwrite=[lower]))))
     )
+
     # Nothing defines the upper half yet.
     assert enqueue(scope, 2, pack((a, access(flags=1)))) == 7
-    # The host defines it while the launch that defines the lower half waits: the two do not meet.
+
+    # The host defines it while the launch that defines the lower half waits:
+    # the two do not meet.
     scope.cpu_begin(a, access(write=[upper], overwrite=[upper]))
     scope.cpu_end(a)
     assert stats(scope).pending_tasks == 1
     scope.check(enqueue(scope, 3, pack((a, access(flags=1)))))
     assert stats(scope).pending_tasks == 2
+
     # Without the queued definition the lower half holds nothing again.
     scope.check(queue.fort_scope_graph_queue_cancel_v1(scope.handle))
     assert enqueue(scope, 4, pack((a, access(flags=1)))) == 7
@@ -321,8 +338,10 @@ def test_recycled_values_stay_where_the_device_holds_all_of_them(queue):
     scope.gpu_end(whole)
     for handle in (whole, mirrored):
         scope.check(queue.fort_scope_recycle_v1(scope.handle, handle))
-    # Values the device alone holds stay: the work that defines them again changes no state. Values the host
-    # holds are forgotten, as a discard forgets them.
+
+    # Values the device alone holds stay: the work that defines them again
+    # changes no state.
+    # Values the host holds are forgotten, as a discard forgets them.
     scope.check(enqueue(scope, 1, pack((whole, access(flags=3)))))
     assert enqueue(scope, 2, pack((mirrored, access(flags=1)))) == 7
     scope.check(queue.fort_scope_graph_queue_cancel_v1(scope.handle))
@@ -340,6 +359,7 @@ def test_invalid_enqueue_preserves_previously_accepted_tasks(queue):
     assert bytes(stats(scope)) == before
     assert enqueue(scope, 3, pack((TOKEN(2**63), access(flags=1)))) == 2
     assert bytes(stats(scope)) == before
+
     # Failed validation cannot leave its private candidate definitions cached.
     scope.check(
         enqueue(scope, 4, pack((a, access(flags=1)), (b, access(flags=6))))

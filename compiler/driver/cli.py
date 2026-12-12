@@ -120,7 +120,8 @@ def _offload_config(args: argparse.Namespace) -> OffloadConfig:
 def _list_candidates(
     source_file: Path, args: argparse.Namespace, options: CompilerOptions
 ) -> None:
-    # A configuration the arguments do not allow is an error of the command, not a reason of each candidate.
+    # A configuration the arguments do not allow is an error of the command, not
+    # a reason of each candidate.
     config = _offload_config(args)
     records: list[dict[str, str | int | bool | None]] = []
     for candidate in discover_file(source_file):

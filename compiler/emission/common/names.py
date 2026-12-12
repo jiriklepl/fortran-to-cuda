@@ -9,7 +9,10 @@ if TYPE_CHECKING:
 
 
 def lower_name(loop: object) -> str:
-    """The first value of a loop variable; ``loop`` is the loop's number in its region, or its own suffix."""
+    """
+    The first value of a loop variable; ``loop`` is the loop's number in its
+    region, or its own suffix.
+    """
     return f"fort_internal_lower{loop}"
 
 

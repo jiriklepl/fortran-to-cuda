@@ -7,7 +7,8 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_iteration_sums
 from compiler.tests.resident_application_support import required_fortran
 
-# The profile of a field: its sum over each plane, and with it the number of points that count.
+# The profile of a field: its sum over each plane, and with it the number of
+# points that count.
 PROFILE = """module prof
 implicit none
 real(8), allocatable :: profile(:), counted(:)
@@ -83,7 +84,9 @@ end do
         PROFILE,
         [],
     )
-    # A sum of reals is summed in parts only where the description leaves its order free.
+
+    # A sum of reals is summed in parts only where the description leaves its
+    # order free.
     assert lower_iteration_sums(
         PROFILE, ["prof::planes"], unordered=["prof::other"]
     ) == (PROFILE, [])
@@ -105,15 +108,18 @@ def test_a_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
             == []
         )
 
-    # The nest sets something besides its sums, a sum has no first value before the nest, the first value
-    # is one that the loop computes, or the sum is not one.
+    # The nest sets something besides its sums, a sum has no first value before
+    # the nest, the first value is one that the loop computes, or the sum is not
+    # one.
     assert kept(
         "        m = m + 1\n", "        m = m + 1\n        counted(k) = i\n"
     )
     assert kept("  m = 0\n", "")
     assert kept("  s = 0\n", "  s = m\n")
     assert kept("        s = s + u(i,j,k)\n", "        s = max(s, u(i,j,k))\n")
-    # The statements after the nest change what a later iteration's nest reads: all nests would run first.
+
+    # The statements after the nest change what a later iteration's nest reads:
+    # all nests would run first.
     assert kept(
         "  counted(k) = m\n", "  counted(k) = m\n  kind_of(1,1,k+1) = m\n"
     )
@@ -121,6 +127,7 @@ def test_a_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
         "  counted(k) = m\n", "  counted(k) = m\n  if (m > 0) nx = nx - 1\n"
     )
     assert kept("  counted(k) = m\n", "  counted(k) = m\n  call adjust(u)\n")
+
     # One loop inside has no loop to spare for running its iterations at once.
     single = PROFILE.replace("  do j = 1, ny\n", "  j = 1\n").replace(
         "    end do\n  end do\n  profile", "    end do\n  profile"
@@ -159,7 +166,9 @@ def test_the_planes_of_a_profile_are_summed_by_many_threads_each(tmp_path):
         ]
         for entry in result["entries"]
     ]
-    # The terms are added by a thread for each line of each plane, where it was one for each plane.
+
+    # The terms are added by a thread for each line of each plane, where it was
+    # one for each plane.
     assert any(
         "2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1"
         in plan

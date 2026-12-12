@@ -1,4 +1,6 @@
-"""The public CLI exposes authoritative generation results without IR imports."""
+"""
+The public CLI exposes authoritative generation results without IR imports.
+"""
 
 import json
 import subprocess
@@ -179,7 +181,9 @@ def test_json_candidate_list_retains_existing_record_shape(tmp_path):
         "reason",
     }
     assert record["supported"]
-    # A host-thread budget the compiler cannot use is the command's error, not every candidate's reason.
+
+    # A host-thread budget the compiler cannot use is the command's error, not
+    # every candidate's reason.
     refused = subprocess.run(
         [
             sys.executable,

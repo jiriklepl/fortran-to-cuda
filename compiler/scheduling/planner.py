@@ -31,7 +31,9 @@ if TYPE_CHECKING:
 
 
 def _coefficient(expression: Expr, iterator: Symbol) -> int | None:
-    """Return a known affine coefficient, withholding credit for unknown accesses."""
+    """
+    Return a known affine coefficient, withholding credit for unknown accesses.
+    """
     if iterator not in referenced_symbols(expression):
         return 0
     if isinstance(expression, Reference):
@@ -71,7 +73,10 @@ def _coefficient(expression: Expr, iterator: Symbol) -> int | None:
 
 
 def _accesses(block: Block) -> Iterator[tuple[ArrayAccess, int]]:
-    """Every array access of the block with its weight: a written element counts twice, a read one once."""
+    """
+    Every array access of the block with its weight: a written element counts
+    twice, a read one once.
+    """
     for statement in walk_statements(block):
         if isinstance(statement, Assignment) and isinstance(
             statement.target, ArrayAccess
@@ -109,15 +114,19 @@ def _axis_scores(region: ParallelRegion) -> tuple[tuple[int, ...], ...]:
     return tuple(scores)
 
 
-# How far a compact stencil reaches along a loop, at most: the four elements between the ends of a fourth-order
-# difference. What an iteration shares with its neighbours along such a loop is at hand in whatever order the
-# loops run; ELMM's kernels of that kind ran 2% slower with that loop moved up (RTX 3060 Ti, planes of 256x256).
+# How far a compact stencil reaches along a loop, at most: the four elements
+# between the ends of a fourth-order difference.
+# What an iteration shares with its neighbours along such a loop is at hand in
+# whatever order the loops run; ELMM's kernels of that kind ran 2% slower with
+# that loop moved up (RTX 3060 Ti, planes of 256x256).
 _COMPACT_REACH = 4
 
 
 class _Span(NamedTuple):
-    """A subscript as the loops and the values of the start give it: what it adds up, but for a whole number
-    that lies between two bounds."""
+    """
+    A subscript as the loops and the values of the start give it: what it adds
+    up, but for a whole number that lies between two bounds.
+    """
 
     terms: tuple[tuple[str, int], ...]
     lowest: int
@@ -125,7 +134,9 @@ class _Span(NamedTuple):
 
 
 def _reaches(region: ParallelRegion) -> tuple[int, ...]:
-    """How far apart along each loop the elements of one array lie that one iteration uses, at most.
+    """
+    How far apart along each loop the elements of one array lie that one
+    iteration uses, at most.
 
     ``u(i, j, k-3)`` and ``u(i, j, k+3)`` are six apart along the loop over
     ``k``, and so are the elements that a loop inside the iteration reads from
@@ -207,7 +218,9 @@ def _reaches(region: ParallelRegion) -> tuple[int, ...]:
                 )
                 counted = dict(inner)
                 counted.pop(statement.iterator, None)
-                # A loop inside the iteration that counts by one between bounds that differ by a number.
+
+                # A loop inside the iteration that counts by one between bounds
+                # that differ by a number.
                 if (
                     first is not None
                     and last is not None
@@ -236,7 +249,9 @@ def _reaches(region: ParallelRegion) -> tuple[int, ...]:
 def schedule_plan(
     plan: ExecutionPlan, *, options: CompilerOptions
 ) -> ExecutionPlan:
-    """Attach schedules without changing source loops or their bound evaluation order.
+    """
+    Attach schedules without changing source loops or their bound evaluation
+    order.
 
     The loop that walks the arrays along their first dimension runs fastest,
     so that threads next to each other use elements next to each other. The

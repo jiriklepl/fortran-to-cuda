@@ -1,4 +1,5 @@
-"""Fuse equal-domain independent nests after checked scalar setup motion.
+"""
+Fuse equal-domain independent nests after checked scalar setup motion.
 
 For individually independent regions with equal domains, concatenating their
 bodies preserves the order of every same-coordinate operation. A fresh proof
@@ -53,8 +54,10 @@ def _substitute(value: Block, bindings: Mapping[Symbol, Expr]) -> Block: ...
 @overload
 def _substitute(value: object, bindings: Mapping[Symbol, Expr]) -> object: ...
 def _substitute(value: object, bindings: Mapping[Symbol, Expr]) -> object:
-    """Translate the reads of the bound symbols into their expressions; the symbols themselves, as declarations
-    and loop variables name them, stay."""
+    """
+    Translate the reads of the bound symbols into their expressions; the symbols
+    themselves, as declarations and loop variables name them, stay.
+    """
     if isinstance(value, Reference):
         return bindings.get(value.symbol, value)
     if isinstance(value, Symbol):
@@ -88,8 +91,10 @@ def _domain_bindings(
         ):
             return None
         bounds = (a.lower, a.upper, b.lower, b.upper)
-        # Header references denote values before iteration starts. Renaming a
-        # self-referential lower/upper bound would conflate distinct snapshots.
+
+        # Header references denote values before iteration starts.
+        # Renaming a self-referential lower/upper bound would conflate distinct
+        # snapshots.
         if any(referenced_symbols(bound) & mapped for bound in bounds):
             return None
         if any(
@@ -101,11 +106,13 @@ def _domain_bindings(
         if a.lower == b.lower and a.upper == b.upper:
             bindings[b.iterator] = Reference(a.iterator)
             continue
+
         # Equal constant-width, ascending intervals may have different origins.
-        # Reconstruct the second iterator through a nonnegative ordinal. Its
-        # subtraction fits INTEGER, and its addition stays inside the original
-        # second loop's interval. Do not form a potentially overflowing delta
-        # between two distant origins or generalize this to runtime trip counts.
+        # Reconstruct the second iterator through a nonnegative ordinal.
+        # Its subtraction fits INTEGER, and its addition stays inside the
+        # original second loop's interval.
+        # Do not form a potentially overflowing delta between two distant
+        # origins or generalize this to runtime trip counts.
         if stride != 1:
             return None
         widths: list[Affine] = []
@@ -120,6 +127,7 @@ def _domain_bindings(
             or not 0 <= widths[0].constant <= INTEGER_MAX
         ):
             return None
+
         # Shifted-origin reconstruction references a.lower and b.lower inside
         # the fused body; if either body writes a bound symbol, substituting it
         # would read the overwritten value instead of the loop-entry value.
@@ -153,8 +161,10 @@ def _can_hoist(assignments: Sequence[Statement], crossed: Statement) -> bool:
             return False
         if statement_reads(assignment) & writes:
             return False
-    # Assignments keep their relative order. Semantic validation of the
-    # candidate checks availability at the destination as well.
+
+    # Assignments keep their relative order.
+    # Semantic validation of the candidate checks availability at the
+    # destination as well.
     return True
 
 
@@ -171,7 +181,9 @@ def _merge(
 
 
 def _regions(plan: ExecutionPlan, block: Block) -> dict[int, ParallelRegion]:
-    """The regions of a plan by the identity of the loop statement of ``block`` that each was made of.
+    """
+    The regions of a plan by the identity of the loop statement of ``block``
+    that each was made of.
 
     The planner makes a step of each statement but the assignments, in
     order, and plans the branches of a condition apart. A region's own loops
@@ -203,7 +215,10 @@ def _host_blocks(block: Block) -> Iterator[Block]:
 
 
 class _Pair(NamedTuple):
-    """Two nests of one block of host statements, with nothing but assignments between them."""
+    """
+    Two nests of one block of host statements, with nothing but assignments
+    between them.
+    """
 
     block: Block
     first: int
@@ -231,7 +246,9 @@ def _candidate_pairs(
 
 
 def _replace_host_block(block: Block, old: Block, new: Block) -> Block:
-    """Replace one branch while retaining all unaffected source-loop identities."""
+    """
+    Replace one branch while retaining all unaffected source-loop identities.
+    """
     if block is old:
         return new
     statements: list[Statement] = []
@@ -258,7 +275,9 @@ def optimize_function(
     """Return a transformed function and freshly checked execution plan."""
     proofs = ProofCache()
     function = without_dead_assignments(function)
-    # The nests that are no region as they stand are split first: the passes join what may be joined again.
+
+    # The nests that are no region as they stand are split first: the passes
+    # join what may be joined again.
     function, plan = plan_function(function, options=options, proofs=proofs)
     if not options.opt_level:
         return function, replace(
@@ -290,6 +309,7 @@ def optimize_function(
                     f"{label}: skipped (different domains, runtime strides, or iterator/array-valued bounds)"
                 )
                 continue
+
             # Reusing the first nest's induction identities must not capture
             # a private scalar or retained serial induction in the second body.
             if {loop.iterator for loop in left.loops} & set(
@@ -305,11 +325,13 @@ def optimize_function(
                     f"{label}: skipped (intervening effects prevent scalar motion)"
                 )
                 continue
+
             # A scalar value escaping either original body must not become a
             # per-point value merely because two source passes are combined.
             # The original right-region proof already establishes that each
             # private scalar is defined before every per-iteration read and
-            # has no escaping value. Reusing such a temporary's source name
+            # has no escaping value.
+            # Reusing such a temporary's source name
             # does not carry a value between passes.
             if block_writes(left.body) & block_reads(right.body) - {
                 s for s in function.symbols if s.rank
@@ -350,14 +372,18 @@ def optimize_function(
                     f"{label}: skipped (combined parallel independence not proved)"
                 )
                 continue
-            # Combined, the passes must not run fewer of their loops in parallel than each did.
+
+            # Combined, the passes must not run fewer of their loops in parallel
+            # than each did.
             if len(candidate_regions[id(fused)].loops) != len(left.loops):
                 reports.append(
                     f"{label}: skipped (combined parallel independence holds for fewer loops)"
                 )
                 continue
-            # Passes that are independent whatever their scalars are stay so: combined, they must not come
-            # to depend on a condition that the entry would then have to check, and could fail.
+
+            # Passes that are independent whatever their scalars are stay so:
+            # combined, they must not come to depend on a condition that the
+            # entry would then have to check, and could fail.
             if set(candidate_regions[id(fused)].assumptions) - {
                 *left.assumptions,
                 *right.assumptions,

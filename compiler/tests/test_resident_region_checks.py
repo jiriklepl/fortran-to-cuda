@@ -1,4 +1,6 @@
-"""What the extraction of a region refuses, and why: the same reason in every run."""
+"""
+What the extraction of a region refuses, and why: the same reason in every run.
+"""
 
 import pytest
 
@@ -9,12 +11,16 @@ from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_uses import array_uses
 from compiler.scopes.resident_values import fixed_elements
 
-# More names than one could be first by chance: the reason names the first in alphabetical order.
+# More names than one could be first by chance: the reason names the first in
+# alphabetical order.
 NAMES = ["q", "w", "e", "r", "t", "y", "u", "o", "p", "s", "d", "f"]
 
 
 def reason(tmp_path, module: str, local: str, body: str) -> str:
-    """Why the nests of ``body`` in a procedure with these declarations are no entry."""
+    """
+    Why the nests of ``body`` in a procedure with these declarations are no
+    entry.
+    """
     source = tmp_path / "input.f90"
     source.write_text(f"""module m
 {module}
@@ -68,8 +74,9 @@ def test_a_reason_names_the_first_uncertain_local_array_in_alphabetical_order(
 def test_an_element_under_a_condition_counts_as_such_beside_an_equal_nest(
     tmp_path,
 ):
-    # The second nest is written as the one under the condition in the first: what makes a reference conditional
-    # is where it stands, not what an equal piece of source elsewhere is.
+    # The second nest is written as the one under the condition in the first:
+    # what makes a reference conditional is where it stands, not what an equal
+    # piece of source elsewhere is.
     source = tmp_path / "input.f90"
     source.write_text("""module m
 contains
@@ -107,7 +114,9 @@ end module
         array_uses(ExportFacts(analysis), routine, nests),
     )
     (references,) = elements.values()
-    # The element the second nest reads unconditionally comes first, the one under the condition after it.
+
+    # The element the second nest reads unconditionally comes first, the one
+    # under the condition after it.
     assert [
         any(above is nests[1] for above in ancestors(reference))
         for reference in references
@@ -116,7 +125,8 @@ end module
 
 @pytest.mark.parametrize("bound", ["nwhile", "nk"])
 def test_a_counted_loop_around_a_nest_reads_its_bounds_once(tmp_path, bound):
-    # ``do k = 1, nwhile`` is no DO WHILE: the nest may change the bound, which the loop does not read again.
+    # ``do k = 1, nwhile`` is no DO WHILE: the nest may change the bound, which
+    # the loop does not read again.
     body = f"""{bound} = 3
 do k = 1, {bound}
 do i = 1, n
@@ -172,7 +182,9 @@ print *, k
 end subroutine
 end module
 """)
-    # The nest sets the limit that the loop around it asks for again: it stays on the host with the loop.
+
+    # The nest sets the limit that the loop around it asks for again: it stays
+    # on the host with the loop.
     exported = export_resident_entries(
         [source], ["m::step"], tmp_path / "entries"
     )
@@ -182,7 +194,8 @@ end module
     ] == [(9, 16)]
 
 
-# A nest that keeps two arrays of the procedure, tmp and perm, to itself: what follows must not read them.
+# A nest that keeps two arrays of the procedure, tmp and perm, to itself: what
+# follows must not read them.
 PRIVATE_ARRAYS = """module m
 contains
 subroutine apply(f)

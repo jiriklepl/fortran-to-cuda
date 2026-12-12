@@ -1,4 +1,5 @@
-"""Pointwise full-section assignments inside original independent loops.
+"""
+Pointwise full-section assignments inside original independent loops.
 
 Only full (:) axes are expanded here. Nontrivial slices and overlapping RHS
 snapshots keep their own native boundary. The result is numerical syntax, not
@@ -19,10 +20,13 @@ from compiler.frontend.syntax import children_of, kind_of
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import ARRAY_INQUIRIES, GUARD_KIND
 
-# The most index variables the whole-array sections of one entry may need, and how they are named.
+# The most index variables the whole-array sections of one entry may need, and
+# how they are named.
 _SECTION_VARIABLES = 32
 _INDEX_PREFIX = "fort_section_index_"
-# The intrinsic functions that give each element of a section the value they give the element.
+
+# The intrinsic functions that give each element of a section the value they
+# give the element.
 _ELEMENTAL = frozenset(
     {
         "abs",
@@ -47,7 +51,10 @@ def expand_full_sections(
     variables: list[str],
     guards: list[str],
 ) -> Base | None:
-    """Return scalar numerical syntax for an assignment after proving pointwise RHS semantics."""
+    """
+    Return scalar numerical syntax for an assignment after proving pointwise RHS
+    semantics.
+    """
     target, _, value = node.items
     if kind_of(target) not in {"Name", "Part_Ref"}:
         return None
@@ -192,7 +199,8 @@ def expand_full_sections(
                     "nested array expression intrinsic is shadowed"
                 )
             if name in ARRAY_INQUIRIES:
-                return item  # Descriptor inquiries are scalar original inputs.
+                # Descriptor inquiries are scalar original inputs.
+                return item
             if name not in _ELEMENTAL:
                 raise CompilationError(
                     "nested array expression requires a proved elemental intrinsic"

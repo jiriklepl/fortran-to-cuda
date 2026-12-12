@@ -1,4 +1,6 @@
-"""Arrays that calls would hand through copies, at run time: the resident build gives the native build's results.
+"""
+Arrays that calls would hand through copies, at run time: the resident build
+gives the native build's results.
 
 Each step doubles an allocatable array through a procedure that hands its
 dummy on to a CONTIGUOUS one (gfortran 11 copies it there even though it is
@@ -154,7 +156,9 @@ def test_arrays_handed_through_copies_get_the_native_results(
             for line in results[0].stderr.splitlines()
         )
 
-    # The entries ran. Of the four steps' temporaries, the domain forgets those of the strided columns and of
-    # the section, which entries bound; middle's call takes its pointer, which needs none.
+    # The entries ran.
+    # Of the four steps' temporaries, the domain forgets those of the strided
+    # columns and of the section, which entries bound; middle's call takes its
+    # pointer, which needs none.
     assert events("launch") + events("graph_kernel") > 0
     assert events("retire") == 2 * 4

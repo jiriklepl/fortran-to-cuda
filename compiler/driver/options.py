@@ -9,7 +9,9 @@ from compiler.ir import CompilationError
 
 
 class IndependentLoop(NamedTuple):
-    """A loop whose iterations the program promises independent of each other: an OpenMP PARALLEL DO stood on it.
+    """
+    A loop whose iterations the program promises independent of each other: an
+    OpenMP PARALLEL DO stood on it.
 
     ``first`` and ``last`` are the lines of its DO and END DO statements in the
     source that is compiled. The promise covers ``loops`` loops, this one and
@@ -28,11 +30,14 @@ class CompilerOptions:
     opt_level: int = 1
     schedule: str | None = None
     indexing: str | None = None
+
     # Arrays whose subscript tuple the caller checks, before the entry runs, to
     # address a different element in every iteration of each nest that uses it.
     injective_arrays: tuple[str, ...] = ()
-    # Loops whose iterations the source promises independent: the dependence proof takes the promise for the
-    # conflicts its model cannot decide (see ``analysis.dependence.prove_region``).
+
+    # Loops whose iterations the source promises independent: the dependence
+    # proof takes the promise for the conflicts its model cannot decide (see
+    # ``analysis.dependence.prove_region``).
     independent_loops: tuple[IndependentLoop, ...] = ()
 
     def __post_init__(self) -> None:

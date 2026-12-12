@@ -22,7 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def package(*entries):
-    # An entry of the walls runs one loop inside its parallel ones, in each of two regions.
+    # An entry of the walls runs one loop inside its parallel ones, in each of
+    # two regions.
     return {
         "entries": [
             {
@@ -77,7 +78,9 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
         "leaves": ["step: (a loop nest)", "step: CALL finish(a)"],
         "publishes": ["walls: CALL peek"],
     }
-    # A procedure goes by its name within its module, which it may leave for another.
+
+    # A procedure goes by its name within its module, which it may leave for
+    # another.
     assert (
         yield_of(
             [package(("other::step", 3), ("m::walls", 1))], {"rejected": []}, []
@@ -85,6 +88,7 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
         == found["compiled"]
     )
     assert statements_of(audit) == {"step": ["CALL show(a)"]}
+
     # The reasons go without the files they were found in.
     assert reasons_of(summary) == {
         "step": [
@@ -117,8 +121,10 @@ def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_i
         {"m::step": ["unsupported inline numerical statement: Exit_Stmt"]},
         {"m::step": ["CALL show(a)", "IF (kinds(1) == 3) THEN"]},
     )
-    # The nests of a procedure that entries no longer cover are no loss by themselves: they may have moved to
-    # another procedure. Where they ended up on the host, or behind a host statement, that shows.
+
+    # The nests of a procedure that entries no longer cover are no loss by
+    # themselves: they may have moved to another procedure.
+    # Where they ended up on the host, or behind a host statement, that shows.
     assert worse == [
         "m::step: 2 loop nests stay on the host, 1 before (unsupported inline numerical statement: Exit_Stmt)",
         "m::step: entries run 2 loops one iteration after another, 0 before",
@@ -134,7 +140,9 @@ def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_i
         "m::step: 0 host statements end the stay on the device, 1 before",
     ]
     assert compare(before, before, {}) == ([], [])
-    # A statement that ends the stay as it did, with another text, is the statement it was.
+
+    # A statement that ends the stay as it did, with another text, is the
+    # statement it was.
     reworded = {**before, "leaves": ["m::step: CALL finish(a, rows)"]}
     assert compare(before, reworded, {}) == ([], [])
 
@@ -161,6 +169,7 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
         json.loads((tmp_path / "first/prepared.json").read_text())["yields"]
         == found
     )
+
     # The same preparation yields what the earlier one did.
     capsys.readouterr()
     prepare(
@@ -176,8 +185,9 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
         in capsys.readouterr().out
     )
 
-    # The sources change under the description: one loop of a nest now needs what its last iteration left,
-    # so it runs its iterations one after another. Every nest is still in an entry, and the results are right.
+    # The sources change under the description: one loop of a nest now needs
+    # what its last iteration left, so it runs its iterations one after another.
+    # Every nest is still in an entry, and the results are right.
     shutil.copytree(ROOT / "benchmarks/cdu", tmp_path / "cdu")
     kernel = tmp_path / "cdu/src/cdu.f90"
     assert "          arr(i,j,k) = val\n" in kernel.read_text()
@@ -203,7 +213,9 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
         "set: entries run 1 loops one iteration after another, 0 before"
         in str(failure.value)
     )
-    # What was prepared is there to look at, and the other way round it is the better one.
+
+    # What was prepared is there to look at, and the other way round it is the
+    # better one.
     assert json.loads((tmp_path / "less/prepared.json").read_text())["yields"][
         "sequential"
     ] == {"set": 1}
@@ -220,7 +232,9 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
         f"Better than in {tmp_path / 'less'}: set: entries run 0 loops one iteration after another, 1 before"
         in capsys.readouterr().out
     )
-    # A directory without a preparation, or with one that does not say what it yields, is none to compare with.
+
+    # A directory without a preparation, or with one that does not say what it
+    # yields, is none to compare with.
     with pytest.raises(ValueError, match="No preparation to compare with"):
         prepare(
             application,
@@ -230,6 +244,7 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
             fortran=required_fortran(),
             earlier=tmp_path / "missing",
         )
+
     # Said before anything is prepared.
     assert not (tmp_path / "none").exists()
     (tmp_path / "first/prepared.json").write_text(

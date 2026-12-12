@@ -19,7 +19,9 @@ class RegionReport:
     war: str
     waw: str
     conservative: bool = False
-    # Where the region's independence rests on the source's promise: the loop whose OpenMP directive made it.
+
+    # Where the region's independence rests on the source's promise: the loop
+    # whose OpenMP directive made it.
     promised_by: str | None = None
 
 
@@ -80,7 +82,9 @@ class ParallelRegion:
 
     schedule: RegionSchedule | None = None
     addressing: RegionAddressing | None = None
-    # Conditions on the values the region starts with under which its iterations are independent.
+
+    # Conditions on the values the region starts with under which its iterations
+    # are independent.
     # They hold whenever the region runs: whoever starts it checks them first.
     assumptions: tuple[Expr, ...] = ()
 
@@ -106,8 +110,11 @@ class ExecutionPlan:
             [ParallelRegion], tuple[ParallelRegion, Iterable[str]]
         ],
     ) -> ExecutionPlan:
-        """The plan with each region, those in its conditions too, as ``change`` makes it; what ``change`` says
-        of a region goes to the reports of the plan that holds the region."""
+        """
+        The plan with each region, those in its conditions too, as ``change``
+        makes it; what ``change`` says of a region goes to the reports of the
+        plan that holds the region.
+        """
         steps: list[HostBlock | ParallelRegion | ConditionalRegion] = []
         reports = list(self.reports)
         for step in self.steps:

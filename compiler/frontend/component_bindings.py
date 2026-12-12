@@ -1,4 +1,5 @@
-"""Original-source identities for fixed fields and lexical ASSOCIATE aliases.
+"""
+Original-source identities for fixed fields and lexical ASSOCIATE aliases.
 
 This provider never replaces source declarations or evaluates selectors.  A
 numeric leaf identifies storage in its original object; unsupported siblings do
@@ -56,14 +57,18 @@ _FIELD_TYPES = NUMERIC_TYPES | {
     ("logical", 1),
     ("logical", DEFAULT_KIND),
 }
-# How deep the objects that are components of an object are looked into for arrays, and the highest rank of a
-# component.
+
+# How deep the objects that are components of an object are looked into for
+# arrays, and the highest rank of a component.
 _NESTED_OBJECTS = 4
 _COMPONENT_RANK = 4
-# The attributes with which the storage of a variable may change behind the statements that name it, and those
-# with which an object is not one fixed place for the statements that name it.
+
+# The attributes with which the storage of a variable may change behind the
+# statements that name it, and those with which an object is not one fixed place
+# for the statements that name it.
 _UNSTEADY = frozenset({"volatile", "asynchronous"})
 _UNCERTAIN = _UNSTEADY | {"pointer", "allocatable", "optional"}
+
 # The declared type of an object of derived type, as a binding has it.
 _DERIVED = re.compile(r"(type|class)\s*\(\s*([a-z][a-z0-9_]*)\s*\)")
 
@@ -78,7 +83,9 @@ class ComponentAccess:
 
 
 def register_types(scope: Scope, spec: Base | None) -> None:
-    """Retain schemas, including unsupported fields, without global rejection."""
+    """
+    Retain schemas, including unsupported fields, without global rejection.
+    """
     schemas: dict[str, ComponentSchema] = {}
     for node in children_of(spec):
         if kind_of(node) != "Derived_Type_Def":
@@ -150,7 +157,9 @@ def declaring(
     member: str,
     resolve: Callable[[Scope, str], ComponentSchema | None],
 ) -> tuple[ComponentSchema, Component] | None:
-    """The type that declares a component of a type, the type itself or one it extends, and the declaration.
+    """
+    The type that declares a component of a type, the type itself or one it
+    extends, and the declaration.
 
     ``resolve`` gives the type a name means in a scope. None where no type of
     the line declares the component, or where one of them is not known whole.
@@ -172,7 +181,10 @@ def declaring(
 
 
 def _derived(keyword: str, dtype: Base | str) -> str | None:
-    """The name of the derived type that ``type(name)`` or ``class(name)`` declares, for the keyword asked for."""
+    """
+    The name of the derived type that ``type(name)`` or ``class(name)``
+    declares, for the keyword asked for.
+    """
     match = _DERIVED.fullmatch(str(dtype).lower())
     return match.group(2) if match and match.group(1) == keyword else None
 
@@ -188,7 +200,9 @@ def _classname(dtype: Base | str) -> str | None:
 def array_components(
     analysis: SourceEffects, scope: Scope, owner: Binding, consumer_scope: Scope
 ) -> list[Binding]:
-    """The arrays of numbers that a scalar object of derived type holds as components, to any depth.
+    """
+    The arrays of numbers that a scalar object of derived type holds as
+    components, to any depth.
 
     Whoever is handed the object, or assigns it, may reach each of them: an
     allocatable array of its own, or one of fixed size inside the object or
@@ -250,7 +264,10 @@ def array_components(
 def _declaration(
     analysis: SourceEffects, scope: Scope, typename: str | None, member: str
 ) -> tuple[ComponentSchema, Component] | None:
-    """The type that declares a component of the type a name means in a scope, and the declaration; None if unknown."""
+    """
+    The type that declares a component of the type a name means in a scope, and
+    the declaration; None if unknown.
+    """
     schema = (
         analysis.derived_types.resolve(scope, typename) if typename else None
     )
@@ -264,7 +281,10 @@ def _declaration(
 def declaring_type(
     analysis: SourceEffects, scope: Scope, dtype: Base | str, member: str
 ) -> str | None:
-    """The name of the type that declares a component of a derived type: the type itself or one it extends."""
+    """
+    The name of the type that declares a component of a derived type: the type
+    itself or one it extends.
+    """
     found = _declaration(
         analysis, scope, _typename(dtype) or _classname(dtype), member
     )
@@ -274,7 +294,9 @@ def declaring_type(
 def member_of(
     analysis: SourceEffects, scope: Scope, dtype: Base | str, member: str
 ) -> tuple[str, frozenset[str], int, Scope] | None:
-    """A component of a derived type: its type, attributes and rank, and the scope that defines the type.
+    """
+    A component of a derived type: its type, attributes and rank, and the scope
+    that defines the type.
 
     None where the sources do not say. Unlike a binding, this is also there
     for a pointer or an allocatable component. The rank is the number of the
@@ -304,7 +326,9 @@ def _field_binding(
     consumer_scope: Scope,
     allocated: bool = False,
 ) -> tuple[Binding, Scope]:
-    """The binding of a component of ``parent``, and the scope that defines its type.
+    """
+    The binding of a component of ``parent``, and the scope that defines its
+    type.
 
     With ``allocated``, the component may be an allocatable array of numbers:
     an array of its own, with a descriptor in the object, that is there or
@@ -318,7 +342,8 @@ def _field_binding(
         and not parent.rank
         and not hasattr(parent, "component_object")
     ):
-        # A polymorphic dummy has the components of its declared type, whatever else its object holds.
+        # A polymorphic dummy has the components of its declared type, whatever
+        # else its object holds.
         typename = _classname(parent.dtype)
     schema = (
         analysis.derived_types.resolve(scope, typename) if typename else None
@@ -381,7 +406,10 @@ def _field_binding(
 def _field_type(
     dtype: Base, defining: Scope, scope: Scope, member: str
 ) -> tuple[str, int | None]:
-    """The type and kind of a component of fixed storage: a number or truth value, or an object without a kind."""
+    """
+    The type and kind of a component of fixed storage: a number or truth value,
+    or an object without a kind.
+    """
     if kind_of(dtype) == "Intrinsic_Type_Spec":
         if str(dtype.items[0]).lower() not in PLAIN_TYPES | {
             "double precision"
@@ -412,7 +440,10 @@ def _field_type(
 def _fixed_lower_bounds(
     axes: tuple[Base, ...], defining: Scope, deferred: bool, member: str
 ) -> list[str]:
-    """The lower bounds of a component whose extents are constants, or with ``deferred`` come with its allocation."""
+    """
+    The lower bounds of a component whose extents are constants, or with
+    ``deferred`` come with its allocation.
+    """
     lowers: list[str] = []
     for axis in axes:
         if deferred and kind_of(axis) == "Deferred_Shape_Spec":
@@ -442,7 +473,9 @@ def _fixed_lower_bounds(
 def _list(
     analysis: SourceEffects, scope: Scope, element: Base, member: str
 ) -> Binding:
-    """``table(i, j)%list``: the rank-one array of derived type that one element of a table has for itself.
+    """
+    ``table(i, j)%list``: the rank-one array of derived type that one element of
+    a table has for itself.
 
     A pointer associates the list with an array, or it is allocated for the
     element. It is an array of derived type like any other, and is bound
@@ -521,7 +554,9 @@ def _list(
 def _element_field(
     analysis: SourceEffects, scope: Scope, node: Base
 ) -> ComponentAccess:
-    """``objects(i)%field``: one numeric field of the elements of a rank-one array of derived type.
+    """
+    ``objects(i)%field``: one numeric field of the elements of a rank-one array
+    of derived type.
 
     The field of all elements is one array resource, ``objects%field``, with the
     shape and bounds of ``objects``. Its storage is strided through the array of
@@ -532,7 +567,9 @@ def _element_field(
     of one element of a table, ``table(i, j)%objects`` (see ``_list``).
     """
     *selector, reference, member = node.items
-    # The element of a vector field that the reference selects, where it selects one.
+
+    # The element of a vector field that the reference selects, where it selects
+    # one.
     selected: tuple[Base, ...] = ()
     if kind_of(member) == "Part_Ref":
         member, selected = member.items[0], tuple(children_of(member.items[1]))
@@ -589,7 +626,9 @@ def _element_field(
             "component that is a scalar or, but for LOGICAL, a vector: "
             + str(node)
         )
-    # A vector field has its own axis ahead of the objects': every element of it, or the one selected.
+
+    # A vector field has its own axis ahead of the objects': every element of
+    # it, or the one selected.
     own = (
         (
             field_binding.lower_bounds,
@@ -626,7 +665,10 @@ def _element_field(
 def component_access(
     analysis: SourceEffects, scope: Scope, node: Base
 ) -> ComponentAccess | None:
-    """What a component reference (a ``Data_Ref``) accesses; None for any other node."""
+    """
+    What a component reference (a ``Data_Ref``) accesses; None for any other
+    node.
+    """
     if kind_of(node) != "Data_Ref":
         return None
     return _component_access(analysis, scope, node)
@@ -639,7 +681,9 @@ def _component_access(
     parts = tuple(node.items)
     if analysis._native_metadata and parts and kind_of(parts[0]) == "Part_Ref":
         return _native_element(analysis, scope, node)
-    # Resident entries bind a field of every element as one array; other consumers keep the boundary.
+
+    # Resident entries bind a field of every element as one array; other
+    # consumers keep the boundary.
     if (
         analysis.element_fields
         and len(parts) in {2, 3}
@@ -648,7 +692,8 @@ def _component_access(
         and all(kind_of(part.items[0]) == "Name" for part in parts[:-1])
     ):
         if len(parts) == 2 and kind_of(parts[1]) == "Name":
-            # ``table(i, j)%list``, named whole to ask for its size, where the component is such a list.
+            # ``table(i, j)%list``, named whole to ask for its size, where the
+            # component is such a list.
             try:
                 whole = _list(analysis, scope, parts[0], str(parts[1]).lower())
             except CompilationError:
@@ -672,10 +717,12 @@ def _component_access(
             "source component object association or lifetime is uncertain: "
             + root.root
         )
-    # USE may import only the object, with several renamed re-exports. Its
-    # declared type need not be visible (and can be shadowed) at the use site.
-    # Resolve the type in the original declaration's scope, while retaining
-    # the consumer scope for private-component access checks.
+
+    # USE may import only the object, with several renamed re-exports.
+    # Its declared type need not be visible (and can be shadowed) at the use
+    # site.
+    # Resolve the type in the original declaration's scope, while retaining the
+    # consumer scope for private-component access checks.
     path: list[str]
     indices: tuple[Base, ...]
     current, defining_scope, path, indices = (
@@ -699,7 +746,9 @@ def _component_access(
                 "source component selector needs a fixed field path: "
                 + str(node)
             )
-        # The last component may be an allocatable array, where entries bind arrays by where they stand.
+
+        # The last component may be an allocatable array, where entries bind
+        # arrays by where they stand.
         current, defining_scope = _field_binding(
             analysis,
             defining_scope,
@@ -730,7 +779,9 @@ def _component_access(
 def _native_element(
     analysis: SourceEffects, scope: Scope, node: Base
 ) -> ComponentAccess:
-    """``objects(i)%field``: one fixed scalar field of an element of an original native array of derived type.
+    """
+    ``objects(i)%field``: one fixed scalar field of an element of an original
+    native array of derived type.
 
     Such objects never become numerical GPU captures. A consumer must reserve
     their original storage range with the scoped runtime before native
@@ -765,6 +816,7 @@ def _native_element(
         raise CompilationError(
             "native metadata requires complete scalar element coordinates"
         )
+
     # The selected scalar retains its declaring type and visibility checks.
     # Allocation lifetime belongs to the original array object, never to a
     # synthetic scalar field or a packed numerical capture.
@@ -816,13 +868,19 @@ def source_scope_for(
 
 
 class _ConstructScopes:
-    """Gives the statements of a routine the scopes of the BLOCK and ASSOCIATE constructs they stand in."""
+    """
+    Gives the statements of a routine the scopes of the BLOCK and ASSOCIATE
+    constructs they stand in.
+    """
 
     def __init__(self, analysis: SourceEffects, routine: Routine):
         self.analysis, self.routine = analysis, routine
 
     def visit(self, node: Base, scope: Scope, path: tuple[int, ...]) -> None:
-        """Index a tree that stands in a scope; ``path`` is where the tree is in the routine's execution part."""
+        """
+        Index a tree that stands in a scope; ``path`` is where the tree is in
+        the routine's execution part.
+        """
         self.analysis._source_scopes[id(node)] = scope
         if kind_of(node) == "Block_Construct":
             child = self.block(node, scope, path)
@@ -860,7 +918,10 @@ class _ConstructScopes:
                     self.visit(child, scope, (*path, index))
 
     def block(self, node: Base, scope: Scope, path: tuple[int, ...]) -> Scope:
-        """The scope of a BLOCK construct, with what its specification part declares."""
+        """
+        The scope of a BLOCK construct, with what its specification part
+        declares.
+        """
         child = Scope(scope.module, scope.path, node, scope)
         child.qualified = (
             self.routine.qualified + "$block:" + ".".join(map(str, path))
@@ -876,7 +937,9 @@ class _ConstructScopes:
     def association(
         self, node: Base, header: Base, scope: Scope, path: tuple[int, ...]
     ) -> Scope:
-        """The scope of an ASSOCIATE construct, whose aliases are bound to what they stand for.
+        """
+        The scope of an ASSOCIATE construct, whose aliases are bound to what
+        they stand for.
 
         Where a selector is not a scalar variable that can be followed, no
         alias is bound. Inside the construct each then resolves to nothing, so
@@ -933,7 +996,10 @@ class _ConstructScopes:
 
 
 def register_associates(analysis: SourceEffects, routine: Routine) -> None:
-    """Index lexical scopes; an ASSOCIATE with a selector that is not a plain scalar variable gets none."""
+    """
+    Index lexical scopes; an ASSOCIATE with a selector that is not a plain
+    scalar variable gets none.
+    """
     if routine.execution is not None:
         _ConstructScopes(analysis, routine).visit(
             routine.execution, routine.scope, ()
@@ -943,7 +1009,10 @@ def register_associates(analysis: SourceEffects, routine: Routine) -> None:
 def references(
     analysis: SourceEffects, scope: Scope, node: Base | None
 ) -> Iterator[tuple[Binding, Base]]:
-    """Yield whole resolved references; field names are never variable names. An absent node has none."""
+    """
+    Yield whole resolved references; field names are never variable names. An
+    absent node has none.
+    """
     if node is None:
         return
     scope = source_scope_for(analysis, node, scope)

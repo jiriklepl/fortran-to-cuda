@@ -1,4 +1,7 @@
-"""What one export works out once about the sources and then asks for again and again."""
+"""
+What one export works out once about the sources and then asks for again and
+again.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +18,10 @@ from compiler.frontend.syntax import children_of, kind_of
 
 
 class BoundProcedures(TypedDict):
-    """The specific and generic bindings of the derived types by type and name, and each type's parents."""
+    """
+    The specific and generic bindings of the derived types by type and name, and
+    each type's parents.
+    """
 
     specific: dict[tuple[str, str], set[tuple[str, bool]] | None]
     generic: dict[tuple[str, str], set[str]]
@@ -23,14 +29,18 @@ class BoundProcedures(TypedDict):
 
 
 class CallSite(NamedTuple):
-    """A CALL statement or a reference that may be one of a function, and the procedures it may reach."""
+    """
+    A CALL statement or a reference that may be one of a function, and the
+    procedures it may reach.
+    """
 
     node: Base
     names: list[str]
 
 
 class NodeAnswers:
-    """Answers to questions about nodes of a parse tree, each worked out once.
+    """
+    Answers to questions about nodes of a parse tree, each worked out once.
 
     The nodes are kept beside the answer about them: an identity is only the
     node's own while the node lives.
@@ -52,26 +62,37 @@ class NodeAnswers:
 
 @dataclass
 class ExportFacts:
-    """The analysis of the sources of one export, with the answers that are kept once they are worked out.
+    """
+    The analysis of the sources of one export, with the answers that are kept
+    once they are worked out.
 
     Each answer is filled in by the function that works it out.
     """
 
     analysis: SourceEffects
-    # By procedure and dummy procedure: the procedures that calls give it (``calls.given_procedures``).
+
+    # By procedure and dummy procedure: the procedures that calls give it
+    # (``calls.given_procedures``).
     given_procedures: dict[tuple[str, str], tuple[str, ...]] = field(
         default_factory=dict
     )
-    # By outermost procedure: the arrays of which it hands parts on (``parts.handed_parts``).
+
+    # By outermost procedure: the arrays of which it hands parts on
+    # (``parts.handed_parts``).
     handed_parts: dict[str, set[str]] = field(default_factory=dict)
-    # By procedure: its calls and references in the order of its statements (``calls.call_sites``).
+
+    # By procedure: its calls and references in the order of its statements
+    # (``calls.call_sites``).
     call_sites: dict[str, list[CallSite]] = field(default_factory=dict)
+
     # What a call may reach (``calls.callees``), and what a loop is (``loops``).
     answers: NodeAnswers = field(default_factory=NodeAnswers)
 
     @cached_property
     def bound_procedures(self) -> BoundProcedures:
-        """What the derived types of the sources bind (``_bound_procedures``)."""
+        """
+        What the derived types of the sources bind (``_bound_procedures``).
+        """
         return _bound_procedures(self.analysis)
 
     @cached_property
@@ -87,7 +108,9 @@ class ExportFacts:
 
 
 def _bound_procedures(analysis: SourceEffects) -> BoundProcedures:
-    """The procedures the derived types of the sources bind, by type and binding name, and each type's parent.
+    """
+    The procedures the derived types of the sources bind, by type and binding
+    name, and each type's parent.
 
     A type and a binding name map to the procedures bound under the name in
     types of that name, each with whether the object is passed as its first
@@ -133,7 +156,8 @@ def _bound_procedures(analysis: SourceEffects) -> BoundProcedures:
                     for item in str(binding.items[1] or "").lower().split(",")
                 }
                 if "deferred" in attributes:
-                    # Its implementations are the bindings of the same name in the extending types.
+                    # Its implementations are the bindings of the same name in
+                    # the extending types.
                     found.setdefault(key, set())
                     continue
                 procedure = (

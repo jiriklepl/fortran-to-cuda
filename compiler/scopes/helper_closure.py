@@ -1,4 +1,5 @@
-"""The procedures that the loops of a region call, and what such a call hands them.
+"""
+The procedures that the loops of a region call, and what such a call hands them.
 
 A helper is a procedure of the sources that a region can hold a copy of: one
 that changes nothing but its own variables and the arguments it says it
@@ -29,8 +30,8 @@ from compiler.frontend.syntax import (
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import LASTING
 
-# The nodes that may call a procedure of the sources, and those with the node that may construct an object
-# or, by its looks, call a function.
+# The nodes that may call a procedure of the sources, and those with the node
+# that may construct an object or, by its looks, call a function.
 _CALLS = frozenset({"Call_Stmt", "Part_Ref", "Function_Reference"})
 _REFERENCES = _CALLS | {"Structure_Constructor"}
 
@@ -38,7 +39,10 @@ _REFERENCES = _CALLS | {"Structure_Constructor"}
 def helper_of(
     analysis: SourceEffects, routine: Routine, name: Base
 ) -> Routine | None:
-    """The helper that a name of a procedure calls, where it can call only one; None for any other name."""
+    """
+    The helper that a name of a procedure calls, where it can call only one;
+    None for any other name.
+    """
     candidates = analysis._candidates(routine.scope, name)
     if len(candidates) != 1:
         return None
@@ -48,7 +52,10 @@ def helper_of(
 def intrinsic_shadowed(
     analysis: SourceEffects, routine: Routine, name: str
 ) -> bool:
-    """Whether the name of an intrinsic procedure may mean something else in a procedure."""
+    """
+    Whether the name of an intrinsic procedure may mean something else in a
+    procedure.
+    """
     scope: Scope | None = routine.scope
     while scope is not None:
         if name in scope.externals or name in scope.procedure_arguments:
@@ -61,11 +68,15 @@ def intrinsic_shadowed(
 
 
 def _named_call(node: object) -> bool:
-    """Whether a node is a call or a reference of something that a plain name stands for."""
+    """
+    Whether a node is a call or a reference of something that a plain name
+    stands for.
+    """
     return kind_of(node) in _CALLS and kind_of(node.items[0]) == "Name"
 
 
-# Statements a PURE procedure may not hold, or that act on storage beyond the procedure's own.
+# Statements a PURE procedure may not hold, or that act on storage beyond the
+# procedure's own.
 _IMPURE = frozenset(
     {
         "Write_Stmt",
@@ -96,7 +107,8 @@ _IMPURE = frozenset(
 def host_only(
     analysis: SourceEffects, routine: Routine, statement: Base
 ) -> bool:
-    """Whether a statement of a nest is one that only the host can run.
+    """
+    Whether a statement of a nest is one that only the host can run.
 
     It stops the program, writes, or calls a procedure that a nest cannot
     take in: one the sources do not give as a numerical procedure, one that
@@ -124,7 +136,10 @@ def host_only(
 
 
 def declared_pure(helper: Routine) -> bool:
-    """Whether a procedure says that it is PURE, in that word or as an ELEMENTAL that is not IMPURE."""
+    """
+    Whether a procedure says that it is PURE, in that word or as an ELEMENTAL
+    that is not IMPURE.
+    """
     statement = part_of(helper.scope.node, "Subroutine_Stmt") or required_part(
         helper.scope.node, "Function_Stmt"
     )
@@ -139,7 +154,8 @@ def declared_pure(helper: Routine) -> bool:
 def is_pure(
     analysis: SourceEffects, helper: Routine, visiting: tuple[str, ...] = ()
 ) -> bool:
-    """Whether a helper does what a PURE procedure may, whether or not it says so.
+    """
+    Whether a helper does what a PURE procedure may, whether or not it says so.
 
     It changes nothing but its own locals and its dummies that have INTENT(OUT)
     or INTENT(INOUT), keeps nothing from one call to the next, does no input
@@ -165,6 +181,7 @@ def is_pure(
     ):
         name = str(declaration.items[0]).lower()
         binding = helper.scope.bindings.get(name)
+
         # An initialized local keeps its value from one call to the next.
         if (
             declaration.items[3] is not None
@@ -186,7 +203,9 @@ def is_pure(
         if child is not None:
             if not is_pure(analysis, child, visiting):
                 return False
-            # What the callee may change of what it is handed, the helper changes.
+
+            # What the callee may change of what it is handed, the helper
+            # changes.
             try:
                 _child, actuals = helper_actuals(
                     analysis, helper, node, allow_omitted_optional=True
@@ -207,12 +226,18 @@ def is_pure(
 
 
 def _changes(dummy: Binding) -> bool:
-    """Whether a procedure may change what its call hands a dummy: one passed by VALUE is its own copy."""
+    """
+    Whether a procedure may change what its call hands a dummy: one passed by
+    VALUE is its own copy.
+    """
     return dummy.intent != "in" and "value" not in dummy.attributes
 
 
 def _its_own(analysis: SourceEffects, helper: Routine, target: Base) -> bool:
-    """Whether a variable that a helper changes is its own: a local, or a dummy with INTENT(OUT) or INTENT(INOUT)."""
+    """
+    Whether a variable that a helper changes is its own: a local, or a dummy
+    with INTENT(OUT) or INTENT(INOUT).
+    """
     while kind_of(target) in {"Part_Ref", "Data_Ref"}:
         target = target.items[0]
     binding = (
@@ -289,7 +314,9 @@ def same_named(
     bodies: Sequence[tuple[Routine, Base | None]],
     visiting: tuple[str, ...] = (),
 ) -> bool:
-    """Whether every call of a helper in the region hands its dummy the region's array of the same name.
+    """
+    Whether every call of a helper in the region hands its dummy the region's
+    array of the same name.
 
     The array comes whole and under that name at every call, in the nests
     and in the helpers that hand it on in turn.
@@ -331,7 +358,9 @@ def handed_on(
     name: Base,
     helpers: Mapping[str, Routine],
 ) -> bool:
-    """Whether a helper names an array only to hand it whole to another helper of the region.
+    """
+    Whether a helper names an array only to hand it whole to another helper of
+    the region.
 
     The copy of each helper declares its array dummies from one and shifts
     its own element references by the bounds it declared, so the array goes
@@ -352,13 +381,16 @@ def handed_on(
 def helper_closure(
     analysis: SourceEffects, routine: Routine, loops: Sequence[Base]
 ) -> dict[str, Routine]:
-    """Borrow only reached, explicitly pure source helpers and their captures."""
+    """
+    Borrow only reached, explicitly pure source helpers and their captures.
+    """
     result: dict[str, Routine] = {}
     active: list[str] = []
 
     def visit(owner: Routine, body: Base | None) -> None:
-        # A field subscript is syntactically a Part_Ref too. Its component
-        # name must not resolve as a same-spelling lexical procedure.
+        # A field subscript is syntactically a Part_Ref too.
+        # Its component name must not resolve as a same-spelling lexical
+        # procedure.
         component_selectors = {
             id(part)
             for reference in walk(body, F.Data_Ref)

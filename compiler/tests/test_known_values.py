@@ -1,6 +1,10 @@
-"""A nest that writes the elements where an integer mask says one thing and reads those where it says another
-is independent: an element it writes is never one it reads, whatever the mask holds. Assignments whose values
-nothing reads go first, with the arrays they read."""
+"""
+A nest that writes the elements where an integer mask says one thing and reads
+those where it says another
+is independent: an element it writes is never one it reads, whatever the mask
+holds. Assignments whose values nothing reads go first, with the arrays they
+read.
+"""
 
 from pathlib import Path
 
@@ -23,7 +27,10 @@ NEIGHBOURS = [
 
 
 def fill(read: str = "<=0", join: str = ".and.", extra: str = "") -> str:
-    """Solid cells (mask > 0) take the mean of their free neighbours; with none, a sum that nothing reads."""
+    """
+    Solid cells (mask > 0) take the mean of their free neighbours; with none, a
+    sum that nothing reads.
+    """
     free = "".join(
         f"""          if ({condition} {join} mask({element}){read}) then
             t = t + a({element})
@@ -78,6 +85,7 @@ def lowered(tmp_path: Path, source: str):
 def test_the_sums_that_nothing_reads_go(tmp_path: Path) -> None:
     function = lowered(tmp_path, fill())
     text = format_ir(without_dead_assignments(function))
+
     # What is left reads the neighbours only where they are free.
     assert text.count("fort_v0_a(") == 7
     assert "else" not in text
@@ -103,7 +111,8 @@ def test_a_nest_that_writes_where_the_mask_reads_elsewhere_is_one_region(
     [
         # It reads solid neighbours, which it may write.
         fill(read=">0"),
-        # A neighbour is read where it is free or at the edge: that says nothing of its value.
+        # A neighbour is read where it is free or at the edge: that says nothing
+        # of its value.
         fill(join=".or."),
         # It writes the mask, which then says nothing of what it held before.
         fill(extra="          mask(i,j,k) = 1\n"),

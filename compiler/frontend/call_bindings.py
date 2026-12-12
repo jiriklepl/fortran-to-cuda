@@ -1,4 +1,5 @@
-"""Source-backed call bindings without evaluating actuals or rebasing sections.
+"""
+Source-backed call bindings without evaluating actuals or rebasing sections.
 
 Resolved objects borrow the original syntax during analysis. Public records are
 plain values suitable for summary caches; they never contain parser objects or
@@ -48,10 +49,12 @@ if TYPE_CHECKING:
 
 # The type, kind and rank of a value; the kind is None where it is not known.
 _Signature = tuple[str, int | None, int]
-# The kinds of the numbers that an expression of an actual argument may be of, and those of the elements of an
-# array constructor.
+
+# The kinds of the numbers that an expression of an actual argument may be of,
+# and those of the elements of an array constructor.
 _NUMBER_KINDS = frozenset({DEFAULT_KIND, DOUBLE_KIND})
 _ELEMENT_KINDS = _NUMBER_KINDS | {1}
+
 # The attributes of a dummy with which a call needs an explicit interface.
 _DESCRIPTOR_ATTRIBUTES = frozenset(
     {
@@ -64,6 +67,7 @@ _DESCRIPTOR_ATTRIBUTES = frozenset(
         "volatile",
     }
 )
+
 # What is wrong with a source call whose actual argument is not in its place.
 _MISPLACED = {
     Misplaced.UNKNOWN_KEYWORD: "unknown source-call keyword: ",
@@ -76,7 +80,10 @@ _MISPLACED = {
 def _arrange(
     callee: Routine, original: Sequence[Any]
 ) -> tuple[Base | None, ...]:
-    """The actuals of a CALL in the order of the callee's dummies, ``None`` for an absent optional one."""
+    """
+    The actuals of a CALL in the order of the callee's dummies, ``None`` for an
+    absent optional one.
+    """
     try:
         values = by_dummy(callee.arguments, original)
     except MisplacedArgument as error:
@@ -107,7 +114,8 @@ def _supported(signature: _Signature) -> TypeGuard[tuple[str, int, int]]:
 def scalar_numeric_result(
     operator: str, left: _Signature, right: _Signature
 ) -> _Signature | None:
-    """Return the supported target ABI signature or decline the operation.
+    """
+    Return the supported target ABI signature or decline the operation.
 
     Fortran 2023 10.1.5.1 and 10.1.9.3 determine type and kind independently
     of evaluation. In particular REAL ** INTEGER keeps the REAL kind, while
@@ -142,7 +150,9 @@ def _match_signature(
 
 
 def _external_interface(routine: Routine) -> str | None:
-    """Why an external procedure's implicit interface is not known well enough to call, or None.
+    """
+    Why an external procedure's implicit interface is not known well enough to
+    call, or None.
 
     Available implementation source is not itself an explicit caller
     interface. Descriptor dummies, keyword calls and changed calling
@@ -184,7 +194,10 @@ def _external_interface(routine: Routine) -> str | None:
 
 
 def _literal_signature(scope: Scope, node: Base) -> _Signature:
-    """The type, kind and rank of a literal constant; the kind is None where it cannot be evaluated."""
+    """
+    The type, kind and rank of a literal constant; the kind is None where it
+    cannot be evaluated.
+    """
     dtype = {
         "Int_Literal_Constant": "integer",
         "Real_Literal_Constant": "real",
@@ -209,7 +222,9 @@ def _resolve_candidates(
     call_node: Base,
     associate: Callable[[Routine, tuple[Base | None, ...]], None],
 ) -> Routine:
-    """The one procedure a CALL can mean whose dummies its actuals associate with."""
+    """
+    The one procedure a CALL can mean whose dummies its actuals associate with.
+    """
     target, arguments = call_node.items
     if kind_of(target) != "Name":
         raise CompilationError("indirect calls are scope boundaries")
@@ -259,8 +274,9 @@ def _resolve_candidates(
     return matches[0]
 
 
-# This association layer retains original source semantics only. In particular,
-# its storage reference is not a rectangle, a capture, or a no-alias proof.
+# This association layer retains original source semantics only.
+# In particular, its storage reference is not a rectangle, a capture, or a
+# no-alias proof.
 class OriginalCallBudgetExceeded(CompilationError):
     """Original association inspection exceeded a bounded source scan."""
 
@@ -277,18 +293,25 @@ class OriginalActualType:
 
 
 class _OriginalTypes:
-    """Bounded declaration/type inspection; no layout, payload or index evaluation."""
+    """
+    Bounded declaration/type inspection; no layout, payload or index evaluation.
+    """
 
     def __init__(self, analysis: SourceEffects, caller_scope: Scope):
         self.analysis, self.caller_scope = analysis, caller_scope
         self.visits = self.type_lookups = 0
-        # The derived type that a name means in a scope, through USE and host association.
+
+        # The derived type that a name means in a scope, through USE and host
+        # association.
         self.resolve = schemas(
             analysis.modules, visit=self.count_lookup
         ).resolve
 
     def count_lookup(self, depth: int) -> None:
-        """Count one lookup of a type's name, which the budget of the analysis has to allow."""
+        """
+        Count one lookup of a type's name, which the budget of the analysis has
+        to allow.
+        """
         self.type_lookups += 1
         if (
             self.type_lookups > self.analysis.procedure_limit
@@ -301,7 +324,10 @@ class _OriginalTypes:
     def schema(
         self, scope: Scope | None, dtype: str, *, polymorphic: bool = False
     ) -> ComponentSchema | None:
-        """The type a declared type names; with ``polymorphic``, also the declared type of a polymorphic one."""
+        """
+        The type a declared type names; with ``polymorphic``, also the declared
+        type of a polymorphic one.
+        """
         name = _typename(dtype) or (_classname(dtype) if polymorphic else None)
         if name is None:
             if dtype not in PLAIN_TYPES:
@@ -319,12 +345,15 @@ class _OriginalTypes:
     def declared(
         self, binding: Binding, *, components: bool = False
     ) -> OriginalActualType:
-        """What a declared binding is; with ``components``, as the object whose components a reference names.
+        """
+        What a declared binding is; with ``components``, as the object whose
+        components a reference names.
 
         A component that an object of ``CLASS(t)`` holds is declared in ``t``
         or in a parent of it, whatever type the object has as it runs.
         """
-        # A binding that no scope declares, such as an ASSOCIATE alias of a component, is no declared binding.
+        # A binding that no scope declares, such as an ASSOCIATE alias of a
+        # component, is no declared binding.
         scope = binding.declaring_scope
         if scope is None or scope.bindings.get(binding.name) is not binding:
             raise CompilationError(
@@ -437,7 +466,8 @@ class _OriginalTypes:
             and kind_of(node.items[1]) == "Ac_Value_List"
         ):
             # Type association only: retain the original vector expression and
-            # its evaluation point. Implied DOs, explicit type specifications,
+            # its evaluation point.
+            # Implied DOs, explicit type specifications,
             # nested arrays and mixed kinds require separate expression proof.
             values = tuple(children_of(node.items[1]))
             if values:
@@ -501,9 +531,12 @@ class _OriginalTypes:
         *,
         known: bool = False,
     ) -> None:
-        """Check that each actual associates with its dummy: type, kind, rank and, where written, storage.
+        """
+        Check that each actual associates with its dummy: type, kind, rank and,
+        where written, storage.
 
-        With ``known`` only the actuals whose type can be told are checked; one whose type cannot may be of any.
+        With ``known`` only the actuals whose type can be told are checked; one
+        whose type cannot may be of any.
         """
         for formal, actual in zip(callee.arguments, actuals, strict=True):
             declaration = callee.scope.bindings[formal]
@@ -544,7 +577,9 @@ class _OriginalTypes:
 def called_procedure(
     analysis: SourceEffects, scope: Scope, call_node: Base
 ) -> Routine:
-    """The procedure that a CALL statement calls, for what it may reach rather than how its arguments associate.
+    """
+    The procedure that a CALL statement calls, for what it may reach rather than
+    how its arguments associate.
 
     As ``resolve_original_call``, or, where the type of an actual argument
     cannot be told (an expression of an intrinsic function), the one
@@ -565,9 +600,12 @@ def called_procedure(
 def resolve_original_call(
     analysis: SourceEffects, scope: Scope, call_node: Base
 ) -> Routine:
-    """The procedure, a ``Routine`` of the analysis, that a CALL statement of a procedure calls.
+    """
+    The procedure, a ``Routine`` of the analysis, that a CALL statement of a
+    procedure calls.
 
-    ``scope`` is the scope the statement stands in. The answer is kept per statement.
+    ``scope`` is the scope the statement stands in. The answer is kept per
+    statement.
     """
     if kind_of(call_node) != "Call_Stmt":
         raise CompilationError(

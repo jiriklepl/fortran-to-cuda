@@ -1,4 +1,7 @@
-"""The small applications the resident build is tested on, and the tools a test that builds one needs."""
+"""
+The small applications the resident build is tested on, and the tools a test
+that builds one needs.
+"""
 
 import shutil
 import subprocess
@@ -21,12 +24,17 @@ UNITS = (
 
 
 def box_project(sources=BOX, *, defines=("DOUBLE",)):
-    """The whole description the box needs: its sources, its selection and a precision."""
+    """
+    The whole description the box needs: its sources, its selection and a
+    precision.
+    """
     return ResidentProject(
         sources=tuple(Path(sources) / (name + ".f90") for name in UNITS),
-        # The copies of a periodic direction do not meet from two cells on: the compiler finds that condition
-        # and the entry checks it. Each accumulating loop of the sources becomes three nests: partial results of
-        # a short loop, and partial results and their fold for a long one.
+        # The copies of a periodic direction do not meet from two cells on: the
+        # compiler finds that condition and the entry checks it.
+        # Each accumulating loop of the sources becomes three nests: partial
+        # results of a short loop, and partial results and their fold for a long
+        # one.
         selection=Selection(
             (
                 "stepper::diffuse",
@@ -49,7 +57,10 @@ def fortran_compiler():
 
 
 def required_fortran():
-    """The Fortran compiler, for a test that its module or marker skips without one."""
+    """
+    The Fortran compiler, for a test that its module or marker skips without
+    one.
+    """
     fortran = fortran_compiler()
     if fortran is None:
         pytest.skip("GNU Fortran is required for preprocessing")
@@ -57,7 +68,10 @@ def required_fortran():
 
 
 def cuda_toolchain():
-    """The CUDA, C++ and Fortran compilers and the device's architecture; skips the test that lacks one."""
+    """
+    The CUDA, C++ and Fortran compilers and the device's architecture; skips the
+    test that lacks one.
+    """
     nvcc, host, fortran = (
         shutil.which("nvcc"),
         shutil.which("g++-14") or shutil.which("g++"),
@@ -96,7 +110,10 @@ RELAX = Path(__file__).resolve().parent / "apps/relax/relax.f90"
 
 
 def relax_project():
-    """A solver written as one main program and one external procedure, both selected."""
+    """
+    A solver written as one main program and one external procedure, both
+    selected.
+    """
     return ResidentProject(
         sources=(RELAX,),
         selection=Selection(

@@ -1,4 +1,7 @@
-"""Procedures that a loop nest calls are written in a form the nest can take in, and are inlined into it."""
+"""
+Procedures that a loop nest calls are written in a form the nest can take in,
+and are inlined into it.
+"""
 
 import subprocess
 from pathlib import Path
@@ -17,8 +20,9 @@ pytestmark = pytest.mark.skipif(
     reason="GNU Fortran is required for preprocessing",
 )
 
-# A wall law in the style of an application's: a point loop over a list, and procedures that are not declared
-# PURE, leave out optional results, return early and iterate to convergence with a cap.
+# A wall law in the style of an application's: a point loop over a list, and
+# procedures that are not declared PURE, leave out optional results, return
+# early and iterate to convergence with a cap.
 WALLS = """module walls
 implicit none
 integer, parameter :: knd = 8
@@ -147,7 +151,9 @@ end module
     )
     version = text[text.index("subroutine helper_fort_1") :]
     assert "if (a > 0) then; a = 2\n" in version
-    # What present(s) decides shares its line: the call keeps its arguments, and the record says why.
+
+    # What present(s) decides shares its line: the call keeps its arguments, and
+    # the record says why.
     shared = source.replace(
         "if (present(s)) a = a * s\n",
         "if (present(s)) then; a = a * s\nend if\n",
@@ -160,7 +166,9 @@ end module
 
 def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
     text, records = prepare_helpers(WALLS, ["walls::viscs"])
-    # The call that leaves out tan_vect calls a version without it, in which present() was decided.
+
+    # The call that leaves out tan_vect calls a version without it, in which
+    # present() was decided.
     assert {
         "caller": "walls::flat_visc",
         "callee": "walls::flat_stress",
@@ -174,6 +182,7 @@ def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
     assert "tan_vel = vel" in version
     assert "distance = dist" in version
     assert "call flat_stress_fort_1(ustar, distvect, uvect, vel, dist)" in text
+
     # The early RETURN ends a branch; what followed it is the ELSE.
     visc = text[
         text.index("subroutine flat_visc(") : text.index(
@@ -186,7 +195,9 @@ def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
         < visc.index("else")
         < visc.index("call flat_stress_fort_1(")
     )
-    # The iteration to convergence counts to its cap; each EXIT clears the flag that guards what follows.
+
+    # The iteration to convergence counts to its cap; each EXIT clears the flag
+    # that guards what follows.
     ustar = text[text.index("subroutine flat_ustar(") :]
     assert "do fort_trip_1 = 2, 50" in ustar
     assert "exit" not in ustar.lower().split("end subroutine")[0]
@@ -197,6 +208,7 @@ def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
         next(item for item in records if "loop" in item)["procedure"]
         == "walls::flat_ustar"
     )
+
     # The selected procedure and what it does not reach keep their statements.
     assert (
         text[: text.index("subroutine flat_visc(")]
@@ -256,7 +268,8 @@ def test_a_procedure_that_changes_a_module_variable_is_not_inlined(tmp_path):
     )
 
 
-# The same wall law with a counted iteration that two EXIT statements leave, in a loop that skips points.
+# The same wall law with a counted iteration that two EXIT statements leave, in
+# a loop that skips points.
 COUNTED = (
     WALLS.replace(
         """integer :: i
@@ -352,13 +365,17 @@ def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end
         {"procedure": "m::newton", "left": 21},
         {"procedure": "m::top", "left": 10},
     ]
-    # A CYCLE under a condition is the condition, negated, around what follows; the comment stays.
+
+    # A CYCLE under a condition is the condition, negated, around what follows;
+    # the comment stays.
     skipping = text[text.index("do i = 2") : text.index("end subroutine")]
     assert skipping == (
         "do i = 2, size(a) - 1\n  ! inactive points keep their values\n"
         "  if (.not. (.NOT. act(i))) then\n  a(i) = 2 * a(i)\n  end if\nend do\n"
     )
-    # An EXIT clears the flag that guards the body; one that ends a branch also skips what follows the construct.
+
+    # An EXIT clears the flag that guards the body; one that ends a branch also
+    # skips what follows the construct.
     newton = text[
         text.index("subroutine newton") : text.index("subroutine search")
     ]
@@ -375,7 +392,9 @@ def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end
         < newton.index("z = z_new\n  end if\n  end if\n  end if\nend do")
     )
     assert "  logical :: fort_go_1\n  logical :: fort_on_1\n" in newton
-    # A loop whose variable is read after it keeps its EXIT: the rewritten loop would count on.
+
+    # A loop whose variable is read after it keeps its EXIT: the rewritten loop
+    # would count on.
     searching, records = prepare_helpers(
         LEFT.replace("call newton(a(i))", "call search(a, i)"), ["m::top"]
     )
@@ -386,7 +405,8 @@ def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end
     assert [record["procedure"] for record in records] == ["m::top"]
 
 
-# Lines that hold more than one thing: a comment after a statement, and two statements.
+# Lines that hold more than one thing: a comment after a statement, and two
+# statements.
 SHARED = """module m
 contains
 subroutine count(a, n, c)
@@ -414,7 +434,9 @@ def test_a_line_of_a_loop_that_cycle_leaves_is_written_once():
         "do k = 1, n  ! the planes\n  c = c + 1  ! all of them\n  c = c + 1; a(1,k) = 0  ! twice\n"
         "  if (.not. (k > 3)) then\n  do i = 2, n\n    a(i,k) = 1  ! set\n  end do  ! i\n  end if\nend do  ! k\n"
     )
-    # A CYCLE that shares its line with another statement stays, and the loop with it.
+
+    # A CYCLE that shares its line with another statement stays, and the loop
+    # with it.
     for line in ("c = c + 1; if (k > 3) cycle", "if (k > 3) cycle; c = c + 1"):
         shared = SHARED.replace(
             "if (k > 3) cycle  ! the first three only", line
@@ -452,7 +474,9 @@ def test_a_point_loop_that_skips_points_and_iterates_a_counted_loop_is_an_entry(
         ("walls::flat_visc", "version"),
         ("walls::viscs", "left"),
     ]
-    # The wall law's own constant is evaluated where the entry is called, by Fortran, and passed by value.
+
+    # The wall law's own constant is evaluated where the entry is called, by
+    # Fortran, and passed by value.
     text = Path(prepared["sources"][0]["resident"]).read_text()
     assert (
         "real(5 + EXP(- 0.6931471805599453_8), 8)"
@@ -460,8 +484,9 @@ def test_a_point_loop_that_skips_points_and_iterates_a_counted_loop_is_an_entry(
     )
 
 
-# The same wall law over points that keep a mean velocity: a vector field that a called procedure relaxes, and a
-# LOGICAL field that says whether it has one yet, which the procedure sets.
+# The same wall law over points that keep a mean velocity: a vector field that a
+# called procedure relaxes, and a LOGICAL field that says whether it has one
+# yet, which the procedure sets.
 VECTORS = (
     WALLS.replace(
         "  real(knd) :: distx, disty, distz, ustar\n",
@@ -517,7 +542,9 @@ def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_proc
         [],
     )
     text = Path(prepared["sources"][0]["resident"]).read_text()
-    # The field is bound with the number of values each point holds, and its own lower bound comes first.
+
+    # The field is bound with the number of values each point holds, and its own
+    # lower bound comes first.
     assert (
         "bind_field(c_loc(points(lbound(points,1))%mean), &\n"
         "          int(storage_size(points)/8,c_size_t),size(points,kind=c_size_t),FORT_SCOPE_REAL64, &\n"
@@ -527,13 +554,18 @@ def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_proc
     assert "lbound(points(lbound(points,1))%mean,1)" in text
     entry = Path(prepared["entries"][0]).parent.parent / "extracted"
     region = next(entry.glob("*.f90")).read_text()
-    # The entry takes the field as an array of two axes, and the whole vector as a section along the first.
+
+    # The entry takes the field as an array of two axes, and the whole vector as
+    # a section along the first.
     assert region.count("(:,:)") == 1
-    # The LOGICAL field is the words it is stored in: a flag of the entry's own stands for it in the call that
-    # may set it, and an assignment stores one or zero.
+
+    # The LOGICAL field is the words it is stored in: a flag of the entry's own
+    # stands for it in the call that may set it, and an assignment stores one or
+    # zero.
     compact = region.replace("&", "").replace(" ", "").replace("\n", "")
     assert "logical :: fort_region_flag_0\n" in region
     assert compact.count("ELSEfort_region_field_") == 2
+
     # The line may be continued anywhere: compare without its layout.
     assert "(3)-fort_region_lb_fort_region_field_" in region.replace(
         "&", ""
@@ -616,19 +648,26 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
     model = text[
         text.index("subroutine model") : text.index("pure subroutine sigmas")
     ]
-    # In the order of the array's elements; a scalar on the right side is the same for each.
+
+    # In the order of the array's elements; a scalar on the right side is the
+    # same for each.
     assert (
         "  g(1, 1) = a(i)\n  g(2, 1) = a(i)\n  g(1, 2) = a(i)\n  g(2, 2) = a(i)\n"
         "  h(1, 1) = 2 * g(1, 1) + 1\n  h(2, 1) = 2 * g(2, 1) + 1\n"
     ) in model
-    # Outside loops, an array assignment of a selected procedure becomes a loop nest elsewhere.
+
+    # Outside loops, an array assignment of a selected procedure becomes a loop
+    # nest elsewhere.
     assert "end do\nh = 0\n" in model
     sigmas = text[text.index("pure subroutine sigmas") :]
     assert "gr(2, 2) = REAL(grads(2, 2), wide) * scale\n" in sigmas
-    # A vector, an element of the array itself and a function of whole arrays stay as they are.
+
+    # A vector, an element of the array itself and a function of whole arrays
+    # stay as they are.
     assert "v = gr(:,1)\ngr = gr * gr(1,1)\ngr = matmul(gr, gr)\n" in sigmas
-    # The kind a value is converted to is a constant wherever it is declared, such as in the module; a
-    # variable from there could be an array.
+
+    # The kind a value is converted to is a constant wherever it is declared,
+    # such as in the module; a variable from there could be an array.
     outside = MATRICES.replace(
         "integer, parameter :: knd = 8\n",
         "integer, parameter :: knd = 8, wide = 8\nreal(wide) :: scale\n",
@@ -643,7 +682,9 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
     assert "gr(2, 2) = REAL(grads(2, 2), wide)\n" in text
     text, _records = prepare_helpers(outside, ["sgs::model"])
     assert "gr = real(grads, wide) * scale\n" in text
-    # The nest that calls the procedure is an entry with the matrices as scalars.
+
+    # The nest that calls the procedure is an entry with the matrices as
+    # scalars.
     source = tmp_path / "sgs.f90"
     source.write_text(
         MATRICES.replace("gr = gr * gr(1,1)\ngr = matmul(gr, gr)\n", "")
@@ -688,7 +729,9 @@ end module
     assert records == [{"procedure": "m::inner", "returns": 1}]
     inner = rewritten[rewritten.index("subroutine inner(") :]
     assert "return" not in inner
-    # The region that opens in the ELSE closes in it: the END IF comes after the directive, ahead of the comment.
+
+    # The region that opens in the ELSE closes in it: the END IF comes after the
+    # directive, ahead of the comment.
     assert (
         inner.index("else")
         < inner.index("!$omp parallel")
@@ -761,7 +804,9 @@ end module
     rewritten, records = prepare_helpers(text, ["m::top"])
     assert records == [{"procedure": "m::capped", "loop": 14}]
     capped = rewritten[rewritten.index("subroutine capped(") :]
-    # The inner loop keeps its EXIT in the first iteration and in the counted loop over the others.
+
+    # The inner loop keeps its EXIT in the first iteration and in the counted
+    # loop over the others.
     assert capped.count("    if (x > k) exit\n") == 2
     assert "do fort_trip_1 = 2, 3" in capped
     assert capped.count("if (i >= 3) fort_go_1 = .false.") == 2
@@ -856,7 +901,9 @@ def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or
         ("rough::rough_ustar", False, True),
     ]
     ustar = text[text.index("subroutine rough_ustar(") :]
-    # What follows the RETURN runs where the flag is clear; the loop counts to the cap of its OR.
+
+    # What follows the RETURN runs where the flag is clear; the loop counts to
+    # the cap of its OR.
     assert (
         ustar.index("if (ustar > 1) fort_left_1 = .true.")
         < ustar.index("if (.not. fort_left_1) then")
@@ -872,8 +919,10 @@ def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or
         fortran=required_fortran(),
     )
     summary = prepared["selection"]
-    # The visc write goes through xi, which the iteration sets from the list: it is checked like a write
-    # through points(i)%xi. The CONTINUE does nothing.
+
+    # The visc write goes through xi, which the iteration sets from the list: it
+    # is checked like a write through points(i)%xi.
+    # The CONTINUE does nothing.
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
         1,
         1,
@@ -914,7 +963,9 @@ end module
 
 def test_a_function_that_a_statement_gives_fewer_arguments_gets_a_version_without_them():
     text, records = prepare_helpers(FUNCTIONS, ["slopes::limit"])
-    # One statement names limited with and without its optional argument: a name stands for one of the two.
+
+    # One statement names limited with and without its optional argument: a name
+    # stands for one of the two.
     (kept,) = (record for record in records if "reason" in record)
     assert (kept["callee"], kept["absent"], kept["reason"]) == (
         "slopes::limited",
@@ -925,7 +976,9 @@ def test_a_function_that_a_statement_gives_fewer_arguments_gets_a_version_withou
         "s(i) = limited(a(i) - a(i-1), a(i+1) - a(i)) + steep_fort_1(a(i)) * limited(a(i), a(i+1), 1.5d0)"
         in text
     )
-    # The version's result goes by the version's name, and what the absent argument decided is folded away.
+
+    # The version's result goes by the version's name, and what the absent
+    # argument decided is folded away.
     version = text[
         text.index("function steep_fort_1(x)") : text.index(
             "end function", text.index("function steep_fort_1(x)")
@@ -993,16 +1046,19 @@ def test_an_associate_construct_that_only_names_variables_is_written_out():
         "associate",
         "associate",
     ]
-    # The outer construct first, then the inner one, whose selectors it names: the inner names stand for
-    # components that are called the same.
+
+    # The outer construct first, then the inner one, whose selectors it names:
+    # the inner names stand for components that are called the same.
     assert (
         "temperature(volumes(i)%xi, volumes(i)%zk) = temperature(volumes(i)%xi, volumes(i)%zk) "
         "+ volumes(i) % flux" in text
     )
-    # A statement that changes what a selector reads would move the name, and a section is no variable with
-    # the bounds its name has: both constructs stay.
+
+    # A statement that changes what a selector reads would move the name, and a
+    # section is no variable with the bounds its name has: both constructs stay.
     assert "associate (first => temperature(k, 1))" in text
     assert "associate (part => temperature(1:2, 1))" in text
+
     # So does one that changes it by another of its names.
     assert "associate (n => k, cell => temperature(k, 2))" in text
 
@@ -1076,8 +1132,9 @@ def test_a_helper_that_hands_a_module_variable_to_be_changed_changes_more_than_i
 ):
     from compiler.scopes.resident_entries import export_resident_entries
 
-    # What a call may change of what it is handed, the caller changes: note changes a module variable, which an
-    # entry's copy of it could not; own changes only its local and its INOUT dummy.
+    # What a call may change of what it is handed, the caller changes: note
+    # changes a module variable, which an entry's copy of it could not; own
+    # changes only its local and its INOUT dummy.
     source = tmp_path / "tally.f90"
     source.write_text(CHANGES_THROUGH_A_CALL)
     exported = export_resident_entries(
@@ -1121,6 +1178,7 @@ def test_an_elemental_function_that_a_nest_calls_with_scalars_is_inlined(
         tmp_path / "prepared",
         fortran=required_fortran(),
     )
+
     # ELEMENTAL is PURE: the nest takes the function in.
     assert (
         result["selection"]["entries"],
@@ -1128,8 +1186,9 @@ def test_an_elemental_function_that_a_nest_calls_with_scalars_is_inlined(
     ) == (1, [])
 
 
-# A wall law in a module of its own source, and the forces of a list of points in another: the forces call the
-# law under another name and without one of its optional results, and a function of the law's module.
+# A wall law in a module of its own source, and the forces of a list of points
+# in another: the forces call the law under another name and without one of its
+# optional results, and a function of the law's module.
 LAW = """module law
 implicit none
 private
@@ -1200,7 +1259,9 @@ def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_
     texts, records = prepare_helpers_across(
         {"law": LAW, "forces": FORCES}, ["forces::force"]
     )
-    # The law's procedures are rewritten as those of a source's own helpers are, and the version with them.
+
+    # The law's procedures are rewritten as those of a source's own helpers are,
+    # and the version with them.
     assert [
         (source, {key: value for key, value in record.items() if key != "line"})
         for source, record in records
@@ -1220,7 +1281,9 @@ def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_
             },
         ),
     ]
-    # The module offers the version, and the caller names it in a USE statement of its own.
+
+    # The module offers the version, and the caller names it in a USE statement
+    # of its own.
     assert (
         "public :: stress, speed\n  public :: stress_fort_1\ncontains\n"
         in texts["law"]
@@ -1231,11 +1294,15 @@ def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_
         in texts["forces"]
     )
     assert "  call stress_fort_1(u(1:3,m), s, tangent = t)\n" in texts["forces"]
+
     # Rewriting what is rewritten already changes nothing.
     assert prepare_helpers_across(texts, ["forces::force"])[0] == texts
+
     # One source alone follows no call out of it.
     assert prepare_helpers(FORCES, ["forces::force"]) == (FORCES, [])
-    # A procedure that is selected itself keeps its one name for the callers of other sources.
+
+    # A procedure that is selected itself keeps its one name for the callers of
+    # other sources.
     kept, found = prepare_helpers_across(
         {"law": LAW, "forces": FORCES}, ["forces::force", "law::stress"]
     )
@@ -1277,7 +1344,9 @@ def test_a_name_that_more_than_one_module_may_bring_and_one_the_caller_declares_
     ).replace("wall_stress", "stress")
     texts = {"law": LAW, "twin": twin, "forces": forces}
     assert prepare_helpers_across(texts, ["forces::force"]) == (texts, [])
-    # An array of the caller that is called like a function of the module is the array.
+
+    # An array of the caller that is called like a function of the module is the
+    # array.
     forces = FORCES.replace(
         "real(8) :: s, t(3)", "real(8) :: s, t(3), speed(3)"
     ).replace("speed(u(1:3,m))", "speed(1)")
@@ -1336,7 +1405,9 @@ def test_a_select_case_on_a_field_of_an_element_becomes_an_if_construct():
 end do
 """
     )
-    # An element that a function selects would be asked for once per condition: it stays.
+
+    # An element that a function selects would be asked for once per condition:
+    # it stays.
     computed = COMPONENTS.replace(
         "select case (points(m)%component)",
         "select case (points(first(m))%component)",
@@ -1345,8 +1416,9 @@ end do
 
 
 def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
-    # The law reads a variable of its module in a branch, which the forces' module does not name: the entry takes
-    # it by value all the same, since the variable is there whether the branch runs or not.
+    # The law reads a variable of its module in a branch, which the forces'
+    # module does not name: the entry takes it by value all the same, since the
+    # variable is there whether the branch runs or not.
     law = (
         LAW.replace(
             "public :: stress, speed\n",

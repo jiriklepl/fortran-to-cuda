@@ -1,4 +1,6 @@
-"""Intrinsic typing and execution compared with native Fortran on each backend."""
+"""
+Intrinsic typing and execution compared with native Fortran on each backend.
+"""
 
 import shutil
 import subprocess

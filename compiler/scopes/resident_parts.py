@@ -1,4 +1,6 @@
-"""Parts of arrays that the program hands on as arrays, and nests that use one part only.
+"""
+Parts of arrays that the program hands on as arrays, and nests that use one part
+only.
 
 ``call advance(scalar(:, :, :, sc))`` hands one field of several on as an
 array of its own. The procedures that are handed a part keep it on the device
@@ -36,7 +38,8 @@ from compiler.scopes.resident_syntax import (
 )
 from compiler.scopes.resident_tree_edits import TreeEdits, with_replaced
 
-# The name that stands for a part of an array while nests are exported, before its number.
+# The name that stands for a part of an array while nests are exported, before
+# its number.
 PART_NAME = GENERATED + "part_"
 
 
@@ -46,7 +49,9 @@ def whole_part(
     binding: Binding | None,
     reference: Base,
 ) -> bool:
-    """Whether a section is a part of an array that stands in memory as an array of its own.
+    """
+    Whether a section is a part of an array that stands in memory as an array of
+    its own.
 
     All of the leading dimensions and one index in each of the others, of an
     array that is contiguous itself: one field of several, or one plane. A
@@ -78,7 +83,10 @@ def whole_part(
 
 
 def one_index(analysis: SourceEffects, scope: Scope, subscript: Base) -> bool:
-    """Whether a subscript is one index: no section, array constructor or array named whole stands in it."""
+    """
+    Whether a subscript is one index: no section, array constructor or array
+    named whole stands in it.
+    """
     for node in walk(subscript):
         kind = kind_of(node)
         if kind in {"Subscript_Triplet", "Array_Constructor"}:
@@ -99,7 +107,10 @@ def one_index(analysis: SourceEffects, scope: Scope, subscript: Base) -> bool:
 def is_handed(
     analysis: SourceEffects, routine: Routine, reference: Base
 ) -> bool:
-    """Whether a reference stands as an actual argument of a CALL statement or of a function."""
+    """
+    Whether a reference stands as an actual argument of a CALL statement or of a
+    function.
+    """
     above = reference.parent
     if kind_of(above) == "Actual_Arg_Spec":
         above = above.parent
@@ -107,6 +118,7 @@ def is_handed(
         return True
     if kind_of(above) == "Section_Subscript_List":
         above = above.parent
+
     # A function of the sources is written like an element of an array.
     return (
         kind_of(above) == "Part_Ref"
@@ -117,7 +129,9 @@ def is_handed(
 
 
 def handed_parts(facts: ExportFacts, routine: Routine) -> set[str]:
-    """The arrays of which a procedure, or one that contains it or that it contains, hands parts on as arrays.
+    """
+    The arrays of which a procedure, or one that contains it or that it
+    contains, hands parts on as arrays.
 
     ``call advance(scalar(:, :, :, sc))`` hands one field of several on as an
     array of its own: all of every dimension but the last, and one index
@@ -173,7 +187,8 @@ def _stays(
     node: object,
     assigned: Collection[str | None],
 ) -> bool:
-    """Whether an integer expression has one value for as long as nests run.
+    """
+    Whether an integer expression has one value for as long as nests run.
 
     It is made of integer constants, of integer scalars that are none of
     ``assigned``, and of the bounds and sizes of arrays in one dimension.
@@ -200,7 +215,10 @@ def _stays(
 def _inquired(
     analysis: SourceEffects, routine: Routine, node: Base
 ) -> tuple[Base, int] | None:
-    """The array and the dimension of ``lbound(a, n)``, ``ubound(a, n)`` or ``size(a, n)``; None for anything else."""
+    """
+    The array and the dimension of ``lbound(a, n)``, ``ubound(a, n)`` or
+    ``size(a, n)``; None for anything else.
+    """
     arguments = (
         children_of(node.items[1])
         if kind_of(node.items[1]) == "Actual_Arg_Spec_List"
@@ -227,7 +245,9 @@ def fixed_sections(
     handed: Collection[str],
     taken: Collection[str] = (),
 ) -> dict[str, list[Base]]:
-    """References to the arrays of which nests use one part only, where the program hands their parts on as arrays.
+    """
+    References to the arrays of which nests use one part only, where the program
+    hands their parts on as arrays.
 
     ``scalar_adv(i, j, k, sc)``, in nests that do not change ``sc``, names
     elements of ``scalar_adv(:, :, :, sc)``. Where the procedure, or one that
@@ -250,7 +270,9 @@ def fixed_sections(
         return {}
     assigned = assigned_scalars(nodes, passed=True)
     found: dict[str, list[Base]] = {}
-    # The names in questions about a dimension of the part, and about the last dimension.
+
+    # The names in questions about a dimension of the part, and about the last
+    # dimension.
     asked: dict[str, list[Base]] = {}
     which: dict[str, list[Base]] = {}
     refused: set[str] = set(taken)
@@ -324,8 +346,9 @@ def fixed_sections(
         tails = [
             children_of(reference.items[1])[-1] for reference in references
         ]
-        # One part of each array: all its references end in the same subscript, and what the nests ask
-        # about the last dimension, they ask there.
+
+        # One part of each array: all its references end in the same subscript,
+        # and what the nests ask about the last dimension, they ask there.
         if (
             root in refused
             or len({spelling_of(tail) for tail in tails}) != 1
@@ -347,7 +370,9 @@ def as_sections(
     routine: Routine,
     parts: Mapping[str, Sequence[Base]],
 ) -> dict[str, PartRecord]:
-    """Name an array of one dimension less in place of each of the ``parts`` in the parse tree, through ``edits``.
+    """
+    Name an array of one dimension less in place of each of the ``parts`` in the
+    parse tree, through ``edits``.
 
     ``parts`` holds, by array, the elements and then the names under which
     the nests ask for the bounds of the part (see ``fixed_sections``).
@@ -358,7 +383,9 @@ def as_sections(
     meanwhile binds them like any array that outlives a call.
     """
     sections: dict[str, PartRecord] = {}
-    # A subscript may ask for the bounds of another of the arrays: each is read as the source writes it.
+
+    # A subscript may ask for the bounds of another of the arrays: each is read
+    # as the source writes it.
     subscripts_written = {
         root: text_of(children_of(references[0].items[1])[-1])
         for root, references in parts.items()

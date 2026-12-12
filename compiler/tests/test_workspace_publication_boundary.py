@@ -1,6 +1,8 @@
-"""Existing runtime primitives for a provider-only retained lifetime.
+"""
+Existing runtime primitives for a provider-only retained lifetime.
 
-Host-runtime control only: this grants no compiler lifetime or GPU qualification.
+Host-runtime control only: this grants no compiler lifetime or GPU
+qualification.
 """
 
 import ctypes as c

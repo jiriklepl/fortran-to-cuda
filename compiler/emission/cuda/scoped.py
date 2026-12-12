@@ -1,4 +1,6 @@
-"""Numerical entries borrowing common buffers through the versioned public ABI."""
+"""
+Numerical entries borrowing common buffers through the versioned public ABI.
+"""
 
 from __future__ import annotations
 
@@ -70,8 +72,9 @@ class RegionExecution(TypedDict):
     protected_scalars: list[str]
     native_footprints: str
     reason: str | None
-    # The loops whose iterations run at the same time, and those inside them that run one iteration after
-    # another.
+
+    # The loops whose iterations run at the same time, and those inside them
+    # that run one iteration after another.
     parallel_loops: int
     sequential_loops: int
 
@@ -83,7 +86,10 @@ class GraphExecution(TypedDict):
 
 
 class ScopedReport(TypedDict):
-    """The public description of a shared numerical entry: its ABI, parameters and regions."""
+    """
+    The public description of a shared numerical entry: its ABI, parameters and
+    regions.
+    """
 
     schema_version: int
     abi_version: int
@@ -130,7 +136,8 @@ _MODES = {"native": 0, "gpu": 1}
 CUDA_SOURCE = "shared_entry.cu"
 FORTRAN_SOURCE = "shared_interface.f90"
 
-# The versions of the entry's report and of the runtime ABI its code is written against.
+# The versions of the entry's report and of the runtime ABI its code is written
+# against.
 _REPORT_SCHEMA_VERSION = 1
 _RUNTIME_ABI_VERSION = 1
 
@@ -138,14 +145,19 @@ _RUNTIME_ABI_VERSION = 1
 def _kernel_sources(
     function: FunctionIR, plan: ExecutionPlan, analysis: EntryAnalysis
 ) -> list[str]:
-    """The kernel and the host worker of every region, then the kernel of every group of regions."""
+    """
+    The kernel and the host worker of every region, then the kernel of every
+    group of regions.
+    """
     abi = abi_arguments(function.parameters)
     lines: list[str] = []
     for region in plan.regions:
         protected = analysis.protected[region.id]
+
         # An ordinary nonvolatile reference allows the host optimizer to hoist
-        # a guarded invariant load. Protected inputs need observable reads at
-        # their original use sites, including in outlined OpenMP workers.
+        # a guarded invariant load.
+        # Protected inputs need observable reads at their original use sites,
+        # including in outlined OpenMP workers.
         signature = ", ".join(
             cpp_declaration(a)
             if a.symbol.rank
@@ -168,7 +180,10 @@ def _kernel_sources(
 def _prologue(
     function: FunctionIR, analysis: EntryAnalysis, identity: EntryIdentity
 ) -> list[str]:
-    """Open the entry: check its arguments, bind its scalars and the layouts of its arrays, declare its locals."""
+    """
+    Open the entry: check its arguments, bind its scalars and the layouts of its
+    arrays, declare its locals.
+    """
     arrays, scalars = analysis.arrays, analysis.scalars
     signature = [
         "fort_scope_t fort_context",
@@ -231,8 +246,10 @@ def _prologue(
             f"    const std::size_t {dimension_name(a, k + 1)} = {field}.extents[{k}];"
             for k in range(a.rank)
         ]
-    # A region may be independent only for some values of the entry's scalars. For others the entry does
-    # nothing and says so; its caller still has the original statements.
+
+    # A region may be independent only for some values of the entry's scalars.
+    # For others the entry does nothing and says so; its caller still has the
+    # original statements.
     lines += [
         f"    if (!{render_wide_condition(expression)}) return FORT_SCOPE_DECLINED;"
         for expression in analysis.assumptions
@@ -249,7 +266,8 @@ def _prologue(
     ]
 
 
-# How the entry ends: an error after work has started cannot be answered by running the original statements.
+# How the entry ends: an error after work has started cannot be answered by
+# running the original statements.
 _EPILOGUE = (
     "    return FORT_SCOPE_OK;",
     "    }();",
@@ -263,7 +281,9 @@ _EPILOGUE = (
 def _fortran_list(
     prefix: str, values: list[str], suffix: str, indentation: int
 ) -> list[str]:
-    """Continue every argument separately to stay within free-form line limits."""
+    """
+    Continue every argument separately to stay within free-form line limits.
+    """
     if not values:
         return [" " * indentation + prefix + suffix]
     lines = [" " * indentation + prefix + " &"]
@@ -370,7 +390,8 @@ def _report(
             *[s.name for s in scalars],
         ],
         "modes": dict(_MODES),
-        # With conditions, the entry returns FORT_SCOPE_DECLINED where one does not hold.
+        # With conditions, the entry returns FORT_SCOPE_DECLINED where one does
+        # not hold.
         "conditions": [
             render_wide_condition(expression)
             for expression in analysis.assumptions
@@ -382,8 +403,9 @@ def _report(
         "runtime_provenance": identity.provenance.public(),
         "host_threads": config.host_threads,
         "definition_changes": [s.name for s in arrays if s.intent == "out"],
-        # The arrays of whose extents the entry makes a value. Any other array it only reaches into, so that
-        # a caller may hand it something else where a right program reads none of its elements.
+        # The arrays of whose extents the entry makes a value.
+        # Any other array it only reaches into, so that a caller may hand it
+        # something else where a right program reads none of its elements.
         "sized": sorted(
             s.name.lower() for s in block_sized(function.body) if s in arrays
         ),

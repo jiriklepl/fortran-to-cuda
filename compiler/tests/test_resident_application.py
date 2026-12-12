@@ -1,4 +1,7 @@
-"""A whole application is prepared for residency from a short description, without a device."""
+"""
+A whole application is prepared for residency from a short description, without
+a device.
+"""
 
 import json
 import re
@@ -43,22 +46,30 @@ def test_the_box_is_prepared_from_its_description(box):
         for entry in prepared["entries"]
         for name in ENTRY_SOURCES
     )
-    # Four in the sources, and three that each of the three rewritten accumulating loops brings.
+
+    # Four in the sources, and three that each of the three rewritten
+    # accumulating loops brings.
     assert prepared["directives"] == 13
-    # The one array assignment outside a loop, in store, was written as its nest.
+
+    # The one array assignment outside a loop, in store, was written as its
+    # nest.
     assert [
         (Path(row["source"]).name, row["procedure"], row.get("lowered"))
         for row in prepared["array_statements"]
     ] == [("stepper.f90", "stepper::store", True)]
-    # Its selected procedures hold nothing but loop nests. The main program runs in the stay it enters, and
-    # its time loop hands the field to a report that the host makes.
+
+    # Its selected procedures hold nothing but loop nests.
+    # The main program runs in the stay it enters, and its time loop hands the
+    # field to a report that the host makes.
     assert [
         (row["procedure"], row["text"], row["access"], row["arrays"])
         for row in prepared["audit"]
     ] == [("$program::box", "CALL report(step, u)", "arrays", ["u"])]
     sources = {Path(row["original"]).name: row for row in prepared["sources"]}
     assert list(sources) == [name + ".f90" for name in UNITS]
-    # A source nothing touched is compiled from the original file; the others from prepared copies.
+
+    # A source nothing touched is compiled from the original file; the others
+    # from prepared copies.
     assert sources["params.f90"] == {
         "original": str(BOX / "params.f90"),
         "resident": str(BOX / "params.f90"),
@@ -85,9 +96,13 @@ def test_entries_are_called_while_resident_and_the_original_loops_run_otherwise(
             "end subroutine store"
         )
     ]
-    # Where the nest has no iteration, the original statements have nothing to do either.
+
+    # Where the nest has no iteration, the original statements have nothing to
+    # do either.
     assert "fort_resident = resident%active .and. ((nz) >= (1))\n" in store
-    # An array that cannot be kept as it is bound here leaves the nest to the host as well.
+
+    # An array that cannot be kept as it is bound here leaves the nest to the
+    # host as well.
     assert (
         "fort_resident = resident%kept([fort_handle_a, fort_handle_b])\n"
         in store
@@ -97,7 +112,9 @@ def test_entries_are_called_while_resident_and_the_original_loops_run_otherwise(
         in store
     )
     assert "call resident_require(fort_device_run(" in store
-    # store is one array assignment in the source; the nest it stands for is what the entry replaces.
+
+    # store is one array assignment in the source; the nest it stands for is
+    # what the entry replaces.
     assert "a(1:nx,1:ny,1:nz) = b(1:nx,1:ny,1:nz)" not in store
     assert (
         store.index("      else\n")
@@ -106,11 +123,15 @@ def test_entries_are_called_while_resident_and_the_original_loops_run_otherwise(
         )
         < store.rindex("      endif\n")
     )
-    # The selected procedures run from one serial caller, so their directives are gone; the precision is fixed.
+
+    # The selected procedures run from one serial caller, so their directives
+    # are gone; the precision is fixed.
     assert "!$omp" not in stepper
     assert "#ifdef" not in (directory / "sources/fields.f90").read_text()
-    # The halo copies of a direction meet in a box of one cell. Their entry was compiled for the other
-    # sizes and says when it was called with that one; the original copies run then.
+
+    # The halo copies of a direction meet in a box of one cell.
+    # Their entry was compiled for the other sizes and says when it was called
+    # with that one; the original copies run then.
     boundaries = (directory / "sources/boundaries.f90").read_text()
     assert "fort_resident = fort_status /= FORT_SCOPE_DECLINED" in boundaries
 
@@ -118,7 +139,9 @@ def test_entries_are_called_while_resident_and_the_original_loops_run_otherwise(
 def test_directives_in_the_source_place_the_epoch_and_the_host_reads(box):
     directory, _prepared = box
     main = (directory / "sources/main.f90").read_text()
-    # The application states no budget: the domain takes what the device has free.
+
+    # The application states no budget: the domain takes what the device has
+    # free.
     enter = main.index(
         "if (min(nx, ny, nz) >= 2) call resident%begin_epoch(int(0, c_int))"
     )
@@ -136,7 +159,9 @@ def test_directives_in_the_source_place_the_epoch_and_the_host_reads(box):
         "fort_observed(1) = resident%bind(a, lbound(a), .true., origin='diagnostics::a')"
         in diagnostics[:observe]
     )
-    # One field of the source list is brought back through the domain's copy of it.
+
+    # One field of the source list is brought back through the domain's copy of
+    # it.
     field = diagnostics.index(
         "if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points,1))%seen), size(points))"
     )
@@ -145,7 +170,9 @@ def test_directives_in_the_source_place_the_epoch_and_the_host_reads(box):
         < field
         < diagnostics.index("energy = energy + a(i,j,k)*a(i,j,k)")
     )
-    # The energy loop was not selected: it stays host code and keeps no entry call.
+
+    # The energy loop was not selected: it stays host code and keeps no entry
+    # call.
     report = diagnostics[
         diagnostics.index("subroutine report") : diagnostics.index(
             "end subroutine report"
@@ -187,8 +214,10 @@ def test_loops_that_only_accumulate_scalars_run_as_two_nests_and_a_host_fold(
             "end subroutine summary"
         )
     ]
-    # One entry stores the partial results of a short loop; another stores and folds those of a long
-    # one. Either way only the folded values come back to the host.
+
+    # One entry stores the partial results of a short loop; another stores and
+    # folds those of a long one.
+    # Either way only the folded values come back to the host.
     assert summary.count("call resident_require(fort_device_run(") == 2
     call = summary.rindex("call resident_require(fort_device_run(")
     observe = summary.index("call resident%observe(fort_observed)")
@@ -201,13 +230,16 @@ def test_loops_that_only_accumulate_scalars_run_as_two_nests_and_a_host_fold(
             "if (fort_red1_q3(fort_red1_slot) /= 0) broken = .true."
         )
     )
+
     # The original loop is still there for the time the field is on the host.
     assert summary.index("\n    else\n", fold) < summary.index(
         "            warm = warm + 1", fold
     )
     assert "!$omp" not in summary
     assert "!$fort" not in diagnostics
-    # A function's loop is rewritten the same way, with its result as the accumulated scalar.
+
+    # A function's loop is rewritten the same way, with its result as the
+    # accumulated scalar.
     peak = diagnostics[
         diagnostics.index("function peak") : diagnostics.index(
             "end function peak"
@@ -296,15 +328,19 @@ def prepare_pair(tmp_path, *, between="", inside="", **selection):
 def test_adjacent_nests_share_an_entry_and_a_rejected_nest_gets_its_arrays_first(
     tmp_path,
 ):
-    # The assignment to n ends the group, so the loop-carried nest is compiled, and rejected, on its own.
+    # The assignment to n ends the group, so the loop-carried nest is compiled,
+    # and rejected, on its own.
     prepared, text = prepare_pair(tmp_path)
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"]) == (1, 2)
     (rejection,) = summary["rejected"]
     assert "Cannot parallelize" in rejection["reason"]
     assert text.count("call resident_require(fort_device_run(") == 1
-    # The loop-carried nest stays host code. Where it runs at all, the array it reads is brought up to
-    # date, the one it changes is handed to the host for as long as the nest takes; nothing else moves.
+
+    # The loop-carried nest stays host code.
+    # Where it runs at all, the array it reads is brought up to date, the one it
+    # changes is handed to the host for as long as the nest takes; nothing else
+    # moves.
     tail = text[text.index("fort_host = resident%active .and. ((n) >= (2))") :]
     observe = tail.index(
         "call resident%observe([ &\n          resident%held(a)])"
@@ -339,7 +375,9 @@ def test_a_directive_between_two_nests_separates_their_entries_and_stays_in_plac
 def test_a_nest_with_a_directive_inside_is_left_to_the_host(tmp_path):
     prepared, text = prepare_pair(tmp_path, inside="!$fort observe(a)")
     summary = prepared["selection"]
-    # It is neither exported nor counted as a rejection: its own directive keeps it coherent.
+
+    # It is neither exported nor counted as a rejection: its own directive keeps
+    # it coherent.
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
         1,
         2,
@@ -359,6 +397,7 @@ def test_rejected_nests_may_be_declared_unreachable_and_coverage_is_enforced(
         tmp_path / "unreachable", native_rejections=False
     )
     assert len(prepared["selection"]["rejected"]) == 1
+
     # The rejected nest is the source it was.
     assert text.rstrip().endswith(
         "n = size(a)\ndo i = 2, n\n\nb(i) = b(i-1) + a(i)\nenddo\nend subroutine\nend module"
@@ -416,11 +455,14 @@ def test_an_edit_can_add_directives_to_sources_the_application_does_not_own(
         in text
     )
     assert source.read_text() == PAIR.format(between="", inside="")
-    # A source the edit adds is written next to the others, with its directives expanded.
+
+    # A source the edit adds is written next to the others, with its directives
+    # expanded.
     extra = prepared["sources"][1]
     assert extra["original"] is None
     assert Path(extra["resident"]).name == "extra.f90"
     assert "call resident%end_epoch()" in Path(extra["resident"]).read_text()
+
     # What the edit cannot do is found before anything is exported.
     with pytest.raises(ValueError, match="plain file name"):
         prepare(
@@ -468,7 +510,9 @@ def audited(tmp_path, procedures, *, before="", **options):
     tmp_path.mkdir(exist_ok=True)
     source = tmp_path / "audited.f90"
     source.write_text(AUDITED.format(before=before))
-    # These are about calls that are judged where they stand, as those of a procedure that cannot be followed.
+
+    # These are about calls that are judged where they stand, as those of a
+    # procedure that cannot be followed.
     project = ResidentProject(
         (source,), Selection(procedures), **{"follow": False, **options}
     )
@@ -481,8 +525,11 @@ def test_the_audit_reports_host_statements_that_touch_arrays_an_entry_binds(
     tmp_path,
 ):
     first, second = audited(tmp_path, ("audited::step",))
-    # The element copy reads a on the host right after an entry updated it on the device. No entry of
-    # this procedure uses b, but b is a dummy: its array may be one that an entry elsewhere keeps there.
+
+    # The element copy reads a on the host right after an entry updated it on
+    # the device.
+    # No entry of this procedure uses b, but b is a dummy: its array may be one
+    # that an entry elsewhere keeps there.
     assert (
         first["procedure"],
         first["arrays"],
@@ -494,20 +541,26 @@ def test_the_audit_reports_host_statements_that_touch_arrays_an_entry_binds(
         "b(1) = a(n)",
         "arrays",
     )
-    # The array then goes to a procedure that is not selected and so runs on the host.
+
+    # The array then goes to a procedure that is not selected and so runs on the
+    # host.
     assert (second["arrays"], second["calls"], second["text"]) == (
         ["a"],
         ["audited::finish"],
         "CALL finish(a)",
     )
-    # The line is that of the preprocessed source the entries were exported from.
+
+    # The line is that of the preprocessed source the entries were exported
+    # from.
     assert (
         Path(first["source"]).read_text().splitlines()[first["first_line"] - 1]
         == "b(1) = a(n)"
     )
     assert first["id"] != second["id"]
-    # Statements that name no array are not reported. A selected procedure without a nest of its own
-    # still answers for what it does to the arrays it is handed: its callers hand them over as they are.
+
+    # Statements that name no array are not reported.
+    # A selected procedure without a nest of its own still answers for what it
+    # does to the arrays it is handed: its callers hand them over as they are.
     everything = audited(tmp_path / "all", ("audited::*",))
     assert not any("n = n + 1" in item["text"] for item in everything)
     assert [
@@ -518,12 +571,15 @@ def test_the_audit_reports_host_statements_that_touch_arrays_an_entry_binds(
 
 
 def test_a_directive_or_a_selected_callee_answers_a_finding(tmp_path):
-    # With finish selected, the call hands the array to code that manages it; the copy remains.
+    # With finish selected, the call hands the array to code that manages it;
+    # the copy remains.
     (finding,) = audited(
         tmp_path / "callee", ("audited::step", "audited::finish")
     )
     assert finding["text"] == "b(1) = a(n)"
-    # A directive directly before the statement says the host values are current there.
+
+    # A directive directly before the statement says the host values are current
+    # there.
     assert (
         audited(
             tmp_path / "directive",
@@ -558,15 +614,19 @@ subroutine untouched(c)""",
             )["audit"]
         ]
 
-    # The wrapper is host code, but everything it does with the array is done by a selected procedure.
+    # The wrapper is host code, but everything it does with the array is done by
+    # a selected procedure.
     assert findings(
         tmp_path / "selected", ("audited::step", "audited::finish"), wrapped
     ) == ["b(1) = a(n)"]
-    # With finish on the host as well, the array ends up in host loops: the call is reported.
+
+    # With finish on the host as well, the array ends up in host loops: the call
+    # is reported.
     assert findings(tmp_path / "host", ("audited::step",), wrapped) == [
         "b(1) = a(n)",
         "CALL twice(a)",
     ]
+
     # A wrapper that also reads the array itself is no wrapper.
     reading = wrapped.replace(
         "call finish(a)\ncall finish(a)", "call finish(a)\nn = int(a(1))"
@@ -577,7 +637,9 @@ subroutine untouched(c)""",
         "b(1) = a(n)",
         "CALL twice(a)",
     ]
-    # Passing a section hands over other storage than the array an entry binds: that is a use here.
+
+    # Passing a section hands over other storage than the array an entry binds:
+    # that is a use here.
     section = AUDITED.replace("call finish(a)", "call finish(a(2:n))")
     assert findings(
         tmp_path / "section", ("audited::step", "audited::finish"), section
@@ -593,8 +655,10 @@ def test_host_statements_get_their_access_generated(tmp_path):
     )
     assert finding["access"] == "arrays"
     text = (tmp_path / "report/prepared/sources/audited.f90").read_text()
-    # The copy reads a and changes b: a is brought up to date and stays on the device, b is taken by the host
-    # before the statement runs. Whether the domain holds either is asked at that moment.
+
+    # The copy reads a and changes b: a is brought up to date and stays on the
+    # device, b is taken by the host before the statement runs.
+    # Whether the domain holds either is asked at that moment.
     access = text[
         text.index("fort_host = resident%active") : text.index("call finish(a)")
     ]
@@ -609,7 +673,9 @@ def test_host_statements_get_their_access_generated(tmp_path):
         )
         < access.index("b(1) = a(n)")
     )
-    # A directive in front of the statement says the source sees to it: then nothing is generated.
+
+    # A directive in front of the statement says the source sees to it: then
+    # nothing is generated.
     assert (
         audited(
             tmp_path / "directive",
@@ -634,7 +700,9 @@ def test_a_call_into_host_code_hands_over_what_the_callee_may_change(tmp_path):
     text = (tmp_path / "prepared/sources/audited.f90").read_text()
     call = text[text.index("b(1) = a(n)") : text.index("n = n + 1")]
     call = call[call.index("end block") :]
-    # finish takes its array INTENT(INOUT): the host takes it before the call, and the device copy is stale.
+
+    # finish takes its array INTENT(INOUT): the host takes it before the call,
+    # and the device copy is stale.
     assert call.index("call resident%host_takes([ &") < call.index(
         "call finish(a)"
     )
@@ -665,14 +733,18 @@ end module
         fortran=required_fortran(),
     )
     copy, scaled = prepared["array_statements"]
+
     # Lines are those of the preprocessed source, as in the audit.
     assert copy["lowered"]
     assert scaled["line"] == copy["line"] + 1
-    # A 64-bit integer is not a type the entries take, so the second nest stays on the host.
+
+    # A 64-bit integer is not a type the entries take, so the second nest stays
+    # on the host.
     assert scaled["lowered"] is False
     assert "wide" in scaled["reason"]
-    # It is not listed as a rejected nest but as the statement, for the audit too, and gets the statement's
-    # access: its one array is read and changed.
+
+    # It is not listed as a rejected nest but as the statement, for the audit
+    # too, and gets the statement's access: its one array is read and changed.
     assert prepared["selection"] == {"entries": 2, "nests": 2, "rejected": []}
     (finding,) = prepared["audit"]
     assert (finding["arrays"], finding["text"], finding["access"]) == (
@@ -719,8 +791,9 @@ end module
     )
     (statement,) = prepared["array_statements"]
     assert statement["lowered"] is False
-    # Called with u, which the entries keep on the device, the nest changes u: the device hears of it, though no
-    # entry binds an array that p calls a.
+
+    # Called with u, which the entries keep on the device, the nest changes u:
+    # the device hears of it, though no entry binds an array that p calls a.
     (finding,) = prepared["audit"]
     assert (finding["arrays"], finding["text"], finding["access"]) == (
         ["a", "b"],
@@ -740,7 +813,9 @@ def test_fields_of_an_array_of_derived_type_are_bound_through_the_domain(box):
     sense = text[
         text.index("subroutine sense(a)") : text.index("end subroutine sense")
     ]
-    # Each field the nest uses is one resource; the one it writes is marked so, and the array needs TARGET.
+
+    # Each field the nest uses is one resource; the one it writes is marked so,
+    # and the array needs TARGET.
     assert (
         "resident%bind_field(c_loc(points(lbound(points,1))%seen), &\n"
         "          int(storage_size(points)/8,c_size_t),size(points,kind=c_size_t),FORT_SCOPE_REAL64, &\n"
@@ -751,14 +826,17 @@ def test_fields_of_an_array_of_derived_type_are_bound_through_the_domain(box):
         in sense
     )
     assert "TYPE(source), ALLOCATABLE, TARGET :: points(:)" in text
-    # An empty list has no element whose fields could be bound, and leaves the nest without an iteration; one
-    # that is not allocated has no size either.
+
+    # An empty list has no element whose fields could be bound, and leaves the
+    # nest without an iteration; one that is not allocated has no size either.
     assert (
         "fort_resident = resident%active .and. ((SIZE(points)) >= (1))\n"
         "      if (fort_resident) fort_resident = allocated(points)\n"
         "      if (fort_resident) fort_resident = size(points) > 0\n"
     ) in sense
-    # Reading through indices needs no check; only the scatter in inject has one.
+
+    # Reading through indices needs no check; only the scatter in inject has
+    # one.
     assert "fort_distinct" not in sense
 
 
@@ -773,7 +851,9 @@ def test_a_write_through_indices_is_checked_once_per_publication_and_falls_back(
     check = inject.index(
         "if (any(fort_checked /= [resident%generation, resident%changed(["
     )
-    # The index fields are made current on the host, then every source must name a cell of its own.
+
+    # The index fields are made current on the host, then every source must name
+    # a cell of its own.
     observe = inject.index("call resident%observe([", check)
     loop = inject.index("DO q = 1, SIZE(points)", observe)
     seen = inject.index(
@@ -791,8 +871,10 @@ def test_a_write_through_indices_is_checked_once_per_publication_and_falls_back(
         "any([points(q) % xi, points(q) % yj, points(q) % zk] < lbound(a))"
         in inject
     )
-    # Sources that share a cell keep the original loop: the array it changes is taken by the host and the
-    # fields it reads come up to date first; nothing else moves.
+
+    # Sources that share a cell keep the original loop: the array it changes is
+    # taken by the host and the fields it reads come up to date first; nothing
+    # else moves.
     call = inject.index("call resident_require(fort_device_run(")
     take = inject.index("if (fort_host) call resident%host_takes([", call)
     assert (
@@ -835,8 +917,11 @@ end module
     prepared = prepare(
         project, tmp_path / "prepared", fortran=required_fortran()
     )
-    # both is host code that touches the array itself and also calls a selected procedure with it: giving
-    # it the array would take it from the entry inside. The values come home before the call instead.
+
+    # both is host code that touches the array itself and also calls a selected
+    # procedure with it: giving it the array would take it from the entry
+    # inside.
+    # The values come home before the call instead.
     (finding,) = prepared["audit"]
     assert (finding["text"], finding["access"]) == ("CALL both(a)", "leave")
     text = (tmp_path / "prepared/sources/mixed.f90").read_text()
@@ -883,7 +968,9 @@ end module
         fortran=required_fortran(),
     )
     component, array = prepared["audit"]
-    # ELMM has both: a module array and a component of a derived type with the same name.
+
+    # ELMM has both: a module array and a component of a derived type with the
+    # same name.
     assert (component["text"], component["arrays"]) == (
         "kept % total = a(1)",
         ["a"],
@@ -896,7 +983,9 @@ end module
     access = text[
         text.index("kept%total = a(1)") : text.index("n = n + int(total(1))")
     ]
-    # The array is allocated only in runs that use it; binding it otherwise would stop the run.
+
+    # The array is allocated only in runs that use it; binding it otherwise
+    # would stop the run.
     assert "logical :: fort_host, fort_host1\n" in access
     assert "fort_host1 = allocated(total)\n" in access
     assert "if (fort_host1) call resident%observe([ &\n" in access
@@ -927,7 +1016,9 @@ end module
         "b(1) = a(n)",
     ]
     text = (tmp_path / "prepared/sources/pair.f90").read_text()
-    # The statements stand on lines of their own once the source is prepared, and each has its own access.
+
+    # The statements stand on lines of their own once the source is prepared,
+    # and each has its own access.
     assert text.count("a(1) = b(n)\n") == text.count("b(1) = a(n)\n") == 1
     first, second = (
         text[: text.index(statement)].rsplit("fort_host = resident%active", 1)[
@@ -988,9 +1079,11 @@ def test_a_loop_that_repeats_one_nest_runs_inside_each_of_its_iterations(
 ):
     prepared, text = marched(tmp_path)
     summary = prepared["selection"]
-    # The steps are no parallel dimension of the nest: each one assigns the same elements. But an element
-    # takes nothing from another one's steps, so the elements are parallel and each runs its steps: one
-    # entry, called once.
+
+    # The steps are no parallel dimension of the nest: each one assigns the same
+    # elements.
+    # But an element takes nothing from another one's steps, so the elements are
+    # parallel and each runs its steps: one entry, called once.
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
         1,
         1,
@@ -1021,15 +1114,19 @@ def test_the_host_runs_a_sweep_through_planes_that_each_use_the_one_before(
 ):
     prepared, text = marched(tmp_path, more=SWEEP)
     summary = prepared["selection"]
-    # The planes cannot be computed side by side, and inside the sweep an element would wait for its
-    # neighbours' steps. Each plane on its own is parallel in both directions: the host walks through them.
+
+    # The planes cannot be computed side by side, and inside the sweep an
+    # element would wait for its neighbours' steps.
+    # Each plane on its own is parallel in both directions: the host walks
+    # through them.
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
         2,
         2,
         [],
     )
-    # Next to each other the two loops are one entry at first; it does not compile, and each is looked at
-    # on its own.
+
+    # Next to each other the two loops are one entry at first; it does not
+    # compile, and each is looked at on its own.
     assert [
         (item["first_line"], item["last_line"])
         for item in summary.get("descended", [])
@@ -1046,8 +1143,9 @@ def test_the_host_runs_a_sweep_through_planes_that_each_use_the_one_before(
 def test_a_loop_is_rejected_as_a_whole_when_nothing_inside_it_compiles(
     tmp_path,
 ):
-    # The plane depends on the row before as well: neither the sweep nor what it holds can be an entry. The
-    # host gets the arrays once for the whole loop, not once per plane.
+    # The plane depends on the row before as well: neither the sweep nor what it
+    # holds can be an entry.
+    # The host gets the arrays once for the whole loop, not once per plane.
     prepared, text = marched(
         tmp_path,
         more="""do step = 2, steps
@@ -1074,9 +1172,12 @@ enddo""",
 def test_a_scalar_only_a_branch_reads_is_read_at_the_call_when_it_is_always_there(
     tmp_path,
 ):
-    # Only a branch of the nest divides by rate. Read at the call, the scalar may be undefined where no
-    # iteration takes the branch, but a variable that is always there can be loaded all the same: nothing
-    # uses the value. That holds for a local, wherever it is assigned, and for a module variable.
+    # Only a branch of the nest divides by rate.
+    # Read at the call, the scalar may be undefined where no iteration takes the
+    # branch, but a variable that is always there can be loaded all the same:
+    # nothing uses the value.
+    # That holds for a local, wherever it is assigned, and for a module
+    # variable.
     plain = MARCH.format(more="")
     module_scalar = (
         plain.replace("real(8) :: rate\n", "")
@@ -1110,7 +1211,9 @@ def test_a_scalar_only_a_branch_reads_is_read_at_the_call_when_it_is_always_ther
         == []
     )
     assert rejected("module", module_scalar) == []
-    # An allocatable scalar may not be there at all: it is read only where the original statements read it.
+
+    # An allocatable scalar may not be there at all: it is read only where the
+    # original statements read it.
     assert rejected(
         "allocatable",
         module_scalar.replace(
@@ -1154,7 +1257,9 @@ def test_a_nest_that_is_independent_for_some_values_of_its_scalars_checks_them_w
         fortran=required_fortran(),
     )
     summary = prepared["selection"]
-    # The nest reads one level of the array and writes another: independent unless the two are the same.
+
+    # The nest reads one level of the array and writes another: independent
+    # unless the two are the same.
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
         1,
         1,
@@ -1175,8 +1280,10 @@ def test_a_nest_that_is_independent_for_some_values_of_its_scalars_checks_them_w
     call = text[
         text.index("fort_status = fort_device_run(") : text.index("old = new")
     ]
-    # Called with equal levels the entry does nothing and says so; the original statements run instead, with
-    # the array they change taken by the host first.
+
+    # Called with equal levels the entry does nothing and says so; the original
+    # statements run instead, with the array they change taken by the host
+    # first.
     assert (
         call.index("fort_resident = fort_status /= FORT_SCOPE_DECLINED")
         < call.index("call resident_require(fort_status)")
@@ -1204,7 +1311,9 @@ def test_a_condition_that_only_says_a_loop_is_too_short_is_no_condition(
         fortran=required_fortran(),
     )
     summary = prepared["selection"]
-    # In place the nest conflicts with itself whenever it has two iterations: that stays a rejection.
+
+    # In place the nest conflicts with itself whenever it has two iterations:
+    # that stays a rejection.
     assert summary["entries"] == 0
     assert "Cannot parallelize" in "".join(
         item["reason"] + "".join(item.get("inside", ()))
@@ -1241,11 +1350,15 @@ end module
         fortran=required_fortran(),
     )
     summary = prepared["selection"]
-    # Every iteration over i adds to all of y, which the next reads: they are independent only where the loops
-    # over j have no iteration, that is where none of what conflicts runs. That is no entry that checks a
-    # condition, but a rejection: the nest is the host's, and no part of it may run after the others, as each reads
-    # what the other wrote. Of the loops over j that it runs, each tried on its own, the second is an entry; the
-    # first sums in an order the source fixes.
+
+    # Every iteration over i adds to all of y, which the next reads: they are
+    # independent only where the loops
+    # over j have no iteration, that is where none of what conflicts runs.
+    # That is no entry that checks a condition, but a rejection: the nest is the
+    # host's, and no part of it may run after the others, as each reads what the
+    # other wrote.
+    # Of the loops over j that it runs, each tried on its own, the second is an
+    # entry; the first sums in an order the source fixes.
     assert (summary["entries"], summary["nests"]) == (1, 1)
     (rejection,) = summary["rejected"]
     assert "Cannot parallelize" in rejection["reason"]
@@ -1295,7 +1408,8 @@ def test_a_nest_one_of_whose_loops_sums_into_an_element_runs_the_other_in_parall
             for entry in result["entries"]
         ]
 
-    # Each element of x sums over j: the loop over i is parallel, the one over j runs in each of its iterations.
+    # Each element of x sums over j: the loop over i is parallel, the one over j
+    # runs in each of its iterations.
     summary, (plan,) = prepared("rows", PRODUCTS)
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
         1,
@@ -1306,8 +1420,9 @@ def test_a_nest_one_of_whose_loops_sums_into_an_element_runs_the_other_in_parall
         "region 0: 1 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1"
         in plan
     )
-    # With the loops the other way round it is the same nest: the loop over i is the parallel one wherever it
-    # stands, and the host calls the entry once.
+
+    # With the loops the other way round it is the same nest: the loop over i is
+    # the parallel one wherever it stands, and the host calls the entry once.
     summary, (plan,) = prepared(
         "columns",
         PRODUCTS.replace(
@@ -1350,9 +1465,12 @@ end module
         fortran=required_fortran(),
     )
     text = (tmp_path / "prepared/sources/strides.f90").read_text()
-    # u may be every second element of its caller's array: bound by its first element and its extent, it
-    # would be taken for the elements next to each other. The domain gives such a section no handle, and
-    # the nest stays with the host.
+
+    # u may be every second element of its caller's array: bound by its first
+    # element and its extent, it would be taken for the elements next to each
+    # other.
+    # The domain gives such a section no handle, and the nest stays with the
+    # host.
     assert (
         "fort_handle_u=resident%bind_real64(u,lbound(u),.true., &\n          origin='strides::add::u',tolerant=.true.)"
         in text
@@ -1465,9 +1583,12 @@ def test_a_call_through_a_type_bound_procedure_is_what_the_bound_procedures_are(
         tmp_path / "prepared",
         fortran=required_fortran(),
     )
-    # save is bound to a selected procedure: the calls through it hand nothing over, in every step. fill is
-    # deferred; the one procedure an extending type binds under that name reads the array and is host code.
-    # What an unrelated type binds under the same names, which would change the array, is not reached.
+
+    # save is bound to a selected procedure: the calls through it hand nothing
+    # over, in every step. fill is deferred; the one procedure an extending type
+    # binds under that name reads the array and is host code.
+    # What an unrelated type binds under the same names, which would change the
+    # array, is not reached.
     (finding,) = prepared["audit"]
     assert (
         finding["procedure"],
@@ -1486,15 +1607,20 @@ def test_a_call_through_a_type_bound_procedure_is_what_the_bound_procedures_are(
             "subroutine plane_fill"
         )
     ]
-    # The array comes back where a frame is due and stays on the device: the bound procedure only reads it.
+
+    # The array comes back where a frame is due and stays on the device: the
+    # bound procedure only reads it.
     assert (
         save.index("if (due) then")
         < save.index("call resident%observe([ &\n          resident%held(a)])")
         < save.index("call self%fill(a)")
     )
     assert "host_modify" not in text
-    # The loop over the frames only hands the array on, to a selected procedure: nothing happens there. That
-    # it names the list of frames, an array no entry keeps, is no use of an array that needs anything.
+
+    # The loop over the frames only hands the array on, to a selected procedure:
+    # nothing happens there.
+    # That it names the list of frames, an array no entry keeps, is no use of an
+    # array that needs anything.
     assert (
         "resident"
         not in text[
@@ -1559,9 +1685,11 @@ end module
         tmp_path / "prepared",
         fortran=required_fortran(),
     )
-    # The object is two components deep in the dummy: its type is the one the declarations lead to, and the
-    # procedure another type binds under the same name, which is selected and would change the array, is not
-    # what the call may reach.
+
+    # The object is two components deep in the dummy: its type is the one the
+    # declarations lead to, and the procedure another type binds under the same
+    # name, which is selected and would change the array, is not what the call
+    # may reach.
     (finding,) = prepared["audit"]
     assert (finding["text"], finding["calls"], finding["access"]) == (
         "CALL self % kept % profiles % save(a)",
@@ -1613,12 +1741,16 @@ end module
     assert [
         (item["first_line"], item["last_line"]) for item in summary["rejected"]
     ] == [(14, 19), (21, 23)]
-    # Two nests that share a rejection share their access: nothing moves when neither has an iteration.
+
+    # Two nests that share a rejection share their access: nothing moves when
+    # neither has an iteration.
     assert (
         "fort_host = resident%active .and. ((n) >= (2) .or. (m) >= (2))\n"
         in text
     )
-    # A bound that reads an array is not asked before the arrays are there: this nest always gets them.
+
+    # A bound that reads an array is not asked before the arrays are there: this
+    # nest always gets them.
     last = text[text.index("m = m + 1", text.index("b(i) = b(i-1) + 1")) :]
     assert "fort_host = resident%active\n" in last
     assert "counts(1)) >=" not in text
@@ -1653,7 +1785,9 @@ end module
         project, tmp_path / "prepared", fortran=required_fortran()
     )
     text = Path(prepared["sources"][0]["resident"]).read_text()
-    # The array may be the one the other procedure's entry keeps on the device, whatever it is called here.
+
+    # The array may be the one the other procedure's entry keeps on the device,
+    # whatever it is called here.
     nest = text[text.index("subroutine accumulate") :]
     assert (
         nest.index("fort_host = resident%active .and. ((SIZE(b)) >= (2))")
@@ -1718,9 +1852,12 @@ end module
         project, tmp_path / "prepared", fortran=required_fortran()
     )
     text = Path(prepared["sources"][0]["resident"]).read_text()
-    # The loop calls a host procedure that changes the array and then reaches an entry. The host runs the
-    # loop as it is; the statement that changes the array has it for itself where it stands, in the procedure
-    # that is followed, and the entry after it finds the array on the device again.
+
+    # The loop calls a host procedure that changes the array and then reaches an
+    # entry.
+    # The host runs the loop as it is; the statement that changes the array has
+    # it for itself where it stands, in the procedure that is followed, and the
+    # entry after it finds the array on the device again.
     assert prepared["followed"] == ["reach::helper"]
     outer = text[
         text.index("subroutine outer") : text.index("subroutine twice")
@@ -1738,12 +1875,15 @@ end module
         < helper.index("call scale(a)")
     )
     assert "end_epoch" not in text
-    # A loop that only hands arrays to a selected procedure needs nothing: the entries see to it.
+
+    # A loop that only hands arrays to a selected procedure needs nothing: the
+    # entries see to it.
     both = text[text.index("subroutine both") :]
     assert "resident" not in both
     assert "do i = 1, 2\ncall scale(a)\ncall scale(b)\nenddo" in both
-    # One that repeats a single nest is that nest with one more loop, which runs inside each of its
-    # iterations: an entry of its own.
+
+    # One that repeats a single nest is that nest with one more loop, which runs
+    # inside each of its iterations: an entry of its own.
     twice = text[text.index("subroutine twice") : text.index("subroutine both")]
     assert twice.count("call resident_require(fort_device_run(") == 1
 
@@ -1787,8 +1927,10 @@ def test_an_element_that_is_one_value_for_the_entry_is_read_at_the_call(
     )
     text = (tmp_path / "prepared/sources/stages.f90").read_text()
     first, second, third = text.split("n = n + 0\n")
-    # The coefficients of a stage are two values for the whole nest. The call reads them, after asking for
-    # the array's values in case an entry elsewhere keeps it on the device; the array itself is not bound.
+
+    # The coefficients of a stage are two values for the whole nest.
+    # The call reads them, after asking for the array's values in case an entry
+    # elsewhere keeps it on the device; the array itself is not bound.
     assert first.index(
         "call resident%observe([resident%held(rho)])"
     ) < first.index("resident%bind_real64(a,")
@@ -1797,8 +1939,9 @@ def test_an_element_that_is_one_value_for_the_entry_is_read_at_the_call(
         in first
     )
     assert "bind_real64(rho," not in first
-    # An element under a condition may not be reached, and one that changes with the loop is no single
-    # value: these nests take the array.
+
+    # An element under a condition may not be reached, and one that changes with
+    # the loop is no single value: these nests take the array.
     assert "bind_real64(rho," in second
     assert "rho(stage + 1), &" not in second
     assert "bind_real64(rho," in third
@@ -1833,8 +1976,10 @@ end module
         fortran=required_fortran(),
     )
     summary = prepared["selection"]
-    # Next to each other the three nests are one entry at first. The second carries a dependence from one
-    # iteration to the next, so the entry does not compile; the first and the third do on their own.
+
+    # Next to each other the three nests are one entry at first.
+    # The second carries a dependence from one iteration to the next, so the
+    # entry does not compile; the first and the third do on their own.
     assert (summary["entries"], summary["nests"]) == (2, 2)
     assert [
         (item["first_line"], item["last_line"])
@@ -1925,12 +2070,16 @@ def test_a_call_through_a_dummy_procedure_is_what_the_calls_of_its_procedure_giv
             )["audit"]
         ]
 
-    # Every call of smooth gives it halo, a selected procedure: the call through the dummy hands the array on.
+    # Every call of smooth gives it halo, a selected procedure: the call through
+    # the dummy hands the array on.
     assert findings("one", "") == []
-    # Another call gives it a procedure that is host code: the array may end up there, or in an entry.
+
+    # Another call gives it a procedure that is host code: the array may end up
+    # there, or in an entry.
     assert findings("two", "call smooth(a, fixed)\n") == [
         ("CALL boundary(a)", ["sweeps::fixed", "sweeps::halo"], "leave")
     ]
+
     # smooth itself is given to a procedure, which may call it with anything.
     ((text, calls, _access),) = findings("handed", "call apply(a, smooth)\n")[
         -1:
@@ -1982,8 +2131,9 @@ def test_the_version_of_a_selected_procedure_without_its_optional_arguments_is_s
         )
         return result, (directory / "prepared/sources/sweeps.f90").read_text()
 
-    # The call leaves the weights out and calls the version without them. The version is selected like the
-    # procedure it is a copy of: its one nest is an entry, and nothing ends the stay on the device at the call.
+    # The call leaves the weights out and calls the version without them.
+    # The version is selected like the procedure it is a copy of: its one nest
+    # is an entry, and nothing ends the stay on the device at the call.
     result, text = prepared("absent", "")
     assert [
         (record["callee"], record["version"])
@@ -1995,7 +2145,9 @@ def test_the_version_of_a_selected_procedure_without_its_optional_arguments_is_s
     assert "fort_device_run" in text[text.index("subroutine smooth_fort_1") :]
     assert "end_epoch" not in text
     summary = result["selection"]
-    # The procedure itself reads the weights in a nest that runs only where they are there: an entry as well.
+
+    # The procedure itself reads the weights in a nest that runs only where they
+    # are there: an entry as well.
     assert (summary["nests"], summary["rejected"]) == (3, [])
 
 
@@ -2069,15 +2221,19 @@ def test_what_selected_procedures_call_is_followed_and_given_access_where_it_sta
         ), (directory / "prepared/sources/sweeps.f90").read_text()
 
     result, text = prepared("followed")
-    # The procedure between the step and its work, with a loop and a branch around its calls, and what it
-    # calls in turn. A procedure that has nothing to do with arrays is none of them.
+
+    # The procedure between the step and its work, with a loop and a branch
+    # around its calls, and what it calls in turn.
+    # A procedure that has nothing to do with arrays is none of them.
     assert result["followed"] == [
         "sweeps::ends",
         "sweeps::old",
         "sweeps::sweep",
     ]
-    # Nothing ends the stay on the device, at the call or in the loop over the directions: each statement of
-    # the followed procedures that touches the array gets it where it stands, a loop nest like any other.
+
+    # Nothing ends the stay on the device, at the call or in the loop over the
+    # directions: each statement of the followed procedures that touches the
+    # array gets it where it stands, a loop nest like any other.
     assert "end_epoch" not in text
     assert [
         (finding["procedure"], finding["text"], finding["access"])
@@ -2093,8 +2249,11 @@ def test_what_selected_procedures_call_is_followed_and_given_access_where_it_sta
     sweep = text[text.index("subroutine sweep") : text.index("subroutine ends")]
     assert "resident" not in sweep
     old = text[text.index("subroutine old") : text.index("subroutine report")]
-    # The nest of the followed procedure stays on the host with the array brought to it. Its OpenMP
-    # construct is whole inside the block, so the threads run the loop and not what asks the domain.
+
+    # The nest of the followed procedure stays on the host with the array
+    # brought to it.
+    # Its OpenMP construct is whole inside the block, so the threads run the
+    # loop and not what asks the domain.
     assert (
         old.index("call resident%observe([ &\n          resident%held(a)])")
         < old.index("!$omp parallel do reduction(+: total)")
@@ -2103,7 +2262,9 @@ def test_what_selected_procedures_call_is_followed_and_given_access_where_it_sta
         < old.index("end block")
     )
     assert "fort_device_run" not in old
-    # Without following, the call is judged where it stands: it reaches an entry and host code, so the stay ends.
+
+    # Without following, the call is judged where it stands: it reaches an entry
+    # and host code, so the stay ends.
     result, text = prepared("judged", follow=False)
     assert result["followed"] == []
     assert [
@@ -2168,9 +2329,11 @@ def test_a_procedure_that_a_loop_over_points_or_threads_call_is_not_followed(
         (source,), Selection(("sweeps::step", "sweeps::relax"))
     )
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
-    # weight is called for each element of a, in the second case by several threads where the host runs the
-    # nest: its statements must not ask the domain, though edge calls it once as well. clear touches
-    # nothing but what it is handed and reaches no entry; edge reaches one.
+
+    # weight is called for each element of a, in the second case by several
+    # threads where the host runs the nest: its statements must not ask the
+    # domain, though edge calls it once as well. clear touches nothing but what
+    # it is handed and reaches no entry; edge reaches one.
     assert result["followed"] == ["sweeps::clear", "sweeps::edge"]
     text = (tmp_path / "prepared/sources/sweeps.f90").read_text()
     weight = text[
@@ -2184,9 +2347,11 @@ def test_a_procedure_that_a_loop_over_points_or_threads_call_is_not_followed(
         )
         for finding in result["audit"]
     }
-    # The section is the host's for the call, which reaches no entry: nothing ends the stay on the device. The
-    # procedure asks for what it is handed where its statements stand, and no array is held across the call:
-    # the host takes it before the call.
+
+    # The section is the host's for the call, which reaches no entry: nothing
+    # ends the stay on the device.
+    # The procedure asks for what it is handed where its statements stand, and
+    # no array is held across the call: the host takes it before the call.
     assert found["sweeps::step", "CALL clear(a(1 : 2))"] == (["a"], "arrays")
     assert "end_epoch" not in text
     call = text.index("call clear(a(1:2))")
@@ -2194,7 +2359,9 @@ def test_a_procedure_that_a_loop_over_points_or_threads_call_is_not_followed(
         "block", 0, call
     )
     assert "host_modify" not in text
-    # The statement of the followed procedure gets its array and the one that the function it calls reads.
+
+    # The statement of the followed procedure gets its array and the one that
+    # the function it calls reads.
     assert found["sweeps::edge", "a(1) = a(1) + weight(1)"] == (
         ["a", "weights"],
         "arrays",
@@ -2243,8 +2410,10 @@ end module
     carry = text[
         text.index("subroutine carry") : text.index("subroutine relax")
     ]
-    # Each plane needs the one before it, which makes the outer loop no loop around nests that the host
-    # would run with a block in each iteration: it works on the elements of the array like the inner one.
+
+    # Each plane needs the one before it, which makes the outer loop no loop
+    # around nests that the host would run with a block in each iteration: it
+    # works on the elements of the array like the inner one.
     assert carry.count("host_takes") == 1
     assert (
         carry.index("fort_host = resident%active .and. ((SIZE(a, 2)) >= (2))")
@@ -2296,7 +2465,9 @@ end module
     assert result["followed"] == ["fills::fill"]
     text = (tmp_path / "prepared/sources/fills.f90").read_text()
     fill = text[text.index("subroutine fill") :]
-    # The construct is its directives and one loop: where the list is empty, the array stays where it is.
+
+    # The construct is its directives and one loop: where the list is empty, the
+    # array stays where it is.
     first, second = fill.split("!$omp end parallel do")
     assert (
         first.index(
@@ -2305,6 +2476,7 @@ end module
         < first.index("host_takes")
         < first.index("!$omp parallel do private(l)")
     )
+
     # A construct with a statement besides its loops always runs it.
     assert "fort_host = resident%active\n" in second
     assert "SIZE(cells)) >=" not in second
@@ -2347,8 +2519,11 @@ end module
     prepared = prepare(
         project, tmp_path / "prepared", fortran=required_fortran()
     )
-    # The loops over the grid hold a nest of their own, over a table of four numbers. Were the host to run
-    # them around it, every statement would ask the domain for its arrays at every point.
+
+    # The loops over the grid hold a nest of their own, over a table of four
+    # numbers.
+    # Were the host to run them around it, every statement would ask the domain
+    # for its arrays at every point.
     summary = prepared["selection"]
     assert [
         (item["first_line"], item["last_line"], item["reason"])
@@ -2356,8 +2531,9 @@ end module
     ] == [(11, 26, "unsupported inline numerical statement: Stop_Stmt")]
     assert prepared["audit"] == []
     text = (tmp_path / "prepared/sources/strain.f90").read_text()
-    # The STOP leaves the loops: the array they change is taken by the host before them, and nothing is to be
-    # handed back after them.
+
+    # The STOP leaves the loops: the array they change is taken by the host
+    # before them, and nothing is to be handed back after them.
     assert text.count("call resident%") == 2
     assert (
         text.index("call resident%observe([ &\n          resident%held(u)])")
@@ -2433,7 +2609,9 @@ end module
         project, tmp_path / "prepared", fortran=required_fortran()
     )
     summary = prepared["selection"]
-    # A branch that the values of the grid decide stays where it is, and its nest with the host.
+
+    # A branch that the values of the grid decide stays where it is, and its
+    # nest with the host.
     assert [
         (item["procedure"], item["reason"]) for item in summary["rejected"]
     ] == [
@@ -2446,8 +2624,10 @@ end module
     stress = text[
         text.index("subroutine stress") : text.index("subroutine checked")
     ]
-    # The call that stops the program, the procedure that calls itself and the output each stand in a
-    # branch that scalars decide which the nest leaves alone: the entry is not called where one holds.
+
+    # The call that stops the program, the procedure that calls itself and the
+    # output each stand in a branch that scalars decide which the nest leaves
+    # alone: the entry is not called where one holds.
     order = [
         "fort_resident = resident%active .and. ((SIZE(u)) >= (1))",
         "if (fort_resident) fort_resident = .not. (viscosity <= 0)",
@@ -2456,7 +2636,8 @@ end module
         "if (fort_resident) fort_resident = .not. (model < 0)",
         "fort_handle_rough=resident%bind_real64(",
         "call resident_require(fort_device_run(",
-        # The statements the host runs then are the source's, which get what they need as host code.
+        # The statements the host runs then are the source's, which get what
+        # they need as host code.
         "call resident%host_takes([",
         "call fail('The wall needs a viscosity or a roughness.')",
         "call gradient(g, 2)",
@@ -2506,8 +2687,10 @@ end module
     )
     assert prepared["selection"]["rejected"] == []
     text = (tmp_path / "prepared/sources/laws.f90").read_text()
-    # The procedure that the second branch calls holds a loop no entry can take in, which nothing says
-    # before the nest is looked at as a whole. The nest is an entry without that branch, and without it only.
+
+    # The procedure that the second branch calls holds a loop no entry can take
+    # in, which nothing says before the nest is looked at as a whole.
+    # The nest is an entry without that branch, and without it only.
     assert (
         "      if (fort_resident) fort_resident = .not. (model == 2)\n" in text
     )
@@ -2574,10 +2757,12 @@ end module
         1,
         [],
     )
-    # The loops over the tensors count their subscripts, so nothing says that they set every element that
-    # the last statement reads, and the tensors are given values where an iteration starts. An iteration
-    # is one of both loops over the grid: set between them, the values would make the inner loop wait for
-    # the point before.
+
+    # The loops over the tensors count their subscripts, so nothing says that
+    # they set every element that the last statement reads, and the tensors are
+    # given values where an iteration starts.
+    # An iteration is one of both loops over the grid: set between them, the
+    # values would make the inner loop wait for the point before.
     entry = next((tmp_path / "prepared/extracted").glob("*.f90")).read_text()
     order = [
         "DO j = 1, n",
@@ -2656,10 +2841,12 @@ end module
     )
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = (tmp_path / "prepared/sources/passes.f90").read_text()
-    # The function is called for each element, with nothing in the loop that says so but what it does with
-    # the variable it is handed. No entry runs in that loop, so it is one piece of host code: it gets its
-    # arrays once, and the function, which a statement of its own would have asked the domain in, is not
-    # followed.
+
+    # The function is called for each element, with nothing in the loop that
+    # says so but what it does with the variable it is handed.
+    # No entry runs in that loop, so it is one piece of host code: it gets its
+    # arrays once, and the function, which a statement of its own would have
+    # asked the domain in, is not followed.
     assert result["followed"] == ["passes::around", "passes::smooth"]
     assert (
         "resident"
@@ -2673,7 +2860,9 @@ end module
         < step.index("do i = 1, size(a)")
         < step.index("end block")
     )
-    # Neither does one run in the loop of the followed procedure that goes around a nest and a statement.
+
+    # Neither does one run in the loop of the followed procedure that goes
+    # around a nest and a statement.
     smooth = text[
         text.index("subroutine smooth") : text.index("subroutine around")
     ]
@@ -2684,7 +2873,9 @@ end module
         < smooth.index("do d = 1, n")
         < smooth.index("enddo\na(1) = a(size(a))\nenddo")
     )
-    # A loop whose call comes to an entry is run by the host, and its statement has the array in between.
+
+    # A loop whose call comes to an entry is run by the host, and its statement
+    # has the array in between.
     around = text[
         text.index("subroutine around") : text.index("real(8) function at")
     ]
@@ -2735,8 +2926,11 @@ end module
     text = (tmp_path / "prepared/sources/swaps.f90").read_text()
     assert result["followed"] == ["swaps::exchange"]
     exchange = text[text.index("subroutine exchange") :]
-    # The allocations change their names; the values on the device stay with the allocations. Only what
-    # the receiving name held before would go, and that is asked where the statement stands.
+
+    # The allocations change their names; the values on the device stay with the
+    # allocations.
+    # Only what the receiving name held before would go, and that is asked where
+    # the statement stands.
     assert "host_modify" not in exchange
     assert "observe" not in exchange
     assert [
@@ -2783,7 +2977,9 @@ end module
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = (tmp_path / "prepared/sources/kinds.f90").read_text()
     edge = text[text.index("select case (mode + 1)") :]
-    # A case that touches nothing costs nothing: each statement has its array where it stands.
+
+    # A case that touches nothing costs nothing: each statement has its array
+    # where it stands.
     assert [
         (finding["text"], finding["access"]) for finding in result["audit"]
     ] == [
@@ -2847,12 +3043,16 @@ end module
     )
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = (tmp_path / "prepared/sources/stages.f90").read_text()
-    # The stages pick their coefficient from a table of three, and the inner loop picks the field that the
-    # procedures get: neither works on points. Both are loops that the host runs around the entries in
-    # relax, so what they call is followed and nothing ends the stay on the device.
+
+    # The stages pick their coefficient from a table of three, and the inner
+    # loop picks the field that the procedures get: neither works on points.
+    # Both are loops that the host runs around the entries in relax, so what
+    # they call is followed and nothing ends the stay on the device.
     assert result["followed"] == ["stages::start"]
     assert "end_epoch" not in text
-    # A field of several is handed on like an array: the call takes nothing for itself.
+
+    # A field of several is handed on like an array: the call takes nothing for
+    # itself.
     assert (
         "resident"
         not in text[
@@ -2896,8 +3096,11 @@ end module
     prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = (tmp_path / "prepared/sources/sides.f90").read_text()
     rest = text[text.index("end block", text.index("fort_device_run")) :]
-    # The conditions read the array of the sides, which comes up to date before the construct. The
-    # statements of the branches stand between the conditions' lines; each keeps its own access.
+
+    # The conditions read the array of the sides, which comes up to date before
+    # the construct.
+    # The statements of the branches stand between the conditions' lines; each
+    # keeps its own access.
     assert "publish" not in rest
     assert (
         rest.index("resident%held(side)])")
@@ -2956,14 +3159,18 @@ end module
     result = prepare(project, tmp_path / "prepared", fortran=required_fortran())
     text = (tmp_path / "prepared/sources/walls.f90").read_text()
     summary = result["selection"]
-    # The entries keep the friction velocity of each array of points on the device. The mean reaches the
-    # same arrays through the pointers of a table, which no entry can bind: its loops stay on the host.
+
+    # The entries keep the friction velocity of each array of points on the
+    # device.
+    # The mean reaches the same arrays through the pointers of a table, which no
+    # entry can bind: its loops stay on the host.
     assert [region["procedure"] for region in summary["rejected"]] == [
         "walls::mean"
     ]
     mean = text[text.index("function mean") :]
-    # Each list of the table is asked for the two fields that the loops read, under whatever name an entry
-    # bound them; nothing else comes back.
+
+    # Each list of the table is asked for the two fields that the loops read,
+    # under whatever name an entry bound them; nothing else comes back.
     assert "publish" not in mean
     one = "faces(fort_t1)%points"
     for field in ("ustar", "zk"):
@@ -2971,7 +3178,9 @@ end module
             f"if (size({one}) > 0) call resident%observe_field(c_loc({one}(lbound({one}, 1))%{field}), size({one}))"
             in mean
         )
-    # So is the one field that a condition reads of all the elements of an array.
+
+    # So is the one field that a condition reads of all the elements of an
+    # array.
     assert mean.index(
         "if (size(lower) > 0) call resident%observe_field(c_loc(lower(lbound(lower, 1))%zk), size(lower))"
     ) < mean.index("any(lower%zk == 1)")
@@ -3025,8 +3234,9 @@ end module
     prepare(project, tmp_path / "prepared", fortran=required_fortran())
     mean = (tmp_path / "prepared/sources/walls.f90").read_text()
     mean = mean[mean.index("function mean") :]
-    # The loop reads a field of every point of each list: each list of the table is asked for those fields, and
-    # nothing else comes back.
+
+    # The loop reads a field of every point of each list: each list of the table
+    # is asked for those fields, and nothing else comes back.
     assert "publish" not in mean
     one = "faces(fort_t1)%points"
     for field in ("ustar", "zk"):
@@ -3076,7 +3286,9 @@ def test_an_optional_array_is_an_entrys_where_an_if_around_the_nest_asks_that_it
         fortran=required_fortran(),
     )
     summary = result["selection"]
-    # The nest of the branch that asks is an entry that binds the array; the one that only trusts its caller stays.
+
+    # The nest of the branch that asks is an entry that binds the array; the one
+    # that only trusts its caller stays.
     assert summary["nests"] == 2
     assert [item["reason"] for item in summary["rejected"]] == [
         "inline capture association is uncertain: argument::inflow"

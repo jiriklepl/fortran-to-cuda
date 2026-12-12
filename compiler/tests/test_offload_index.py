@@ -42,8 +42,9 @@ def test_wide_bounds_are_the_exact_integers_and_say_when_they_cannot_be(
     )
 
 
-# Bounds as the generated code writes them, against the same terms in the extended floating-point type that
-# held them before: sums, products, quotients, least and greatest of sizes and bounds of the source.
+# Bounds as the generated code writes them, against the same terms in the
+# extended floating-point type that held them before: sums, products, quotients,
+# least and greatest of sizes and bounds of the source.
 WIDE = r"""
 #include <cmath>
 #include <cstdint>

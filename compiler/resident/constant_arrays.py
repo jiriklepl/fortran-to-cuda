@@ -1,4 +1,5 @@
-"""Read an array that is only ever given one constant as that constant.
+"""
+Read an array that is only ever given one constant as that constant.
 
 A procedure may keep a mask in an array of its own that, the way it is called,
 holds one value everywhere: a version without an optional argument, for
@@ -75,12 +76,17 @@ from compiler.resident.procedures import (
 
 from .names import ELEMENTAL, Modules, Names, Unchanged, subscripts_of
 
-# A constant an element can be read as: an integer without a kind, or a truth value.
+# A constant an element can be read as: an integer without a kind, or a truth
+# value.
 _INTEGER = re.compile(r"[+-]?\d+")
 _LOGICAL = re.compile(r"\.(?:true|false)\.")
-# A choice between two constants that a constant decides, as the pass for private LOGICAL arrays writes one.
+
+# A choice between two constants that a constant decides, as the pass for
+# private LOGICAL arrays writes one.
 _CHOICE = re.compile(r"merge\(([^,()]+),([^,()]+),\.(true|false)\.\)")
-# The statements that may read an element: none of them gives its arguments a value.
+
+# The statements that may read an element: none of them gives its arguments a
+# value.
 _READING = frozenset(
     {
         "Assignment_Stmt",
@@ -95,11 +101,17 @@ _READING = frozenset(
 
 
 class _Varied(Unchanged):
-    """An array is given more than one constant: it is none that this pass looks at."""
+    """
+    An array is given more than one constant: it is none that this pass looks
+    at.
+    """
 
 
 class ConstantArrayRecord(TypedDict):
-    """An array that only one constant is assigned to: read as that ``constant``, or the ``reason`` it stays."""
+    """
+    An array that only one constant is assigned to: read as that ``constant``,
+    or the ``reason`` it stays.
+    """
 
     procedure: str
     array: str
@@ -108,7 +120,10 @@ class ConstantArrayRecord(TypedDict):
 
 
 def _constant(value: Base, logical: bool) -> str:
-    """The constant that an assigned expression is, as an element of the array is read; ``Unchanged`` for another."""
+    """
+    The constant that an assigned expression is, as an element of the array is
+    read; ``Unchanged`` for another.
+    """
     text = normalized(value)
     while text.startswith("(") and text.endswith(")") and "(" not in text[1:-1]:
         text = text[1:-1]
@@ -121,7 +136,10 @@ def _constant(value: Base, logical: bool) -> str:
 
 
 def _calls(node: Base, names: Names) -> bool:
-    """Whether an expression may call a function that is none of the elemental intrinsic ones."""
+    """
+    Whether an expression may call a function that is none of the elemental
+    intrinsic ones.
+    """
     for item in walk(node):
         if kind_of(item) in {"Function_Reference", "Structure_Constructor"}:
             return True
@@ -136,7 +154,10 @@ def _calls(node: Base, names: Names) -> bool:
 
 
 def _content(node: Base) -> list[Base]:
-    """The statements and constructs a construct holds, without its own statements and without comments."""
+    """
+    The statements and constructs a construct holds, without its own statements
+    and without comments.
+    """
     own = {
         "Nonlabel_Do_Stmt",
         "End_Do_Stmt",
@@ -152,7 +173,10 @@ def _goes(node: Base, gone: Mapping[int, Base]) -> bool:
 
 
 def _whole(node: Base, gone: dict[int, Base], lines: Sequence[str]) -> None:
-    """Note a statement or a construct that goes; it has to stand on lines of its own."""
+    """
+    Note a statement or a construct that goes; it has to stand on lines of its
+    own.
+    """
     first, last = line_span(node)
     item = getattr(node, "item", None)
     if (
@@ -170,7 +194,10 @@ def _whole(node: Base, gone: dict[int, Base], lines: Sequence[str]) -> None:
 
 
 def _emptied(gone: dict[int, Base], lines: Sequence[str], names: Names) -> None:
-    """The loops and the IF constructs of one branch that hold nothing but what goes, go too."""
+    """
+    The loops and the IF constructs of one branch that hold nothing but what
+    goes, go too.
+    """
     for node in list(gone.values()):
         while True:
             parent = node.parent
@@ -192,7 +219,9 @@ def _emptied(gone: dict[int, Base], lines: Sequence[str], names: Names) -> None:
 
 
 def _left(gone: Mapping[int, Base], execution: Base) -> None:
-    """Refuse where a loop that goes leaves its variable to a statement that stays."""
+    """
+    Refuse where a loop that goes leaves its variable to a statement that stays.
+    """
     counted = {
         variable
         for node in gone.values()
@@ -210,7 +239,9 @@ def _left(gone: Mapping[int, Base], execution: Base) -> None:
             continue
         name = str(item).lower()
         statement = statement_of(item)
-        # A statement that stays may count with the variable, stand in a loop that does, or assign it.
+
+        # A statement that stays may count with the variable, stand in a loop
+        # that does, or assign it.
         counts = (
             kind_of(statement) == "Nonlabel_Do_Stmt"
             and Loop(statement.parent).variable == name
@@ -242,7 +273,10 @@ def _left(gone: Mapping[int, Base], execution: Base) -> None:
 
 
 class _Array:
-    """One array of a procedure that may hold one constant: what goes, and what its reads become."""
+    """
+    One array of a procedure that may hold one constant: what goes, and what its
+    reads become.
+    """
 
     def __init__(
         self,
@@ -254,6 +288,7 @@ class _Array:
     ) -> None:
         self.name, self.lines, self.names = name, lines, names
         self.constant: str | None = None
+
         # The statements and constructs that go, by id.
         self.gone: dict[int, Base] = {}
         reads: list[Base] = []
@@ -355,10 +390,15 @@ class _Array:
 def _fold(
     scope: Procedure, execution: Base, lines: Sequence[str], names: Names
 ) -> tuple[list[Edit], list[ConstantArrayRecord]]:
-    """The edits that read the constant arrays of a procedure as their constants, and a record for each candidate."""
+    """
+    The edits that read the constant arrays of a procedure as their constants,
+    and a record for each candidate.
+    """
     own, dummies = declarations_of(scope.node), set(dummy_names(scope.node))
     internal = part_of(scope.node, "Internal_Subprogram_Part")
-    # What the internal procedures name of this one's: not what they declare themselves.
+
+    # What the internal procedures name of this one's: not what they declare
+    # themselves.
     inner: set[str] = set()
     for item in internal.content if internal is not None else ():
         if kind_of(item) in {"Subroutine_Subprogram", "Function_Subprogram"}:
@@ -405,11 +445,14 @@ def _fold(
         return [], records
     first, last = line_span(execution)
     code = Code(lines[first - 1 : last])
+
     # Where each line begins in the code.
     starts = [0]
     for line in code.masked.split("\n"):
         starts.append(starts[-1] + len(line) + 1)
-    # What goes of all of them, and the constructs that only together they leave empty.
+
+    # What goes of all of them, and the constructs that only together they leave
+    # empty.
     gone: dict[int, Base] = {
         key: node for array in arrays for key, node in array.gone.items()
     }
@@ -419,7 +462,8 @@ def _fold(
         _left(together, execution)
         gone = together
     except Unchanged:
-        pass  # Such a construct stays, empty.
+        # Such a construct stays, empty.
+        pass
     removed = {
         number
         for node in gone.values()
@@ -481,7 +525,9 @@ def _fold(
 def fold_constant_arrays(
     text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[ConstantArrayRecord]]:
-    """Read the arrays of the selected procedures of one source that hold one constant as that constant.
+    """
+    Read the arrays of the selected procedures of one source that hold one
+    constant as that constant.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection;
     ``sources`` are the texts of the project's other sources, where names

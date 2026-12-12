@@ -23,6 +23,7 @@ from compiler.offload.analysis import _unit_footprints
 
 def analyze(tmp_path, declarations, body):
     source = tmp_path / "physical.f90"
+
     # Footprint fixtures need only the scalars their body actually consumes.
     scalars = [
         name
@@ -186,6 +187,7 @@ def test_nonunit_stride_is_a_full_array_footprint_not_a_legality_rejection(
 
 def test_squared_indices_never_reuse_injective_dependence_surrogates(tmp_path):
     analysis = analyze(tmp_path, RANK1, "do i=1,n\na(i*i)=b(i*i)\nend do")
+
     # A nonconservative legality proof is not an exact physical address map.
     assert not analysis.units[0].region.report.conservative
     assert footprint(analysis, "a").full_write
@@ -241,6 +243,7 @@ def test_unused_loop_axis_still_guards_a_read_box(tmp_path):
         "do j=1,m\ndo i=1,n\na(i,j)=b(i)\nend do\nend do",
     )
     source = footprint(analysis, "b")
+
     # m=0 is an empty unit even though the projected read box has n elements.
     assert len(points(source.reads[0], {"n": 5, "m": 0}, {})) == 5
 
@@ -258,7 +261,8 @@ def test_repeated_iterator_in_array_axes_is_not_a_rectangle(tmp_path):
 
 
 def test_reads_of_one_section_through_different_loops_are_one_box(tmp_path):
-    # Over a square, b(i,j), b(j,i) and b(n+1-i,j) all read the same section: it is computed and checked once.
+    # Over a square, b(i,j), b(j,i) and b(n+1-i,j) all read the same section: it
+    # is computed and checked once.
     analysis = analyze(
         tmp_path,
         RANK2,

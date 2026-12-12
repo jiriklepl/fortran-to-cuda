@@ -1,4 +1,7 @@
-"""Loop nests that only accumulate scalars are rewritten into nests that store partial results."""
+"""
+Loop nests that only accumulate scalars are rewritten into nests that store
+partial results.
+"""
 
 import json
 from pathlib import Path
@@ -73,9 +76,12 @@ def test_an_openmp_reduction_clause_becomes_a_statement_about_the_order():
     assert license_line(
         "parallel do private(i,j) reduction(max:top) reduction(+:a,b)"
     ) == ("!$fort reduction(max: top) reduction(+: a, b) private(i, j)")
+
     # A directive without a reduction clause says nothing about any order.
     assert license_line("parallel do private(i,j) schedule(guided,5)") is None
-    # FIRSTPRIVATE and LASTPRIVATE variables keep their values across the loop's boundaries: they are not private.
+
+    # FIRSTPRIVATE and LASTPRIVATE variables keep their values across the loop's
+    # boundaries: they are not private.
     assert parse_license(
         "parallel do firstprivate(a) lastprivate(b) private(c)"
     ) == ({}, {"c"})
@@ -109,8 +115,10 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
     body = text[
         text.index("subroutine limits") : text.index("end subroutine limits")
     ]
-    # The procedure declares what the rewritten nests need after its own declarations, and asks a
-    # directive whether the values are on the device: nothing else in it names the domain.
+
+    # The procedure declares what the rewritten nests need after its own
+    # declarations, and asks a directive whether the values are on the device:
+    # nothing else in it names the domain.
     assert body.index("real(knd) :: p\n") < body.index(
         "logical, parameter :: fort_red1_compiled = .true."
     )
@@ -123,10 +131,14 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
         f"REAL(KIND = knd), save, target :: fort_red1_p1({SLOTS}), fort_red1_q1({FINAL})"
         in body
     )
-    # A logical is accumulated in one byte and stored as an integer; an integer count stays one.
+
+    # A logical is accumulated in one byte and stored as an integer; an integer
+    # count stays one.
     assert "logical(1) :: fort_red1_a2\n" in body
     assert "integer, save, target :: fort_red1_p2(" in body
-    # A short nest stores FINAL partial results directly; a long one stores SLOTS and folds them once more.
+
+    # A short nest stores FINAL partial results directly; a long one stores
+    # SLOTS and folds them once more.
     short, long = (
         body.index(f"if (fort_red1_total <= {DIRECT}) then"),
         body.index(f"fort_red1_used = min({SLOTS}, fort_red1_total)"),
@@ -147,7 +159,9 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
     assert (
         "fort_red1_a1 = max(fort_red1_a1, fort_red1_p1(fort_red1_t))\n" in body
     )
-    # Each slot takes every stride-th iteration, with the loop variables computed from its position.
+
+    # Each slot takes every stride-th iteration, with the loop variables
+    # computed from its position.
     assert (
         "fort_red1_v_i = fort_red1_l3 + mod(fort_red1_o, fort_red1_n3) * fort_red1_s3\n"
         in body
@@ -157,7 +171,9 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
         in body
     )
     assert "fort_red1_s3 = 2\n" in body
-    # The body is the original one, on copies of what it assigns; its comment stays.
+
+    # The body is the original one, on copies of what it assigns; its comment
+    # stays.
     assert (
         body.count(
             "          fort_red1_v_p = abs(u(fort_red1_v_i,fort_red1_v_j,fort_red1_v_k)) / dx   ! speed over spacing\n"
@@ -167,12 +183,16 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
         )
         == 2
     )
-    # A maximum starts from minus infinity, so that it is the same maximum whatever the values are.
+
+    # A maximum starts from minus infinity, so that it is the same maximum
+    # whatever the values are.
     assert (
         "fort_red1_i1 = fort_red_ieee_value(fastest, fort_red_negative_inf)\n"
         in body
     )
-    # The host folds what came back and leaves the loop variables as a completed DO would.
+
+    # The host folds what came back and leaves the loop variables as a completed
+    # DO would.
     fold = body.index(
         "!$fort observe(fort_red1_q1, fort_red1_q2, fort_red1_q3) if(fort_red1_on)"
     )
@@ -184,8 +204,9 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
     assert (
         "      i = fort_red1_l3 + fort_red1_n3 * fort_red1_s3\n" in body[fold:]
     )
-    # The original nest follows for the other case: host code like a nest that does not compile, which the
-    # preparation finds by its mark.
+
+    # The original nest follows for the other case: host code like a nest that
+    # does not compile, which the preparation finds by its mark.
     rest = body[body.index("    else\n", fold) :]
     assert rest.startswith(
         "    else\n    do k = 1, nz\n      ! fort_red1_original\n"
@@ -208,7 +229,9 @@ def test_a_single_loop_and_a_function_result_take_the_short_form():
     )
     assert "fort_red1_a1 = fort_red1_a1 + mass(fort_red1_v_q)\n" in body
     assert "amount = amount + fort_red1_q1(fort_red1_slot)\n" in body
-    # The line that stated the order is used up, and other procedures are left alone.
+
+    # The line that stated the order is used up, and other procedures are left
+    # alone.
     assert "!$fort reduction" not in text
     assert (
         text[
@@ -222,6 +245,7 @@ def test_a_single_loop_and_a_function_result_take_the_short_form():
             )
         ]
     )
+
     # What is left expands like any source with residency directives.
     expanded, directives = expand_directives(text)
     assert [item["directive"] for item in directives] == [
@@ -283,9 +307,12 @@ def test_loops_that_only_choose_the_array_run_every_sum_before_the_values_come_b
     through = text[
         text.index("function through") : text.index("end function through")
     ]
-    # Each element of faces has a list of its own: the host goes from list to list, and the sum over one list
-    # is what the device takes, once for each. The loops are written three times: they count the lists, they
-    # start the sum of each, and after one trip for the values of all of them they add each list's values.
+
+    # Each element of faces has a list of its own: the host goes from list to
+    # list, and the sum over one list is what the device takes, once for each.
+    # The loops are written three times: they count the lists, they start the
+    # sum of each, and after one trip for the values of all of them they add
+    # each list's values.
     assert through.count("do j = 1, 2\n      do i = 1, 6\n") == 3
     order = [
         "fort_red1_lists = fort_red1_list\n",
@@ -308,12 +335,15 @@ def test_loops_that_only_choose_the_array_run_every_sum_before_the_values_come_b
     assert through.count("!$fort observe") == 1
     assert "REAL(KIND = 8), allocatable, save :: fort_red1_q1(:)" in through
     assert "fort_red1_v_i" not in through
+
     # A larger table gets a larger array; the old one is released first.
     assert (
         "        !$fort release(fort_red1_q1)\n        deallocate(fort_red1_q1)\n"
         in through
     )
-    # Loops whose bounds the nest's own sum decides cannot be counted before it: they stay around the nest.
+
+    # Loops whose bounds the nest's own sum decides cannot be counted before it:
+    # they stay around the nest.
     decided = LISTED.replace(
         "do j = 1, 2\n      do i = 1, 6\n        do k = 1, size(faces(i, j)%points)",
         "do j = 1, 2\n      do i = 1, int(total) + 1\n        do k = 1, size(faces(i, j)%points)",
@@ -322,6 +352,7 @@ def test_loops_that_only_choose_the_array_run_every_sum_before_the_values_come_b
     assert "listed" not in records[0]
     assert "!$fort observe(fort_red1_q1) if(fort_red1_on)\n" in text
     text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
+
     # The loops over one array of two dimensions are one nest, as before.
     whole = text[
         text.index("function whole") : text.index("end function whole")
@@ -360,7 +391,9 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
         "fort_red2_",
     ]
     body = text[text.index("function total") : text.index("end function total")]
-    # Both nests are started before the host asks for either result, and it asks once.
+
+    # Both nests are started before the host asks for either result, and it asks
+    # once.
     assert body.count("!$fort observe(") == 1
     observe = body.index(
         "!$fort observe(fort_red1_q1, fort_red2_q1) if(fort_red1_on .or. fort_red2_on)"
@@ -381,7 +414,9 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
         < body.index("    ! and once more, backwards\n")
         < second
     )
-    # A nest that reads what the one before it accumulates waits for that result.
+
+    # A nest that reads what the one before it accumulates waits for that
+    # result.
     chained = twice.replace(
         "do q = size(mass), 1, -1\n      amount = amount + mass(q)",
         "do q = size(mass), 1, -1\n      heavy = max(heavy, amount * mass(q))",
@@ -395,6 +430,7 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
         ["heavy"],
     ]
     assert text.count("!$fort observe(") == 2
+
     # So does one whose bounds read where the loop before it left its variable.
     bounded = twice.replace(
         "do q = size(mass), 1, -1\n      amount = amount + mass(q)",
@@ -424,8 +460,10 @@ def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
     assert (
         "the sum amount depends on the order of its terms" in record["reason"]
     )
+
     # A nest that accumulates nothing is not mentioned at all.
     assert lower_reductions(UNLICENSED, ["measures::plain"]) == (UNLICENSED, [])
+
     # The description may leave the order of a procedure's sums free.
     text, records = lower_reductions(
         UNLICENSED, ["measures::total"], unordered=["measures::total"]
@@ -442,7 +480,8 @@ def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
 
 
 def test_a_temporary_that_what_follows_assigns_before_it_reads_it_is_the_nests_own():
-    # p is named again after the nest, in a branch that assigns it first: no value of the nest's reaches it.
+    # p is named again after the nest, in a branch that assigns it first: no
+    # value of the nest's reaches it.
     changed = UNLICENSED.replace(
         "  end subroutine limits",
         "    if (nx > 2) then\n      p = 1\n      fastest = fastest + p\n    end if\n  end subroutine limits",
@@ -499,7 +538,8 @@ def test_a_temporary_that_one_path_after_the_nest_reads_first_stays_the_procedur
             "        do i = 1, nx, 2\n          !$fort publish\n          p = ",
             "a directive inside the nest",
         ),
-        # Each iteration would compute in copies of its own, and see none of what the one before it left.
+        # Each iteration would compute in copies of its own, and see none of
+        # what the one before it left.
         (
             "          p = abs(u(i,j,k)) / dx",
             "          if (p > 2) cells = cells + 1\n          p = abs(u(i,j,k)) / dx",
@@ -523,7 +563,8 @@ def test_what_the_rewrite_cannot_keep_exact_stays_as_it_is(old, new, reason):
 
 
 def test_a_private_clause_stands_in_for_what_the_procedure_cannot_show():
-    # The temporaries of an internal procedure's nest belong to its host; only a clause says they are free.
+    # The temporaries of an internal procedure's nest belong to its host; only a
+    # clause says they are free.
     hosted = UNLICENSED.replace(
         """    integer :: i, j, k
     real(knd) :: p
@@ -561,12 +602,16 @@ def test_a_private_clause_stands_in_for_what_the_procedure_cannot_show():
     )
     assert "tag" in records[0]
     assert records[0]["variables"] == ["cells", "fastest", "nan"]
-    # The internal procedure declares the copies with the types its host gave the variables.
+
+    # The internal procedure declares the copies with the types its host gave
+    # the variables.
     search = text[
         text.index("subroutine search") : text.index("end subroutine search")
     ]
     assert "REAL(KIND = knd) :: fort_red1_v_p\n" in search
-    # A clause that names another operator than the nest uses is a mistake to report, not to follow.
+
+    # A clause that names another operator than the nest uses is a mistake to
+    # report, not to follow.
     text, records = lower_reductions(
         hosted.replace(
             "@LICENSE@", "!$fort reduction(min: fastest) private(i, j, k, p)"
@@ -619,7 +664,9 @@ def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_wha
         [source], ["sums::total"], tmp_path / "configured", fortran=fortran
     )
     text = Path(record["sources"][0]["prepared"]["path"]).read_text()
-    # The directive of the selected function is gone, its clause stays; the other function is untouched.
+
+    # The directive of the selected function is gone, its clause stays; the
+    # other function is untouched.
     assert (
         "    !$fort reduction(+: amount) private(q)\n\n    do q = 1, size(mass)"
         in text
@@ -640,20 +687,25 @@ def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_wha
         compiled["variables"],
         compiled["compiled"],
     ) == ("sums::total", ["amount"], True)
-    # ERF is not among the functions a compiled nest may call, so that loop runs on the host as before.
+
+    # ERF is not among the functions a compiled nest may call, so that loop runs
+    # on the host as before.
     assert (kept["procedure"], kept["compiled"]) == ("sums::odd", False)
     assert "erf" in kept["reason"].lower()
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"]) == (2, 3)
-    # Its original nest stays with the host, for why its rewritten nests do not compile.
+
+    # Its original nest stays with the host, for why its rewritten nests do not
+    # compile.
     (rejected,) = summary["rejected"]
     assert rejected["procedure"] == "sums::odd"
     assert (
         rejected["reason"]
         == "its sums in parts do not compile: " + kept["reason"]
     )
-    # The record of the entries the sources call holds none of the reduction that stays on the host, though
-    # one of its nests compiled.
+
+    # The record of the entries the sources call holds none of the reduction
+    # that stays on the host, though one of its nests compiled.
     (package,) = json.loads((tmp_path / "prepared/packages.json").read_text())
     assert [item["region"]["procedure"] for item in package["entries"]] == [
         "sums::total"
@@ -662,7 +714,9 @@ def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_wha
     assert "logical, parameter :: fort_red1_compiled = .true.\n" in text
     assert "logical, parameter :: fort_red2_compiled = .false.\n" in text
     odd = text[text.index("function odd") : text.index("end function odd")]
-    # Its rewritten nests are left as plain text behind the switch; the original asks for the array it reads.
+
+    # Its rewritten nests are left as plain text behind the switch; the original
+    # asks for the array it reads.
     assert "fort_device_run" not in odd
     assert "call resident%publish()" not in odd
     asked = odd.index(

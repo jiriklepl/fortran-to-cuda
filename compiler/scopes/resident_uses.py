@@ -1,4 +1,6 @@
-"""What statements do with arrays: which they name, read, change, release and hand to procedures.
+"""
+What statements do with arrays: which they name, read, change, release and hand
+to procedures.
 
 The export asks this of nests, to bind what an entry needs, and of host
 statements, to say which arrays the host must hold current values of.
@@ -71,13 +73,17 @@ from compiler.scopes.resident_syntax import (
     text_of,
 )
 
-# The types of a field of elements that statements reach through the lists of a table, and of a numeric component.
+# The types of a field of elements that statements reach through the lists of a
+# table, and of a numeric component.
 _LIST_FIELD = re.compile(r"(real|integer|logical|double)")
 _NUMERIC_COMPONENT = re.compile(r"(real|integer|logical|double|complex)")
 
 
 def _takes_sections(dummy: Binding) -> bool:
-    """Whether a dummy takes an array section where it stands: one of assumed shape that need not be contiguous."""
+    """
+    Whether a dummy takes an array section where it stands: one of assumed shape
+    that need not be contiguous.
+    """
     return (
         bool(dummy.rank)
         and not dummy.attributes & {"contiguous", "pointer", "allocatable"}
@@ -88,7 +94,9 @@ def _takes_sections(dummy: Binding) -> bool:
 
 
 def _section(analysis: SourceEffects, scope: Scope, reference: Base) -> bool:
-    """Whether a reference is a section that stands in memory as it is: of triplets and single indices only.
+    """
+    Whether a reference is a section that stands in memory as it is: of triplets
+    and single indices only.
 
     A vector subscript makes a copy.
     """
@@ -102,7 +110,9 @@ def _section(analysis: SourceEffects, scope: Scope, reference: Base) -> bool:
 
 
 def statement_form(nodes: Sequence[Base]) -> StatementForm:
-    """What generated host access around host statements has to know about their shape.
+    """
+    What generated host access around host statements has to know about their
+    shape.
 
     ``kind`` is the kind of a single statement, ``group`` for the statements
     that open the parts of one construct, and ``statements`` for several
@@ -137,7 +147,10 @@ def statement_form(nodes: Sequence[Base]) -> StatementForm:
 def structure_fields(
     analysis: SourceEffects, scope: Scope, node: Base | Sequence[Base]
 ) -> dict[str, ComponentAccess]:
-    """The element fields of arrays of derived type that ``node`` reads or writes, by resource."""
+    """
+    The element fields of arrays of derived type that ``node`` reads or writes,
+    by resource.
+    """
     fields: dict[str, ComponentAccess] = {}
     for reference in walk(node, Data_Ref):
         access = known_access(analysis, scope, reference)
@@ -147,7 +160,10 @@ def structure_fields(
 
 
 class ListChosenInside(CompilationError):
-    """The statements choose the list they use themselves: a loop of theirs goes from list to list."""
+    """
+    The statements choose the list they use themselves: a loop of theirs goes
+    from list to list.
+    """
 
 
 def lists_as_bound(
@@ -155,7 +171,9 @@ def lists_as_bound(
     nodes: Sequence[Base],
     written: Collection[str],
 ) -> None:
-    """Refuse nests that use the list of a table's element in a way one binding of the list does not cover.
+    """
+    Refuse nests that use the list of a table's element in a way one binding of
+    the list does not cover.
 
     ``fields`` are the element fields that the nests use (``structure_fields``).
     ``table(i, j)%list`` is bound as the array it is when the entry is
@@ -221,22 +239,33 @@ def lists_as_bound(
 class ArrayUses(NamedTuple):
     """What statements do with arrays (see ``array_uses``)."""
 
-    # The arrays the statements name, by resource, each under the name the source gives it there.
+    # The arrays the statements name, by resource, each under the name the
+    # source gives it there.
     arrays: dict[str, Binding]
-    # The procedures they call; ``OPAQUE`` and ``UNRESOLVED`` stand among them for what is not known.
+
+    # The procedures they call; ``OPAQUE`` and ``UNRESOLVED`` stand among them
+    # for what is not known.
     calls: set[str]
-    # The arrays that are used outside a call: other than as a whole array handed to a procedure.
+
+    # The arrays that are used outside a call: other than as a whole array
+    # handed to a procedure.
     elsewhere: set[str]
+
     # The arrays the statements may change, and those they deallocate.
     written: set[str]
     released: set[str]
-    # The arrays handed to a procedure as a section that a dummy of assumed shape takes where it stands: only a
-    # procedure with entries sees to such a part (a followed one asks for its dummy, which is no array it keeps).
+
+    # The arrays handed to a procedure as a section that a dummy of assumed
+    # shape takes where it stands: only a procedure with entries sees to such a
+    # part (a followed one asks for its dummy, which is no array it keeps).
     sections: set[str]
 
 
 class _ArrayUses:
-    """The uses of arrays in statements of one procedure, gathered statement by statement."""
+    """
+    The uses of arrays in statements of one procedure, gathered statement by
+    statement.
+    """
 
     def __init__(self, facts: ExportFacts, routine: Routine) -> None:
         self.facts, self.analysis, self.routine = facts, facts.analysis, routine
@@ -245,19 +274,28 @@ class _ArrayUses:
         self.elsewhere: set[str] = set()
         self.written: set[str] = set()
         self.released: set[str] = set()
+
         # The names that are whole arrays handed to a procedure, by identity.
         self.passed: set[int] = set()
-        # Of those, the names of arrays handed as sections (see ``whole_arguments``).
+
+        # Of those, the names of arrays handed as sections (see
+        # ``whole_arguments``).
         self.sectioned: set[int] = set()
         self.sections: set[str] = set()
-        # The names of the statement at hand that are components or keywords: a component or a keyword may be
-        # spelled like an array of the scope; it is not that array.
+
+        # The names of the statement at hand that are components or keywords: a
+        # component or a keyword may be spelled like an array of the scope; it
+        # is not that array.
         self.others: set[int] = set()
+
         # The names that are no use of the array they name, by identity.
         self.moved: set[int] = set()
 
     def binding_of(self, name: Base) -> Binding | None:
-        """What a name of the procedure stands for, an associate name for the array it is associated with."""
+        """
+        What a name of the procedure stands for, an associate name for the array
+        it is associated with.
+        """
         binding = self.analysis._binding(self.routine.scope, name)
         if (
             binding is None
@@ -269,7 +307,9 @@ class _ArrayUses:
         return binding
 
     def held_by(self, name: Base) -> list[Binding]:
-        """The arrays that an object of derived type holds, where ``name`` names the object as a whole.
+        """
+        The arrays that an object of derived type holds, where ``name`` names
+        the object as a whole.
 
         ``call average%add(current, weight)`` hands every array of
         ``current`` on, and ``current = other`` sets them all. A name that
@@ -308,7 +348,10 @@ class _ArrayUses:
         }
 
     def component(self, reference: Base) -> set[str]:
-        """The component array that a reference such as ``flow%u(i)`` names, as a set of at most one root."""
+        """
+        The component array that a reference such as ``flow%u(i)`` names, as a
+        set of at most one root.
+        """
         access = known_access(self.analysis, self.routine.scope, reference)
         return (
             {access.binding.root}
@@ -319,10 +362,13 @@ class _ArrayUses:
     def may_write(
         self, procedure: str | None, arguments: Base | None, first: int = 0
     ) -> None:
-        """Note the arrays among the actual arguments that the called procedure may change.
+        """
+        Note the arrays among the actual arguments that the called procedure may
+        change.
 
-        ``first`` is the position of the first actual argument among the dummies: one
-        where the object of a type-bound call is passed ahead of them.
+        ``first`` is the position of the first actual argument among the
+        dummies: one where the object of a type-bound call is passed ahead of
+        them.
         """
         for value, dummy in _associated(
             procedure_of(self.analysis, procedure), arguments, first
@@ -333,7 +379,9 @@ class _ArrayUses:
     def whole_arguments(
         self, arguments: Base | None, procedure: str | None = None
     ) -> None:
-        """Note the actual arguments that ``procedure`` is handed as they stand in memory.
+        """
+        Note the actual arguments that ``procedure`` is handed as they stand in
+        memory.
 
         Those are whole arrays, parts that stand in memory as arrays, and
         sections that a dummy of assumed shape takes where they stand: with
@@ -349,7 +397,9 @@ class _ArrayUses:
             if kind_of(value) == "Name":
                 self.passed.add(id(value))
                 continue
-            # The node that names the array, and the part of it the argument is, if it is one.
+
+            # The node that names the array, and the part of it the argument is,
+            # if it is one.
             if (
                 kind_of(value) == "Part_Ref"
                 and kind_of(value.items[0]) == "Name"
@@ -387,7 +437,10 @@ class _ArrayUses:
                 self.sectioned.add(id(named))
 
     def _held_array(self, reference: Base) -> Binding | None:
-        """The array component of one object that a reference such as ``profiles%flux(2:n)`` names, if it does."""
+        """
+        The array component of one object that a reference such as
+        ``profiles%flux(2:n)`` names, if it does.
+        """
         access = known_access(self.analysis, self.routine.scope, reference)
         if (
             access is None
@@ -398,7 +451,9 @@ class _ArrayUses:
         return access.binding
 
     def _moves_allocation(self, call: Base) -> bool:
-        """Whether a CALL is the intrinsic ``MOVE_ALLOC(from, to)`` of two whole arrays, which it then notes.
+        """
+        Whether a CALL is the intrinsic ``MOVE_ALLOC(from, to)`` of two whole
+        arrays, which it then notes.
 
         Either may be an array component of an object, named whole.
         """
@@ -427,7 +482,10 @@ class _ArrayUses:
         return True
 
     def _whole(self, node: Base | None) -> bool:
-        """Whether a node names an array whole: by its name, or as a component of one object (``faces%flux``)."""
+        """
+        Whether a node names an array whole: by its name, or as a component of
+        one object (``faces%flux``).
+        """
         return (
             kind_of(node) == "Name"
             or kind_of(node) == "Data_Ref"
@@ -458,7 +516,8 @@ class _ArrayUses:
                 self.facts, routine, str(call.items[0]).lower()
             )
             if given:
-                # Through a dummy procedure: each procedure that a call of this one gives it.
+                # Through a dummy procedure: each procedure that a call of this
+                # one gives it.
                 self.calls.update(given)
                 for item in given:
                     self.may_write(item, call.items[1])
@@ -471,7 +530,8 @@ class _ArrayUses:
         self.may_write(procedure, call.items[1])
 
     def _bound_call(self, designator: Base, arguments: Base | None) -> None:
-        """Note what a call through a type-bound procedure reaches and may change.
+        """
+        Note what a call through a type-bound procedure reaches and may change.
 
         It may reach every procedure bound under the name, if they are known.
         The object is handed to the procedure with all the arrays it holds,
@@ -501,7 +561,10 @@ class _ArrayUses:
                 self.written.update(held)
 
     def handed_object(self, name: Base) -> set[str]:
-        """The arrays of an object that a type-bound procedure is called through, which it hands to the procedure."""
+        """
+        The arrays of an object that a type-bound procedure is called through,
+        which it hands to the procedure.
+        """
         binding = (
             self.analysis._binding(self.routine.scope, name)
             if kind_of(name) == "Name"
@@ -521,7 +584,10 @@ class _ArrayUses:
         return {array.root for array in held}
 
     def calls_in(self, node: Base) -> None:
-        """Note the procedures that the CALL statements and function references of ``node`` reach."""
+        """
+        Note the procedures that the CALL statements and function references of
+        ``node`` reach.
+        """
         analysis, scope = self.analysis, self.routine.scope
         for call in walk(node, Call_Stmt):
             self._call_in(call)
@@ -529,7 +595,9 @@ class _ArrayUses:
             if kind_of(reference.items[0]) == "Procedure_Designator":
                 self.whole_arguments(reference.items[1])
                 self._bound_call(reference.items[0], reference.items[1])
-        # A reference with arguments reads as an element of an array, one without as the constructor of a type.
+
+        # A reference with arguments reads as an element of an array, one
+        # without as the constructor of a type.
         for reference in walk(
             node, (Part_Ref, Function_Reference, Structure_Constructor)
         ):
@@ -561,13 +629,17 @@ class _ArrayUses:
             self.released.update(self.named(statement))
 
     def components_in(self, node: Base, inquired: Collection[int]) -> None:
-        """Note the arrays that ``node`` names as components, other than to ask about them."""
+        """
+        Note the arrays that ``node`` names as components, other than to ask
+        about them.
+        """
         for ref in walk(node, Data_Ref):
             if id(ref) in inquired or id(ref) in self.moved:
                 continue
             access = known_access(self.analysis, self.routine.scope, ref)
             if access is None:
-                # ``objects%field``: the field of every element, which is the same array as that of one.
+                # ``objects%field``: the field of every element, which is the
+                # same array as that of one.
                 access = _whole_field(self.analysis, self.routine, ref)
                 if access is not None:
                     self.moved.add(id(ref.items[0]))
@@ -586,13 +658,15 @@ class _ArrayUses:
                 and "element_field" in access.binding.attributes
                 and "list" in access.root_binding.attributes
             ):
-                # Which list it is, the statements decide as they run: see ``through_tables``.
+                # Which list it is, the statements decide as they run: see
+                # ``through_tables``.
                 continue
             elif (
                 access is not None
                 and "element_field" in access.binding.attributes
             ):
-                # One field of the elements of an array of derived type: that field, not the whole array.
+                # One field of the elements of an array of derived type: that
+                # field, not the whole array.
                 first = ref.items[0]
                 owner = (
                     first.items[0] if kind_of(first) == "Part_Ref" else first
@@ -604,7 +678,10 @@ class _ArrayUses:
                 self.moved.add(id(owner))
 
     def names_in(self, node: Base, inquired: Collection[int]) -> None:
-        """Note the arrays that ``node`` names, and those of the objects it names or assigns whole."""
+        """
+        Note the arrays that ``node`` names, and those of the objects it names
+        or assigns whole.
+        """
         skipped = {*inquired, *self.moved}
         for name in walk(node, Name):
             binding = self.binding_of(name)
@@ -625,13 +702,17 @@ class _ArrayUses:
                     self.elsewhere.add(held.root)
         for statement in walk(node, Assignment_Stmt):
             if kind_of(statement.items[0]) == "Name":
-                # An object that is assigned whole gets its arrays anew, with whatever shapes the other has.
+                # An object that is assigned whole gets its arrays anew, with
+                # whatever shapes the other has.
                 self.released.update(
                     binding.root for binding in self.held_by(statement.items[0])
                 )
 
     def scan(self, node: Base) -> None:
-        """Note what one statement, or one construct with all it holds, does with arrays."""
+        """
+        Note what one statement, or one construct with all it holds, does with
+        arrays.
+        """
         self.others = other_names(node)
         self.calls_in(node)
         self.writes_in(node)
@@ -654,7 +735,9 @@ class _ArrayUses:
 def _associated(
     callee: Routine | None, arguments: Base | None, first: int = 0
 ) -> Iterator[tuple[Base, Binding | None]]:
-    """Each actual argument without its keyword, and the dummy of ``callee`` it is associated with where known.
+    """
+    Each actual argument without its keyword, and the dummy of ``callee`` it is
+    associated with where known.
 
     ``first`` is the position of the first actual argument among the dummies.
     """
@@ -679,7 +762,9 @@ def _associated(
 def associated_array(
     analysis: SourceEffects, routine: Routine, name: Base
 ) -> Binding | None:
-    """The array that a name of a procedure stands for as an associate name where it stands; None for another.
+    """
+    The array that a name of a procedure stands for as an associate name where
+    it stands; None for another.
 
     An associate name whose selector is an array, named whole, stands for
     that array in the construct: what the statements there do through the
@@ -710,7 +795,9 @@ def associated_array(
 def array_uses(
     facts: ExportFacts, routine: Routine, nodes: Sequence[Base]
 ) -> ArrayUses:
-    """The arrays ``nodes`` name, the procedures they call, and the arrays that are used outside a call.
+    """
+    The arrays ``nodes`` name, the procedures they call, and the arrays that are
+    used outside a call.
 
     A whole array that is an actual argument is the called procedure's
     business, and so is a part of one that stands in memory as an array of
@@ -735,8 +822,10 @@ class TableUses(NamedTuple):
 
     # One record per field, in the order of table, component and field.
     fields: list[TableField]
+
     # Whether the statements assign one of the fields.
     assigned: bool
+
     # The references themselves, by identity.
     references: set[int]
 
@@ -744,7 +833,9 @@ class TableUses(NamedTuple):
 def through_tables(
     analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
 ) -> TableUses:
-    """The fields that statements reach through an array component of an element of an array of derived type.
+    """
+    The fields that statements reach through an array component of an element of
+    an array of derived type.
 
     ``faces(i, j)%points(k)%flux``: each element of ``faces`` has a list of
     points of its own, which a pointer associates with an array or which is
@@ -771,6 +862,7 @@ def through_tables(
                 or kind_of(parts[2]) != "Name"
             ):
                 continue
+
             # One point of the list, or all of them.
             listed = (
                 parts[1].items[0]
@@ -823,10 +915,13 @@ def fields_inside(
     nodes: Sequence[Base],
     covered: Collection[int] = frozenset(),
 ) -> list[str]:
-    """The fields of elements of arrays of derived type that statements reach in a way no array item records.
+    """
+    The fields of elements of arrays of derived type that statements reach in a
+    way no array item records.
 
-    ``box%points(k)%flux``, ``grid(i, j)%flux``, ``faces(i)%points(k)%normal(m)``:
-    the elements stand in an array that the statements do not name as one, or
+    ``box%points(k)%flux``, ``grid(i, j)%flux``,
+    ``faces(i)%points(k)%normal(m)``: the elements stand in an array that the
+    statements do not name as one, or
     not as a rank-one array of a name of its own. No access to one array
     covers such a reference. Each field comes as ``type%field``, for whoever
     knows which fields entries keep on the device: under whatever name an
@@ -868,7 +963,9 @@ def fields_inside(
 def fields_reached(
     analysis: SourceEffects, routine: Routine, reference: Base
 ) -> list[tuple[str, bool]]:
-    """The numeric components that a reference goes through or ends in, each as ``type%component``.
+    """
+    The numeric components that a reference goes through or ends in, each as
+    ``type%component``.
 
     With each comes whether it is an array that one object holds
     (``flow%u``), and not a field of the elements of an array of objects
@@ -905,7 +1002,9 @@ def fields_reached(
         member_type, _flags, member_rank, member_scope = member
         if (rank or member_rank) and _NUMERIC_COMPONENT.match(member_type):
             typename = DERIVED_TYPE.fullmatch(dtype.lower())
-            # A field of elements goes by the type of the elements, as the entries that bind one say it.
+
+            # A field of elements goes by the type of the elements, as the
+            # entries that bind one say it.
             declared = (
                 typename[1]
                 if rank and typename
@@ -918,7 +1017,9 @@ def fields_reached(
 
 
 def same_fields(analysis: SourceEffects, access: ComponentAccess) -> list[str]:
-    """The fields that the field of a list may be, as the resources an entry or host code names them by.
+    """
+    The fields that the field of a list may be, as the resources an entry or
+    host code names them by.
 
     A list is an array that a pointer of an element of a table is
     associated with, and that may have a name of its own: any array of the
@@ -946,7 +1047,10 @@ def same_fields(analysis: SourceEffects, access: ComponentAccess) -> list[str]:
 def _whole_field(
     analysis: SourceEffects, routine: Routine, reference: Base
 ) -> ComponentAccess | None:
-    """What ``objects%field`` accesses, for a rank-one array of derived type and a field of its elements."""
+    """
+    What ``objects%field`` accesses, for a rank-one array of derived type and a
+    field of its elements.
+    """
     if len(reference.items) != 2 or any(
         kind_of(item) != "Name" for item in reference.items
     ):
@@ -962,7 +1066,10 @@ def _whole_field(
 
 
 def spelled_binding(binding: Binding, name: Base) -> Binding:
-    """The binding under the name the source gives the array here: a USE may have renamed it."""
+    """
+    The binding under the name the source gives the array here: a USE may have
+    renamed it.
+    """
     if binding.name.lower() == str(name).lower() or hasattr(
         binding, "component_object"
     ):
@@ -971,8 +1078,11 @@ def spelled_binding(binding: Binding, name: Base) -> Binding:
 
 
 def spelled_field(binding: Binding, owner: Base) -> Binding:
-    """The binding of a field of the elements of an array of derived type, under the name the source gives that
-    array here: a USE may have renamed it. ``owner`` is what the reference to the field begins with."""
+    """
+    The binding of a field of the elements of an array of derived type, under
+    the name the source gives that array here: a USE may have renamed it.
+    ``owner`` is what the reference to the field begins with.
+    """
     array = binding.component_object
     if (
         kind_of(owner) != "Name"
@@ -994,15 +1104,20 @@ def touched_arrays(
     elsewhere: Collection[str],
     sections: Collection[str] = (),
 ) -> list[ArrayItem]:
-    """The record of each array that host code touches, in the order of the resources."""
+    """
+    The record of each array that host code touches, in the order of the
+    resources.
+    """
     return [
         {
             "name": binding.name,
             "resource": root,
             "type": binding.dtype,
             "kind": binding.kind,
-            # A field of the elements of an array of derived type stands strided through that array. An
-            # array that is a component of one object stands as any array does.
+            # A field of the elements of an array of derived type stands strided
+            # through that array.
+            # An array that is a component of one object stands as any array
+            # does.
             "rank": binding.rank,
             "field": "element_field" in binding.attributes,
             # All the code does with the array is pass it whole to procedures.
@@ -1013,8 +1128,9 @@ def touched_arrays(
                 if root in sections and root not in elsewhere
                 else {}
             ),
-            # What must hold for the array to exist when the statements start: for a field of the
-            # elements of an array of derived type, of that array.
+            # What must hold for the array to exist when the statements start:
+            # for a field of the elements of an array of derived type, of that
+            # array.
             **(
                 {"object": binding.component_object.name}
                 if "element_field" in binding.attributes

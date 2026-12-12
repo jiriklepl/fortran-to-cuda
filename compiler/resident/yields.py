@@ -1,4 +1,5 @@
-"""What a preparation yields, so that two preparations can be compared.
+"""
+What a preparation yields, so that two preparations can be compared.
 
 An application's sources change under its description, and so does the
 compiler. A change may leave every edit in place and every selected procedure
@@ -29,24 +30,36 @@ class Yield(TypedDict):
 
     # Source loop nests that entries cover, by procedure.
     compiled: dict[str, int]
+
     # Loop nests that stay on the host, by procedure.
     host: dict[str, int]
-    # Loops that entries run one iteration after another, inside the loops they run at once, by procedure.
+
+    # Loops that entries run one iteration after another, inside the loops they
+    # run at once, by procedure.
     sequential: dict[str, int]
-    # Host statements that take arrays from the device where they run, by procedure.
+
+    # Host statements that take arrays from the device where they run, by
+    # procedure.
     accesses: dict[str, int]
-    # Host code that ends the stay on the device where it runs, as ``procedure: statement``.
+
+    # Host code that ends the stay on the device where it runs, as
+    # ``procedure: statement``.
     leaves: list[str]
+
     # Host code that brings every value back first.
     publishes: list[str]
 
 
-# What stands for a loop nest that stays on the host, which has no one statement to show.
+# What stands for a loop nest that stays on the host, which has no one statement
+# to show.
 _NEST = "(a loop nest)"
 
 
 def _named(procedure: str) -> str:
-    """A procedure as a yield names it: without its module, which it may leave for another."""
+    """
+    A procedure as a yield names it: without its module, which it may leave for
+    another.
+    """
     return procedure.split("::", 1)[-1]
 
 
@@ -55,7 +68,10 @@ def yield_of(
     summary: Mapping[str, Any],
     audit: Iterable[Mapping[str, Any]],
 ) -> Yield:
-    """The yield of a preparation: of its packages of entries, its selection's summary and its audit."""
+    """
+    The yield of a preparation: of its packages of entries, its selection's
+    summary and its audit.
+    """
     compiled: Counter[str] = Counter()
     host: Counter[str] = Counter()
     sequential: Counter[str] = Counter()
@@ -97,10 +113,14 @@ def yield_of(
 
 
 def reasons_of(summary: Mapping[str, Any]) -> dict[str, list[str]]:
-    """Why loop nests stay on the host, by procedure, without the files the reasons name."""
+    """
+    Why loop nests stay on the host, by procedure, without the files the reasons
+    name.
+    """
     reasons: dict[str, list[str]] = {}
     for region in summary["rejected"]:
-        # A reason of the entry's compilation begins with the file and line it was compiled from.
+        # A reason of the entry's compilation begins with the file and line it
+        # was compiled from.
         reason = re.sub(
             r"^/\S+:\d+(?: \(inlined through [^)]*\))?: ",
             "",
@@ -113,7 +133,10 @@ def reasons_of(summary: Mapping[str, Any]) -> dict[str, list[str]]:
 
 
 def statements_of(audit: Iterable[Mapping[str, Any]]) -> dict[str, list[str]]:
-    """The host statements that take arrays from the device, by procedure, as the sources write them."""
+    """
+    The host statements that take arrays from the device, by procedure, as the
+    sources write them.
+    """
     statements: dict[str, list[str]] = {}
     for finding in audit:
         if finding["access"] not in {"leave", "publish"}:
@@ -129,7 +152,9 @@ def compare(
     reasons: Mapping[str, list[str]],
     statements: Mapping[str, list[str]] = MappingProxyType({}),
 ) -> tuple[list[str], list[str]]:
-    """What a yield has worse than the one ``before`` it, and what it has better, each as sentences.
+    """
+    What a yield has worse than the one ``before`` it, and what it has better,
+    each as sentences.
 
     Worse is a procedure with more loop nests on the host, more loops that
     entries run one iteration after another or more host statements that take
@@ -150,7 +175,10 @@ def compare(
         sentence: str,
         detail: Callable[[str], str],
     ) -> None:
-        """A ``sentence`` for each procedure whose count differs, and its ``detail`` where the count grew."""
+        """
+        A ``sentence`` for each procedure whose count differs, and its
+        ``detail`` where the count grew.
+        """
         for procedure in sorted({*now, *earlier}):
             count, before_count = (
                 now.get(procedure, 0),
@@ -168,7 +196,8 @@ def compare(
         return f" ({listed})" if listed else ""
 
     def shown(procedure: str) -> str:
-        # A yield keeps their number, not their text: which are new is for the reader to tell.
+        # A yield keeps their number, not their text: which are new is for the
+        # reader to tell.
         return "".join(
             f"\n      {statement}"
             for statement in statements.get(procedure, ())[:12]
@@ -180,7 +209,9 @@ def compare(
         "{now} loop nests stay on the host, {earlier} before",
         why,
     )
-    # A loop that no longer runs its iterations at once costs time and nothing else: no nest is lost.
+
+    # A loop that no longer runs its iterations at once costs time and nothing
+    # else: no nest is lost.
     counted(
         found["sequential"],
         before["sequential"],
@@ -197,8 +228,10 @@ def compare(
         ("leaves", "end the stay on the device"),
         ("publishes", "bring every value back"),
     ):
-        # By procedure and number, like the others: a statement whose text changed, such as a call with one
-        # more argument, is the statement it was. Where there are more, those not seen before are shown.
+        # By procedure and number, like the others: a statement whose text
+        # changed, such as a call with one more argument, is the statement it
+        # was.
+        # Where there are more, those not seen before are shown.
         now, earlier = (
             Counter(statement.split(": ", 1)[0] for statement in yielded[key])
             for yielded in (found, before)

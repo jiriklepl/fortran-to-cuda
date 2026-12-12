@@ -1,4 +1,7 @@
-"""Parts of an array bound as the arrays they are handed on as, at run time: the values are the native program's."""
+"""
+Parts of an array bound as the arrays they are handed on as, at run time: the
+values are the native program's.
+"""
 
 import os
 import subprocess
@@ -69,9 +72,11 @@ def test_tracers_kept_by_their_parts_are_the_native_ones(tmp_path):
         )
         > 0
     )
-    # The internal procedure binds the parts the step's procedures keep, and so does what the step records,
-    # which goes from tracer to tracer on the host: only the mean, taken of the whole array once a step, has
-    # the domain keep the tracers anew, and the next step their parts.
+
+    # The internal procedure binds the parts the step's procedures keep, and so
+    # does what the step records, which goes from tracer to tracer on the host:
+    # only the mean, taken of the whole array once a step, has the domain keep
+    # the tracers anew, and the next step their parts.
     anew = [
         line.split(" as it is bound at ")[1].split(";")[0]
         for line in trace.splitlines()

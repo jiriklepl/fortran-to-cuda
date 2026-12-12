@@ -1,4 +1,7 @@
-"""The stream and memory pool of a context are created and destroyed whole, also after a failure."""
+"""
+The stream and memory pool of a context are created and destroyed whole, also
+after a failure.
+"""
 
 from __future__ import annotations
 

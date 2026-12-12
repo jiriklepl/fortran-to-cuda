@@ -1,4 +1,6 @@
-"""What a USE statement says: the module, and the names it brings into the scope."""
+"""
+What a USE statement says: the module, and the names it brings into the scope.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +12,9 @@ from compiler.frontend.syntax import kind_of
 
 # The intrinsic modules of the IEEE procedures.
 IEEE_MODULES = frozenset({"ieee_arithmetic", "ieee_exceptions"})
-# The public names of the intrinsic IEEE modules (Fortran 2018, 17.10 and 17.11), which a USE of a module brings.
+
+# The public names of the intrinsic IEEE modules (Fortran 2018, 17.10 and
+# 17.11), which a USE of a module brings.
 IEEE_NAMES = frozenset(
     {
         # ieee_exceptions
@@ -131,14 +135,19 @@ IEEE_NAMES = frozenset(
 
 @dataclass(frozen=True)
 class UseItem:
-    """One name of the list of a USE statement: the name in the scope and the name in the module, in lower case.
+    """
+    One name of the list of a USE statement: the name in the scope and the name
+    in the module, in lower case.
 
-    An operator or an assignment is named as it is written, such as ``operator(+)``.
+    An operator or an assignment is named as it is written, such as
+    ``operator(+)``.
     """
 
     local: str
     remote: str
-    # Whether the statement gives the name in the scope with ``local => remote``.
+
+    # Whether the statement gives the name in the scope with
+    # ``local => remote``.
     renamed: bool
 
 
@@ -146,10 +155,13 @@ class UseItem:
 class UseStatement:
     """A USE statement."""
 
-    # ``intrinsic`` or ``non_intrinsic`` where the statement says which module it means, else empty.
+    # ``intrinsic`` or ``non_intrinsic`` where the statement says which module
+    # it means, else empty.
     nature: str
     module: str
-    # Whether the list is an ONLY list: no other name of the module comes into the scope.
+
+    # Whether the list is an ONLY list: no other name of the module comes into
+    # the scope.
     only: bool
     items: tuple[UseItem, ...]
 

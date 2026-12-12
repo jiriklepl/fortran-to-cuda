@@ -1,4 +1,6 @@
-"""Build an application described in TOML for the resident GPU path, with its native control.
+"""
+Build an application described in TOML for the resident GPU path, with its
+native control.
 
     python -m compiler.resident benchmarks/elmm/master.toml --input elmm=PATH ... --output DIR \\
         --fortran gfortran [--variant sp] [--prepare-only] --cxx g++ --nvcc nvcc --architecture 86
@@ -44,6 +46,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--variant", help="A variant of the description; its first by default"
     )
+
     # A string keeps "./g++" apart from "g++", which Path would make one name.
     path_help = "A path, or a name to look up on PATH"
     parser.add_argument("--fortran", required=True, help=path_help)
@@ -95,7 +98,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                 raise ValueError(
                     "Building requires --cxx, --nvcc and --architecture"
                 )
-            # Found before preparing, which can take minutes, rather than when CMake is given them.
+
+            # Found before preparing, which can take minutes, rather than when
+            # CMake is given them.
             for tool in (args.fortran, args.cxx, args.nvcc):
                 compiler_path(tool)
         given: dict[str, Path] = {}

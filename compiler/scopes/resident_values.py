@@ -1,4 +1,6 @@
-"""What an entry takes out of its nests before they are exported: values that are fixed, and branches.
+"""
+What an entry takes out of its nests before they are exported: values that are
+fixed, and branches.
 
 An element that is one value while the nests run is read at the call and
 passed as a scalar. A branch that only the host can run, and that scalars
@@ -35,7 +37,8 @@ from compiler.scopes.resident_syntax import (
 from compiler.scopes.resident_tree_edits import TreeEdits
 from compiler.scopes.resident_uses import ArrayUses
 
-# The name of a scalar that stands for an element while nests are exported, before its number.
+# The name of a scalar that stands for an element while nests are exported,
+# before its number.
 FIXED_NAME = GENERATED + "fixed_"
 
 
@@ -45,7 +48,9 @@ def fixed_elements(
     nodes: Sequence[Base],
     uses: ArrayUses,
 ) -> dict[str, list[Base]]:
-    """Elements of arrays that nests only read, at subscripts that stay the same while the nests run.
+    """
+    Elements of arrays that nests only read, at subscripts that stay the same
+    while the nests run.
 
     Such an element is one value for the whole entry: the call can read it on
     the host and pass it, and the array needs no place on the device. That
@@ -62,10 +67,14 @@ def fixed_elements(
     assigned = assigned_scalars(nodes)
     found: dict[str, list[Base]] = {}
     refused: set[str] = set()
-    # References under a condition, and the elements that stand under none, by their text.
+
+    # References under a condition, and the elements that stand under none, by
+    # their text.
     guarded: dict[str, list[Base]] = {}
     reached: dict[str, set[str]] = {}
-    # The nodes themselves, by identity: a piece of source equal to one of them is another.
+
+    # The nodes themselves, by identity: a piece of source equal to one of them
+    # is another.
     tops = {id(node) for node in nodes}
     for node in nodes:
         for reference in walk(node, Part_Ref):
@@ -115,7 +124,10 @@ def fixed_elements(
     counted: Counter[str] = Counter()
 
     def mentions(root: str) -> int:
-        """How often the nests name an array; all arrays are counted when the first is asked for."""
+        """
+        How often the nests name an array; all arrays are counted when the first
+        is asked for.
+        """
         if not counted:
             counted.update(
                 seen.root
@@ -146,7 +158,9 @@ def as_values(
     routine: Routine,
     elements: Mapping[str, Sequence[Base]],
 ) -> dict[str, str]:
-    """Put a scalar in place of each of the ``elements`` in the parse tree, through ``edits``; returns the scalars.
+    """
+    Put a scalar in place of each of the ``elements`` in the parse tree, through
+    ``edits``; returns the scalars.
 
     The scalars are local to the procedure for as long as they stand in the
     tree: an entry exported meanwhile takes them as inputs. Each maps, by
@@ -188,16 +202,22 @@ _VARYING = frozenset(
         "Procedure_Designator",
     }
 )
+
 # The statements that may be ones only the host can run.
 _HOST_ONLY = frozenset(
     {"Call_Stmt", "Stop_Stmt", "Error_Stop_Stmt", "Write_Stmt", "Print_Stmt"}
 )
-# How many branches of nests are tried one by one for being what keeps the nests from the device.
+
+# How many branches of nests are tried one by one for being what keeps the nests
+# from the device.
 BRANCH_TRIALS = 8
 
 
 class _Branch(NamedTuple):
-    """What the statement that opens a branch decides: where its statements stand and when they run."""
+    """
+    What the statement that opens a branch decides: where its statements stand
+    and when they run.
+    """
 
     # The node that holds the statements.
     owner: Base
@@ -206,7 +226,10 @@ class _Branch(NamedTuple):
 
 
 class DecidedBranches:
-    """The branches of nests that scalars decide which the nests leave alone, and how to take them out."""
+    """
+    The branches of nests that scalars decide which the nests leave alone, and
+    how to take them out.
+    """
 
     _HEADERS = frozenset(
         {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt", "End_If_Stmt"}
@@ -229,7 +252,9 @@ class DecidedBranches:
         self.assigned = assigned_scalars(nodes, passed=True)
 
     def fixed(self, condition: Base) -> bool:
-        """Whether a condition reads only scalars of the procedure that the nests leave alone.
+        """
+        Whether a condition reads only scalars of the procedure that the nests
+        leave alone.
 
         The stand-in of an element that the entry is given as a value is no
         such scalar: the caller has no variable of that name to ask.
@@ -246,10 +271,13 @@ class DecidedBranches:
         )
 
     def branch(self, header: Base) -> _Branch | None:
-        """What a one-line IF, or the statement that opens a part of an IF construct, decides.
+        """
+        What a one-line IF, or the statement that opens a part of an IF
+        construct, decides.
 
-        The condition is that under which the statements run: a later part of a construct by its
-        own condition alone, the last, without one, by none of the others
+        The condition is that under which the statements run: a later part of a
+        construct by its own condition alone, the last, without one, by none of
+        the others
         holding. None where the grid has a say in the condition.
         """
         if kind_of(header) == "If_Stmt":
@@ -291,7 +319,10 @@ class DecidedBranches:
         )
 
     def around(self, statement: Base, top: Base) -> Base | None:
-        """The statement that opens the innermost branch around a statement which fixed scalars decide."""
+        """
+        The statement that opens the innermost branch around a statement which
+        fixed scalars decide.
+        """
         below, above = statement, getattr(statement, "parent", None)
         while above is not None and below is not top:
             header = None
@@ -322,7 +353,10 @@ class DecidedBranches:
         )
 
     def host_only(self) -> list[Base] | None:
-        """The branches around the statements that only the host can run; None where one of them has none."""
+        """
+        The branches around the statements that only the host can run; None
+        where one of them has none.
+        """
         headers: list[Base] = []
         for node in self.nodes:
             for statement in walk(node):
@@ -337,7 +371,10 @@ class DecidedBranches:
         return headers
 
     def all(self) -> list[Base]:
-        """Every branch that fixed scalars decide and that holds a statement, in the order of the source."""
+        """
+        Every branch that fixed scalars decide and that holds a statement, in
+        the order of the source.
+        """
         found: list[Base] = []
         for node in self.nodes:
             for item in walk(node):
@@ -350,7 +387,9 @@ class DecidedBranches:
         return found
 
     def take_out(self, edits: TreeEdits, headers: Iterable[Base]) -> list[str]:
-        """Take the branches out of the tree, through ``edits``; returns their conditions.
+        """
+        Take the branches out of the tree, through ``edits``; returns their
+        conditions.
 
         A branch that calls what may come to an entry stays: the host runs
         the loop around such a call, and the entries in there.
@@ -386,7 +425,9 @@ class DecidedBranches:
 def under_conditions(
     analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
 ) -> set[str]:
-    """The arrays that nests name only where a condition decides whether the statement runs.
+    """
+    The arrays that nests name only where a condition decides whether the
+    statement runs.
 
     ``if (buoyant) w(i) = w(i) + t(i)`` names ``t`` in a statement that an IF
     guards, and so does any statement in a part of an IF construct; the
@@ -424,7 +465,9 @@ def under_conditions(
 def readable_scalar(
     analysis: SourceEffects, routine: Routine, parameter: Parameter
 ) -> bool:
-    """Whether a scalar input can be read wherever its nest is reached, whatever the nest then does with it.
+    """
+    Whether a scalar input can be read wherever its nest is reached, whatever
+    the nest then does with it.
 
     A scalar that only a branch of a nest uses may be undefined where no
     iteration takes the branch. Reading an undefined variable early is still
@@ -441,7 +484,8 @@ def readable_scalar(
     ):
         return False
     if parameter.resource.endswith(")"):
-        # An element of a short local array whose values the entry takes one by one: it is always there.
+        # An element of a short local array whose values the entry takes one by
+        # one: it is always there.
         return True
     name = parameter.resource.rsplit("::", 1)[-1]
     binding = analysis._binding(routine.scope, name)

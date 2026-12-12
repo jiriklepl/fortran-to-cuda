@@ -1,4 +1,7 @@
-"""A procedure gets a second body with the branches that assumed conditions decide folded away."""
+"""
+A procedure gets a second body with the branches that assumed conditions decide
+folded away.
+"""
 
 from pathlib import Path
 
@@ -70,11 +73,13 @@ end module
 def test_named_integer_constants_are_collected_unless_their_value_is_ambiguous():
     constants = integer_parameters([PARAMETERS])
     assert constants == {"wall": 1, "periodic": 3, "inlet": 4, "west": 1}
+
     # east has two values, shifted is not a literal, half is not an integer.
 
 
 def test_a_named_constant_is_read_from_its_declaration_whatever_lines_it_spans():
-    # A comment line inside a continued declaration, as ELMM's config_types.f90 has one.
+    # A comment line inside a continued declaration, as ELMM's config_types.f90
+    # has one.
     modes = "module modes\n  integer, parameter :: A = 1, &\n  ! the masked solver\n    B = -4\nend module\n"
     assert integer_parameters([modes]) == {"a": 1, "b": -4}
 
@@ -93,7 +98,9 @@ def test_decided_branches_are_folded_in_a_copy_of_the_body():
     folded, original = rest.split(
         "    else\n    if (bc(west)==INLET .and. mode/=2) then\n", 1
     )
-    # Declarations and the comment before the first statement come first, unchanged; the original body follows.
+
+    # Declarations and the comment before the first statement come first,
+    # unchanged; the original body follows.
     first = "    if (bc(west)==INLET .and. mode/=2) then\n"
     assert head == SOURCE.split(first)[0]
     assert (
@@ -101,17 +108,21 @@ def test_decided_branches_are_folded_in_a_copy_of_the_body():
         == SOURCE.split(first)[1].split("  end subroutine")[0]
         + "    end if\n  end subroutine\nend module\n"
     )
+
     # The two decided chains leave their periodic nests next to each other.
     assert folded.startswith(
         "      do i = 0, 0\n        u(i) = u(n)\n      end do\n"
         "      do i = n+1, n+1\n        u(i) = u(1)\n      end do\n"
     )
-    # An undecided branch stays, a decided false one goes, and a decided true one becomes the ELSE.
+
+    # An undecided branch stays, a decided false one goes, and a decided true
+    # one becomes the ELSE.
     assert (
         "    if (mode==2) then\n      u(1) = 0\n    else\n      u(1) = 3\n    end if\n"
         in folded
     )
     assert "u(1) = 2" not in folded
+
     # A one-line IF is left as it is.
     assert folded.rstrip().endswith("if (.not. bc(west)==PERIODIC) u(2) = 0")
 
@@ -124,16 +135,22 @@ def test_an_else_if_that_becomes_the_first_branch_is_an_if():
     folded = result.split("    if ((bc(west) == WALL)) then\n")[1].split(
         "    else\n    if (bc(west)==INLET .and. mode/=2) then\n"
     )[0]
-    # The inlet branch needs another kind and goes; the wall branch after it is decided and replaces the chain.
+
+    # The inlet branch needs another kind and goes; the wall branch after it is
+    # decided and replaces the chain.
     assert folded.startswith(
         "      u(0) = -u(1)\n    if (bc(east)==PERIODIC) then\n"
     )
-    # In the third chain the first branch is undecided, so the decided one after it becomes its ELSE.
+
+    # In the third chain the first branch is undecided, so the decided one after
+    # it becomes its ELSE.
     assert (
         "    if (mode==2) then\n      u(1) = 0\n    else\n      u(1) = 2\n    end if\n"
         in folded
     )
-    # With the first branch dropped and the second undecided, an ELSE IF would have to open the construct.
+
+    # With the first branch dropped and the second undecided, an ELSE IF would
+    # have to open the construct.
     result = specialize(
         SOURCE.replace("mode/=2) then", "mode==9) then"),
         ["faces::apply"],
@@ -277,7 +294,9 @@ end module
             "    else\n    do i"
         )
     ]
-    # The bound settles the first comparison, not the second; what lies between the statements stays.
+
+    # The bound settles the first comparison, not the second; what lies between
+    # the statements stays.
     assert "stop_run" not in folded
     assert (
         "      if (u(i) > 0) then\n        u(i) = viscosity * u(i)\n      end if\n"
@@ -351,7 +370,9 @@ def test_a_selection_with_assumed_conditions_names_its_procedure_whichever_modul
         "if ((bc(west) == PERIODIC) .and. &\n        (bc(east) == PERIODIC)) then"
         in text
     )
-    # The conditions are assumed of one procedure: a pattern that names two says too little.
+
+    # The conditions are assumed of one procedure: a pattern that names two says
+    # too little.
     twice = tmp_path / "twice.f90"
     twice.write_text(SOURCE.replace("module faces", "module others"))
     with pytest.raises(

@@ -1,4 +1,6 @@
-"""Real delayed GPU work proves independent host tasks return before completion."""
+"""
+Real delayed GPU work proves independent host tasks return before completion.
+"""
 
 from __future__ import annotations
 

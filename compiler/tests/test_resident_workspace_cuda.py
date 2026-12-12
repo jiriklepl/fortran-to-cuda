@@ -1,4 +1,6 @@
-"""Integrated lifetime milestone: queued private work survives source returns."""
+"""
+Integrated lifetime milestone: queued private work survives source returns.
+"""
 
 import os
 import re

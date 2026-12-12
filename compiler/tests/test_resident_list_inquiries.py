@@ -1,4 +1,7 @@
-"""A nest over a list may ask for the list's extent and bounds: SIZE, LBOUND and UBOUND along its one axis."""
+"""
+A nest over a list may ask for the list's extent and bounds: SIZE, LBOUND and
+UBOUND along its one axis.
+"""
 
 import os
 import subprocess

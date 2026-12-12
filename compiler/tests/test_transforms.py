@@ -165,6 +165,7 @@ end module
     transformed, plan = optimize_function(function)
     assert len(baseline.regions) == 2
     assert len(plan.regions) == 1
+
     # Re-run the ordinary semantic/dependency checker on the translated body.
     from compiler.analysis import build_execution_plan
 
@@ -478,8 +479,9 @@ def test_escaping_or_carried_scalar_does_not_become_private(
 def test_a_nest_whose_parallel_loop_moved_outward_fuses_like_any_other(
     tmp_path: Path,
 ) -> None:
-    # The first nest runs its loop over i in parallel outside the one over j that carries its values: its
-    # region's loops are built anew, and still stand for the statement they were made of.
+    # The first nest runs its loop over i in parallel outside the one over j
+    # that carries its values: its region's loops are built anew, and still
+    # stand for the statement they were made of.
     source = tmp_path / "swap.f90"
     source.write_text("""module swap
 contains

@@ -1,4 +1,7 @@
-"""A nest written in tiles without an OpenMP directive becomes one entry over its points, while its tiles cover them."""
+"""
+A nest written in tiles without an OpenMP directive becomes one entry over its
+points, while its tiles cover them.
+"""
 
 import os
 import subprocess
@@ -77,8 +80,10 @@ def test_a_tiled_nest_without_a_directive_is_one_entry_that_runs_only_while_its_
         [],
     )
     text = (tmp_path / "prepared/sources/tiled.f90").read_text()
-    # A step that is not positive, or a last tile whose end is no INTEGER, leaves the nest to its original
-    # statements rather than stopping a program that is right.
+
+    # A step that is not positive, or a last tile whose end is no INTEGER,
+    # leaves the nest to its original statements rather than stopping a program
+    # that is right.
     assert "fort_resident = int(tn,kind=c_int64_t) > 0_c_int64_t\n" in text
     assert "error stop" not in text
 
@@ -130,7 +135,9 @@ def test_a_tiled_nest_runs_on_the_device_and_its_original_statements_where_the_s
 
     output, trace = run("run", FORT_RUNTIME_TRACE="1")
     assert output == run("run-native")[0]
-    # The first call runs on the device; the second, with no tile to run, runs the original statements.
+
+    # The first call runs on the device; the second, with no tile to run, runs
+    # the original statements.
     assert (
         sum(
             line.startswith(

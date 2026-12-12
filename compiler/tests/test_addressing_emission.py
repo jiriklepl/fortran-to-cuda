@@ -1,4 +1,6 @@
-"""Address plans change subscript arithmetic without changing source value types."""
+"""
+Address plans change subscript arithmetic without changing source value types.
+"""
 
 import shutil
 import subprocess

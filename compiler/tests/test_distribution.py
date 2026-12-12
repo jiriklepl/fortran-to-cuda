@@ -1,5 +1,8 @@
-"""A loop nest that is no region as it stands is split into loops that are, where that keeps what every element
-sees: the parts of its body run one after another, each over all iterations."""
+"""
+A loop nest that is no region as it stands is split into loops that are, where
+that keeps what every element sees: the parts of its body run one after another,
+each over all iterations.
+"""
 
 from pathlib import Path
 
@@ -33,7 +36,8 @@ def planned(tmp_path: Path, body: str):
 def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
     tmp_path: Path,
 ) -> None:
-    # atax: b(i) is made over j, then every y(j) sums over i. Split, the sums run with j in parallel, i inside.
+    # atax: b(i) is made over j, then every y(j) sums over i. Split, the sums
+    # run with j in parallel, i inside.
     function, plan = planned(
         tmp_path,
         """    do i = 1, n
@@ -51,6 +55,7 @@ def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
         "distribution" in report and "applied; 3 loops" in report
         for report in plan.reports
     )
+
     # The setting of b(i) joins its sum again.
     assert len(plan.regions) == 2
     made, summed = plan.regions
@@ -98,13 +103,15 @@ def test_a_part_that_reads_what_an_earlier_part_wrote_in_an_earlier_iteration_ma
 @pytest.mark.parametrize(
     "body",
     [
-        # The second part writes in one iteration what the first reads in the next.
+        # The second part writes in one iteration what the first reads in the
+        # next.
         """    do i = 2, n
       c(i) = b(i - 1) + 1
       b(i) = c(i) * 2
     end do
 """,
-        # A scalar hands a value from one part to the other, and the second part sums over i.
+        # A scalar hands a value from one part to the other, and the second part
+        # sums over i.
         """    do i = 1, n
       t = x(i) * 2
       do j = 1, m
@@ -219,6 +226,7 @@ def test_split_loops_run_on_the_device_as_the_source_runs(
         Selection(("products::atax", "products::bicg"), minimum_nests=2),
     )
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
+
     # Each procedure is one entry: no loop of it is left on the host.
     assert (
         prepared["selection"]["entries"],
@@ -256,9 +264,13 @@ def test_split_loops_run_on_the_device_as_the_source_runs(
             ("main-native", {}),
         )
     ]
-    # No sum is reordered: the device gives what the source gives, to the last bit.
+
+    # No sum is reordered: the device gives what the source gives, to the last
+    # bit.
     assert outputs[0].stdout == outputs[1].stdout
-    # Two launches a procedure: the loops over the rows run in one, those over the columns in the other.
+
+    # Two launches a procedure: the loops over the rows run in one, those over
+    # the columns in the other.
     launches = sum(
         line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
         for line in outputs[0].stderr.splitlines()

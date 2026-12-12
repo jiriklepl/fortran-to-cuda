@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from .nodes import ScalarType
 
-# The kind of a default INTEGER, REAL or LOGICAL, the kind of DOUBLE PRECISION and that of a default CHARACTER.
+# The kind of a default INTEGER, REAL or LOGICAL, the kind of DOUBLE PRECISION
+# and that of a default CHARACTER.
 DEFAULT_KIND = 4
 DOUBLE_KIND = 8
 CHARACTER_KIND = 1
@@ -15,6 +16,7 @@ KIND_OF = {
     ScalarType.LOGICAL: DEFAULT_KIND,
 }
 REAL_TYPES = frozenset({ScalarType.REAL32, ScalarType.REAL})
+
 # The REAL type of each supported REAL kind.
 REAL_OF_KIND = {
     KIND_OF[dtype]: dtype for dtype in (ScalarType.REAL32, ScalarType.REAL)
@@ -22,7 +24,10 @@ REAL_OF_KIND = {
 
 
 def promoted(*types: ScalarType) -> ScalarType:
-    """The type of arithmetic on operands of these types: the widest REAL among them, else INTEGER."""
+    """
+    The type of arithmetic on operands of these types: the widest REAL among
+    them, else INTEGER.
+    """
     if ScalarType.REAL in types:
         return ScalarType.REAL
     return (

@@ -1,4 +1,5 @@
-"""Write the loops of a region, and the helpers they call, as an entry holds them.
+"""
+Write the loops of a region, and the helpers they call, as an entry holds them.
 
 An entry is a procedure of its own. What the loops name comes to it as
 arguments under names of its own, arrays with their lower bounds beside them,
@@ -54,6 +55,7 @@ from compiler.scopes.section_operations import expand_full_sections
 
 # How the flags are named that stand for stored LOGICAL words in calls.
 _FLAG_PREFIX = "fort_region_flag_"
+
 # MIN and MAX, which an entry is given with two operands at a time.
 FOLDED_INTRINSICS = frozenset({"min", "max"})
 
@@ -63,7 +65,10 @@ ELEMENT_REFERENCES = (
 
 
 class _Text:
-    """Statements written as they are, in place of one statement of a tree that is only written out."""
+    """
+    Statements written as they are, in place of one statement of a tree that is
+    only written out.
+    """
 
     def __init__(self, text: str):
         self.text = text
@@ -76,12 +81,18 @@ class _Text:
 
 
 def logical_field(binding: Binding) -> bool:
-    """A default LOGICAL field of the elements of a list: the entry reads the words it is stored in."""
+    """
+    A default LOGICAL field of the elements of a list: the entry reads the words
+    it is stored in.
+    """
     return "element_field" in binding.attributes and binding.dtype == "logical"
 
 
 def logical_words(binding: Binding) -> bool:
-    """A default LOGICAL array, or such a field of a list: what an entry is given as INTEGER words."""
+    """
+    A default LOGICAL array, or such a field of a list: what an entry is given
+    as INTEGER words.
+    """
     return (
         logical_field(binding)
         or (binding.dtype, binding.kind) == DEFAULT_LOGICAL
@@ -105,8 +116,11 @@ def numerical_type(binding: Binding) -> str:
 
 
 def element_count(binding: Binding, reference: Base) -> bool:
-    """Whether ``reference`` names an array of derived type only to ask for its extent or its bounds: SIZE,
-    LBOUND or UBOUND, without DIM or along its one dimension."""
+    """
+    Whether ``reference`` names an array of derived type only to ask for its
+    extent or its bounds: SIZE, LBOUND or UBOUND, without DIM or along its one
+    dimension.
+    """
     parent = getattr(getattr(reference, "parent", None), "parent", None)
     if not (
         binding.rank == 1
@@ -137,7 +151,9 @@ class ValuedElement(NamedTuple):
 
 
 class Valued(NamedTuple):
-    """A short array that an entry only reads, whose elements come to it as values."""
+    """
+    A short array that an entry only reads, whose elements come to it as values.
+    """
 
     array: Binding
     elements: tuple[ValuedElement, ...]
@@ -145,27 +161,38 @@ class Valued(NamedTuple):
 
 @dataclass
 class Interface:
-    """What an entry is given and what it keeps for itself, with the names of both."""
+    """
+    What an entry is given and what it keeps for itself, with the names of both.
+    """
 
-    # The entry's own variables, by resource: the scalars the loops set, the procedure's fixed arrays and the
-    # short arrays of modules.
+    # The entry's own variables, by resource: the scalars the loops set, the
+    # procedure's fixed arrays and the short arrays of modules.
     private: dict[str, Binding]
+
     # The names that are taken in the entry.
     occupied: set[str]
+
     # The constants that the entry declares or is given.
     constants: ConstantParameters
+
     # What the entry is given as arguments, by resource.
     captures: dict[str, Binding]
-    # The short arrays whose elements come as values, by resource: each with its elements. Those of modules.
+
+    # The short arrays whose elements come as values, by resource: each with its
+    # elements.
+    # Those of modules.
     valued: dict[str, Valued]
     module_values: set[str]
-    # The name of each capture in the entry, by resource; the captured arrays, by that name; and the name of
-    # the lower bound of each of their axes.
+
+    # The name of each capture in the entry, by resource; the captured arrays,
+    # by that name; and the name of the lower bound of each of their axes.
     capture_names: dict[str, str] = field(default_factory=lambda: {})
     arrays: dict[str, Binding] = field(default_factory=lambda: {})
     lowers: dict[tuple[str, int], str] = field(default_factory=lambda: {})
-    # The name of each helper's copy, by the helper's qualified name; and, by the identity of a helper's array
-    # dummy that declares lower bounds, those bounds.
+
+    # The name of each helper's copy, by the helper's qualified name; and, by
+    # the identity of a helper's array dummy that declares lower bounds, those
+    # bounds.
     helper_names: dict[str, str] = field(default_factory=lambda: {})
     helper_lowers: dict[int, tuple[int, ...]] = field(
         default_factory=lambda: {}
@@ -173,7 +200,9 @@ class Interface:
 
 
 def _reference(name: str, subscripts: Sequence[str]) -> str:
-    """An element or a section of the array ``name``, written with its subscripts."""
+    """
+    An element or a section of the array ``name``, written with its subscripts.
+    """
     return name + "(" + ",".join(subscripts) + ")"
 
 
@@ -183,17 +212,25 @@ def _truth(word: str) -> Base:
 
 
 def _stored(condition: object, word: str) -> str:
-    """The statements that store a LOGICAL value as the word that is one or zero."""
+    """
+    The statements that store a LOGICAL value as the word that is one or zero.
+    """
     return f"IF ({condition}) THEN\n  {word} = 1\nELSE\n  {word} = 0\nEND IF"
 
 
 def _last_index(lower: str, name: str, axis: int) -> Base:
-    """The upper bound of an axis of a captured array, from the name of its lower bound and its extent."""
+    """
+    The upper bound of an axis of a captured array, from the name of its lower
+    bound and its extent.
+    """
     return F.Level_2_Expr(f"({lower} + (SIZE({name},{axis}) - 1))")
 
 
 class _Flag(NamedTuple):
-    """A LOGICAL variable that stands for a stored word in a call that may change it."""
+    """
+    A LOGICAL variable that stands for a stored word in a call that may change
+    it.
+    """
 
     name: str
     word: str
@@ -201,7 +238,9 @@ class _Flag(NamedTuple):
 
 
 class Rewriter:
-    """Writes the loops of a region and the helpers they call as an entry holds them.
+    """
+    Writes the loops of a region and the helpers they call as an entry holds
+    them.
 
     Captures go by their names in the entry, arrays are subscripted from one,
     helpers are called by the names of their copies, and constants are the
@@ -222,16 +261,22 @@ class Rewriter:
             bodies,
             interface,
         )
-        # The index variables of whole-array sections, and the conditions under which the sections conform.
+
+        # The index variables of whole-array sections, and the conditions under
+        # which the sections conform.
         self.section_variables: list[str] = []
         self.section_guards: list[str] = []
+
         # Flags that stand for LOGICAL fields in calls that may change them.
         self.flag_variables: list[str] = []
 
     def indices(
         self, name: str, indices: Sequence[Any], owner: Routine
     ) -> list[str]:
-        """The subscripts of a captured array, counted from one in each axis as the entry holds it."""
+        """
+        The subscripts of a captured array, counted from one in each axis as the
+        entry holds it.
+        """
         if len(indices) != self.interface.arrays[name].rank:
             raise CompilationError(
                 "inline numerical array accesses require rank-preserving indices"
@@ -256,10 +301,13 @@ class Rewriter:
                 )
             original_lower = F.Name(lower)
             original_upper = _last_index(lower, name, axis)
+
             # Fortran uses declared bounds for omitted endpoints regardless of
-            # stride. In particular, a(::-1) need not denote a reversed array.
+            # stride.
+            # In particular, a(::-1) need not denote a reversed array.
             start = original_lower if start is None else start
             stop = original_upper if stop is None else stop
+
             # Omitted endpoints above already use normalized descriptor names;
             # transform only original expressions, never synthetic source names.
             first = (
@@ -278,7 +326,10 @@ class Rewriter:
         return rendered
 
     def stored_word(self, value: Base, owner: Routine) -> str | None:
-        """The word a LOGICAL field of one element of a list is stored in, as the entry names it; None otherwise."""
+        """
+        The word a LOGICAL field of one element of a list is stored in, as the
+        entry names it; None otherwise.
+        """
         captures, names = self.interface.captures, self.interface.capture_names
         if kind_of(value) == "Part_Ref" and kind_of(value.items[0]) == "Name":
             # An element of a default LOGICAL array.
@@ -332,7 +383,10 @@ class Rewriter:
         return self._children(value, owner) if rewritten is None else rewritten
 
     def helper_source(self, qualified: str, helper: Routine) -> list[str]:
-        """The lines of a helper's copy in the entry: its statement, its declarations, its statements and its END."""
+        """
+        The lines of a helper's copy in the entry: its statement, its
+        declarations, its statements and its END.
+        """
         statement = part_of(
             helper.scope.node, "Subroutine_Stmt"
         ) or required_part(helper.scope.node, "Function_Stmt")
@@ -370,9 +424,13 @@ class Rewriter:
     def _helper_declaration(
         self, declaration: Base, helper: Routine
     ) -> str | None:
-        """A declaration of a helper as its copy states it; None for one the copy does without."""
+        """
+        A declaration of a helper as its copy states it; None for one the copy
+        does without.
+        """
         if kind_of(declaration) in {"Implicit_Part", "Comment", "Use_Stmt"}:
-            # Original imported constants are resolved below. An unused
+            # Original imported constants are resolved below.
+            # An unused
             # intrinsic IEEE import does not move its caller's guards.
             return None
         if kind_of(declaration) != "Type_Declaration_Stmt":
@@ -382,7 +440,9 @@ class Rewriter:
             )
         _dtype, attributes, entities = declaration.items
         captures = self.interface.captures
-        # A constant that the entry declares or is given is no longer the helper's own.
+
+        # A constant that the entry declares or is given is no longer the
+        # helper's own.
         retained = [
             entity
             for entity in children_of(entities)
@@ -410,7 +470,9 @@ class Rewriter:
             raise CompilationError(
                 "inline numerical helper storage association is unsupported"
             )
-        # A helper's own variables are not passed to the entry: a LOGICAL of any kind is a flag in it.
+
+        # A helper's own variables are not passed to the entry: a LOGICAL of any
+        # kind is a flag in it.
         if any(
             (binding.dtype, binding.kind) not in NUMERIC_TYPES | LOGICAL_TYPES
             for binding in own
@@ -438,9 +500,12 @@ class Rewriter:
         entities: Sequence[Base],
         own: Sequence[Binding],
     ) -> tuple[Base | None, tuple[Base, ...]]:
-        """The attributes and entities of a declaration whose array dummies with lower bounds are declared from one.
+        """
+        The attributes and entities of a declaration whose array dummies with
+        lower bounds are declared from one.
 
-        A DIMENSION attribute gives its shape to each entity, which then says it itself.
+        A DIMENSION attribute gives its shape to each entity, which then says it
+        itself.
         """
         shared = (
             next(
@@ -476,7 +541,8 @@ class Rewriter:
                 )
             rebased.append(entity)
         if shared is not None:
-            # The other attributes stay as they were parsed: CONTIGUOUS is none the older standard knows.
+            # The other attributes stay as they were parsed: CONTIGUOUS is none
+            # the older standard knows.
             kept = [
                 item for item in children_of(attributes) if item is not shared
             ]
@@ -514,7 +580,8 @@ class Rewriter:
         return None if expanded is None else self.rewrite(expanded, owner)
 
     def _if_stmt(self, value: Base, owner: Routine) -> object:
-        # An action that takes several statements, such as the loop a whole section becomes, needs the construct.
+        # An action that takes several statements, such as the loop a whole
+        # section becomes, needs the construct.
         action = self.rewrite(value.items[1], owner)
         if isinstance(action, _Text) or hasattr(action, "content"):
             return _Text(
@@ -549,7 +616,8 @@ class Rewriter:
             return self._helper_call(value, helper, owner)
 
         def argument(item: Base) -> object:
-            # A flag stands for the field, whether the call hands it in its place or with the dummy's keyword.
+            # A flag stands for the field, whether the call hands it in its
+            # place or with the dummy's keyword.
             if (
                 kind_of(item) == "Actual_Arg_Spec"
                 and id(item.items[1]) in flags
@@ -566,8 +634,9 @@ class Rewriter:
                 else self.rewrite(item, owner)
             )
 
-        # The call may change a LOGICAL field: it is given a flag of its own, which holds the field's
-        # value before the call unless the call only sets it, and whose value the field takes after.
+        # The call may change a LOGICAL field: it is given a flag of its own,
+        # which holds the field's value before the call unless the call only
+        # sets it, and whose value the field takes after.
         arguments = copy.copy(value.items[1])
         arguments.items = tuple(argument(item) for item in value.items[1].items)
         call = copy.copy(value)
@@ -591,7 +660,9 @@ class Rewriter:
         )
 
     def _flag_name(self) -> str:
-        """A name for the next flag that no name of the region or its helpers is."""
+        """
+        A name for the next flag that no name of the region or its helpers is.
+        """
         number = len(self.flag_variables)
         while (
             name := _FLAG_PREFIX + str(number)
@@ -602,7 +673,10 @@ class Rewriter:
     def _helper_call(
         self, value: Base, helper: Routine, owner: Routine
     ) -> Base:
-        """A call or a reference of a helper, which the entry holds a copy of under a name of its own."""
+        """
+        A call or a reference of a helper, which the entry holds a copy of under
+        a name of its own.
+        """
         result = copy.copy(value)
         result.items = (
             F.Name(self.interface.helper_names[helper.qualified]),
@@ -643,7 +717,10 @@ class Rewriter:
         return copy.copy(value)
 
     def _second_item(self, value: Base, owner: Routine) -> object:
-        """A node of two parts whose first is syntax: the keyword of an argument, or the DO of a loop's statement."""
+        """
+        A node of two parts whose first is syntax: the keyword of an argument,
+        or the DO of a loop's statement.
+        """
         result = copy.copy(value)
         result.items = (value.items[0], self.rewrite(value.items[1], owner))
         return result
@@ -658,7 +735,8 @@ class Rewriter:
             intrinsic in FOLDED_INTRINSICS
             and len(children_of(value.items[1])) > 2
         ):
-            # One operand after another with the result so far, as the native compiler takes them.
+            # One operand after another with the result so far, as the native
+            # compiler takes them.
             operands = [
                 str(self.rewrite(item, owner))
                 for item in children_of(value.items[1])
@@ -674,7 +752,10 @@ class Rewriter:
         )
 
     def _inquiry(self, value: Base, owner: Routine, intrinsic: str) -> object:
-        """LBOUND, UBOUND or SIZE of a captured array, by the bounds and the extents the entry is given."""
+        """
+        LBOUND, UBOUND or SIZE of a captured array, by the bounds and the
+        extents the entry is given.
+        """
         captures, names = self.interface.captures, self.interface.capture_names
         arguments = children_of(value.items[1])
         original_array = (
@@ -688,8 +769,8 @@ class Rewriter:
         if original_array is not None and element_count(
             original_array, arguments[0]
         ):
-            # Every element field has the extent of its array of derived type, along its last axis: a
-            # vector field has its own axis ahead of it.
+            # Every element field has the extent of its array of derived type,
+            # along its last axis: a vector field has its own axis ahead of it.
             fields = sorted(
                 (name, captures[root].rank)
                 for root, name in names.items()
@@ -706,6 +787,7 @@ class Rewriter:
                 return F.Intrinsic_Function_Reference(
                     f"SIZE({name})" if rank == 1 else f"SIZE({name},{rank})"
                 )
+
             # The field is given the bounds of its array along that axis.
             lower = self.interface.lowers[name, rank]
             return (
@@ -769,7 +851,9 @@ class Rewriter:
             return self._helper_call(value, helper, owner)
         interface = self.interface
         binding = self.analysis._binding(owner.scope, value.items[0])
-        # A dummy or a local of a helper is the helper's, whatever array of the region goes by the same name.
+
+        # A dummy or a local of a helper is the helper's, whatever array of the
+        # region goes by the same name.
         captured_array = (
             binding is not None
             and binding.root in interface.captures
@@ -805,8 +889,9 @@ class Rewriter:
                 )
                 for item in found
             ):
-                # IEEE_IS_NAN of IEEE_ARITHMETIC, the intrinsic module or a source module that stands in
-                # for it where the compiler has none: the comparison that only a NaN fails.
+                # IEEE_IS_NAN of IEEE_ARITHMETIC, the intrinsic module or a
+                # source module that stands in for it where the compiler has
+                # none: the comparison that only a NaN fails.
                 operand = str(
                     self.rewrite(children_of(value.items[1])[0], owner)
                 )
@@ -842,8 +927,9 @@ class Rewriter:
         return None
 
     def _name(self, value: Base, owner: Routine) -> object | None:
-        # In a helper function, its name stands for its result, which takes the helper's new name; in the
-        # region's own function it is the result variable, a scalar like any other.
+        # In a helper function, its name stands for its result, which takes the
+        # helper's new name; in the region's own function it is the result
+        # variable, a scalar like any other.
         statement = (
             part_of(owner.scope.node, "Function_Stmt")
             if owner is not self.routine
@@ -859,7 +945,8 @@ class Rewriter:
         if binding is None and owner.scope.kinds.has_constant(
             str(value).lower()
         ):
-            # A kind of an intrinsic module (``real32``): the region's own module has no USE that names it.
+            # A kind of an intrinsic module (``real32``): the region's own
+            # module has no USE that names it.
             return F.Int_Literal_Constant(str(owner.scope.constant(value)))
         if not binding or "parameter" not in binding.attributes:
             return None
@@ -872,6 +959,7 @@ class Rewriter:
             and binding is owner.scope.bindings.get(binding.name)
         ) or binding.dtype == "real":
             return copy.copy(value)
+
         # Resolve kinds/constants in the original lexical scope; a new
         # module cannot silently acquire a same-spelling imported value.
         if (binding.dtype, binding.kind) != DEFAULT_INTEGER:
@@ -902,8 +990,8 @@ class Rewriter:
                 )
         return result
 
-    # What rewrites a node of each kind; a node of another kind, or one that these leave (None), is copied with
-    # its parts rewritten.
+    # What rewrites a node of each kind; a node of another kind, or one that
+    # these leave (None), is copied with its parts rewritten.
     _BY_KIND: ClassVar[
         dict[str, Callable[[Rewriter, Base, Routine], object | None]]
     ] = {

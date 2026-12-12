@@ -1,4 +1,7 @@
-"""Execute emitted coordinates on native simulation and CUDA, including wide products."""
+"""
+Execute emitted coordinates on native simulation and CUDA, including wide
+products.
+"""
 
 from __future__ import annotations
 
@@ -75,8 +78,10 @@ def _case(rank, order, reverse, identifier):
     _function, plan = _example(rank, bounds)
     original = plan.regions[0]
     assignment = original.assignments[0]
-    # Store by dense ordinal while retaining original signed logical indices
-    # as the computed values. This checks coordinates separately from layout.
+
+    # Store by dense ordinal while retaining original signed logical indices as
+    # the computed values.
+    # This checks coordinates separately from layout.
     indices = tuple(
         Binary(
             "+",
@@ -151,6 +156,7 @@ def coordinate_program(tmp_path_factory):
                 "}",
             ]
         )
+
         # Compile the actual emitted decoder separately to sample huge domains
         # without allocating their arrays or iterating billions of work items.
         start = next(
@@ -314,8 +320,10 @@ def test_launch_product_keeps_empty_first_and_overflow_rejection(
     if ctypes.sizeof(ctypes.c_size_t) != 8:
         pytest.skip("64-bit size_t required for the checked-product fixture")
     library, _cases = coordinate_program
-    # An overflow intentionally aborts in the existing launch guard. Isolate it
-    # from pytest and suppress core files; no CUDA or large allocations occur.
+
+    # An overflow intentionally aborts in the existing launch guard.
+    # Isolate it from pytest and suppress core files; no CUDA or large
+    # allocations occur.
     probe = """import ctypes,resource,sys
 resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 lib=ctypes.CDLL(sys.argv[1])
@@ -355,7 +363,9 @@ def test_only_the_final_axis_uses_the_quotient_and_launch_policy_is_preserved():
         )
         for axis in order[:-1]:
             assert f"fort_internal_index % fort_internal_extent{axis}" in kernel
-        # The product of the extents is checked where the bounds are evaluated (see the test above).
+
+        # The product of the extents is checked where the bounds are evaluated
+        # (see the test above).
         launch = "\n".join(
             generate_launch(
                 region,

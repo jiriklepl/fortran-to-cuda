@@ -1,4 +1,5 @@
-"""Which procedures of the sources a call may reach.
+"""
+Which procedures of the sources a call may reach.
 
 A call names its procedure, goes through a binding of a derived type, or
 through a dummy procedure. Each is resolved as far as the sources say, and
@@ -30,7 +31,9 @@ from compiler.scopes.resident_syntax import DERIVED_TYPE, FUNCTION_NAMES
 def bound_targets(
     facts: ExportFacts, declared: str | None, name: str
 ) -> set[tuple[str, bool]] | None:
-    """What a call through the binding ``name`` of an object declared ``declared`` may reach, or None if unknown.
+    """
+    What a call through the binding ``name`` of an object declared ``declared``
+    may reach, or None if unknown.
 
     The object may be of the declared type, where the binding may be inherited
     from any type it extends, or of a type that extends it and binds the name
@@ -80,7 +83,9 @@ def procedure_of(analysis: SourceEffects, name: str | None) -> Routine | None:
 
 
 def may_be_ours(facts: ExportFacts, routine: Routine, name: str) -> bool:
-    """Whether a call that did not resolve may still reach a procedure of the sources.
+    """
+    Whether a call that did not resolve may still reach a procedure of the
+    sources.
 
     A dummy procedure may be any of them. Another name is one of them only if
     the sources define a procedure of that name; else it is an intrinsic or a
@@ -95,7 +100,9 @@ def may_be_ours(facts: ExportFacts, routine: Routine, name: str) -> bool:
 def given_procedures(
     facts: ExportFacts, routine: Routine, name: str
 ) -> tuple[str, ...]:
-    """The procedures a dummy procedure of ``routine`` stands for: what each call of the routine gives it.
+    """
+    The procedures a dummy procedure of ``routine`` stands for: what each call
+    of the routine gives it.
 
     The sources are the whole application, so the calls of a procedure are
     all in them, whatever name a USE or a generic interface calls it by.
@@ -180,7 +187,9 @@ def given_procedures(
 def object_type(
     analysis: SourceEffects, routine: Routine, designator: Base
 ) -> str | None:
-    """The declared type of the object a type-bound procedure is called through, or None where it is not known.
+    """
+    The declared type of the object a type-bound procedure is called through, or
+    None where it is not known.
 
     The object is a variable, an element of one, or a component of either,
     to any depth: ``self%profiles%save`` is called through ``profiles``,
@@ -218,7 +227,9 @@ def object_type(
 
 
 def callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:
-    """The procedures of the sources that a CALL statement or a function reference may reach, where known.
+    """
+    The procedures of the sources that a CALL statement or a function reference
+    may reach, where known.
 
     The answer is kept with the node.
     """
@@ -228,7 +239,10 @@ def callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:
 
 
 def call_sites(facts: ExportFacts, routine: Routine) -> list[CallSite]:
-    """The calls and references in the statements of a procedure with what each may reach, in their order."""
+    """
+    The calls and references in the statements of a procedure with what each may
+    reach, in their order.
+    """
     known = facts.call_sites.get(routine.qualified)
     if known is None:
         known = facts.call_sites[routine.qualified] = [
@@ -250,8 +264,10 @@ def call_sites(facts: ExportFacts, routine: Routine) -> list[CallSite]:
 
 
 def called(facts: ExportFacts, name: str) -> list[str]:
-    """What a procedure calls or references, by whatever call, in the order of its statements; none for a name
-    without statements of the sources."""
+    """
+    What a procedure calls or references, by whatever call, in the order of its
+    statements; none for a name without statements of the sources.
+    """
     routine = facts.analysis.routines.get(name)
     if routine is None or routine.execution is None:
         return []
@@ -284,7 +300,8 @@ def _callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:
         if given:
             return list(given)
     elif analysis._binding(routine.scope, designator) is not None:
-        return []  # An element of an array.
+        # An element of an array.
+        return []
     return [
         name
         for name in analysis._candidates(routine.scope, designator)
@@ -293,7 +310,9 @@ def _callees(facts: ExportFacts, routine: Routine, call: Base) -> list[str]:
 
 
 def followable(analysis: SourceEffects, name: str) -> bool:
-    """Whether the statements of a procedure that selected code calls can be looked at where they stand.
+    """
+    Whether the statements of a procedure that selected code calls can be looked
+    at where they stand.
 
     They can in a procedure of a module or inside one, with statements, that
     may call the residency domain: one that is neither PURE nor ELEMENTAL.

@@ -1,4 +1,6 @@
-"""Preprocess application sources into the text the compiler analyses and edits."""
+"""
+Preprocess application sources into the text the compiler analyses and edits.
+"""
 
 from __future__ import annotations
 
@@ -26,12 +28,17 @@ from compiler.scopes.segments import (
 
 
 class ConfiguredSource(TypedDict):
-    """One preprocessed source: its original, its prepared copy, how it was made and what it lost."""
+    """
+    One preprocessed source: its original, its prepared copy, how it was made
+    and what it lost.
+    """
 
     original: Identity
     prepared: Identity
     command: list[str]
-    # The ``line``, text (``directive``) and ``procedure`` of each OpenMP directive line blanked.
+
+    # The ``line``, text (``directive``) and ``procedure`` of each OpenMP
+    # directive line blanked.
     serialized_directives: list[dict[str, int | str]]
 
 
@@ -45,8 +52,8 @@ class Configured(TypedDict):
     sources: list[ConfiguredSource]
 
 
-# The directive that may promise that the iterations of its loops are independent of each other, and the clauses
-# with which it still does.
+# The directive that may promise that the iterations of its loops are
+# independent of each other, and the clauses with which it still does.
 _PARALLEL_DO = re.compile(r"(?i)\s*parallel\s+do\b")
 _PROMISING_CLAUSES = frozenset(
     {
@@ -59,19 +66,27 @@ _PROMISING_CLAUSES = frozenset(
         "proc_bind",
     }
 )
-# A clause of a directive: its name and what its parentheses hold, one level of them inside.
+
+# A clause of a directive: its name and what its parentheses hold, one level of
+# them inside.
 _CLAUSE = re.compile(r"[\s,]*(\w+)\s*(?:\((?:[^()]|\([^()]*\))*\))?")
-# What in a loop keeps its directive from promising: a line of OpenMP, a directive or a line that only an
-# OpenMP build compiles, and a call of a procedure that may hold one.
+
+# What in a loop keeps its directive from promising: a line of OpenMP, a
+# directive or a line that only an OpenMP build compiles, and a call of a
+# procedure that may hold one.
 _OPENMP_LINE = re.compile(r"(?i)\s*!\$(?:omp\b|\s)")
 _CALL = re.compile(r"(?i)(?<![\w%])call\s+(\w+)(\s*%)?")
-# The statements that open and close a procedure, as far as its lines are told from those of the others.
+
+# The statements that open and close a procedure, as far as its lines are told
+# from those of the others.
 _PROCEDURE = re.compile(
     r"(?i)^[ \t]*(?:(?:[a-z]\w*(?:[ \t]*\([^)]*\))?)[ \t]+)*(?:subroutine|function)[ \t]+(\w+)"
 )
 _PROCEDURE_END = re.compile(r"(?i)^[ \t]*end[ \t]*(?:subroutine|function)\b")
 _THREADPRIVATE = re.compile(r"(?im)^\s*!\$omp\s+threadprivate\b")
-# The preprocessor's options: those of an optimized OpenMP build, so that a source sees the macros it is built with.
+
+# The preprocessor's options: those of an optimized OpenMP build, so that a
+# source sees the macros it is built with.
 PREPROCESSOR_OPTIONS = (
     "-cpp",
     "-E",
@@ -80,6 +95,7 @@ PREPROCESSOR_OPTIONS = (
     "-ffree-line-length-none",
     "-fopenmp",
 )
+
 # Seconds the preprocessor may take for one source.
 PREPROCESSOR_TIMEOUT = 120
 
@@ -94,7 +110,8 @@ def configure_sources(
     include: Iterable[Path] = (),
     jobs: int = 1,
 ) -> Configured:
-    """Preprocess each source and serialize the selected procedures.
+    """
+    Preprocess each source and serialize the selected procedures.
 
     Writes one preprocessed copy of every file into ``directory``; the originals
     are untouched. Included files are searched for in each source's own
@@ -102,12 +119,14 @@ def configure_sources(
     blanked only inside the procedures
     named in ``procedures`` (``module::name``, ``module::host::name`` for an
     internal procedure, ``$external::name`` for an external procedure,
-    ``$program::name`` for a main program, or globs): their loop nests become entries that one
-    serial caller dispatches. A directive with a ``reduction`` clause leaves a
+    ``$program::name`` for a main program, or globs): their loop nests become
+    entries that one serial caller dispatches. A directive with a ``reduction``
+    clause leaves a
     ``!$fort reduction`` line, which keeps what the clause says about the
     accumulation order, and a PARALLEL DO that promises independent
     iterations leaves ``!$fort independent`` at the end of its DO statement
-    (see ``serialize_openmp``). Every statement, branch and expression stays. Returns
+    (see ``serialize_openmp``). Every statement, branch and expression stays.
+    Returns
     the record of originals, prepared copies and removed directives. The
     preprocessor runs on ``jobs`` sources at a time. Statements that share a
     line are put on lines of their own.
@@ -118,7 +137,10 @@ def configure_sources(
     included = ["-I" + str(item.resolve()) for item in include]
 
     def preprocessed(filename: Path) -> tuple[Path, Identity, list[str], str]:
-        """A source, its identity before, the preprocessor's command and what it printed."""
+        """
+        A source, its identity before, the preprocessor's command and what it
+        printed.
+        """
         source = filename.resolve(strict=True)
         before = identity(source)
         command = [
@@ -144,19 +166,23 @@ def configure_sources(
     records: list[ConfiguredSource] = []
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as threads:
         outputs = list(threads.map(preprocessed, paths))
-    # A THREADPRIVATE variable is a copy for each thread, which no promise of a loop's directive speaks of: where
-    # a source declares one, no directive promises that its loop's iterations are independent.
+
+    # A THREADPRIVATE variable is a copy for each thread, which no promise of a
+    # loop's directive speaks of: where a source declares one, no directive
+    # promises that its loop's iterations are independent.
     promising = not any(_THREADPRIVATE.search(text) for *_, text in outputs)
-    # A loop that calls a procedure keeps its promise where neither the procedure nor what it calls runs a line
-    # of OpenMP, such as a CRITICAL construct, which lets iterations that are not independent take turns.
+
+    # A loop that calls a procedure keeps its promise where neither the
+    # procedure nor what it calls runs a line of OpenMP, such as a CRITICAL
+    # construct, which lets iterations that are not independent take turns.
     free = (
         procedures_without_openmp(text for *_, text in outputs)
         if promising
         else frozenset()
     )
     for source, before, command, preprocessed_text in outputs:
-        # One statement to a line, so that an edit of the lines of a statement changes no other, and lines that
-        # end where the parser's do.
+        # One statement to a line, so that an edit of the lines of a statement
+        # changes no other, and lines that end where the parser's do.
         text = separate_statements(plain_line_ends(preprocessed_text))
         lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
@@ -203,7 +229,9 @@ def configure_sources(
 def _construct_privates(
     lines: Sequence[str], first: int, last: int
 ) -> dict[int, set[str]]:
-    """What a ``parallel`` construct makes private for each loop directive inside it, by the directive's line.
+    """
+    What a ``parallel`` construct makes private for each loop directive inside
+    it, by the directive's line.
 
     A name that is private to the construct belongs to each thread for the
     whole of it: it may be given a value before a loop and read in the loop.
@@ -227,6 +255,7 @@ def _construct_privates(
             ),
             None,
         )
+
         # The directive with its continuation lines.
         clauses, index = text, opening
         while clauses.rstrip().endswith("&") and index + 1 < last:
@@ -255,7 +284,9 @@ def _construct_privates(
         if len(loops) != len(ends) or any(
             begin > end for begin, end in zip(loops, ends, strict=True)
         ):
-            continue  # A loop directive without its END DO directive: where its loop ends is not said.
+            # A loop directive without its END DO directive: where its loop ends
+            # is not said.
+            continue
         outside = [
             lines[index]
             for index in range(opening + 1, closing)
@@ -278,8 +309,10 @@ def _construct_privates(
 
 
 def _loop_ends(node: Base) -> dict[int, int]:
-    """The line of the END DO statement of each DO construct in ``node``, by the line of its DO statement; both
-    counted from 0, as the lines of the text are."""
+    """
+    The line of the END DO statement of each DO construct in ``node``, by the
+    line of its DO statement; both counted from 0, as the lines of the text are.
+    """
     ends: dict[int, int] = {}
     for loop in walk(node, Block_Nonlabel_Do_Construct):
         ends[item_span(required_part(loop, "Nonlabel_Do_Stmt"))[0] - 1] = (
@@ -289,7 +322,10 @@ def _loop_ends(node: Base) -> dict[int, int]:
 
 
 def _clause_names(text: str) -> set[str] | None:
-    """The names of the clauses in the text of a directive after its name; None where it is no list of clauses."""
+    """
+    The names of the clauses in the text of a directive after its name; None
+    where it is no list of clauses.
+    """
     return (
         None
         if _CLAUSE.sub("", text).strip()
@@ -298,7 +334,9 @@ def _clause_names(text: str) -> set[str] | None:
 
 
 def procedures_without_openmp(texts: Iterable[str]) -> frozenset[str]:
-    """The lower-case names of the procedures of a project that run no line of OpenMP, whatever they call.
+    """
+    The lower-case names of the procedures of a project that run no line of
+    OpenMP, whatever they call.
 
     Those are the procedures whose lines hold none (a directive, or a line
     that only an OpenMP build compiles) and whose CALL statements call only
@@ -352,8 +390,10 @@ def _independent_loops(
     ends: Mapping[int, int] | None,
     free: Collection[str] = (),
 ) -> int | None:
-    """How many loops a PARALLEL DO promises independent iterations of, where it promises that for the loop whose
-    DO statement is on line ``loop``: the number its COLLAPSE says, or 1.
+    """
+    How many loops a PARALLEL DO promises independent iterations of, where it
+    promises that for the loop whose DO statement is on line ``loop``: the
+    number its COLLAPSE says, or 1.
 
     It promises it where none of its clauses lets an iteration wait for or
     depend on another (ORDERED, REDUCTION, LASTPRIVATE, IF and the like are
@@ -388,7 +428,9 @@ def serialize_openmp(
     ends: Mapping[int, int] | None = None,
     free: Collection[str] = (),
 ) -> list[tuple[int, str]]:
-    """Blank the OpenMP directives in ``lines[first:last]``; return ``(index, text)`` of each removed line.
+    """
+    Blank the OpenMP directives in ``lines[first:last]``; return
+    ``(index, text)`` of each removed line.
 
     The loop nests of a selected procedure become entries that one serial
     caller dispatches. A directive with a ``reduction`` clause leaves a
@@ -413,6 +455,7 @@ def serialize_openmp(
         if not re.match(r"\s*!\$omp\b", lines[index], re.IGNORECASE):
             index += 1
             continue
+
         # One directive, with its continuation lines.
         group = [index]
         while (
@@ -436,8 +479,10 @@ def serialize_openmp(
         elif re.search(r"(?i)\bdo\b", text) and not re.match(
             r"(?i)\s*end\b", text
         ):
-            # What a loop's directive makes private has no value when an iteration starts, and what it promises
-            # holds for the loop's iterations. That is said at the end of the DO statement, where it stays with
+            # What a loop's directive makes private has no value when an
+            # iteration starts, and what it promises holds for the loop's
+            # iterations.
+            # That is said at the end of the DO statement, where it stays with
             # the loop through every rewrite.
             loop = next(
                 (

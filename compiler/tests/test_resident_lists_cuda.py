@@ -1,4 +1,7 @@
-"""The lists of a table's elements at run time: values as the native program has them, under every name."""
+"""
+The lists of a table's elements at run time: values as the native program has
+them, under every name.
+"""
 
 import os
 import subprocess
@@ -65,7 +68,9 @@ def test_fields_of_lists_are_kept_as_the_arrays_they_are(tmp_path):
         return result.stdout, result.stderr
 
     values, trace = run("listing", FORT_RUNTIME_TRACE="1")
-    # Every value is a sum of few small multiples of a half: the order of a sum does not show.
+
+    # Every value is a sum of few small multiples of a half: the order of a sum
+    # does not show.
     assert values == run("listing-native")[0]
     assert (
         sum(
@@ -76,7 +81,9 @@ def test_fields_of_lists_are_kept_as_the_arrays_they_are(tmp_path):
         )
         > 0
     )
-    # upper is kept under its name and a part of it as a list: each binding that follows the other says so once.
+
+    # upper is kept under its name and a part of it as a list: each binding that
+    # follows the other says so once.
     for place in (
         "lists::shift::table(i, 2)%points%ustar",
         "lists::mean::table(i, j)%points%ustar",

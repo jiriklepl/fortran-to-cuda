@@ -1,4 +1,5 @@
-"""Build a prepared resident application and its native control with CMake.
+"""
+Build a prepared resident application and its native control with CMake.
 
 The generated project compiles the application twice: once from the original
 sources, and once from the prepared sources together with the compiled
@@ -48,14 +49,21 @@ HIDDEN_OPTIONS = (
     "NVCC_APPEND_FLAGS",
 )
 ENTRY_SOURCES = ("shared_interface.f90", "shared_entry.cu")
-# The options a Fortran source is compiled with where the application names none, and those of C sources.
+
+# The options a Fortran source is compiled with where the application names
+# none, and those of C sources.
 FORTRAN_OPTIONS = ("-O3", "-fopenmp", "-ffree-line-length-none", "-g")
 C_OPTIONS = ("-O3", "-fopenmp", "-g")
-# Seconds CMake may take to configure a build, and to compile it: guards against a step that hangs. Configuring
-# ELMM takes about 25 s on a workstation and once took more than 240 s on a shared node.
+
+# Seconds CMake may take to configure a build, and to compile it: guards against
+# a step that hangs.
+# Configuring ELMM takes about 25 s on a workstation and once took more than 240
+# s on a shared node.
 CONFIGURE_TIMEOUT, COMPILE_TIMEOUT = 1200, 2400
+
 # The object libraries of a build and where it lands.
 NATIVE, RESIDENT, OUTPUT = "native", "resident", "build"
+
 # What of a directory is no source of a build.
 _NOT_SOURCES = ("__pycache__", "*.o", "*.mod", "*.py")
 _NO_SOURCE_OPTIONS: Mapping[Path, Sequence[str]] = MappingProxyType({})
@@ -63,11 +71,13 @@ _NO_SOURCE_OPTIONS: Mapping[Path, Sequence[str]] = MappingProxyType({})
 
 @dataclass(frozen=True)
 class ObjectLibrary:
-    """Sources compiled together into one set of objects and Fortran modules.
+    """
+    Sources compiled together into one set of objects and Fortran modules.
 
-    ``fortran_options`` and ``c_options``, where given, take the place of the project's for these sources and
-    for the main programs linked with them, and ``link_options`` are what linking these programs adds: for a
-    library that is compiled as another build system compiles it.
+    ``fortran_options`` and ``c_options``, where given, take the place of the
+    project's for these sources and for the main programs linked with them, and
+    ``link_options`` are what linking these programs adds: for a library that is
+    compiled as another build system compiles it.
     """
 
     name: str
@@ -109,7 +119,8 @@ def cmake_lists(
     source_options: Mapping[Path, Sequence[str]] = _NO_SOURCE_OPTIONS,
     strict_fp: bool = True,
 ) -> str:
-    """The text of a CMake project for the given object libraries and executables.
+    """
+    The text of a CMake project for the given object libraries and executables.
 
     ``prologue`` lines come before the targets, for dependencies the
     application brings (``find_library``, ``add_subdirectory``, interface
@@ -132,6 +143,7 @@ def cmake_lists(
         *prologue,
     ]
     includes = " ".join(cmake_path(path) for path in include_directories)
+
     # A program that is its application's only source has no library beside it.
     empty = {library.name for library in libraries if not library.sources}
 
@@ -232,7 +244,10 @@ def _hashes(root: Path) -> dict[str, str]:
 
 
 def snapshot_directory(source: Path, target: Path) -> Path:
-    """Copy a source directory into the build, or check an earlier copy is still what the source holds."""
+    """
+    Copy a source directory into the build, or check an earlier copy is still
+    what the source holds.
+    """
     if target.exists():
         if _hashes(source) != _hashes(target):
             raise ValueError(
@@ -260,7 +275,10 @@ class _Receipt(TypedDict):
 def run_logged(
     argv: Iterable[str | Path], directory: Path, label: str, *, timeout: float
 ) -> None:
-    """Run one build step in its own process group, with its output in ``<label>.log``."""
+    """
+    Run one build step in its own process group, with its output in
+    ``<label>.log``.
+    """
     record: _Receipt = {
         "argv": [str(item) for item in argv],
         "cwd": str(directory),
@@ -313,9 +331,12 @@ def run_logged(
 
 
 def compiler_path(tool: str) -> Path:
-    """The absolute path of the compiler ``tool``, a path or a name a shell would look up on ``PATH``.
+    """
+    The absolute path of the compiler ``tool``, a path or a name a shell would
+    look up on ``PATH``.
 
-    Symbolic links are kept, so that a wrapper such as ccache is still called by the name it dispatches on.
+    Symbolic links are kept, so that a wrapper such as ccache is still called by
+    the name it dispatches on.
     """
     found = shutil.which(tool)
     if found is None:
@@ -334,7 +355,10 @@ def configure_and_compile(
     configure_timeout: float = CONFIGURE_TIMEOUT,
     compile_timeout: float = COMPILE_TIMEOUT,
 ) -> Path:
-    """Run CMake on ``directory/CMakeLists.txt`` and build into ``directory/build``."""
+    """
+    Run CMake on ``directory/CMakeLists.txt`` and build into
+    ``directory/build``.
+    """
     if jobs < 1:
         raise ValueError("Build jobs must be positive")
     for key in HIDDEN_OPTIONS:
@@ -382,7 +406,10 @@ def resident_sources(
     *,
     programs: Iterable[str | Path] = (),
 ) -> list[Path]:
-    """The sources of the resident object library: prepared sources, runtime and compiled entries."""
+    """
+    The sources of the resident object library: prepared sources, runtime and
+    compiled entries.
+    """
     programs = {str(Path(path).resolve()) for path in programs}
     sources = [
         Path(item["resident"])
@@ -411,7 +438,8 @@ def build(
     fortran_options: Sequence[str] = FORTRAN_OPTIONS,
     strict_fp: bool = True,
 ) -> dict[str, Path]:
-    """Build the prepared application into ``directory/build``.
+    """
+    Build the prepared application into ``directory/build``.
 
     ``programs`` maps an executable name to the original source of its main
     program, which must be one of the project's sources. Each program is built

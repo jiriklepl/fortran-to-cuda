@@ -1,4 +1,7 @@
-"""A domain whose caller states no budget takes it from the device or from FORT_RESIDENT_DEVICE_BUDGET."""
+"""
+A domain whose caller states no budget takes it from the device or from
+FORT_RESIDENT_DEVICE_BUDGET.
+"""
 
 import os
 import shutil
@@ -132,10 +135,13 @@ def test_the_budget_follows_the_device_unless_it_is_stated(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     words = result.stdout.split()
     derived, free = int(words[1]), int(words[3])
-    # What is free now, less the reserve of at least 512 MiB; other processes may move it a little.
+
+    # What is free now, less the reserve of at least 512 MiB; other processes
+    # may move it a little.
     assert 0 < derived <= free - (512 << 20) + (64 << 20)
     assert derived >= (free - (512 << 20)) * 7 // 8
     assert words[4:] == ["stated", "1048576"]
+
     # The variable replaces the derived value, not a budget the caller states.
     for value, expected in (
         ("3145728", 3145728),

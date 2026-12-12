@@ -1,4 +1,7 @@
-"""Helpers that are handed arrays with lower bounds of their own, at run time: the values are the native ones."""
+"""
+Helpers that are handed arrays with lower bounds of their own, at run time: the
+values are the native ones.
+"""
 
 import os
 import subprocess

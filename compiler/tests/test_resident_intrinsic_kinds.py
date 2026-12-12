@@ -1,4 +1,7 @@
-"""A kind that an intrinsic module gives a nest (``real32`` of ``iso_fortran_env``) reaches its entry as a value."""
+"""
+A kind that an intrinsic module gives a nest (``real32`` of ``iso_fortran_env``)
+reaches its entry as a value.
+"""
 
 import os
 import subprocess

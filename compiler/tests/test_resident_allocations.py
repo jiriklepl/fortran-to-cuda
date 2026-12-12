@@ -1,4 +1,7 @@
-"""An ALLOCATE that takes its type and shape from an array the device keeps reads none of its values."""
+"""
+An ALLOCATE that takes its type and shape from an array the device keeps reads
+none of its values.
+"""
 
 import os
 import subprocess
@@ -57,6 +60,7 @@ def test_an_allocation_after_the_shape_of_a_kept_array_reads_none_of_it(
         tmp_path / "prepared",
         fortran=required_fortran(),
     )
+
     # MOLD takes the type and the shape of a; SOURCE takes its values as well.
     assert [
         (finding["text"], finding["arrays"]) for finding in result["audit"]
@@ -110,8 +114,9 @@ def test_an_allocation_after_the_shape_of_a_kept_array_leaves_it_on_the_device(
 
     output, trace = run("main", FORT_RUNTIME_TRACE="1")
     assert output == run("main-native")[0]
-    # a comes back for SOURCE, and b, which the device computes, for the print. c the host made itself, and the
-    # device only reads it.
+
+    # a comes back for SOURCE, and b, which the device computes, for the print.
+    # c the host made itself, and the device only reads it.
     assert (
         sum(
             line.startswith("FORT_SCOPED download ")

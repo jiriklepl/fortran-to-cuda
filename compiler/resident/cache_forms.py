@@ -1,4 +1,5 @@
-"""Take back two things a loop nest does for the cache of a CPU.
+"""
+Take back two things a loop nest does for the cache of a CPU.
 
 A nest that is written for a cache works through its points strip by strip,
 and keeps what one strip needs twice in a scratch array that fits the cache:
@@ -85,12 +86,16 @@ from compiler.scopes.segments import (
 from .forms import Form, choice, equal, form_of, never_above, parse_expression
 from .names import Modules, Names, Unchanged, subscripts_of
 
-# How many scalars deep a subscript is followed to the statements that give them their values.
+# How many scalars deep a subscript is followed to the statements that give them
+# their values.
 _SCALARS_FOLLOWED = 8
 
 
 class ScratchRecord(TypedDict):
-    """A private scratch array: ``forwarded``, with the ``line`` of the loop it was private to, or the ``reason`` it stays."""
+    """
+    A private scratch array: ``forwarded``, with the ``line`` of the loop it was
+    private to, or the ``reason`` it stays.
+    """
 
     procedure: str
     array: str
@@ -100,13 +105,19 @@ class ScratchRecord(TypedDict):
 
 
 class StripRecord(Place):
-    """A nest over strips at ``line`` whose ``loops`` were joined with the loops over their points."""
+    """
+    A nest over strips at ``line`` whose ``loops`` were joined with the loops
+    over their points.
+    """
 
     loops: int
 
 
 class _Counted(NamedTuple):
-    """How a DO construct counts: its variable in lower case, its bounds and its step, None where it has none."""
+    """
+    How a DO construct counts: its variable in lower case, its bounds and its
+    step, None where it has none.
+    """
 
     variable: str
     lower: Base
@@ -129,7 +140,10 @@ def _counted(node: Base) -> _Counted:
 
 
 def _assigned(nodes: Iterable[Base]) -> set[str]:
-    """The names that statements give a value: scalars and arrays they assign, and the variables of their loops."""
+    """
+    The names that statements give a value: scalars and arrays they assign, and
+    the variables of their loops.
+    """
     found: set[str] = set()
     for node in nodes:
         for item in walk(node):
@@ -140,7 +154,8 @@ def _assigned(nodes: Iterable[Base]) -> set[str]:
     return found
 
 
-# The statements that open a part of a construct: what stands before one is not always run before what follows.
+# The statements that open a part of a construct: what stands before one is not
+# always run before what follows.
 _PARTS = frozenset(
     {
         "If_Then_Stmt",
@@ -156,7 +171,10 @@ _PARTS = frozenset(
 
 
 def _before(node: Base, top: Base) -> Iterator[Base]:
-    """The statements that always run before ``node`` in the pass through the loops and branches it stands in."""
+    """
+    The statements that always run before ``node`` in the pass through the loops
+    and branches it stands in.
+    """
     while node is not top and node.parent is not None:
         siblings = (
             node.parent.content if hasattr(node.parent, "content") else ()
@@ -172,7 +190,10 @@ def _before(node: Base, top: Base) -> Iterator[Base]:
 
 
 def _has_value(reference: Base, top: Base) -> bool:
-    """Whether a name is given its value where it is read: by a loop it stands in, or by a statement before it."""
+    """
+    Whether a name is given its value where it is read: by a loop it stands in,
+    or by a statement before it.
+    """
     name = str(reference).lower()
     statement = statement_of(reference)
     if (
@@ -220,21 +241,30 @@ class _Range(NamedTuple):
 
 
 class _Place(NamedTuple):
-    """A subscript of an assigned element: the variable of the loop that runs it, and what is added to it."""
+    """
+    A subscript of an assigned element: the variable of the loop that runs it,
+    and what is added to it.
+    """
 
     variable: str
     added: Form
 
 
 class _Element(NamedTuple):
-    """The elements a nest assigns of one array: their subscripts, and the text of what an element is."""
+    """
+    The elements a nest assigns of one array: their subscripts, and the text of
+    what an element is.
+    """
 
     places: list[_Place]
     text: str
 
 
 class _Producer:
-    """A perfect nest that assigns scratch arrays element by element, and what each element is."""
+    """
+    A perfect nest that assigns scratch arrays element by element, and what each
+    element is.
+    """
 
     def __init__(self, nest: Base, names: Names, block: Sequence[Base]) -> None:
         self.nest = nest
@@ -265,7 +295,9 @@ class _Producer:
                 raise Unchanged(
                     "the bounds of the nest that assigns it change in the block"
                 )
-        # The scalars of the nest's statements: as sums of its variables where they are sums, and as text.
+
+        # The scalars of the nest's statements: as sums of its variables where
+        # they are sums, and as text.
         sums: dict[str, Form] = {}
         texts: dict[str, str] = {}
         self.scalars: set[str] = set()
@@ -328,6 +360,7 @@ class _Producer:
                 raise Unchanged(
                     f"{array} has no element for each iteration of the nest that assigns it"
                 )
+
             # What the element is made of may not change before it is read.
             used = set(names_in(parse_expression(text)))
             if used & (changed - set(self.variables)):
@@ -351,7 +384,10 @@ def _reads(
     top: Base,
     block: Sequence[Base],
 ) -> str:
-    """What an element that is read was assigned: the defining expression at the place of the read."""
+    """
+    What an element that is read was assigned: the defining expression at the
+    place of the read.
+    """
     places, text = producer.elements[array]
     subscripts = subscripts_of(reference)
     if len(subscripts) != len(places) or any(
@@ -361,7 +397,9 @@ def _reads(
     statement = statement_of(reference)
     if kind_of(statement) == "Nonlabel_Do_Stmt":
         raise Unchanged(f"{array} is read by the bounds of a loop")
-    # The loops the read stands in, inside the block, and what the scalars before it are.
+
+    # The loops the read stands in, inside the block, and what the scalars
+    # before it are.
     loops: dict[str, tuple[Form, Form]] = {}
     node = statement
     while node is not top:
@@ -379,7 +417,10 @@ def _reads(
     changed = _assigned(block)
 
     def value(form: Form, place: Base, depth: int = 0) -> Form:
-        """The form in the variables of the loops, with each scalar as the one statement before ``place`` gives it."""
+        """
+        The form in the variables of the loops, with each scalar as the one
+        statement before ``place`` gives it.
+        """
         known: dict[str, Form] = {}
         for name in sorted(form.names() & changed - set(loops)):
             given = [
@@ -447,7 +488,10 @@ def _loop_of(node: Base, variable: str, top: Base) -> Base:
 def _scratch(
     scope: Procedure, lines: Sequence[str], names: Names
 ) -> dict[str, int]:
-    """The private arrays of run-time size that a procedure holds as it declares them, by the line of their loop."""
+    """
+    The private arrays of run-time size that a procedure holds as it declares
+    them, by the line of their loop.
+    """
     found: dict[str, int] = {}
     for node in walk(scope.node, Fortran2003.Block_Nonlabel_Do_Construct):
         first = line_span(Loop(node).statement)[1]
@@ -464,7 +508,10 @@ def _scratch(
 
 
 def _block(nest: Base) -> tuple[list[Base], list[Base]]:
-    """The statements that one pass runs through with a nest, and those of them after it."""
+    """
+    The statements that one pass runs through with a nest, and those of them
+    after it.
+    """
     # A loop's own statement is none of them.
     block = [
         item
@@ -482,7 +529,10 @@ class _Assigning(NamedTuple):
 
 
 class _Rewritten(NamedTuple):
-    """A statement that reads scratch arrays, and its text with what defines the elements in their place."""
+    """
+    A statement that reads scratch arrays, and its text with what defines the
+    elements in their place.
+    """
 
     statement: Base
     text: str
@@ -490,7 +540,10 @@ class _Rewritten(NamedTuple):
 
 @dataclass
 class _Plan:
-    """A nest that assigns scratch arrays and goes: its arrays, and the statements that read them, by their id."""
+    """
+    A nest that assigns scratch arrays and goes: its arrays, and the statements
+    that read them, by their id.
+    """
 
     nest: Base
     arrays: list[str]
@@ -498,15 +551,20 @@ class _Plan:
 
 
 class _Forwarding:
-    """The scratch arrays of a procedure, the nests that assign them, and why an array stays as it is."""
+    """
+    The scratch arrays of a procedure, the nests that assign them, and why an
+    array stays as it is.
+    """
 
     def __init__(
         self, execution: Base, scratch: Collection[str], names: Names
     ) -> None:
         self.execution, self.names = execution, names
         self.reasons: dict[str, str] = {}
-        # The nests that assign each array: a procedure may use one scratch array in several blocks, each of
-        # which assigns it before it reads it. And the arrays of each nest, by the nest's id.
+
+        # The nests that assign each array: a procedure may use one scratch
+        # array in several blocks, each of which assigns it before it reads it.
+        # And the arrays of each nest, by the nest's id.
         self.assigning: dict[str, list[Base]] = {}
         self.nests: dict[int, _Assigning] = {}
         for array in sorted(scratch):
@@ -534,7 +592,10 @@ class _Forwarding:
                 self.reasons.setdefault(array, "nothing assigns it")
 
     def _owner(self, name: Base, array: str) -> Base | None:
-        """The nest that assigns the element a use of the array names: the one it stands in, or after in its block."""
+        """
+        The nest that assigns the element a use of the array names: the one it
+        stands in, or after in its block.
+        """
         above = (*ancestors(name), name)
         for nest in self.assigning.get(array, ()):
             if any(part is nest for part in above) or any(
@@ -546,7 +607,9 @@ class _Forwarding:
     def _reads(
         self, nest: Base, arrays: Collection[str]
     ) -> dict[int, _Rewritten]:
-        """The statements that read what ``nest`` assigns, each with the defining expressions in place of the reads.
+        """
+        The statements that read what ``nest`` assigns, each with the defining
+        expressions in place of the reads.
 
         Raises ``Unchanged`` where the nest has to stay.
         """
@@ -573,7 +636,9 @@ class _Forwarding:
                     raise Unchanged(
                         f"{str(part.items[0]).lower()} may be a function"
                     )
-        # Every use of the arrays that is this nest's: the assignment, and reads of elements in what follows.
+
+        # Every use of the arrays that is this nest's: the assignment, and reads
+        # of elements in what follows.
         rewritten: dict[int, _Rewritten] = {}
         done: set[tuple[int, str]] = set()
         for name in walk(self.execution):
@@ -613,7 +678,8 @@ class _Forwarding:
                 raise Unchanged(f"{array} is assigned again")
             expression = _reads(producer, array, name.parent, top, block)
             if (id(statement), str(name.parent)) in done:
-                continue  # The same element, read a second time by the statement.
+                # The same element, read a second time by the statement.
+                continue
             done.add((id(statement), str(name.parent)))
             text = (
                 rewritten[id(statement)].text
@@ -629,7 +695,9 @@ class _Forwarding:
                 statement,
                 found.sub(lambda _match, new=expression: "(" + new + ")", text),
             )
-        # Nothing else may depend on the nest: its scalars and variables get their values anew where they are read.
+
+        # Nothing else may depend on the nest: its scalars and variables get
+        # their values anew where they are read.
         for name in walk(self.execution):
             if (
                 kind_of(name) == "Name"
@@ -644,7 +712,10 @@ class _Forwarding:
         return rewritten
 
     def plans(self) -> list[_Plan]:
-        """The nests that go, with all their arrays: an array goes only if it goes from every block that uses it."""
+        """
+        The nests that go, with all their arrays: an array goes only if it goes
+        from every block that uses it.
+        """
         plans: dict[int, _Plan] = {}
         for nest, arrays in self.nests.values():
             try:
@@ -670,7 +741,10 @@ class _Forwarding:
 def _forward(
     scope: Procedure, execution: Base, lines: Sequence[str], names: Names
 ) -> tuple[list[Edit], list[ScratchRecord], set[str]]:
-    """The edits that forward the scratch arrays of a procedure, a record for each array, and the arrays forwarded."""
+    """
+    The edits that forward the scratch arrays of a procedure, a record for each
+    array, and the arrays forwarded.
+    """
     changes: list[Edit] = []
     scratch = _scratch(scope, lines, names)
     forwarding = _Forwarding(execution, scratch, names)
@@ -704,7 +778,9 @@ def _forward(
 def forward_scratch_arrays(
     text: str, procedures: Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[ScratchRecord]]:
-    """Read the private scratch arrays of the selected procedures of one source as what defines them.
+    """
+    Read the private scratch arrays of the selected procedures of one source as
+    what defines them.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection;
     ``sources`` are the texts of the project's other sources, where names
@@ -753,7 +829,9 @@ def forward_scratch_arrays(
 
 
 class _Strip(NamedTuple):
-    """A loop over strips: its DO construct, its bounds and the width of a strip."""
+    """
+    A loop over strips: its DO construct, its bounds and the width of a strip.
+    """
 
     node: Base
     lower: Form
@@ -764,7 +842,10 @@ class _Strip(NamedTuple):
 def _strips(
     top: Base, lines: Sequence[str]
 ) -> tuple[list[_Strip], list[Base], str] | None:
-    """The loops over strips that start at a loop, the loops over their points, and what must hold of the steps."""
+    """
+    The loops over strips that start at a loop, the loops over their points, and
+    what must hold of the steps.
+    """
     line = lines[line_span(Loop(top).statement)[1] - 1]
     allowed = collapsed_loops(comment_of(line))
     strips: list[_Strip] = []
@@ -801,7 +882,9 @@ def _strips(
         ):
             return None
         strip = open_strips.pop(next(iter(begin.terms)))
-        # The last point of the strip: min(strip + step - 1, the last point of all).
+
+        # The last point of the strip: min(strip + step - 1, the last point of
+        # all).
         end = begin.plus(strip.step).plus(Form(constant=1), -1)
         if not equal(form_of(counted.upper), choice("min", [end, strip.upper])):
             return None
@@ -821,7 +904,9 @@ def _strips(
 def _unread(
     top: Base, execution: Base, private: set[str], names: Names
 ) -> list[Base]:
-    """The statements of a nest that give a private scalar a value nothing reads."""
+    """
+    The statements of a nest that give a private scalar a value nothing reads.
+    """
     read = {
         str(name).lower()
         for name in walk(execution)
@@ -854,10 +939,15 @@ def _names_of(statement: Base) -> set[int]:
 def _join(
     scope: Procedure, execution: Base, lines: Sequence[str], names: Names
 ) -> tuple[list[Edit], list[StripRecord]]:
-    """The edits that join the loops over strips of a procedure with the loops over their points, and their records."""
+    """
+    The edits that join the loops over strips of a procedure with the loops over
+    their points, and their records.
+    """
     changes: list[Edit] = []
     records: list[StripRecord] = []
-    # Joined nests that stand next to each other under one condition share its IF construct.
+
+    # Joined nests that stand next to each other under one condition share its
+    # IF construct.
     opened: tuple[Base, str] | None = None
     for top in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
         try:
@@ -883,7 +973,9 @@ def _join(
             gone = {
                 id(name) for statement in unread for name in walk(statement)
             }
-            # Nothing but the bounds of the loops over the points may name a strip.
+
+            # Nothing but the bounds of the loops over the points may name a
+            # strip.
             bounds = set().union(
                 *(_names_of(Loop(node).statement) for node in points)
             )
@@ -935,7 +1027,8 @@ def _join(
             )
             changes.append(Edit(*end, [f"{indent}end if\n"] if guarded else []))
         if joins:
-            # The IF construct of the nest before goes on to the end of this one.
+            # The IF construct of the nest before goes on to the end of this
+            # one.
             closing = line_span(Loop(opened[0]).end)
             changes[:] = [change for change in changes if change[:2] != closing]
             changes.append(Edit(*closing, []))
@@ -972,7 +1065,9 @@ def _join(
 def join_strips(
     text: str, procedures: Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[StripRecord]]:
-    """Make one loop of each loop over strips and the loop over a strip's points, in the selected procedures.
+    """
+    Make one loop of each loop over strips and the loop over a strip's points,
+    in the selected procedures.
 
     A statement of such a nest that gives a private scalar a value which
     nothing reads goes with the strips. ``sources`` are the project's other

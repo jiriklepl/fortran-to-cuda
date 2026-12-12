@@ -1,4 +1,5 @@
-"""What the resident build changes in the declarations of an application's sources.
+"""
+What the resident build changes in the declarations of an application's sources.
 
 ``keep_automatic_arrays`` gives the automatic arrays that loops use a life from
 call to call; ``lend_storage`` lets the domain lend the storage of temporary
@@ -44,13 +45,18 @@ from compiler.scopes.segments import private_names
 
 
 class KeptArray(Place):
-    """An automatic array of a selected procedure that now lives from call to call, at the line of its declaration."""
+    """
+    An automatic array of a selected procedure that now lives from call to call,
+    at the line of its declaration.
+    """
 
     array: str
 
 
 def allocation_lines(name: str, stale: str, shape: str) -> list[str]:
-    """The statements that allocate a kept array with ``shape`` unless it is allocated and not ``stale``.
+    """
+    The statements that allocate a kept array with ``shape`` unless it is
+    allocated and not ``stale``.
 
     An array that is stale is released by the domain and deallocated first.
     """
@@ -67,7 +73,9 @@ def allocation_lines(name: str, stale: str, shape: str) -> list[str]:
 
 # The last dimension of an array of assumed size: ``*`` or ``lower:*``.
 _ASSUMED_SIZE = re.compile(r"\s*(?:[^:]*:)?\s*\*\s*")
-# The attributes of a declaration whose arrays are no automatic arrays of their own procedure.
+
+# The attributes of a declaration whose arrays are no automatic arrays of their
+# own procedure.
 _NOT_AUTOMATIC = re.compile(
     r"(?i)(allocatable|pointer|save|parameter|target|intent|optional|value|dimension)\b"
 )
@@ -76,7 +84,9 @@ _NOT_AUTOMATIC = re.compile(
 def keep_automatic_arrays(
     text: str, procedures: Iterable[str], constants: Collection[str] = ()
 ) -> tuple[str, list[KeptArray]]:
-    """Keep the automatic arrays that the loops of the selected procedures use from one call to the next.
+    """
+    Keep the automatic arrays that the loops of the selected procedures use from
+    one call to the next.
 
     An automatic array, a local array whose bounds are known only when the
     procedure is called, lives on the stack for one call. An entry binds an
@@ -112,7 +122,9 @@ def keep_automatic_arrays(
             r"(?i)\b(recursive|pure|elemental)\b", str(heading.items[0] or "")
         ):
             continue
-        # The dummies and the result of a function are the caller's: they stay as they are.
+
+        # The dummies and the result of a function are the caller's: they stay
+        # as they are.
         dummies = escaping_names(scope.node)
         first, last = line_span(scope.node)
         private = set().union(
@@ -125,7 +137,9 @@ def keep_automatic_arrays(
             for name in walk(loop)
             if kind_of(name) == "Name"
         }
-        # A loop of an internal procedure names the arrays of its host that it does not declare itself.
+
+        # A loop of an internal procedure names the arrays of its host that it
+        # does not declare itself.
         internal = part_of(scope.node, "Internal_Subprogram_Part")
         for inner in children_of(internal) if internal is not None else ():
             if kind_of(inner) not in {
@@ -230,7 +244,8 @@ def keep_automatic_arrays(
 
 
 def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
-    """Let the domain lend the storage of a procedure's temporary arrays.
+    """
+    Let the domain lend the storage of a procedure's temporary arrays.
 
     ``temporaries`` maps a procedure (``module::name``, as the export names
     it) to the names of arrays it allocates and deallocates once per call (see
@@ -253,10 +268,14 @@ def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
         names = wanted.get(scope.qualified)
         if not names:
             continue
-        # The arrays that the statements of each kind handle: each array is declared, allocated and deallocated.
+
+        # The arrays that the statements of each kind handle: each array is
+        # declared, allocated and deallocated.
         handled: dict[str, set[str]] = {kind: set() for kind in _LENDERS}
         local: list[Edit] = []
-        # The procedure's own declarations and statements: an internal procedure's names are its own.
+
+        # The procedure's own declarations and statements: an internal
+        # procedure's names are its own.
         own = [
             part
             for part in scope.node.content
@@ -277,8 +296,12 @@ def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
                 + scope.qualified
                 + " are not where the export found them"
             )
-        # Host code that takes such an array from the device first asks whether it is there. The procedure's
-        # own statements do not ask (see ``resident_entries._temporaries``), so every question is a generated one.
+
+        # Host code that takes such an array from the device first asks whether
+        # it is there.
+        # The procedure's own statements do not ask (see
+        # ``resident_entries._temporaries``), so every question is a generated
+        # one.
         asked = re.compile(
             r"(?i)\ballocated(\s*\(\s*(?:"
             + "|".join(map(re.escape, sorted(names)))
@@ -310,7 +333,10 @@ def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
 
 
 class _Lent(NamedTuple):
-    """The text that takes the place of a statement which names lent arrays, and the lower-case names it handles."""
+    """
+    The text that takes the place of a statement which names lent arrays, and
+    the lower-case names it handles.
+    """
 
     text: str
     names: set[str]
@@ -336,7 +362,10 @@ def _indent(node: Base, lines: Sequence[str]) -> str:
 def _lent_declaration(
     node: Base, names: Collection[str], lines: Sequence[str], _procedure: str
 ) -> _Lent | None:
-    """The declaration with the lent arrays of it as contiguous pointers; None where it declares none."""
+    """
+    The declaration with the lent arrays of it as contiguous pointers; None
+    where it declares none.
+    """
     declaration = TypeDeclaration.of(node)
     others, mine = declaration.split(names)
     if not mine:
@@ -357,7 +386,10 @@ def _lent_declaration(
 def _lent_allocation(
     node: Base, names: Collection[str], lines: Sequence[str], procedure: str
 ) -> _Lent | None:
-    """The calls that ask the domain for what an ALLOCATE statement allocates; None where it names no lent array."""
+    """
+    The calls that ask the domain for what an ALLOCATE statement allocates; None
+    where it names no lent array.
+    """
     objects = [item for item in walk(node) if kind_of(item) == "Allocation"]
     if not any(str(item.items[0]).lower() in names for item in objects):
         return None
@@ -372,7 +404,9 @@ def _lent_allocation(
             )
             for axis in item.items[1].items
         ]
-        # One place in the source, one piece of storage per shape it is asked for.
+
+        # One place in the source, one piece of storage per shape it is asked
+        # for.
         site = int.from_bytes(
             sha256(f"{procedure}::{name.lower()}".encode()).digest()[:8], "big"
         ) & ((1 << 63) - 1)
@@ -390,7 +424,10 @@ def _lent_allocation(
 def _lent_deallocation(
     node: Base, names: Collection[str], lines: Sequence[str], _procedure: str
 ) -> _Lent | None:
-    """The calls that hand back to the domain what a DEALLOCATE statement frees; None where it names no lent array."""
+    """
+    The calls that hand back to the domain what a DEALLOCATE statement frees;
+    None where it names no lent array.
+    """
     listed = node.items[0]
     parts = [listed] if kind_of(listed) == "Name" else list(listed.items)
     if not any(str(item).lower() in names for item in parts):
@@ -415,14 +452,18 @@ _LENDERS: dict[
 
 
 _PROCEDURES = {"Subroutine_Subprogram", "Function_Subprogram"}
+
 # The description of a procedure in an interface block.
 _BODIES = {"Subroutine_Body", "Function_Body"}
+
 # What a declaration's entities belong to.
 _OWNERS = {"Module", "Derived_Type_Def", "Main_Program", *_PROCEDURES, *_BODIES}
 
 
 def _describes_external(body: Base) -> bool:
-    """Whether an interface body describes an external procedure, which is defined without its attributes in sight.
+    """
+    Whether an interface body describes an external procedure, which is defined
+    without its attributes in sight.
 
     The body of an abstract interface describes dummy procedures, procedure
     pointers and deferred bindings; so does one named like a dummy argument
@@ -450,7 +491,9 @@ def _describes_external(body: Base) -> bool:
 
 
 def addressable_arrays(text: str, *, own: bool = True) -> str:
-    """Add TARGET to the arrays a residency domain can bind, so their C addresses are stable.
+    """
+    Add TARGET to the arrays a residency domain can bind, so their C addresses
+    are stable.
 
     Covers REAL, INTEGER and LOGICAL arrays and arrays of derived type: dummy
     arrays with INTENT or ALLOCATABLE and, where the source's ``own`` arrays
@@ -498,7 +541,8 @@ def addressable_arrays(text: str, *, own: bool = True) -> str:
                 "allocatable" not in attrs
                 and kind_of(getattr(parent, "parent", None)) == "Program"
             ):
-                # A dummy of an external procedure: with TARGET, every call would need an explicit interface.
+                # A dummy of an external procedure: with TARGET, every call
+                # would need an explicit interface.
                 continue
         elif "allocatable" not in attrs or not own:
             continue

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# The threads of the host that an entry's workers share, where its caller names no number.
+# The threads of the host that an entry's workers share, where its caller names
+# no number.
 DEFAULT_HOST_THREADS = 4
 
 

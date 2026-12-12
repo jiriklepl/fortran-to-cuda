@@ -1,4 +1,6 @@
-"""The records that the export of resident entries, their compilation and the splice hand to each other.
+"""
+The records that the export of resident entries, their compilation and the
+splice hand to each other.
 
 Each is a plain dict when the program runs, written to JSON as it is; the
 types say which keys a record has and who adds them.
@@ -12,12 +14,17 @@ from compiler.frontend.source_effects import BindingRecord
 
 # The spans of loops, each as its first and last line: JSON knows no tuples.
 LineSpans = list[list[int]]
-# A variable of a module for the USE of a generated block: the module, the name there and the name in the block.
+
+# A variable of a module for the USE of a generated block: the module, the name
+# there and the name in the block.
 ModuleImport = list[str]
 
 
 class ParameterRecord(TypedDict):
-    """A parameter of an entry: an array, the lower bound of one of its dimensions, or a scalar."""
+    """
+    A parameter of an entry: an array, the lower bound of one of its dimensions,
+    or a scalar.
+    """
 
     name: str
     resource: str
@@ -28,12 +35,14 @@ class ParameterRecord(TypedDict):
 class ResourceRecord(BindingRecord):
     """What an entry binds, as its region reports it and the export marks it."""
 
-    # The nests name the array only where a condition decides whether the statement runs.
+    # The nests name the array only where a condition decides whether the
+    # statement runs.
     conditional: NotRequired[bool]
 
 
 class Structure(TypedDict):
-    """An array of derived type whose fields an entry binds.
+    """
+    An array of derived type whose fields an entry binds.
 
     ``exists`` is the inquiry whether the array is there, where it may not
     be; ``apart`` marks one whose elements may not stand one after the other.
@@ -46,21 +55,31 @@ class Structure(TypedDict):
 
 
 class IndexRequirement(TypedDict):
-    """One subscript tuple of an array written through index values, for the check the caller makes."""
+    """
+    One subscript tuple of an array written through index values, for the check
+    the caller makes.
+    """
 
     resource: str
     array: str
     loops: list[str]
     indices: list[str]
     index_resources: list[str]
-    # The integer scalars that the loops' bounds and the subscripts read: the answer holds while they do.
+
+    # The integer scalars that the loops' bounds and the subscripts read: the
+    # answer holds while they do.
     values: list[str]
-    # The condition on the fields of the loop's element under which an iteration reaches the array at all.
+
+    # The condition on the fields of the loop's element under which an iteration
+    # reaches the array at all.
     where: NotRequired[str]
 
 
 class StatementForm(TypedDict):
-    """The shape of host statements, as far as generated access around them depends on it."""
+    """
+    The shape of host statements, as far as generated access around them depends
+    on it.
+    """
 
     kind: str
     leaves: bool
@@ -70,7 +89,10 @@ class StatementForm(TypedDict):
 
 
 class ArrayItem(TypedDict):
-    """An array that host code touches, with what must hold for it to exist and how it is used."""
+    """
+    An array that host code touches, with what must hold for it to exist and how
+    it is used.
+    """
 
     name: str
     resource: str
@@ -79,20 +101,29 @@ class ArrayItem(TypedDict):
     rank: int
     field: bool
     handed: bool
+
     # Handed as a section that a dummy of assumed shape takes where it stands.
     section: NotRequired[bool]
     exists: list[str]
+
     # The array of derived type whose elements have the field.
     object: NotRequired[str]
-    # ``read``, ``write`` or ``release``; an array that a called procedure reaches gets it from the audit.
+
+    # ``read``, ``write`` or ``release``; an array that a called procedure
+    # reaches gets it from the audit.
     access: NotRequired[str]
-    # The module and the name there of an array that the block names through a USE of its own.
+
+    # The module and the name there of an array that the block names through a
+    # USE of its own.
     use: NotRequired[list[str]]
     unnameable: NotRequired[bool]
 
 
 class TableField(TypedDict):
-    """A field that statements reach through the lists of a table; ``exists`` is the inquiry that a list is there."""
+    """
+    A field that statements reach through the lists of a table; ``exists`` is
+    the inquiry that a list is there.
+    """
 
     table: str
     rank: int
@@ -102,7 +133,10 @@ class TableField(TypedDict):
 
 
 class HostUses(TypedDict):
-    """The arrays host code touches, its calls, and what the procedures it calls may reach."""
+    """
+    The arrays host code touches, its calls, and what the procedures it calls
+    may reach.
+    """
 
     arrays: list[ArrayItem]
     calls: list[str]
@@ -113,13 +147,18 @@ class HostUses(TypedDict):
 
 
 class HostCode(HostUses, StatementForm):
-    """How statements that stay on the host touch arrays, for the access they then need."""
+    """
+    How statements that stay on the host touch arrays, for the access they then
+    need.
+    """
 
     runs: NotRequired[str]
 
 
 class HostStatement(HostCode):
-    """Statements of an exported procedure that stay host code and touch arrays."""
+    """
+    Statements of an exported procedure that stay host code and touch arrays.
+    """
 
     procedure: str
     source: str
@@ -133,7 +172,10 @@ class HostStatement(HostCode):
 
 
 class Rejection(TypedDict, total=False):
-    """Nests that stay on the host, with the reason; the keys of ``HostCode`` are there where they are known."""
+    """
+    Nests that stay on the host, with the reason; the keys of ``HostCode`` are
+    there where they are known.
+    """
 
     procedure: str
     source: str
@@ -157,8 +199,11 @@ class Rejection(TypedDict, total=False):
 
 
 class IndependentRecord(TypedDict):
-    """A loop of an entry whose OpenMP directive promised that the iterations of ``loops`` loops are independent:
-    the lines of its DO and END DO statements in the entry's source, and the names the directive made private."""
+    """
+    A loop of an entry whose OpenMP directive promised that the iterations of
+    ``loops`` loops are independent: the lines of its DO and END DO statements
+    in the entry's source, and the names the directive made private.
+    """
 
     first_line: int
     last_line: int
@@ -184,7 +229,10 @@ class RegionRecord(TypedDict):
 
 
 class EntryRegion(RegionRecord):
-    """Nests exported as one entry: what ``RegionExtraction.public`` reports and what the export adds."""
+    """
+    Nests exported as one entry: what ``RegionExtraction.public`` reports and
+    what the export adds.
+    """
 
     procedure: str
     source: str
@@ -192,7 +240,9 @@ class EntryRegion(RegionRecord):
     source_loop_spans: LineSpans
     structures: list[Structure]
     injective: list[IndexRequirement]
-    # For the case that the entry does not compile and the nests stay host code; empty where it is not known.
+
+    # For the case that the entry does not compile and the nests stay host code;
+    # empty where it is not known.
     host_code: HostCode | dict[str, Any]
     runs: NotRequired[str]
     unless: NotRequired[list[str]]
@@ -204,7 +254,10 @@ class EntryRegion(RegionRecord):
 
 
 class Temporary(TypedDict):
-    """A temporary array of a procedure, with the lines of its ALLOCATE and DEALLOCATE statements."""
+    """
+    A temporary array of a procedure, with the lines of its ALLOCATE and
+    DEALLOCATE statements.
+    """
 
     procedure: str
     source: str
@@ -216,7 +269,10 @@ class Temporary(TypedDict):
 
 
 class RetriedExport(TypedDict):
-    """What the ``retry`` of an export returns: the nests of one span, each on its own."""
+    """
+    What the ``retry`` of an export returns: the nests of one span, each on its
+    own.
+    """
 
     source_inputs: dict[str, str]
     entries: list[EntryRegion]
@@ -225,7 +281,10 @@ class RetriedExport(TypedDict):
 
 
 class CompiledEntry(TypedDict):
-    """An entry that compiled: its region, the directory of its sources and its interface."""
+    """
+    An entry that compiled: its region, the directory of its sources and its
+    interface.
+    """
 
     region: EntryRegion
     directory: str

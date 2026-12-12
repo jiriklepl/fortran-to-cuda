@@ -90,8 +90,9 @@ def test_integer_guard_proves_periodic_halo_copy_only_on_disjoint_domain(
     )
     region = query(function)
     assert not region.report.conservative
-    # Without the guard in the source the region is independent only where the copies do not meet, which is
-    # then a condition on the value it starts with.
+
+    # Without the guard in the source the region is independent only where the
+    # copies do not meet, which is then a condition on the value it starts with.
     assert bool(region.assumptions) is not guarded
 
 
@@ -117,13 +118,17 @@ def test_integer_guard_does_not_hide_conflicts_in_else_arm():
     region = query(
         replace(function_with_assignment(POINT, ONE), body=Block((loop,)))
     )
-    # The other arm carries a value from iteration to iteration: the region is independent only for
-    # values that never reach it.
+
+    # The other arm carries a value from iteration to iteration: the region is
+    # independent only for values that never reach it.
     assert region.assumptions
 
 
 def halo_copy(*before):
-    """The function whose loop over three points runs ``before`` and copies ``a(i)`` to ``a(n + i)``."""
+    """
+    The function whose loop over three points runs ``before`` and copies
+    ``a(i)`` to ``a(n + i)``.
+    """
     three = Literal("3", ScalarType.INTEGER)
     copy = Assignment(
         ArrayAccess(A, (Binary("+", Reference(N), Reference(ITERATOR)),)),
@@ -137,7 +142,9 @@ def halo_copy(*before):
 def test_region_independent_only_under_a_condition_reports_its_relations_under_it():
     region = query(halo_copy())
     assert region.assumptions
-    # The copies meet where n is 1 or 2 away from 0: the region runs for no such n, and its report shows none.
+
+    # The copies meet where n is 1 or 2 away from 0: the region runs for no such
+    # n, and its report shows none.
     domain = isl.UnionSet.read_from_str(
         isl.DEFAULT_CONTEXT, region.report.domain
     )
@@ -159,7 +166,8 @@ def test_region_independent_only_under_a_condition_reports_its_relations_under_i
 
 
 def test_scalar_failure_stands_where_a_condition_would_separate_the_copies():
-    # Without the carried scalar the region is independent under a condition on n, as above.
+    # Without the carried scalar the region is independent under a condition on
+    # n, as above.
     carried = Assignment(
         Reference(TEMP), Binary("+", Reference(TEMP), ONE), LOCATION
     )
@@ -306,7 +314,8 @@ def test_affine_branch_success_reports_exact_dependence_model():
 
 
 def test_affine_branch_excludes_a_conflict_that_cannot_execute():
-    # Only i=1 writes. The exact predicate eliminates the spurious WAW witness.
+    # Only i=1 writes.
+    # The exact predicate eliminates the spurious WAW witness.
     function = conditional_function(ArrayAccess(A, (ONE,)))
     assert not query(function).report.conservative
 

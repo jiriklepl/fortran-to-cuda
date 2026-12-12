@@ -1,4 +1,5 @@
-"""Find places in Fortran source text: anchors, procedures and calls.
+"""
+Find places in Fortran source text: anchors, procedures and calls.
 
 An anchor is a piece of the original text. It is matched exactly when it
 occurs once, and otherwise by its tokens, so reformatting and comment edits
@@ -18,7 +19,10 @@ from compiler.frontend.syntax import item_span
 
 
 def _sanitize_for_parse(text: str) -> str:
-    """Blank the preprocessor's lines and stand in for its macros, keeping line numbers."""
+    """
+    Blank the preprocessor's lines and stand in for its macros, keeping line
+    numbers.
+    """
     lines: list[str] = []
     for line in text.splitlines(keepends=True):
         if line.lstrip().startswith("#"):
@@ -31,7 +35,9 @@ def _sanitize_for_parse(text: str) -> str:
 
 
 def parse_fortran(text: str) -> Program:
-    """The tree of Fortran text that may not have been preprocessed (see ``syntax.parse_fortran``).
+    """
+    The tree of Fortran text that may not have been preprocessed (see
+    ``syntax.parse_fortran``).
 
     Text that still carries preprocessor lines is retried with those lines
     blanked.
@@ -149,6 +155,7 @@ def _tokenize_line(
     raw_tokens: list[tuple[str, str]] = []
     for match in _TOKEN_SPEC.finditer(line):
         kind = match.lastgroup
+
         # Every alternative of the pattern is a named group.
         assert kind is not None
         value = match.group()
@@ -231,7 +238,10 @@ def _build_line_regex(tokens: list[tuple[str, str]]) -> str:
 
 
 def _comment_mask(text: str) -> list[bool]:
-    """Compute per-character boolean mask indicating characters inside non-OMP comments."""
+    """
+    Compute per-character boolean mask indicating characters inside non-OMP
+    comments.
+    """
     mask = [False] * len(text)
     in_single = False
     in_double = False
@@ -306,7 +316,9 @@ def _find_token_matches(
         start, end = m.span()
         if mask is not None and start < len(mask) and mask[start]:
             continue
-        # Ensure inline expression anchors do not match starting inside a comment.
+
+        # Ensure inline expression anchors do not match starting inside a
+        # comment.
         if (
             mask is not None
             and not whole_line
@@ -318,7 +330,10 @@ def _find_token_matches(
 
 
 def _exact_matches(text: str, anchor: str) -> list[tuple[int, int]]:
-    """Where the text of ``anchor`` stands in ``text`` as it is written, as code that is not part of longer names."""
+    """
+    Where the text of ``anchor`` stands in ``text`` as it is written, as code
+    that is not part of longer names.
+    """
     if not anchor:
         return []
     commented = any(
@@ -347,7 +362,9 @@ def _exact_matches(text: str, anchor: str) -> list[tuple[int, int]]:
 def find_unique_span(
     text: str, anchor: str, *, message: str | None = None
 ) -> tuple[int, int]:
-    """Locate ``anchor`` uniquely in ``text``, tolerating formatting and comment edits.
+    """
+    Locate ``anchor`` uniquely in ``text``, tolerating formatting and comment
+    edits.
 
     The anchor's own text counts where it stands as code: not inside a
     comment, unless the anchor is one, and not as a part of longer names.
@@ -372,7 +389,8 @@ def find_unique_span(
     if len(matches) == 1:
         return matches[0]
 
-    # Allow optional trailing procedure/module name on END SUBROUTINE / END MODULE anchors.
+    # Allow optional trailing procedure/module name on END SUBROUTINE / END
+    # MODULE anchors.
     end_match = re.fullmatch(
         r"\s*end\s*(subroutine|function|module)\s+[a-z_][a-z0-9_]*\s*\n?",
         anchor,
@@ -398,7 +416,8 @@ def find_unique_span(
 
 def line_char_offsets(text: str) -> list[tuple[int, int]]:
     """Return 1-indexed line offsets ``[(line_start, line_end_no_nl), ...]``."""
-    offsets: list[tuple[int, int]] = [(0, 0)]  # dummy index 0
+    # Dummy index 0.
+    offsets: list[tuple[int, int]] = [(0, 0)]
     pos = 0
     for line in text.splitlines(keepends=True):
         no_nl = line.rstrip("\r\n")
@@ -410,7 +429,10 @@ def line_char_offsets(text: str) -> list[tuple[int, int]]:
 def find_routine_span(
     text: str, name: str, *, kind: str = "subroutine"
 ) -> tuple[int, int]:
-    """Return ``(start_char, end_char)`` for the named Fortran subroutine or function."""
+    """
+    Return ``(start_char, end_char)`` for the named Fortran subroutine or
+    function.
+    """
     target = name.lower()
     sub_kind = (
         "Subroutine_Subprogram"
@@ -462,7 +484,8 @@ def find_routine_span(
         if len(chosen) > 1:
             raise ValueError(f"Expected one complete original {name} procedure")
 
-    # Fallback line scanner if raw syntax contains unsupported preprocessor blocks.
+    # Fallback line scanner if raw syntax contains unsupported preprocessor
+    # blocks.
     start_pat = re.compile(
         rf"(?im)^[ \t]*(?:(?:pure|elemental|recursive|impure|module)\s+)*{kind}\s+{re.escape(name)}\b(?:\s*\(|[ \t]*(?:!.*)?$)"
     )
@@ -504,7 +527,8 @@ def split_top_level_args(arg_str: str) -> list[str]:
                 depth = max(0, depth - 1)
                 cur.append(ch)
             elif ch == "&":
-                # Skip continuation marker and following newline/comment/leading &
+                # Skip continuation marker and following newline/comment/leading
+                # &
                 rest = arg_str[i + 1 :]
                 nl = rest.find("\n")
                 if nl != -1:
@@ -531,7 +555,10 @@ def split_top_level_args(arg_str: str) -> list[str]:
 
 
 class CallSpan(NamedTuple):
-    """A CALL statement in a text: where it starts and ends, its text, and its arguments."""
+    """
+    A CALL statement in a text: where it starts and ends, its text, and its
+    arguments.
+    """
 
     start: int
     end: int
@@ -540,7 +567,9 @@ class CallSpan(NamedTuple):
 
 
 def find_all_calls(text: str, callee_name: str) -> list[CallSpan]:
-    """Find all non-comment ``call <callee_name>(...)`` occurrences in ``text``."""
+    """
+    Find all non-comment ``call <callee_name>(...)`` occurrences in ``text``.
+    """
     mask = _comment_mask(text)
     pattern = re.compile(
         rf"(?im)(?:^[ \t]*|(?<=\))[ \t]*)call\s+{re.escape(callee_name)}(?![\w%])"
@@ -552,6 +581,7 @@ def find_all_calls(text: str, callee_name: str) -> list[CallSpan]:
         if call_start < len(mask) and mask[call_start]:
             continue
         pos = m.end()
+
         # Skip whitespace and line continuations between callee name and '('
         while pos < n:
             if text[pos] in " \t":
@@ -610,7 +640,8 @@ def find_all_calls(text: str, callee_name: str) -> list[CallSpan]:
                         break
             i += 1
         if end_pos is None or text[end_pos:].lstrip(" \t").startswith("%"):
-            # Unclosed, or a call of a procedure that an element of the array binds: call cells(i)%update(...).
+            # Unclosed, or a call of a procedure that an element of the array
+            # binds: call cells(i)%update(...).
             continue
         args = split_top_level_args(text[arg_start : end_pos - 1])
         results.append(

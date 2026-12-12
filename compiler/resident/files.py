@@ -1,4 +1,7 @@
-"""Files a preparation or a build reads and writes: their identities, their names, and the records about them."""
+"""
+Files a preparation or a build reads and writes: their identities, their names,
+and the records about them.
+"""
 
 from __future__ import annotations
 
@@ -25,7 +28,10 @@ def identity(path: str | Path) -> Identity:
 
 
 def distinct_name(path: Path) -> str:
-    """A file name for a copy of ``path`` that copies of other files of the same name do not take."""
+    """
+    A file name for a copy of ``path`` that copies of other files of the same
+    name do not take.
+    """
     return (
         hashlib.sha256(str(path).encode()).hexdigest()[:_NAME_DIGITS]
         + "_"
@@ -38,5 +44,6 @@ def write_record(path: Path, value: object) -> None:
     path.write_text(json.dumps(value, indent=2) + "\n")
 
 
-# Hexadecimal digits of a path's digest that tell copies of files of one name apart.
+# Hexadecimal digits of a path's digest that tell copies of files of one name
+# apart.
 _NAME_DIGITS = 12

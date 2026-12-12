@@ -1,4 +1,7 @@
-"""The helpers that the source-to-source passes share: edits of lines, text of a line, and the model of a loop."""
+"""
+The helpers that the source-to-source passes share: edits of lines, text of a
+line, and the model of a loop.
+"""
 
 import pytest
 from fparser.two.utils import walk
@@ -83,7 +86,8 @@ def test_edits_of_one_span_can_be_ordered_by_their_text():
 
 
 def test_edits_that_would_lose_one_another_are_refused():
-    # Two edits of one line, or lines put in among those an edit replaces: the one applied first would be lost.
+    # Two edits of one line, or lines put in among those an edit replaces: the
+    # one applied first would be lost.
     for edits in (
         [Edit(1, 1, ["x\n"]), Edit(1, 1, ["y\n"])],
         [Edit(1, 2, ["x\n"]), Edit(2, 3, ["y\n"])],
@@ -91,6 +95,7 @@ def test_edits_that_would_lose_one_another_are_refused():
     ):
         with pytest.raises(ValueError, match="replace"):
             apply_edits(["a\n", "b\n", "c\n"], edits)
+
     # Before and after the lines an edit replaces is no place among them.
     edits = [
         Edit(2, 2, ["B\n"]),
@@ -126,7 +131,9 @@ def test_statements_that_share_a_line_are_put_on_lines_of_their_own():
         False,
         False,
     ]
-    # A character constant that goes on in the next line holds its semicolons there too.
+
+    # A character constant that goes on in the next line holds its semicolons
+    # there too.
     assert not shares_lines(["  s = 'ab&\n", "  &c;d'\n"])
     assert separate_statements(
         separate_statements(text)
@@ -238,7 +245,9 @@ def test_a_tree_is_shared_until_one_takes_it_for_itself():
     text = "module shared_tree\ncontains\nsubroutine s(a)\nreal :: a\na = 1\nend subroutine\nend module\n"
     shared = parse_fortran(text)
     assert parse_fortran(text) is shared
-    # Whoever takes the tree may change it: the next one to ask gets a tree of its own.
+
+    # Whoever takes the tree may change it: the next one to ask gets a tree of
+    # its own.
     assert take_fortran_tree(text) is shared
     assert parse_fortran(text) is not shared
     assert str(take_fortran_tree(text)) == str(shared)

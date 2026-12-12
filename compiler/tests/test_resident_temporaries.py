@@ -1,4 +1,7 @@
-"""A procedure's temporary arrays get storage the domain lends, instead of an allocation in every call."""
+"""
+A procedure's temporary arrays get storage the domain lends, instead of an
+allocation in every call.
+"""
 
 from fparser.two.Fortran2003 import Allocate_Stmt, Deallocate_Stmt
 from fparser.two.utils import walk
@@ -56,6 +59,7 @@ def test_an_array_allocated_and_deallocated_in_each_call_is_lent_by_the_domain(
     assert result["temporaries"] == [
         {"procedure": "smooth::twice", "name": "old"}
     ]
+
     # A pointer takes what the domain lends; the two statements ask the domain.
     assert "REAL(KIND = 8), POINTER, CONTIGUOUS :: old(:, :, :)" in text
     assert "allocate(old" not in text
@@ -65,7 +69,9 @@ def test_an_array_allocated_and_deallocated_in_each_call_is_lent_by_the_domain(
     assert work.index("call resident_require(fort_device_run(") < work.index(
         "call resident%work_done(old)"
     )
-    # Neither statement is host code that needs the array handed over or released.
+
+    # Neither statement is host code that needs the array handed over or
+    # released.
     assert result["audit"] == []
     assert "resident%release(" not in text
 
@@ -80,7 +86,9 @@ def test_host_code_that_reads_a_lent_array_asks_whether_the_pointer_is_there(
     assert [
         (finding["text"], finding["access"]) for finding in result["audit"]
     ] == [("n = n + 0 * INT(old(1, 1, 1))", "arrays")]
-    # The statement takes the array from the device where it is there: of a pointer, that is ASSOCIATED.
+
+    # The statement takes the array from the device where it is there: of a
+    # pointer, that is ASSOCIATED.
     access = text[
         text.index("fort_host = resident%active") : text.index(
             "n = n + 0 * int(old(1,1,1))"
@@ -95,11 +103,13 @@ def test_an_array_used_in_a_way_a_pointer_would_change_stays_an_allocation(
 ):
     for number, (use, more) in enumerate(
         (
-            # Whether it is allocated is asked, the whole array is written out, it is handed to unknown code.
+            # Whether it is allocated is asked, the whole array is written out,
+            # it is handed to unknown code.
             ("if (allocated(old)) n = n", ""),
             ("print *, old", ""),
             ("call other(old)", ""),
-            # Another array shares its statement and is no temporary of this kind.
+            # Another array shares its statement and is no temporary of this
+            # kind.
             ("", ", line(:)"),
         )
     ):
@@ -135,11 +145,14 @@ def test_each_allocation_needs_its_deallocation_among_the_same_statements():
         return _paired(walk(tree, Allocate_Stmt), walk(tree, Deallocate_Stmt))
 
     pair = "allocate(a(n,n,n))\na = 0\ndeallocate(a)\n"
+
     # One pair, a pair in each branch, and a pair in each run of a loop.
     assert paired(pair)
     assert paired(f"if (n > 1) then\n{pair}else\n{pair}end if\n")
     assert paired(f"do i = 1, n\n{pair}end do\n")
-    # A loop inside the pair may be left; the pair itself may not, nor may its halves stand in two branches.
+
+    # A loop inside the pair may be left; the pair itself may not, nor may its
+    # halves stand in two branches.
     assert paired(
         "allocate(a(n,n,n))\ndo i = 1, n\nif (i > 2) exit\nend do\ndeallocate(a)\n"
     )
@@ -162,7 +175,8 @@ def test_arrays_that_share_statements_through_others_are_lent_together_or_not_at
     from compiler.frontend.source_effects import SourceEffects
     from compiler.scopes.resident_temporaries import _temporaries
 
-    # a shares its ALLOCATE with b, b its DEALLOCATE with c, and c is written out whole: none is lent.
+    # a shares its ALLOCATE with b, b its DEALLOCATE with c, and c is written
+    # out whole: none is lent.
     source = tmp_path / "chain.f90"
     source.write_text("""module chain
 integer :: n

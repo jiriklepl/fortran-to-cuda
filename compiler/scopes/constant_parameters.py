@@ -1,4 +1,5 @@
-"""Carry immutable source constants into an outlined numerical region.
+"""
+Carry immutable source constants into an outlined numerical region.
 
 Initializers retain their Fortran types and expressions. Unsupported scalar
 initializers can instead supply their original Fortran value through a visible,
@@ -41,20 +42,22 @@ from compiler.scopes.numerical import (
     resource_binding,
 )
 
-# How deep the declarations of constants may refer to others, how many an entry takes in, and how many nodes
-# their expressions may have in all.
+# How deep the declarations of constants may refer to others, how many an entry
+# takes in, and how many nodes their expressions may have in all.
 _DEPTH = 16
 _CONSTANTS = 256
 _VISITS = 4096
 
-# The names of the constants an entry declares, and of the places in an expression that the expressions of
-# other constants take.
+# The names of the constants an entry declares, and of the places in an
+# expression that the expressions of other constants take.
 _CONSTANT_PREFIX = "fort_region_constant_"
 _PLACE_PREFIX = "fort_at_call_"
 
 # The intrinsic functions that a constant an entry declares may call.
 _CONVERSIONS = frozenset({"real", "int"})
-# What no initializer may hold, and what one that the calling procedure evaluates may not hold either.
+
+# What no initializer may hold, and what one that the calling procedure
+# evaluates may not hold either.
 _UNBOUNDED = frozenset(
     {"Ac_Implied_Do", "Function_Reference", "Structure_Constructor", "Data_Ref"}
 )
@@ -73,12 +76,17 @@ class ConstantParameters:
     declarations: tuple[str, ...]
     identity: str
     scalar_captures: tuple[Binding, ...] = ()
-    # For a captured constant that the calling procedure cannot name: the expression that has its value there.
+
+    # For a captured constant that the calling procedure cannot name: the
+    # expression that has its value there.
     evaluated: tuple[tuple[str, str], ...] = ()
 
 
 def integer_constant(scope: Scope, value: Base) -> F.Level_2_Expr:
-    """A default INTEGER constant expression of ``scope`` as the literal of its value."""
+    """
+    A default INTEGER constant expression of ``scope`` as the literal of its
+    value.
+    """
     result = scope.constant(value)
     if not fits_integer(result):
         raise CompilationError(
@@ -92,12 +100,17 @@ class _UnsupportedInitializer(CompilationError):
 
 
 def _default_integer(binding: Binding) -> bool:
-    """Whether a constant is a default INTEGER scalar, whose value takes its place."""
+    """
+    Whether a constant is a default INTEGER scalar, whose value takes its place.
+    """
     return not binding.rank and (binding.dtype, binding.kind) == DEFAULT_INTEGER
 
 
 def _surely_intrinsic(analysis: SourceEffects, name: str, scope: Scope) -> bool:
-    """Whether a name means the intrinsic procedure in a scope: nothing else is called so there."""
+    """
+    Whether a name means the intrinsic procedure in a scope: nothing else is
+    called so there.
+    """
     return not (
         analysis._binding(scope, name)
         or analysis._candidates(scope, name)
@@ -108,7 +121,10 @@ def _surely_intrinsic(analysis: SourceEffects, name: str, scope: Scope) -> bool:
 def _parameter_declaration(
     analysis: SourceEffects, binding: Binding
 ) -> tuple[Scope, Base]:
-    """The scope that declares a constant, and the expression it is initialized with."""
+    """
+    The scope that declares a constant, and the expression it is initialized
+    with.
+    """
     scope = binding.declaring_scope
     owner = getattr(scope, "qualified", getattr(scope, "module", None))
     procedure = analysis.numerical_helpers.get(owner)
@@ -117,8 +133,9 @@ def _parameter_declaration(
         if procedure is not None
         else analysis.modules.get(owner)
     )
-    # Only a constant that a module or a procedure declares is outlined: not one of a BLOCK,
-    # and not an ASSOCIATE name for one.
+
+    # Only a constant that a module or a procedure declares is outlined: not one
+    # of a BLOCK, and not an ASSOCIATE name for one.
     if (
         scope is None
         or scope is not declaring
@@ -181,7 +198,10 @@ def _parameter_declaration(
 
 
 class _Checkpoint(NamedTuple):
-    """What an outline holds before it tries a constant, to go back to where the constant cannot be declared."""
+    """
+    What an outline holds before it tries a constant, to go back to where the
+    constant cannot be declared.
+    """
 
     names: dict[str, str]
     ordered: list[tuple[str, str]]
@@ -190,7 +210,9 @@ class _Checkpoint(NamedTuple):
 
 
 class _Outline:
-    """The constants that an entry declares for itself or is given, taken from their original declarations.
+    """
+    The constants that an entry declares for itself or is given, taken from
+    their original declarations.
 
     A constant the entry declares brings the constants its initializer names
     with it. One whose initializer the entry cannot hold is given to the entry
@@ -202,16 +224,21 @@ class _Outline:
         self, analysis: SourceEffects, routine: Routine, occupied: set[str]
     ) -> None:
         self.analysis, self.routine = analysis, routine
+
         # The names taken in the entry, which the constants' names join.
         self.occupied = occupied
-        # The name of each constant the entry declares, by resource, and their declarations in the order
-        # that lets each name what it needs.
+
+        # The name of each constant the entry declares, by resource, and their
+        # declarations in the order that lets each name what it needs.
         self.names: dict[str, str] = {}
         self.ordered: list[tuple[str, str]] = []
+
         # The constants whose declarations are being followed.
         self.active: set[str] = set()
-        # The constants the entry is given; of those, the ones evaluated at the call, each with its expression;
-        # and what the identity of the entry owes to each.
+
+        # The constants the entry is given; of those, the ones evaluated at the
+        # call, each with its expression; and what the identity of the entry
+        # owes to each.
         self.captures: list[Binding] = []
         self.evaluated: list[tuple[str, str]] = []
         self.authority: list[str] = []
@@ -226,7 +253,10 @@ class _Outline:
         )
 
     def restore(self, checkpoint: _Checkpoint) -> None:
-        """Discard what was declared since the checkpoint: no part of a closure outlives a constant it failed for."""
+        """
+        Discard what was declared since the checkpoint: no part of a closure
+        outlives a constant it failed for.
+        """
         self.names.clear()
         self.names.update(checkpoint.names)
         self.ordered[:] = checkpoint.ordered
@@ -236,7 +266,10 @@ class _Outline:
         self.occupied.update(checkpoint.occupied)
 
     def require(self, binding: Binding, depth: int) -> str:
-        """The name of a constant in the entry, which declares it and what its initializer names."""
+        """
+        The name of a constant in the entry, which declares it and what its
+        initializer names.
+        """
         if binding.root in self.active or depth >= _DEPTH:
             raise CompilationError(
                 "inline constant closure is cyclic or exceeds the depth budget"
@@ -303,7 +336,9 @@ class _Outline:
         return name
 
     def at_call(self, binding: Binding, depth: int) -> str:
-        """A scalar constant as an expression of literals and intrinsic functions, of the constant's type.
+        """
+        A scalar constant as an expression of literals and intrinsic functions,
+        of the constant's type.
 
         The calling procedure evaluates it, in Fortran: what it names must
         mean there what it means where the constant is declared.
@@ -342,7 +377,9 @@ class _Outline:
                 raise CompilationError(_OPERANDS)
             if _default_integer(other):
                 return integer_constant(scope, value)
-            # A name of its own for the constant's expression, which takes its place in the text.
+
+            # A name of its own for the constant's expression, which takes its
+            # place in the text.
             place = f"{_PLACE_PREFIX}{len(parts)}_{depth}"
             parts[place] = self.at_call(other, depth + 1)
             return F.Name(place)
@@ -358,7 +395,10 @@ class _Outline:
         return f"{convert}({text}, {binding.kind})"
 
     def capture(self, binding: Binding) -> None:
-        """Give the entry a scalar constant as a value, which the call reads or evaluates."""
+        """
+        Give the entry a scalar constant as a value, which the call reads or
+        evaluates.
+        """
         if (
             binding.rank
             or "parameter" not in binding.attributes
@@ -372,8 +412,9 @@ class _Outline:
                 self.analysis, self.routine, binding.root
             )
         except CompilationError:
-            # The calling procedure does not see it: a constant of a procedure it calls. It can still
-            # evaluate what the constant is declared as.
+            # The calling procedure does not see it: a constant of a procedure
+            # it calls.
+            # It can still evaluate what the constant is declared as.
             self.evaluated.append((binding.root, self.at_call(binding, 0)))
             self.captures.append(binding)
             self.authority.append(
@@ -401,9 +442,13 @@ class _Outline:
         )
 
     def parameters(self) -> ConstantParameters:
-        """What was collected. The identity covers the declarations and the sources they come from."""
-        # Include original dependency files and normalized declarations: configured
-        # initializers can differ even when their original edit target is unchanged.
+        """
+        What was collected. The identity covers the declarations and the sources
+        they come from.
+        """
+        # Include original dependency files and normalized declarations:
+        # configured initializers can differ even when their original edit
+        # target is unchanged.
         authority = "\0".join(
             [
                 *(root + "\0" + text for root, text in self.ordered),
@@ -434,7 +479,8 @@ class _Outline:
         *,
         keywords: bool,
     ) -> object:
-        """A copy of an initializer of ``scope`` with its kinds as literals.
+        """
+        A copy of an initializer of ``scope`` with its kinds as literals.
 
         ``named`` gives what takes the place of a name, and ``refuse`` raises
         for a node, of the kind it is told, that the result may not hold.
@@ -491,7 +537,9 @@ def outline_constants(
     bindings: Iterable[Binding],
     occupied: set[str],
 ) -> ConstantParameters:
-    """Resolve a bounded declaration closure through original lexical imports."""
+    """
+    Resolve a bounded declaration closure through original lexical imports.
+    """
     selected: list[Binding] = []
     for binding in bindings:
         if "parameter" not in binding.attributes:
@@ -517,7 +565,8 @@ def outline_constants(
             outline.require(binding, 0)
         except _UnsupportedInitializer:
             if binding.rank:
-                raise  # An array PARAMETER cannot depend on a runtime dummy.
+                # An array PARAMETER cannot depend on a runtime dummy.
+                raise
             outline.restore(checkpoint)
             outline.capture(binding)
     return outline.parameters()

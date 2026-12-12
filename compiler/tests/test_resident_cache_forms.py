@@ -1,4 +1,7 @@
-"""A nest written for a CPU's cache: its scratch array is read as what defines it, and its strips are joined."""
+"""
+A nest written for a CPU's cache: its scratch array is read as what defines it,
+and its strips are joined.
+"""
 
 import subprocess
 
@@ -61,15 +64,18 @@ def serialized(text):
 
 def test_what_a_parallel_construct_makes_private_reaches_the_loops_it_stands_in_only():
     text = serialized(STRIPS)
-    # The construct's clause speaks for both loops: each name stands in them and nowhere else in the construct.
+
+    # The construct's clause speaks for both loops: each name stands in them and
+    # nowhere else in the construct.
     assert (
         text.count(
             "do bi = 1, n, strip  !$fort private(bi, i, li, line, sq, wide)\n"
         )
         == 2
     )
-    # A name that the construct also uses between its loops keeps its value into them, and a collapse
-    # clause says how many loops the directive spoke of.
+
+    # A name that the construct also uses between its loops keeps its value into
+    # them, and a collapse clause says how many loops the directive spoke of.
     text = serialized(
         STRIPS.replace(
             "!$omp do schedule(runtime)",
@@ -102,7 +108,9 @@ def test_a_scratch_array_is_read_as_what_defines_it_and_the_strips_are_joined():
         },
     ]
     body = text[text.index("integer :: bi") :]
-    # The nests that assigned the arrays are gone, and each read is the expression of its element.
+
+    # The nests that assigned the arrays are gone, and each read is the
+    # expression of its element.
     assert "line(" not in body
     assert "wide(" not in body
     assert (
@@ -117,8 +125,10 @@ def test_a_scratch_array_is_read_as_what_defines_it_and_the_strips_are_joined():
         {"procedure": "tiles::diff", "line": 23, "loops": 1},
     ]
     body = text[text.index("integer :: bi") :]
-    # Nothing names a strip any more: the scalar that did is read by nothing. A step of less than one
-    # runs no strip, which is asked once for the two nests that stand next to each other.
+
+    # Nothing names a strip any more: the scalar that did is read by nothing.
+    # A step of less than one runs no strip, which is asked once for the two
+    # nests that stand next to each other.
     assert "bi" not in body.replace("integer :: bi", "")
     assert "li =" not in body
     assert body.count("if (strip >= 1) then\n") == 1
@@ -127,7 +137,8 @@ def test_a_scratch_array_is_read_as_what_defines_it_and_the_strips_are_joined():
 
 
 def test_a_joined_bound_keeps_the_quotient_it_multiplies():
-    # In Fortran 2*n/2 is (2*n)/2: the joined loop must say 2*(n/2), as the strips did.
+    # In Fortran 2*n/2 is (2*n)/2: the joined loop must say 2*(n/2), as the
+    # strips did.
     source = STRIPS.replace(
         "!$omp do\ndo bi = 1, n, strip\n  do i = bi - 2, min(bi + strip, n) + 1\n",
         "!$omp do\ndo bi = 1, 2*(n/2), strip\n  do i = bi - 2, min(bi + strip, 2*(n/2)) + 1\n",
@@ -193,6 +204,7 @@ def test_strips_stay_where_something_but_the_bounds_names_them_or_their_order_wa
     source, _records = forward_scratch_arrays(
         serialized(STRIPS), ["tiles::diff"]
     )
+
     # A statement that reads the strip's start.
     kept = source.replace(
         "v(i) = v(i) * (u((i+1))", "v(i) = bi * v(i) * (u((i+1))"
@@ -201,6 +213,7 @@ def test_strips_stay_where_something_but_the_bounds_names_them_or_their_order_wa
     assert [
         record["line"] for record in join_strips(kept, ["tiles::diff"])[1]
     ] == [13]
+
     # Loops that no directive spoke of run their strips one after another.
     plain = (
         STRIPS.replace("!$omp do schedule(runtime)\n", "")
@@ -208,6 +221,7 @@ def test_strips_stay_where_something_but_the_bounds_names_them_or_their_order_wa
         .replace("!$omp end do\n", "")
     )
     assert join_strips(serialized(plain), ["tiles::diff"])[1] == []
+
     # A constant step needs no question.
     constant, records = join_strips(
         source.replace(", strip  !$fort", ", 4  !$fort").replace(

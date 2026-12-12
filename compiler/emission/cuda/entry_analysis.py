@@ -1,4 +1,7 @@
-"""What an entry is called and what its plan says of its regions, worked out before any of its code is written."""
+"""
+What an entry is called and what its plan says of its regions, worked out before
+any of its code is written.
+"""
 
 from __future__ import annotations
 
@@ -35,29 +38,36 @@ from compiler.scopes.provenance import Provenance
 
 ENTRY_ABI_VERSION = 3
 
-# The hexadecimal digits of an entry's identity that name its module and its C function.
+# The hexadecimal digits of an entry's identity that name its module and its C
+# function.
 _NAME_DIGITS = 12
-# The hexadecimal digits of the hash that is the key of a queued launch: sixty-four bits.
+
+# The hexadecimal digits of the hash that is the key of a queued launch:
+# sixty-four bits.
 _KEY_DIGITS = 16
 
 # The implementations of a region that the provenance of an entry records.
 _BACKENDS = ("cuda", "generated_cpu")
 
-# CUDA takes this many bytes of the arguments of one launch, and a launch of several regions passes every
-# member's arguments, at most ``_ARGUMENT_BYTES`` each: the members may have as many as leave a quarter free.
+# CUDA takes this many bytes of the arguments of one launch, and a launch of
+# several regions passes every member's arguments, at most ``_ARGUMENT_BYTES``
+# each: the members may have as many as leave a quarter free.
 _LAUNCH_ARGUMENT_BYTES = 4096
 _ARGUMENT_BYTES = 8
 _MERGED_ARGUMENTS = _LAUNCH_ARGUMENT_BYTES * 3 // 4 // _ARGUMENT_BYTES
 
 
-# The parts of a plan that only report on it: its reports, the dependence report of a region and why an
-# index was widened. They do not change what the entry runs.
+# The parts of a plan that only report on it: its reports, the dependence report
+# of a region and why an index was widened.
+# They do not change what the entry runs.
 _REPORTS = frozenset({"reports", "report", "reason"})
 
 
 def _canonical(value: object, root: str) -> str:
-    """A plan, or part of one, as text without its reports and with ``root``, the directory of its source, as one
-    placeholder."""
+    """
+    A plan, or part of one, as text without its reports and with ``root``, the
+    directory of its source, as one placeholder.
+    """
     if is_dataclass(value) and not isinstance(value, type):
         return (
             type(value).__name__
@@ -97,23 +107,28 @@ class EntryIdentity:
     name: str
     c_name: str
     procedure_id: str
-    # The record of each region's implementation, by the region's id and the backend.
+
+    # The record of each region's implementation, by the region's id and the
+    # backend.
     implementations: Mapping[tuple[int, str], str]
     provenance: Provenance
 
     @classmethod
     def of(cls, function: FunctionIR, plan: ExecutionPlan) -> EntryIdentity:
         procedure = f"{function.module.lower()}::{function.name.lower()}"
-        # What the entry is, not where it was compiled nor what its reports say: the same entry has the same
-        # names in a preparation of the same sources anywhere.
+
+        # What the entry is, not where it was compiled nor what its reports say:
+        # the same entry has the same names in a preparation of the same sources
+        # anywhere.
         identity = f"entry-abi:{ENTRY_ABI_VERSION}:{procedure}:{_canonical(plan, str(Path(function.source).parent))}"
         identity += ":dependency-task-graph-v1"
         if function.requires_numerical_environment:
             identity += ":numerical-environment:nearest-nontrapping-v1"
         numerical = sha256(identity.encode()).hexdigest()
         name = "fort_shared_" + numerical[:_NAME_DIGITS]
-        # The trace ids name the source by its file name: like the entry's name, they do not depend on where
-        # it was compiled.
+
+        # The trace ids name the source by its file name: like the entry's name,
+        # they do not depend on where it was compiled.
         provenance = Provenance()
         source = Path(function.source).name
         procedure_id = provenance.add(
@@ -140,7 +155,10 @@ class EntryIdentity:
         )
 
     def graph_key(self, kind: str, regions: Sequence[ParallelRegion]) -> int:
-        """The key under which the runtime keeps the launch of the regions; ``kind`` tells a group from a task."""
+        """
+        The key under which the runtime keeps the launch of the regions;
+        ``kind`` tells a group from a task.
+        """
         members = "-".join(str(region.id) for region in regions)
         return int(
             sha256(f"{self.name}:{kind}:{members}".encode()).hexdigest()[
@@ -157,7 +175,10 @@ class EntryIdentity:
         )
 
     def trace_worker(self, region: ParallelRegion) -> str:
-        """The statement that marks what follows as the region's kernel or its host worker, as ``fort_gpu`` says."""
+        """
+        The statement that marks what follows as the region's kernel or its host
+        worker, as ``fort_gpu`` says.
+        """
         return (
             f'fort_scoped::TracePosition fort_worker_trace(fort_context, "{self.procedure_id}", '
             f'fort_gpu ? "{self.implementations[region.id, "cuda"]}" : '
@@ -165,28 +186,40 @@ class EntryIdentity:
         )
 
     def trace_cpu(self, region: ParallelRegion) -> str:
-        """The statement that marks what follows as the region's host worker after all."""
+        """
+        The statement that marks what follows as the region's host worker after
+        all.
+        """
         return f'fort_worker_trace.implementation("{self.implementations[region.id, "generated_cpu"]}");'
 
 
 @dataclass(frozen=True)
 class EntryAnalysis:
-    """What the emitters of an entry need to know of its parameters and regions."""
+    """
+    What the emitters of an entry need to know of its parameters and regions.
+    """
 
     arrays: tuple[Symbol, ...]
     scalars: tuple[Symbol, ...]
+
     # The locals that host code or a launch reads.
     host_locals: tuple[Symbol, ...]
-    # Per region: its footprints, the scalar inputs a launch must not read early, whether a footprint reads one
-    # of them, and the host locals its host worker takes.
+
+    # Per region: its footprints, the scalar inputs a launch must not read
+    # early, whether a footprint reads one of them, and the host locals its host
+    # worker takes.
     units: Mapping[int, Unit]
     protected: Mapping[int, Set[Symbol]]
     protected_footprints: Mapping[int, bool]
     captures: Mapping[int, tuple[Symbol, ...]]
+
     # The arrays some step of the plan writes.
     written: frozenset[Symbol]
-    # The conditions on the entry's scalars under which every region is independent.
+
+    # The conditions on the entry's scalars under which every region is
+    # independent.
     assumptions: tuple[Expr, ...]
+
     # The runs of adjacent regions that one launch can execute.
     merged_launches: tuple[tuple[ParallelRegion, ...], ...]
 
@@ -248,7 +281,9 @@ def _collect_invariants(
     available: Iterable[Symbol],
     invariants: dict[int, frozenset[Symbol]],
 ) -> set[Symbol]:
-    """Record per region the symbols whose values the host holds when the region starts and the region keeps.
+    """
+    Record per region the symbols whose values the host holds when the region
+    starts and the region keeps.
 
     Returns those that the host holds after the plan.
     """
@@ -262,8 +297,9 @@ def _collect_invariants(
                     else:
                         scoped.discard(assignment.target.symbol)
         elif isinstance(step, ParallelRegion):
-            # The region's own loop variables change in it too, whatever the host gave them before. An array
-            # keeps its extents whatever the region gives its elements.
+            # The region's own loop variables change in it too, whatever the
+            # host gave them before.
+            # An array keeps its extents whatever the region gives its elements.
             written = {
                 symbol
                 for symbol in (
@@ -285,7 +321,9 @@ def _collect_invariants(
 def _captures(
     region: ParallelRegion, host_locals: Iterable[Symbol]
 ) -> tuple[Symbol, ...]:
-    """The host locals that the region's body or the headers of its loops name."""
+    """
+    The host locals that the region's body or the headers of its loops name.
+    """
     used = set(region_symbols(region))
     for loop in region.loops:
         for expression in loop.header_expressions():
@@ -309,7 +347,8 @@ def _launch_groups(
     units: Mapping[int, Unit],
     protected: Mapping[int, Set[Symbol]],
 ) -> list[tuple[ParallelRegion, ...]]:
-    """Runs of adjacent regions that one launch can execute concurrently.
+    """
+    Runs of adjacent regions that one launch can execute concurrently.
 
     Where one member writes an array that another touches, their sections are
     not known to meet: the two ghost layers of opposite faces, say. Sections
@@ -349,7 +388,9 @@ def _launch_groups(
 def _close(
     groups: list[tuple[ParallelRegion, ...]], run: list[ParallelRegion]
 ) -> None:
-    """End a run of adjacent regions: it is a group where it has more than one."""
+    """
+    End a run of adjacent regions: it is a group where it has more than one.
+    """
     if len(run) > 1:
         groups.append(tuple(run))
     run.clear()
@@ -372,7 +413,10 @@ def _arrays_written(unit: Unit) -> set[Symbol]:
 
 
 def _independent(first: Unit, second: Unit) -> bool:
-    """Whether one launch may run both regions: nothing says that one touches what the other writes."""
+    """
+    Whether one launch may run both regions: nothing says that one touches what
+    the other writes.
+    """
     if (
         region_schedule(first.region).cuda_threads
         != region_schedule(second.region).cuda_threads
@@ -384,6 +428,7 @@ def _independent(first: Unit, second: Unit) -> bool:
     ) | (_arrays_written(second) & _arrays_read(first))
     if not shared:
         return True
+
     # Both members run, so each of their loops has an iteration.
     running = [
         (loop.lower, loop.upper)
@@ -395,8 +440,10 @@ def _independent(first: Unit, second: Unit) -> bool:
         for theirs in second.footprints:
             if mine.symbol is not theirs.symbol or mine.symbol not in shared:
                 continue
-            # An access under a condition has its section as an upper bound, which serves here:
-            # sections that do not meet as bounds do not meet as accessed either.
+
+            # An access under a condition has its section as an upper bound,
+            # which serves here: sections that do not meet as bounds do not meet
+            # as accessed either.
             if (
                 mine.full_read
                 or mine.full_write

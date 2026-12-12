@@ -19,7 +19,8 @@ def region_schedule(region: ParallelRegion) -> RegionSchedule:
 
 def checked_product(name: str, factors: tuple[str, ...]) -> list[str]:
     """Check products before any launch or flattened iteration count narrows."""
-    # Test zero factors first: an empty domain must not overflow due to other axes.
+    # Test zero factors first: an empty domain must not overflow due to other
+    # axes.
     active = " && ".join(f"({factor}) != 0" for factor in factors) or "true"
     lines = [
         f"std::size_t {name} = 0;",

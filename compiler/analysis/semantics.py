@@ -1,4 +1,6 @@
-"""Source validity and definite definitions, run before choosing execution policy."""
+"""
+Source validity and definite definitions, run before choosing execution policy.
+"""
 
 from __future__ import annotations
 

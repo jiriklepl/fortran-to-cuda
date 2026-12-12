@@ -179,7 +179,9 @@ def test_unsafe_intermediates_cannot_be_hidden_by_parent_expressions(
 
 
 def _evaluate(expression, values):
-    """Independent exact evaluator; validate every source arithmetic intermediate."""
+    """
+    Independent exact evaluator; validate every source arithmetic intermediate.
+    """
     if isinstance(expression, Literal):
         result = int(expression.value)
     elif isinstance(expression, Reference):
@@ -286,7 +288,9 @@ def test_bounded_runtime_headers_provide_only_proven_snapshot_ranges():
         upper=intrinsic("min", Reference(N), integer(INTEGER_MAX - 1))
     )
     assert iterator_range(item.loops[0]) == IntegerRange(2, INTEGER_MAX - 1)
-    # n+1 need not be representable for arbitrary n; its snapshot has only type facts.
+
+    # n+1 need not be representable for arbitrary n; its snapshot has only type
+    # facts.
     assert iterator_range(region().loops[0]) == IntegerRange(2, INTEGER_MAX)
     item = region(
         lower=intrinsic("max", Reference(N), integer(3)),

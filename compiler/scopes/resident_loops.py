@@ -1,4 +1,6 @@
-"""What a loop is to the export: a nest that may become an entry, or a loop the host runs.
+"""
+What a loop is to the export: a nest that may become an entry, or a loop the
+host runs.
 
 The host runs a loop around nests, around calls that come to entries, and
 from part to part of an array; a loop over the elements of arrays is a nest,
@@ -45,7 +47,9 @@ _HOST_DIRECTIVE = ["!$fort", "host"]
 
 
 def _carries(loop: Base) -> bool:
-    """Whether the iterations of a loop may depend on each other through an array its body assigns.
+    """
+    Whether the iterations of a loop may depend on each other through an array
+    its body assigns.
 
     A cheap reading of the subscripts, to decide which loops are worth trying
     as loops the host runs around a nest; the dependence analysis has the say
@@ -119,7 +123,9 @@ def _carries(loop: Base) -> bool:
 def around_nests(
     facts: ExportFacts, loop: Base, conditional: bool = False
 ) -> bool:
-    """Whether a loop may be one that the host runs around nests, and not the outer loop of a nest.
+    """
+    Whether a loop may be one that the host runs around nests, and not the outer
+    loop of a nest.
 
     Either its body is more than one nest (a loop nest beside other statements
     or nests), or its body is one nest and its iterations may depend on each
@@ -152,7 +158,10 @@ def _around_nests(loop: Base, conditional: bool) -> bool:
 
 
 def host_stated(loop: Base) -> bool:
-    """Whether the body of a loop says of itself that it is host code: ``!$fort host`` among its own statements."""
+    """
+    Whether the body of a loop says of itself that it is host code:
+    ``!$fort host`` among its own statements.
+    """
     return any(
         kind_of(item) == "Comment" and str(item).split() == _HOST_DIRECTIVE
         for item in children_of(loop)
@@ -162,7 +171,8 @@ def host_stated(loop: Base) -> bool:
 def runs_condition(
     analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
 ) -> str | None:
-    """A condition under which any of the given counted loops runs at all, or None.
+    """
+    A condition under which any of the given counted loops runs at all, or None.
 
     Each loop has no stated step. The condition is asked before the first of
     them: a later loop's bounds can only have changed where an earlier loop
@@ -181,7 +191,9 @@ def runs_condition(
             return None
         for bound in bounds:
             inquired = inquired_arguments(bound)
-            # The list of a table's element that is asked for its size: no value of an array is read for that.
+
+            # The list of a table's element that is asked for its size: no value
+            # of an array is read for that.
             inquired |= {
                 id(reference.items[0].items[0])
                 for reference in walk(bound, Data_Ref)
@@ -200,8 +212,10 @@ def runs_condition(
                     and id(name) not in inquired
                 ):
                     return None
-            # Nor are bounds that read an array component of an object, nor ones that call a procedure of the
-            # sources, which asking would call once more.
+
+            # Nor are bounds that read an array component of an object, nor ones
+            # that call a procedure of the sources, which asking would call once
+            # more.
             if any(
                 kind_of(item) == "Function_Reference"
                 or kind_of(item) == "Part_Ref"
@@ -217,7 +231,8 @@ def runs_condition(
                         analysis, routine.scope, reference
                     )
                 except CompilationError:
-                    # What it is is not known: an element of a component is one of an array.
+                    # What it is is not known: an element of a component is one
+                    # of an array.
                     if kind_of(reference.items[-1]) == "Part_Ref":
                         return None
                     continue
@@ -232,7 +247,9 @@ def runs_condition(
 
 
 def _table(binding: Binding, dimension: int) -> bool:
-    """Whether a dimension of an array has an extent that is a constant of the program.
+    """
+    Whether a dimension of an array has an extent that is a constant of the
+    program.
 
     Such an array is a table, of coefficients or of the directions, and a
     loop through it runs as often as the program says, not as the problem is
@@ -253,7 +270,9 @@ def _table(binding: Binding, dimension: int) -> bool:
 
 
 def over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
-    """Whether a loop works on the elements of arrays: its variable is a subscript of one somewhere in it.
+    """
+    Whether a loop works on the elements of arrays: its variable is a subscript
+    of one somewhere in it.
 
     A loop that is none, such as one over the three directions that calls a
     procedure for each, is a loop the host runs around what it calls. So is
@@ -300,7 +319,9 @@ def _over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
 
 
 def _bound_object(reference: Base) -> bool:
-    """Whether a reference names the object whose bound procedure a call calls, and nothing else of it.
+    """
+    Whether a reference names the object whose bound procedure a call calls, and
+    nothing else of it.
 
     ``frames(i)`` does in ``call frames(i) % save(u)`` and in
     ``call frames(i) % output % save(u)``.
@@ -315,7 +336,9 @@ def _bound_object(reference: Base) -> bool:
 
 
 def over_parts(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
-    """Whether a loop goes from part to part of an array that the program hands on part by part.
+    """
+    Whether a loop goes from part to part of an array that the program hands on
+    part by part.
 
     ``do s = 1, count`` around ``call advance(tracer(:, :, s))`` does, and so
     does one around nests that name ``tracer(i, j, s)`` and no other element
@@ -391,11 +414,14 @@ def holds_entries(
     launching: Collection[str],
     nests: bool,
 ) -> bool:
-    """Whether a loop is one that the host runs while entries run in it, so that its statements are looked at.
+    """
+    Whether a loop is one that the host runs while entries run in it, so that
+    its statements are looked at.
 
     Such a loop works on no points, and a call in it comes to an entry (see
-    ``launching_procedures``). With ``nests``, in a selected procedure, the nests of the
-    loop are entries themselves (see ``around_nests``). Any other loop is one
+    ``launching_procedures``). With ``nests``, in a selected procedure, the
+    nests of the loop are entries themselves (see ``around_nests``). Any other
+    loop is one
     piece of host code: it gets its arrays once, around all its iterations,
     and no statement in it, or in what it calls, asks again.
     """
@@ -413,7 +439,10 @@ def holds_entries(
 
 
 def parts_of_nests(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
-    """Whether a loop goes from part to part of an array (see ``over_parts``) around loops."""
+    """
+    Whether a loop goes from part to part of an array (see ``over_parts``)
+    around loops.
+    """
     return over_parts(facts, routine, loop) and any(
         kind_of(item) == DO_CONSTRUCT for item in walk(loop) if item is not loop
     )

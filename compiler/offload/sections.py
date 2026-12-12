@@ -20,9 +20,12 @@ def _divides(expression: Expr) -> bool:
 
 
 def _differences(ranges: Iterable[tuple[Expr, Expr]]) -> list[Affine] | None:
-    """``upper - lower`` for each range ``(lower, upper)``; None where a bound is not affine.
+    """
+    ``upper - lower`` for each range ``(lower, upper)``; None where a bound is
+    not affine.
 
-    A bound that divides is not taken as affine, even where it divides two constants.
+    A bound that divides is not taken as affine, even where it divides two
+    constants.
     """
     result: list[Affine] = []
     for lower, upper in ranges:
@@ -36,7 +39,9 @@ def _differences(ranges: Iterable[tuple[Expr, Expr]]) -> list[Affine] | None:
 def must_overlap(
     first: Box, second: Box, nonempty: Iterable[tuple[Expr, Expr]] = ()
 ) -> bool:
-    """Whether the boxes ``first`` and ``second`` of one array share an element whatever their bounds are.
+    """
+    Whether the boxes ``first`` and ``second`` of one array share an element
+    whatever their bounds are.
 
     ``nonempty`` lists ``(lower, upper)`` ranges known to hold a value, as the
     loops of a nest that runs do; they are what relates the symbols in the
@@ -44,7 +49,9 @@ def must_overlap(
     decided because a bound is not an affine integer expression.
     """
     facts = _differences(nonempty)
-    # Two boxes share an element where, along each dimension, each starts before the other ends.
+
+    # Two boxes share an element where, along each dimension, each starts before
+    # the other ends.
     wanted = _differences(
         pair
         for dimension in range(len(first.lower))

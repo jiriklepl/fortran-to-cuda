@@ -1,4 +1,6 @@
-"""Host code that cannot run on the device takes the arrays it touches from the domain, and nothing else.
+"""
+Host code that cannot run on the device takes the arrays it touches from the
+domain, and nothing else.
 
 Every value comes back, and every buffer is let go, only where what the code
 reaches is not known. An entry whose statements run on the host after all
@@ -71,7 +73,9 @@ end module
 def objects(tmp_path_factory):
     directory = tmp_path_factory.mktemp("objects")
     (directory / "objects.f90").write_text(OBJECTS)
-    # The function is called where it stands, as host code: what it changes is the statement's.
+
+    # The function is called where it stands, as host code: what it changes is
+    # the statement's.
     prepared = prepare(
         ResidentProject(
             (directory / "objects.f90",),
@@ -85,7 +89,10 @@ def objects(tmp_path_factory):
 
 
 def before(text, statement):
-    """The block of access that stands before a statement: from the last question of the domain before it."""
+    """
+    The block of access that stands before a statement: from the last question
+    of the domain before it.
+    """
     end = text.index(statement)
     return text[text.rindex("fort_host = resident%active", 0, end) : end]
 
@@ -109,7 +116,9 @@ def test_an_entry_whose_statements_run_on_the_host_gives_them_its_arrays(
     objects,
 ):
     _prepared, text = objects
-    # Where the device does not run the nests, they take what they would take as host code.
+
+    # Where the device does not run the nests, they take what they would take as
+    # host code.
     nests = text.index("    do i = 1, size(marks)")
     fallback = text[
         text.rindex("call resident_require(fort_device_run(", 0, nests) : nests
@@ -124,6 +133,7 @@ def test_an_entry_whose_statements_run_on_the_host_gives_them_its_arrays(
     )
     fields = text[: text.index("      pts(i)%x = pts(i)%x + pts(i)%w")]
     fields = fields[fields.rindex("call resident_require(fort_device_run(") :]
+
     # The field the nest changes comes back into the elements and is forgotten.
     assert "call resident%host_objects(.true., c_loc(pts), &" in fields
 
@@ -164,6 +174,7 @@ def test_a_field_or_an_array_of_derived_type_that_changes_has_its_copies_forgott
             "int(size(pts,kind=c_size_t)*(storage_size(pts)/8),c_size_t))"
             in access
         )
+
         # Where the elements do not stand one after the other, every copy goes.
         assert "call resident%host_objects(.true.)\n" in access
 
@@ -227,8 +238,10 @@ def test_a_field_is_named_as_the_procedure_names_its_array(tmp_path):
         fortran=required_fortran(),
     )
     text = (tmp_path / "prepared/sources/mover.f90").read_text()
-    # The entry writes through index values: where they repeat, its statements run on the host, and read the
-    # field under the name the USE gives the array in this procedure.
+
+    # The entry writes through index values: where they repeat, its statements
+    # run on the host, and read the field under the name the USE gives the array
+    # in this procedure.
     fallback = text[
         text.index("call resident_require(fort_device_run(") : text.index(
             "    do i = 1, size(p)"

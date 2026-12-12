@@ -45,6 +45,7 @@ class _RuntimeFile(NamedTuple):
     """A file of the runtime package that a consumer gets."""
 
     name: str
+
     # Whether the numerical build contract opens the published file.
     contract: bool = False
 
@@ -62,8 +63,9 @@ _RUNTIME_FILES = {
     "fort_scoped_memory.f90": _RuntimeFile("scoped_memory.f90"),
 }
 
-# The most rectangles of one section and the most intersections of two that the runtime works out exactly:
-# ``rectangle_limit`` and ``intersection_limit`` of ``scoped_regions.hpp``.
+# The most rectangles of one section and the most intersections of two that the
+# runtime works out exactly: ``rectangle_limit`` and ``intersection_limit`` of
+# ``scoped_regions.hpp``.
 _RECTANGLE_LIMIT = 128
 _INTERSECTION_LIMIT = 8192
 
@@ -73,7 +75,9 @@ def _runtime_file(name: str) -> str:
 
 
 def read_common_header() -> str:
-    """Keep a single distributable support header with separately maintained units."""
+    """
+    Keep a single distributable support header with separately maintained units.
+    """
     base = (
         files(__spec__.parent)
         .joinpath("templates")
@@ -93,15 +97,20 @@ def read_common_header() -> str:
 
 
 def read_scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
-    """Publish the common compiled runtime independently of numerical entries: its files by name, and its
-    manifest, each the caller's own copy."""
+    """
+    Publish the common compiled runtime independently of numerical entries: its
+    files by name, and its manifest, each the caller's own copy.
+    """
     outputs, manifest = _scoped_runtime()
     return dict(outputs), deepcopy(manifest)
 
 
 @cache
 def _scoped_runtime() -> tuple[dict[str, str], RuntimeManifest]:
-    """The runtime's files and manifest, read and hashed once in a process: every entry carries them."""
+    """
+    The runtime's files and manifest, read and hashed once in a process: every
+    entry carries them.
+    """
     outputs = {
         published: (numerical_source_prologue() if file.contract else "")
         + _runtime_file(file.name)

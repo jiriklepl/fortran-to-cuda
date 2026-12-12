@@ -1,4 +1,6 @@
-"""Residency directives become calls on the domain; malformed ones are refused."""
+"""
+Residency directives become calls on the domain; malformed ones are refused.
+"""
 
 import pytest
 
@@ -50,6 +52,7 @@ def test_enter_starts_an_epoch_once_under_its_condition():
         "  if (.not. resident%active) then\n    call resident%begin_epoch(int(0, c_int), int(1024, c_size_t))\n"
         in unconditional
     )
+
     # Without a budget the domain takes what the device has free.
     assert (
         "    call resident%begin_epoch(int(0, c_int))\n"
@@ -82,7 +85,9 @@ def test_leave_close_and_publish_act_on_the_whole_domain():
         "if (resident%active) call resident%end_epoch()"
         in expand("!$fort leave")[0]
     )
-    # Closing is unconditional: it is also valid when the domain was never entered.
+
+    # Closing is unconditional: it is also valid when the domain was never
+    # entered.
     assert "  call resident%close()\n" in expand("!$fort close")[0]
     assert (
         "if (resident%active) call resident%publish()"
@@ -96,7 +101,9 @@ def test_leave_close_and_publish_act_on_the_whole_domain():
 
 def test_a_stay_is_for_a_part_of_the_computation_and_stands_inside_a_longer_one():
     block, records = expand("    !$fort stay if(solvable()) device(gpu)")
-    # Whether anything begins is the domain's to decide: it counts the stays that are open.
+
+    # Whether anything begins is the domain's to decide: it counts the stays
+    # that are open.
     assert block == (
         "    block\n"
         "      use, intrinsic :: iso_c_binding\n"

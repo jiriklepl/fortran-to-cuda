@@ -1,4 +1,6 @@
-"""Public build semantics shared by generated numerical code and those who build it.
+"""
+Public build semantics shared by generated numerical code and those who build
+it.
 
 This is a build requirement, not a numerical equivalence or IEEE-observer
 proof. NVCC does not expose all of these options through preprocessor macros;

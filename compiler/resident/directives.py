@@ -1,4 +1,6 @@
-"""Residency directives: comment lines that place the domain's epoch and its host access.
+"""
+Residency directives: comment lines that place the domain's epoch and its host
+access.
 
 Compiled entries keep array values on the device. The directives say what the
 compiler cannot decide from the loop nests alone: where the application starts
@@ -15,7 +17,8 @@ them. They are comments, so the same source builds natively unchanged.
     !$fort release(<array>[, <array>...])
     !$fort active(<logical variable>)
     !$fort host
-    !$fort reduction(<operator>: <scalar>[, <scalar>...]) [private(<scalar>[, <scalar>...])]
+    !$fort reduction(<operator>: <scalar>[, <scalar>...]) [private(<scalar>[,
+    <scalar>...])]
 
 ``enter`` starts keeping values on the device unless that is already the case;
 without ``budget`` the domain may use what the device has free at that point.
@@ -28,16 +31,18 @@ state and must run before the bound arrays are deallocated at program end.
 ``publish`` brings every value back to the host and forgets the device copies:
 put it before host code whose accesses are not known. ``observe`` brings back
 only the named arrays and keeps their device copies, for host code that reads
-them. One field of an array of derived type is named ``objects(:)%field``. ``release`` retires a temporary's device copy without bringing it back,
-before the temporary is deallocated. ``active`` sets a logical variable to
+them. One field of an array of derived type is named ``objects(:)%field``.
+``release`` retires a temporary's device copy without bringing it back, before
+the temporary is deallocated. ``active`` sets a logical variable to
 whether values are on the device now, for source that does something else in
 that case. Every other directive except ``enter``, ``stay`` and ``close`` does
 nothing while values are not on the device.
 
 The last two generate no code. ``host`` among the statements of a loop says the
 loop is host code that takes care of its own access, so it is neither compiled,
-nor looked into for nests, nor reported. ``reduction`` before a nest says the named scalars only accumulate
-there and the order of their terms is free (see ``compiler.resident.reductions``).
+nor looked into for nests, nor reported. ``reduction`` before a nest says the
+named scalars only accumulate there and the order of their terms is free (see
+``compiler.resident.reductions``).
 """
 
 from __future__ import annotations
@@ -67,12 +72,16 @@ _CLAUSES: dict[str, set[str]] = {
     "active": set(),
 }
 _ARGUMENTS = {"observe", "release", "active"}
+
 # Every directive by its name.
 DIRECTIVES = frozenset({*_CLAUSES, "host", "reduction"})
 
 
 class DirectiveRecord(TypedDict):
-    """A residency directive that ``expand_directives`` found: its line, name, arrays and clauses."""
+    """
+    A residency directive that ``expand_directives`` found: its line, name,
+    arrays and clauses.
+    """
 
     line: int
     directive: str
@@ -83,7 +92,10 @@ class DirectiveRecord(TypedDict):
 def _clauses(
     text: str, line: int
 ) -> tuple[str, list[str], dict[str, str | None]]:
-    """Split ``name(args) clause(value) ...`` into the name, its arguments and its clauses."""
+    """
+    Split ``name(args) clause(value) ...`` into the name, its arguments and its
+    clauses.
+    """
     words: list[tuple[str, str | None]] = []
     position = 0
     while position < len(text):
@@ -244,7 +256,8 @@ def _generate(
 def expand_directives(
     text: str, *, origin: str = "source"
 ) -> tuple[str, list[DirectiveRecord]]:
-    """Replace every residency directive in ``text`` by the code it stands for.
+    """
+    Replace every residency directive in ``text`` by the code it stands for.
 
     ``origin`` labels the bindings an ``observe`` makes, for the runtime's
     diagnostics. Returns the new text and one record per directive.
@@ -289,14 +302,17 @@ def expand_directives(
     return "".join(output), records
 
 
-# The directives that open a stay: ``enter`` leaves it open when its procedure returns.
+# The directives that open a stay: ``enter`` leaves it open when its procedure
+# returns.
 _OPENING = re.compile(
     r"^[ \t]*!\$fort[ \t]+(enter|stay)\b", re.IGNORECASE | re.MULTILINE
 )
 
 
 def stay_holders(texts: Iterable[str]) -> Stays:
-    """The procedures of ``texts`` that hold a directive opening a stay, by qualified name.
+    """
+    The procedures of ``texts`` that hold a directive opening a stay, by
+    qualified name.
 
     A directive belongs to the innermost procedure (or main program) around
     it; one outside every procedure belongs to none.

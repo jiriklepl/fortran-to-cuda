@@ -41,7 +41,10 @@ def group_kernel_name(regions: Sequence[ParallelRegion]) -> str:
 def _point_body(
     region: ParallelRegion, depth: int, *, device: bool
 ) -> list[str]:
-    """One iteration of the region: its loop variables from their ordinals, its private scalars, its body."""
+    """
+    One iteration of the region: its loop variables from their ordinals, its
+    private scalars, its body.
+    """
     lines = indent(mapped_coordinates(region), depth)
     lines.extend(
         indent(
@@ -61,13 +64,17 @@ def _point_body(
 
 
 def _ordinals(region: ParallelRegion, flat: str) -> list[str]:
-    """Take the ordinal of each loop from the point number in ``flat``, the fastest loop first."""
+    """
+    Take the ordinal of each loop from the point number in ``flat``, the fastest
+    loop first.
+    """
     axis_order = region_schedule(region).axis_order
     lines: list[str] = []
     for position, axis in enumerate(axis_order):
         if position + 1 == len(axis_order):
             # The checked product and point < total prove that the remaining
-            # quotient is already below this final extent. Its modulo is the
+            # quotient is already below this final extent.
+            # Its modulo is the
             # identity, and the subsequent division would be unused.
             lines.append(f"const std::size_t {ordinal_name(axis)} = {flat};")
             continue
@@ -82,7 +89,8 @@ def _kernel_body(region: ParallelRegion) -> list[str]:
     return [*_THREAD_POINT, *_point_loop(region)]
 
 
-# The declarations that open a kernel: how far apart the points of one thread are, and its first point.
+# The declarations that open a kernel: how far apart the points of one thread
+# are, and its first point.
 _THREAD_POINT = (
     "    const std::size_t fort_internal_grid_stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;",
     "    std::size_t fort_internal_point = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
@@ -90,7 +98,10 @@ _THREAD_POINT = (
 
 
 def _point_loop(region: ParallelRegion) -> list[str]:
-    """The loop in which a thread runs every point of the region that is its own, from ``fort_internal_point``."""
+    """
+    The loop in which a thread runs every point of the region that is its own,
+    from ``fort_internal_point``.
+    """
     return [
         "    while (fort_internal_point < fort_internal_total) {",
         "        std::size_t fort_internal_index = fort_internal_point;",
@@ -102,23 +113,32 @@ def _point_loop(region: ParallelRegion) -> list[str]:
     ]
 
 
-# The largest number of blocks a launch has: blocks beyond it take more points each.
+# The largest number of blocks a launch has: blocks beyond it take more points
+# each.
 MAX_GRID_BLOCKS = 65535
 
 
 def needed_blocks(points: str, threads: str | int) -> str:
-    """The blocks of ``threads`` threads that give every one of ``points`` points a thread, as a C++ expression."""
+    """
+    The blocks of ``threads`` threads that give every one of ``points`` points a
+    thread, as a C++ expression.
+    """
     return f"({points} - 1) / {threads} + 1"
 
 
 def grid_blocks(blocks: str) -> str:
-    """The blocks of a launch that needs ``blocks``, at most ``MAX_GRID_BLOCKS``, as a C++ expression."""
+    """
+    The blocks of a launch that needs ``blocks``, at most ``MAX_GRID_BLOCKS``,
+    as a C++ expression.
+    """
     return f"{blocks} > {MAX_GRID_BLOCKS} ? {MAX_GRID_BLOCKS} : {blocks}"
 
 
 def _work_parameters(region: ParallelRegion) -> Iterator[tuple[str, str]]:
-    """``(C++ type, name)`` of what follows the arrays and scalars of a kernel: each loop's lower bound,
-    stride and extent, and the number of points."""
+    """
+    ``(C++ type, name)`` of what follows the arrays and scalars of a kernel:
+    each loop's lower bound, stride and extent, and the number of points.
+    """
     for axis in range(len(region.loops)):
         yield "int", lower_name(axis)
         yield "int", stride_name(axis)
@@ -131,6 +151,7 @@ class KernelArgument(NamedTuple):
 
     ctype: str
     value: str
+
     # The symbol whose device pointer the value is, or None.
     array: Symbol | None
 
@@ -192,7 +213,9 @@ def generate_kernel(region: ParallelRegion) -> list[str]:
 
 
 def generate_group_kernel(regions: Sequence[ParallelRegion]) -> list[str]:
-    """One kernel that runs several regions, for regions that do not depend on each other.
+    """
+    One kernel that runs several regions, for regions that do not depend on each
+    other.
 
     Every thread takes its share of the points of each member in turn, so the
     members interleave across threads exactly as independent launches could.
@@ -213,7 +236,9 @@ def generate_group_kernel(regions: Sequence[ParallelRegion]) -> list[str]:
                 ],
             )
         )
-        # The region's point loop: the parameters stand for the declarations that open a kernel.
+
+        # The region's point loop: the parameters stand for the declarations
+        # that open a kernel.
         lines.extend(_point_loop(region))
         lines.extend(["}", ""])
         names: list[str] = []
@@ -244,8 +269,10 @@ def generate_group_kernel(regions: Sequence[ParallelRegion]) -> list[str]:
 def generate_launch(
     region: ParallelRegion, *, stream: str, error_check: str, launch_record: str
 ) -> list[str]:
-    """Launch the region's kernel on ``stream`` for the ``fort_internal_total`` points its bounds count; then
-    ``error_check`` and ``launch_record``."""
+    """
+    Launch the region's kernel on ``stream`` for the ``fort_internal_total``
+    points its bounds count; then ``error_check`` and ``launch_record``.
+    """
     schedule = region_schedule(region)
     blocks = needed_blocks("fort_internal_total", "fort_internal_threads")
     arguments = [argument.value for argument in kernel_arguments(region)]
@@ -276,7 +303,10 @@ def generate_launch(
 def generate_cpu_worker(
     region: ParallelRegion, signature: str, name: str
 ) -> list[str]:
-    """The host worker of a region: thread ``tid`` of a team of ``team`` runs its share of the points."""
+    """
+    The host worker of a region: thread ``tid`` of a team of ``team`` runs its
+    share of the points.
+    """
     bound_params = ", ".join(
         f"int {lower_name(a)}, int {stride_name(a)}, std::size_t {extent_name(a)}"
         for a in range(len(region.loops))

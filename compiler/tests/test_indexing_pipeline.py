@@ -1,4 +1,6 @@
-"""Addressing policy is independent of fusion and safe for legacy stage callers."""
+"""
+Addressing policy is independent of fusion and safe for legacy stage callers.
+"""
 
 import subprocess
 import sys

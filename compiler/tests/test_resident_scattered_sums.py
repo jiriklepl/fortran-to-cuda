@@ -1,4 +1,7 @@
-"""A nest that sums into elements that its own values choose sums into a copy of the arrays for each of many slots."""
+"""
+A nest that sums into elements that its own values choose sums into a copy of
+the arrays for each of many slots.
+"""
 
 import subprocess
 
@@ -11,7 +14,8 @@ from compiler.tests.resident_application_support import (
     required_fortran,
 )
 
-# The stresses of the wall model, each point's added to the level of the profile that the point stands at.
+# The stresses of the wall model, each point's added to the level of the profile
+# that the point stands at.
 STRESS = """module params
 implicit none
 integer, parameter :: knd = 8
@@ -67,7 +71,8 @@ end subroutine
 end module
 """
 
-# A histogram of cells, and a sum of weights by cell, into dummy arrays, each in an order a directive leaves free.
+# A histogram of cells, and a sum of weights by cell, into dummy arrays, each in
+# an order a directive leaves free.
 HISTOGRAM = """module counts
 implicit none
 integer, allocatable :: cell(:)
@@ -143,12 +148,16 @@ def test_a_sum_that_a_value_of_the_nest_chooses_the_element_of_goes_into_a_copy_
             "arrays": ["current_profiles%uwsgs"],
         },
     ]
-    # The copies have the type of the component, which the procedure names as the type's module does.
+
+    # The copies have the type of the component, which the procedure names as
+    # the type's module does.
     assert (
         "  REAL(KIND = knd), allocatable, save :: fort_sct1_p1(:, :)\n" in text
     )
-    # The nest runs as it is where it has no iterations, or the array is not allocated or has more elements than
-    # the copies take; its bounds are asked for only where it is allocated.
+
+    # The nest runs as it is where it has no iterations, or the array is not
+    # allocated or has more elements than the copies take; its bounds are asked
+    # for only where it is allocated.
     assert (
         "fort_sct1_on = fort_sct1_wide > 0 .and. fort_sct1_wide <= huge(fort_sct1_total)\n"
         "if (fort_sct1_on) fort_sct1_on = allocated(current_profiles%uwsgs)\n"
@@ -156,7 +165,9 @@ def test_a_sum_that_a_value_of_the_nest_chooses_the_element_of_goes_into_a_copy_
         "if (fort_sct1_on) then\n"
     ) in text
     assert "else\ndo l = 1, size(lower)\n  k = lower(l)%zk\n" in text
-    # Each slot takes every 256th point and sums into its copy, at the level the point chooses.
+
+    # Each slot takes every 256th point and sums into its copy, at the level the
+    # point chooses.
     assert (
         "  do fort_sct1_slot = 1, fort_sct1_used\n"
         "    do fort_sct1_t = fort_sct1_slot, fort_sct1_total, 256\n"
@@ -165,6 +176,7 @@ def test_a_sum_that_a_value_of_the_nest_chooses_the_element_of_goes_into_a_copy_
         "  fort_sct1_p1(fort_sct1_v_k-1, fort_sct1_slot) = fort_sct1_p1(fort_sct1_v_k-1, fort_sct1_slot) "
         "+ lower(fort_sct1_v_l)%fluxp * dz(fort_sct1_v_k)\n"
     ) in text
+
     # Then each level is the sum of the copies, slot after slot.
     assert (
         "    do fort_sct1_slot = 1, fort_sct1_used\n      current_profiles%uwsgs(fort_sct1_e) = "
@@ -176,7 +188,8 @@ def test_a_sum_that_a_value_of_the_nest_chooses_the_element_of_goes_into_a_copy_
     fortran_compiler() is None, reason="GNU Fortran is required"
 )
 def test_the_sums_into_copies_give_what_the_loops_give(tmp_path):
-    # Every term is a multiple of a quarter, so that every order of the sums gives the same values.
+    # Every term is a multiple of a quarter, so that every order of the sums
+    # gives the same values.
     outputs = []
     for name, text in (
         ("original", STRESS),
@@ -215,7 +228,8 @@ def test_the_sums_into_copies_give_what_the_loops_give(tmp_path):
     assert outputs[0].split()[1] == "3.94750000000000000E+02"
 
 
-# A histogram over two loops, one of them counting down, whose loop variables are read after the nest.
+# A histogram over two loops, one of them counting down, whose loop variables
+# are read after the nest.
 GRID = """module cells
 implicit none
 integer, allocatable :: map(:, :), hist(:)
@@ -290,9 +304,11 @@ def test_a_directive_leaves_the_order_of_a_histogram_and_of_a_sum_of_reals_free(
         "fort_sct2_p1(cell(fort_sct2_v_i), fort_sct2_slot) = fort_sct2_p1(cell(fort_sct2_v_i), fort_sct2_slot)"
         " + weights(fort_sct2_v_i)\n" in text
     )
+
     # A dummy array is there: only its size is asked for.
     assert "size(hist) <= 4096" in text
     assert "allocated(hist)" not in text
+
     # The directives have done their work.
     assert "!$fort reduction" not in text
 
@@ -302,7 +318,9 @@ def test_a_sum_in_an_order_nothing_leaves_free_stays_as_it_is():
         STRESS,
         [],
     )
-    # Not even a histogram's: sums in parts may overflow where the sums in order do not.
+
+    # Not even a histogram's: sums in parts may overflow where the sums in order
+    # do not.
     assert lower_scattered_sums(COUNTS, ["counts::histogram"]) == (COUNTS, [])
     unordered = lower_scattered_sums(
         COUNTS, ["counts::histogram"], unordered=["*"]
@@ -317,7 +335,8 @@ def test_a_sum_in_an_order_nothing_leaves_free_stays_as_it_is():
         ("  hist(c) = hist(c) + 1\n", "  hist(i) = hist(i) + 1\n"),
         # The nest reads the array otherwise as well.
         ("  hist(c) = hist(c) + 1\n", "  hist(c) = hist(c) + hist(0)\n"),
-        # The array may have another name, two axes, a size the procedure does not know, or be absent.
+        # The array may have another name, two axes, a size the procedure does
+        # not know, or be absent.
         (":: hist(0:)\n", ", target :: hist(0:)\n"),
         (":: hist(0:)\n", ":: hist(0:, 0:)\n"),
         (
@@ -366,7 +385,8 @@ def test_a_histogram_that_does_more_stays_as_it_is(old, new):
             "type(profile_set), allocatable :: current_profiles\n",
             [],
         ),
-        # The first nest names a component that the type does not define as data: a type-bound procedure, say.
+        # The first nest names a component that the type does not define as
+        # data: a type-bound procedure, say.
         ("lower(l)%fluxp * dz(k)", "lower(l)%flux(1) * dz(k)", [48]),
     ],
 )
@@ -380,7 +400,8 @@ def test_a_sum_into_a_component_that_does_more_stays_as_it_is(old, new, taken):
 
 
 def test_copies_of_a_type_of_a_kind_the_procedure_sees_otherwise_are_not_declared():
-    # The procedure has a constant of its own under the name of the kind of the component.
+    # The procedure has a constant of its own under the name of the kind of the
+    # component.
     shadowed = STRESS.replace(
         "subroutine stress_profiles()\n",
         "subroutine stress_profiles()\ninteger, parameter :: knd = 4\n",
@@ -408,8 +429,9 @@ def test_the_loops_over_the_wall_points_become_entries(tmp_path):
     assert [record["arrays"] for record in prepared["scattered_sums"]] == [
         ["current_profiles%uwsgs"]
     ] * 2
-    # The nests of the copies are entries; the loops as they are stay on the host for an array the copies do not
-    # take.
+
+    # The nests of the copies are entries; the loops as they are stay on the
+    # host for an array the copies do not take.
     assert prepared["selection"]["entries"] == 6
     rejected = prepared["selection"]["rejected"]
     assert len(rejected) == 2
@@ -442,8 +464,10 @@ def test_an_openmp_reduction_into_a_histogram_becomes_entries(tmp_path):
         ["hist"],
         ["sums"],
     ]
-    # The three nests of each rewrite are one entry. The loops as they are are one each, which a check that their
-    # cells differ sends back to the host where they do not.
+
+    # The three nests of each rewrite are one entry.
+    # The loops as they are are one each, which a check that their cells differ
+    # sends back to the host where they do not.
     assert {
         key: prepared["selection"][key]
         for key in ("entries", "nests", "rejected")

@@ -1,4 +1,7 @@
-"""A filter with a private line buffer at run time: the device's fields are those of the native build."""
+"""
+A filter with a private line buffer at run time: the device's fields are those
+of the native build.
+"""
 
 import os
 import subprocess
@@ -110,7 +113,9 @@ def test_the_filtered_field_is_the_native_one(
 
     values, trace = run("filtering", FORT_RUNTIME_TRACE="1")
     assert values == run("filtering-native")[0]
-    # The buffers are made once for the lines of each direction, and nothing waits to give them back.
+
+    # The buffers are made once for the lines of each direction, and nothing
+    # waits to give them back.
     made = sum(
         line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
         for line in trace.splitlines()

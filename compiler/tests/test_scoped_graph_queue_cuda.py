@@ -1,4 +1,6 @@
-"""Deferred CUDA tasks cross entries, own values and drain dependency closures."""
+"""
+Deferred CUDA tasks cross entries, own values and drain dependency closures.
+"""
 
 from __future__ import annotations
 

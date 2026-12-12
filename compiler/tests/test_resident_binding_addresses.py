@@ -1,4 +1,7 @@
-"""Binding an array takes the array's own address, whatever the compiler can see about its contiguity."""
+"""
+Binding an array takes the array's own address, whatever the compiler can see
+about its contiguity.
+"""
 
 import shutil
 import subprocess
@@ -8,7 +11,8 @@ import pytest
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
-# Two levels of assumed-shape dummies without CONTIGUOUS, as a procedure that forwards its arrays has them.
+# Two levels of assumed-shape dummies without CONTIGUOUS, as a procedure that
+# forwards its arrays has them.
 CALLER = """module caller
   use iso_c_binding
   use fort_resident_domain
@@ -48,11 +52,13 @@ end module
 def test_no_packed_copy_is_made_of_an_array_that_is_handed_to_the_domain(
     tmp_path, compiler_name
 ):
-    # For an actual argument that it cannot see to be contiguous, a compiler hands a CONTIGUOUS dummy the
-    # result of a pack call. gfortran 13 to 16 return the array itself from that call when it is
-    # contiguous; with gfortran 11 an application stopped in the filter of ELMM, which forwards its
-    # arrays this way: the domain had registered the address of a copy. The domain's procedures therefore
-    # take application arrays through dummies that leave nothing to pack.
+    # For an actual argument that it cannot see to be contiguous, a compiler
+    # hands a CONTIGUOUS dummy the result of a pack call. gfortran 13 to 16
+    # return the array itself from that call when it is contiguous; with
+    # gfortran 11 an application stopped in the filter of ELMM, which forwards
+    # its arrays this way: the domain had registered the address of a copy.
+    # The domain's procedures therefore take application arrays through dummies
+    # that leave nothing to pack.
     compiler = shutil.which(compiler_name)
     if compiler is None:
         pytest.skip(f"{compiler_name} unavailable")
@@ -94,8 +100,9 @@ def test_no_packed_copy_is_made_of_an_array_that_is_handed_to_the_domain(
     assert "internal_unpack" not in compiled.stdout
 
 
-# The same forwarding with stand-ins for the binding procedures, declared as the domain declares them,
-# so that it links without the runtime and says at run time whose address arrived.
+# The same forwarding with stand-ins for the binding procedures, declared as the
+# domain declares them, so that it links without the runtime and says at run
+# time whose address arrived.
 FORWARDING = """module forwarding
   use iso_c_binding
   implicit none
@@ -157,7 +164,9 @@ def test_a_forwarded_array_is_bound_by_its_own_address(tmp_path, compiler_name):
         next(line for line in declarations if line.startswith(kind))
         for kind in ("real(c_double)", "integer(c_int)")
     )
-    # gfortran 11 and 12 hand a CONTIGUOUS dummy a copy here; later versions the array itself.
+
+    # gfortran 11 and 12 hand a CONTIGUOUS dummy a copy here; later versions the
+    # array itself.
     assert not [line for line in declarations if "contiguous" in line.lower()]
     (tmp_path / "forwarding.f90").write_text(
         FORWARDING.format(real=real, integer=integer)

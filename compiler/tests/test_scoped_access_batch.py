@@ -1,4 +1,7 @@
-"""Task acquisition validates every effect before publishing or preparing any resource."""
+"""
+Task acquisition validates every effect before publishing or preparing any
+resource.
+"""
 
 from __future__ import annotations
 
@@ -225,8 +228,12 @@ def test_invalid_late_binding_changes_no_resource(acquisition, device, failure):
     assert begin(scope, bindings, device=device, outputs=outputs) == expected
     assert bytes(scope.stats()) == before
     assert list(outputs) == [123, 456]
-    assert values[0] == 10  # The first resource was not prematurely published.
-    scope.cpu_begin(first, first_read)  # No prepared access survives the error.
+
+    # The first resource was not prematurely published.
+    assert values[0] == 10
+
+    # No prepared access survives the error.
+    scope.cpu_begin(first, first_read)
     assert values[0] == 987
     scope.cpu_end(first)
     assert (
@@ -297,6 +304,7 @@ def test_cancellation_preserves_partial_definedness_and_maywrite_values(
     for i in range(2, 6):
         pointer[i] = 1000 + i
     scope.gpu_end(first)
+
     # May-write without overwrite must bring existing values to the host.
     bindings = pack((first, access(write=middle)), (second, access(flags=6)))
     scope.check(begin(scope, bindings))
@@ -315,6 +323,7 @@ def test_cancellation_preserves_partial_definedness_and_maywrite_values(
         )
         == 7
     )
+
     # Cancelled writes leave the GPU's latest values valid.
     pointer = scope.gpu(first, access(read=middle))
     assert [pointer[i] for i in range(2, 6)] == [1002, 1003, 1004, 1005]
@@ -396,6 +405,7 @@ def test_validation_failure_preserves_an_existing_foreign_acquisition(
         begin(scope, pack((second, access(flags=1)), (first, access(flags=1))))
         == 8
     )
+
     # The transaction owns neither acquisition: the existing one remains
     # valid, and the earlier staged second resource was never installed.
     scope.cpu_end(first)

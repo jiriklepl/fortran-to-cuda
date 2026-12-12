@@ -44,7 +44,9 @@ end subroutine
     prepared = prepare(
         project, tmp_path / "prepared", fortran=required_fortran()
     )
-    # The stencil, and the three nests of the sum; the directives are gone as in a module procedure.
+
+    # The stencil, and the three nests of the sum; the directives are gone as in
+    # a module procedure.
     assert prepared["selection"] == {"entries": 3, "nests": 4, "rejected": []}
     text = (tmp_path / "prepared/sources/legacy.f90").read_text()
     assert "!$omp" not in text
@@ -100,8 +102,10 @@ def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
     prepared = prepare(
         relax_project(), tmp_path / "prepared", fortran=required_fortran()
     )
-    # Three initial assignments in one entry, the sweep, the three nests of each maximum (in the
-    # program and in the external procedure), the copy and the scaling.
+
+    # Three initial assignments in one entry, the sweep, the three nests of each
+    # maximum (in the program and in the external procedure), the copy and the
+    # scaling.
     assert prepared["selection"] == {"entries": 8, "nests": 12, "rejected": []}
     assert [
         (row["procedure"], row["compiled"]) for row in prepared["reductions"]
@@ -116,8 +120,11 @@ def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
         ("$external::damp", True),
         *[("$program::relax", True)] * 4,
     ]
-    # The directives before the output and the deallocation answer for the host statements there. The one
-    # cell that a plain statement sets inside the loop gets its access generated.
+
+    # The directives before the output and the deallocation answer for the host
+    # statements there.
+    # The one cell that a plain statement sets inside the loop gets its access
+    # generated.
     assert [
         (item["text"], item["arrays"], item["access"])
         for item in prepared["audit"]
@@ -126,18 +133,23 @@ def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
     sweeps = text[
         text.index("do sweep = 1, sweeps") : text.index("open(newunit=unit")
     ]
+
     # The host runs the sweep loop; the nests in its body are entries.
     assert sweeps.count("call resident_require(fort_device_run(") >= 3
     statement = sweeps.index("u(n, n) = 0.5_rp * (u(n, n) + v(n-1, n))")
     cell = sweeps[
         sweeps.rindex("fort_host = resident%active", 0, statement) : statement
     ]
-    # v is only read there; u is read and changed, so the host takes it before the statement.
+
+    # v is only read there; u is read and changed, so the host takes it before
+    # the statement.
     assert cell.index("resident%held(v)") < cell.index(
         "call resident%host_takes([ &"
     )
     assert "call damp(u, n, top)" in sweeps
-    # An external procedure's dummies get no TARGET: its callers have no interface to learn it from.
+
+    # An external procedure's dummies get no TARGET: its callers have no
+    # interface to learn it from.
     damp = text[text.index("subroutine damp") :]
     assert "TARGET" not in damp.split("integer :: i, j")[0]
     assert "ALLOCATABLE, TARGET :: u" in text
@@ -180,7 +192,9 @@ end program
         for item in exported["host_statements"]
         if item["kind"] == "Call_Stmt"
     )
-    # The procedure only reads its array, so the call needs no more of it than a call in a procedure would.
+
+    # The procedure only reads its array, so the call needs no more of it than a
+    # call in a procedure would.
     assert call["calls"] == ["helpers::show"]
     assert [(row["name"], row["access"]) for row in call["arrays"]] == [
         ("b", "read")
@@ -211,7 +225,9 @@ end do
 end subroutine
 end module
 """
-    # Without a word from the source the outer loop may be a nest whose iterations each count for themselves.
+
+    # Without a word from the source the outer loop may be a nest whose
+    # iterations each count for themselves.
     text, records = lower_reductions(source.format(marker=""), ["sums::rows"])
     assert text == source.format(marker="")
     assert not any("tag" in record for record in records)
@@ -221,6 +237,7 @@ end module
     assert [record["variables"] for record in records if "tag" in record] == [
         ["total"]
     ]
+
     # The count of a row stays the statement it was.
     assert "if (a(i,j) > 0) count = count + 1" in text
     assert "total = total + fort_red1_q1(fort_red1_slot)" in text

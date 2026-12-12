@@ -1,4 +1,7 @@
-"""Host code that selected procedures call, at run time: it finds its arrays where its statements stand."""
+"""
+Host code that selected procedures call, at run time: it finds its arrays where
+its statements stand.
+"""
 
 import os
 import subprocess
@@ -11,7 +14,8 @@ from compiler.tests.resident_application_support import cuda_toolchain
 
 pytestmark = pytest.mark.cuda
 
-# clear is host code that step calls with a part of the array the entries keep, and with all of it as a section.
+# clear is host code that step calls with a part of the array the entries keep,
+# and with all of it as a section.
 SWEEPS = """module sweeps
 implicit none
 contains
@@ -70,16 +74,20 @@ def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for
         (module, source), Selection(("sweeps::step", "sweeps::relax"))
     )
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    # The main program runs in the stay it enters, and is looked at like a followed procedure.
+
+    # The main program runs in the stay it enters, and is looked at like a
+    # followed procedure.
     assert prepared["followed"] == ["$program::sweeping", "sweeps::clear"]
     found = {
         finding["text"]: finding["access"]
         for finding in prepared["audit"]
         if finding["procedure"] == "sweeps::step"
     }
-    # The procedure asks for the array it is handed where its statements stand, so nothing can be held for the
-    # host across the call that gives it a part: the array comes up to date before the call and is the host's
-    # after it. All of the array, written as a section, is handed on like the array.
+
+    # The procedure asks for the array it is handed where its statements stand,
+    # so nothing can be held for the host across the call that gives it a part:
+    # the array comes up to date before the call and is the host's after it.
+    # All of the array, written as a section, is handed on like the array.
     assert found == {"CALL clear(a(1 : 2), 0.5D0)": "arrays"}
     binaries = build(
         prepared,
@@ -127,8 +135,9 @@ def test_a_part_of_a_kept_array_that_followed_host_code_changes_is_the_hosts_for
     )
 
 
-# A field of several components: one procedure takes a component at a time, another all of them, and host code
-# reads all of them where only some may be kept.
+# A field of several components: one procedure takes a component at a time,
+# another all of them, and host code reads all of them where only some may be
+# kept.
 COMPONENTS = """module components
 implicit none
 real(8), allocatable :: mask(:,:)
@@ -246,15 +255,20 @@ def test_an_array_that_is_bound_whole_and_part_by_part_is_kept_as_it_was_bound_l
         return result.stdout, result.stderr
 
     values, trace = run("fields", FORT_RUNTIME_TRACE="1")
-    # The sum that host code prints in every step is of all components, of which the last smoothing kept one.
+
+    # The sum that host code prints in every step is of all components, of which
+    # the last smoothing kept one.
     assert values == run("fields-native")[0]
     launches = sum(
         line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
         for line in trace.splitlines()
     )
-    # Every nest ran on the device: four smoothings and a scaling in each of the two steps. The mask is not
-    # allocated, and one element stands for it.
+
+    # Every nest ran on the device: four smoothings and a scaling in each of the
+    # two steps.
+    # The mask is not allocated, and one element stands for it.
     assert launches == 2 * 5
+
     # Each of the two places said once that it took the array from the other.
     assert (
         trace.count(

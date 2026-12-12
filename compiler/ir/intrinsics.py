@@ -1,4 +1,6 @@
-"""Target-independent signatures and model inquiries for supported intrinsics."""
+"""
+Target-independent signatures and model inquiries for supported intrinsics.
+"""
 
 from __future__ import annotations
 
@@ -13,10 +15,12 @@ from .nodes import CompilationError, Expr, Literal, ScalarType, SourceLocation
 
 @dataclass(frozen=True)
 class IntrinsicSignature:
-    """What an intrinsic takes: the keywords of its arguments in order, how many it needs, and their types.
+    """
+    What an intrinsic takes: the keywords of its arguments in order, how many it
+    needs, and their types.
 
-    A ``variadic`` intrinsic takes A3, A4, ... after its keywords. An inquiry has no types: the frontend answers it
-    from what it asks about.
+    A ``variadic`` intrinsic takes A3, A4, ... after its keywords. An inquiry
+    has no types: the frontend answers it from what it asks about.
     """
 
     keywords: tuple[str, ...]
@@ -54,14 +58,17 @@ ARRAY_INQUIRIES = frozenset(("size", "lbound", "ubound"))
 
 
 class _BitOperand(NamedTuple):
-    """What the second argument of a bit intrinsic is, and the values that Fortran allows it for a default INTEGER."""
+    """
+    What the second argument of a bit intrinsic is, and the values that Fortran
+    allows it for a default INTEGER.
+    """
 
     what: str
     values: range
 
 
-# The bits of a default INTEGER, the intrinsics whose second argument is the position of one of them, and those
-# whose second argument Fortran limits.
+# The bits of a default INTEGER, the intrinsics whose second argument is the
+# position of one of them, and those whose second argument Fortran limits.
 _BIT_SIZE = 32
 _BIT_POSITIONS = frozenset(("btest", "ibset", "ibclr"))
 _BIT_OPERANDS = {
@@ -79,7 +86,8 @@ INTRINSICS = {
     },
     **{name: IntrinsicSignature(("x",), 1, REAL_TYPES) for name in REAL_MATH},
     "atan2": IntrinsicSignature(("y", "x"), 2, REAL_TYPES),
-    # Not a Fortran intrinsic, so no source names it: the form a REAL power of a REAL takes.
+    # Not a Fortran intrinsic, so no source names it: the form a REAL power of a
+    # REAL takes.
     "pow": IntrinsicSignature(("x", "y"), 2, REAL_TYPES),
     **{
         name: IntrinsicSignature(("a", "p"), 2, _NUMERIC)
@@ -123,7 +131,10 @@ INTRINSICS = {
 def intrinsic_kind(
     name: str, arguments: Sequence[object], location: SourceLocation | None
 ) -> int | None:
-    """The KIND an intrinsic that takes one is given; its other argument may be of any form, such as a fixed vector."""
+    """
+    The KIND an intrinsic that takes one is given; its other argument may be of
+    any form, such as a fixed vector.
+    """
     if name.lower() not in KIND_ARGUMENT or len(arguments) != 2:
         return None
     kind = (
@@ -142,8 +153,11 @@ def intrinsic_kind(
 def check_bit_operands(
     name: str, arguments: Sequence[Expr], location: SourceLocation | None
 ) -> None:
-    """Refuse a constant bit position or shift outside what Fortran allows for a default INTEGER, as GNU Fortran
-    does; one known only when the code runs is the program's to keep within them."""
+    """
+    Refuse a constant bit position or shift outside what Fortran allows for a
+    default INTEGER, as GNU Fortran does; one known only when the code runs is
+    the program's to keep within them.
+    """
     operand = _BIT_OPERANDS.get(name)
     value = (
         None if operand is None else constant_integer(arguments[1], location)

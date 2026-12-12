@@ -1,4 +1,7 @@
-"""Sums into array elements at run time: the device's values are the native program's."""
+"""
+Sums into array elements at run time: the device's values are the native
+program's.
+"""
 
 import os
 import subprocess
@@ -58,6 +61,7 @@ def test_a_profile_summed_through_partial_sums_is_the_native_one(tmp_path):
         return result.stdout, result.stderr
 
     values, trace = run("summing", FORT_RUNTIME_TRACE="1")
+
     # Every sum of the terms is exact: its order does not show.
     profiles = [
         [float(value) for value in line.split()[2:]]

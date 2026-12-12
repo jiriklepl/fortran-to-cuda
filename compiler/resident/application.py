@@ -1,4 +1,5 @@
-"""Adapt an application to the resident build from a description of it in TOML.
+"""
+Adapt an application to the resident build from a description of it in TOML.
 
 The description names the source trees an application is built from, the
 sources the compiler reads, the procedures whose loop nests become entries,
@@ -67,8 +68,9 @@ A procedure is named by its name alone (``Step``: the procedure of that name
 in whichever module it stands, or in the main program), an internal procedure
 after its host (``Step::inner``), and several by a pattern (``Walls::*``: the
 procedures of that module); see ``Selection`` for the qualified names these
-stand for, and for ``inline``, ``reach``, ``reorder_sums`` and the assumed conditions. A
-procedure that ``reach`` names is selected with all it calls where its
+stand for, and for ``inline``, ``reach``, ``reorder_sums`` and the assumed
+conditions. A procedure that ``reach`` names is selected with all it calls where
+its
 entries run, wherever that stands, so that the list need not follow the
 application's procedures as they move, split and appear.
 
@@ -195,8 +197,9 @@ and links what it links.
 ``[build.native]`` holds only options: those the native build is compiled and
 linked with where the build is not strict (``--fast-fp``), which are the ones
 of the application's own release build. The control of a measurement is then
-the application as its authors build it, with whatever that takes (``-ffast-math``,
-``-march=native``, link-time optimization). A strict build does not read the
+the application as its authors build it, with whatever that takes
+(``-ffast-math``, ``-march=native``, link-time optimization). A strict build
+does not read the
 table: it compiles both builds with the options of ``[build]``, so that their
 values can be compared one by one.
 """
@@ -253,16 +256,20 @@ from compiler.resident.yields import (
 )
 
 _ACTIONS = {"before", "after", "replace"}
-# The builds of an application, as a description names them: the application as its sources are, and the one
-# whose selected loop nests run on the device.
+
+# The builds of an application, as a description names them: the application as
+# its sources are, and the one whose selected loop nests run on the device.
 GPU = "gpu"
 _BUILDS = (NATIVE, GPU)
+
 # The keys that say who gets an edit; without one, the GPU build.
 _SCOPE = ("builds", "option")
+
 # The runtime's source that the ``phase`` and ``report`` edits call.
 PHASE_CLOCK = "phase_clock.f90"
-# What a build's directory holds: the copies of the inputs, the preparation, the runtime, the description's own
-# files, and the records of each step.
+
+# What a build's directory holds: the copies of the inputs, the preparation, the
+# runtime, the description's own files, and the records of each step.
 APPLICATION, RESIDENT, RUNTIME, OWN = (
     "application",
     "resident",
@@ -274,12 +281,17 @@ SOURCE_INPUTS, HOST_ACCESSES, BUILT = (
     "host-accesses.json",
     "built.json",
 )
+
 # The interface target of what both object libraries of a build link.
 NATIVE_LIBRARIES = "native_libraries"
-# The versions of a system library's file that a build accepts besides the unversioned one.
+
+# The versions of a system library's file that a build accepts besides the
+# unversioned one.
 _LIBRARY_VERSIONS = (3, 0)
 _LOCATORS = ("at", "between", "call", "module_end", "procedure_end")
-# What an edit puts at its place: a file's text, or what the compiler writes for one of these.
+
+# What an edit puts at its place: a file's text, or what the compiler writes for
+# one of these.
 _WRITTEN = ("directive", "phase", "report", "dump", "checksum")
 _CONTENTS = ("template", *_WRITTEN, "serial_reductions")
 _PHASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}\Z")
@@ -290,10 +302,13 @@ _REDUCTION = re.compile(r"(?i)\breduction[ \t]*\(([^:()]+):([^()]*)\)")
 
 @dataclass(frozen=True)
 class Edit:
-    """One change of a source at a place in it (see the module's description)."""
+    """
+    One change of a source at a place in it (see the module's description).
+    """
 
     file: str
     action: str
+
     # A template's text, put exactly where the place is.
     text: str = ""
     procedure: str | None = None
@@ -303,11 +318,17 @@ class Edit:
     call: str | None = None
     module_end: str | None = None
     procedure_end: str | None = None
-    # What the compiler wrote: lines of their own before or after the lines of the place, indented like them.
+
+    # What the compiler wrote: lines of their own before or after the lines of
+    # the place, indented like them.
     lines: tuple[str, ...] = ()
-    # The scalars whose OpenMP reductions one thread sums (see ``serial_reductions``).
+
+    # The scalars whose OpenMP reductions one thread sums (see
+    # ``serial_reductions``).
     serial: tuple[str, ...] = ()
-    # Whether the lines call the phase clock, which the build then compiles with the application.
+
+    # Whether the lines call the phase clock, which the build then compiles with
+    # the application.
     clock: bool = False
 
 
@@ -327,7 +348,10 @@ class Input:
 
 @dataclass(frozen=True)
 class Executable:
-    """A program to build: the main program of one build, with the edits of the options it lists."""
+    """
+    A program to build: the main program of one build, with the edits of the
+    options it lists.
+    """
 
     name: str
     kind: str
@@ -341,7 +365,9 @@ class Executable:
 
 @dataclass(frozen=True)
 class GpuBuild:
-    """What the GPU build alone compiles and links, besides what both builds do."""
+    """
+    What the GPU build alone compiles and links, besides what both builds do.
+    """
 
     extra_sources: tuple[str, ...] = ()
     link: tuple[str, ...] = ()
@@ -349,7 +375,10 @@ class GpuBuild:
 
 @dataclass(frozen=True)
 class NativeBuild:
-    """The options of the native build where the build is not strict: those of the application's own release build."""
+    """
+    The options of the native build where the build is not strict: those of the
+    application's own release build.
+    """
 
     fortran_options: tuple[str, ...] = ()
     c_options: tuple[str, ...] = ()
@@ -358,7 +387,10 @@ class NativeBuild:
 
 @dataclass(frozen=True)
 class Build:
-    """How both builds are compiled and linked, what the GPU build adds, and the native build's release options."""
+    """
+    How both builds are compiled and linked, what the GPU build adds, and the
+    native build's release options.
+    """
 
     fortran_options: tuple[str, ...] = ()
     include: tuple[str, ...] = ()
@@ -383,21 +415,31 @@ class Application:
     variants: dict[str, tuple[str, ...]]
     sources: tuple[str, ...]
     program: str
+
     # None for every source.
     addressable: tuple[str, ...] | None
     selection: Selection
-    # The edits of both builds: of the copies of the sources, before the compiler reads them.
+
+    # The edits of both builds: of the copies of the sources, before the
+    # compiler reads them.
     patches: tuple[Edit, ...]
     source_rewrites: tuple[Edit, ...]
-    # The edits of the GPU build alone: of its sources, once the entry calls are in place.
+
+    # The edits of the GPU build alone: of its sources, once the entry calls are
+    # in place.
     edits: tuple[Edit, ...]
     build: Build
     executables: tuple[Executable, ...]
-    # The edits of each option: of the main program of the executables that list it.
+
+    # The edits of each option: of the main program of the executables that list
+    # it.
     option_edits: dict[str, tuple[Edit, ...]]
+
     # Patterns of files that the patterns among the sources do not stand for.
     exclude: tuple[str, ...] = ()
-    # Modules that the application's own build generates and this one goes without (see ``without_generated``).
+
+    # Modules that the application's own build generates and this one goes
+    # without (see ``without_generated``).
     generated: tuple[str, ...] = ()
 
     @property
@@ -423,13 +465,19 @@ class Application:
 
 
 class PreparedSource(ResidentSource):
-    """A source of the resident build, with the digest of its ``resident`` file when it was prepared."""
+    """
+    A source of the resident build, with the digest of its ``resident`` file
+    when it was prepared.
+    """
 
     sha256: str
 
 
 class PreparedApplication(TypedDict):
-    """What ``prepare`` returns and writes as ``prepared.json``; ``build`` reads it."""
+    """
+    What ``prepare`` returns and writes as ``prepared.json``; ``build`` reads
+    it.
+    """
 
     version: int
     application: str
@@ -439,7 +487,9 @@ class PreparedApplication(TypedDict):
     program: str
     entry_directories: list[str]
     packages: str
-    # What the preparation made of the selected procedures (see ``compiler.resident.yields``).
+
+    # What the preparation made of the selected procedures (see
+    # ``compiler.resident.yields``).
     yields: Yield
 
 
@@ -491,7 +541,10 @@ def _optional[Value: (str, bool, int), Default](
     default: Default,
     where: str,
 ) -> Value | Default:
-    """The value under a key, which is of ``kind``, or ``default`` where the key is absent."""
+    """
+    The value under a key, which is of ``kind``, or ``default`` where the key is
+    absent.
+    """
     if key not in table:
         return default
     value = table[key]
@@ -501,7 +554,9 @@ def _optional[Value: (str, bool, int), Default](
 
 
 def _dump(names: Sequence[str]) -> tuple[str, ...]:
-    """The statements that write allocatable arrays out whole, where they are allocated.
+    """
+    The statements that write allocatable arrays out whole, where they are
+    allocated.
 
     Each array goes to ``fields-<name>.bin`` as its bytes, beside
     ``fields-<name>.shape`` with its storage size, shape and bounds. A name is
@@ -529,7 +584,10 @@ def _dump(names: Sequence[str]) -> tuple[str, ...]:
 
 
 def _clock(call: str) -> tuple[str, ...]:
-    """The statements that call a procedure of the phase clock (``compiler/runtime/phase_clock.f90``)."""
+    """
+    The statements that call a procedure of the phase clock
+    (``compiler/runtime/phase_clock.f90``).
+    """
     return (
         "block",
         f"  use fort_phase_clock, only: {call.split('(')[0]}",
@@ -539,7 +597,10 @@ def _clock(call: str) -> tuple[str, ...]:
 
 
 def _written(table: Mapping[str, Any], where: str) -> tuple[str, ...]:
-    """The lines the compiler writes for the one of ``_WRITTEN`` that an edit names."""
+    """
+    The lines the compiler writes for the one of ``_WRITTEN`` that an edit
+    names.
+    """
     if "directive" in table:
         line = "!$fort " + " ".join(_string(table, "directive", where).split())
         try:
@@ -598,7 +659,9 @@ def _edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
             serial=_strings(table, "serial_reductions", where),
         )
     written = any(key in table for key in _WRITTEN)
-    # A directive, and what goes at the end of a module, goes before its place unless the edit says otherwise.
+
+    # A directive, and what goes at the end of a module, goes before its place
+    # unless the edit says otherwise.
     table = (
         {"action": "before", **table}
         if "directive" in table or "module_end" in table
@@ -635,10 +698,12 @@ def _edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
 
 
 def _of_both_builds(table: Mapping[str, Any]) -> bool:
-    """Whether an edit is of both builds; it is of the GPU build alone otherwise.
+    """
+    Whether an edit is of both builds; it is of the GPU build alone otherwise.
 
-    ``builds`` lists builds, by name or by pattern (``"*"``). The native build is compiled from the copies of
-    the sources, which the compiler reads for the GPU build as well: no edit is of the native build alone.
+    ``builds`` lists builds, by name or by pattern (``"*"``). The native build
+    is compiled from the copies of the sources, which the compiler reads for the
+    GPU build as well: no edit is of the native build alone.
     """
     if "builds" not in table:
         return False
@@ -667,8 +732,10 @@ _END_STAY = re.compile(r"(?i)\s*end\s*stay\s*\Z")
 
 
 def _edits(tables: Sequence[Mapping[str, Any]], root: Path) -> tuple[Edit, ...]:
-    """The edits of a description: a stay that an edit opens in a procedure ends with the procedure, unless an
-    edit ends it there."""
+    """
+    The edits of a description: a stay that an edit opens in a procedure ends
+    with the procedure, unless an edit ends it there.
+    """
     edits = [_edit(table, root, "edit") for table in tables]
     ended = {
         (
@@ -861,7 +928,9 @@ def load(path: Path) -> Application:
                 name, table["kind"], _strings(table, "options", "executable")
             )
         )
-    # Each edit goes to the builds or to the option it names, in the order of the description.
+
+    # Each edit goes to the builds or to the option it names, in the order of
+    # the description.
     shared: list[dict[str, Any]] = []
     own: list[dict[str, Any]] = []
     option_edits: dict[str, tuple[Edit, ...]] = {}
@@ -911,7 +980,9 @@ def load(path: Path) -> Application:
         _strings(value, "exclude", path.name),
         _strings(value, "generated", path.name),
     )
-    # Where patterns stand for sources, the files they stand for are known when the inputs are.
+
+    # Where patterns stand for sources, the files they stand for are known when
+    # the inputs are.
     if application.program not in application.sources and not any(
         map(_is_pattern, application.sources)
     ):
@@ -953,7 +1024,10 @@ def _is_pattern(name: str) -> bool:
 
 
 def _sources(application: Application, paths: Mapping[str, Path]) -> list[Path]:
-    """The application's sources as files: each name, and the files each pattern stands for."""
+    """
+    The application's sources as files: each name, and the files each pattern
+    stands for.
+    """
     named = {
         _resolve(name, paths, application.root)
         for name in application.sources
@@ -994,7 +1068,9 @@ def _sources(application: Application, paths: Mapping[str, Path]) -> list[Path]:
 
 
 def serial_reductions(text: str, names: Sequence[str], where: str) -> str:
-    """The text with the OpenMP loops that sum the scalars ``names`` run by one thread.
+    """
+    The text with the OpenMP loops that sum the scalars ``names`` run by one
+    thread.
 
     A loop under ``!$omp do reduction(+: s)`` adds its terms to ``s`` in an
     order the threads decide: two runs of one executable differ in rounding.
@@ -1064,7 +1140,9 @@ _LOGICAL_IF = re.compile(r"(?is)\s*if\s*\(.*\)\s*\Z")
 
 
 def without_generated(text: str, modules: Iterable[str], where: str) -> str:
-    """The text without its USE statements of ``modules`` and without the CALL statements of what they import.
+    """
+    The text without its USE statements of ``modules`` and without the CALL
+    statements of what they import.
 
     A call goes with its whole lines, and so does a one-line IF whose
     statement it is. Raises ValueError where such a USE statement lists
@@ -1138,7 +1216,10 @@ def without_generated(text: str, modules: Iterable[str], where: str) -> str:
 
 
 def _beside(text: str, start: int, end: int, edit: Edit) -> str:
-    """The text with an edit's lines before the lines of ``text[start:end]`` or after them, indented like them."""
+    """
+    The text with an edit's lines before the lines of ``text[start:end]`` or
+    after them, indented like them.
+    """
     first = text.rfind("\n", 0, start) + 1
     indent = re.match(r"[ \t]*", text[first:]).group()
     block = "".join(f"{indent}{line}\n" for line in edit.lines)
@@ -1172,7 +1253,10 @@ def _beside(text: str, start: int, end: int, edit: Edit) -> str:
 
 
 def apply_edit(text: str, edit: Edit) -> str:
-    """The text with one edit made; raises ValueError where its place is not found exactly once."""
+    """
+    The text with one edit made; raises ValueError where its place is not found
+    exactly once.
+    """
     low, high = 0, len(text)
     if edit.procedure is not None:
         low, high = find_routine_span(
@@ -1240,7 +1324,9 @@ def apply_edit(text: str, edit: Edit) -> str:
     if edit.action == "after":
         return text[:end] + edit.text + text[end:]
     replacement = edit.text.replace("{original}", text[start:end])
-    # A file's text ends its last line; what it replaces may end in the middle of one.
+
+    # A file's text ends its last line; what it replaces may end in the middle
+    # of one.
     if replacement.endswith("\n") and not text[start:end].endswith("\n"):
         replacement = replacement[:-1]
     return text[:start] + replacement + text[end:]
@@ -1251,7 +1337,9 @@ def _edited(
     edits: Iterable[Edit],
     locate: Callable[[str], Path],
 ) -> dict[Path, str]:
-    """Apply edits to the texts of the paths ``locate`` gives for their files; returns the changed texts.
+    """
+    Apply edits to the texts of the paths ``locate`` gives for their files;
+    returns the changed texts.
 
     An edit that names no file applies to the one source in which its place
     is found.
@@ -1284,7 +1372,8 @@ def placed_in(texts: Mapping[Path, str], edit: Edit) -> Path:
     ]
     found: list[Path] = []
     for path, text in texts.items():
-        # Finding a procedure parses its source: only the sources that name what the place names are tried.
+        # Finding a procedure parses its source: only the sources that name what
+        # the place names are tried.
         if not all(name.search(text) for name in names):
             continue
         try:
@@ -1320,7 +1409,10 @@ def _git(directory: Path, *arguments: str) -> str:
 def _check_revision(
     name: str, source: Path, revision: str, clean: bool
 ) -> None:
-    """An input is a git checkout of its revision or of a descendant; a ``clean`` one is exactly that revision."""
+    """
+    An input is a git checkout of its revision or of a descendant; a ``clean``
+    one is exactly that revision.
+    """
     try:
         head = _git(source, "rev-parse", "HEAD")
         based = (
@@ -1357,9 +1449,12 @@ def _check_revision(
 def _copy_tree(
     source: Path, spec: Input, target: Path, origin: Path | None = None
 ) -> list[dict[str, Identity]]:
-    """Copy what ``spec.copy`` names of ``source`` (all of it, without a list) to ``target``; return the records.
+    """
+    Copy what ``spec.copy`` names of ``source`` (all of it, without a list) to
+    ``target``; return the records.
 
-    ``origin`` stands for ``source`` in the records, where ``source`` does not outlive the copy.
+    ``origin`` stands for ``source`` in the records, where ``source`` does not
+    outlive the copy.
     """
     files: list[Path] = []
     for part in spec.copy if spec.copy is not None else (".",):
@@ -1394,9 +1489,12 @@ def _copy_tree(
 def _unpack(
     name: str, archive: Path, spec: Input, target: Path
 ) -> list[dict[str, Identity]]:
-    """Check an archive input against its digest and copy what its ``copy`` list names out of it; return the records.
+    """
+    Check an archive input against its digest and copy what its ``copy`` list
+    names out of it; return the records.
 
-    An archive whose members all lie in one directory is unpacked without that directory.
+    An archive whose members all lie in one directory is unpacked without that
+    directory.
     """
     if (
         not archive.is_file()
@@ -1429,10 +1527,13 @@ def snapshot_inputs(
     directory: Path,
     names: Iterable[str],
 ) -> tuple[dict[str, Path], dict[str, list[dict[str, Identity]]]]:
-    """Copy the named inputs that have a ``copy`` list into ``directory``; return the path of each input.
+    """
+    Copy the named inputs that have a ``copy`` list into ``directory``; return
+    the path of each input.
 
-    An input without one is used in place. An input with a ``revision`` is checked against it first. An input with
-    a ``sha256`` is an archive of that digest, unpacked into ``directory``.
+    An input without one is used in place. An input with a ``revision`` is
+    checked against it first. An input with a ``sha256`` is an archive of that
+    digest, unpacked into ``directory``.
     """
     paths: dict[str, Path] = {}
     records: dict[str, list[dict[str, Identity]]] = {}
@@ -1455,7 +1556,10 @@ def snapshot_inputs(
 
 
 def _resolve(name: str, paths: Mapping[str, Path], root: Path) -> Path:
-    """The path an ``input:path`` name, or a path relative to the description, stands for."""
+    """
+    The path an ``input:path`` name, or a path relative to the description,
+    stands for.
+    """
     if ":" in name:
         source, relative = name.split(":", 1)
         return paths[source] / relative
@@ -1464,7 +1568,10 @@ def _resolve(name: str, paths: Mapping[str, Path], root: Path) -> Path:
 
 @dataclass(frozen=True)
 class _Places:
-    """Where the names of a description lead: into the trees of its inputs, or beside the description."""
+    """
+    Where the names of a description lead: into the trees of its inputs, or
+    beside the description.
+    """
 
     inputs: Mapping[str, Path]
     root: Path
@@ -1484,7 +1591,10 @@ class _SourceNames:
     places: _Places
 
     def locate(self, name: str) -> Path:
-        """The source an edit names: by its path (``input:path``, ``directory/file``) or by a file name no other has."""
+        """
+        The source an edit names: by its path (``input:path``,
+        ``directory/file``) or by a file name no other has.
+        """
         if ":" in name or "/" in name:
             return self.places.of(name).resolve()
         found = [path for path in self.sources if path.name == name]
@@ -1515,7 +1625,10 @@ def _compare_yield(
     reasons: Mapping[str, list[str]],
     statements: Mapping[str, list[str]],
 ) -> None:
-    """Say what a preparation yields better than an earlier one, and fail with what it yields worse."""
+    """
+    Say what a preparation yields better than an earlier one, and fail with what
+    it yields worse.
+    """
     worse, better = compare(before, found, reasons, statements)
     for line in better:
         print(f"Better than in {earlier}:", line, flush=True)
@@ -1543,7 +1656,9 @@ def prepare(
     jobs: int = 1,
     earlier: Path | None = None,
 ) -> PreparedApplication:
-    """Snapshot the inputs and write the resident sources and entries into ``directory``; return the record.
+    """
+    Snapshot the inputs and write the resident sources and entries into
+    ``directory``; return the record.
 
     The record says what the preparation yields. With ``earlier``, the
     directory of another preparation, the two are compared once everything
@@ -1554,6 +1669,7 @@ def prepare(
             f"Unknown variant {variant!r}: expected one of "
             + ", ".join(application.variants)
         )
+
     # Before the work, not after it.
     before = _earlier_yield(earlier) if earlier is not None else None
     directory = directory.resolve()
@@ -1569,7 +1685,9 @@ def prepare(
         application, given, directory / APPLICATION, needed
     )
     places = _Places(paths, application.root)
-    # Each source by one path, however the description spells it: the compiler names a source by where it is.
+
+    # Each source by one path, however the description spells it: the compiler
+    # names a source by where it is.
     sources = [path.resolve() for path in _sources(application, paths)]
     program = places.of(application.program).resolve()
     if program not in sources:
@@ -1591,10 +1709,14 @@ def prepare(
         jobs=jobs,
     )
     nests = prepared["selection"]["nests"]
-    # The entries the sources call: without those of a reduction whose nests did not all compile.
+
+    # The entries the sources call: without those of a reduction whose nests did
+    # not all compile.
     packages = json.loads((directory / RESIDENT / PACKAGES).read_text())
     shutil.copyfile(directory / RESIDENT / PACKAGES, directory / PACKAGES)
-    # Where host statements of the selected procedures get arrays back from the device, for reading.
+
+    # Where host statements of the selected procedures get arrays back from the
+    # device, for reading.
     write_record(
         directory / HOST_ACCESSES,
         [
@@ -1643,7 +1765,10 @@ def prepare(
 def _patch(
     application: Application, names: _SourceNames, directory: Path
 ) -> list[dict[str, Identity]]:
-    """Apply the description's patches to the copies of the sources; the identity of each before and after."""
+    """
+    Apply the description's patches to the copies of the sources; the identity
+    of each before and after.
+    """
     texts = {path: path.read_text() for path in names.sources}
     patched = _edited(texts, application.patches, names.locate)
     for path, text in texts.items():
@@ -1690,7 +1815,10 @@ def _project(
         rewrites[source] = (*rewrites.get(source, ()), _rewrite(rewritten))
 
     def edit(texts: dict[Path, str]) -> dict[Path, str]:
-        """The application's own residency code, added once the entry calls are in place."""
+        """
+        The application's own residency code, added once the entry calls are in
+        place.
+        """
         return _edited(texts, application.edits, names.locate)
 
     places = names.places
@@ -1708,7 +1836,10 @@ def _project(
 
 
 def buildable_in(application: Application, directory: Path) -> None:
-    """Refuse a build directory inside the description's own, which a build copies into its directory."""
+    """
+    Refuse a build directory inside the description's own, which a build copies
+    into its directory.
+    """
     if directory.resolve().is_relative_to(application.root.resolve()):
         raise ValueError(
             f"The build's directory lies in the description's, which the build copies: {directory}"
@@ -1728,7 +1859,10 @@ def build(
     jobs: int,
     strict_fp: bool = True,
 ) -> Built:
-    """Compile the native and resident libraries and the executables of a prepared application."""
+    """
+    Compile the native and resident libraries and the executables of a prepared
+    application.
+    """
     from compiler.resident.build import Executable as CMakeExecutable
     from compiler.resident.build import (
         ObjectLibrary,
@@ -1759,6 +1893,7 @@ def build(
     runtime = snapshot_directory(
         Path(__file__).resolve().parents[1] / RUNTIME, directory / RUNTIME
     )
+
     # The application's own files, as the build compiles them.
     places = _Places(
         paths, snapshot_directory(application.root, directory / OWN)
@@ -1785,8 +1920,9 @@ def build(
     resident += places.each(application.build.gpu.extra_sources)
     mains = _mains(application, prepared, directory)
     include = places.each(application.build.include)
-    # The main programs are compiled from copies in the build: what the program includes beside itself is in its
-    # directory.
+
+    # The main programs are compiled from copies in the build: what the program
+    # includes beside itself is in its directory.
     if program.parent not in include:
         include.append(program.parent)
     text = cmake_lists(
@@ -1852,10 +1988,13 @@ def build(
 
 
 def native_options(build: Build, strict_fp: bool) -> dict[str, Any]:
-    """The options of the native object library, where they are not the build's: those of ``[build.native]``.
+    """
+    The options of the native object library, where they are not the build's:
+    those of ``[build.native]``.
 
-    The control of a build that is not strict is compiled as the application's own release build is. A strict
-    build compiles it like the GPU build, whose values it is compared with one by one.
+    The control of a build that is not strict is compiled as the application's
+    own release build is. A strict build compiles it like the GPU build, whose
+    values it is compared with one by one.
     """
     if strict_fp:
         return {}
@@ -1870,7 +2009,10 @@ def native_options(build: Build, strict_fp: bool) -> dict[str, Any]:
 def _mains(
     application: Application, prepared: PreparedApplication, directory: Path
 ) -> dict[str, Path]:
-    """Write the main program of each executable, with its edits, into the build; their files by executable."""
+    """
+    Write the main program of each executable, with its edits, into the build;
+    their files by executable.
+    """
     program = Path(prepared["program"])
     resident_program = next(
         Path(row["resident"])
@@ -1888,7 +2030,8 @@ def _mains(
             for edit in application.option_edits[name]:
                 text = apply_edit(text, edit)
         if executable.library == RESIDENT_OBJECTS:
-            # The directives that the edits brought; those of the source were expanded when it was prepared.
+            # The directives that the edits brought; those of the source were
+            # expanded when it was prepared.
             text, _directives = expand_directives(
                 text, origin=program.stem.lower()
             )
@@ -1902,7 +2045,10 @@ def _prologue(
     paths: Mapping[str, Path],
     cmake_path: Callable[[Path], str],
 ) -> list[str]:
-    """The CMake lines before the libraries: the description's own, and the system libraries both link."""
+    """
+    The CMake lines before the libraries: the description's own, and the system
+    libraries both link.
+    """
     prologue: list[str] = []
     for line in application.build.cmake.splitlines():
         for name, path in paths.items():
@@ -1934,7 +2080,10 @@ def _prologue(
 def _source_options(
     application: Application, prepared: PreparedApplication, places: _Places
 ) -> dict[Path, tuple[str, ...]]:
-    """The compile options of single sources, for each such source and for its resident version."""
+    """
+    The compile options of single sources, for each such source and for its
+    resident version.
+    """
     resident_by_original = {
         Path(row["original"]).resolve(): Path(row["resident"]).resolve()
         for row in prepared["sources"]

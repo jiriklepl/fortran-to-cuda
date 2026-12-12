@@ -1,4 +1,7 @@
-"""Device workspace claimed in a context's budget and checked foreign GPU transactions."""
+"""
+Device workspace claimed in a context's budget and checked foreign GPU
+transactions.
+"""
 
 from __future__ import annotations
 
@@ -279,8 +282,10 @@ def test_contexts_never_adopt_foreign_buffer_handles(domain_runtime):
     host = (c.c_double * 2)(7, 9)
     status, owned = owner.register(host, [2])
     owner.check(status)
+
     # Equal host address/identity/generation does not grant access across
-    # contexts. There is deliberately no global pointer-to-replica cache.
+    # contexts.
+    # There is deliberately no global pointer-to-replica cache.
     status, handle = foreign.register(host, [2])
     foreign.check(status)
     assert handle.value != owned.value
@@ -524,8 +529,10 @@ def test_failed_context_still_takes_back_provider_workspace(domain_runtime):
         )
         == 6
     )
+
     # Release is permitted after failure, once the provider has completed its
-    # own destruction. Runtime cleanup cannot pretend it owns provider bytes.
+    # own destruction.
+    # Runtime cleanup cannot pretend it owns provider bytes.
     scope.check(
         domain_runtime.fort_scope_domain_workspace_release_v1(
             scope.handle, lease
@@ -624,6 +631,7 @@ int main() {
         "-o",
         str(target),
     ]
+
     # The already-built runtime is passed as an absolute DT_NEEDED path, so
     # this client does not compile another implementation or select by PATH.
     built = subprocess.run(command, capture_output=True, text=True, timeout=30)

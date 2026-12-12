@@ -1,4 +1,7 @@
-"""Arrays that an object holds as allocatable components, at run time: the values are the native program's."""
+"""
+Arrays that an object holds as allocatable components, at run time: the values
+are the native program's.
+"""
 
 import os
 import subprocess
@@ -64,7 +67,9 @@ def test_profiles_kept_in_the_arrays_of_an_object_are_the_native_ones(tmp_path):
     values, trace = run("profiled", FORT_RUNTIME_TRACE="1")
     assert len(values.splitlines()) == 4
     assert values == run("profiled-native")[0]
-    # Four steps of the field and of its two sums over the planes run on the device.
+
+    # Four steps of the field and of its two sums over the planes run on the
+    # device.
     assert (
         sum(
             line.startswith(

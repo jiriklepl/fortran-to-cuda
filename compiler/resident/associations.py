@@ -1,4 +1,6 @@
-"""Write the associate names of an ASSOCIATE construct in a loop out as the variables they stand for.
+"""
+Write the associate names of an ASSOCIATE construct in a loop out as the
+variables they stand for.
 
 In a selected procedure,
 
@@ -60,8 +62,9 @@ from compiler.frontend.syntax import (
 from compiler.resident.editing import Edit, apply_edits, outside_literals
 from compiler.resident.procedures import LOOP, Selected, line_span, spaced
 
-# The statements by which the body of a construct may change a name: what it assigns, a loop's variable, what a
-# call may change through its arguments, and what an input statement reads into.
+# The statements by which the body of a construct may change a name: what it
+# assigns, a loop's variable, what a call may change through its arguments, and
+# what an input statement reads into.
 _CHANGING = (
     Assignment_Stmt,
     Nonlabel_Do_Stmt,
@@ -69,6 +72,7 @@ _CHANGING = (
     Call_Stmt,
     Read_Stmt,
 )
+
 # The statements by which it may give a selector's base other storage.
 _REASSOCIATING = (
     Pointer_Assignment_Stmt,
@@ -79,8 +83,10 @@ _REASSOCIATING = (
 
 
 class AssociationRecord(TypedDict, total=False):
-    """One ASSOCIATE construct in a loop of a selected procedure: the ``names`` written out, or the ``reason`` it
-    stays."""
+    """
+    One ASSOCIATE construct in a loop of a selected procedure: the ``names``
+    written out, or the ``reason`` it stays.
+    """
 
     procedure: str
     line: int
@@ -91,7 +97,9 @@ class AssociationRecord(TypedDict, total=False):
 def expand_associations(
     text: str, procedures: Iterable[str]
 ) -> tuple[str, list[AssociationRecord]]:
-    """Write out the ASSOCIATE constructs in the loops of the selected procedures of one source.
+    """
+    Write out the ASSOCIATE constructs in the loops of the selected procedures
+    of one source.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection.
     Returns the new text and one record per construct looked at, with the
@@ -142,7 +150,9 @@ def expand_associations(
         if edit is None:
             return text, records
         text = "".join(apply_edits(lines, [edit]))
-        # The records keep the lines of the text as given; the kept constructs those of the text as it is now.
+
+        # The records keep the lines of the text as given; the kept constructs
+        # those of the text as it is now.
         dropped = (edit.last - edit.first + 1) - len(edit.lines)
         kept = {
             (procedure, line - dropped if line > edit.last else line)
@@ -154,15 +164,21 @@ def expand_associations(
 def _looked_at(
     top: Base, in_loops_only: bool
 ) -> Iterator[tuple[Base, str | None]]:
-    """The ASSOCIATE constructs in ``top``, the outer first, each with why it stays (None where it may be written
-    out); with ``in_loops_only``, those in the body of a loop below ``top``."""
+    """
+    The ASSOCIATE constructs in ``top``, the outer first, each with why it stays
+    (None where it may be written out); with ``in_loops_only``, those in the
+    body of a loop below ``top``.
+    """
     for construct in walk(top, Associate_Construct):
         if not in_loops_only or inside(construct, {LOOP}, top):
             yield construct, _why_kept(construct)
 
 
 def written_out(top: Base, lines: Sequence[str]) -> Edit | None:
-    """The edit that writes out the first ASSOCIATE construct in ``top`` that may be written out, or None."""
+    """
+    The edit that writes out the first ASSOCIATE construct in ``top`` that may
+    be written out, or None.
+    """
     construct = next(
         (
             construct
@@ -187,12 +203,17 @@ def _associations(construct: Base) -> list[tuple[Base, Base]]:
 
 
 def _opening(construct: Base) -> Base:
-    """The ASSOCIATE statement of a construct: comments before it belong to the construct too."""
+    """
+    The ASSOCIATE statement of a construct: comments before it belong to the
+    construct too.
+    """
     return required_part(construct, "Associate_Stmt")
 
 
 def _why_kept(construct: Base) -> str | None:
-    """Why a construct stays as it is; None where its names may be written out."""
+    """
+    Why a construct stays as it is; None where its names may be written out.
+    """
     subscripted: set[str] = set()
     bases: set[str] = set()
     for name, selector in _associations(construct):
@@ -204,7 +225,9 @@ def _why_kept(construct: Base) -> str | None:
             for item in walk(subscripts, Name)
         )
         bases.add(_base(selector))
-    # What a statement changes through an associate name, it changes in the variable the selector starts from.
+
+    # What a statement changes through an associate name, it changes in the
+    # variable the selector starts from.
     selected_bases = {
         str(name).lower(): _base(selector)
         for name, selector in _associations(construct)
@@ -242,7 +265,10 @@ def _why_kept(construct: Base) -> str | None:
 
 
 def _variable(selector: Base) -> bool:
-    """Whether a selector is a name, an element, or a path of components through elements, all subscripts scalar."""
+    """
+    Whether a selector is a name, an element, or a path of components through
+    elements, all subscripts scalar.
+    """
     kind = kind_of(selector)
     if kind == "Name":
         return True
@@ -266,12 +292,16 @@ def _base(designator: Base) -> str:
 
 
 def _changed_names(statement: Base) -> set[str]:
-    """The names that a statement may change, in lower case: every name it hands to a call or reads into."""
+    """
+    The names that a statement may change, in lower case: every name it hands to
+    a call or reads into.
+    """
     kind = kind_of(statement)
     if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
         return {_base(statement.items[0])}
     if kind in {"Nonlabel_Do_Stmt", "Label_Do_Stmt"}:
-        # The variable of a loop that counts, and its bounds: no name for a loop without control or a DO WHILE.
+        # The variable of a loop that counts, and its bounds: no name for a loop
+        # without control or a DO WHILE.
         control = statement.items[-1]
         counted = (
             control.items[1] if kind_of(control) == "Loop_Control" else None
@@ -281,20 +311,25 @@ def _changed_names(statement: Base) -> set[str]:
 
 
 def _written_out(construct: Base, lines: Sequence[str]) -> list[str]:
-    """The lines of a construct's body with each associate name replaced by its selector.
+    """
+    The lines of a construct's body with each associate name replaced by its
+    selector.
 
     An OpenMP directive is code (see ``editing.split_comment``): a name it
     holds is written out too, as no associate name is left for it to name.
     """
     body_first = line_span(_opening(construct))[1] + 1
     body_last = line_span(construct.content[-1])[0] - 1
-    # A selector is a variable, without strings: its components are spelled together.
+
+    # A selector is a variable, without strings: its components are spelled
+    # together.
     replacements = {
         str(name).lower(): re.sub(r"\s*%\s*", "%", spaced(selector))
         for name, selector in _associations(construct)
     }
-    # A name of its own: not a component (after ``%``, with blanks or without), nor the associate name of an inner
-    # construct.
+
+    # A name of its own: not a component (after ``%``, with blanks or without),
+    # nor the associate name of an inner construct.
     pattern = re.compile(
         r"(%\s*)?(?<![%\w])("
         + "|".join(map(re.escape, replacements))

@@ -94,6 +94,7 @@ def test_a_compiled_span_becomes_a_guarded_entry_call_with_the_original_as_fallb
     assert record["region_count"] == 1
     generated = (tmp_path / "generated/example.f90").read_text()
     lines = generated.splitlines()
+
     # Everything outside the span is untouched.
     assert lines[0] == "subroutine update(u, mask, n)"
     assert lines[-3:] == ["  mask=0", "  n=n+1", "end subroutine"]
@@ -103,7 +104,9 @@ def test_a_compiled_span_becomes_a_guarded_entry_call_with_the_original_as_fallb
     )
     assert "      use fort_example, only: fort_device_run => run" in lines
     assert "      integer(c_int64_t) :: fort_handle_u,fort_handle_mask" in lines
-    # Where the nest is not of the shape the entry was compiled for, the original statement runs.
+
+    # Where the nest is not of the shape the entry was compiled for, the
+    # original statement runs.
     guard = lines.index("      if (fort_resident) fort_resident = n > 2")
     assert lines[guard + 1] == "      if (fort_resident) then"
     assert "error stop" not in generated
@@ -115,7 +118,9 @@ def test_a_compiled_span_becomes_a_guarded_entry_call_with_the_original_as_fallb
         "fort_handle_mask=resident%bind_integer32(mask,lbound(mask),.true., &\n          origin='example::update::mask',tolerant=.true.)"
         in generated
     )
-    # Arrays pass as handles, lower bounds as inquiries and scalars by name, in the entry's order.
+
+    # Arrays pass as handles, lower bounds as inquiries and scalars by name, in
+    # the entry's order.
     call = generated.split("call resident_require(fort_device_run( &\n", 1)[
         1
     ].split("))", 1)[0]
@@ -127,8 +132,10 @@ def test_a_compiled_span_becomes_a_guarded_entry_call_with_the_original_as_fallb
         "fort_handle_mask",
         "n",
     ]
-    # The original statement runs where the domain is not active, and where an array could not be kept as it
-    # is bound here. With no record of what it does as host code, every value comes back first.
+
+    # The original statement runs where the domain is not active, and where an
+    # array could not be kept as it is bound here.
+    # With no record of what it does as host code, every value comes back first.
     active = lines.index("      fort_resident = resident%active")
     assert lines[lines.index("      else", active) + 1 :][:2] == [
         "        if (resident%active) call resident%publish()",
@@ -183,8 +190,9 @@ def test_where_the_device_does_not_run_an_entry_its_statements_get_what_they_nee
         "        end block",
         "  u=1",
     ]
-    # Where entries run in what the statements call, the stay ends; where what they reach is not known, every
-    # value comes back.
+
+    # Where entries run in what the statements call, the stay ends; where what
+    # they reach is not known, every value comes back.
     for judged, action in (
         ({**region["fallback"], "leave": True}, "end_epoch"),
         ({**region["fallback"], "publish": True}, "publish"),
@@ -257,7 +265,9 @@ def test_changed_sources_overlaps_and_unknown_array_types_are_refused(tmp_path):
     with pytest.raises(ValueError, match="Unsupported resident array ABI"):
         splice_resident_entries([compiled], tmp_path / "abi")
     compiled["entries"][0]["region"]["resources"][0]["kind"] = 8
-    # Two sources of one name, from two directories: neither is written in the other's place.
+
+    # Two sources of one name, from two directories: neither is written in the
+    # other's place.
     (tmp_path / "other").mkdir()
     _other, elsewhere = package(tmp_path / "other")
     with pytest.raises(ValueError, match="share the name example.f90"):
@@ -359,14 +369,17 @@ end module
 def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(
     tmp_path,
 ):
-    # The source whose arrays are bound declares the interfaces; another holds the procedures that conform.
+    # The source whose arrays are bound declares the interfaces; another holds
+    # the procedures that conform.
     solver, walls = (
         addressable_arrays(INTERFACES),
         addressable_arrays(CONFORMING, own=False),
     )
     assert solver.count("REAL(KIND = 8), INTENT(INOUT), TARGET :: a(:)") == 3
     assert "REAL(KIND = 8), ALLOCATABLE, TARGET :: residual(:)" in solver
-    # A body that describes an external procedure is that procedure's, which is defined without the attribute.
+
+    # A body that describes an external procedure is that procedure's, which is
+    # defined without the attribute.
     assert "      real(8), intent(inout) :: a(n)\n" in solver
     assert walls.count("REAL(KIND = 8), INTENT(INOUT), TARGET :: a(:)") == 3
     assert "  real(8), allocatable :: heights(:)\n" in walls
@@ -389,8 +402,10 @@ def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(
 def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labelled(
     tmp_path, line
 ):
-    # Inside the condition the access writes the IF anew, which would lose its label. A statement that shared
-    # its line stands on a line of its own once the source is prepared, and is no part of the IF.
+    # Inside the condition the access writes the IF anew, which would lose its
+    # label.
+    # A statement that shared its line stands on a line of its own once the
+    # source is prepared, and is no part of the IF.
     from compiler.resident.project import ResidentProject, Selection, prepare
 
     source = tmp_path / "m.f90"
@@ -404,8 +419,10 @@ def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labe
         fortran=required_fortran(),
     )
     text = (tmp_path / "prepared/sources/m.f90").read_text()
-    # The array is taken before the statement, and nothing is handed back after it. The loop's entry takes
-    # it as well where the loop runs on the host.
+
+    # The array is taken before the statement, and nothing is handed back after
+    # it.
+    # The loop's entry takes it as well where the loop runs on the host.
     assert "host_modify" not in text
     statement = text[text.rindex("end do\n") :]
     if line.startswith("10"):

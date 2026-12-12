@@ -1,4 +1,7 @@
-"""In a nest, an array operation of run-time extent becomes the loops it stands for."""
+"""
+In a nest, an array operation of run-time extent becomes the loops it stands
+for.
+"""
 
 import os
 import subprocess
@@ -72,7 +75,9 @@ def test_a_reduction_of_run_time_extent_is_a_loop_that_adds_the_elements_in_orde
         )
     ]
     rate = body(text)
-    # Each value is a scalar of the type of the elements, and each loop variable an integer.
+
+    # Each value is a scalar of the type of the elements, and each loop variable
+    # an integer.
     assert (
         "  REAL(KIND = knd) :: fort_aop1\n  REAL(KIND = knd) :: fort_aop2\n  integer :: fort_aop4\n"
         in rate
@@ -85,11 +90,14 @@ def test_a_reduction_of_run_time_extent_is_a_loop_that_adds_the_elements_in_orde
         "do k = 1, size(a, 2)\n  fort_aop1 = 0\n  do fort_aop1_1 = lbound(a,1), ubound(a,1)\n"
         "    fort_aop1 = fort_aop1 + (a(fort_aop1_1, k))\n  end do\n  r = r + fort_aop1 * dz(k)\nend do\n"
     ) in rate
-    # A SPREAD of a section is its element at the position without the dimension it repeats along.
+
+    # A SPREAD of a section is its element at the position without the dimension
+    # it repeats along.
     assert (
         "  do fort_aop2_2 = 1, ny\n    do fort_aop2_1 = 1, nx\n      fort_aop2 = fort_aop2 + "
         "(rhs(fort_aop2_1, fort_aop2_2, k) * dx(fort_aop2_1) * dy(fort_aop2_2))\n"
     ) in rate
+
     # An assignment becomes the loop it stands for, under its condition.
     assert (
         "    if (kinds(nx, j, k) <= 0) then\n      do fort_aop3_1 = nx, nx + ny\n"
@@ -99,9 +107,12 @@ def test_a_reduction_of_run_time_extent_is_a_loop_that_adds_the_elements_in_orde
         "    fort_aop4 = 0\n    do fort_aop4_1 = 1, nx\n      if (kinds(fort_aop4_1, j, k) > 0) fort_aop4 = fort_aop4 + 1\n"
         "    end do\n    n = fort_aop4\n"
     ) in rate
+
     # The front end takes a section of three elements.
     assert "    w(1) = sum(w(1:3))\n" in rate
-    # Outside loops the sum is a nest of its own, which accumulates the scalar in the order of the source.
+
+    # Outside loops the sum is a nest of its own, which accumulates the scalar
+    # in the order of the source.
     assert (
         "fort_aop5 = 0\ndo fort_aop5_2 = lbound(a,2), ubound(a,2)\n  do fort_aop5_1 = lbound(a,1), ubound(a,1)\n"
         "    fort_aop5 = fort_aop5 + (a(fort_aop5_1, fort_aop5_2))\n  end do\nend do\n"
@@ -234,20 +245,27 @@ def test_maxval_and_minval_are_loops_that_start_from_what_no_element_gives():
             ("norms::solve", 22, ["sum"]),
         )
     ]
-    # Outside every nest the loops are a nest of their own; no order of the elements changes their maximum.
+
+    # Outside every nest the loops are a nest of their own; no order of the
+    # elements changes their maximum.
     assert "res = maxval(abs(a))" not in text
     assert (
         "fort_aop1 = -huge(fort_aop1)\n!$fort reduction(max: fort_aop1)\ndo fort_aop1_3 = lbound(a,3), ubound(a,3)\n"
     ) in text
-    # A NaN element is passed over, as MAXVAL passes it over. Where the loops end on their first value, every
-    # element may have been a NaN or minus infinity, and MAXVAL gives a NaN or minus infinity: it is asked.
+
+    # A NaN element is passed over, as MAXVAL passes it over.
+    # Where the loops end on their first value, every element may have been a
+    # NaN or minus infinity, and MAXVAL gives a NaN or minus infinity: it is
+    # asked.
     assert (
         "      if ((ABS(a(fort_aop1_1, fort_aop1_2, fort_aop1_3))) == (ABS(a(fort_aop1_1, fort_aop1_2, &\n"
         "        fort_aop1_3)))) fort_aop1 = max(fort_aop1, (ABS(a(fort_aop1_1, fort_aop1_2, fort_aop1_3))))\n"
         "    end do\n  end do\nend do\n"
         "if (fort_aop1 == -huge(fort_aop1)) fort_aop1 = MAXVAL(ABS(a))\nres = fort_aop1\n"
     ) in text
-    # In a loop around nests, likewise. A LOGICAL second argument is the mask; a section runs over its bounds.
+
+    # In a loop around nests, likewise.
+    # A LOGICAL second argument is the mask; a section runs over its bounds.
     assert (
         "  fort_aop2 = -huge(fort_aop2)\n  !$fort reduction(max: fort_aop2)\n  do fort_aop2_3 = 1, n\n"
     ) in text
@@ -264,15 +282,18 @@ def test_maxval_and_minval_are_loops_that_start_from_what_no_element_gives():
         "  if (fort_aop3 == huge(fort_aop3)) fort_aop3 = MINVAL(1 - weight, weight > 0)\n"
         "  rnorm = MAX(fort_aop2, fort_aop3)\n"
     ) in text
-    # A sum of reals adds in the order of the source, which only the source can leave free; one of integers
-    # gives the same in any order.
+
+    # A sum of reals adds in the order of the source, which only the source can
+    # leave free; one of integers gives the same in any order.
     assert "  fort_aop4 = 0\n  do fort_aop4_3" in text
     assert (
         "    fort_aop5 = 0\n    !$fort reduction(+: fort_aop5)\n    do fort_aop5_1"
         in text
     )
     assert "  if (rnorm < 1) then\n" in text
-    # The maximum of no INTEGER element is one less than -huge; integers have no NaN and no infinity.
+
+    # The maximum of no INTEGER element is one less than -huge; integers have no
+    # NaN and no infinity.
     integers = NORMS.replace(
         "real(knd), allocatable :: r(:,:,:), weight",
         "integer, allocatable :: r(:,:,:), weight",
@@ -293,7 +314,9 @@ def test_a_maxval_of_reals_in_a_nest_stays_and_one_of_integers_is_its_loops():
         "    r(i,1,1) = maxval(abs(r(1:n,i,1:n)))\n",
     )
     assert nested != NORMS
-    # In a nest, the loops could not ask MAXVAL where they end on their first value.
+
+    # In a nest, the loops could not ask MAXVAL where they end on their first
+    # value.
     text, records = lower_section_operations(nested, ["norms::solve"])
     assert records[0] == {
         "procedure": "norms::solve",
@@ -366,8 +389,10 @@ def test_the_maximum_of_a_dummy_called_with_a_section_is_a_reduction_on_the_devi
         sources=(source,), selection=Selection(("norms::maxabs",))
     )
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    # The nest of the maximum is rewritten as a reduction whose nests compile. Left on the host is the statement
-    # that asks MAXVAL where the loops end on their first value: it takes the array only where it runs.
+
+    # The nest of the maximum is rewritten as a reduction whose nests compile.
+    # Left on the host is the statement that asks MAXVAL where the loops end on
+    # their first value: it takes the array only where it runs.
     assert [record["loops"] for record in prepared["section_operations"]] == [
         ["maxval"]
     ]
@@ -435,7 +460,9 @@ def test_a_flow_rate_through_planes_is_an_entry(tmp_path):
         fortran=required_fortran(),
     )
     assert prepared["selection"]["rejected"] == []
-    # The line is that of the text the preparation had made of the source by then.
+
+    # The line is that of the text the preparation had made of the source by
+    # then.
     assert prepared["section_operations"] == [
         {
             "procedure": "plane::flow",
@@ -491,7 +518,9 @@ def test_the_device_gives_the_flow_rate_the_host_gives(tmp_path):
             ("main-native", {}),
         )
     ]
-    # Every term is a multiple of an eighth, so that the order of the sum over the planes does not show.
+
+    # Every term is a multiple of an eighth, so that the order of the sum over
+    # the planes does not show.
     assert outputs[0].stdout == outputs[1].stdout
     assert any(
         line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
@@ -510,10 +539,12 @@ end module
 """
     scope = next(procedures_of(parse_fortran(text)))
     names = Names(scope, Modules(text, []))
+
     # The constant of a kind is its value: 1_8 is one, of kind 8.
     one = _affine("1_8", names)
     assert one is not None
     assert (one.terms, one.constant) == ({}, 1)
+
     # A named constant is a constant whose value is not known here.
     shifted = _affine("k + 2*n - 1_8", names)
     assert shifted is not None

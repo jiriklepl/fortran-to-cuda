@@ -1,4 +1,7 @@
-"""The wall law compiled from its own source runs on the device and gives the host's bits."""
+"""
+The wall law compiled from its own source runs on the device and gives the
+host's bits.
+"""
 
 import os
 import subprocess

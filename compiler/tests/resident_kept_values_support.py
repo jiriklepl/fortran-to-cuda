@@ -1,7 +1,11 @@
-"""A sum that only loop nests use after the nest that takes it: the sources of its tests."""
+"""
+A sum that only loop nests use after the nest that takes it: the sources of its
+tests.
+"""
 
-# The mean of a field is taken, divided, shifted by a number of the host's, and subtracted from the field where
-# it is not zero. Nothing of this needs the mean on the host; storing it as the reference does.
+# The mean of a field is taken, divided, shifted by a number of the host's, and
+# subtracted from the field where it is not zero.
+# Nothing of this needs the mean on the host; storing it as the reference does.
 KEPT = """module kept
 implicit none
 integer :: nx = 8, ny = 6, nz = 4

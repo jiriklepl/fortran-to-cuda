@@ -1,4 +1,6 @@
-"""Runtime initialization preserves the original thread's flags and trap mask."""
+"""
+Runtime initialization preserves the original thread's flags and trap mask.
+"""
 
 import shutil
 import subprocess

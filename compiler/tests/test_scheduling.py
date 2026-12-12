@@ -1,4 +1,6 @@
-"""Check schedule selection and execute emitted coordinate maps without a GPU."""
+"""
+Check schedule selection and execute emitted coordinate maps without a GPU.
+"""
 
 from __future__ import annotations
 
@@ -123,8 +125,10 @@ def test_auto_schedule_favors_fortran_contiguity_and_source_option_preserves_ord
 def test_unscheduled_plan_api_keeps_source_order() -> None:
     _, plan = _example()
     scheduled = schedule_plan(plan, options=CompilerOptions(schedule="source"))
-    # The shared package records explicit plan provenance. Compare the actual
-    # coordinate mapping and launch policy, independently of that metadata.
+
+    # The shared package records explicit plan provenance.
+    # Compare the actual coordinate mapping and launch policy, independently of
+    # that metadata.
     assert generate_kernel(plan.regions[0]) == generate_kernel(
         scheduled.regions[0]
     )
@@ -205,14 +209,16 @@ def test_the_loop_along_which_an_iteration_reaches_furthest_follows_the_fastest_
         )
 
     def shifted(index: Reference, by: int) -> Binary:
-        # A subscript as an entry has it: counted from the lower bound that the array was bound with.
+        # A subscript as an entry has it: counted from the lower bound that the
+        # array was bound with.
         return Binary(
             "+",
             Binary("-", Binary("+", index, _integer(by)), Reference(lower)),
             _integer(1),
         )
 
-    # Elements three to either side along the last loop: that loop comes right after the fastest one.
+    # Elements three to either side along the last loop: that loop comes right
+    # after the fastest one.
     reaching = body(
         ArrayAccess(other, (first, second, shifted(third, -3))),
         ArrayAccess(other, (first, second, shifted(third, 3))),
@@ -225,7 +231,9 @@ def test_the_loop_along_which_an_iteration_reaches_furthest_follows_the_fastest_
             ExecutionPlan((reaching,)), options=CompilerOptions()
         ).reports[0]
     )
-    # A loop inside the iteration that reads them one after another reaches as far.
+
+    # A loop inside the iteration that reads them one after another reaches as
+    # far.
     counter = Symbol(52, "kk", ScalarType.INTEGER)
     summed = Assignment(
         region.assignments[0].target,
@@ -241,8 +249,9 @@ def test_the_loop_along_which_an_iteration_reaches_furthest_follows_the_fastest_
     )
     looped = replace(region, body=Block((inner,)))
     assert order(looped) == (0, 2, 1)
-    # A loop along which an iteration reaches no further than a compact stencil keeps the order of the
-    # dimensions, and so do loops that reach equally far.
+
+    # A loop along which an iteration reaches no further than a compact stencil
+    # keeps the order of the dimensions, and so do loops that reach equally far.
     assert order(
         body(
             ArrayAccess(other, (first, second, shifted(third, -2))),

@@ -20,7 +20,9 @@ class Misplaced(Enum):
 
 
 class MisplacedArgument(Exception):
-    """The first actual argument of a reference that is for no dummy, or for one that has an argument.
+    """
+    The first actual argument of a reference that is for no dummy, or for one
+    that has an argument.
 
     ``name`` is the keyword as it is written for an unknown keyword, and the
     dummy for a duplicate.
@@ -32,14 +34,20 @@ class MisplacedArgument(Exception):
 
 
 def keyword_of(actual: Base) -> str | None:
-    """The keyword of an actual argument as it is written, or None for a positional one."""
+    """
+    The keyword of an actual argument as it is written, or None for a positional
+    one.
+    """
     return (
         str(actual.items[0]) if kind_of(actual) == "Actual_Arg_Spec" else None
     )
 
 
 def sole_actual(argument_list: Base | None, keyword: str) -> Base | None:
-    """The argument of a reference with one argument, given by position or by ``keyword``; None otherwise."""
+    """
+    The argument of a reference with one argument, given by position or by
+    ``keyword``; None otherwise.
+    """
     actuals = getattr(argument_list, "items", ())
     if len(actuals) != 1:
         return None
@@ -52,7 +60,9 @@ def sole_actual(argument_list: Base | None, keyword: str) -> Base | None:
 def by_dummy(
     dummies: Sequence[str], actuals: Sequence[Base]
 ) -> dict[str, Base]:
-    """The actual arguments by the dummy each is for, in the order they are written.
+    """
+    The actual arguments by the dummy each is for, in the order they are
+    written.
 
     Positional arguments are for the dummies in their order and precede those
     with keywords. A dummy without an argument has no entry. The first

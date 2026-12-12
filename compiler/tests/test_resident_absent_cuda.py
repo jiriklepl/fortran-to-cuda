@@ -1,4 +1,7 @@
-"""Nests that name arrays a configuration does not carry run on the device with the native values."""
+"""
+Nests that name arrays a configuration does not carry run on the device with the
+native values.
+"""
 
 import os
 import subprocess
@@ -62,8 +65,10 @@ def test_nests_run_on_the_device_without_the_arrays_their_conditions_leave_out(
     for mode in ("cold", "warm"):
         values, trace = run("heating", mode, FORT_RUNTIME_TRACE="1")
         assert values == run("heating-native", mode)[0]
-        # The step runs on the device with and without the arrays: five times two nests, and nothing comes
-        # back before the program asks for the field.
+
+        # The step runs on the device with and without the arrays: five times
+        # two nests, and nothing comes back before the program asks for the
+        # field.
         assert (
             sum(
                 line.startswith(

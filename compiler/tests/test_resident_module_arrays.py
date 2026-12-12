@@ -1,4 +1,7 @@
-"""Host procedures that use module arrays without being handed them, called from selected procedures."""
+"""
+Host procedures that use module arrays without being handed them, called from
+selected procedures.
+"""
 
 from pathlib import Path
 
@@ -91,7 +94,9 @@ def prepared(tmp_path_factory):
     directory = tmp_path_factory.mktemp("module-arrays")
     source = directory / "state.f90"
     source.write_text(SOURCE)
-    # The calls are judged where they stand, as those of host procedures that cannot be followed.
+
+    # The calls are judged where they stand, as those of host procedures that
+    # cannot be followed.
     project = ResidentProject(
         (source,),
         Selection(
@@ -109,6 +114,7 @@ def prepared(tmp_path_factory):
         project, directory / "prepared", fortran=required_fortran()
     )
     text = Path(record["sources"][0]["resident"]).read_text()
+
     # The procedures of the second module, where the calls are.
     return record, text[text.index("module work") :]
 
@@ -119,10 +125,14 @@ def test_a_call_gets_the_module_arrays_its_host_procedure_uses(prepared):
         item["text"]: (item["arrays"], item["access"])
         for item in record["audit"]
     }
-    # show reads u, which the entry of step keeps on the device under the name w; deeper only calls show.
+
+    # show reads u, which the entry of step keeps on the device under the name
+    # w; deeper only calls show.
     assert found["CALL show(total)"] == (["u"], "arrays")
     assert found["CALL deeper(total)"] == (["u"], "arrays")
-    # The local array u of step hides the module's, so the block gets the module's under a name of its own.
+
+    # The local array u of step hides the module's, so the block gets the
+    # module's under a name of its own.
     show = text[text.index("call relax()") : text.index("call show(total)")]
     assert (
         show.index("use state, only: fort_state_u => u")
@@ -132,7 +142,9 @@ def test_a_call_gets_the_module_arrays_its_host_procedure_uses(prepared):
         )
     )
     assert "host_modify" not in show
-    # A library procedure sees no array it is not handed, and a selected procedure sees to its own.
+
+    # A library procedure sees no array it is not handed, and a selected
+    # procedure sees to its own.
     assert "CALL cpu_time(total)" not in found
     assert "CALL relax" not in found
 
@@ -162,6 +174,7 @@ def test_an_array_that_cannot_be_named_at_the_call_brings_every_value_back(
         item["text"]: (item["arrays"], item["access"])
         for item in record["audit"]
     }
+
     # hidden is private to its module: the call cannot ask for it alone.
     assert found["CALL peek(total)"] == ([], "publish")
     peek = text[text.index("call tune()") : text.index("call peek(total)")]
@@ -200,7 +213,9 @@ def test_a_call_under_a_condition_ends_the_stay_only_where_the_condition_holds(
         < maybe.index("CALL drop")
         < maybe.index("end if")
     )
-    # A condition that reads the array needs its values first: they come back before it is tested.
+
+    # A condition that reads the array needs its values first: they come back
+    # before it is tested.
     assert found["IF (w(1) > 0) CALL drop"] == "leave"
     unless = text[text.index("subroutine unless_empty") :]
     assert unless.index(
@@ -213,7 +228,9 @@ def test_an_entry_binds_a_renamed_module_array_under_the_name_its_nest_uses(
 ):
     _record, text = prepared
     step = text[text.index("subroutine step") : text.index("call relax()")]
-    # In step the module's u is called w, and u is a local array that the nest does not touch.
+
+    # In step the module's u is called w, and u is a local array that the nest
+    # does not touch.
     assert (
         "resident%bind_real64(w,lbound(w),.true., &\n          origin='work::step::u',tolerant=.true.)"
         in step
@@ -257,7 +274,9 @@ end module
         tmp_path / "prepared",
         fortran=required_fortran(),
     )
-    # The statement of the procedure itself, and the one of the procedure it calls, which is followed.
+
+    # The statement of the procedure itself, and the one of the procedure it
+    # calls, which is followed.
     assert [
         (item["procedure"], item["text"], item["arrays"])
         for item in record["audit"]
@@ -267,8 +286,10 @@ end module
         ("walls::show", "total = total + points(2) % flux", ["points%flux"]),
     ]
     text = Path(record["sources"][0]["resident"]).read_text()
-    # The device has the newest values of the field. A statement that reads them gets the field, which the
-    # domain knows by where its first value stands; nothing else comes back.
+
+    # The device has the newest values of the field.
+    # A statement that reads them gets the field, which the domain knows by
+    # where its first value stands; nothing else comes back.
     tail = text[text.index("n = n + 1") :]
     asked = "if (size(points) > 0) call resident%observe_field(c_loc(points(lbound(points, 1))%flux), size(points))"
     assert tail.count(asked) == 2
@@ -280,8 +301,10 @@ end module
         < tail.rindex(asked)
         < tail.index("total = total + points(2)%flux")
     )
-    # A statement that changes them has the domain's copy of the field come back into the elements and be
-    # forgotten, so that the next entry gathers the field anew; nothing else moves.
+
+    # A statement that changes them has the domain's copy of the field come back
+    # into the elements and be forgotten, so that the next entry gathers the
+    # field anew; nothing else moves.
     assert "publish" not in tail
     assert (
         tail.index("call show(total)")
@@ -326,16 +349,22 @@ def test_a_short_module_array_that_nests_only_read_is_given_to_the_entry_as_its_
         tmp_path / "prepared",
         fortran=required_fortran(),
     )
-    # The array has no place on the device, so the condition on it in host code needs nothing.
+
+    # The array has no place on the device, so the condition on it in host code
+    # needs nothing.
     assert prepared["audit"] == []
     text = Path(prepared["sources"][0]["resident"]).read_text()
     first = text[text.index("block") : text.index("end block")]
     assert "bind_real64(a," in first
     assert "(kinds," not in first
     assert "          kinds(1), &\n          kinds(2), &\n" in first
-    # Should an entry elsewhere keep it, its values come back before the call reads them.
+
+    # Should an entry elsewhere keep it, its values come back before the call
+    # reads them.
     assert "call resident%observe([resident%held(kinds)])" in first
-    # In the entry it is an array of the entry's own that every iteration fills, also for what the nest calls.
+
+    # In the entry it is an array of the entry's own that every iteration fills,
+    # also for what the nest calls.
     region = next(
         text
         for text in map(
@@ -392,19 +421,24 @@ def test_the_values_of_a_module_array_are_set_where_all_the_loops_can_still_run_
     (entry,) = exported["entries"]
     text = Path(entry["input_path"]).read_text()
     values = "kinds(1) = fort_region_value_1\n"
-    # A statement between two loops leaves the outer one alone to run in parallel: the values are set in the
-    # innermost loop, unless a loop on the way needs them for its bounds, in what it reads or in what it calls.
+
+    # A statement between two loops leaves the outer one alone to run in
+    # parallel: the values are set in the innermost loop, unless a loop on the
+    # way needs them for its bounds, in what it reads or in what it calls.
     before = text[: text.index(values)].rstrip().splitlines()[-1].strip()
     assert before.startswith("DO i = 1" if loops == "i,j,k" else "DO k = 1")
     if loops is None:
-        return  # A loop whose bound is an element that changes from one iteration to the next is not compiled.
+        # A loop whose bound is an element that changes from one iteration to
+        # the next is not compiled.
+        return
     report = compile_resident_entry(
         entry["input_path"], entry["entry"], tmp_path / "entry"
     )
     assert f"schedule fastest-first [{loops}]" in report["execution_plan"]
 
 
-# A procedure that the nest calls reads an array of its own module, which the calling module does not use.
+# A procedure that the nest calls reads an array of its own module, which the
+# calling module does not use.
 CELLS = """module cells
 implicit none
 private
@@ -448,7 +482,8 @@ def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blo
         summary = result["selection"]
         return summary, (directory / "prepared/sources/fields.f90").read_text()
 
-    # The module lets others use the array: the block that calls the entry does, under a name no other has.
+    # The module lets others use the array: the block that calls the entry does,
+    # under a name no other has.
     summary, text = prepared("public", ", mask")
     assert (summary["nests"], summary["rejected"]) == (1, [])
     assert "      use cells, only: fort_cells_mask => mask\n" in text
@@ -456,11 +491,14 @@ def test_an_array_of_a_called_procedures_module_is_bound_under_a_name_of_the_blo
         "fort_handle_mask=resident%bind_logical32(fort_cells_mask,lbound(fort_cells_mask),.true., &\n"
         in text
     )
-    # An allocatable array that the nest only reads may not be there when the nest reads none of it: its
-    # bounds are asked where it is known to exist.
+
+    # An allocatable array that the nest only reads may not be there when the
+    # nest reads none of it: its bounds are asked where it is known to exist.
     assert "          fort_low_mask = lbound(fort_cells_mask)\n" in text
     assert "fort_low_mask(1)))" in text
-    # The module keeps it to itself: nothing outside can hand it to an entry, and the nest stays with the host.
+
+    # The module keeps it to itself: nothing outside can hand it to an entry,
+    # and the nest stays with the host.
     summary, text = prepared("private", "")
     assert [item["reason"] for item in summary["rejected"]] == [
         "a variable of a procedure the nest calls has no name here: cells::mask"
@@ -512,7 +550,8 @@ end module
 def test_a_component_of_a_module_object_that_a_called_procedure_changes_is_handed_to_the_host(
     tmp_path,
 ):
-    # bump, of another module, changes state%total, which the entry of init keeps; step does not see state.
+    # bump, of another module, changes state%total, which the entry of init
+    # keeps; step does not see state.
     source = tmp_path / "objects.f90"
     source.write_text(OBJECT)
     prepare(
@@ -531,8 +570,9 @@ def test_a_component_of_a_module_object_that_a_called_procedure_changes_is_hande
 def test_a_branch_decided_by_an_element_given_as_a_value_is_not_taken_out(
     tmp_path,
 ):
-    # c(3) comes to the entry as a value, under a name the caller does not have: the call cannot ask it whether
-    # to run the entry, so the branch that only the host can run keeps the nest on the host.
+    # c(3) comes to the entry as a value, under a name the caller does not have:
+    # the call cannot ask it whether to run the entry, so the branch that only
+    # the host can run keeps the nest on the host.
     source = tmp_path / "m.f90"
     source.write_text("""module m
 implicit none

@@ -1,4 +1,7 @@
-"""The procedures that selected code calls: which are looked at like it, and what the others do with arrays."""
+"""
+The procedures that selected code calls: which are looked at like it, and what
+the others do with arrays.
+"""
 
 from __future__ import annotations
 
@@ -35,7 +38,8 @@ from compiler.scopes.segments import directive, grouped_nodes, statement_span
 def launching_procedures(
     facts: ExportFacts, selected: Collection[str]
 ) -> set[str]:
-    """The procedures in whose calls an entry may run.
+    """
+    The procedures in whose calls an entry may run.
 
     Those are the selected procedures that hold a loop, which is what becomes
     an entry, and whatever reaches one of them by calls. Looked at is what
@@ -68,7 +72,9 @@ def launching_procedures(
 
 
 def _threaded(execution: Base) -> tuple[set[int], bool]:
-    """The statements of a procedure that stand in its OpenMP parallel constructs, by identity.
+    """
+    The statements of a procedure that stand in its OpenMP parallel constructs,
+    by identity.
 
     And whether it has an OpenMP directive outside of them: such a procedure
     is made to be called by the threads of a construct elsewhere.
@@ -91,41 +97,56 @@ def _threaded(execution: Base) -> tuple[set[int], bool]:
 
 
 def _threads_of(routine: Routine) -> tuple[set[int], bool]:
-    """``_threaded`` of a procedure; one whose directives are not understood is made for threads elsewhere."""
+    """
+    ``_threaded`` of a procedure; one whose directives are not understood is
+    made for threads elsewhere.
+    """
     try:
         return _threaded(routine.execution)
     except CompilationError:
         return set(), True
 
 
-# What asks for the number of its thread or the size of its team, in a statement or a conditional line (``!$``).
+# What asks for the number of its thread or the size of its team, in a statement
+# or a conditional line (``!$``).
 _TEAM = re.compile(r"\bomp_get_(?:thread_num|num_threads)\b", re.IGNORECASE)
+
 # What hands a procedure to C, which may call it on a thread of its own.
 _TO_C = re.compile(r"\bc_funloc\s*\(\s*(\w+)\s*\)", re.IGNORECASE)
 
 
 @dataclass
 class _Reach:
-    """What the selected procedures reach by calls, as far as the calls could be followed."""
+    """
+    What the selected procedures reach by calls, as far as the calls could be
+    followed.
+    """
 
     # The procedures reached, the selected ones among them.
     seen: set[str]
+
     # By procedure: what it calls where entries may run around the call.
     calls: dict[str, set[str]]
-    # What an OpenMP parallel construct calls, and the procedures with OpenMP directives that belong to a construct
-    # elsewhere: threads run them.
+
+    # What an OpenMP parallel construct calls, and the procedures with OpenMP
+    # directives that belong to a construct elsewhere: threads run them.
     threaded: set[str]
-    # What a loop that holds no entries calls: the host runs it once per iteration.
+
+    # What a loop that holds no entries calls: the host runs it once per
+    # iteration.
     looped: set[str]
 
 
 class Followed(NamedTuple):
     """What ``followed_procedures`` finds."""
 
-    # The followed procedures, and those of them in whose calls an entry may run.
+    # The followed procedures, and those of them in whose calls an entry may
+    # run.
     followed: list[str]
     reaching: list[str]
-    # All the procedures in whose calls an entry may run (see ``launching_procedures``).
+
+    # All the procedures in whose calls an entry may run (see
+    # ``launching_procedures``).
     launching: set[str]
 
 
@@ -137,7 +158,9 @@ def _beside_entries(
     nests: bool,
     entered: dict[int, bool],
 ) -> bool:
-    """Whether a call stands in a loop that holds no entries (see ``holds_entries``).
+    """
+    Whether a call stands in a loop that holds no entries (see
+    ``holds_entries``).
 
     ``entered`` keeps the answer for each loop of the procedure, by identity.
     """
@@ -160,7 +183,9 @@ def _reach(
     launching: Collection[str],
     serialized: Collection[str] = (),
 ) -> _Reach:
-    """Follow the calls of the selected procedures, and of what they call where entries may run around the call.
+    """
+    Follow the calls of the selected procedures, and of what they call where
+    entries may run around the call.
 
     The OpenMP directives of a ``serialized`` procedure are taken as gone:
     one thread runs it, and whatever it calls.
@@ -210,7 +235,9 @@ def _reach(
 def _naming_arrays(
     facts: ExportFacts, names: Collection[str]
 ) -> tuple[set[str], set[str]]:
-    """Of the given procedures, those that name an array that is not a local of their own, and those not understood.
+    """
+    Of the given procedures, those that name an array that is not a local of
+    their own, and those not understood.
 
     A procedure that formats a number names none. The call of one that is
     not understood is judged where it stands, as one that may do anything.
@@ -234,7 +261,9 @@ def _naming_arrays(
 def reached_selection(
     facts: ExportFacts, selected: Collection[str]
 ) -> list[str]:
-    """The procedures that a selection reaches by calls where its entries run, to be selected with it.
+    """
+    The procedures that a selection reaches by calls where its entries run, to
+    be selected with it.
 
     Those are what ``followed_procedures`` would follow, once they are
     selected: a loop that calls one launches entries then (see
@@ -287,7 +316,9 @@ def reached_selection(
 
 
 def _team_bound(facts: ExportFacts, procedures: Collection[str]) -> set[str]:
-    """Of the given procedures, those that compute otherwise when one thread runs what a team runs.
+    """
+    Of the given procedures, those that compute otherwise when one thread runs
+    what a team runs.
 
     One that asks for its thread number or the size of its team (a stream of
     random numbers for each thread, a share of the work for each), and one
@@ -319,7 +350,9 @@ def _team_bound(facts: ExportFacts, procedures: Collection[str]) -> set[str]:
 
 
 def _handed_to_c(facts: ExportFacts, procedures: Collection[str]) -> set[str]:
-    """Of the given procedures, those whose address some procedure hands to C (``c_funloc``).
+    """
+    Of the given procedures, those whose address some procedure hands to C
+    (``c_funloc``).
 
     C may call such a procedure on a thread of its own, at any time, while
     entries run: what it does stays host code that asks the domain nothing.
@@ -341,7 +374,10 @@ def _handed_to_c(facts: ExportFacts, procedures: Collection[str]) -> set[str]:
 def _naming(
     facts: ExportFacts, procedures: Collection[str]
 ) -> dict[str, set[str]]:
-    """The procedures whose statements name each of the given ones, by its name in the source."""
+    """
+    The procedures whose statements name each of the given ones, by its name in
+    the source.
+    """
     words = {
         name: re.compile(
             rf"\b{re.escape(name.rsplit('::', 1)[-1])}\b", re.IGNORECASE
@@ -362,7 +398,9 @@ def _naming(
 def reachable_procedures(
     facts: ExportFacts, selected: Collection[str]
 ) -> set[str]:
-    """The procedures of the sources that the selected ones reach by calls that could be followed, in turn.
+    """
+    The procedures of the sources that the selected ones reach by calls that
+    could be followed, in turn.
 
     Selecting what the selected procedures reach needs the procedures that
     will launch entries once selected: a loop that calls one holds entries
@@ -378,7 +416,9 @@ def reachable_procedures(
 def _with_their_calls(
     facts: ExportFacts, procedures: Collection[str]
 ) -> set[str]:
-    """The given procedures with all that they call in turn, by whatever call."""
+    """
+    The given procedures with all that they call in turn, by whatever call.
+    """
     return set(closure(sorted(procedures), lambda name: called(facts, name)))
 
 
@@ -390,7 +430,9 @@ def followed_procedures(
     serialized: Collection[str] = (),
     excluded: Collection[str] = (),
 ) -> Followed:
-    """The procedures that the selected ones reach by calls and whose statements are looked at like theirs.
+    """
+    The procedures that the selected ones reach by calls and whose statements
+    are looked at like theirs.
 
     A call from a selected procedure into host code that is not followed is
     judged where it stands, by everything the called procedure may do. A
@@ -418,7 +460,9 @@ def followed_procedures(
     does or that is selected.
     """
     chosen = set(selected)
-    # Procedures that are about to be selected launch entries as well (see ``reachable_procedures``).
+
+    # Procedures that are about to be selected launch entries as well (see
+    # ``reachable_procedures``).
     launching = launching_procedures(facts, {*selected, *anticipated})
     reach = _reach(facts, selected, launching, serialized)
     naming, unknown = _naming_arrays(facts, reach.seen - chosen)
@@ -442,7 +486,8 @@ def followed_procedures(
 
 @dataclass(frozen=True)
 class Stays:
-    """The procedures that open a stay on the device, by qualified name.
+    """
+    The procedures that open a stay on the device, by qualified name.
 
     One that holds ``enter`` leaves the stay open when it returns, so the
     stay goes on in its callers; one that holds ``stay`` closes it again with
@@ -454,7 +499,10 @@ class Stays:
 
 
 def _callers(facts: ExportFacts) -> dict[str, set[str]]:
-    """The procedures that call each procedure, by whatever call; one whose calls are not understood calls none."""
+    """
+    The procedures that call each procedure, by whatever call; one whose calls
+    are not understood calls none.
+    """
     calls: dict[str, list[str]] = {}
     for name in facts.analysis.routines:
         try:
@@ -464,7 +512,8 @@ def _callers(facts: ExportFacts) -> dict[str, set[str]]:
     return inverse(calls)
 
 
-# The residency directives that open a stay, and those that may end one (see ``compiler.resident.directives``).
+# The residency directives that open a stay, and those that may end one (see
+# ``compiler.resident.directives``).
 _OPENING = re.compile(r"^\s*!\$fort\s+(?:enter|stay)\b", re.IGNORECASE)
 _CLOSING = re.compile(
     r"^\s*!\$fort\s+(?:leave|close|end\s+stay)\b", re.IGNORECASE
@@ -472,7 +521,10 @@ _CLOSING = re.compile(
 
 
 def _own_nodes(routine: Routine) -> list[Base]:
-    """The nodes of a procedure's own statements and comments, without those of its internal procedures."""
+    """
+    The nodes of a procedure's own statements and comments, without those of its
+    internal procedures.
+    """
     assert routine.execution is not None
     found: list[Base] = []
     pending = [routine.execution.parent or routine.execution]
@@ -492,7 +544,9 @@ def _own_nodes(routine: Routine) -> list[Base]:
 def stay_spans(
     facts: ExportFacts, procedure: str, opening: Collection[str]
 ) -> list[tuple[int, int]] | None:
-    """The lines of a procedure whose statements may run while a stay is open; None where none can be told apart.
+    """
+    The lines of a procedure whose statements may run while a stay is open; None
+    where none can be told apart.
 
     A stay opens at an ``enter`` or ``stay`` directive, and comes back from a
     call of a procedure of ``opening``, which leave one open. It may be open
@@ -541,7 +595,9 @@ def held_procedures(
     launching: Collection[str],
     looked_at: Collection[str],
 ) -> tuple[list[str], list[str]]:
-    """The procedures whose statements may run while a stay is open, other than those ``looked_at`` already.
+    """
+    The procedures whose statements may run while a stay is open, other than
+    those ``looked_at`` already.
 
     Those are the procedures that open a stay, and whatever calls one that
     opens it with ``enter``, in turn: the stay goes on after the call. Their
@@ -559,6 +615,7 @@ def held_procedures(
         if name in facts.analysis.routines
     }
     entering = opening & stays.entering
+
     # One that only stays closes its stay again: what calls it is in none.
     held = opening | set(
         closure(
@@ -577,7 +634,10 @@ def held_procedures(
 
 
 class OutsideArray(TypedDict):
-    """An array that a host procedure touches and that is not its own (see ``host_procedure_records``)."""
+    """
+    An array that a host procedure touches and that is not its own (see
+    ``host_procedure_records``).
+    """
 
     binding: Binding
     host: str | None
@@ -587,7 +647,10 @@ class OutsideArray(TypedDict):
 
 
 class HostRecord(TypedDict):
-    """What a procedure outside the selection does with arrays (see ``host_procedure_records``)."""
+    """
+    What a procedure outside the selection does with arrays (see
+    ``host_procedure_records``).
+    """
 
     used: list[str]
     calls: list[str]
@@ -599,7 +662,9 @@ class HostRecord(TypedDict):
 def host_procedure_records(
     facts: ExportFacts, selected: Collection[str]
 ) -> tuple[Callable[[str], HostRecord | None], dict[str, HostRecord]]:
-    """What procedures outside the selection do with arrays: a function from a name to a record, and all records.
+    """
+    What procedures outside the selection do with arrays: a function from a name
+    to a record, and all records.
 
     The function answers None for a selected procedure, which sees to its
     own arrays, and for one that is no procedure of the sources: a library
@@ -633,15 +698,17 @@ def host_procedure_records(
             )
         outside: dict[str, OutsideArray] = {}
         for root, binding in arrays.items():
-            # An array of an object the procedure is handed is the object's: whoever hands it on names it.
+            # An array of an object the procedure is handed is the object's:
+            # whoever hands it on names it.
             entity = root.rsplit("::", 1)[-1].split("%", 1)[0]
             own = root.startswith(name + "::") or (
                 root.startswith("argument::") and entity in routine.arguments
             )
             if own:
                 continue
-            # A variable of a module, or an array component of one object of a module, is everyone's; any other is
-            # the host procedure's.
+
+            # A variable of a module, or an array component of one object of a
+            # module, is everyone's; any other is the host procedure's.
             variable = (
                 root.split("%", 1)[0]
                 if "element_field" not in binding.attributes

@@ -1,4 +1,7 @@
-"""A field copy must not land in host memory that a stale registration still covers."""
+"""
+A field copy must not land in host memory that a stale registration still
+covers.
+"""
 
 import shutil
 import subprocess
@@ -15,9 +18,10 @@ extern "C" int available() {
 }
 """
 
-# The program binds an array, frees it without telling the domain, and then binds
-# fields of a list. The allocator hands the freed memory to the field copies, where
-# the runtime still has the array registered.
+# The program binds an array, frees it without telling the domain, and then
+# binds fields of a list.
+# The allocator hands the freed memory to the field copies, where the runtime
+# still has the array registered.
 FORTRAN = r"""
 program test
   use iso_c_binding
@@ -138,7 +142,9 @@ def test_field_copies_step_around_memory_a_freed_array_left_registered(
         pytest.skip("CUDA device unavailable")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PASS field copies avoid stale registrations" in result.stdout
-    # Each round reports the first block it had to leave alone, with the array that still holds it.
+
+    # Each round reports the first block it had to leave alone, with the array
+    # that still holds it.
     reports = [
         line
         for line in result.stderr.splitlines()

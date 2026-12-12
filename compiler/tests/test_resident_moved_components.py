@@ -1,5 +1,8 @@
-"""MOVE_ALLOC moves the allocation of an array component as it moves that of an array: what is kept of it goes
-with it, and what the receiving component held before is released first."""
+"""
+MOVE_ALLOC moves the allocation of an array component as it moves that of an
+array: what is kept of it goes with it, and what the receiving component held
+before is released first.
+"""
 
 import os
 import subprocess
@@ -72,8 +75,11 @@ def test_moving_the_allocation_of_a_component_releases_only_what_the_receiving_o
     text = (tmp_path / "prepared/sources/faces.f90").read_text()
     assert result["followed"] == ["faces::swap"]
     swap = text[text.index("subroutine swap") :]
-    # The allocations change their names; the values on the device stay with them. What a receiving component
-    # held before goes, and is released where the statement stands.
+
+    # The allocations change their names; the values on the device stay with
+    # them.
+    # What a receiving component held before goes, and is released where the
+    # statement stands.
     assert "host_modify" not in swap
     assert "observe" not in swap
     assert [
@@ -136,6 +142,7 @@ def test_moved_components_keep_their_values_on_the_device(tmp_path):
 
     output, trace = run("main", FORT_RUNTIME_TRACE="1")
     assert output == run("main-native")[0]
+
     # Every step runs on the device: the swap hands nothing back.
     assert (
         sum(

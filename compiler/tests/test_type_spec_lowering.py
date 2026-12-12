@@ -54,6 +54,7 @@ INTEGER, LOGICAL, REAL32, REAL = (
 NOT_A_SUPPORTED_TYPE = Rejected(
     "only default INTEGER, LOGICAL, and REAL kinds 4 and 8 are supported"
 )
+
 # Raised by `KindScope.real_type`, which `convert_type_spec` uses for the kind
 # of a REAL.
 NOT_A_REAL_KIND = Rejected(
@@ -135,6 +136,7 @@ class Source(NamedTuple):
 
     # There may be multiple routines in the source
     routines: str
+
     # The line that writes the type; an error about the type points to it.
     type_line: str
 
@@ -184,6 +186,7 @@ def write_function_result_source(type_spec: str) -> Source:
     end subroutine entry
     """
     header = f"pure {type_spec} function f(i)"
+
     # Lowering rejects assigning a number to a LOGICAL or a LOGICAL to a number,
     # so a LOGICAL `f` is set to `.true.` and its result goes to `flag`.
     logical = type_spec.startswith("logical")
@@ -224,8 +227,9 @@ def write_array_constructor_source(type_spec: str) -> Source:
         else type_spec
     )
 
-    # The elements must not already have the constructor's type. Otherwise the
-    # row passes even when lowering ignores the type the constructor names.
+    # The elements must not already have the constructor's type.
+    # Otherwise the row passes even when lowering ignores the type the
+    # constructor names.
     # Therefore we assign real values if the `type_spec` is integer.
     elements = "1.5, 2.5" if type_spec.startswith("integer") else "1, 2"
     type_line = f"a(1:2) = [{constructor_type_spec} :: {elements}]"
@@ -240,7 +244,8 @@ def write_array_constructor_source(type_spec: str) -> Source:
 
 
 def find_symbol_type(function: FunctionIR, name: str) -> ScalarType:
-    """Find the scalar type of the symbol `name` in the lowered entry.
+    """
+    Find the scalar type of the symbol `name` in the lowered entry.
 
     For example, if the entry declares `real(8) :: x`, the type of `x` is REAL.
     """
@@ -257,6 +262,7 @@ def find_first_assigned_value_type(function: FunctionIR) -> ScalarType:
     elements.
     """
     first = function.body.statements[0]
+
     # If lowering no longer starts with the first element's assignment,
     # fail with the lowered entry to look at.
     assert isinstance(first, Assignment), format_ir(function)
@@ -289,6 +295,7 @@ DECLARATION = Place(
     write_source=write_declaration_source,
     find_scalar_type=lambda function: find_symbol_type(function, "x"),
 )
+
 # Lowering inlines `f` into the entry; its result becomes a symbol named `f`.
 FUNCTION_RESULT = Place(
     name="function_result",

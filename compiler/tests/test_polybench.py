@@ -1,7 +1,9 @@
-"""PolyBench/Fortran 1.0: every benchmark is described, prepared, built and run, and its GPU build prints the
-checksums its native build prints.
+"""
+PolyBench/Fortran 1.0: every benchmark is described, prepared, built and run,
+and its GPU build prints the checksums its native build prints.
 
-The suite's archive is downloaded once per run, or taken from ``POLYBENCH_ARCHIVE``; without it the tests skip.
+The suite's archive is downloaded once per run, or taken from
+``POLYBENCH_ARCHIVE``; without it the tests skip.
 """
 
 import hashlib
@@ -29,7 +31,8 @@ _SPEC = importlib.util.spec_from_file_location(
 describe = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(describe)
 
-# What the compiler takes of each kernel: entries, the source nests they cover, and the loops it leaves to the host.
+# What the compiler takes of each kernel: entries, the source nests they cover,
+# and the loops it leaves to the host.
 COVERAGE = {
     "2mm": (1, 2, 0),
     "3mm": (1, 3, 0),
@@ -62,6 +65,7 @@ COVERAGE = {
     "trisolv": (0, 0, 1),
     "trmm": (0, 0, 1),
 }
+
 # The benchmarks whose GPU build launches kernels at the size the tests run.
 ON_DEVICE = {
     "2mm",

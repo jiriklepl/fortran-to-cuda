@@ -1,4 +1,5 @@
-"""Physical footprints of the regions of an already-proved plan.
+"""
+Physical footprints of the regions of an already-proved plan.
 
 This module never uses dependence-report coordinates as memory addresses: the
 dependence proof may replace nonlinear subscripts with injective surrogates.
@@ -105,10 +106,12 @@ def _scale(expression: Expr, value: int) -> Expr:
 
 
 def _safe_query(expression: Expr, parameters: frozenset[Symbol]) -> bool:
-    """Total arithmetic after descriptor guards; emitter checks numeric range.
+    """
+    Total arithmetic after descriptor guards; emitter checks numeric range.
 
-    Division requires a positive INTEGER constant denominator. Array accesses, local scalar
-    state, and model inquiries with unevaluated operands are not hoisted.
+    Division requires a positive INTEGER constant denominator. Array accesses,
+    local scalar state, and model inquiries with unevaluated operands are not
+    hoisted.
     """
     if isinstance(expression, Literal):
         return (
@@ -154,7 +157,9 @@ def _safe_query(expression: Expr, parameters: frozenset[Symbol]) -> bool:
 
 
 def _canonical(expression: Expr, parameters: frozenset[Symbol]) -> Expr:
-    """Reuse compiler affine arithmetic to compare invariant offsets reliably."""
+    """
+    Reuse compiler affine arithmetic to compare invariant offsets reliably.
+    """
     environment = {
         symbol: Affine.variable(value_name(symbol))
         for symbol in parameters
@@ -176,7 +181,10 @@ def _canonical(expression: Expr, parameters: frozenset[Symbol]) -> Expr:
 
 
 class _IndexTerms(NamedTuple):
-    """A subscript as a sum of loop variables with integer coefficients and an offset that no loop changes."""
+    """
+    A subscript as a sum of loop variables with integer coefficients and an
+    offset that no loop changes.
+    """
 
     # The coefficient of each loop variable, by the number of its loop.
     coefficients: dict[int, int]
@@ -289,7 +297,10 @@ def _access_box(
 
 
 def _merge_footprints(footprints: Iterable[Footprint]) -> tuple[Footprint, ...]:
-    """One footprint for each array, in the order of the arrays' ids; boxes of the same bounds are one."""
+    """
+    One footprint for each array, in the order of the arrays' ids; boxes of the
+    same bounds are one.
+    """
     by_symbol: dict[Symbol, list[Footprint]] = {}
     for footprint in footprints:
         by_symbol.setdefault(footprint.symbol, []).append(footprint)
@@ -317,6 +328,7 @@ def _unit_footprints(
 ) -> Unit:
     """The region with the footprints of the arrays it reads and writes."""
     accesses: list[Footprint] = []
+
     # A same-point read after an unconditional assignment in this iteration
     # consumes the value just produced by the kernel, not an incoming replica.
     # Keep exact expressions, not bounding boxes: reversed/shifted accesses can
@@ -392,8 +404,10 @@ def _unit_footprints(
                     )
                 else:
                     symbol = statement.target.symbol
+
                     # Retire only points whose resolved coordinates depend on
-                    # the changed scalar. Unrelated numerical temporaries do
+                    # the changed scalar.
+                    # Unrelated numerical temporaries do
                     # not erase an earlier same-iteration array definition.
                     defined_points[:] = [
                         point
@@ -401,6 +415,7 @@ def _unit_footprints(
                         if symbol not in referenced_symbols(point)
                     ]
                     value = resolve_definitions(statement.value, definitions)
+
                     # Only scalar integer expressions can affect physical maps.
                     if (
                         symbol.dtype is ScalarType.INTEGER
@@ -444,7 +459,8 @@ def _unit_footprints(
 def protected_scalar_inputs(
     region: ParallelRegion, parameters: frozenset[Symbol]
 ) -> set[Symbol]:
-    """Find inputs the numerical value ABI would read before native control.
+    """
+    Find inputs the numerical value ABI would read before native control.
 
     Positive queries imply an active mapped domain, so its headers and straight
     body statements must already require their inputs. IF branches and retained
@@ -465,7 +481,9 @@ def protected_scalar_inputs(
         }
 
     top = region.body.statements
-    # The statements inside the IF branches and loops of the top level: each walk starts at its top statement.
+
+    # The statements inside the IF branches and loops of the top level: each
+    # walk starts at its top statement.
     nested = [
         inner
         for statement in top

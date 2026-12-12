@@ -1,4 +1,7 @@
-"""Whole-source preparation for a resident build: anchors, preprocessing and entry guards."""
+"""
+Whole-source preparation for a resident build: anchors, preprocessing and entry
+guards.
+"""
 
 import shutil
 from pathlib import Path
@@ -42,7 +45,9 @@ end module stepping
 def test_an_anchor_survives_reformatting_and_comments_but_must_be_unique():
     exact = "    if (a > 0) then\n"
     assert STEP[slice(*find_unique_span(STEP, exact))] == exact
-    # Different spacing, case and a trailing comment still name the same statement.
+
+    # Different spacing, case and a trailing comment still name the same
+    # statement.
     start, end = find_unique_span(STEP, "IF ( a>0 ) THEN   ! positive only\n")
     assert STEP[start:end].strip() == "if (a > 0) then"
     with pytest.raises(ValueError, match="exactly one occurrence"):
@@ -51,7 +56,9 @@ def test_an_anchor_survives_reformatting_and_comments_but_must_be_unique():
         find_unique_span(STEP, "call missing()")
     with pytest.raises(ValueError, match="no flux call"):
         find_unique_span(STEP, "call missing()", message="no flux call")
-    # The anchor's own text counts as code only: not inside a longer name, and not in a comment.
+
+    # The anchor's own text counts as code only: not inside a longer name, and
+    # not in a comment.
     assert find_unique_span("  max = 10\n  x = 1\n", "x = 1") == (13, 18)
     assert find_unique_span("  ! x = 1 was here\n  x = 1\n", "x = 1") == (
         21,
@@ -68,12 +75,15 @@ def test_procedures_and_calls_are_located_through_the_parse():
     assert STEP[call.start : call.end] == call.text
     assert call.arguments == ["a", "b", "c"]
     assert len(find_all_calls(STEP, "finish")) == 1
-    # A call without arguments ends with its name, whatever follows on the line; a call of a procedure bound
-    # to an object of the name is none of the procedure.
+
+    # A call without arguments ends with its name, whatever follows on the line;
+    # a call of a procedure bound to an object of the name is none of the
+    # procedure.
     text = "  call start ! now\n  call start%run(1)\n  call stop; n = 1\n"
     assert [call.text for call in find_all_calls(text, "start")] == [
         "  call start"
     ]
+
     # A procedure that an element of an array binds is no call of the array.
     bound = "call cells(i)%update(x)\ncall cells(n)\n"
     assert [call.text for call in find_all_calls(bound, "cells")] == [
@@ -97,13 +107,17 @@ contains
   end subroutine halo
 end module exchange
 """
-    # The preprocessor's lines are blanked, and the statements of every branch stay.
+
+    # The preprocessor's lines are blanked, and the statements of every branch
+    # stay.
     tree = parse_fortran(source)
     assert "a(1) = a(SIZE(a))" in str(tree)
     assert "exchange_with_neighbours" in str(tree)
     start, end = find_routine_span(source, "halo")
     assert source[start:end].lstrip().startswith("subroutine halo(a)")
-    # Where the branches do not parse together, the procedure is found by its first and last lines.
+
+    # Where the branches do not parse together, the procedure is found by its
+    # first and last lines.
     unbalanced = source.replace(
         "exchange_with_neighbours(a)", "exchange_with_neighbours(a"
     )
@@ -118,10 +132,14 @@ def test_a_text_holds_a_selected_procedure_only_where_it_declares_one_of_its_nam
     assert Selected.of(["walls::*"]).may_hold(text)
     assert Selected.of(["*::stress"]).may_hold(text)
     assert Selected.of(["$program::driver"]).may_hold(text)
-    # A pattern for whichever module does not hold in a text without the procedure, nor one for another module.
+
+    # A pattern for whichever module does not hold in a text without the
+    # procedure, nor one for another module.
     assert not Selected.of(["*::viscosity"]).may_hold(text)
     assert not Selected.of(["flow::stress", "walls::viscosity"]).may_hold(text)
-    # The procedures themselves, by their qualified names in whatever case the patterns were written.
+
+    # The procedures themselves, by their qualified names in whatever case the
+    # patterns were written.
     selected = Selected.of(["Walls::*", "$program::driver"])
     assert "walls::stress" in selected
     assert "flow::stress" not in selected
@@ -177,14 +195,19 @@ def test_sources_are_preprocessed_and_only_selected_procedures_lose_their_direct
     prepared = Path(item["prepared"]["path"])
     assert prepared.parent == tmp_path / "configured"
     text = prepared.read_text()
+
     # Macros and includes are expanded; the original is untouched.
     assert "real(8) :: a(:)" in text
     assert "a(i) = a(i) + 1.5d0" in text
     assert "a(i) = 2 * a(i)" in text
     assert source.read_text() == CONFIGURED
-    # Each statement stands on a line of its own, so that what a pass writes in place of one loses no other.
+
+    # Each statement stands on a line of its own, so that what a pass writes in
+    # place of one loses no other.
     assert "    a(1) = 0\n    a(2) = 0   ! ends\n" in text
-    # Line numbers of the selected procedure are kept: its directives become empty lines.
+
+    # Line numbers of the selected procedure are kept: its directives become
+    # empty lines.
     selected, other = text.split("subroutine other", 1)
     assert "!$omp" not in selected
     assert other.count("!$omp") == 2
@@ -219,8 +242,11 @@ def test_an_entry_checks_what_the_loop_bounds_do_not_show(tmp_path):
         [source], ["halo::wrap"], tmp_path / "exported"
     )
     (entry,) = exported["entries"]
-    # Whether the copied cells meet depends on nx, which the bounds do not constrain. The entry is
-    # compiled for the values of nx for which they do not, and declines the others.
+
+    # Whether the copied cells meet depends on nx, which the bounds do not
+    # constrain.
+    # The entry is compiled for the values of nx for which they do not, and
+    # declines the others.
     report = compile_resident_entry(
         entry["input_path"], entry["entry"], tmp_path / "entry"
     )
@@ -304,7 +330,9 @@ def test_two_arrays_that_their_modules_name_alike_are_given_to_an_entry_under_na
     )
     (entry,) = exported["entries"]
     text = Path(entry["input_path"]).read_text()
-    # The array that the procedure calls v is other's u: it gets a name of its own, and the nest reads it.
+
+    # The array that the procedure calls v is other's u: it gets a name of its
+    # own, and the nest reads it.
     assert "real(8), intent(in) :: fort_region_capture_2(:)\n" in text
     assert "u((i) - fort_region_lb_u_1 + 1) = fort_region_capture_2(" in text
     report = compile_resident_entry(
@@ -339,7 +367,8 @@ end module
 def test_nests_that_share_an_entry_inside_a_loop_the_host_runs_are_exported_one_by_one_again(
     tmp_path,
 ):
-    # Where the shared entry does not compile, each nest is tried on its own, wherever the nests stand.
+    # Where the shared entry does not compile, each nest is tried on its own,
+    # wherever the nests stand.
     source = tmp_path / "march.f90"
     source.write_text(TIME_LOOP)
     exported = export_resident_entries(
@@ -361,8 +390,8 @@ def test_a_form_feed_ends_no_line_of_a_prepared_source(tmp_path):
     from compiler.resident.project import ResidentProject, Selection, prepare
     from compiler.tests.resident_application_support import required_fortran
 
-    # Python takes a form feed for the end of a line and the parser does not: the lines a pass edits must be
-    # the lines of the tree's statements.
+    # Python takes a form feed for the end of a line and the parser does not:
+    # the lines a pass edits must be the lines of the tree's statements.
     source = tmp_path / "paged.f90"
     source.write_text(
         "module paged\n\x0c\ncontains\nsubroutine s(a, n)\ninteger, intent(in) :: n\n"

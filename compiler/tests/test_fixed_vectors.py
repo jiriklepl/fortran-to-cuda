@@ -142,6 +142,7 @@ enddo""",
         if isinstance(item.target, Reference)
         and item.target.symbol.private_array_origin
     ]
+
     # The three overlapping RHS elements are all snapshotted before their
     # original private destinations are modified.
     shifted = writes[4:7]
@@ -522,7 +523,9 @@ enddo""",
         "evaluate",
     )
     (loop,) = function.body.statements
-    # Wherever the point is, the loop has three iterations: none is left, and each names its weight.
+
+    # Wherever the point is, the loop has three iterations: none is left, and
+    # each names its weight.
     assert not any(hasattr(item, "body") for item in loop.body.statements)
     sums = [
         item
@@ -535,6 +538,7 @@ enddo""",
         for literal in walk_expr(item.value)
         if isinstance(literal, Literal) and literal.dtype is ScalarType.REAL
     ] == ["0.25e0", "0.5e0", "0.25e0"]
+
     # Its variable is the point and a constant.
     steps = [
         item
@@ -551,6 +555,7 @@ enddo""",
         for item in steps
     )
     assert len(build_execution_plan(function).regions) == 1
+
     # A point may be a multiple of the loop's variable.
     function = lower_file(
         source(
@@ -567,8 +572,9 @@ enddo""",
     )
     (loop,) = function.body.statements
     assert not any(hasattr(item, "body") for item in loop.body.statements)
-    # A loop from a point to a bound has no such number of iterations, nor has one around a variable that is
-    # no loop's.
+
+    # A loop from a point to a bound has no such number of iterations, nor has
+    # one around a variable that is no loop's.
     for body in (
         "do i=2,n-1\ndo ii=i,n\nb(i)=b(i)+w(ii-i)*a(ii)\nenddo\nenddo",
         "do i=2,n-1\ndo ii=origin-1,origin+1\nb(i)=b(i)+w(ii-origin)*a(ii)\nenddo\nenddo",

@@ -1,4 +1,6 @@
-"""An epoch narrows the OpenMP team to FORT_RESIDENT_HOST_THREADS and gives the count back when it ends.
+"""
+An epoch narrows the OpenMP team to FORT_RESIDENT_HOST_THREADS and gives the
+count back when it ends.
 
 A stay for a part of the computation is an epoch that keeps the team, and what
 registered with the domain is told when it closes.
@@ -157,6 +159,7 @@ def test_the_team_is_narrowed_only_while_the_epoch_lasts(tmp_path):
     if result.returncode == 77:
         pytest.skip("CUDA device unavailable")
     assert result.returncode == 0, result.stdout + result.stderr
+
     # What registered twice is told once, after the epoch that the close ended.
     stays = [
         "unwanted",
@@ -177,7 +180,9 @@ def test_the_team_is_narrowed_only_while_the_epoch_lasts(tmp_path):
         "4",
         *stays,
     ]
-    # Without the variable, or with a count that would widen the team, nothing changes.
+
+    # Without the variable, or with a count that would widen the team, nothing
+    # changes.
     assert teams(None).stdout.split() == [
         *["inside", "4", "outside", "4"] * 2,
         "kept",

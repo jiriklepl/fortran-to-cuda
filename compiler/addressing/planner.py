@@ -37,8 +37,11 @@ _SOURCE_NAME = attrgetter("name")
 
 
 def _body_subscripts(block: Block) -> Iterator[Expr]:
-    """The subscripts of the block's array accesses in source order: those of targets, values and conditions.
-    Sequential loop headers keep their source lowering, accesses included, and give none."""
+    """
+    The subscripts of the block's array accesses in source order: those of
+    targets, values and conditions. Sequential loop headers keep their source
+    lowering, accesses included, and give none.
+    """
     for statement in walk_statements(block):
         if isinstance(statement, Assignment):
             expressions: tuple[Expr, ...] = (statement.target, statement.value)
@@ -68,7 +71,9 @@ def _mapped_references(expression: Expr, mapped: set[Symbol]) -> set[Symbol]:
                 for argument in expression.arguments
             )
         )
-    # An array load is one source-width value. Its subscripts are separate sites.
+
+    # An array load is one source-width value.
+    # Its subscripts are separate sites.
     return set()
 
 
@@ -81,8 +86,9 @@ def _region_addressing(
     environment = dict(ranges)
     mapped = set(environment)
     body = region.body
-    # Facts are uniform across a region: only mapped iterators are refined. Equal
-    # expressions can share decisions without conflating scalar lifetimes.
+
+    # Facts are uniform across a region: only mapped iterators are refined.
+    # Equal expressions can share decisions without conflating scalar lifetimes.
     occurrences = Counter(_body_subscripts(body))
     decisions: list[SubscriptDecision] = []
     wide_iterators: set[Symbol] = set()

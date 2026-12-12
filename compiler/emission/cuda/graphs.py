@@ -1,4 +1,6 @@
-"""Queue checked device tasks with the runtime, one kernel for a region or one for a group of regions.
+"""
+Queue checked device tasks with the runtime, one kernel for a region or one for
+a group of regions.
 
 Effects remain per task: the runtime derives external reads in execution order,
 so an internal producer can define storage consumed by a later kernel. No
@@ -33,8 +35,10 @@ class EffectNames(NamedTuple):
 
     # The access batch that collects the effects.
     access: str
+
     # What comes before an array's name in the name of its effect.
     effect: str
+
     # The flag that says the arithmetic of every section stayed in range.
     valid: str
 
@@ -43,11 +47,14 @@ class EffectLine(NamedTuple):
     """One line of the code that declares a task's effects."""
 
     text: str
-    # Whether the line declares storage that must outlive the block which computes the effects.
+
+    # Whether the line declares storage that must outlive the block which
+    # computes the effects.
     declaration: bool
 
 
-# The names of the effects of a region that is launched where its effects are computed.
+# The names of the effects of a region that is launched where its effects are
+# computed.
 DIRECT_EFFECTS = EffectNames("fort_access", "fort_effect_", "fort_valid")
 
 
@@ -55,11 +62,15 @@ class LaunchSite(Protocol):
     """The entry into which a launch is written."""
 
     arrays: tuple[Symbol, ...]
+
     # The most arrays a task binds.
     capacity: int
 
     def bounds(self, region: ParallelRegion) -> list[str]:
-        """Evaluate the bounds of the region's loops and count its points, as ``fort_internal_total``."""
+        """
+        Evaluate the bounds of the region's loops and count its points, as
+        ``fort_internal_total``.
+        """
         ...
 
     def descriptors(
@@ -72,8 +83,10 @@ class LaunchSite(Protocol):
 def graph_group_eligible(
     region: ParallelRegion, protected: Mapping[int, Set[Symbol]]
 ) -> bool:
-    """Whether the region's launch may be queued: host-dependent launch geometry stays at its original
-    execution point."""
+    """
+    Whether the region's launch may be queued: host-dependent launch geometry
+    stays at its original execution point.
+    """
     if protected[region.id]:
         return False
     return not any(
@@ -91,7 +104,9 @@ def _task_storage(
     *,
     sizes: bool,
 ) -> list[str]:
-    """Declare what one task hands the runtime: its bindings, and its arguments with pointers to them.
+    """
+    Declare what one task hands the runtime: its bindings, and its arguments
+    with pointers to them.
 
     With ``sizes`` the sizes of the arguments are declared too.
     """
@@ -122,7 +137,9 @@ def _task_storage(
 
 
 class _Arguments:
-    """The assignments that give the arguments of the tasks of one attempt their values.
+    """
+    The assignments that give the arguments of the tasks of one attempt their
+    values.
 
     The pointer to an array on the device is known only once the runtime has
     reserved the array, which the attempt asks for after every task is
@@ -130,15 +147,20 @@ class _Arguments:
     """
 
     def __init__(self, arrays: Sequence[Symbol]) -> None:
-        # Per array of the entry, the flags of the tasks that pass its device pointer.
+        # Per array of the entry, the flags of the tasks that pass its device
+        # pointer.
         self.active: dict[Symbol, list[str]] = {symbol: [] for symbol in arrays}
+
         # The assignments of the device pointers.
         self.updates: list[str] = []
 
     def assign(
         self, prefix: str, arguments: Sequence[KernelArgument]
     ) -> list[str]:
-        """Note the device pointers that the task passes; return the assignments of its other arguments."""
+        """
+        Note the device pointers that the task passes; return the assignments of
+        its other arguments.
+        """
         immediate: list[str] = []
         for index, argument in enumerate(arguments):
             assignment = f"{prefix}_values.value_{index} = {argument.value};"
@@ -150,7 +172,10 @@ class _Arguments:
         return immediate
 
     def reserve(self) -> list[str]:
-        """Reserve the arrays that an active task passes, then give the tasks their device pointers."""
+        """
+        Reserve the arrays that an active task passes, then give the tasks their
+        device pointers.
+        """
         requested = [
             (symbol, active) for symbol, active in self.active.items() if active
         ]
@@ -195,8 +220,11 @@ def _kernel_descriptor(
     parameters: str,
     count: int,
 ) -> list[str]:
-    """Fill the launch descriptor ``kernel``: ``function`` with the ``count`` arguments of ``parameters``, on
-    enough blocks of ``threads`` threads for ``points`` points, counted in ``blocks``."""
+    """
+    Fill the launch descriptor ``kernel``: ``function`` with the ``count``
+    arguments of ``parameters``, on enough blocks of ``threads`` threads for
+    ``points`` points, counted in ``blocks``.
+    """
     return [
         f"{kernel}.version = FORT_SCOPE_GRAPH_ABI_VERSION;",
         f"{kernel}.function = reinterpret_cast<const void *>({function});",
@@ -218,10 +246,13 @@ def _attempt(
     fallback: Sequence[str],
     queued_flag: bool,
 ) -> list[str]:
-    """Run ``attempt`` where ``condition`` holds, then ``accepted`` if the runtime took it and ``fallback`` if
-    it refused for want of a resource or at a boundary; any other refusal is the entry's error.
+    """
+    Run ``attempt`` where ``condition`` holds, then ``accepted`` if the runtime
+    took it and ``fallback`` if it refused for want of a resource or at a
+    boundary; any other refusal is the entry's error.
 
-    With ``queued_flag``, ``accepted`` runs only if the attempt set ``fort_graph_queued``.
+    With ``queued_flag``, ``accepted`` runs only if the attempt set
+    ``fort_graph_queued``.
     """
     if queued_flag:
         accepted = ["if (fort_graph_queued) {", *indent(accepted), "}"]
@@ -256,7 +287,9 @@ def generate_queued_task(
     group_key: int,
     accepted: Sequence[str],
 ) -> list[str]:
-    """Emit an attempt to queue the launch of the region's kernel, where ``fort_gpu`` holds.
+    """
+    Emit an attempt to queue the launch of the region's kernel, where
+    ``fort_gpu`` holds.
 
     ``access`` names the access batch that the enclosing scope has filled with
     the region's effects, next to the bounds of its loops: the attempt exports
@@ -316,8 +349,9 @@ def generate_merged_launch(
     accepted: Sequence[str],
     prologue: Sequence[str],
 ) -> list[str]:
-    """Emit an attempt to queue the regions as the members of one launch of their group kernel, where the
-    device is asked for.
+    """
+    Emit an attempt to queue the regions as the members of one launch of their
+    group kernel, where the device is asked for.
 
     Each member's bounds and effects are computed in the attempt. The runtime
     accepts it only when the members' actual sections are independent;
@@ -377,7 +411,8 @@ def generate_merged_launch(
         + ", ".join(f"sizeof({value})" for value in all_arguments)
         + "};",
         "fort_scope_kernel_v1 fort_graph_kernel{};",
-        # Every thread strides through each member, so the largest member sizes the grid.
+        # Every thread strides through each member, so the largest member sizes
+        # the grid.
         *_kernel_descriptor(
             "fort_graph_kernel",
             group_kernel_name(regions),

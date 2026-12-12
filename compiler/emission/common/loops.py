@@ -91,7 +91,9 @@ def _wide_iteration_value(suffix: str, ordinal: str) -> str:
 
 
 def mapped_coordinates(region: ParallelRegion) -> list[str]:
-    """Reconstruct source integers and independently planned wide address aliases."""
+    """
+    Reconstruct source integers and independently planned wide address aliases.
+    """
     lines: list[str] = []
     for axis, loop in enumerate(region.loops):
         ordinal = ordinal_name(axis)

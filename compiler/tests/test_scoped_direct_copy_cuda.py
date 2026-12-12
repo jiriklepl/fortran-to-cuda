@@ -1,4 +1,6 @@
-"""DIRECT uses exact DMA operations and preserves sparse mirrors and host holes."""
+"""
+DIRECT uses exact DMA operations and preserves sparse mirrors and host holes.
+"""
 
 import os
 import shutil

@@ -1,4 +1,6 @@
-"""Host tasks wait for conflicting DMA uses rather than unrelated device work."""
+"""
+Host tasks wait for conflicting DMA uses rather than unrelated device work.
+"""
 
 # ruff: noqa: F811 - imported pytest fixture.
 from __future__ import annotations
@@ -103,6 +105,7 @@ def test_pending_upload_allows_host_reads_and_disjoint_writes_but_fences_overlap
     scope.cpu_begin(handle, access(write=middle, overwrite=middle))
     assert scope.stats().waits == before + 1
     scope.check(completions.fort_scope_cancel_access(scope.handle, handle))
+
     # Cancellation neither commits a numerical write nor discards a resident
     # mirror; the next identical device read needs no second upload.
     before_uploads = scope.stats().uploads

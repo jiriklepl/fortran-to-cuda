@@ -1,4 +1,7 @@
-"""Arrays that nests write through index values, and what a caller must check before the nests run."""
+"""
+Arrays that nests write through index values, and what a caller must check
+before the nests run.
+"""
 
 from __future__ import annotations
 
@@ -24,7 +27,10 @@ from compiler.scopes.segments import loop_body
 
 
 class _Accesses(TypedDict):
-    """How a nest addresses one array: its name, its references by subscript tuple, and the tuples it assigns."""
+    """
+    How a nest addresses one array: its name, its references by subscript tuple,
+    and the tuples it assigns.
+    """
 
     name: str
     tuples: dict[str, Base]
@@ -35,7 +41,9 @@ class _Accesses(TypedDict):
 def indirect_writes(
     analysis: SourceEffects, routine: Routine, loops: Sequence[Base]
 ) -> list[IndexRequirement]:
-    """Arrays written through index values, and what a caller must check before running the nests.
+    """
+    Arrays written through index values, and what a caller must check before
+    running the nests.
 
     A nest such as ``a(idx(i)) = a(idx(i)) + v(i)`` is independent across
     iterations when its subscript tuple addresses a different element each
@@ -70,7 +78,9 @@ def indirect_writes(
                 kind_of(reference.parent) == "Data_Ref"
                 and reference.parent.items[0] is reference
             ):
-                continue  # objects(i)%field: the element, not an access to a numeric array
+                # Objects(i)%field: the element, not an access to a numeric
+                # array.
+                continue
             binding = analysis._binding(routine.scope, reference.items[0])
             if (
                 binding is None
@@ -115,7 +125,9 @@ def indirect_writes(
                     for part in subscripts
                     for name in walk(part, Name)
                 } & computed
-                # A scalar set from index values at the top of the iteration stands for those values.
+
+                # A scalar set from index values at the top of the iteration
+                # stands for those values.
                 uses_computed |= any(
                     name not in forwarded
                     or not _after(forwarded[name], reference)
@@ -152,13 +164,16 @@ def indirect_writes(
                 not any(indexed for _, indexed in by_tuple)
                 and not uses_computed
             ):
-                continue  # Subscripts of loop variables only: the ordinary dependence proof decides.
+                # Subscripts of loop variables only: the ordinary dependence
+                # proof decides.
+                continue
             if (
                 uses_computed
                 or not all(indexed for _, indexed in by_tuple)
                 or set(item["tuples"]) != item["written"]
             ):
-                # A tuple that is only read names elements the check says nothing about.
+                # A tuple that is only read names elements the check says
+                # nothing about.
                 refused.add(root)
                 continue
             where, fields = _where(analysis, routine, item["references"], loop)
@@ -213,8 +228,10 @@ def indirect_writes(
 
 
 def _reached_under(reference: Base, loop: Base) -> list[tuple[Base, bool]]:
-    """The conditions of the IF statements and constructs of a nest that decide whether a reference is reached,
-    each with whether it has to hold or not to."""
+    """
+    The conditions of the IF statements and constructs of a nest that decide
+    whether a reference is reached, each with whether it has to hold or not to.
+    """
     found: list[tuple[Base, bool]] = []
     below = reference
     for above in ancestors(reference):
@@ -228,7 +245,9 @@ def _reached_under(reference: Base, loop: Base) -> list[tuple[Base, bool]]:
                 if kind_of(item)
                 in {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt"}
             ]
-            # A reference in a condition is reached where the conditions before it did not hold.
+
+            # A reference in a condition is reached where the conditions before
+            # it did not hold.
             own = None if below is headers[-1] else headers[-1]
             found += [(header.items[0], False) for header in headers[:-1]]
             if own is not None and kind_of(own) != "Else_Stmt":
@@ -245,8 +264,11 @@ def _of_the_element(
     condition: Base,
     variables: Collection[str],
 ) -> set[str] | None:
-    """The fields that a condition compares, where it reads nothing but fields of the elements at the loop
-    variables and constants; None for any other condition."""
+    """
+    The fields that a condition compares, where it reads nothing but fields of
+    the elements at the loop variables and constants; None for any other
+    condition.
+    """
     fields: set[str] = set()
     inside: set[int] = set()
     for reference in walk(condition):
@@ -281,13 +303,16 @@ def _where(
     references: Sequence[Base],
     loop: Base,
 ) -> tuple[str | None, set[str]]:
-    """The condition on the element's fields under which the nest reaches any of the references, in source text,
-    and the fields it reads; None where one of them is reached whatever the fields are.
+    """
+    The condition on the element's fields under which the nest reaches any of
+    the references, in source text, and the fields it reads; None where one of
+    them is reached whatever the fields are.
 
     A condition that reads anything else is left out, which leaves more
     iterations to be checked than reach the reference.
     """
-    # The check runs the loops around each subscript tuple: the nest's own loop is around all of them.
+    # The check runs the loops around each subscript tuple: the nest's own loop
+    # is around all of them.
     variables = {str(do_statement(loop).items[1].items[1][0]).lower()}
     alternatives: list[str] = []
     fields: set[str] = set()
@@ -321,7 +346,10 @@ def _integer_scalars(
     nodes: Sequence[Base],
     loops: Sequence[Base],
 ) -> list[str]:
-    """The integer scalars of the procedure that ``nodes`` read, other than the variables of ``loops``."""
+    """
+    The integer scalars of the procedure that ``nodes`` read, other than the
+    variables of ``loops``.
+    """
     variables = {
         str(statement.items[1].items[1][0]).lower() for statement in loops
     }
@@ -349,8 +377,9 @@ def _forwarded(
     loop: Base,
     computed: Collection[str],
 ) -> dict[str, Base]:
-    """Scalars that ``loop`` sets once, at the top level of its body or of the body of a loop in it, from values
-    the loop does not change.
+    """
+    Scalars that ``loop`` sets once, at the top level of its body or of the body
+    of a loop in it, from values the loop does not change.
 
     Each maps to its assignment. The values are those of loop variables,
     constants, scalars the loop does not set and arrays it does not write,
@@ -417,7 +446,10 @@ def _forwarded(
 
 
 def _after(assignment: Base, reference: Base) -> bool:
-    """Whether ``reference`` stands in a statement after ``assignment`` in the body of the loop that holds it."""
+    """
+    Whether ``reference`` stands in a statement after ``assignment`` in the body
+    of the loop that holds it.
+    """
     loop = assignment.parent
     node = next(
         (
@@ -434,7 +466,9 @@ def _after(assignment: Base, reference: Base) -> bool:
 
 
 def _substituted(text: str, forwarded: Mapping[str, Base]) -> str:
-    """A subscript with each forwarded scalar written as the value it was set to."""
+    """
+    A subscript with each forwarded scalar written as the value it was set to.
+    """
     for name, statement in forwarded.items():
         text = re.sub(
             rf"(?i)(?<![\w%]){re.escape(name)}(?!\w)",

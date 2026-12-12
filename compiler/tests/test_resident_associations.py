@@ -1,4 +1,7 @@
-"""ASSOCIATE constructs in the loops of selected procedures are written out as the variables they name."""
+"""
+ASSOCIATE constructs in the loops of selected procedures are written out as the
+variables they name.
+"""
 
 import os
 import subprocess

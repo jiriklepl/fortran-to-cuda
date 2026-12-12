@@ -1,4 +1,6 @@
-"""Exact power-of-two division keeps scalar types and exceptional bit patterns."""
+"""
+Exact power-of-two division keeps scalar types and exceptional bit patterns.
+"""
 
 import os
 import shutil

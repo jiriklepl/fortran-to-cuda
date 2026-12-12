@@ -1,4 +1,6 @@
-"""Scalar liveness and structural effects, independent of dependence mathematics."""
+"""
+Scalar liveness and structural effects, independent of dependence mathematics.
+"""
 
 from __future__ import annotations
 
@@ -30,7 +32,10 @@ def header_reads(loop: Loop) -> frozenset[Symbol]:
 
 
 def header_values(loop: Loop) -> frozenset[Symbol]:
-    """The variables whose values the loop's header reads: not the arrays of which it takes an extent alone."""
+    """
+    The variables whose values the loop's header reads: not the arrays of which
+    it takes an extent alone.
+    """
     return frozenset(
         node.symbol
         for expression in loop.header_expressions()
@@ -69,7 +74,9 @@ def mapped_prefix(loop: Loop) -> tuple[tuple[Loop, ...], Block]:
 
 
 def definite_writes(block: Block) -> frozenset[Symbol]:
-    """Scalars defined on every control-flow path, excluding possibly empty loops."""
+    """
+    Scalars defined on every control-flow path, excluding possibly empty loops.
+    """
     defined: set[Symbol] = set()
     for statement in block.statements:
         if isinstance(statement, Assignment) and isinstance(
@@ -116,7 +123,9 @@ def upward_reads(block: Block) -> frozenset[Symbol]:
 def array_effects(
     block: Block,
 ) -> tuple[tuple[Symbol, ...], tuple[Symbol, ...]]:
-    """Read data, excluding SIZE metadata; writes conservatively union branches."""
+    """
+    Read data, excluding SIZE metadata; writes conservatively union branches.
+    """
     reads = {
         node.symbol
         for expression in block_read_expressions(block)

@@ -1,4 +1,7 @@
-"""Regression tests for soundness, coherence, and build fixes from the compiler audit."""
+"""
+Regression tests for soundness, coherence, and build fixes from the compiler
+audit.
+"""
 
 from __future__ import annotations
 
@@ -180,6 +183,7 @@ contains
 end module
 """,
     )
+
     # The element is the one idx(1) selected when the call began, as in Fortran.
     ir = format_ir(fn)
     taken = re.search(r"(fort_v\d+_fort_idx_\d+) = fort_v\d+_idx\(1\)", ir)
@@ -318,7 +322,9 @@ end module
     se = SourceEffects([p])
     routine = se.routines["m::s"]
     register_associates(se, routine)
-    # Inside the unsupported ASSOCIATE block the alias names nothing: not the enclosing scope's x.
+
+    # Inside the unsupported ASSOCIATE block the alias names nothing: not the
+    # enclosing scope's x.
     assert routine.execution is not None
     assoc = routine.execution.content[0]
     inner_assign = next(
@@ -355,7 +361,9 @@ end module
     inner = source_scope_for(se, inner_assign, None)
     assert inner is not None
     assert inner is not routine.scope
-    # Inside the construct the alias is neither a variable nor the module's procedure.
+
+    # Inside the construct the alias is neither a variable nor the module's
+    # procedure.
     assert se._binding(inner, "take") is None
     assert se._candidates(inner, "take") == []
     assert se._candidates(routine.scope, "take") == ["m::take"]
@@ -364,7 +372,10 @@ end module
 def test_an_associate_alias_of_a_component_is_refused_as_a_call_actual(
     tmp_path: Path,
 ):
-    """An alias is no declared binding: the component's alias is refused like the variable's, not with a crash."""
+    """
+    An alias is no declared binding: the component's alias is refused like the
+    variable's, not with a crash.
+    """
     p = tmp_path / "assoc.f90"
     p.write_text(
         """module m
@@ -537,7 +548,8 @@ end module
 
 
 def test_renamed_lines_renames_names_next_to_dotted_operators_and_keeps_numbers():
-    # A name touches an operator written without spaces; an exponent and a kind are parts of their numbers.
+    # A name touches an operator written without spaces; an exponent and a kind
+    # are parts of their numbers.
     lines = [
         "  if (n.eq.1.and.k.lt.n) x = 1.e+5 * e + 2.5d-3 + 1_k\n",
         "  if (k.and..not.n) n = s%n\n",
@@ -824,8 +836,10 @@ end module
     version = out[
         out.index("if ((flag == 1)) then") : out.index("\n    else\n")
     ]
-    # The second statement of a line in a loop, the comment after a folded END IF and the last line of a
-    # continued statement are written with what they belong to, once.
+
+    # The second statement of a line in a loop, the comment after a folded END
+    # IF and the last line of a continued statement are written with what they
+    # belong to, once.
     assert version.count("x = x + 2.0; y = y * 3.0") == 1
     assert "end if" not in version
     assert version.count("1.0 ! continued") == 1
@@ -914,6 +928,7 @@ end module
 """
     out, records = inline_calls(src, ["m::caller"], ["m::callee"], {})
     assert [record.get("inlined") for record in records] == [True]
+
     # k holds x * 2 truncated: substituted, a(1) would be x itself.
     assert re.search(r"(\w+) = x \* 2\n\s*a\(1\) = \1 \* 0\.5", out)
 
@@ -1018,7 +1033,9 @@ end module
 """,
     )
     ir = format_ir(fn)
-    # idx(1) goes back first; a's element is the one idx(1) selected before the call.
+
+    # idx(1) goes back first; a's element is the one idx(1) selected before the
+    # call.
     taken = re.search(r"(fort_v\d+_fort_idx_\d+) = fort_v\d+_idx\(1\)", ir)
     assert taken
     assert re.search(rf"fort_v\d+_a\({taken.group(1)}\) = ", ir)
@@ -1049,7 +1066,9 @@ end module
     entry = generate_scoped(
         fn, build_execution_plan(fn), OffloadConfig(), "common.cuh"
     )
-    # The region reads and writes elements 1 to n, not the element i = 3 the host left.
+
+    # The region reads and writes elements 1 to n, not the element i = 3 the
+    # host left.
     assert not re.search(
         r"offload::index\(offload::Wide\(fort_v\d+_i\)", entry.cuda
     )
@@ -1094,11 +1113,14 @@ contains
   end subroutine
 end module
 """
-    # m / 2 cannot trap: the nest is independent where it reads no element it writes, and checks that.
+
+    # m / 2 cannot trap: the nest is independent where it reads no element it
+    # writes, and checks that.
     fn = _lower(tmp_path, source)
     plan = build_execution_plan(fn)
     (region,) = plan.regions
     assert region.assumptions
+
     # The entry checks it in 64-bit arithmetic, with the division Fortran's.
     condition = next(
         line
@@ -1108,6 +1130,7 @@ end module
         if "return FORT_SCOPE_DECLINED;" in line and "if (!" in line
     )
     assert re.search(r"static_cast<long long>\(fort_v\d+_m\) / 2LL", condition)
+
     # A divisor that may be zero stays a value the analysis does not know.
     with pytest.raises(ParallelizationError):
         build_execution_plan(_lower(tmp_path, source.replace("m / 2", "2 / m")))
@@ -1149,15 +1172,18 @@ end module
         for item in exported["host_statements"]
         if item["kind"] == "Call_Stmt"
     )
-    # fill does not take its argument INTENT(IN): the device copy of flow%u must not outlive the call.
+
+    # fill does not take its argument INTENT(IN): the device copy of flow%u must
+    # not outlive the call.
     assert [(row["name"], row["access"]) for row in call["arrays"]] == [
         ("flow%u", "write")
     ]
 
 
 def test_a_character_length_is_no_kind(tmp_path: Path):
-    # The selector of a CHARACTER says its length, and its kind only where it names one: all of these are of the
-    # default kind, as a comparison of the types of two declarations needs.
+    # The selector of a CHARACTER says its length, and its kind only where it
+    # names one: all of these are of the default kind, as a comparison of the
+    # types of two declarations needs.
     source = tmp_path / "m.f90"
     source.write_text("""module m
 contains
@@ -1189,8 +1215,9 @@ end module
 def test_a_long_procedure_exports_its_nests_whichever_comes_first(
     tmp_path: Path,
 ):
-    # What precedes and follows each nest is looked at once for the procedure; the first nest is not the one
-    # that pays for the whole of it, and no answer depends on which nest is looked at first.
+    # What precedes and follows each nest is looked at once for the procedure;
+    # the first nest is not the one that pays for the whole of it, and no answer
+    # depends on which nest is looked at first.
     filler = "\n".join(
         "s = s + " + " + ".join(f"b({(k * 7 + j) % 50 + 1})" for j in range(30))
         for k in range(400)
@@ -1252,6 +1279,7 @@ end subroutine
 end module
 """)
     analysis = SourceEffects([source])
+
     # The call under the name a USE gives the procedure hands it touch_b.
     assert given_procedures(
         ExportFacts(analysis), analysis.routines["work::apply"], "f"

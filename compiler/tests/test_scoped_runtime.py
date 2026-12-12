@@ -1,4 +1,6 @@
-"""Public ABI acceptance: independent callers, partial mirrors, and lifetimes."""
+"""
+Public ABI acceptance: independent callers, partial mirrors, and lifetimes.
+"""
 
 from __future__ import annotations
 
@@ -116,6 +118,7 @@ def costs():
 
 def access(*, read=(), write=(), overwrite=(), flags=0):
     result = Access(flags=flags)
+
     # Keep coordinate storage alive for the entire foreign call.
     result.references = []
     for label, boxes in (
@@ -384,6 +387,7 @@ def test_coalesced_stencil_transfers_preserve_undefined_corners_and_negative_bou
         assert device[offset] == offset
         device[offset] += 1000
     scope.gpu_end(handle)
+
     # The surrounding allocation still contains undefined cells, even though
     # the three rectangles cover every required stencil value.
     before = bytes(scope.stats())
@@ -447,6 +451,7 @@ def test_fragmentation_reconciles_current_values(runtime):
     host = (c.c_double * size)(*range(size))
     status, buffer = scope.register(host, [size])
     scope.check(status)
+
     # Alternate writers beyond the current bound so enclosing stale-source
     # copies would corrupt data during reconciliation.
     expected = list(range(size))
@@ -515,7 +520,9 @@ def test_partial_initialization_limit_is_preexecution_boundary(runtime):
         )
         == 5
     )
-    # Failed preparation did not commit an unexecuted write or leave an access open.
+
+    # Failed preparation did not commit an unexecuted write or leave an access
+    # open.
     scope.close()
     assert [host[2 * i] for i in range(RECTANGLE_LIMIT)] == [
         i + 10 for i in range(RECTANGLE_LIMIT)
@@ -544,6 +551,7 @@ def test_resource_failure_exports_existing_work_without_replay(
         )
         == 4
     )
+
     # Materialize the previous result and continue at the failed operation.
     scope.cpu_begin(buffer, access(flags=1))
     assert list(host) == [i + 10 for i in range(8)]
@@ -698,6 +706,7 @@ def test_partial_initialization_never_copies_or_reads_undefined_halos(runtime):
         runtime.fort_scope_host_begin(scope.handle, buffer, c.byref(unknown))
         == 7
     )
+
     # Re-registering cannot turn undefined sections into current host data.
     status, duplicate = scope.register(host, [8], lower=[-2], initialized=True)
     scope.check(status)
@@ -744,7 +753,8 @@ def test_definition_change_retains_physical_values_and_reuses_allocation(
 def test_definition_kill_cannot_lose_executed_gpu_prefix_on_native_boundary(
     runtime,
 ):
-    """Reject undefined reads while preserving physical state for source fallback.
+    """
+    Reject undefined reads while preserving physical state for source fallback.
 
     Ordinary intrinsic INTENT(OUT) has no physical entry operation. A later
     source boundary must therefore publish earlier device writes even when a
@@ -769,8 +779,10 @@ def test_definition_kill_cannot_lose_executed_gpu_prefix_on_native_boundary(
         runtime.fort_scope_host_begin(scope.handle, buffer, c.byref(forbidden))
         == 7
     )
-    # The preflight did not execute its native task. Closing before resuming
-    # original source must materialize the already executed prefix exactly.
+
+    # The preflight did not execute its native task.
+    # Closing before resuming original source must materialize the already
+    # executed prefix exactly.
     scope.close()
     assert list(host) == [0, 3001, 3002, 3003, 3004, 3005, 3006, 7]
 

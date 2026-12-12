@@ -1,4 +1,7 @@
-"""Exported resident entries are compiled in process, exactly as the command line compiles them."""
+"""
+Exported resident entries are compiled in process, exactly as the command line
+compiles them.
+"""
 
 import json
 import os
@@ -66,7 +69,9 @@ def test_supported_entries_are_written_and_a_rejected_span_stays_with_the_caller
     assert item["region"]["procedure"] == "fields::step"
     directory = Path(item["directory"])
     assert directory.name == item["region"]["source_identity"][:16]
-    # The entry's own files: the scoped runtime they include is the one the application builds once.
+
+    # The entry's own files: the scoped runtime they include is the one the
+    # application builds once.
     assert {path.name for path in directory.iterdir()} == {
         "shared_entry.cu",
         "shared_interface.f90",
@@ -80,7 +85,9 @@ def test_supported_entries_are_written_and_a_rejected_span_stays_with_the_caller
         region["gpu_available"] for region in item["entry"]["region_execution"]
     )
     assert item["entry"]["argument_order"][:2] == ["context", "mode"]
-    # The loop-carried nest is the compiler's rejection, with the span the caller keeps native.
+
+    # The loop-carried nest is the compiler's rejection, with the span the
+    # caller keeps native.
     (rejection,) = record["rejected"]
     original = next(
         entry
@@ -163,7 +170,9 @@ def test_in_process_compilation_writes_the_entry_as_the_command_line_writes_it(
         text=True,
         check=True,
     )
-    # The command line writes the scoped runtime beside the entry as well, for a consumer that does not have it.
+
+    # The command line writes the scoped runtime beside the entry as well, for a
+    # consumer that does not have it.
     standalone = json.loads(result.stdout)
     assert set(standalone.pop("outputs")) >= set(report.pop("outputs"))
     assert standalone == json.loads(json.dumps(report))
@@ -194,6 +203,7 @@ def test_lower_bounds_and_scalars_that_are_always_there_are_value_arguments(
     assert "integer, value, intent(in) :: fort_region_lb_a_1" in text
     assert "integer, value, intent(in) :: nx" in text
     assert "real(8), value, intent(in) :: dx" in text
+
     # The entry compiles and takes the scalars by value.
     report = compile_resident_entry(
         entry["input_path"], entry["entry"], tmp_path / "entry"
@@ -255,7 +265,9 @@ def test_a_helper_whose_array_argument_has_a_lower_bound_is_copied_from_position
     (entry,) = exported["entries"]
     text = Path(entry["input_path"]).read_text()
     helper = text[text.index("contains", text.index("contains") + 1) :]
-    # The copied helper declares the array from one and shifts every element by the original lower bound.
+
+    # The copied helper declares the array from one and shifts every element by
+    # the original lower bound.
     assert "a(:)" in helper.replace(" ", "").lower()
     assert "-2:" not in helper.replace(" ", "")
     compact = helper.replace(" ", "")
@@ -265,7 +277,9 @@ def test_a_helper_whose_array_argument_has_a_lower_bound_is_copied_from_position
         entry["input_path"], entry["entry"], tmp_path / "entry"
     )
     assert report["supported"]
-    # A helper that uses such an array as a whole is not copied: its bounds would differ.
+
+    # A helper that uses such an array as a whole is not copied: its bounds
+    # would differ.
     (rejection,) = export_resident_entries(
         [source], ["stencil::scaled"], tmp_path / "whole"
     )["rejected"]
@@ -298,7 +312,9 @@ def test_an_element_that_bounds_a_loop_is_passed_as_a_scalar(tmp_path):
     )
     assert not exported["rejected"]
     (entry,) = exported["entries"]
-    # Each bound, which the DO statement's control holds, is a scalar input that stands for its element.
+
+    # Each bound, which the DO statement's control holds, is a scalar input that
+    # stands for its element.
     assert entry["spelled"] == {
         "m::s::fort_fixed_1": "n(3)",
         "m::s::fort_fixed_2": "n(2)",
@@ -310,7 +326,9 @@ def test_an_element_that_bounds_a_loop_is_passed_as_a_scalar(tmp_path):
     assert compile_resident_entry(
         entry["input_path"], entry["entry"], tmp_path / "entry"
     )["supported"]
-    # The procedure's tree is as it was: a second export finds the same elements.
+
+    # The procedure's tree is as it was: a second export finds the same
+    # elements.
     (again,) = export_resident_entries([source], ["m::s"], tmp_path / "again")[
         "entries"
     ]
@@ -351,7 +369,9 @@ def test_a_constant_of_a_called_procedure_is_evaluated_where_the_entry_is_called
     )
     assert not exported["rejected"]
     (entry,) = exported["entries"]
-    # Only Fortran evaluates ACOS: the call passes each constant as its initializer, in the constant's type.
+
+    # Only Fortran evaluates ACOS: the call passes each constant as its
+    # initializer, in the constant's type.
     assert entry["spelled"] == {
         "sgs::third::pi_s": "real(ACOS(- 1._8), 8)",
         "sgs::third::third_pi": "real(real(ACOS(- 1._8), 8) / 3, 8)",
@@ -365,7 +385,9 @@ def test_a_constant_of_a_called_procedure_is_evaluated_where_the_entry_is_called
     assert compile_resident_entry(
         entry["input_path"], entry["entry"], tmp_path / "entry"
     )["supported"]
-    # A name that may not be the intrinsic where the entry is called keeps the nest on the host.
+
+    # A name that may not be the intrinsic where the entry is called keeps the
+    # nest on the host.
     shadowed = tmp_path / "shadowed.f90"
     shadowed.write_text(
         CONSTANTS.replace(
@@ -413,14 +435,17 @@ def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
     assert not exported["rejected"]
     (entry,) = exported["entries"]
     text = Path(entry["input_path"]).read_text()
+
     # Nothing stands between the two loops, so both of them run in parallel.
     assert "DO j = 1, m\n  !$fort private(i, j, d)\n  DO i = 1, n\n" in text
     report = compile_resident_entry(
         entry["input_path"], entry["entry"], tmp_path / "entry"
     )
     assert "schedule fastest-first [i,j]" in report["execution_plan"]
-    # Set in one branch only, it may be read as the loop's OpenMP directive left it: each iteration of that loop
-    # gives it a value first, and that loop alone runs in parallel.
+
+    # Set in one branch only, it may be read as the loop's OpenMP directive left
+    # it: each iteration of that loop gives it a value first, and that loop
+    # alone runs in parallel.
     partly = tmp_path / "partly.f90"
     partly.write_text(BRANCHES.replace("    else\n      d = 0\n", ""))
     exported = export_resident_entries(
@@ -440,7 +465,8 @@ def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
 def test_a_scalar_that_one_loop_makes_private_keeps_the_value_another_loop_leaves(
     tmp_path,
 ):
-    # The second loop shares d, and the statement after it reads what its last iteration left there.
+    # The second loop shares d, and the statement after it reads what its last
+    # iteration left there.
     source = tmp_path / "sgs.f90"
     source.write_text(
         BRANCHES.replace(
@@ -457,7 +483,9 @@ end subroutine""",
     exported = export_resident_entries(
         [source], ["sgs::model"], tmp_path / "exported"
     )
-    # The loop that makes d private is an entry; the one that shares it stays on the host.
+
+    # The loop that makes d private is an entry; the one that shares it stays on
+    # the host.
     assert [
         (item["first_line"], item["last_line"]) for item in exported["entries"]
     ] == [(11, 21)]
@@ -484,7 +512,8 @@ def test_a_named_loop_gives_its_private_scalars_their_first_values(tmp_path):
 def test_a_nest_that_sets_the_result_of_its_function_stays_with_the_function(
     tmp_path, result
 ):
-    # The caller reads the result where the function returns: a nest that leaves it there gives it back.
+    # The caller reads the result where the function returns: a nest that leaves
+    # it there gives it back.
     value = "r" if result else "f"
     source = tmp_path / "f.f90"
     source.write_text(
@@ -498,6 +527,7 @@ def test_a_nest_that_sets_the_result_of_its_function_stays_with_the_function(
     assert [item["reason"] for item in exported["rejected"]] == [
         "inline loop-written scalar is live after the region"
     ]
+
     # One that only reads the result is an entry like any other.
     source.write_text(
         f"module m\ncontains\nfunction f(a, n){result}\ninteger :: n, i\nreal :: a(n), {value}\n"
@@ -554,8 +584,9 @@ def test_a_short_array_of_limits_that_nests_only_read_reaches_them_whatever_read
             r"schedule fastest-first \[(.*?)\]", report["execution_plan"]
         )
 
-    # A host statement reads the array after the nest. The nest only reads it too, so it takes the values: the
-    # bounds of the loops ahead of where its own copy is filled are the values themselves.
+    # A host statement reads the array after the nest.
+    # The nest only reads it too, so it takes the values: the bounds of the
+    # loops ahead of where its own copy is filled are the values themselves.
     text, schedules = entries("one", "a(1, 1, 1) = n(1)\n")
     assert (
         "DO k = 1, fort_region_value_5\n  DO j = 1, fort_region_value_4\nn(1) = fort_region_value_3\n"
@@ -563,8 +594,10 @@ def test_a_short_array_of_limits_that_nests_only_read_reaches_them_whatever_read
         "      DO i = n(dir) + 1, "
     ) in text
     assert schedules == ["j,k"]
-    # A second nest reads the element n(dir) in every iteration, so the one under the condition may be read
-    # ahead of the nests like it: each element is a scalar of the entry, and nothing stands between the loops.
+
+    # A second nest reads the element n(dir) in every iteration, so the one
+    # under the condition may be read ahead of the nests like it: each element
+    # is a scalar of the entry, and nothing stands between the loops.
     text, schedules = entries(
         "both",
         "do k = 1, n(3)\n  do j = 1, n(2)\n    do i = 1, n(dir)\n"

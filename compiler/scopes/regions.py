@@ -1,4 +1,5 @@
-"""Outline source-proven numerical loops without moving their owning storage.
+"""
+Outline source-proven numerical loops without moving their owning storage.
 
 This module constructs a numerical candidate, not a placement decision.  The
 ordinary frontend must still prove numerical legality.  Allocation guards and
@@ -95,36 +96,48 @@ from compiler.scopes.segments import (
 
 __all__ = ["RegionExtraction", "extract_region", "host_only"]
 
-# The elements of a local array that comes to an entry as values, and the most variables an entry captures.
+# The elements of a local array that comes to an entry as values, and the most
+# variables an entry captures.
 _VALUED_ELEMENTS = 16
 _CAPTURES = 64
 
-# The module of an entry is named by the first digits of the region's identity; its procedure has one name.
+# The module of an entry is named by the first digits of the region's identity;
+# its procedure has one name.
 _MODULE_PREFIX = "fort_inline_"
 _IDENTITY_DIGITS = 12
 _ENTRY = "region"
-# The names an entry has for a field of an object, an element given as a value, a constant given as a value,
-# the lower bound of an axis of an array, and the copy of a helper. A number follows each.
+
+# The names an entry has for a field of an object, an element given as a value,
+# a constant given as a value, the lower bound of an axis of an array, and the
+# copy of a helper.
+# A number follows each.
 _FIELD_PREFIX = "fort_region_field_"
 _VALUE_PREFIX = "fort_region_value_"
 _PARAMETER_PREFIX = "fort_region_parameter_"
-# What an entry calls a variable whose name another one it is given has, such as an array of one module that a
-# USE renamed beside one of the name from another module.
+
+# What an entry calls a variable whose name another one it is given has, such as
+# an array of one module that a USE renamed beside one of the name from another
+# module.
 _CAPTURE_PREFIX = "fort_region_capture_"
 _LOWER_BOUND_PREFIX = "fort_region_lb_"
 _HELPER_PREFIX = "fort_helper_"
 
-# The issue of a specification that a region can live with: the procedure defines a derived type.
+# The issue of a specification that a region can live with: the procedure
+# defines a derived type.
 _DERIVED_TYPE_ISSUE = "specification effect unavailable: Derived_Type_Def"
 _WHOLE_OPENMP_REGION = (
     "inline OpenMP association requires its complete original source region"
 )
+
 # The intrinsic functions that go through the elements of an array.
 _VECTOR_REDUCTIONS = frozenset({"sum", "dot_product"})
-# An association that a region cannot be sure of, or a dummy that holds a value of its own.
+
+# An association that a region cannot be sure of, or a dummy that holds a value
+# of its own.
 _UNCERTAIN_OR_VALUE = UNCERTAIN | {"value"}
 
-# Where a name stands in a line of source, in whatever case: not inside another name, and not as a component.
+# Where a name stands in a line of source, in whatever case: not inside another
+# name, and not as a component.
 _NAME_START = r"(?i)(?<![\w%])"
 _NAME_END = r"(?!\w)"
 _DO_LINE = re.compile(r"(?i)\s*(?:[a-z]\w*\s*:\s*)?do\b")
@@ -140,13 +153,21 @@ class RegionExtraction:
     written_resources: frozenset[str]
     source_identity: str
     runtime_guards: tuple[str, ...] = ()
-    # Loops without statements that leave the DO variables read after the region with their final values.
+
+    # Loops without statements that leave the DO variables read after the region
+    # with their final values.
     final_iterators: tuple[str, ...] = ()
-    # Constants the calling procedure cannot name, by resource: the expressions it passes for them.
+
+    # Constants the calling procedure cannot name, by resource: the expressions
+    # it passes for them.
     evaluated: tuple[tuple[str, str], ...] = ()
-    # The arrays of modules whose values the call reads on the host and passes, as the procedure names them.
+
+    # The arrays of modules whose values the call reads on the host and passes,
+    # as the procedure names them.
     valued: tuple[str, ...] = ()
-    # The loops whose OpenMP directive promised that their iterations are independent, by their lines in ``source``.
+
+    # The loops whose OpenMP directive promised that their iterations are
+    # independent, by their lines in ``source``.
     independent: tuple[IndependentLoop, ...] = ()
 
     def write(self, directory: Path) -> Path:
@@ -220,7 +241,10 @@ def _variable_names(node: Any) -> Iterator[Base]:
 
 
 def _element_names(routine: Routine, binding: Binding) -> list[str]:
-    """The variable, or for an array of rank two or more each of its elements, as assignment targets."""
+    """
+    The variable, or for an array of rank two or more each of its elements, as
+    assignment targets.
+    """
     if binding.rank < 2:
         return [binding.name]
     return [
@@ -230,9 +254,11 @@ def _element_names(routine: Routine, binding: Binding) -> list[str]:
 
 
 def _do_line_comments(loop: Base) -> list[str]:
-    """The comments on the line of a loop's DO statement.
+    """
+    The comments on the line of a loop's DO statement.
 
-    The preparation writes the loop's ``!$fort private`` comment there where it removes its OpenMP directive.
+    The preparation writes the loop's ``!$fort private`` comment there where it
+    removes its OpenMP directive.
     """
     line = item_span(required_part(loop, "Nonlabel_Do_Stmt"))[0]
     return [
@@ -245,30 +271,42 @@ def _do_line_comments(loop: Base) -> list[str]:
 
 
 def _openmp_private(loop: Base) -> set[str]:
-    """The scalars that the ``!$fort private`` comment of the loop's DO statement names."""
+    """
+    The scalars that the ``!$fort private`` comment of the loop's DO statement
+    names.
+    """
     return set[str]().union(
         *(private_names(text) for text in _do_line_comments(loop))
     )
 
 
 def _openmp_collapsed(loop: Base) -> int:
-    """How many loops, one directly inside the other, the ``!$fort private`` comment of the loop speaks of."""
+    """
+    How many loops, one directly inside the other, the ``!$fort private``
+    comment of the loop speaks of.
+    """
     return max(
         [1, *(collapsed_loops(text) for text in _do_line_comments(loop))]
     )
 
 
 class _Promise(NamedTuple):
-    """What a loop's OpenMP directive promised: that the iterations of ``loops`` loops are independent."""
+    """
+    What a loop's OpenMP directive promised: that the iterations of ``loops``
+    loops are independent.
+    """
 
     loops: int
+
     # The names it made private.
     private: tuple[str, ...]
 
 
 def _promise(loop: Base) -> _Promise | None:
-    """What the comment of the loop's DO statement says its OpenMP directive promised; None where it promised
-    nothing."""
+    """
+    What the comment of the loop's DO statement says its OpenMP directive
+    promised; None where it promised nothing.
+    """
     text = " ".join(_do_line_comments(loop))
     found = INDEPENDENT_MARKER.search(text)
     return (
@@ -281,7 +319,9 @@ def _promise(loop: Base) -> _Promise | None:
 def _promised_loops(
     source: str, promises: Sequence[_Promise | None]
 ) -> tuple[IndependentLoop, ...]:
-    """The loops of an entry's ``source`` that come with a promise, each where it stands there.
+    """
+    The loops of an entry's ``source`` that come with a promise, each where it
+    stands there.
 
     ``promises`` stand for the loops of the region in their order, which are
     the loops among the statements of the entry's procedure; none are found
@@ -308,7 +348,8 @@ def _promised_loops(
 
 
 def _validate_real_varargs(node: Base | None) -> None:
-    """MIN and MAX of more than two operands need their operands by position.
+    """
+    MIN and MAX of more than two operands need their operands by position.
 
     The native compiler takes the operands one after another, each with the
     result so far, exactly as it takes two (GNU Fortran does at every
@@ -337,12 +378,17 @@ def _do_constructs(nodes: Sequence[Group]) -> TypeGuard[Sequence[Base]]:
 
 
 def _subscripts(bounds: Sequence[tuple[int, int]]) -> list[tuple[int, ...]]:
-    """Every subscript of an array with these bounds, the last one running fastest."""
+    """
+    Every subscript of an array with these bounds, the last one running fastest.
+    """
     return list(product(*(range(lower, upper + 1) for lower, upper in bounds)))
 
 
 class _Tile(NamedTuple):
-    """One dimension of a tiled nest: a loop from tile to tile, and the loop through the cells of a tile."""
+    """
+    One dimension of a tiled nest: a loop from tile to tile, and the loop
+    through the cells of a tile.
+    """
 
     tile_iterator: str
     iterator: str
@@ -356,7 +402,9 @@ def _untile(
     loop: Base,
     helpers: Mapping[str, Routine],
 ) -> tuple[Base, tuple[str, ...]]:
-    """Prove a perfect rectangular tile nest, with the run-time conditions under which its tiles cover the cells.
+    """
+    Prove a perfect rectangular tile nest, with the run-time conditions under
+    which its tiles cover the cells.
 
     Only the coordinate enumeration changes. The ordinary dependence proof
     still establishes independence after this normalization; this function
@@ -416,8 +464,9 @@ def _untile(
             or {str(value).lower() for value in arguments} != expected
         ):
             return loop, ()
-        # A bound that is not a constant of the INTEGER ABI (see above) is a default INTEGER scalar, and a named
-        # constant fits the ABI as well.
+
+        # A bound that is not a constant of the INTEGER ABI (see above) is a
+        # default INTEGER scalar, and a named constant fits the ABI as well.
         for value in (lower, upper, step):
             if kind_of(value) == "Name":
                 binding = analysis._binding(routine.scope, value)
@@ -442,8 +491,9 @@ def _untile(
             raise CompilationError(
                 "inline tile guard conversion intrinsic is shadowed"
             )
-        # The joined loop covers what the tiles cover while the step is positive and the last tile's last
-        # point (``tile + step - 1``) is an INTEGER.
+
+        # The joined loop covers what the tiles cover while the step is positive
+        # and the last tile's last point (``tile + step - 1``) is an INTEGER.
         guards += [
             f"int({step},kind={GUARD_KIND}) > 0_{GUARD_KIND}",
             f"int({upper},kind={GUARD_KIND}) + int({step},kind={GUARD_KIND}) <= {INTEGER_MAX}_{GUARD_KIND}",
@@ -462,8 +512,10 @@ def _untile(
         raise CompilationError(
             "inline tile coordinates are observed by numerical work"
         )
-    # The flattened body has no tile-coordinate dependency. Drop only proved
-    # outer enumeration and restore each original logical cell interval.
+
+    # The flattened body has no tile-coordinate dependency.
+    # Drop only proved outer enumeration and restore each original logical cell
+    # interval.
     result = numerical_body
     for cells, domain in reversed(tuple(zip(inner, domains, strict=True))):
         clone = copy.copy(cells)
@@ -502,12 +554,15 @@ def _check_allocation(
     binding: Binding,
     preceding: Iterable[Base],
 ) -> None:
-    """Require an original allocation site of a local array before the region, leaving its existence to a guard.
+    """
+    Require an original allocation site of a local array before the region,
+    leaving its existence to a guard.
 
     A conditional allocation need not execute on this invocation.  Fresh
-    ALLOCATED/bounds checks at the reached point establish the actual descriptor;
-    no earlier allocation address, counter or proof is reused.  Allocation and
-    unknown operations before this point remain outside this owning region.
+    ALLOCATED/bounds checks at the reached point establish the actual
+    descriptor; no earlier allocation address, counter or proof is reused.
+    Allocation and unknown operations before this point remain outside this
+    owning region.
     """
     if binding.rank == 0 or "allocatable" not in binding.attributes:
         raise CompilationError(
@@ -536,7 +591,9 @@ def _check_allocation(
 
 
 def _present_at(node: Base) -> set[str]:
-    """The optional arguments that are there wherever a statement runs: those an IF around it asks for.
+    """
+    The optional arguments that are there wherever a statement runs: those an IF
+    around it asks for.
 
     A branch that is taken only where ``present(name)`` holds, alone or with
     more conditions joined by ``.and.``, runs with the argument there.
@@ -576,8 +633,10 @@ def _present_at(node: Base) -> set[str]:
 
 
 def _own(routine: Routine, root: str) -> bool:
-    """Whether the variable of a root is one that the procedure declares for itself, in its specification or in
-    that of a BLOCK construct of its own."""
+    """
+    Whether the variable of a root is one that the procedure declares for
+    itself, in its specification or in that of a BLOCK construct of its own.
+    """
     return root.startswith(
         (routine.qualified + "::", routine.qualified + "$block:")
     )
@@ -589,7 +648,9 @@ class _Selection:
 
     # The statements as they are chosen.
     raw: tuple[Base, ...]
-    # Their DO constructs, without the directives and comments that stand ahead of them.
+
+    # Their DO constructs, without the directives and comments that stand ahead
+    # of them.
     loops: tuple[Base, ...]
 
     @property
@@ -601,9 +662,12 @@ class _Selection:
 
 
 def _check_routine(analysis: SourceEffects, routine: Routine) -> None:
-    """Refuse a procedure whose specification leaves the names of a region without an authority."""
-    # The original procedure keeps its declarations and initialization. Only
-    # declarations actually borrowed by this region need numerical support.
+    """
+    Refuse a procedure whose specification leaves the names of a region without
+    an authority.
+    """
+    # The original procedure keeps its declarations and initialization.
+    # Only declarations actually borrowed by this region need numerical support.
     # Implicit typing, interfaces and uncertain imports still cannot establish
     # an authority for an unresolved name below.
     specification_issues = [
@@ -633,7 +697,10 @@ def _require_whole_groups(
     selected_span: tuple[int, int],
     spans: Callable[[Base], tuple[int, int]],
 ) -> None:
-    """Refuse a selection that takes a part of an OpenMP group of ``sequence``, or of one inside its constructs."""
+    """
+    Refuse a selection that takes a part of an OpenMP group of ``sequence``, or
+    of one inside its constructs.
+    """
     for group in grouped_nodes(sequence):
         if isinstance(group, tuple):
             first, last = spans(group[0])[0], spans(group[-1])[1]
@@ -650,7 +717,10 @@ def _require_whole_groups(
 
 
 def _consecutive(sequence: Sequence[Base], wanted: tuple[int, ...]) -> bool:
-    """Whether the nodes with the identities ``wanted`` stand one after the other in ``sequence`` or a construct of it."""
+    """
+    Whether the nodes with the identities ``wanted`` stand one after the other
+    in ``sequence`` or a construct of it.
+    """
     effective = tuple(
         item
         for item in sequence
@@ -674,7 +744,10 @@ def _select(
     node: tuple[Base, ...],
     spans: Callable[[Base], tuple[int, int]],
 ) -> _Selection:
-    """The serial counted loops of the chosen statements, which stand one after the other in the procedure."""
+    """
+    The serial counted loops of the chosen statements, which stand one after the
+    other in the procedure.
+    """
     nodes = node
     if not nodes:
         raise CompilationError("inline numerical region is empty")
@@ -682,11 +755,16 @@ def _select(
         min(spans(item)[0] for item in nodes),
         max(spans(item)[1] for item in nodes),
     )
-    # A detached DO can be a genuine original AST node while still belonging
-    # to a larger team. Source identity alone must not turn it into serial work.
+
+    # A detached DO can be a genuine original AST node while still belonging to
+    # a larger team.
+    # Source identity alone must not turn it into serial work.
     _require_whole_groups(children_of(routine.execution), selected_span, spans)
-    # An OpenMP group, its directives with its loop, is one operation. Ordinary comments belong to the exact
-    # original selection, but are no operation beside the group. Keep that selection for completion authority.
+
+    # An OpenMP group, its directives with its loop, is one operation.
+    # Ordinary comments belong to the exact original selection, but are no
+    # operation beside the group.
+    # Keep that selection for completion authority.
     grouped = tuple(
         item
         for item in grouped_nodes(nodes)
@@ -697,15 +775,18 @@ def _select(
     elif len(grouped) == 1 or _do_constructs(grouped):
         nodes = grouped
     if directive(nodes[0]) is not None:
-        # A loop under an OpenMP directive is the work of a whole team; only serial loops are extracted.
+        # A loop under an OpenMP directive is the work of a whole team; only
+        # serial loops are extracted.
         raise CompilationError(_WHOLE_OPENMP_REGION)
     if not _do_constructs(nodes):
         raise CompilationError(
             "inline numerical region requires serial counted DO loops"
         )
-    # Membership and sorted line numbers do not prove a serial group:
-    # selecting two loops must not discard an intervening native call,
-    # assignment or branch. Require their exact consecutive siblings.
+
+    # Membership and sorted line numbers do not prove a serial group: selecting
+    # two loops must not discard an intervening native call, assignment or
+    # branch.
+    # Require their exact consecutive siblings.
     if len(nodes) > 1 and not _consecutive(
         children_of(routine.execution), tuple(id(item) for item in nodes)
     ):
@@ -724,7 +805,8 @@ def _check_origin(routine: Routine, items: Iterable[Base]) -> None:
         )
 
 
-# Statements and constructs that the loops of a region and the helpers they call may hold.
+# Statements and constructs that the loops of a region and the helpers they call
+# may hold.
 _ADMITTED = frozenset(
     {
         "Execution_Part",
@@ -749,18 +831,25 @@ _ADMITTED = frozenset(
 class _Effects:
     """What the loops of a region, and the helpers they call, use and change."""
 
-    # The helpers the loops reach, by qualified name, and every body with the procedure it is a part of.
+    # The helpers the loops reach, by qualified name, and every body with the
+    # procedure it is a part of.
     helpers: dict[str, Routine]
     bodies: list[tuple[Routine, Base]]
+
     # What the bodies name, by resource.
     used: dict[str, Binding]
+
     # The arrays they write, other than the procedure's own fixed arrays.
     writes: set[str] = field(default_factory=lambda: set())
-    # The scalars they set; those of them that DO statements count, and those that statements assign.
+
+    # The scalars they set; those of them that DO statements count, and those
+    # that statements assign.
     scalar_writes: set[str] = field(default_factory=lambda: set())
     iterators: set[str] = field(default_factory=lambda: set())
     assigned_scalars: set[str] = field(default_factory=lambda: set())
-    # The procedure's own fixed arrays that they name, and those of them that they write.
+
+    # The procedure's own fixed arrays that they name, and those of them that
+    # they write.
     local_arrays: set[str] = field(default_factory=lambda: set())
     written_locals: set[str] = field(default_factory=lambda: set())
 
@@ -770,7 +859,10 @@ def _admit(
     helpers: Mapping[str, Routine],
     bodies: Sequence[tuple[Routine, Base]],
 ) -> None:
-    """Refuse bodies that hold what an entry cannot take, or that the sources watch the exception flags of."""
+    """
+    Refuse bodies that hold what an entry cannot take, or that the sources watch
+    the exception flags of.
+    """
     vector_reduction = any(
         kind_of(item) == "Intrinsic_Function_Reference"
         and str(item.items[0]).lower() in _VECTOR_REDUCTIONS
@@ -807,7 +899,10 @@ def _used(
     routine: Routine,
     bodies: Sequence[tuple[Routine, Base]],
 ) -> dict[str, Binding]:
-    """What the bodies name, by resource: all but the variables that are a helper's own."""
+    """
+    What the bodies name, by resource: all but the variables that are a helper's
+    own.
+    """
     used: dict[str, Binding] = {}
     for owner, loop in bodies:
         own = (
@@ -821,15 +916,19 @@ def _used(
                 and "parameter" not in binding.attributes
                 and id(binding) in own
             ):
-                continue  # Helper dummies/private storage belong to its worker.
+                # Helper dummies/private storage belong to its worker.
+                continue
             if element_count(binding, reference):
-                continue  # SIZE of an array of derived type is read from one of its element fields.
+                # SIZE of an array of derived type is read from one of its
+                # element fields.
+                continue
             boundary = analysis.resource_identity_boundary(binding)
             if boundary:
                 raise CompilationError(boundary)
             used[binding.root] = binding
     for binding in used.values():
-        # The device copy of an array is as large as the array, and this one does not say how large it is.
+        # The device copy of an array is as large as the array, and this one
+        # does not say how large it is.
         if any(
             kind_of(axis) == "Assumed_Size_Spec" for axis in binding.shape_nodes
         ):
@@ -847,7 +946,10 @@ def _record_write(
     binding: Binding | None,
     target: Base,
 ) -> None:
-    """Note that the region writes ``binding`` through ``target``: a fixed array of its own, another array or a scalar."""
+    """
+    Note that the region writes ``binding`` through ``target``: a fixed array of
+    its own, another array or a scalar.
+    """
     if binding is None:
         raise CompilationError("unresolved inline assignment target")
     if "parameter" in binding.attributes:
@@ -882,7 +984,10 @@ def _record_write(
 def _collect_writes(
     analysis: SourceEffects, routine: Routine, effects: _Effects
 ) -> None:
-    """Note what the DO statements, the assignments and the calls of the bodies set."""
+    """
+    Note what the DO statements, the assignments and the calls of the bodies
+    set.
+    """
     for owner, loop in effects.bodies:
         for item in walk(loop):
             if kind_of(item) == "Block_Nonlabel_Do_Construct":
@@ -922,7 +1027,10 @@ def _collect_call_writes(
     owner: Routine,
     call: Base,
 ) -> None:
-    """Note what a call of a helper sets through the dummies that are not INTENT(IN)."""
+    """
+    Note what a call of a helper sets through the dummies that are not
+    INTENT(IN).
+    """
     helper, actuals = helper_actuals(analysis, owner, call)
     for formal, actual in zip(helper.arguments, actuals, strict=True):
         parameter = helper.scope.bindings.get(formal)
@@ -955,6 +1063,7 @@ def _collect_call_writes(
             raise CompilationError(
                 "inline helper array outputs require private storage in the original owner"
             )
+
         # A whole private fixed array is a per-item output, rather
         # than an external allocation-changing array assignment.
         if whole and not _own(routine, binding.root):
@@ -968,9 +1077,12 @@ def _collect_call_writes(
 
 
 def _check_scalar_writes(routine: Routine, effects: _Effects) -> None:
-    """Require that the scalars the region sets are plain numeric or LOGICAL variables of the procedure's own.
+    """
+    Require that the scalars the region sets are plain numeric or LOGICAL
+    variables of the procedure's own.
 
-    The scalars are asked in alphabetical order, so that a refusal names the same one in every run.
+    The scalars are asked in alphabetical order, so that a refusal names the
+    same one in every run.
     """
     for root in sorted(effects.scalar_writes):
         binding = effects.used[root]
@@ -1003,7 +1115,10 @@ def _check_scalar_writes(routine: Routine, effects: _Effects) -> None:
 def _collect_effects(
     analysis: SourceEffects, routine: Routine, loops: Sequence[Base]
 ) -> _Effects:
-    """What the loops and the helpers they call use and change, where an entry can take all of it."""
+    """
+    What the loops and the helpers they call use and change, where an entry can
+    take all of it.
+    """
     helpers = helper_closure(analysis, routine, loops)
     bodies = [(routine, loop) for loop in loops] + [
         (helper, helper.execution) for helper in helpers.values()
@@ -1012,9 +1127,11 @@ def _collect_effects(
     effects = _Effects(helpers, bodies, _used(analysis, routine, bodies))
     _collect_writes(analysis, routine, effects)
     _check_scalar_writes(routine, effects)
+
     # Read-only local fixed arrays can only be used if initialized inside the
-    # reached numerical work. The ordinary frontend checks every scalarized
-    # element's definition before use; they must not be captured as live arrays.
+    # reached numerical work.
+    # The ordinary frontend checks every scalarized element's definition before
+    # use; they must not be captured as live arrays.
     effects.written_locals = set(effects.local_arrays)
     effects.local_arrays |= {
         root
@@ -1029,13 +1146,20 @@ def _collect_effects(
 
 @dataclass
 class _Privacy:
-    """What the loops of a region keep to themselves, and what is read of it after them."""
+    """
+    What the loops of a region keep to themselves, and what is read of it after
+    them.
+    """
 
     # The names that the OpenMP directives of the loops made private.
     openmp_private: set[str]
-    # For a loop, by its identity: the private variables that an iteration may read before it sets them.
+
+    # For a loop, by its identity: the private variables that an iteration may
+    # read before it sets them.
     undefined: dict[int, list[Binding]]
-    # The loops without their statements, for the DO variables that are read after the region.
+
+    # The loops without their statements, for the DO variables that are read
+    # after the region.
     final_iterators: tuple[str, ...]
 
 
@@ -1046,7 +1170,9 @@ def _undefined_scalars(
     effects: _Effects,
     private: Mapping[int, AbstractSet[str]],
 ) -> dict[int, list[Binding]]:
-    """For each loop, the scalars its OpenMP directive made private that an iteration may read before it sets them.
+    """
+    For each loop, the scalars its OpenMP directive made private that an
+    iteration may read before it sets them.
 
     A scalar the original OpenMP directive of a loop made private has no value
     when an iteration starts: reading it before the iteration sets it reads
@@ -1079,10 +1205,13 @@ def _check_local_arrays(
     private: Mapping[int, AbstractSet[str]],
     live: AbstractSet[str],
 ) -> None:
-    """Require that the region can keep the procedure's fixed arrays as its own, and note those without values.
+    """
+    Require that the region can keep the procedure's fixed arrays as its own,
+    and note those without values.
 
-    ``live`` holds the variables that what follows the region may read. The arrays are asked in alphabetical
-    order, so that a refusal names the same one in every run.
+    ``live`` holds the variables that what follows the region may read. The
+    arrays are asked in alphabetical order, so that a refusal names the same one
+    in every run.
     """
     for root in sorted(effects.local_arrays):
         binding = effects.used[root]
@@ -1095,8 +1224,11 @@ def _check_local_arrays(
             raise CompilationError(
                 "unsupported inline private array type: " + root
             )
-        # What the region gives an array would be lost to what reads the array afterwards. An array it only
-        # reads keeps the procedure's values whatever the region does with its own copy.
+
+        # What the region gives an array would be lost to what reads the array
+        # afterwards.
+        # An array it only reads keeps the procedure's values whatever the
+        # region does with its own copy.
         if (
             root in effects.written_locals
             and binding.name.lower() not in privacy.openmp_private
@@ -1106,8 +1238,9 @@ def _check_local_arrays(
                 "inline private array is live after the region"
             )
         for loop in loops:
-            # An array the loop's OpenMP directive made private has no values when an iteration starts either:
-            # each iteration gives it some where it may be read before it is set.
+            # An array the loop's OpenMP directive made private has no values
+            # when an iteration starts either: each iteration gives it some
+            # where it may be read before it is set.
             if (
                 binding.name.lower() in private[id(loop)]
                 and binding not in privacy.undefined.get(id(loop), ())
@@ -1117,7 +1250,10 @@ def _check_local_arrays(
 
 
 def _result_roots(analysis: SourceEffects, routine: Routine) -> set[str]:
-    """The root of the result variable of a function, which its caller reads; none for a subroutine."""
+    """
+    The root of the result variable of a function, which its caller reads; none
+    for a subroutine.
+    """
     statement = part_of(routine.scope.node, "Function_Stmt")
     if statement is None:
         return set()
@@ -1141,14 +1277,20 @@ def _privacy(
     following: Sequence[Base],
     cyclic_following: Sequence[Base],
 ) -> _Privacy:
-    """What the loops keep to themselves, where nothing after them reads what the region would have to give back."""
+    """
+    What the loops keep to themselves, where nothing after them reads what the
+    region would have to give back.
+    """
     private = {id(loop): _openmp_private(loop) for loop in loops}
     undefined = _undefined_scalars(analysis, routine, loops, effects, private)
+
     # Following native statements need a read/liveness proof, not numerical
-    # eligibility. Original fixed metadata fields can carry index reads here
-    # without becoming captures or authorizing their own GPU computation.
+    # eligibility.
+    # Original fixed metadata fields can carry index reads here without becoming
+    # captures or authorizing their own GPU computation.
     following_analysis = copy.copy(analysis)
     following_analysis._native_metadata = True
+
     # The result of a function is read where the function returns.
     returned = _result_roots(analysis, routine)
     live = (
@@ -1156,8 +1298,11 @@ def _privacy(
         | upward_reads(following_analysis, routine, cyclic_following)
         | returned
     )
-    # Nor has such a scalar a value after its loop: what follows does not read the region's. That holds for a
-    # scalar that each loop which names it makes private; one that a loop shares keeps the value it leaves.
+
+    # Nor has such a scalar a value after its loop: what follows does not read
+    # the region's.
+    # That holds for a scalar that each loop which names it makes private; one
+    # that a loop shares keeps the value it leaves.
     openmp_private = set[str]().union(*private.values())
     named = {
         id(loop): {str(name).lower() for name in walk(loop, F.Name)}
@@ -1200,10 +1345,12 @@ def _privacy(
 def _module_values(
     analysis: SourceEffects, routine: Routine, effects: _Effects
 ) -> set[str]:
-    """The short arrays of modules that the region only reads, which an entry is given the values of.
+    """
+    The short arrays of modules that the region only reads, which an entry is
+    given the values of.
 
-    Such an array, the kinds of the six boundaries for one, needs no place on the
-    device: the entry is given its values, and host code that reads it needs
+    Such an array, the kinds of the six boundaries for one, needs no place on
+    the device: the entry is given its values, and host code that reads it needs
     nothing back. The call names its elements, so the calling procedure must
     see the array under its name.
     """
@@ -1243,7 +1390,9 @@ def _valued_arrays(
     module_values: AbstractSet[str],
     captures: dict[str, Binding],
 ) -> dict[str, Valued]:
-    """The short arrays that the region only reads, each with its elements, which become captures.
+    """
+    The short arrays that the region only reads, each with its elements, which
+    become captures.
 
     A short local array that the region only reads holds the values the
     procedure gave it before: they come to the entry one scalar per element,
@@ -1289,9 +1438,12 @@ def _check_captures(
     present: AbstractSet[str],
     preceding: Sequence[Base],
 ) -> None:
-    """Require that an entry can be given each capture, and that there is an array and not too much among them.
+    """
+    Require that an entry can be given each capture, and that there is an array
+    and not too much among them.
 
-    ``present`` are the optional arguments that are there wherever the region runs.
+    ``present`` are the optional arguments that are there wherever the region
+    runs.
     """
     captures = interface.captures
     for binding in captures.values():
@@ -1303,20 +1455,22 @@ def _check_captures(
                 "inline capture association is uncertain: " + binding.root
             )
         if logical_field(binding):
-            # Its values come to the entry as the INTEGER words they are stored in: read as whether a word is
-            # not zero, and stored as one or zero.
+            # Its values come to the entry as the INTEGER words they are stored
+            # in: read as whether a word is not zero, and stored as one or zero.
             if binding.rank != 1:
                 raise CompilationError(
                     "a LOGICAL field of a list is a scalar in each element: "
                     + binding.root
                 )
         elif logical_words(binding):
-            pass  # So do those of a default LOGICAL array.
+            # So do those of a default LOGICAL array.
+            pass
         elif (
             binding.dtype,
             binding.kind,
         ) == DEFAULT_LOGICAL and not binding.rank:
-            # A default LOGICAL scalar comes to the entry converted to the entry's own kind, so it is only read.
+            # A default LOGICAL scalar comes to the entry converted to the
+            # entry's own kind, so it is only read.
             if binding.root in writes:
                 raise CompilationError(
                     "a default LOGICAL scalar is only read by an entry: "
@@ -1346,7 +1500,10 @@ def _classify_interface(
     privacy: _Privacy,
     preceding: Sequence[Base],
 ) -> Interface:
-    """What of the things the region uses an entry keeps for itself, declares as constants or is given."""
+    """
+    What of the things the region uses an entry keeps for itself, declares as
+    constants or is given.
+    """
     used = effects.used
     module_values = _module_values(analysis, routine, effects)
     private = {
@@ -1386,7 +1543,10 @@ def _classify_interface(
 
 
 def _name_captures(interface: Interface) -> None:
-    """Give each capture its name in the entry, and each axis of a captured array a name for its lower bound."""
+    """
+    Give each capture its name in the entry, and each axis of a captured array a
+    name for its lower bound.
+    """
     captures, occupied = interface.captures, interface.occupied
     elements = {
         element.binding.root
@@ -1439,7 +1599,9 @@ def _name_helpers(
     interface: Interface,
     helpers: Mapping[str, Routine],
 ) -> None:
-    """Give each helper's copy its name, and note the lower bounds that the helpers declare for their array dummies.
+    """
+    Give each helper's copy its name, and note the lower bounds that the helpers
+    declare for their array dummies.
 
     A helper may declare its array dummies with constant lower bounds. The
     copied helper declares them from one and shifts each element reference,
@@ -1492,7 +1654,10 @@ def _region_identity(
     helpers: Mapping[str, Routine],
     constants: ConstantParameters,
 ) -> str:
-    """What names a region: its procedure's source, its lines and loops, its helpers' sources and its constants."""
+    """
+    What names a region: its procedure's source, its lines and loops, its
+    helpers' sources and its constants.
+    """
     helper_identity = "\0".join(
         qualified + "\0" + analysis.sources[str(helper.scope.path)]
         for qualified, helper in sorted(helpers.items())
@@ -1519,12 +1684,15 @@ def _interface_declarations(
     writes: AbstractSet[str],
     readable: Callable[[Parameter], bool],
 ) -> tuple[list[Parameter], list[str]]:
-    """The parameters of an entry, and the declarations of its constants, its parameters and its own variables.
+    """
+    The parameters of an entry, and the declarations of its constants, its
+    parameters and its own variables.
 
-    The lower bounds of the arrays come by VALUE: the caller evaluates them once it has bound the arrays. So does
-    a scalar that the entry only reads where the caller can read it wherever the region is reached
-    (``readable``), and a constant that the caller evaluates. Any other scalar comes by reference, which reads it
-    only where the original statements would.
+    The lower bounds of the arrays come by VALUE: the caller evaluates them once
+    it has bound the arrays. So does a scalar that the entry only reads where
+    the caller can read it wherever the region is reached (``readable``), and a
+    constant that the caller evaluates. Any other scalar comes by reference,
+    which reads it only where the original statements would.
     """
     parameters: list[Parameter] = []
     declarations = list(interface.constants.declarations)
@@ -1570,7 +1738,10 @@ def _interface_declarations(
 
 
 def _named(alternatives: Iterable[str]) -> re.Pattern[str]:
-    """What finds one of the names, each given as a pattern, where it stands as a name in a line."""
+    """
+    What finds one of the names, each given as a pattern, where it stands as a
+    name in a line.
+    """
     return re.compile(
         _NAME_START + "(?:" + "|".join(alternatives) + ")" + _NAME_END
     )
@@ -1583,7 +1754,8 @@ def _with_initial_values(
     interface: Interface,
     undefined: Sequence[Binding],
 ) -> str:
-    """The text of a rewritten loop with the values its iterations start with.
+    """
+    The text of a rewritten loop with the values its iterations start with.
 
     ``undefined`` are the variables that the loop's OpenMP directive made
     private and that an iteration may read before it sets them: they are
@@ -1591,7 +1763,9 @@ def _with_initial_values(
     the values that come to the entry.
     """
     names = interface.capture_names
-    # An array of a module may be named only in what the nest calls: every nest is given its values.
+
+    # An array of a module may be named only in what the nest calls: every nest
+    # is given its values.
     filled = [
         valued
         for root, valued in sorted(interface.valued.items())
@@ -1618,13 +1792,17 @@ def _with_initial_values(
         for binding in sorted(undefined, key=lambda item: item.name)
         for name in _element_names(routine, binding)
     ]
-    # A statement between two loops leaves only the outer one to run its iterations at once. The values
-    # given never change, so where nothing else stands there the innermost of the loops that follow one
-    # another sets them, as long as none of those loops reads the arrays for its bounds, itself or in
-    # a procedure it calls. A bound that is one element of an array, at constant subscripts, is the
-    # value given for it: the loops ahead of where the values are set read that. (An element that is
-    # the same for the whole nest and stands under no condition is a scalar of its own there, see
-    # ``_as_values``.)
+
+    # A statement between two loops leaves only the outer one to run its
+    # iterations at once.
+    # The values given never change, so where nothing else stands there the
+    # innermost of the loops that follow one another sets them, as long as none
+    # of those loops reads the arrays for its bounds, itself or in
+    # a procedure it calls.
+    # A bound that is one element of an array, at constant subscripts, is the
+    # value given for it: the loops ahead of where the values are set read that.
+    # (An element that is the same for the whole nest and stands under no
+    # condition is a scalar of its own there, see ``_as_values``.)
     direct = {
         re.compile(
             _NAME_START
@@ -1647,9 +1825,10 @@ def _with_initial_values(
     inner = opening
     lines[opening] = given_values(lines[opening])
     if first:
-        # What the directive made private is each iteration's own, and with ``collapse`` an
-        # iteration is one of all the loops it names: the values are set in the innermost of them,
-        # so that no loop between has to wait for the iteration before.
+        # What the directive made private is each iteration's own, and with
+        # ``collapse`` an iteration is one of all the loops it names: the values
+        # are set in the innermost of them, so that no loop between has to wait
+        # for the iteration before.
         fresh = _named(re.escape(binding.name) for binding in undefined)
         wanted = _openmp_collapsed(original) - 1
         for index in range(opening + 1, len(lines)):
@@ -1694,7 +1873,9 @@ def _module_source(
     body: Sequence[str],
     helper_sources: Sequence[str],
 ) -> str:
-    """The text of the module that holds an entry and the copies of its helpers."""
+    """
+    The text of the module that holds an entry and the copies of its helpers.
+    """
     return (
         "\n".join(
             fortran_lines(
@@ -1732,10 +1913,13 @@ def extract_region(
     spans: Callable[[Base], tuple[int, int]] = statement_span,
     readable: Callable[[Parameter], bool] = lambda _parameter: False,
 ) -> RegionExtraction:
-    """Construct a bounded candidate from serial counted loops of the original procedure.
+    """
+    Construct a bounded candidate from serial counted loops of the original
+    procedure.
 
-    ``spans`` gives the source lines of a node (see ``segments.Spans``), and ``readable`` whether the caller can
-    read a scalar input wherever the region is reached, which the entry then takes by VALUE.
+    ``spans`` gives the source lines of a node (see ``segments.Spans``), and
+    ``readable`` whether the caller can read a scalar input wherever the region
+    is reached, which the entry then takes by VALUE.
     """
     _check_routine(analysis, routine)
     selection = _select(routine, node, spans)
@@ -1790,7 +1974,9 @@ def extract_region(
     source = _module_source(
         module, _ENTRY, parameters, declarations, body, helper_sources
     )
-    # A tile nest made a nest through the cells is no loop of the directive's: what it promised is not taken.
+
+    # A tile nest made a nest through the cells is no loop of the directive's:
+    # what it promised is not taken.
     promises = [
         _promise(original) if loop is original else None
         for (loop, _), original in zip(normalized, loops, strict=True)

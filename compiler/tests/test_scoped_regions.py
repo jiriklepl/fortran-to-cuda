@@ -143,9 +143,12 @@ def test_touching_faces_merge_on_each_axis(regions, axis):
 @pytest.mark.parametrize(
     "boxes",
     [
-        [((0, 0), (2, 2)), ((3, 0), (5, 2))],  # A one-cell gap.
-        [((0, 0), (2, 2)), ((2, 2), (4, 4))],  # A corner touches.
-        [((0, 0), (2, 2)), ((2, 0), (4, 1))],  # Only part of a face touches.
+        # A one-cell gap.
+        [((0, 0), (2, 2)), ((3, 0), (5, 2))],
+        # A corner touches.
+        [((0, 0), (2, 2)), ((2, 2), (4, 4))],
+        # Only part of a face touches.
+        [((0, 0), (2, 2)), ((2, 0), (4, 1))],
     ],
 )
 def test_nonrectangular_neighbours_do_not_fill_missing_cells(regions, boxes):

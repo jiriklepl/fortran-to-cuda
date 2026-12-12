@@ -1,4 +1,7 @@
-"""A loop nest whose DO variables are read after it is still an entry; the host recomputes the variables."""
+"""
+A loop nest whose DO variables are read after it is still an entry; the host
+recomputes the variables.
+"""
 
 from hashlib import sha256
 
@@ -31,7 +34,8 @@ def export(tmp_path, body):
 def test_the_loops_are_kept_without_their_statements_for_the_variables_read_later(
     tmp_path,
 ):
-    # ELMM's Bound_Phi has such a read: a later nest uses a variable that only an earlier nest sets.
+    # ELMM's Bound_Phi has such a read: a later nest uses a variable that only
+    # an earlier nest sets.
     _source, result = export(
         tmp_path,
         """do k = 1, m
@@ -124,7 +128,9 @@ do while (last < k)
 end do
 """,
     )
-    # The nest is an entry, and the loop after it, which reads k, gets it from the kept loops.
+
+    # The nest is an entry, and the loop after it, which reads k, gets it from
+    # the kept loops.
     entry = next(item for item in result["entries"] if item["first_line"] == 9)
     assert entry["final_iterators"] == ["do k = 1, m", "end do"]
 
@@ -202,6 +208,7 @@ last = j + k
     splice_resident_entries([package], tmp_path / "spliced")
     text = (tmp_path / "spliced/halo.f90").read_text()
     active, native = text.split("      else\n", 1)
+
     # After the call, in the branch that did not run the statements.
     assert active.split("call resident_require(fort_device_run(", 1)[1].split(
         "))\n", 1
@@ -215,7 +222,8 @@ last = j + k
 def test_a_bound_that_reads_an_array_component_is_not_asked_before_the_entry(
     tmp_path,
 ):
-    # Asked on the host before the call, state%n(1) may not be the newest; the entry runs whatever it is.
+    # Asked on the host before the call, state%n(1) may not be the newest; the
+    # entry runs whatever it is.
     source = tmp_path / "m.f90"
     source.write_text("""module m
 implicit none

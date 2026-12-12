@@ -1,4 +1,6 @@
-"""A call that would hand a procedure that sees to its arrays a copy hands it the array itself, or a copy it manages.
+"""
+A call that would hand a procedure that sees to its arrays a copy hands it the
+array itself, or a copy it manages.
 
 A CONTIGUOUS dummy, or one of explicit shape, takes an array that is not
 known to be contiguous through a copy that the caller makes and unpacks
@@ -28,8 +30,8 @@ pytestmark = pytest.mark.skipif(
     reason="GNU Fortran is required for preprocessing",
 )
 
-# scale doubles an array with an entry; middle hands its dummy on whole, as PostPoisson hands Phi to the
-# masked velocity correction in ELMM.
+# scale doubles an array with an entry; middle hands its dummy on whole, as
+# PostPoisson hands Phi to the masked velocity correction in ELMM.
 WORK = """module work
   implicit none
   real(8), pointer :: shared(:, :) => null()
@@ -65,8 +67,9 @@ MAIN = """program main
 end program
 """
 
-# The call as it is written anew: through a CONTIGUOUS pointer where the array is contiguous when it runs, and
-# through a temporary of its own, which the domain knows, otherwise.
+# The call as it is written anew: through a CONTIGUOUS pointer where the array
+# is contiguous when it runs, and through a temporary of its own, which the
+# domain knows, otherwise.
 TESTED = """    if (is_contiguous(y)) then
       block
         real(kind(y)), pointer, contiguous :: fort_contig1(:, :)
@@ -118,8 +121,11 @@ def procedure(text, name):
 
 
 def compiled_tree(result, tmp_path, name):
-    """The tree that the compiler makes of a resident source before it optimizes, where it packs arrays: gfortran
-    11's where there is one, which packs for a CONTIGUOUS dummy whatever the array is when the program runs."""
+    """
+    The tree that the compiler makes of a resident source before it optimizes,
+    where it packs arrays: gfortran 11's where there is one, which packs for a
+    CONTIGUOUS dummy whatever the array is when the program runs.
+    """
     fortran = shutil.which("gfortran-11") or required_fortran()
     units = [
         RUNTIME / "scoped_memory.f90",
@@ -177,15 +183,18 @@ def body(tree, name):
 
 
 def packs(code):
-    """Whether the compiler packs an array into a temporary: with a pack call, or, as gfortran 11 does, with an
-    allocation of its own."""
+    """
+    Whether the compiler packs an array into a temporary: with a pack call, or,
+    as gfortran 11 does, with an allocation of its own.
+    """
     return "_gfortran_internal_pack" in code or "__builtin_malloc" in code
 
 
 def test_a_call_that_hands_an_array_of_assumed_shape_asks_whether_it_is_contiguous(
     tmp_path,
 ):
-    # Whatever the callers hand middle, its call of scale asks when it runs. The dummy stays as it is.
+    # Whatever the callers hand middle, its call of scale asks when it runs.
+    # The dummy stays as it is.
     result, text = prepared(
         tmp_path, "call middle(a)\n  call middle(a(1:10:2, :))"
     )
@@ -217,7 +226,9 @@ def test_a_call_that_hands_an_array_of_assumed_shape_asks_whether_it_is_contiguo
     middle = procedure(text, "middle")
     assert "REAL(KIND = 8), INTENT(INOUT), TARGET :: y(- 1 :, - 1 :)" in middle
     assert TESTED in middle
-    # Where the test fails, the call brings the array back and hands it to the host: the finding says so.
+
+    # Where the test fails, the call brings the array back and hands it to the
+    # host: the finding says so.
     assert [
         (
             row["procedure"],
@@ -238,7 +249,9 @@ def test_a_call_that_hands_an_array_of_assumed_shape_asks_whether_it_is_contiguo
             "is_contiguous(y)",
         )
     ]
-    # The pointer is CONTIGUOUS: the call hands it over as it is, and nothing is packed before the ELSE.
+
+    # The pointer is CONTIGUOUS: the call hands it over as it is, and nothing is
+    # packed before the ELSE.
     tested = body(compiled_tree(result, tmp_path, "work.f90"), "middle").split(
         "\n    else\n"
     )[0]
@@ -272,7 +285,8 @@ def test_arrays_handed_whole_are_tested_together(tmp_path):
 def test_an_array_that_is_neither_a_pointer_nor_a_target_keeps_its_temporary_alone(
     tmp_path,
 ):
-    # A dummy without INTENT gets no TARGET in the resident source: no pointer may point at it.
+    # A dummy without INTENT gets no TARGET in the resident source: no pointer
+    # may point at it.
     untargeted = WORK.replace(
         "    real(8), intent(inout) :: y(-1:, -1:)\n",
         "    real(8) :: y(-1:, -1:)\n",
@@ -288,7 +302,8 @@ def test_an_array_that_is_neither_a_pointer_nor_a_target_keeps_its_temporary_alo
 
 
 def test_a_dummy_that_hands_on_to_such_a_dummy_is_left_as_it_is(tmp_path):
-    # top hands middle an array of assumed shape, which middle takes as it stands: only middle's call is tested.
+    # top hands middle an array of assumed shape, which middle takes as it
+    # stands: only middle's call is tested.
     more = """  subroutine top(z)
     real(8), intent(inout) :: z(-1:, -1:)
     call middle(z)
@@ -319,10 +334,12 @@ def test_each_call_of_one_text_is_written_anew(tmp_path):
 
 
 def test_a_pointer_is_pointed_at_and_its_temporary_follows_the_dummy(tmp_path):
-    # A pointer may point at a section with a stride. Where it does, a callee that only reads gets a temporary
-    # it does not give back, one that only defines it one that takes nothing in, and the temporary holds on to
-    # the pointer's target, which the callee may point the pointer away from. The call of a one-line IF becomes
-    # an IF construct.
+    # A pointer may point at a section with a stride.
+    # Where it does, a callee that only reads gets a temporary it does not give
+    # back, one that only defines it one that takes nothing in, and the
+    # temporary holds on to the pointer's target, which the callee may point the
+    # pointer away from.
+    # The call of a one-line IF becomes an IF construct.
     more = """  subroutine reader(x, total)
     real(8), intent(in) :: x(12, *)
     real(8), intent(out) :: total
@@ -393,10 +410,14 @@ def test_a_pointer_is_pointed_at_and_its_temporary_follows_the_dummy(tmp_path):
 def test_a_section_that_a_procedure_with_entries_only_reads_is_copied_and_released(
     tmp_path,
 ):
-    # The copy of a section stands at an address the domain would keep a registration of after it is freed,
-    # and the next copy of another section may stand there again. One the callee may change makes the stay
-    # end before the call already, one handed to a procedure without entries is not bound at all, and a section
-    # that is simply contiguous is handed over as it stands. A section asks nothing when the call runs.
+    # The copy of a section stands at an address the domain would keep a
+    # registration of after it is freed,
+    # and the next copy of another section may stand there again.
+    # One the callee may change makes the stay
+    # end before the call already, one handed to a procedure without entries is
+    # not bound at all, and a section that is simply contiguous is handed over
+    # as it stands.
+    # A section asks nothing when the call runs.
     more = """  subroutine reader(x, total)
     real(8), intent(in) :: x(6, *)
     real(8), intent(out) :: total
@@ -450,7 +471,9 @@ def test_a_section_that_a_procedure_with_entries_only_reads_is_copied_and_releas
     assert copied.index("call reader(fort_copy1, total)") < copied.index(
         "call resident%release(fort_copy1)"
     )
-    # The audit sees the array used at the call and brings it back there; the call does not ask again.
+
+    # The audit sees the array used at the call and brings it back there; the
+    # call does not ask again.
     assert "resident%held(w(1 : 11 : 2, :))" not in sections
     assert "is_contiguous" not in sections
     assert [
@@ -471,8 +494,9 @@ def test_a_section_that_a_procedure_with_entries_only_reads_is_copied_and_releas
 def test_where_no_temporary_can_stand_in_the_stay_ends_where_the_test_fails(
     tmp_path,
 ):
-    # A function reference is written once with a pointer and once after the end of the stay; an optional
-    # dummy may be absent, which no test may ask, and the stay ends before its call as it stands.
+    # A function reference is written once with a pointer and once after the end
+    # of the stay; an optional dummy may be absent, which no test may ask, and
+    # the stay ends before its call as it stands.
     more = """  real(8) function total_of(x)
     real(8), contiguous, intent(in) :: x(:, :)
     integer :: i, j
@@ -539,8 +563,8 @@ def test_where_no_temporary_can_stand_in_the_stay_ends_where_the_test_fails(
 def test_a_statement_with_two_references_that_hand_copies_is_not_tested(
     tmp_path,
 ):
-    # Each reference would be written anew in a branch of its own: the statement stays, and the stay ends
-    # before it once.
+    # Each reference would be written anew in a branch of its own: the statement
+    # stays, and the stay ends before it once.
     more = """  real(8) function total_of(x)
     real(8), contiguous, intent(in) :: x(:, :)
     total_of = sum(x)
@@ -567,8 +591,9 @@ def test_a_statement_with_two_references_that_hand_copies_is_not_tested(
 def test_calls_that_hand_contiguous_arrays_or_procedures_on_the_host_are_left_as_they_are(
     tmp_path,
 ):
-    # An allocatable array is handed over as it is, a CONTIGUOUS dummy too, and a procedure that is not
-    # selected runs on the host: the audit gives the array to the host around its call.
+    # An allocatable array is handed over as it is, a CONTIGUOUS dummy too, and
+    # a procedure that is not selected runs on the host: the audit gives the
+    # array to the host around its call.
     more = """  subroutine report(r)
     real(8), contiguous, intent(in) :: r(:, :)
     print *, sum(r)

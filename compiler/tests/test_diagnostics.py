@@ -22,7 +22,8 @@ OUTPUTS = (
         ("do i=1,n,0\n a(i)=1.0_knd\nenddo", "zero"),
         ("do i=2,n\n a(i)=a(i-1)\nenddo", "RAW"),
         ("do i=1,n\n a(1)=1.0_knd\nenddo", "WAW"),
-        # The running sum is stored: a sum that nothing reads would be dropped, and the loop with it.
+        # The running sum is stored: a sum that nothing reads would be dropped,
+        # and the loop with it.
         (
             "s=0.0_knd\ndo i=1,n\n s=s+a(i)\n a(i)=s\nenddo",
             "per-iteration definition",

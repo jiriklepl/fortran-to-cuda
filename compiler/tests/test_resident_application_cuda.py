@@ -1,4 +1,7 @@
-"""The box application runs resident on the device and writes what its native build writes."""
+"""
+The box application runs resident on the device and writes what its native build
+writes.
+"""
 
 import os
 import re
@@ -76,20 +79,29 @@ def test_the_resident_run_matches_the_native_run_byte_for_byte(
         binaries["box"], tmp_path / "resident", *arguments, trace=True
     )
     assert field == native_field
-    # The file holds the field with its halos and what each of the five sources saw.
+
+    # The file holds the field with its halos and what each of the five sources
+    # saw.
     assert len(field) == (52 * 44 * 36 + 5) * 8
-    # The host diagnostic saw the device's values at each report, digit for digit.
+
+    # The host diagnostic saw the device's values at each report, digit for
+    # digit.
     assert output == native_output
     assert output.count("energy") == 3
     assert output.count("peak") == 3
     seen = events(trace)
-    # Each of the thirty steps queues seven device tasks: the three ordered halo copies, the update, the
-    # store, the injection at the sources and their sensing. Each of the three reports adds three: the
-    # partial results of the loops of summary, peak and range, which are short enough to need no fold.
+
+    # Each of the thirty steps queues seven device tasks: the three ordered halo
+    # copies, the update, the store, the injection at the sources and their
+    # sensing.
+    # Each of the three reports adds three: the partial results of the loops of
+    # summary, peak and range, which are short enough to need no fold.
     assert seen.count("queue_enqueue") == 210 + 9
     assert seen.count("graph_kernel") + seen.count("launch") == 210 + 9
-    # Of what the reports accumulate, only the folded values come back: one per source for the two
-    # scalars of range, and 256 for each of the four scalars of summary and peak.
+
+    # Of what the reports accumulate, only the folded values come back: one per
+    # source for the two scalars of range, and 256 for each of the four scalars
+    # of summary and peak.
     sizes = [
         int(size)
         for size in re.findall(
@@ -102,6 +114,7 @@ def test_the_resident_run_matches_the_native_run_byte_for_byte(
     )
     assert "implementation=" in trace
     assert "generated_cpu" not in trace
+
     # The native build has no residency code at all.
     assert (
         events(
@@ -119,7 +132,8 @@ def test_the_resident_run_matches_the_native_run_byte_for_byte(
 def test_a_long_accumulating_loop_folds_its_partial_results_on_the_device(
     binaries, tmp_path
 ):
-    # More cells than one direct pass takes: 65536 slots store partial results and a second nest folds them.
+    # More cells than one direct pass takes: 65536 slots store partial results
+    # and a second nest folds them.
     arguments = (64, 48, 40, 6, 3)
     native_output, _, native_field = run(
         binaries["box-native"], tmp_path / "native", *arguments
@@ -128,7 +142,9 @@ def test_a_long_accumulating_loop_folds_its_partial_results_on_the_device(
         binaries["box"], tmp_path / "resident", *arguments, trace=True
     )
     assert (field, output) == (native_field, native_output)
-    # Per report: two tasks each for summary and peak, one for the five sources of range.
+
+    # Per report: two tasks each for summary and peak, one for the five sources
+    # of range.
     assert events(trace).count("queue_enqueue") == 6 * 7 + 2 * 5
 
 
@@ -152,8 +168,11 @@ def test_host_reads_do_not_send_the_field_back_to_the_device(
             binaries["box"], tmp_path / "chatty", 32, 32, 32, 20, 2, trace=True
         )[1]
     )
-    # Observing a field downloads it and keeps the device copy valid, so ten reports cost no further upload
-    # of the field. What the reports upload once is the arrays that hold their partial results.
+
+    # Observing a field downloads it and keeps the device copy valid, so ten
+    # reports cost no further upload of the field.
+    # What the reports upload once is the arrays that hold their partial
+    # results.
     more = chatty.count("upload") - quiet.count("upload")
     assert 0 < more <= 12
     assert chatty.count("download") > quiet.count("download")
@@ -186,7 +205,9 @@ def test_sources_that_share_a_cell_are_injected_on_the_host_with_the_same_result
     )
     assert field == native_field
     assert output == native_output
-    # Two sources per cell: the uniqueness check fails, so six of the seven tasks per step stay on the device.
+
+    # Two sources per cell: the uniqueness check fails, so six of the seven
+    # tasks per step stay on the device.
     # The three reports queue three tasks each.
     assert events(trace).count("queue_enqueue") == 12 * 6 + 9
     distinct = events(
@@ -203,7 +224,9 @@ def test_sources_that_share_a_cell_are_injected_on_the_host_with_the_same_result
         )[1]
     )
     assert distinct.count("queue_enqueue") == 12 * 7 + 9
-    # With distinct sources nothing is published during the run, so far fewer transfers happen.
+
+    # With distinct sources nothing is published during the run, so far fewer
+    # transfers happen.
     assert distinct.count("upload") < events(trace).count("upload")
 
 
@@ -223,13 +246,15 @@ def test_an_empty_source_list_leaves_its_entries_out(binaries, tmp_path):
 @pytest.mark.parametrize(
     ("budget", "consequence", "launches"),
     [
-        # Both fields and nothing else: the source lists and a field take turns on the device.
+        # Both fields and nothing else: the source lists and a field take turns
+        # on the device.
         (
             "1317988",
             "the least recently used ones now move back to the host",
             219,
         ),
-        # One field: the two nests that need both fields at once run on the host.
+        # One field: the two nests that need both fields at once run on the
+        # host.
         (
             "700K",
             "loop nests whose arrays do not fit together run on the host",

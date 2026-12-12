@@ -30,7 +30,10 @@ if TYPE_CHECKING:
 
 
 class TypeNames(NamedTuple):
-    """What a scalar type is called in C++, by the runtime and in a Fortran interface to C."""
+    """
+    What a scalar type is called in C++, by the runtime and in a Fortran
+    interface to C.
+    """
 
     cpp: str
     runtime: str
@@ -69,7 +72,8 @@ def wide_iterator_name(symbol: Symbol) -> str:
     return f"fort_internal_wide{symbol.id}"
 
 
-# The C operators of the Fortran ones that C spells differently, and the binary operators of C++ code.
+# The C operators of the Fortran ones that C spells differently, and the binary
+# operators of C++ code.
 C_OPERATORS = {
     ".and.": "&&",
     ".or.": "||",
@@ -80,7 +84,9 @@ C_OPERATORS = {
 _C_BINARY = frozenset(
     {"+", "-", "*", "/", "<", ">", "<=", ">=", "==", "!=", "&&", "||"}
 )
-# The intrinsics that ``runtime/numeric.hpp`` implements; NOT is its ``complement``, as C++ reserves the word.
+
+# The intrinsics that ``runtime/numeric.hpp`` implements; NOT is its
+# ``complement``, as C++ reserves the word.
 _NUMERIC_HELPERS = frozenset(
     {
         "min",
@@ -106,14 +112,20 @@ _NUMERIC_HELPERS = frozenset(
 
 
 def _wide_literal(value: str) -> str:
-    """An INTEGER literal as a ``long long``. Signed literals can occur in manually constructed IR: parentheses keep
-    a surrounding unary minus from becoming C++ decrement."""
+    """
+    An INTEGER literal as a ``long long``. Signed literals can occur in manually
+    constructed IR: parentheses keep a surrounding unary minus from becoming C++
+    decrement.
+    """
     number = integer_literal(value)
     return f"({number}LL)" if number < 0 else f"{number}LL"
 
 
 def render_wide_condition(expression: Expr) -> str:
-    """Render an integer/boolean assumption expression with 64-bit signed arithmetic to avoid 32-bit overflow."""
+    """
+    Render an integer/boolean assumption expression with 64-bit signed
+    arithmetic to avoid 32-bit overflow.
+    """
     if isinstance(expression, Literal):
         if expression.dtype is ScalarType.INTEGER:
             return _wide_literal(expression.value)
@@ -133,7 +145,10 @@ def render_wide_condition(expression: Expr) -> str:
 
 
 def query_expression(expression: Expr) -> str:
-    """Exact integer arithmetic for the bounds of a section that the footprints hold (``offload::Wide``)."""
+    """
+    Exact integer arithmetic for the bounds of a section that the footprints
+    hold (``offload::Wide``).
+    """
     if isinstance(expression, Literal):
         return f"offload::Wide({integer_literal(expression.value)}LL)"
     if isinstance(expression, Reference):
@@ -164,7 +179,9 @@ def query_expression(expression: Expr) -> str:
 
 
 def _wide_expression(expression: Expr, addressing: RegionAddressing) -> str:
-    """Render a proved subscript in one signed wide type, preserving its tree."""
+    """
+    Render a proved subscript in one signed wide type, preserving its tree.
+    """
     if (
         isinstance(expression, Literal)
         and expression.dtype is ScalarType.INTEGER
@@ -232,6 +249,7 @@ def render_expression(
             # Fortran integer literals are decimal even with leading zeros.
             value = integer_literal(expression.value)
             return integer_text(value)
+
         # The frontend normalizes literals; accepting Fortran exponent spelling
         # here also makes standalone construction of the public IR convenient.
         value = (

@@ -1,4 +1,7 @@
-"""A nest that accumulates into one element of an array, which none of its loops chooses, accumulates in a scalar."""
+"""
+A nest that accumulates into one element of an array, which none of its loops
+chooses, accumulates in a scalar.
+"""
 
 import os
 import subprocess
@@ -17,7 +20,8 @@ from compiler.tests.resident_application_support import (
     required_fortran,
 )
 
-# The flow through two faces of a box, each summed into its element of a small array.
+# The flow through two faces of a box, each summed into its element of a small
+# array.
 FACES = """module faces
 implicit none
 integer, parameter :: we = 1, ea = 2
@@ -61,14 +65,17 @@ def test_the_element_becomes_a_scalar_that_the_nest_accumulates_in():
         "      if (kinds(0,j,k) <= 0) fort_elt1 = fort_elt1 + u(0,j,k)\n    end do\n  end do\n"
         "  flux(We) = fort_elt1\nend if\n"
     ) in text
-    # The directive stands right before its nest, and says of the scalar what it says of the array.
+
+    # The directive stands right before its nest, and says of the scalar what it
+    # says of the array.
     assert (
         "fort_elt2 = flux(ea)\n!$fort reduction(+: flux) reduction(+: fort_elt2)\ndo k = 1, size(u, 3)\n"
         "  do j = 1, size(u, 2)\n    fort_elt2 = fort_elt2 - u(nx,j,k)\n"
     ) in text
     assert "end do\nflux(ea) = fort_elt2\nflows = flux(1:2)\n" in text
-    # The nests then only accumulate scalars: the one the directive names is rewritten, the other where the
-    # description leaves the order of sums free.
+
+    # The nests then only accumulate scalars: the one the directive names is
+    # rewritten, the other where the description leaves the order of sums free.
     assert [
         record.get("variables")
         for record in lower_reductions(text, ["faces::through"])[1]
@@ -230,7 +237,9 @@ def test_the_device_sums_the_faces_as_the_host_does(tmp_path):
             ("main-native", {}),
         )
     ]
-    # Every term is a multiple of a quarter, so that every order of the sums gives the same values.
+
+    # Every term is a multiple of a quarter, so that every order of the sums
+    # gives the same values.
     assert outputs[0].stdout == outputs[1].stdout
     assert any(
         line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
@@ -238,7 +247,8 @@ def test_the_device_sums_the_faces_as_the_host_does(tmp_path):
     )
 
 
-# The mean of a field over the cells a mask marks, summed as an OpenMP reduction over a small array.
+# The mean of a field over the cells a mask marks, summed as an OpenMP reduction
+# over a small array.
 MEAN = """module grid
 implicit none
 integer, parameter :: knd = 8
@@ -301,7 +311,9 @@ def test_a_small_array_that_a_nest_sums_into_whole_gets_a_scalar_for_each_elemen
         "      end if\n"
     ) in text
     assert "end do\ns(1) = fort_elt1\ns(2) = fort_elt2\n" in text
-    # The nest then only accumulates scalars, in the order the directive leaves free.
+
+    # The nest then only accumulates scalars, in the order the directive leaves
+    # free.
     (rewritten,) = (
         record
         for record in lower_reductions(text, ["masked::remove_mean"])[1]
@@ -326,7 +338,8 @@ def test_a_small_array_that_a_nest_sums_into_element_by_element_gets_a_scalar_fo
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        # More elements than a small array has, and bounds that are no constants.
+        # More elements than a small array has, and bounds that are no
+        # constants.
         ("real(knd) :: s(2)", "real(knd) :: s(17)"),
         ("real(knd) :: s(2)", "real(knd) :: s(nx)"),
         # A value that is not one value, or not one for each element.
@@ -378,7 +391,9 @@ def test_an_openmp_reduction_over_a_small_array_becomes_an_entry(tmp_path):
     (reduction,) = prepared["reductions"]
     assert reduction["variables"] == ["fort_elt1", "fort_elt2"]
     assert reduction["compiled"]
-    # Without the clause the order of the sum is not free: the nest stays on the host.
+
+    # Without the clause the order of the sum is not free: the nest stays on the
+    # host.
     source.write_text(
         MEAN.replace(DIRECTIVE, "!$omp parallel do private(i,j,k)")
     )

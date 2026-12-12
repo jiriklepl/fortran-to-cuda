@@ -1,4 +1,7 @@
-"""A point loop that calls rewritten procedures runs on the device and writes what its native build writes."""
+"""
+A point loop that calls rewritten procedures runs on the device and writes what
+its native build writes.
+"""
 
 import os
 import subprocess
@@ -51,7 +54,9 @@ def test_the_wall_law_runs_on_the_device_with_the_host_results(tmp_path, walls):
     nvcc, host, fortran, architecture = cuda_toolchain()
     module, source = tmp_path / "walls.f90", tmp_path / "law.f90"
     module.write_text(walls)
-    # Where the points keep a mean velocity, what the three steps left of it is printed too.
+
+    # Where the points keep a mean velocity, what the three steps left of it is
+    # printed too.
     source.write_text(
         MAIN.replace(
             "  !$fort close\n",
@@ -98,8 +103,9 @@ def test_the_wall_law_runs_on_the_device_with_the_host_results(tmp_path, walls):
         return result.stdout, result.stderr
 
     output, trace = run("law", FORT_RUNTIME_TRACE="1")
-    # NORM2, the iteration to convergence, however it is left, and the copies of the friction velocities give
-    # the host's bits.
+
+    # NORM2, the iteration to convergence, however it is left, and the copies of
+    # the friction velocities give the host's bits.
     assert output == run("law-native")[0]
     assert (
         sum(

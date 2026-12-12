@@ -1,4 +1,7 @@
-"""A wall law in an application's own style compiles from its source: lists, pointers, cases, vectors, privates."""
+"""
+A wall law in an application's own style compiles from its source: lists,
+pointers, cases, vectors, privates.
+"""
 
 from pathlib import Path
 
@@ -114,7 +117,9 @@ def test_the_flux_loop_of_a_wall_law_is_an_entry(tmp_path):
         1,
         [],
     )
-    # The pointer to the element is the element, the optional result has a version without it.
+
+    # The pointer to the element is the element, the optional result has a
+    # version without it.
     kinds = {
         next(
             key
@@ -125,21 +130,26 @@ def test_the_flux_loop_of_a_wall_law_is_an_entry(tmp_path):
     }
     assert {"pointer", "cases", "version"} <= kinds
     text = Path(prepared["sources"][0]["resident"]).read_text()
-    # The OpenMP directive is gone; what it said of the loop's scalars stays at the DO statement.
+
+    # The OpenMP directive is gone; what it said of the loop's scalars stays at
+    # the DO statement.
     assert "!$omp" not in text
     assert (
         "do i = 1, size(points)  !$fort private(i, mag, p, tan_vect, vel, wall, xi)"
         in text
     )
+
     # The table of reciprocals goes to the entry element by element.
     call = text[text.index("call resident_require(fort_device_run(") :]
     assert all(f"drec({index})" in call for index in range(1, 7))
+
     # A LOGICAL scalar of the module goes in the entry's own kind.
     assert "logical(buoyant, c_bool)" in call
 
 
-# The stress of a list of points without a wall law: the neighbour along the point's own component is chosen
-# with a unit vector that the loop sets at the component, which only the point says.
+# The stress of a list of points without a wall law: the neighbour along the
+# point's own component is chosen with a unit vector that the loop sets at the
+# component, which only the point says.
 VISCOUS = """module viscous
 implicit none
 integer, parameter :: knd = 8

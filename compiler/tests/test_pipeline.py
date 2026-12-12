@@ -1,4 +1,7 @@
-"""Exercise option publication safety and checked schedules against source execution."""
+"""
+Exercise option publication safety and checked schedules against source
+execution.
+"""
 
 from __future__ import annotations
 

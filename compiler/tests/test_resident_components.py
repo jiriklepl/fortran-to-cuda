@@ -1,4 +1,7 @@
-"""An allocatable array that one object of derived type holds is bound like any array."""
+"""
+An allocatable array that one object of derived type holds is bound like any
+array.
+"""
 
 import re
 
@@ -31,6 +34,7 @@ def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where
     prepared, text = prepared_text(tmp_path, PROFILING)
     assert prepared["selection"]["rejected"] == []
     planes = procedure(text, "subroutine planes")
+
     # Each array is bound under the object's name, with its own bounds.
     for name in ("energy", "flux"):
         assert (
@@ -38,8 +42,10 @@ def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where
             in planes
         )
         assert f"          lbound(current%{name},1), &\n" in planes
-    # The procedure bound to the type of the mean is handed the object. It asks for the array it reads by
-    # the name it has there, and for the one it changes through its polymorphic dummy.
+
+    # The procedure bound to the type of the mean is handed the object.
+    # It asks for the array it reads by the name it has there, and for the one
+    # it changes through its polymorphic dummy.
     assert prepared["followed"] == ["profiling::add"]
     add = procedure(text, "subroutine add")
     order = [
@@ -53,7 +59,9 @@ def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where
         add.index(item) for item in order
     )
     step = procedure(text, "subroutine step")
-    # A function that is not looked into is handed the object whole: every array of it comes up to date.
+
+    # A function that is not looked into is handed the object whole: every array
+    # of it comes up to date.
     peak = step[
         step.index("call mean%add(current, dt)") : step.index(
             "largest = max(largest, peak(current))"
@@ -63,8 +71,10 @@ def test_nests_bind_the_arrays_of_an_object_and_host_code_asks_for_them_by_where
         assert f"resident%held(current%{name})" in peak
     assert "host_modify" not in peak
     assert "publish" not in peak
-    # An array of the same type and name in an object of a list is not one that entries bind here as such,
-    # but may be one in memory: no access to one array covers it, so every value comes back.
+
+    # An array of the same type and name in an object of a list is not one that
+    # entries bind here as such, but may be one in memory: no access to one
+    # array covers it, so every value comes back.
     last = step[step.index("largest = max(largest, peak(current))") :]
     assert (
         "if (resident%active) call resident%publish()\nruns(1)%profs%flux(1) = runs(1)%profs%flux(1) + dt"
@@ -88,7 +98,9 @@ def test_an_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arra
         ["current%energy", "current%flux"],
     )
     step = procedure(text, "subroutine step")
-    # The assignment may allocate the arrays anew: the domain lets go of them first.
+
+    # The assignment may allocate the arrays anew: the domain lets go of them
+    # first.
     assert "call resident%release(current%energy)" in step
     assert "call resident%release(current%flux)" in step
 
@@ -141,12 +153,16 @@ def test_the_object_of_a_type_bound_procedure_is_handed_to_it_with_its_arrays(
     exported = export_resident_entries(
         [source], ["sel::step"], tmp_path / "exported"
     )
-    # The loop that calls add through state stays on the host: add changes what state holds.
+
+    # The loop that calls add through state stays on the host: add changes what
+    # state holds.
     (loop,) = exported["rejected"]
     assert ("types::state%total", "write") in {
         (item["resource"], item["access"]) for item in loop["arrays"]
     }
-    # A function bound to the type is a call too: peak reads what state holds, and its statements are followed.
+
+    # A function bound to the type is a call too: peak reads what state holds,
+    # and its statements are followed.
     assert exported["followed"] == ["types::peak"]
     (statement,) = (
         item
@@ -192,13 +208,16 @@ end module
         ]
         for statement in exported["host_statements"]
     }
+
     # The statements ask for a by the name they see it under.
     assert uses["p(1) = 0"] == [("m::a", "p", "write")]
     assert uses["b(2) = p(2)"] == [
         ("m::a", "p", "read"),
         ("m::b", "b", "write"),
     ]
-    # An inner construct may associate a name with an outer associate name, and give an outer one another array.
+
+    # An inner construct may associate a name with an outer associate name, and
+    # give an outer one another array.
     assert uses["q(3) = p(3)"] == [
         ("m::a", "q", "write"),
         ("m::b", "p", "read"),

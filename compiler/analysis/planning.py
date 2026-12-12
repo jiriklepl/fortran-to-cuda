@@ -1,4 +1,7 @@
-"""Execution plans: validated source and proof queries; an unproved region is an error."""
+"""
+Execution plans: validated source and proof queries; an unproved region is an
+error.
+"""
 
 from __future__ import annotations
 
@@ -43,7 +46,9 @@ from .semantics import validate_block, validate_function
 
 
 class ProofCache:
-    """The proofs of the nests of one procedure, kept while its statements are rearranged.
+    """
+    The proofs of the nests of one procedure, kept while its statements are
+    rearranged.
 
     Planning the procedure again after two of its nests are joined asks most
     of the questions it asked before: of the same nest, under the same number,
@@ -51,7 +56,8 @@ class ProofCache:
     """
 
     def __init__(self) -> None:
-        # Each key names its nest by identity, so the entry holds the nest: no other can take its identity.
+        # Each key names its nest by identity, so the entry holds the nest: no
+        # other can take its identity.
         self._proofs: dict[
             tuple[object, ...],
             tuple[Loop, ParallelRegion | ParallelizationError],
@@ -68,9 +74,12 @@ class ProofCache:
         injective: AbstractSet[str] = frozenset(),
         promises: Mapping[int, IndependentLoop] = NO_PROMISES,
     ) -> ParallelRegion:
-        """What ``prove_region`` answers, the region or the ParallelizationError it raises, from an earlier answer
-        to the same question where there is one."""
-        # Of the statements after the nest only the scalars of the nest that they read matter.
+        """
+        What ``prove_region`` answers, the region or the ParallelizationError it
+        raises, from an earlier answer to the same question where there is one.
+        """
+        # Of the statements after the nest only the scalars of the nest that
+        # they read matter.
         live = upward_reads(later) & block_writes(Block((loop,)))
         key = (
             region_id,
@@ -98,8 +107,10 @@ class ProofCache:
                 )
             except ParallelizationError as error:
                 answer = error
-            # A region that runs an inner loop of the nest outside starts at a loop made for it, and what joins
-            # nests tells regions apart by the loops they start at: such a region is made anew for every plan.
+
+            # A region that runs an inner loop of the nest outside starts at a
+            # loop made for it, and what joins nests tells regions apart by the
+            # loops they start at: such a region is made anew for every plan.
             if (
                 isinstance(answer, ParallelizationError)
                 or answer.loops[0] is loop
@@ -116,7 +127,9 @@ def build_execution_plan(
     options: CompilerOptions = DEFAULT_OPTIONS,
     proofs: ProofCache | None = None,
 ) -> ExecutionPlan:
-    """The plan of the function: its host statements, and its loop nests as regions proved independent.
+    """
+    The plan of the function: its host statements, and its loop nests as regions
+    proved independent.
 
     ``proofs`` keeps the proofs for the next plan of a function that shares
     nests with this one.
@@ -130,7 +143,9 @@ def plan_function(
     options: CompilerOptions = DEFAULT_OPTIONS,
     proofs: ProofCache | None = None,
 ) -> tuple[FunctionIR, ExecutionPlan]:
-    """The function and its plan, where a loop nest that is no region as it stands is split into loops that are.
+    """
+    The function and its plan, where a loop nest that is no region as it stands
+    is split into loops that are.
 
     A loop is split as ``distribution`` allows, and only where every loop it
     becomes is a region: the function then has those loops in its place, so
@@ -160,7 +175,10 @@ def _plan(
     reports: list[str] = []
 
     def snapshot(symbol: Symbol) -> Affine:
-        """A parameter for the value that host code gives the symbol and that is not affine in the others."""
+        """
+        A parameter for the value that host code gives the symbol and that is
+        not affine in the others.
+        """
         return Affine.variable(f"h{next(next_snapshot)}_{symbol.id}")
 
     def build(
@@ -169,8 +187,10 @@ def _plan(
         defined: AbstractSet[Symbol],
         continuation: Block,
     ) -> tuple[ExecutionPlan, Block]:
-        """The plan of the block, and the block with the loops split that are split; the block itself where none
-        is."""
+        """
+        The plan of the block, and the block with the loops split that are
+        split; the block itself where none is.
+        """
         environment, defined = dict(environment), set(defined)
         steps, host = (
             list[HostBlock | ParallelRegion | ConditionalRegion](),
@@ -287,7 +307,10 @@ def _plan(
         defined: AbstractSet[Symbol],
         later: Block,
     ) -> tuple[ExecutionPlan, Block] | None:
-        """The plan of the loops that the loop is split into, and those loops, where each is a region."""
+        """
+        The plan of the loops that the loop is split into, and those loops,
+        where each is a region.
+        """
         loops = distribution(
             loop, environment, defined, later, injective=injective
         )

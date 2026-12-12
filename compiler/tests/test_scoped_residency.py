@@ -90,9 +90,9 @@ def test_lru_dirty_eviction_preserves_values_and_reloads_exactly(residency):
     scope.gpu(b, access(flags=1))
     scope.gpu_end(b)
     before = scope.stats()
-    scope.check(
-        reserve(scope, other, b)[0]
-    )  # pin the clean mirror; dirty publication is necessary
+
+    # Pin the clean mirror; dirty publication is necessary.
+    scope.check(reserve(scope, other, b)[0])
     assert list(host_a) == [1100 + i for i in range(8)]
     assert scope.stats().download_bytes - before.download_bytes == 64
     observed = statistics(scope)
@@ -145,6 +145,7 @@ def test_clean_replica_is_evicted_before_older_dirty_storage(residency):
         allocations,
         uploads,
     )
+
     # When all eligible alternatives are pinned, the dirty replica must still
     # publish exactly once before eviction; clean-first must not lose values.
     scope.check(reserve(scope, b, other)[0])
@@ -217,9 +218,13 @@ def test_whole_task_pins_duplicates_and_updates_lru_on_reuse(residency):
     scope.check(reserve(scope, a, other)[0])
     allocations = scope.stats().allocations
     scope.check(reserve(scope, a)[0])
-    assert scope.stats().allocations == allocations  # touched A survived
+
+    # Touched A survived.
+    assert scope.stats().allocations == allocations
     scope.check(reserve(scope, b)[0])
-    assert scope.stats().allocations == allocations + 1  # cold B was evicted
+
+    # Cold B was evicted.
+    assert scope.stats().allocations == allocations + 1
     scope.close()
 
 

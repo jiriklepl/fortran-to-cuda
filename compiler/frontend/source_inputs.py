@@ -19,7 +19,10 @@ _FREE_FORM = frozenset({".f90", ".f95", ".f03", ".f08"})
 
 
 class SourceInputs:
-    """Each file is read when the analysis starts; ``sources`` maps its path to the hash of what was read."""
+    """
+    Each file is read when the analysis starts; ``sources`` maps its path to the
+    hash of what was read.
+    """
 
     def __init__(self, paths: Iterable[Path]):
         try:
@@ -40,7 +43,8 @@ class SourceInputs:
             ) from error
 
     def parse(self, path: Path) -> Program:
-        """The tree of a source, the analysis's own: it may change it.
+        """
+        The tree of a source, the analysis's own: it may change it.
 
         The parser consumes the exact bytes already hashed. A free-form
         source is read as the passes read their texts, and the tree their

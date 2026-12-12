@@ -1,4 +1,6 @@
-"""The INTEGER constants that scopes get from the modules they use, for their kind selectors.
+"""
+The INTEGER constants that scopes get from the modules they use, for their kind
+selectors.
 
 A scope's ``KindScope`` knows the constants that the scope declares. This
 gives it those that it imports: a kind constant of an intrinsic module, or a
@@ -20,33 +22,42 @@ from compiler.ir import CompilationError
 if TYPE_CHECKING:
     from compiler.frontend.source_effects import SourceEffects
 
-# The most sets of names that modules export which one transaction keeps. Paths through cyclic or diamond-shaped
-# imports can have many; this bounds the memory, never the analysis.
+# The most sets of names that modules export which one transaction keeps.
+# Paths through cyclic or diamond-shaped imports can have many; this bounds the
+# memory, never the analysis.
 _KEPT_EXPORTS = 4096
 
-# What a name of a scope stands for: a binding (by identity), or an intrinsic module's kind.
+# What a name of a scope stands for: a binding (by identity), or an intrinsic
+# module's kind.
 _Identity = int | IntrinsicKind
+
 # A lookup that is being made: the scope, by identity, and the name.
 _Key = tuple[int, str]
 
 
 class _Found(NamedTuple):
-    """What a lookup of a name finds: what it stands for, and whether something else has the name."""
+    """
+    What a lookup of a name finds: what it stands for, and whether something
+    else has the name.
+    """
 
     identities: set[_Identity]
     blocked: bool
 
 
 class _Kind(NamedTuple):
-    """What a name of a scope is as a kind: the kind of an intrinsic module's constant if it is one, and whether
-    the name may mean more than one thing."""
+    """
+    What a name of a scope is as a kind: the kind of an intrinsic module's
+    constant if it is one, and whether the name may mean more than one thing.
+    """
 
     intrinsic: int | None
     conflict: bool
 
 
 class KindImports:
-    """One transaction of imports, with the lookups it has made.
+    """
+    One transaction of imports, with the lookups it has made.
 
     Only declarations and imports decide the lookups, never the values that
     the transaction gives; they are kept for the transaction alone, whose
@@ -62,6 +73,7 @@ class KindImports:
         self._kinds: dict[_Key, _Kind] = {}
         self._bindings: dict[_Key, Binding | None] = {}
         self._selectors: dict[int, frozenset[str]] = {}
+
         # The kind selectors of each scope, by the identity of the scope.
         self._selector_nodes: dict[int, list[Base]] | None = None
 
@@ -91,7 +103,10 @@ class KindImports:
         return self._bindings[key]
 
     def direct_kinds(self, target: Scope) -> dict[str, set[IntrinsicKind]]:
-        """The kind constants that the USE statements of a scope itself take from the intrinsic modules."""
+        """
+        The kind constants that the USE statements of a scope itself take from
+        the intrinsic modules.
+        """
         key = id(target)
         if key not in self._direct:
             result: dict[str, set[IntrinsicKind]] = {}
@@ -108,7 +123,8 @@ class KindImports:
         active: set[_Key],
         done: dict[_Key, _Found],
     ) -> _Found:
-        """What a name stands for in a scope, within one ``kind`` lookup.
+        """
+        What a name stands for in a scope, within one ``kind`` lookup.
 
         ``active`` holds the lookups that this one is part of: meeting one of
         them again finds the name blocked. ``done`` holds the answers of the
@@ -130,7 +146,9 @@ class KindImports:
         active: set[_Key],
         done: dict[_Key, _Found],
     ) -> _Found:
-        """What a name stands for in a scope, from its declarations, its imports and else its host.
+        """
+        What a name stands for in a scope, from its declarations, its imports
+        and else its host.
 
         Intrinsic kinds have no ordinary storage Binding. Follow their
         exact original module exports without inventing a PARAMETER or
@@ -167,6 +185,7 @@ class KindImports:
                 blocked |= child.blocked
             elif explicit == (module, remote):
                 blocked = True
+
         # A USE-associated entity shadows a host-associated entity.
         # Consult the host only after proving no local entity exists.
         if not identities and not blocked and owner.parent is not None:
@@ -187,15 +206,20 @@ class KindImports:
                 identity.kind if isinstance(identity, IntrinsicKind) else None,
                 False,
             )
-        # Only the answer for the scope and name asked for is kept. What the lookups under it found can depend
-        # on the lookups they were made in; sharing them would change which cycles are refused.
+
+        # Only the answer for the scope and name asked for is kept.
+        # What the lookups under it found can depend on the lookups they were
+        # made in; sharing them would change which cycles are refused.
         self._kinds[key] = result
         return result
 
     def exports(
         self, module: str, visited: frozenset[str] = frozenset()
     ) -> set[str]:
-        """The names that a module makes accessible, its own and those of the modules it uses whole."""
+        """
+        The names that a module makes accessible, its own and those of the
+        modules it uses whole.
+        """
         lookup_key = module, visited
         if lookup_key in self._exports:
             return self._exports[lookup_key]
@@ -215,7 +239,10 @@ class KindImports:
         return result
 
     def into(self, scope: Scope, active: frozenset[int] = frozenset()) -> None:
-        """Give a scope's ``KindScope`` the INTEGER constants that the scope imports."""
+        """
+        Give a scope's ``KindScope`` the INTEGER constants that the scope
+        imports.
+        """
         if id(scope) in active:
             return
         active = active | {id(scope)}
@@ -232,8 +259,9 @@ class KindImports:
             *sorted(set(self.direct_kinds(scope)) | self.selectors(scope)),
             *imported,
         ]:
-            # Resolve the complete local import set. Choosing one declaration
-            # here would silently price/lower an ambiguous imported kind.
+            # Resolve the complete local import set.
+            # Choosing one declaration here would silently price/lower an
+            # ambiguous imported kind.
             intrinsic, conflict = self.kind(scope, local)
             if conflict:
                 if local not in scope.bindings:
@@ -250,7 +278,9 @@ class KindImports:
                 or "parameter" not in binding.attributes
             ):
                 continue
-            # The scope that declares the parameter: the module, or a host procedure that declares its own.
+
+            # The scope that declares the parameter: the module, or a host
+            # procedure that declares its own.
             owner = binding.declaring_scope or modules.get(
                 binding.root.split("::", 1)[0]
             )

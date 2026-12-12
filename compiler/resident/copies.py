@@ -1,4 +1,6 @@
-"""What stands in the resident sources for the copies that calls would hand procedures that see to their arrays.
+"""
+What stands in the resident sources for the copies that calls would hand
+procedures that see to their arrays.
 
 ``compiler.scopes.resident_copies`` finds the calls whose callee takes an
 array through a copy that the callee would then see to as if it were the
@@ -86,9 +88,12 @@ from compiler.resident.procedures import (
 from compiler.scopes.resident_export import _CUT, _QUOTED_LENGTH
 from compiler.scopes.resident_syntax import spelling_of, text_of
 
-# What the names of the temporaries and of the pointers begin with, before their number.
+# What the names of the temporaries and of the pointers begin with, before their
+# number.
 _TEMPORARY, _POINTER = "fort_copy", "fort_contig"
-# The statements that stand inside a construct after its first: what goes before them goes before the construct.
+
+# The statements that stand inside a construct after its first: what goes before
+# them goes before the construct.
 _INSIDE = frozenset(
     {
         "Else_If_Stmt",
@@ -103,14 +108,19 @@ _INSIDE = frozenset(
         "Type_Guard_Stmt",
     }
 )
-# The statements whose reference of a function can be written anew in a branch of their own.
+
+# The statements whose reference of a function can be written anew in a branch
+# of their own.
 _PLAIN = frozenset({"Assignment_Stmt", "Call_Stmt", "If_Stmt"})
+
 # What a reference that is not a CALL statement can be.
 _REFERENCES = (Part_Ref, Function_Reference, Structure_Constructor)
 
 
 class CopyWriter:
-    """Writes into each source, as it is written out, what stands in for the copies of its calls.
+    """
+    Writes into each source, as it is written out, what stands in for the copies
+    of its calls.
 
     ``files`` are the files the sources were exported from, by original
     path, which the export's ``calls`` name (see
@@ -154,7 +164,9 @@ class CopyWriter:
     def audit(self) -> list[dict[str, Any]]:
         """The audit's findings with those of the calls (see ``CopyWriter``)."""
         findings = [dict(item) for item in self.findings]
-        # The finding of each statement, by its id: two statements of one text in one procedure share it.
+
+        # The finding of each statement, by its id: two statements of one text
+        # in one procedure share it.
         by_id: dict[str, dict[str, Any]] = {}
         for finding in findings:
             by_id.setdefault(finding["id"], finding)
@@ -197,7 +209,9 @@ class CopyWriter:
 def place_copies(
     text: str, calls: Sequence[Mapping[str, Any]]
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Write anew the calls of one source that would hand copies (see ``CopyWriter``).
+    """
+    Write anew the calls of one source that would hand copies (see
+    ``CopyWriter``).
 
     A call is found in its procedure by its text, wherever the preparation
     put it: each statement that makes it is written anew. Returns the new
@@ -227,10 +241,13 @@ def place_copies(
             if execution is not None
             else []
         )
-    # A statement with two calls or references that hand copies is written in one branch only: as it stands.
+
+    # A statement with two calls or references that hand copies is written in
+    # one branch only: as it stands.
     shared = Counter(
         item_span(statement_of(node))[0] for nodes in found for node in nodes
     )
+
     # The statements written already, by their first line.
     written: set[int] = set()
     for item, nodes in zip(calls, found, strict=True):
@@ -276,7 +293,10 @@ def place_copies(
 
 
 class _Names:
-    """The names of a source's temporaries and pointers: a prefix and a number no name of the text has."""
+    """
+    The names of a source's temporaries and pointers: a prefix and a number no
+    name of the text has.
+    """
 
     def __init__(self, text: str) -> None:
         self.taken = {
@@ -303,8 +323,9 @@ def _written(
     names: _Names,
     alone: bool,
 ) -> tuple[Edit, str, str]:
-    """The edit that writes one statement of a call anew, with the test of contiguity it runs and why it runs
-    none: one of the two is empty.
+    """
+    The edit that writes one statement of a call anew, with the test of
+    contiguity it runs and why it runs none: one of the two is empty.
 
     The statement is tested where every array it hands whole is one that a
     pointer may point at, and where it can be written again in a branch of
@@ -315,8 +336,10 @@ def _written(
     statement = statement_of(node)
     arguments = item["arguments"]
     whole = [argument for argument in arguments if argument["whole"]]
-    # An array that is not tested may be absent, or is of a type no pointer is declared with here: the export
-    # says which where it settles the end of the stay.
+
+    # An array that is not tested may be absent, or is of a type no pointer is
+    # declared with here: the export says which where it settles the end of the
+    # stay.
     why = (
         "it hands sections alone"
         if not whole
@@ -368,7 +391,9 @@ def _written(
         )
     if why:
         return _ending_stay(node, lines, scope.node), test, why
-    # A function's reference: the statement once with pointers, once after the end of the stay.
+
+    # A function's reference: the statement once with pointers, once after the
+    # end of the stay.
     first, last = item_span(statement)
     if shares_lines(lines[first - 1 : last]):
         raise ValueError(
@@ -396,7 +421,10 @@ def _written(
 def _branches(
     test: str, tested: Sequence[str], untested: Sequence[str], indent: str
 ) -> list[str]:
-    """An IF construct that runs ``tested`` where the test holds, ``untested`` otherwise."""
+    """
+    An IF construct that runs ``tested`` where the test holds, ``untested``
+    otherwise.
+    """
     return [
         *wrapped(f"if ({test}) then", indent),
         *tested,
@@ -407,7 +435,10 @@ def _branches(
 
 
 def _target(scope: Procedure, name: str) -> bool:
-    """Whether the procedure's own declarations give an array the TARGET or the POINTER attribute."""
+    """
+    Whether the procedure's own declarations give an array the TARGET or the
+    POINTER attribute.
+    """
     spelled = name.lower()
     if any(
         spelled in {entity_name(entity) for entity in declaration.entities}
@@ -434,7 +465,9 @@ def _label(statement: Base) -> int | None:
 def _unlabelled(
     statement: Base, lines: Sequence[str], procedure: Base
 ) -> tuple[list[str], str]:
-    """The lines that go before a statement that loses its label, and the first line of the statement without it.
+    """
+    The lines that go before a statement that loses its label, and the first
+    line of the statement without it.
 
     The label goes to a CONTINUE statement of its own, which branches to it
     then reach first. One that ends a DO loop cannot go: the statements put
@@ -469,7 +502,9 @@ def _stay_ended(indent: str) -> list[str]:
 
 
 def _ending_stay(node: Base, lines: Sequence[str], procedure: Base) -> Edit:
-    """The edit that ends the stay on the device before the statement that holds a call or a reference.
+    """
+    The edit that ends the stay on the device before the statement that holds a
+    call or a reference.
 
     A statement that stands inside a construct after its first, an ELSE IF
     say, takes it before the construct, and so does one of a WHERE or a
@@ -502,8 +537,10 @@ def _call_edit(
     names: _Names,
     test: str,
 ) -> Edit:
-    """The edit that has a CALL statement hand its copies through temporaries of its own, and with a ``test`` of
-    contiguity through pointers where the test holds.
+    """
+    The edit that has a CALL statement hand its copies through temporaries of
+    its own, and with a ``test`` of contiguity through pointers where the test
+    holds.
 
     The call of a one-line IF becomes an IF construct.
     """
@@ -542,8 +579,11 @@ def _call_edit(
 def _pointers(
     arguments: Sequence[Mapping[str, Any]], names: _Names
 ) -> tuple[list[str], list[str], dict[int, str]]:
-    """The declarations and the assignments of the CONTIGUOUS pointers that stand for the arrays handed whole, and
-    each pointer by the place of its actual argument."""
+    """
+    The declarations and the assignments of the CONTIGUOUS pointers that stand
+    for the arrays handed whole, and each pointer by the place of its actual
+    argument.
+    """
     declared: list[str] = []
     pointed: list[str] = []
     replaced: dict[int, str] = {}
@@ -567,9 +607,12 @@ def _call_block(
     pointed: bool,
     statement: Base | None = None,
 ) -> list[str]:
-    """A BLOCK construct in which a call hands temporaries of its own, and with ``pointed`` pointers for the arrays
-    it hands whole, in place of the actual arguments named. The call is a CALL statement, or the ``statement``
-    that references a function."""
+    """
+    A BLOCK construct in which a call hands temporaries of its own, and with
+    ``pointed`` pointers for the arrays it hands whole, in place of the actual
+    arguments named. The call is a CALL statement, or the ``statement`` that
+    references a function.
+    """
     declared, before, replaced = (
         _pointers(arguments, names) if pointed else ([], [], {})
     )
@@ -584,7 +627,8 @@ def _call_block(
             f"{argument['type']}(kind({argument['array']})), allocatable :: {name}({shape})"
         )
         if argument["pointer"]:
-            # The target the pointer has when the call begins: the callee may point the pointer elsewhere.
+            # The target the pointer has when the call begins: the callee may
+            # point the pointer elsewhere.
             declared.append(
                 f"{argument['type']}(kind({argument['array']})), pointer :: {name}_target({shape})"
             )
@@ -626,7 +670,10 @@ def _call_block(
 
 
 def _actuals(node: Base, replaced: Mapping[int, str]) -> list[str]:
-    """The actual arguments of a call or a reference, those at the places of ``replaced`` by what replaces them."""
+    """
+    The actual arguments of a call or a reference, those at the places of
+    ``replaced`` by what replaces them.
+    """
     listed = node.items[1]
     given = (
         ()

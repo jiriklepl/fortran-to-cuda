@@ -1,4 +1,7 @@
-"""Calls to a small procedure are replaced by its statements, so that its nests join the caller's."""
+"""
+Calls to a small procedure are replaced by its statements, so that its nests
+join the caller's.
+"""
 
 import pytest
 
@@ -59,8 +62,10 @@ def test_each_call_becomes_the_statements_its_arguments_select():
     body = text[
         text.index("subroutine both") : text.index("end subroutine both")
     ]
-    # The constant argument decides the branch on it, and the one value the branch assigned is put in
-    # its place: nothing but the loop is left of each call, on the caller's array.
+
+    # The constant argument decides the branch on it, and the one value the
+    # branch assigned is put in its place: nothing but the loop is left of each
+    # call, on the caller's array.
     assert (
         "    ! what the field's own cells hold, doubled\n"
         "    do fort_inl1_i = 1, unx\n"
@@ -74,16 +79,22 @@ def test_each_call_becomes_the_statements_its_arguments_select():
     assert "call edge" not in body
     assert "component" not in body
     assert "fort_inl1_n" not in body
-    # The callee, like the caller, may be named by a pattern, such as one for whichever module it stands in.
+
+    # The callee, like the caller, may be named by a pattern, such as one for
+    # whichever module it stands in.
     assert inline_calls(SOURCE, ("*::both",), ["*::edge"]) == (text, records)
-    # The callee's loop variable gets a name of its own per call, declared after the caller's declarations.
+
+    # The callee's loop variable gets a name of its own per call, declared after
+    # the caller's declarations.
     assert (
         body.index("    integer :: i\n")
         < body.index("    INTEGER :: fort_inl1_i\n")
         < body.index("    INTEGER :: fort_inl2_i\n")
         < body.index("    ! what the field's own cells hold")
     )
-    # The callee itself, and procedures that were not asked for, stay as they are.
+
+    # The callee itself, and procedures that were not asked for, stay as they
+    # are.
     assert (
         text[: text.index("subroutine both")]
         == SOURCE[: SOURCE.index("subroutine both")]
@@ -168,7 +179,8 @@ end module
 
 
 def test_the_bounds_of_an_array_dummy_are_read_in_the_callers_names():
-    # a(lo:) with lo = 1 starts where y does: a(i) is y(i - 1 + lo), whatever lo is in the caller.
+    # a(lo:) with lo = 1 starts where y does: a(i) is y(i - 1 + lo), whatever lo
+    # is in the caller.
     text, records = inline_calls(CAPTURED, ["m::caller"], ["m::callee"])
     assert records[0].get("inlined")
     body = text[text.index("subroutine caller") :]
@@ -227,7 +239,9 @@ end module halos
 
 def test_a_dummy_that_takes_its_shape_from_the_call_is_written_as_the_elements_it_stands_for():
     text, records = inline_calls(LINES, ["halos::sweep"], ["*::line"])
-    # The internal procedure is the caller's own, and its CYCLE goes on in its own loop.
+
+    # The internal procedure is the caller's own, and its CYCLE goes on in its
+    # own loop.
     assert records == [
         {
             "caller": "halos::sweep",
@@ -241,8 +255,10 @@ def test_a_dummy_that_takes_its_shape_from_the_call_is_written_as_the_elements_i
             "  contains\n    subroutine line"
         )
     ]
-    # A line of the field: the dummy's subscript, moved by the two lower bounds, stands where the call has the
-    # colon, in an element, in a section and in the whole of it.
+
+    # A line of the field: the dummy's subscript, moved by the two lower bounds,
+    # stands where the call has the colon, in an element, in a section and in
+    # the whole of it.
     assert (
         "          if (u(fort_inl1_i - (-1) + (0), j, k) < 0) cycle\n" in body
     )
@@ -250,15 +266,19 @@ def test_a_dummy_that_takes_its_shape_from_the_call_is_written_as_the_elements_i
         "          u(fort_inl1_i - (-1) + (0), j, k) = u(fort_inl1_i - 1 - (-1) + (0), j, k)"
         " + sum(u(fort_inl1_i - (-1) + (0):, j, k)) + sum(u(:, j, k))\n"
     ) in body
+
     # A whole array with another lower bound.
     assert (
         "          total(k - 1 - (0) + (1)) = total(k - 1 - (0) + (1)) + size(u(:, j, k))"
         " + maxval(total(:k - (0) + (1)))\n"
     ) in body
-    # The array is the caller's with the dummy's bounds: its name is all that changes.
+
+    # The array is the caller's with the dummy's bounds: its name is all that
+    # changes.
     same = LINES.replace("u(0:, -2:, :)", "u(-1:, -2:, :)")
     text, _records = inline_calls(same, ["halos::sweep"], ["*::line"])
     assert "          if (u(fort_inl1_i, j, k) < 0) cycle\n" in text
+
     # The line has the field's bounds, not those the dummy would have.
     asked = LINES.replace(
         "        if (a(i) < 0) cycle\n",
@@ -272,7 +292,8 @@ def test_a_dummy_that_takes_its_shape_from_the_call_is_written_as_the_elements_i
 
 
 def test_an_argument_the_statements_change_is_not_substituted():
-    # n is assigned in the callee; a caller variable of that name passed for a scalar would change meaning.
+    # n is assigned in the callee; a caller variable of that name passed for a
+    # scalar would change meaning.
     changed = SOURCE.replace(
         "    integer, intent(in) :: component\n    integer :: i, n\n",
         "    integer, intent(in) :: component\n    integer :: i, n\n",
@@ -311,9 +332,12 @@ def test_the_nests_of_inlined_calls_share_the_callers_entry(tmp_path):
         row = prepared["selection"]
         return prepared, (row["entries"], row["nests"], row["rejected"])
 
-    # As calls, the callee's nest and the caller's are entries of their own procedures.
+    # As calls, the callee's nest and the caller's are entries of their own
+    # procedures.
     assert summary("calls")[1] == (2, 2, [])
-    # In place of the calls, the two copied nests and the caller's own form one entry.
+
+    # In place of the calls, the two copied nests and the caller's own form one
+    # entry.
     prepared, counts = summary("inlined", inline=("halos::edge",))
     assert [item.get("inlined") for item in prepared["inlined"]] == [True, True]
     assert counts == (2, 4, [])
@@ -372,7 +396,8 @@ def unasked(source):
             "call half(u(:, j))",
             "      do fort_inl1_i = 1, size(u(:, j))\n        u(fort_inl1_i, j) = u(fort_inl1_i, j) / 2\n",
         ),
-        # An array of the caller's that the loop makes private, of a size the run decides: an entry has none.
+        # An array of the caller's that the loop makes private, of a size the
+        # run decides: an entry has none.
         (
             "call half(line)",
             "      do fort_inl1_i = 1, size(line)\n        line(fort_inl1_i) = line(fort_inl1_i) / 2\n",
@@ -401,7 +426,8 @@ def test_a_call_in_a_loop_that_passes_what_an_entry_cannot_is_replaced_unasked(
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        # A private array of the size the source fixes is one an entry holds itself.
+        # A private array of the size the source fixes is one an entry holds
+        # itself.
         ("call half(u(:, j))", "call half(fixed)"),
         # A procedure of the module is replaced where the description names it.
         ("call half(u(:, j))", "call twice(u(:, j))"),
@@ -531,9 +557,12 @@ def test_a_filter_whose_line_procedure_takes_private_arrays_of_run_time_size_com
     )
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     row = prepared["selection"]
-    # In place of the call, the line's statements work on elements of the private arrays, which get elements for
-    # each iteration: the filter's three nests are entries. The gradient's call passes scalars and a private array
-    # of fixed size, which the entry takes in as they stand: it stays a call.
+
+    # In place of the call, the line's statements work on elements of the
+    # private arrays, which get elements for each iteration: the filter's three
+    # nests are entries.
+    # The gradient's call passes scalars and a private array of fixed size,
+    # which the entry takes in as they stand: it stays a call.
     assert (row["entries"], row["nests"], row["rejected"]) == (2, 4, [])
     assert [
         (item["callee"], item.get("inlined")) for item in prepared["inlined"]

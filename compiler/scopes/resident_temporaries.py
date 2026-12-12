@@ -1,4 +1,7 @@
-"""The temporary arrays of a procedure: locals that it allocates and deallocates in pairs, in every call."""
+"""
+The temporary arrays of a procedure: locals that it allocates and deallocates in
+pairs, in every call.
+"""
 
 from __future__ import annotations
 
@@ -25,13 +28,19 @@ from compiler.scopes.resident_records import Temporary
 from compiler.scopes.resident_syntax import DO_CONSTRUCT
 from compiler.scopes.segments import statement_span
 
-# What the domain lends storage for: arrays of this rank and of these types and kinds.
+# What the domain lends storage for: arrays of this rank and of these types and
+# kinds.
 _LENT_RANK = 3
 _LENT_TYPES = frozenset({("real", 4), ("real", 8), ("integer", 4)})
-# The statements by which control leaves a procedure, or goes on elsewhere in it, past a DEALLOCATE.
+
+# The statements by which control leaves a procedure, or goes on elsewhere in
+# it, past a DEALLOCATE.
 _JUMPS = frozenset({"Return_Stmt", "Goto_Stmt", "Computed_Goto_Stmt"})
-# The inquiries that a pointer answers as the allocatable array it stands for does.
+
+# The inquiries that a pointer answers as the allocatable array it stands for
+# does.
 _SHAPE_INQUIRIES = frozenset({"lbound", "ubound", "size", "shape"})
+
 # Statements that divide the statements of one construct into branches.
 _BRANCHES = frozenset(
     {
@@ -63,7 +72,9 @@ def _leaves(nodes: Iterable[Base]) -> bool:
 
 
 def _paired(allocations: Sequence[Base], deallocations: Sequence[Base]) -> bool:
-    """Whether each ALLOCATE has its DEALLOCATE: later among the same statements, and reached whenever it is.
+    """
+    Whether each ALLOCATE has its DEALLOCATE: later among the same statements,
+    and reached whenever it is.
 
     The two stand in one list of statements, in one branch where the list
     has branches, and nothing between them leaves it. A pair is through
@@ -95,7 +106,9 @@ def _paired(allocations: Sequence[Base], deallocations: Sequence[Base]) -> bool:
 def _temporaries(
     analysis: SourceEffects, routine: Routine, procedure: str
 ) -> list[Temporary]:
-    """The temporary arrays of a procedure: locals that its own statements allocate and deallocate in pairs.
+    """
+    The temporary arrays of a procedure: locals that its own statements allocate
+    and deallocate in pairs.
 
     Between the two statements of a pair such an array belongs to one call,
     and its values are dead before and after. That is all the domain needs to
@@ -105,15 +118,18 @@ def _temporaries(
     used like any array: by its elements and sections, by its bounds, or
     passed whole to a procedure that takes an ordinary array. Listed are REAL
     and default INTEGER arrays of rank three, what the domain lends, each with
-    the lines of its ALLOCATE and DEALLOCATE statements. A procedure with a RETURN gets
-    none, nor does a temporary that an internal procedure names or that is
+    the lines of its ALLOCATE and DEALLOCATE statements. A procedure with a
+    RETURN gets none, nor does a temporary that an internal procedure names or
+    that is
     used in any other way.
     """
     node = routine.scope.node
     execution = routine.execution
     if any(kind_of(item) in _JUMPS for item in walk(execution)):
         return []
-    # What the internal procedures name of this one's: not what they declare themselves.
+
+    # What the internal procedures name of this one's: not what they declare
+    # themselves.
     inner: set[str] = set()
     for part in (
         item
@@ -175,6 +191,7 @@ def _temporaries(
         mine = [name for name in named if name in candidates]
         if not mine:
             continue
+
         # One statement allocates or deallocates temporaries only.
         if not plain or len(mine) != len(named):
             refused.update(mine)
@@ -241,11 +258,16 @@ def _temporaries(
                 ],
             }
         )
-    # Arrays that share a statement go together or not at all, through any chain of shared statements.
+
+    # Arrays that share a statement go together or not at all, through any chain
+    # of shared statements.
     kept = {item["name"].lower() for item in found}
 
     def partners(name: str) -> list[str]:
-        """The arrays that share an ALLOCATE or a DEALLOCATE statement with an array, the array among them."""
+        """
+        The arrays that share an ALLOCATE or a DEALLOCATE statement with an
+        array, the array among them.
+        """
         return [
             other
             for listed in statements.values()

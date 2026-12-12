@@ -1,4 +1,7 @@
-"""The statements of an entry: host blocks, branches and the launches of its regions, in the plan's order."""
+"""
+The statements of an entry: host blocks, branches and the launches of its
+regions, in the plan's order.
+"""
 
 from __future__ import annotations
 
@@ -61,6 +64,7 @@ class _AccessKind(NamedTuple):
     """One of the two things a task does to an array."""
 
     label: str
+
     # The runtime's flag for the whole array, by name and by value.
     whole: str
     bit: int
@@ -69,7 +73,8 @@ class _AccessKind(NamedTuple):
 _READ = _AccessKind("read", "FORT_SCOPE_READ_ALL", 1)
 _WRITE = _AccessKind("write", "FORT_SCOPE_WRITE_ALL", 2)
 
-# The types of the scalars whose assignment on the host neither touches storage nor computes in floating point.
+# The types of the scalars whose assignment on the host neither touches storage
+# nor computes in floating point.
 _SETUP_TYPES = frozenset({ScalarType.INTEGER, ScalarType.LOGICAL})
 
 _INVALID_FOOTPRINT = 'return fort_scope_report_error(FORT_SCOPE_ARGUMENT, "invalid physical entry footprint");'
@@ -100,7 +105,10 @@ def _expression_reads(expressions: Iterable[Expr]) -> set[Symbol]:
 def _exact_section(
     base: str, axis: int, lower: Expr, upper: Expr, extent: str, valid: str
 ) -> list[str]:
-    """Take one dimension of a section that the task touches entirely: it must lie inside the array."""
+    """
+    Take one dimension of a section that the task touches entirely: it must lie
+    inside the array.
+    """
     return [
         "{",
         f"    const auto lo = offload::index({query_expression(lower)}, {valid});",
@@ -122,8 +130,11 @@ def _bounding_section(
     valid: str,
     fallback: str,
 ) -> list[str]:
-    """Take one dimension of a section that bounds what the task may touch: it is cut to the array, and
-    ``fallback`` is set where nothing of it is left or its arithmetic left the range."""
+    """
+    Take one dimension of a section that bounds what the task may touch: it is
+    cut to the array, and ``fallback`` is set where nothing of it is left or its
+    arithmetic left the range.
+    """
     return [
         "{",
         f"    const auto lo = offload::index({query_expression(lower)}, {valid});",
@@ -148,7 +159,9 @@ def _sections(
     boxes: Sequence[Box],
     valid: str,
 ) -> list[EffectLine]:
-    """Declare the sections of an array that the task reads or writes, and hand them to the array's effect.
+    """
+    Declare the sections of an array that the task reads or writes, and hand
+    them to the array's effect.
 
     Sections of a footprint that is not exact are upper bounds: where one of
     them cannot be stated, the whole array stands for them.
@@ -198,7 +211,8 @@ def _sections(
 
 
 class EntryBody:
-    """Writes the statements of one entry.
+    """
+    Writes the statements of one entry.
 
     It is the site of the entry's merged launches, and it records the key of
     every launch it queues for the entry's report.
@@ -231,7 +245,10 @@ class EntryBody:
         }
 
     def prefetch(self, symbols: Set[Symbol]) -> list[str]:
-        """Bring the host's copies of the arrays up to date, for host code that reads their elements."""
+        """
+        Bring the host's copies of the arrays up to date, for host code that
+        reads their elements.
+        """
         ordered = [symbol for symbol in self.arrays if symbol in symbols]
         if not ordered:
             return []
@@ -252,7 +269,10 @@ class EntryBody:
         ]
 
     def bounds(self, region: ParallelRegion) -> list[str]:
-        """Evaluate the bounds of the region's loops and count its points, as ``fort_internal_total``."""
+        """
+        Evaluate the bounds of the region's loops and count its points, as
+        ``fort_internal_total``.
+        """
         result: list[str] = []
         for axis, loop in enumerate(region.loops):
             active = " && ".join(f"{extent_name(k)} > 0" for k in range(axis))
@@ -268,7 +288,10 @@ class EntryBody:
     def descriptors(
         self, region: ParallelRegion, names: EffectNames = DIRECT_EFFECTS
     ) -> list[EffectLine]:
-        """Declare the region's effects on its arrays under the names, and collect them in an access batch."""
+        """
+        Declare the region's effects on its arrays under the names, and collect
+        them in an access batch.
+        """
         unit = self.analysis.units[region.id]
         result = _declared(
             f"fort_scoped::AccessBatch<{self.capacity}> {names.access}(fort_context);",
@@ -279,7 +302,8 @@ class EntryBody:
             result += _declared(f"fort_scope_access {effect}{{}};")
             if self.analysis.protected_footprints[region.id]:
                 # Evaluating a section's affine offset can itself read the
-                # protected scalar. Conservative native effects need no such
+                # protected scalar.
+                # Conservative native effects need no such
                 # evaluation; preserve the payload and its original IF guard.
                 flags = _whole_flags(
                     bool(footprint.reads or footprint.full_read),
@@ -303,7 +327,9 @@ class EntryBody:
         return result
 
     def host(self, step: HostBlock) -> list[str]:
-        """Run the block's assignments, inside an access to the arrays they touch."""
+        """
+        Run the block's assignments, inside an access to the arrays they touch.
+        """
         executable = [
             render_assignment(assignment) for assignment in step.assignments
         ]
@@ -335,7 +361,9 @@ class EntryBody:
         ]
 
     def _local_setup(self, step: HostBlock, touched: Set[Symbol]) -> bool:
-        """Whether the block only gives local integers and logicals values made of such.
+        """
+        Whether the block only gives local integers and logicals values made of
+        such.
 
         Layout acquisition has already checked this array-bearing entry's
         context. Pure local integer/logical setup has no coherent storage
@@ -369,7 +397,10 @@ class EntryBody:
     def queued_task(
         self, step: ParallelRegion, *, accepted: Sequence[str]
     ) -> list[str]:
-        """The attempt to queue the region's launch, or nothing where the launch must not wait."""
+        """
+        The attempt to queue the region's launch, or nothing where the launch
+        must not wait.
+        """
         if not graph_group_eligible(step, self.analysis.protected):
             return []
         key = self.identity.graph_key("graph", (step,))
@@ -386,7 +417,10 @@ class EntryBody:
     def merged_launch(
         self, group: Sequence[ParallelRegion], fallback: Sequence[str]
     ) -> list[str]:
-        """The attempt to queue the group as one launch, around the members' own code as its fallback."""
+        """
+        The attempt to queue the group as one launch, around the members' own
+        code as its fallback.
+        """
         key = self.identity.graph_key("group", group)
         self.launches[key] = {
             "key": key,
@@ -402,7 +436,10 @@ class EntryBody:
         )
 
     def _cpu_call(self, step: ParallelRegion) -> list[str]:
-        """Run the region's host worker, on a team of threads unless one is running already."""
+        """
+        Run the region's host worker, on a team of threads unless one is running
+        already.
+        """
         bounds = (
             "".join(
                 f", {lower_name(a)}, {stride_name(a)}, {extent_name(a)}"
@@ -430,8 +467,10 @@ class EntryBody:
         ]
 
     def _direct(self, step: ParallelRegion) -> list[str]:
-        """Take the access the region's effects ask for and run it now: its kernel, or its host worker where
-        the device or the access to it cannot be had."""
+        """
+        Take the access the region's effects ask for and run it now: its kernel,
+        or its host worker where the device or the access to it cannot be had.
+        """
         body = [
             "int fort_status = fort_access.begin(fort_gpu);",
             "if (fort_gpu && (fort_status == FORT_SCOPE_RESOURCE || fort_status == FORT_SCOPE_BOUNDARY)) {",
@@ -473,15 +512,20 @@ class EntryBody:
         ]
 
     def region(self, step: ParallelRegion) -> list[str]:
-        """Run the region where it has a point: queue its launch, or failing that run it now."""
+        """
+        Run the region where it has a point: queue its launch, or failing that
+        run it now.
+        """
         result = [
             "{",
             *indent(self.bounds(step)),
             "    if (fort_internal_total) {",
         ]
+
         # A CUDA launch captures scalar values before its kernel body.
         # References preserve CPU guards, but cannot make that capture
-        # lazy. Keep only the affected worker native; subsequent safe
+        # lazy.
+        # Keep only the affected worker native; subsequent safe
         # workers can still use the same coherent device allocations.
         protected = self.analysis.protected[step.id]
         body = [
@@ -528,7 +572,8 @@ class EntryBody:
                     group_start = len(result)
                 result += self.region(step)
                 if step.id in self._group_last:
-                    # The members' own code, emitted just above, is the fallback.
+                    # The members' own code, emitted just above, is the
+                    # fallback.
                     result[group_start:] = self.merged_launch(
                         self._group_last[step.id], result[group_start:]
                     )

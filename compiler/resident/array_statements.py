@@ -1,4 +1,5 @@
-"""Write array assignments that stand outside every loop as loop nests.
+"""
+Write array assignments that stand outside every loop as loop nests.
 
 A statement such as
 
@@ -100,8 +101,11 @@ _OPERATIONS = frozenset(
 
 
 class _Section(NamedTuple):
-    """The texts of the first and the last element and of the step of a dimension a reference runs over, and of
-    the dimension's size where the reference runs over the whole of it."""
+    """
+    The texts of the first and the last element and of the step of a dimension a
+    reference runs over, and of the dimension's size where the reference runs
+    over the whole of it.
+    """
 
     first: str
     last: str
@@ -110,7 +114,10 @@ class _Section(NamedTuple):
 
     @property
     def extent(self) -> str:
-        """The text of the number of elements the reference runs over in the dimension, from the array's bounds."""
+        """
+        The text of the number of elements the reference runs over in the
+        dimension, from the array's bounds.
+        """
         if self.whole is not None:
             return self.whole
         if self.step is None:
@@ -119,7 +126,10 @@ class _Section(NamedTuple):
 
 
 class LoopNest(NamedTuple):
-    """The loop nest of an array assignment: its lines, its loop variables and the arrays it names."""
+    """
+    The loop nest of an array assignment: its lines, its loop variables and the
+    arrays it names.
+    """
 
     lines: list[str]
     variables: list[str]
@@ -127,7 +137,10 @@ class LoopNest(NamedTuple):
 
 
 class LoweredArrayStatement(Place):
-    """An array assignment written as a loop nest: the prefix of its loop variables, its arrays and its text."""
+    """
+    An array assignment written as a loop nest: the prefix of its loop
+    variables, its arrays and its text.
+    """
 
     lowered: bool
     tag: str
@@ -145,7 +158,9 @@ def _operands(
     scalar_arrays: set[str] | None = None,
     spread: bool = False,
 ) -> None:
-    """Collect the array-valued references of an expression into ``found``; raise when it has other parts.
+    """
+    Collect the array-valued references of an expression into ``found``; raise
+    when it has other parts.
 
     With ``spread``, a SPREAD of a reference is an operand of its own.
     """
@@ -246,7 +261,10 @@ def _sections(reference: Base, names: Names) -> list[_Section]:
 
 
 def _element(reference: Base, positions: Iterable[str]) -> str:
-    """The element of an array-valued reference that belongs to the given position in each dimension."""
+    """
+    The element of an array-valued reference that belongs to the given position
+    in each dimension.
+    """
     if kind_of(reference) == "Name":
         return f"{reference}({', '.join(positions)})"
     positions = iter(positions)
@@ -263,7 +281,9 @@ def _element(reference: Base, positions: Iterable[str]) -> str:
 
 
 def _position(variable: str, target: _Section, source: _Section) -> str:
-    """Where a section stands when the assigned section stands at ``variable``."""
+    """
+    Where a section stands when the assigned section stands at ``variable``.
+    """
     if normalized(target.step or "1") == normalized(source.step or "1"):
         if normalized(target.first) == normalized(source.first):
             return variable
@@ -281,7 +301,9 @@ def loop_nest(
     shaped: Collection[str] = (),
     otherwise: Sequence[str] | None = None,
 ) -> LoopNest | None:
-    """The loop nest for one array assignment, or None when the statement assigns no array of this file.
+    """
+    The loop nest for one array assignment, or None when the statement assigns
+    no array of this file.
 
     Its loop variables are ``<prefix><number>_<dimension>``. ``shaped`` are the
     allocatable arrays whose shape no assignment changes. A WHERE statement
@@ -320,8 +342,9 @@ def loop_nest(
     if mask is not None:
         _operands(mask, names, masking, scalar_arrays)
     whole = kind == "Name"
-    # An element of the target, read anywhere in the value or the mask, a subscript included, would be read after
-    # the nest has changed it.
+
+    # An element of the target, read anywhere in the value or the mask, a
+    # subscript included, would be read after the nest has changed it.
     if name in scalar_arrays or any(
         str(reference.items[0]).lower() == name
         and not any(
@@ -341,7 +364,8 @@ def loop_nest(
             operand if kind_of(operand) == "Name" else operand.items[0]
         ).lower()
         if own == name and normalized(operand) != normalized(target):
-            # Elements that the nest has assigned already would be read where the two overlap.
+            # Elements that the nest has assigned already would be read where
+            # the two overlap.
             condition = (
                 _apart(target, operand, names)
                 if otherwise is not None and mask is None
@@ -352,6 +376,7 @@ def loop_nest(
                     f"it reads other elements of {name} than it assigns"
                 )
             apart.append(condition)
+
     # An assignment under a mask keeps the shape of what it assigns.
     reshaping = (
         mask is None
@@ -417,7 +442,9 @@ def loop_nest(
 
 
 def _apart(target: Base, source: Base, names: Names) -> str | None:
-    """The condition under which two sections of one array share no element, or None where none is known.
+    """
+    The condition under which two sections of one array share no element, or
+    None where none is known.
 
     They share none where, in one dimension, one runs over elements before
     those of the other, or the two stand at different places. The sections
@@ -479,8 +506,10 @@ class _Allocated(Decider):
 
 
 def _allocates(node: Base, name: str, top: Base) -> bool:
-    """Whether a statement runs only where the array ``name`` is not allocated: a condition of the IF statement it
-    is, or of the branch of an IF construct below ``top`` that it stands in, does not hold where it is.
+    """
+    Whether a statement runs only where the array ``name`` is not allocated: a
+    condition of the IF statement it is, or of the branch of an IF construct
+    below ``top`` that it stands in, does not hold where it is.
 
     There an assignment to the whole array allocates it every time, and a
     nest that runs only where it is allocated would never run.
@@ -519,7 +548,10 @@ def _allocates(node: Base, name: str, top: Base) -> bool:
 
 
 def _deeper(lines: Sequence[str]) -> list[str]:
-    """Lines of a statement one level deeper; as they are where a character constant may go on in the next."""
+    """
+    Lines of a statement one level deeper; as they are where a character
+    constant may go on in the next.
+    """
     return (
         list(lines)
         if any("'" in line or '"' in line for line in lines)
@@ -535,8 +567,10 @@ def _where_shaped(
     nest: Sequence[str],
     otherwise: Sequence[str],
 ) -> list[str]:
-    """The nest of an assignment to the whole of an allocatable array, where the array has the shape that the
-    right-hand side gives it already, and the statement ``otherwise``: it allocates the array anew.
+    """
+    The nest of an assignment to the whole of an allocatable array, where the
+    array has the shape that the right-hand side gives it already, and the
+    statement ``otherwise``: it allocates the array anew.
 
     The extents are asked of the array only where it is allocated, and of
     the right-hand side through the bounds of its arrays, so that the
@@ -566,8 +600,10 @@ def _elements_of(
     variables: Sequence[str],
     ranges: Sequence[_Section],
 ) -> str:
-    """An array expression's text with each of its array-valued ``operands`` replaced by the element that belongs
-    to the nest's position, the assigned section running over ``ranges`` with ``variables``.
+    """
+    An array expression's text with each of its array-valued ``operands``
+    replaced by the element that belongs to the nest's position, the assigned
+    section running over ``ranges`` with ``variables``.
 
     An operand may be a SPREAD of a reference along a constant dimension:
     its element is the reference's at the position without that dimension.
@@ -606,9 +642,13 @@ def _elements_of(
 
 
 def _substituted(text: str, replaced: dict[str, str]) -> str:
-    """``text`` with each key of ``replaced`` written as its value, the longest first."""
+    """
+    ``text`` with each key of ``replaced`` written as its value, the longest
+    first.
+    """
     if not replaced:
         return text
+
     # Longer references first: a section holds its array's name.
     pattern = "|".join(
         r"(?<![\w%])"
@@ -620,7 +660,10 @@ def _substituted(text: str, replaced: dict[str, str]) -> str:
 
 
 def _spread(call: Base, names: Names) -> tuple[Base, int]:
-    """The reference that a SPREAD repeats and the dimension it repeats it along, a constant."""
+    """
+    The reference that a SPREAD repeats and the dimension it repeats it along, a
+    constant.
+    """
     arguments = _arguments(call, ("source", "dim", "ncopies"))
     source, dimension = arguments.get("source"), arguments.get("dim")
     if (
@@ -640,7 +683,10 @@ def _spread(call: Base, names: Names) -> tuple[Base, int]:
 
 
 def _arguments(call: Base, keywords: Sequence[str]) -> dict[str, Base]:
-    """The arguments of an intrinsic reference by their keywords, the positional ones in the order of ``keywords``."""
+    """
+    The arguments of an intrinsic reference by their keywords, the positional
+    ones in the order of ``keywords``.
+    """
     given = (
         getattr(call.items[1], "items", ()) if call.items[1] is not None else ()
     )
@@ -665,7 +711,9 @@ def _arguments(call: Base, keywords: Sequence[str]) -> dict[str, Base]:
 def _assignments(
     nodes: Iterable[Base],
 ) -> Iterator[tuple[Base, Base | None, Base]]:
-    """``(statement node, condition, assignment)`` for the assignments that stand in no loop nest.
+    """
+    ``(statement node, condition, assignment)`` for the assignments that stand
+    in no loop nest.
 
     Those are the ones outside every loop, in IF branches too, and those in the
     body of a loop that holds a loop nest beside other statements: such a loop
@@ -690,7 +738,9 @@ def lower_array_statements(
     sources: Sequence[str] = (),
     shaped: Collection[tuple[str, str]] = (),
 ) -> tuple[str, list[ArrayStatementRecord]]:
-    """Rewrite the array assignments outside loops in the selected procedures of one source.
+    """
+    Rewrite the array assignments outside loops in the selected procedures of
+    one source.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources: a name that
@@ -722,8 +772,10 @@ def lower_array_statements(
             first, last = line_span(node)
             record: Place = {"procedure": scope.qualified, "line": first}
             indent = indent_of(lines[first - 1])
-            # Where the statement may give the array a new shape, it runs as it stands, a level deeper; where it can
-            # only allocate the array, it stays as it is.
+
+            # Where the statement may give the array a new shape, it runs as it
+            # stands, a level deeper; where it can only allocate the array, it
+            # stays as it is.
             inner = indent + (INDENT if condition is not None else "")
             otherwise = (
                 wrapped(spaced(statement), inner + INDENT)
@@ -790,7 +842,8 @@ def lower_array_statements(
     return rewrite.result(), records
 
 
-# The reductions of arrays that a nest may hold, with the keywords of their arguments.
+# The reductions of arrays that a nest may hold, with the keywords of their
+# arguments.
 _REDUCTIONS: dict[str, tuple[str, ...]] = {
     "sum": ("array", "dim", "mask"),
     "dot_product": ("vector_a", "vector_b"),
@@ -800,8 +853,10 @@ _REDUCTIONS: dict[str, tuple[str, ...]] = {
     "maxval": ("array", "dim", "mask"),
     "minval": ("array", "dim", "mask"),
 }
-# The reductions whose result no order of the elements changes, with the operator of a ``!$fort reduction`` line
-# that says so; a sum is one where it adds integers.
+
+# The reductions whose result no order of the elements changes, with the
+# operator of a ``!$fort reduction`` line that says so; a sum is one where it
+# adds integers.
 _ORDER_FREE = {
     "count": "+",
     "any": ".or.",
@@ -809,9 +864,12 @@ _ORDER_FREE = {
     "maxval": "max",
     "minval": "min",
 }
+
 # The words of a type's text that name no constant.
 _TYPE_WORDS = frozenset({"real", "integer", "double", "precision", "kind"})
-# The intrinsic functions whose result has the type of their arguments, element by element.
+
+# The intrinsic functions whose result has the type of their arguments, element
+# by element.
 _TYPE_KEEPING = frozenset(
     {
         "abs",
@@ -833,14 +891,20 @@ _TYPE_KEEPING = frozenset(
 
 
 class SectionOperationRecord(Place):
-    """A statement in a nest that operates on sections of run-time extent: what became loops, or why it stays."""
+    """
+    A statement in a nest that operates on sections of run-time extent: what
+    became loops, or why it stays.
+    """
 
     loops: NotRequired[list[str]]
     reason: NotRequired[str]
 
 
 class _Written(NamedTuple):
-    """The lines that compute one statement's array operations, their loop variables and their declarations."""
+    """
+    The lines that compute one statement's array operations, their loop
+    variables and their declarations.
+    """
 
     lines: list[str]
     variables: list[str]
@@ -849,7 +913,8 @@ class _Written(NamedTuple):
 
 
 def _affine(text: str, names: Names) -> Form | None:
-    """The strict form of a bound (see ``forms.form_of``); None where it has none.
+    """
+    The strict form of a bound (see ``forms.form_of``); None where it has none.
 
     A named integer constant counts as a constant whose value is not known here.
     """
@@ -867,7 +932,10 @@ def _affine(text: str, names: Names) -> Form | None:
 
 
 def _constant_extent(section: _Section, names: Names) -> bool:
-    """Whether a dimension that a reference runs over has an extent the compiler knows: the front end takes it."""
+    """
+    Whether a dimension that a reference runs over has an extent the compiler
+    knows: the front end takes it.
+    """
     first, last = _affine(section.first, names), _affine(section.last, names)
     if (
         first is None
@@ -879,7 +947,10 @@ def _constant_extent(section: _Section, names: Names) -> bool:
 
 
 def _declared_shape(reference: Base, names: Names) -> list[_Section]:
-    """Each dimension that a reference runs over, with the bounds its declaration gives where it names none."""
+    """
+    Each dimension that a reference runs over, with the bounds its declaration
+    gives where it names none.
+    """
     name = str(
         reference if kind_of(reference) == "Name" else reference.items[0]
     )
@@ -919,7 +990,10 @@ def _declared_shape(reference: Base, names: Names) -> list[_Section]:
 
 
 def _runs_long(operands: Sequence[Base], names: Names) -> bool:
-    """Whether some dimension that the operands run over has an extent that is no constant the compiler knows."""
+    """
+    Whether some dimension that the operands run over has an extent that is no
+    constant the compiler knows.
+    """
     for operand in operands:
         source = (
             _spread(operand, names)[0]
@@ -935,8 +1009,10 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
 
 
 def _element_type(arguments: Iterable[Base], names: Names) -> str:
-    """The type of a scalar that holds what the elements of array expressions combine to, as a declaration
-    writes it."""
+    """
+    The type of a scalar that holds what the elements of array expressions
+    combine to, as a declaration writes it.
+    """
     reals: list[tuple[str, str]] = []
     integers: list[tuple[str, str]] = []
     written: dict[str, str] = {}
@@ -994,7 +1070,9 @@ def _element_type(arguments: Iterable[Base], names: Names) -> str:
                 raise Unchanged(
                     "the elements combine numbers of different kinds"
                 )
-            # The type as the declaration writes it, which names its kind where the procedure sees that name.
+
+            # The type as the declaration writes it, which names its kind where
+            # the procedure sees that name.
             dtype = written[found[0][1]]
             unseen = [
                 name
@@ -1016,8 +1094,10 @@ def _element_type(arguments: Iterable[Base], names: Names) -> str:
 def _reduction(
     call: Base, names: Names, number: int, indent: str, alone: bool = False
 ) -> _Written | None:
-    """The loops that compute an array reduction into a scalar, the ``number``-th of the source; None where the
-    front end takes it as it is, a SUM or DOT_PRODUCT of a short section of known extent.
+    """
+    The loops that compute an array reduction into a scalar, the ``number``-th
+    of the source; None where the front end takes it as it is, a SUM or
+    DOT_PRODUCT of a short section of known extent.
 
     With ``alone`` the loops stand outside every nest and only accumulate: a
     ``!$fort reduction`` line before them says so where no order of the
@@ -1149,7 +1229,10 @@ def _reduction(
 
 
 def _logical(node: Base, names: Names) -> bool:
-    """Whether an expression is LOGICAL: a comparison, a logical operation or constant, or a LOGICAL variable."""
+    """
+    Whether an expression is LOGICAL: a comparison, a logical operation or
+    constant, or a LOGICAL variable.
+    """
     kind = kind_of(node)
     if kind == "Parenthesis":
         return _logical(node.items[1], names)
@@ -1172,7 +1255,9 @@ def _logical(node: Base, names: Names) -> bool:
 def _accumulation(
     function: str, value: str, element: str, integer: bool
 ) -> tuple[str, str]:
-    """The first value of a SUM, MAXVAL or MINVAL and the statement that takes an element into it.
+    """
+    The first value of a SUM, MAXVAL or MINVAL and the statement that takes an
+    element into it.
 
     The first value is what GNU Fortran gives for no element: zero for SUM,
     the negative number of the greatest magnitude of the type for MAXVAL
@@ -1195,7 +1280,10 @@ def _found(part: Base, names: Names) -> list[Base]:
 
 
 def _outermost_reductions(value: Base) -> list[Base]:
-    """The array reductions in an expression that stand in no other one, in the order of the source."""
+    """
+    The array reductions in an expression that stand in no other one, in the
+    order of the source.
+    """
     calls = [
         node
         for node in walk(value)
@@ -1216,8 +1304,10 @@ def _section_statement(
     indent: str,
     nested: bool = True,
 ) -> _Written | None:
-    """What computes one assignment whose array operations the front end cannot take: the loops of its
-    reductions, then the statement, or, in a nest, the loops it stands for; None where it holds no such operation.
+    """
+    What computes one assignment whose array operations the front end cannot
+    take: the loops of its reductions, then the statement, or, in a nest, the
+    loops it stands for; None where it holds no such operation.
 
     Outside every nest the loops of a reduction are nests of their own, and
     an array assignment is ``lower_array_statements``'s.
@@ -1295,7 +1385,10 @@ def _section_statement(
 
 
 def _in_nest(node: Base, top: Base) -> bool:
-    """Whether a statement stands in a loop below ``top`` that may be a nest: no loop around it calls anything."""
+    """
+    Whether a statement stands in a loop below ``top`` that may be a nest: no
+    loop around it calls anything.
+    """
     loops = [
         above
         for above in takewhile(lambda above: above is not top, ancestors(node))
@@ -1309,7 +1402,9 @@ def _in_nest(node: Base, top: Base) -> bool:
 def lower_section_operations(
     text: str, procedures: Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[SectionOperationRecord]]:
-    """Write the array operations of run-time extent in the nests of the selected procedures as the loops they are.
+    """
+    Write the array operations of run-time extent in the nests of the selected
+    procedures as the loops they are.
 
     The front end takes a section in a nest only where its extent is a
     constant it knows: ``sum(w(i-1:i+1))`` is the sum of three elements. One
@@ -1371,7 +1466,9 @@ def lower_section_operations(
                 if kind == "If_Stmt"
                 else (None, node)
             )
-            # A statement of its own: not the action of a one-line IF (taken with it), WHERE or FORALL.
+
+            # A statement of its own: not the action of a one-line IF (taken
+            # with it), WHERE or FORALL.
             nested = id(node) not in outside
             if (
                 kind_of(statement) != "Assignment_Stmt"

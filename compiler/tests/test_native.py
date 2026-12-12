@@ -1,4 +1,7 @@
-"""Execute generated code against Fortran; missing native capabilities alone may skip."""
+"""
+Execute generated code against Fortran; missing native capabilities alone may
+skip.
+"""
 
 import json
 import math
@@ -321,6 +324,7 @@ def _driver(case: Case, destination: Path) -> Path:
             )
         ]
     call_arguments = ", &\n      ".join(arguments)
+
     # Inout cases print all cells, making untouched halo corruption observable.
     destination.write_text(
         f"""program native_test

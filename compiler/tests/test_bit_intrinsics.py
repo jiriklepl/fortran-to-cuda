@@ -1,4 +1,7 @@
-"""The bit intrinsics and HYPOT: lowered as Fortran has them, and computed as GNU Fortran's code computes them."""
+"""
+The bit intrinsics and HYPOT: lowered as Fortran has them, and computed as GNU
+Fortran's code computes them.
+"""
 
 import shutil
 import subprocess
@@ -70,7 +73,8 @@ def test_bit_intrinsics_and_hypot_lower_to_calls_of_their_result_type(
 @pytest.mark.parametrize(
     ("statement", "message"),
     [
-        # Fortran allows a bit of a default INTEGER at the positions 0..31, and a shift by at most 32 places.
+        # Fortran allows a bit of a default INTEGER at the positions 0..31, and
+        # a shift by at most 32 places.
         (
             "a(1) = merge(1, 0, btest(n, 32))",
             "BTEST bit position 32 is outside 0..31",
@@ -79,7 +83,8 @@ def test_bit_intrinsics_and_hypot_lower_to_calls_of_their_result_type(
         ("a(1) = ibclr(n, 16 * 2)", "IBCLR bit position 32 is outside 0..31"),
         ("a(1) = ishft(n, 33)", "ISHFT shift 33 is outside -32..32"),
         ("a(1) = ishft(n, -33)", "ISHFT shift -33 is outside -32..32"),
-        # The bits are those of INTEGER values; HYPOT takes REAL values of one kind.
+        # The bits are those of INTEGER values; HYPOT takes REAL values of one
+        # kind.
         (
             "a(1) = merge(1, 0, btest(x, 1))",
             "invalid argument types for intrinsic BTEST",
@@ -123,7 +128,8 @@ def test_what_fortran_does_not_allow_or_the_compiler_does_not_take_is_refused(
 def test_the_bits_are_the_runtime_helpers_and_hypot_is_the_math_library_s(
     tmp_path, statement, rendered
 ):
-    # HYPOT is the library's hypot, which does not overflow where the squares of the arguments would.
+    # HYPOT is the library's hypot, which does not overflow where the squares of
+    # the arguments would.
     assert render_expression(call_in(tmp_path, statement)) == rendered
 
 
@@ -181,8 +187,10 @@ def test_the_runtime_bits_are_gnu_fortran_s_also_beyond_the_allowed_positions(
             command, cwd=tmp_path, text=True, capture_output=True, timeout=120
         )
         assert built.returncode == 0, built.stdout + built.stderr
-    # Positions and shifts within what Fortran allows, and beyond: GNU Fortran's code takes a bit position modulo
-    # 32, and a shift of 32 places or more leaves no bit.
+
+    # Positions and shifts within what Fortran allows, and beyond: GNU Fortran's
+    # code takes a bit position modulo 32, and a shift of 32 places or more
+    # leaves no bit.
     values = (-5, 0, 1, 12, 2147483647, -2147483648)
     places = (0, 1, 5, 31, 32, 33, 40, 64, -1, -5, -31, -32, -33)
     pairs = "".join(
@@ -204,6 +212,7 @@ def test_the_runtime_bits_are_gnu_fortran_s_also_beyond_the_allowed_positions(
     ]
     cpp, f90 = (result.stdout.splitlines() for result in results)
     assert cpp[:-1] == f90[:-1]
+
     # HYPOT has no overflow where the squares of its arguments would have one.
     hypots = [float(value) for value in cpp[-1].split()]
     assert hypots == [float(value) for value in f90[-1].split()]
@@ -335,8 +344,9 @@ end module filters
 
 
 def test_the_nests_of_elmm_s_filter_eligibility_become_entries(tmp_path):
-    # Filter3ord's lines that only filter between points of the complete stencil (BTEST of the eligibility) and
-    # FilterEligibility's points (IBSET), as at ELMM's revision fb4342d.
+    # Filter3ord's lines that only filter between points of the complete stencil
+    # (BTEST of the eligibility) and FilterEligibility's points (IBSET), as at
+    # ELMM's revision fb4342d.
     source = tmp_path / "filters.f90"
     source.write_text(FILTERS)
     selection = Selection(
@@ -354,8 +364,9 @@ def test_the_nests_of_elmm_s_filter_eligibility_become_entries(tmp_path):
     ]
     assert sum("numeric::btest(" in entry for entry in entries) == 2
     assert sum("numeric::ibset(" in entry for entry in entries) == 1
-    # The loop that asks which boundaries are open stays: its LOGICAL arrays are the procedure's, which the host
-    # reads after it.
+
+    # The loop that asks which boundaries are open stays: its LOGICAL arrays are
+    # the procedure's, which the host reads after it.
     assert [
         (item["procedure"], item["reason"])
         for item in prepared["selection"]["rejected"]

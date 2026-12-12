@@ -1,4 +1,6 @@
-"""Immutable computation IR shared by lowering, analysis, and code generation."""
+"""
+Immutable computation IR shared by lowering, analysis, and code generation.
+"""
 
 from __future__ import annotations
 
@@ -7,8 +9,9 @@ from dataclasses import dataclass, field
 from enum import Enum
 from operator import attrgetter
 
-# The length a symbol's name in the generated code is kept within: the Fortran C interface allows 63 characters, of
-# which the "_handle" suffix that the names of arrays share takes seven.
+# The length a symbol's name in the generated code is kept within: the Fortran C
+# interface allows 63 characters, of which the "_handle" suffix that the names
+# of arrays share takes seven.
 _NAME_LENGTH = 56
 
 
@@ -43,12 +46,13 @@ class CompilationError(Exception):
 
 @dataclass(frozen=True)
 class PrivateArrayOrigin:
-    """Which element of original fixed private storage a scalarized symbol holds.
+    """
+    Which element of original fixed private storage a scalarized symbol holds.
 
     ``group_id`` is local to the lowered function, including its inlined helper
-    activations. Bounds describe the original declared storage, before a helper's
-    dummy association rebases coordinates. This provenance proves no numerical
-    legality.
+    activations. Bounds describe the original declared storage, before a
+    helper's dummy association rebases coordinates. This provenance proves no
+    numerical legality.
     """
 
     group_id: int
@@ -64,16 +68,19 @@ class Symbol:
     rank: int = 0
     intent: str | None = None
     parameter: bool = False
+
     # Provenance must not change numerical symbol identity or legality.
     private_array_origin: PrivateArrayOrigin | None = field(
         default=None, compare=False
     )
+
     # VALUE scalar dummies are defined on entry, including on untaken paths.
     by_value: bool = False
 
     @property
     def cpp_name(self) -> str:
-        # The identity prefix prevents truncation collisions even for long, similarly named arrays.
+        # The identity prefix prevents truncation collisions even for long,
+        # similarly named arrays.
         prefix = f"fort_v{self.id}_"
         return prefix + self.name.lower()[: _NAME_LENGTH - len(prefix)]
 
@@ -97,8 +104,9 @@ class ArrayAccess:
 
 # The operators of one operand, as the IR spells them.
 UNARY_OPERATORS = frozenset({"+", "-", ".not."})
-# The operators of two operands, but for the power: those of numbers, those of LOGICAL values, the comparisons, and
-# all of them.
+
+# The operators of two operands, but for the power: those of numbers, those of
+# LOGICAL values, the comparisons, and all of them.
 ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/"})
 LOGICAL_OPERATORS = frozenset({".and.", ".or.", ".eqv.", ".neqv."})
 COMPARISON_OPERATORS = frozenset({"==", "/=", "<", "<=", ">", ">="})
@@ -158,7 +166,10 @@ class Loop:
     step: Expr | int = 1
 
     def header_expressions(self) -> tuple[Expr, ...]:
-        """The expressions of the DO statement: its bounds, and its step where one is written."""
+        """
+        The expressions of the DO statement: its bounds, and its step where one
+        is written.
+        """
         return (self.lower, self.upper) + (
             () if isinstance(self.step, int) else (self.step,)
         )
@@ -191,6 +202,7 @@ class FunctionIR:
     symbols: tuple[Symbol, ...]
     body: Block
     source: str
+
     # Lowering can erase short real reductions into ordinary scalar operators.
     # Preserve their host-environment precondition independently of that IR.
     requires_numerical_environment: bool = False
@@ -221,7 +233,9 @@ def referenced_symbols(expression: Expr) -> frozenset[Symbol]:
 
 
 def walk_statements(block: Block) -> Iterator[Statement]:
-    """Every statement of the block and of the blocks inside it, in source order."""
+    """
+    Every statement of the block and of the blocks inside it, in source order.
+    """
     for statement in block.statements:
         yield statement
         if isinstance(statement, If):
@@ -232,8 +246,11 @@ def walk_statements(block: Block) -> Iterator[Statement]:
 
 
 def read_expressions(statement: Statement) -> tuple[Expr, ...]:
-    """The expressions that the statement itself reads, not those of its blocks: the value of an assignment and
-    the subscripts of its target, a condition, the header of a loop."""
+    """
+    The expressions that the statement itself reads, not those of its blocks:
+    the value of an assignment and the subscripts of its target, a condition,
+    the header of a loop.
+    """
     if isinstance(statement, Assignment):
         target = statement.target
         return (
@@ -247,7 +264,10 @@ def read_expressions(statement: Statement) -> tuple[Expr, ...]:
 
 
 def block_read_expressions(block: Block) -> Iterator[Expr]:
-    """The expressions that the statements of the block and of the blocks inside it read, in source order."""
+    """
+    The expressions that the statements of the block and of the blocks inside it
+    read, in source order.
+    """
     return (
         expression
         for statement in walk_statements(block)
@@ -266,7 +286,10 @@ def block_reads(block: Block) -> frozenset[Symbol]:
 
 
 def block_sized(block: Block) -> frozenset[Symbol]:
-    """The arrays of whose extents the statements make a value: a loop bound, a count, a condition."""
+    """
+    The arrays of whose extents the statements make a value: a loop bound, a
+    count, a condition.
+    """
     return frozenset(
         node.symbol
         for expression in block_read_expressions(block)
@@ -288,8 +311,10 @@ def block_writes(block: Block) -> frozenset[Symbol]:
 def format_expr(
     expression: Expr, name: Callable[[Symbol], str] = attrgetter("cpp_name")
 ) -> str:
-    """The expression as Fortran-like text, with every operation in parentheses and each symbol as ``name``
-    writes it."""
+    """
+    The expression as Fortran-like text, with every operation in parentheses and
+    each symbol as ``name`` writes it.
+    """
     if isinstance(expression, Literal):
         return expression.value
     if isinstance(expression, Reference):

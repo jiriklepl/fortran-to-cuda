@@ -1,4 +1,7 @@
-"""Actual stream ordering, exact mirrors, a workspace claim and fatal external-call cleanup."""
+"""
+Actual stream ordering, exact mirrors, a workspace claim and fatal external-call
+cleanup.
+"""
 
 from __future__ import annotations
 

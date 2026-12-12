@@ -1,4 +1,5 @@
-"""Conservative default-INTEGER ranges without parser or dependence-engine facts.
+"""
+Conservative default-INTEGER ranges without parser or dependence-engine facts.
 
 An expression is safe to widen only when every arithmetic intermediate fits the
 source kind. Loads and SIZE remain int-valued leaves: widening their consumers
@@ -52,7 +53,9 @@ def _checked(lower: int, upper: int, operation: str) -> RangeProof:
 def prove_range(
     expression: Expr, iterator_ranges: Mapping[Symbol, IntegerRange]
 ) -> RangeProof:
-    """Bound this arithmetic tree, without propagating assignments or predicates."""
+    """
+    Bound this arithmetic tree, without propagating assignments or predicates.
+    """
     if isinstance(expression, Literal):
         if expression.dtype is not ScalarType.INTEGER:
             return RangeProof(None, "non-integer expression")
@@ -155,7 +158,8 @@ def prove_range(
 
 
 def iterator_range(loop: Loop) -> IntegerRange:
-    """Bound executed mapped coordinates; preserve all header evaluation in IR.
+    """
+    Bound executed mapped coordinates; preserve all header evaluation in IR.
 
     Each header denotes a source-width snapshot. If its arithmetic cannot be
     proved safe, no tighter facts than its resulting INTEGER type are assumed.

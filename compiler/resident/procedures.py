@@ -1,4 +1,6 @@
-"""The procedures of a source, and what the passes read of their trees and write into their text.
+"""
+The procedures of a source, and what the passes read of their trees and write
+into their text.
 
 Each function takes a parsed tree (see ``compiler.frontend.syntax``) or the
 lines of the text it was parsed from; none changes a tree.
@@ -33,7 +35,10 @@ from compiler.resident.editing import (
 
 
 class Place(TypedDict):
-    """What the record of a pass is about: a statement or a construct of a procedure, by its first line."""
+    """
+    What the record of a pass is about: a statement or a construct of a
+    procedure, by its first line.
+    """
 
     procedure: str
     line: int
@@ -45,12 +50,16 @@ class Kept(Place):
     reason: str
 
 
-# The most elements of an array that a pass writes element by element: a small matrix, or a few sums at once.
+# The most elements of an array that a pass writes element by element: a small
+# matrix, or a few sums at once.
 SMALL_ARRAY_ELEMENTS = 16
 
 
 def constant_bounds(text: str | None) -> tuple[tuple[int, int], ...] | None:
-    """The bounds of an array declared with integer literals, per axis; None for any other declaration."""
+    """
+    The bounds of an array declared with integer literals, per axis; None for
+    any other declaration.
+    """
     bounds: list[tuple[int, int]] = []
     for axis in (text or ":").split(","):
         lower, colon, upper = axis.partition(":")
@@ -64,7 +73,8 @@ def constant_bounds(text: str | None) -> tuple[tuple[int, int], ...] | None:
 
 
 class Declaration(NamedTuple):
-    """What a type declaration says of one entity.
+    """
+    What a type declaration says of one entity.
 
     ``attributes`` is the text of its attributes in lower case, without
     DIMENSION; ``bounds`` the text of its array bounds without spaces, None
@@ -88,7 +98,10 @@ def spaced(node: Base | str) -> str:
 
 
 def optional_line_span(node: Base) -> tuple[int, int] | None:
-    """First and last source line of a statement, construct or part; None for a part of nothing but comments."""
+    """
+    First and last source line of a statement, construct or part; None for a
+    part of nothing but comments.
+    """
     item = getattr(node, "item", None)
     if item is not None:
         return item.span
@@ -101,6 +114,7 @@ def optional_line_span(node: Base) -> tuple[int, int] | None:
         )
         if span is not None
     ]
+
     # A part that holds nothing but comments has no statement to place it by.
     return (
         (min(first for first, _ in spans), max(last for _, last in spans))
@@ -120,16 +134,21 @@ def line_span(node: Base) -> tuple[int, int]:
 
 
 def names_in(node: Any) -> list[str]:
-    """Lower-case names in ``node``, in source order, without the fields selected from them."""
+    """
+    Lower-case names in ``node``, in source order, without the fields selected
+    from them.
+    """
     if node is None or isinstance(node, str):
         return []
     if isinstance(node, tuple | list):
-        # The control of a DO loop holds its variable and its limits in a tuple and a list.
+        # The control of a DO loop holds its variable and its limits in a tuple
+        # and a list.
         return [name for item in node for name in names_in(item)]
     if kind_of(node) == "Name":
         return [str(node).lower()]
     if kind_of(node) == "Data_Ref":
-        # object(i)%field: the object and its subscripts are names of the scope; the field is not.
+        # object(i)%field: the object and its subscripts are names of the scope;
+        # the field is not.
         return names_in(node.items[0]) + [
             name
             for part in node.items[1:]
@@ -179,7 +198,10 @@ def dummy_names(node: Base) -> tuple[str, ...]:
 
 
 def escaping_names(node: Base) -> set[str]:
-    """Lower-case names through which a procedure's values leave it: its dummies and, for a function, its result."""
+    """
+    Lower-case names through which a procedure's values leave it: its dummies
+    and, for a function, its result.
+    """
     names = set(dummy_names(node))
     heading = heading_of(node)
     if kind_of(heading) == "Function_Stmt":
@@ -192,7 +214,8 @@ def escaping_names(node: Base) -> set[str]:
 
 
 def unit_names(text: str) -> set[str]:
-    """The first parts of the names procedures of ``text`` can be selected by.
+    """
+    The first parts of the names procedures of ``text`` can be selected by.
 
     A module's procedures are ``module::name``, an external procedure is
     ``$external::name`` and a named main program ``$program::name``; internal
@@ -216,7 +239,10 @@ _DECLARED = re.compile(
 
 @lru_cache(maxsize=1024)
 def _declared(text: str) -> tuple[frozenset[str], frozenset[str]]:
-    """The units of a text (see ``unit_names``) and the names of the procedures and programs it declares."""
+    """
+    The units of a text (see ``unit_names``) and the names of the procedures and
+    programs it declares.
+    """
     return frozenset(unit_names(text)), frozenset(
         name.lower() for name in _DECLARED.findall(text)
     )
@@ -224,7 +250,8 @@ def _declared(text: str) -> tuple[frozenset[str], frozenset[str]]:
 
 @dataclass(frozen=True)
 class Selected:
-    """The procedures that patterns over qualified names stand for.
+    """
+    The procedures that patterns over qualified names stand for.
 
     A pattern is ``module::name`` or a glob over such names (see
     ``unit_names`` for what stands in place of the module), in lower case.
@@ -252,7 +279,10 @@ class Selected:
 
     @cached_property
     def _parts(self) -> tuple[tuple[str, str | None], ...]:
-        """Of each pattern, its first part and the plain name that follows it, if one does."""
+        """
+        Of each pattern, its first part and the plain name that follows it, if
+        one does.
+        """
         parts: list[tuple[str, str | None]] = []
         for pattern in self.patterns:
             unit, _, rest = pattern.partition("::")
@@ -268,7 +298,9 @@ class Selected:
         return tuple(parts)
 
     def may_hold(self, text: str) -> bool:
-        """Whether ``text`` may hold a selected procedure: a cheap answer that spares parsing it.
+        """
+        Whether ``text`` may hold a selected procedure: a cheap answer that
+        spares parsing it.
 
         A pattern's first part matches a unit of the text and, where a plain
         name follows it, the text declares a procedure or program of that
@@ -328,6 +360,7 @@ def procedures_of(tree: Base) -> Iterator[Procedure]:
         yield from subprograms(
             container.content if container is not None else (), name, (module,)
         )
+
     # Program units of their own: external procedures and the main program.
     yield from subprograms(tree.content, "$external", ())
     for program in (
@@ -341,7 +374,8 @@ def procedures_of(tree: Base) -> Iterator[Procedure]:
             yield from internal(scope)
 
 
-# The statements of a nest that holds nothing but loops, conditions and assignments.
+# The statements of a nest that holds nothing but loops, conditions and
+# assignments.
 NEST_STATEMENTS = frozenset(
     {
         "Nonlabel_Do_Stmt",
@@ -354,13 +388,17 @@ NEST_STATEMENTS = frozenset(
         "Assignment_Stmt",
     }
 )
+
 # The kind of a DO construct, and the statements that open and close one.
 LOOP = "Block_Nonlabel_Do_Construct"
 _LOOP_ENDS = frozenset({"Nonlabel_Do_Stmt", "End_Do_Stmt"})
 
 
 class Counting(NamedTuple):
-    """How a loop counts, as the source writes it: its variable in lower case, its bounds and its step, 1 if none."""
+    """
+    How a loop counts, as the source writes it: its variable in lower case, its
+    bounds and its step, 1 if none.
+    """
 
     variable: str
     lower: str
@@ -370,7 +408,10 @@ class Counting(NamedTuple):
 
 @dataclass(frozen=True, eq=False)
 class Loop:
-    """A DO construct: its statements and, where it counts, its variable and bounds."""
+    """
+    A DO construct: its statements and, where it counts, its variable and
+    bounds.
+    """
 
     node: Base
 
@@ -395,7 +436,10 @@ class Loop:
 
     @cached_property
     def counter(self) -> tuple[Base, list[Base]] | None:
-        """The variable the loop counts with and its bounds; None for a loop without control and for a DO WHILE."""
+        """
+        The variable the loop counts with and its bounds; None for a loop
+        without control and for a DO WHILE.
+        """
         control = self.statement.items[1]
         return control.items[1] if control is not None else None
 
@@ -406,7 +450,10 @@ class Loop:
 
     @property
     def limits(self) -> list[Base]:
-        """The lower and upper bound and, where the source gives one, the step; empty if the loop does not count."""
+        """
+        The lower and upper bound and, where the source gives one, the step;
+        empty if the loop does not count.
+        """
         return list(self.counter[1]) if self.counter is not None else []
 
     def counting(self) -> Counting | None:
@@ -421,7 +468,10 @@ class Loop:
         )
 
     def body(self, comments: bool = False) -> list[Base]:
-        """What stands between the DO and the END DO statement, with ``comments`` the comment lines too."""
+        """
+        What stands between the DO and the END DO statement, with ``comments``
+        the comment lines too.
+        """
         return [
             item
             for item in self.node.content
@@ -435,12 +485,18 @@ class Loop:
         return Loop.of(body[0]) if len(body) == 1 else None
 
     def runs_around_nests(self) -> bool:
-        """Whether the body holds a loop beside other statements: such a loop runs around nests, or is one itself."""
+        """
+        Whether the body holds a loop beside other statements: such a loop runs
+        around nests, or is one itself.
+        """
         body = self.body()
         return len(body) > 1 and any(kind_of(item) == LOOP for item in body)
 
     def chain(self, depth: int | None = None) -> list[Loop]:
-        """The loops that stand directly inside one another from this one down, ``depth`` of them where given."""
+        """
+        The loops that stand directly inside one another from this one down,
+        ``depth`` of them where given.
+        """
         chain = [self]
         while (depth is None or len(chain) < depth) and (
             inner := chain[-1].inner()
@@ -450,7 +506,10 @@ class Loop:
 
 
 def do_variable(statement: Base) -> str | None:
-    """The lower-case name of the variable a DO statement counts with; None for one without control and a DO WHILE."""
+    """
+    The lower-case name of the variable a DO statement counts with; None for one
+    without control and a DO WHILE.
+    """
     control = statement.items[1]
     return (
         str(control.items[1][0]).lower()
@@ -460,7 +519,10 @@ def do_variable(statement: Base) -> str | None:
 
 
 def _extract_dimension(attrs: str) -> tuple[str | None, str]:
-    """Return ``(bounds_text_or_None, attrs_without_dimension)`` using balanced parentheses."""
+    """
+    Return ``(bounds_text_or_None, attrs_without_dimension)`` using balanced
+    parentheses.
+    """
     match = re.search(r"dimension\s*\(", attrs)
     closing = (
         closing_parenthesis(attrs, match.end() - 1)
@@ -475,7 +537,9 @@ def _extract_dimension(attrs: str) -> tuple[str | None, str]:
 
 
 def integer_variables(texts: Iterable[str]) -> dict[str, str]:
-    """Integer scalar variables of the modules in ``texts``: lower-case name -> type text without spaces.
+    """
+    Integer scalar variables of the modules in ``texts``: lower-case name ->
+    type text without spaces.
 
     A name that modules declare with different types is left out: without
     scoping, which one a use means is not known.
@@ -511,7 +575,10 @@ def entity_name(entity: Base) -> str:
 
 
 class TypeDeclaration(NamedTuple):
-    """A type declaration statement: its type, its attributes and its entities, as the source writes them."""
+    """
+    A type declaration statement: its type, its attributes and its entities, as
+    the source writes them.
+    """
 
     statement: Base
     dtype: str
@@ -529,7 +596,10 @@ class TypeDeclaration(NamedTuple):
         )
 
     def split(self, names: Container[str]) -> tuple[list[Base], list[Base]]:
-        """The entities whose names are not among ``names``, and those whose names are, each in source order."""
+        """
+        The entities whose names are not among ``names``, and those whose names
+        are, each in source order.
+        """
         return (
             [
                 entity
@@ -548,7 +618,10 @@ class TypeDeclaration(NamedTuple):
         entities: Iterable[object],
         attributes: Iterable[str] | None = None,
     ) -> str:
-        """The statement that declares ``entities`` alone, with ``attributes`` in place of its own where given."""
+        """
+        The statement that declares ``entities`` alone, with ``attributes`` in
+        place of its own where given.
+        """
         listed = [
             self.dtype,
             *(self.attributes if attributes is None else attributes),
@@ -566,7 +639,10 @@ class TypeDeclaration(NamedTuple):
 
 
 def type_declarations(node: Base) -> Iterator[TypeDeclaration]:
-    """The type declaration statements among the specifications of a procedure or a module."""
+    """
+    The type declaration statements among the specifications of a procedure or a
+    module.
+    """
     return (
         TypeDeclaration.of(statement)
         for statement in children_of(part_of(node, "Specification_Part"))
@@ -575,8 +651,12 @@ def type_declarations(node: Base) -> Iterator[TypeDeclaration]:
 
 
 def _component_definitions(definition: Base) -> Iterator[TypeDeclaration]:
-    """The definitions of data components in a derived type, which are written as type declaration statements are."""
-    # A comment or an empty line ends one part of the components and begins another.
+    """
+    The definitions of data components in a derived type, which are written as
+    type declaration statements are.
+    """
+    # A comment or an empty line ends one part of the components and begins
+    # another.
     return (
         TypeDeclaration.of(statement)
         for part in children_of(definition)
@@ -587,8 +667,10 @@ def _component_definitions(definition: Base) -> Iterator[TypeDeclaration]:
 
 
 def declarations_of(node: Base) -> dict[str, Declaration]:
-    """What the type declarations of a procedure or a module, or the component definitions of a derived type, say of
-    each entity, by its lower-case name."""
+    """
+    What the type declarations of a procedure or a module, or the component
+    definitions of a derived type, say of each entity, by its lower-case name.
+    """
     found: dict[str, Declaration] = {}
     for declaration in (
         *type_declarations(node),
@@ -609,7 +691,10 @@ def declarations_of(node: Base) -> dict[str, Declaration]:
 
 
 def visible_declarations(scope: Procedure) -> dict[str, Declaration]:
-    """What type declarations say of the names of a procedure: its own, then its hosts', the innermost first."""
+    """
+    What type declarations say of the names of a procedure: its own, then its
+    hosts', the innermost first.
+    """
     declared: dict[str, Declaration] = {}
     for host in (*reversed(scope.hosts), scope.node):
         declared.update(declarations_of(host))
@@ -617,7 +702,10 @@ def visible_declarations(scope: Procedure) -> dict[str, Declaration]:
 
 
 def declarations_end(node: Base) -> int:
-    """The last line of a procedure's heading and specifications: what is declared anew goes after it."""
+    """
+    The last line of a procedure's heading and specifications: what is declared
+    anew goes after it.
+    """
     ends = [
         span[1]
         for item in children_of(part_of(node, "Specification_Part"))
@@ -628,7 +716,10 @@ def declarations_end(node: Base) -> int:
 
 
 def heading_margin(node: Base, lines: Sequence[str]) -> str:
-    """What the declarations of a procedure are indented by, from the last line of its heading."""
+    """
+    What the declarations of a procedure are indented by, from the last line of
+    its heading.
+    """
     return margin_of(lines[line_span(heading_of(node))[1] - 1])
 
 
@@ -639,8 +730,11 @@ def declare(
     margin: str | None = None,
     wrap: bool = False,
 ) -> Edit:
-    """The edit that puts ``declarations``, each on a line, after the specifications of a procedure; with ``wrap``,
-    one that is long goes on in the lines after it."""
+    """
+    The edit that puts ``declarations``, each on a line, after the
+    specifications of a procedure; with ``wrap``, one that is long goes on in
+    the lines after it.
+    """
     margin = heading_margin(node, lines) if margin is None else margin
     written = (
         [line for item in declarations for line in wrapped(item, margin)]
@@ -652,7 +746,10 @@ def declare(
 
 @dataclass
 class Rewrite:
-    """A pass over one source: the procedures it rewrites, and the edits it makes against the lines it parsed."""
+    """
+    A pass over one source: the procedures it rewrites, and the edits it makes
+    against the lines it parsed.
+    """
 
     text: str
     selected: Selected
@@ -669,7 +766,10 @@ class Rewrite:
         procedures: Selected | Iterable[str],
         marker: re.Pattern[str] | None = None,
     ) -> Rewrite | None:
-        """The pass over ``text``; None where it can hold no selected procedure, or no ``marker`` where one is given."""
+        """
+        The pass over ``text``; None where it can hold no selected procedure, or
+        no ``marker`` where one is given.
+        """
         selected = Selected.of(procedures)
         if (
             marker is not None and marker.search(text) is None
@@ -682,7 +782,10 @@ class Rewrite:
         return parse_fortran(self.text)
 
     def procedures(self) -> Iterator[tuple[Procedure, Base]]:
-        """The selected procedures that have statements, each with its execution part."""
+        """
+        The selected procedures that have statements, each with its execution
+        part.
+        """
         for scope in self.selected.within(self.tree):
             if (execution := part_of(scope.node, "Execution_Part")) is not None:
                 yield scope, execution
@@ -694,14 +797,20 @@ class Rewrite:
         margin: str | None = None,
         wrap: bool = False,
     ) -> None:
-        """Declare ``declarations``, if there are any, after the specifications of a procedure (see ``declare``)."""
+        """
+        Declare ``declarations``, if there are any, after the specifications of
+        a procedure (see ``declare``).
+        """
         if declarations:
             self.edits.append(
                 declare(node, self.lines, declarations, margin, wrap)
             )
 
     def result(self, ties_by_text: bool = False) -> str:
-        """The text with the edits applied (see ``apply_edits`` for ``ties_by_text``)."""
+        """
+        The text with the edits applied (see ``apply_edits`` for
+        ``ties_by_text``).
+        """
         return "".join(
             apply_edits(self.lines, self.edits, ties_by_text=ties_by_text)
         )
@@ -710,7 +819,9 @@ class Rewrite:
 def called[Known](
     scope: Procedure, name: str, procedures: Mapping[str, Known]
 ) -> Known | None:
-    """What ``procedures`` holds, by qualified name, for the procedure a call of ``name`` in ``scope`` means.
+    """
+    What ``procedures`` holds, by qualified name, for the procedure a call of
+    ``name`` in ``scope`` means.
 
     A name is that of the innermost procedure that declares it: an internal
     procedure of the caller, one of a host of the caller, or a procedure of

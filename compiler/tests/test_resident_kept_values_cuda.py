@@ -1,4 +1,7 @@
-"""A sum that only loop nests use, at run time: the values are the native ones and the sum does not come to the host."""
+"""
+A sum that only loop nests use, at run time: the values are the native ones and
+the sum does not come to the host.
+"""
 
 import os
 import subprocess
@@ -61,8 +64,10 @@ def test_a_kept_sum_comes_to_the_host_only_where_host_code_names_it(tmp_path):
 
     values, trace = run("keeping", FORT_RUNTIME_TRACE="1")
     assert values == run("keeping-native")[0]
-    # Five calls take the mean; one stores it on the host, which is the one time it comes back while the
-    # values stay on the device. Leaving brings back the field, and with it what the procedure keeps there:
+
+    # Five calls take the mean; one stores it on the host, which is the one time
+    # it comes back while the values stay on the device.
+    # Leaving brings back the field, and with it what the procedure keeps there:
     # the mean and the final values of its sum.
     sizes = [
         int(part.split("=")[1])

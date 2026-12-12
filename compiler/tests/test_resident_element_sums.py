@@ -1,4 +1,7 @@
-"""A nest that sums into array elements in a free order sums one iteration of its outer loops at a time first."""
+"""
+A nest that sums into array elements in a free order sums one iteration of its
+outer loops at a time first.
+"""
 
 import json
 from pathlib import Path
@@ -26,11 +29,15 @@ def test_the_sum_into_an_element_goes_through_a_partial_sum_of_each_outer_iterat
         "line": 12,
         "arrays": ["profile"],
     }
-    # One partial sum for each iteration of the loops but the innermost, which runs along the first dimension.
+
+    # One partial sum for each iteration of the loops but the innermost, which
+    # runs along the first dimension.
     assert "  REAL(KIND = 8), allocatable, save :: fort_sum1_p1(:, :)\n" in text
     assert "fort_sum1_p1(j, k) = fort_sum1_p1(j, k) + part\n" in text
     assert "profile(k) = profile(k) + part" not in text
-    # They are allocated where the loops leave what there is, with the bounds of the loops whichever way they run.
+
+    # They are allocated where the loops leave what there is, with the bounds of
+    # the loops whichever way they run.
     allocation = text[
         text.index("if (allocated(fort_sum1_p1)) then") : text.index(
             "do k = 1 + l"
@@ -45,8 +52,10 @@ def test_the_sum_into_an_element_goes_through_a_partial_sum_of_each_outer_iterat
         "if (.not. allocated(fort_sum1_p1)) "
         "allocate(fort_sum1_p1(min(1, n):max(1, n), min(1 + l, n - 1):max(1 + l, n - 1)))\n"
     ) in allocation
-    # A nest sets them to zero before the nest, and one adds them to the elements after it; the directive
-    # stays before the nest for what else it names.
+
+    # A nest sets them to zero before the nest, and one adds them to the
+    # elements after it; the directive stays before the nest for what else it
+    # names.
     zero = "do k = 1 + l, n - 1, 2\n  do j = 1, n, 1\n    fort_sum1_p1(j, k) = 0\n  end do\nend do\n"
     fold = "do k = 1 + l, n - 1, 2\n  do j = 1, n, 1\n    profile(k) = profile(k) + fort_sum1_p1(j, k)\n  end do\nend do\n"
     assert (
@@ -62,7 +71,8 @@ def test_the_sum_into_an_element_goes_through_a_partial_sum_of_each_outer_iterat
     [
         # Nothing says the order is free.
         ("!$fort reduction(+: profile)\n", ""),
-        # The element is chosen by the innermost loop: there is no loop left to sum along.
+        # The element is chosen by the innermost loop: there is no loop left to
+        # sum along.
         ("profile(k) = profile(k) + part", "profile(i) = profile(i) + part"),
         # The array is used in another way as well.
         (
@@ -88,8 +98,9 @@ def test_a_nest_that_does_anything_else_with_the_array_stays_as_it_is(old, new):
 
 def test_where_the_description_leaves_the_order_of_sums_free_a_nest_needs_no_directive():
     plain = SUMS.replace("!$fort reduction(+: profile)\n", "")
-    # In the loop over l, the nest may be one that each iteration of an outer nest runs for itself: that takes
-    # the directive still.
+
+    # In the loop over l, the nest may be one that each iteration of an outer
+    # nest runs for itself: that takes the directive still.
     assert lower_element_sums(plain, ["sums::exchange"], unordered=["*"]) == (
         plain,
         [],
@@ -107,7 +118,9 @@ def test_where_the_description_leaves_the_order_of_sums_free_a_nest_needs_no_dir
     ]
     assert "fort_sum1_p1(j, k) = fort_sum1_p1(j, k) + part\n" in text
     assert "!$fort" not in text.replace("!$fort release(fort_sum1_p1)", "")
-    # Where the outer loops choose every element, each is summed in an iteration of its own already.
+
+    # Where the outer loops choose every element, each is summed in an iteration
+    # of its own already.
     chosen = alone.replace(
         "profile(k) = profile(k) + part",
         "profile(j + n * k) = profile(j + n * k) + part",
@@ -151,7 +164,9 @@ def test_only_the_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
         3,
         [],
     )
-    # The line is that of the text the preparation had made of the source by then.
+
+    # The line is that of the text the preparation had made of the source by
+    # then.
     assert prepared["element_sums"] == [
         {
             "procedure": "sums::exchange",
@@ -163,8 +178,10 @@ def test_only_the_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
     plan = json.loads(
         (Path(prepared["entries"][0]) / "compiler-report.json").read_text()
     )["execution_plan"]
-    # The nest with its innermost loop inside each iteration, the partial sum of which it sets to zero first
-    # (the two nests are fused), and the sums of each plane's partial sums.
+
+    # The nest with its innermost loop inside each iteration, the partial sum of
+    # which it sets to zero first (the two nests are fused), and the sums of
+    # each plane's partial sums.
     for region, shape in enumerate(
         [
             "2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1",

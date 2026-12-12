@@ -1,7 +1,9 @@
-"""Scalar lifetime checks and conservative ISL parallel-legality analysis.
+"""
+Scalar lifetime checks and conservative ISL parallel-legality analysis.
 
-The original execution order is retained. Ordered memory conflicts are sufficient
-for proving independence; no value-based dependence removal or scheduling is done.
+The original execution order is retained. Ordered memory conflicts are
+sufficient for proving independence; no value-based dependence removal or
+scheduling is done.
 """
 
 from __future__ import annotations
@@ -54,22 +56,32 @@ from compiler.ir.nodes import walk_statements
 from . import effects
 from .proof import ParallelizationError
 
-# The first letters of the names in the relations of a region: of the axis of a loop and of the term that orders
-# its iterations, of an event, of an array, and of a subscript that is not known.
+# The first letters of the names in the relations of a region: of the axis of a
+# loop and of the term that orders its iterations, of an event, of an array, and
+# of a subscript that is not known.
 _AXIS, _ORDER, _EVENT, _ARRAY, _ANY = "q", "r", "S", "A", "u"
-# The first letter of the value of an element of another array, as a coordinate of an array's elements.
+
+# The first letter of the value of an element of another array, as a coordinate
+# of an array's elements.
 _VALUE = "w"
+
 # The first letter of the extent of an array, which is never negative.
 _SIZE = "d"
 
 
 def value_name(symbol: Symbol) -> str:
-    """The parameter that stands for the value an integer scalar has when the procedure starts."""
+    """
+    The parameter that stands for the value an integer scalar has when the
+    procedure starts.
+    """
     return f"p{symbol.id}"
 
 
 def size_name(symbol: Symbol, dimension: int) -> str:
-    """The parameter that stands for the extent of an array along a dimension, counted from one."""
+    """
+    The parameter that stands for the extent of an array along a dimension,
+    counted from one.
+    """
     return f"{_SIZE}{symbol.id}_{dimension}"
 
 
@@ -112,8 +124,11 @@ def affine_expression(
     environment: Mapping[Symbol, Affine],
     iterators: Mapping[Symbol, Affine],
 ) -> Affine | None:
-    """The value of an integer expression as affine in the parameters and the axes that ``environment`` and
-    ``iterators`` give its scalars; None where it has none."""
+    """
+    The value of an integer expression as affine in the parameters and the axes
+    that ``environment`` and ``iterators`` give its scalars; None where it has
+    none.
+    """
 
     def leaf(node: Expr) -> LinearTerms | None:
         if isinstance(node, Literal):
@@ -146,8 +161,10 @@ def affine_expression(
 
 
 def free_affine(expression: Expr) -> Affine | None:
-    """The value of an integer expression as affine in the scalars it reads, each one a parameter of its own;
-    None where it has none."""
+    """
+    The value of an integer expression as affine in the scalars it reads, each
+    one a parameter of its own; None where it has none.
+    """
     return affine_expression(
         expression,
         {
@@ -158,21 +175,28 @@ def free_affine(expression: Expr) -> Affine | None:
     )
 
 
-# The kinds of conflict between two accesses to one element, by which of them comes first.
+# The kinds of conflict between two accesses to one element, by which of them
+# comes first.
 CONFLICT_KINDS = ("RAW", "WAR", "WAW")
-# No loop of which the source promised that its iterations are independent (see ``prove_region``).
+
+# No loop of which the source promised that its iterations are independent (see
+# ``prove_region``).
 NO_PROMISES: Mapping[int, IndependentLoop] = MappingProxyType({})
 
 
 def _event_index(relation: isl.Map, side: isl.dim_type) -> int:
-    """The index of the event whose instances are on one side of a relation of the model."""
+    """
+    The index of the event whose instances are on one side of a relation of the
+    model.
+    """
     return int(relation.get_tuple_name(side).removeprefix(_EVENT))
 
 
 def ordered_conflicts(
     reads: isl.UnionMap, writes: isl.UnionMap, schedule: isl.UnionMap
 ) -> dict[str, isl.UnionMap]:
-    """Relations map earlier statement instances to later conflicting instances.
+    """
+    Relations map earlier statement instances to later conflicting instances.
 
     Only statements that touch the same array can conflict, so only their
     order is worked out: a body with many statements (inlined procedures, say)
@@ -191,7 +215,10 @@ def ordered_conflicts(
 
 
 def _agreeing(pairs: isl.Map, axes: Iterable[int]) -> isl.Map:
-    """The pairs of instances of a relation whose coordinates are the same on each of the axes."""
+    """
+    The pairs of instances of a relation whose coordinates are the same on each
+    of the axes.
+    """
     return reduce(
         lambda kept, axis: kept.equate(
             isl.dim_type.in_, axis, isl.dim_type.out, axis
@@ -208,15 +235,19 @@ def _pieces(relation: isl.UnionMap) -> list[isl.Map]:
 
 
 def _statement(piece: isl.Map, side: isl.dim_type) -> tuple[str | None, int]:
-    """What tells the statement on one side of a map from the others: its name and its number of coordinates."""
+    """
+    What tells the statement on one side of a map from the others: its name and
+    its number of coordinates.
+    """
     return piece.get_tuple_name(side), piece.dim(side)
 
 
 def _order_of_pairs(
     schedule: isl.UnionMap, relations: Iterable[isl.UnionMap]
 ) -> isl.UnionMap:
-    """The pairs of instances of which the first runs before the second, for the pairs of statements that
-    some relation relates.
+    """
+    The pairs of instances of which the first runs before the second, for the
+    pairs of statements that some relation relates.
 
     Statements that share no element need no order, and most pairs of the
     statements of a large body share none: ordering every pair takes time by
@@ -243,8 +274,11 @@ def _order_of_pairs(
 
 
 class _Fact(NamedTuple):
-    """What a branch knows of an element of an integer array that the region does not write: the element, by
-    the affine values of its subscripts, and the least and greatest value it may have; None where unbounded."""
+    """
+    What a branch knows of an element of an integer array that the region does
+    not write: the element, by the affine values of its subscripts, and the
+    least and greatest value it may have; None where unbounded.
+    """
 
     mask: Symbol
     subscripts: tuple[Affine, ...]
@@ -255,6 +289,7 @@ class _Fact(NamedTuple):
 @dataclass(frozen=True)
 class _Event:
     origin: Assignment | Loop | If
+
     # The loops and the branches around the event.
     frame: _Frame
     reads: tuple[ArrayAccess, ...]
@@ -269,23 +304,32 @@ class _AffineRegionModel:
 
     region: ParallelRegion
     events: tuple[_Event, ...]
-    # The elements that the events read and write, when each instance runs, and the iteration it belongs to.
+
+    # The elements that the events read and write, when each instance runs, and
+    # the iteration it belongs to.
     reads: isl.UnionMap
     writes: isl.UnionMap
-    # The parts of the two relations of the accesses whose every subscript the model knows; None for a relation
-    # all of whose accesses are those.
+
+    # The parts of the two relations of the accesses whose every subscript the
+    # model knows; None for a relation all of whose accesses are those.
     exact_reads: tuple[str, ...] | None
     exact_writes: tuple[str, ...] | None
     schedule: isl.UnionMap
     parallel: isl.UnionMap
     conflicts: tuple[tuple[str, isl.UnionMap], ...]
-    # What a parameter of the relations stands for, where that is a value known when the region starts.
+
+    # What a parameter of the relations stands for, where that is a value known
+    # when the region starts.
     known: tuple[tuple[str, Expr], ...]
-    # How the model's sets are written, for the instances that the loops around an event run.
+
+    # How the model's sets are written, for the instances that the loops around
+    # an event run.
     space: _Space
 
     def apart(self, relation: isl.UnionMap) -> isl.UnionMap:
-        """The pairs of a conflict relation whose instances stand in different parallel iterations.
+        """
+        The pairs of a conflict relation whose instances stand in different
+        parallel iterations.
 
         Only the statements that the relation names are paired by their
         iteration: a body of many scalar statements (inlined procedures,
@@ -298,7 +342,9 @@ class _AffineRegionModel:
         return relation.subtract(involved.apply_range(involved.reverse()))
 
     def independence_condition(self) -> tuple[isl.Set, Expr] | None:
-        """A condition on the values the region starts with under which no iteration conflicts with another.
+        """
+        A condition on the values the region starts with under which no
+        iteration conflicts with another.
 
         The conflict relations say for which parameter values two iterations
         touch the same element. Outside those values the region is independent.
@@ -339,6 +385,7 @@ class _AffineRegionModel:
         known = dict(self.known)
         iterations = isl.Set.from_union_set(self.parallel.range())
         pairs = isl.Map.from_domain_and_range(iterations, iterations)
+
         # Per loop of the region: the pairs of iterations that differ along it.
         apart = [
             pairs.order_lt(
@@ -349,7 +396,9 @@ class _AffineRegionModel:
             for axis in range(iterations.dim(isl.dim_type.set))
         ]
         apart = [item for item in apart if not item.is_empty()]
-        # Per statement of a conflict, the instances that the loops around it run.
+
+        # Per statement of a conflict, the instances that the loops around it
+        # run.
         runs = [self.space.runs(index) for index in sorted(parties)]
         cases, expressions = list[isl.Set](), list[Expr]()
         for basic in free.get_basic_sets():
@@ -418,8 +467,10 @@ class _AffineRegionModel:
         )
 
     def report_within(self, condition: isl.Set) -> RegionReport:
-        """The report of the region where its starting values satisfy the condition: its relations restricted to
-        those values."""
+        """
+        The report of the region where its starting values satisfy the
+        condition: its relations restricted to those values.
+        """
 
         def within(relation: isl.UnionSet | isl.UnionMap) -> str:
             return str(relation.intersect_params(condition))
@@ -434,8 +485,11 @@ class _AffineRegionModel:
         )
 
     def same_along(self, axis: int) -> bool:
-        """Whether every two instances that conflict have the same coordinate on the axis of a loop of the
-        prefix: that loop then carries no conflict, whatever loops run inside it."""
+        """
+        Whether every two instances that conflict have the same coordinate on
+        the axis of a loop of the prefix: that loop then carries no conflict,
+        whatever loops run inside it.
+        """
         return all(
             piece.order_lt(
                 isl.dim_type.in_, axis, isl.dim_type.out, axis
@@ -448,8 +502,10 @@ class _AffineRegionModel:
         )
 
     def unpromised(self, loops: int) -> bool:
-        """Whether two parallel iterations conflict where a promise that the iterations of the first ``loops``
-        loops are independent does not say they do not.
+        """
+        Whether two parallel iterations conflict where a promise that the
+        iterations of the first ``loops`` loops are independent does not say
+        they do not.
 
         The promise speaks of the conflicts that the model cannot decide: those
         through an access with a subscript the model does not know, between two
@@ -558,25 +614,33 @@ def resolve_definitions(
 
 @dataclass(frozen=True)
 class _Scope:
-    """The loops whose iterations a region runs in parallel, what one iteration runs, and the scalars it owns."""
+    """
+    The loops whose iterations a region runs in parallel, what one iteration
+    runs, and the scalars it owns.
+    """
 
     loops: tuple[Loop, ...]
     body: Block
     assignments: tuple[Assignment, ...]
     mapped: frozenset[Symbol]
-    # The scalars that every iteration has for itself: those the body assigns and the variables of its loops.
+
+    # The scalars that every iteration has for itself: those the body assigns
+    # and the variables of its loops.
     private: frozenset[Symbol]
 
 
 def _scope(loop: Loop, live: AbstractSet[Symbol], depth: int) -> _Scope:
-    """The scope of the region that runs ``depth`` loops of the nest's prefix in parallel.
+    """
+    The scope of the region that runs ``depth`` loops of the nest's prefix in
+    parallel.
 
     ``live`` are the symbols that the statements after the nest read before
     they assign them: no scalar of the region may be one of them.
     """
     loops, body = effects.mapped_prefix(loop)
     if depth < len(loops):
-        # The prefix's inner loops run inside each parallel iteration, in their order.
+        # The prefix's inner loops run inside each parallel iteration, in their
+        # order.
         loops, body = loops[:depth], loops[depth - 1].body
     assignments = tuple(effects.assignments(body))
     mapped = {item.iterator for item in loops}
@@ -608,10 +672,12 @@ class _Axis(NamedTuple):
     """One loop as a coordinate of the events inside it."""
 
     name: str
+
     # The constraints that keep the coordinate inside the loop's bounds.
     constraints: tuple[str, ...]
-    # The term that orders the loop's iterations, and the constraints that define it where it is a name of
-    # its own.
+
+    # The term that orders the loop's iterations, and the constraints that
+    # define it where it is a name of its own.
     order: str
     order_conditions: tuple[str, ...]
 
@@ -624,6 +690,7 @@ class _Frame:
     active: Mapping[Symbol, Affine]
     coordinates: tuple[str, ...] = ()
     conditions: tuple[str, ...] = ()
+
     # The constraints of the loops alone.
     extent: tuple[str, ...] = ()
     order: tuple[str, ...] = ()
@@ -631,11 +698,17 @@ class _Frame:
     facts: tuple[_Fact, ...] = ()
 
     def at(self, *position: str) -> _Frame:
-        """The frame of what stands at the position inside this one, in execution order."""
+        """
+        The frame of what stands at the position inside this one, in execution
+        order.
+        """
         return replace(self, order=(*self.order, *position))
 
     def where(self, predicate: str | None) -> _Frame:
-        """The frame of a branch that the predicate selects; one that is not known selects everything."""
+        """
+        The frame of a branch that the predicate selects; one that is not known
+        selects everything.
+        """
         return (
             self
             if predicate is None
@@ -647,7 +720,10 @@ class _Frame:
         return replace(self, facts=(*self.facts, *facts)) if facts else self
 
     def inside(self, iterator: Symbol, axis: _Axis) -> _Frame:
-        """The frame of the body of a loop with the iterator, whose coordinate is the axis."""
+        """
+        The frame of the body of a loop with the iterator, whose coordinate is
+        the axis.
+        """
         return _Frame(
             {**self.active, iterator: Affine.variable(axis.name)},
             (*self.coordinates, axis.name),
@@ -665,7 +741,10 @@ class _Frame:
         writes: tuple[ArrayAccess, ...],
         scalars: _Scalars,
     ) -> _Event:
-        """The event of a statement in this frame, with what is known of the scalars before it."""
+        """
+        The event of a statement in this frame, with what is known of the
+        scalars before it.
+        """
         return _Event(
             origin,
             self,
@@ -678,12 +757,17 @@ class _Frame:
 
 @dataclass
 class _Scalars:
-    """What is known of the scalars before a statement of one parallel iteration."""
+    """
+    What is known of the scalars before a statement of one parallel iteration.
+    """
 
     # The integers that are affine in the parameters and the axes.
     values: dict[Symbol, Affine]
-    # The expressions that scalars stand for, with the definitions before them substituted.
+
+    # The expressions that scalars stand for, with the definitions before them
+    # substituted.
     definitions: dict[Symbol, Expr]
+
     # The scalars that have a value on every path to the statement.
     available: set[Symbol]
 
@@ -693,7 +777,9 @@ class _Scalars:
         )
 
     def drop_readers(self, symbols: AbstractSet[Symbol]) -> None:
-        """Forget the definitions that read one of the symbols, which has changed."""
+        """
+        Forget the definitions that read one of the symbols, which has changed.
+        """
         for key in [
             k
             for k, expr in self.definitions.items()
@@ -702,14 +788,18 @@ class _Scalars:
             self.definitions.pop(key, None)
 
     def forget(self, symbols: AbstractSet[Symbol]) -> None:
-        """Forget the values of the symbols and what reads them: a branch or a loop may have changed them."""
+        """
+        Forget the values of the symbols and what reads them: a branch or a loop
+        may have changed them.
+        """
         for symbol in symbols:
             self.values.pop(symbol, None)
             self.definitions.pop(symbol, None)
         self.drop_readers(symbols)
 
     def entering(self, loop: Loop) -> _Scalars:
-        """What is known in every iteration of the loop's body.
+        """
+        What is known in every iteration of the loop's body.
 
         Scalar recurrences are serial within one parallel iteration, but their
         values cannot be modeled as one affine substitution reused for every
@@ -739,8 +829,10 @@ class _Access(NamedTuple):
     event: int
     kind: str
     symbol: Symbol
+
     # The subscripts with the scalar definitions before the event substituted.
     subscripts: tuple[Expr, ...]
+
     # Their affine values; None where there is none.
     values: tuple[Affine | None, ...]
     active: Mapping[Symbol, Affine]
@@ -756,7 +848,10 @@ def _array_reads(expressions: Iterable[Expr]) -> tuple[ArrayAccess, ...]:
 
 
 def _may_trap(node: Expr) -> bool:
-    """A division or remainder whose divisor may be 0, or -1 under the most negative dividend."""
+    """
+    A division or remainder whose divisor may be 0, or -1 under the most
+    negative dividend.
+    """
     if isinstance(node, Binary) and node.operator == "/":
         divisor = node.right
     elif isinstance(node, IntrinsicCall) and node.name.lower() in {
@@ -775,7 +870,10 @@ def _may_trap(node: Expr) -> bool:
 
 
 def _fixed(expression: Expr, start_values: AbstractSet[Symbol]) -> bool:
-    """Built from nothing but total integer operations on values the region starts with."""
+    """
+    Built from nothing but total integer operations on values the region starts
+    with.
+    """
     nodes = tuple(walk_expr(expression))
     if any(isinstance(node, (ArrayAccess, Size)) for node in nodes):
         return False
@@ -789,16 +887,20 @@ def _fixed(expression: Expr, start_values: AbstractSet[Symbol]) -> bool:
 
 # The relations of an affine predicate, by the operators that state them.
 _RELATIONS = {"==": "=", "/=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
+
 # The words of ISL for the logical operators of Fortran.
 _CONNECTIVES = {".and.": "and", ".or.": "or"}
+
 # The relation with its operands swapped, and the one that holds where it fails.
 _REVERSED = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
 _NEGATED = {"=": "!=", "!=": "=", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
 
 
 class _EventModel:
-    """The statements of one parallel iteration of a region as events: each with the loops and branches
-    around it, the arrays it reads and writes, and what is known of the scalars before it.
+    """
+    The statements of one parallel iteration of a region as events: each with
+    the loops and branches around it, the arrays it reads and writes, and what
+    is known of the scalars before it.
 
     Building it names every axis and every parameter that the relations of the
     region are stated in, and notes where the model is wider than the source.
@@ -809,12 +911,17 @@ class _EventModel:
     ) -> None:
         self.region_id, self.scope, self.defined = region_id, scope, defined
         self.events: list[_Event] = []
+
         # The symbols that the region takes from outside.
         self.captured: set[Symbol] = set()
         self.parameters: set[str] = set()
-        # Whether a bound, a stride, a predicate or a subscript is modeled wider than it is.
+
+        # Whether a bound, a stride, a predicate or a subscript is modeled wider
+        # than it is.
         self.conservative = False
-        # The names of the subscripts that are one unknown value while the region runs.
+
+        # The names of the subscripts that are one unknown value while the
+        # region runs.
         self.unknown: dict[Expr, str] = {}
         self._axes = 0
 
@@ -860,7 +967,9 @@ class _EventModel:
         values: Mapping[Symbol, Affine],
         active: Mapping[Symbol, Affine],
     ) -> str | None:
-        """Exact integer predicates constrain the events in each branch; None where the predicate is not one.
+        """
+        Exact integer predicates constrain the events in each branch; None where
+        the predicate is not one.
 
         Array/real/unknown predicates retain the enclosing domain. Predicate
         reads themselves are always evaluated in that enclosing domain.
@@ -914,7 +1023,8 @@ class _EventModel:
         active: Mapping[Symbol, Affine],
         is_mapped: bool,
     ) -> _Axis:
-        """Name the next axis and state the loop's bounds on it.
+        """
+        Name the next axis and state the loop's bounds on it.
 
         A bound of a parallel loop that is not affine is a parameter: it is
         evaluated once, before the region. So is one of a loop inside an
@@ -982,6 +1092,7 @@ class _EventModel:
                     f"((({step}) > 0 and {order_axis} = {axis}) or (({step}) < 0 and {order_axis} = -{axis}))",
                 ),
             )
+
         # An unknown sequential stride/bound only widens this thread's domain.
         # Across-thread order is determined by the mapped prefix before it.
         return _Axis(axis, tuple(axes), axis, ())
@@ -989,7 +1100,10 @@ class _EventModel:
     def prefix(
         self, environment: Mapping[Symbol, Affine]
     ) -> tuple[_Frame, set[Symbol]]:
-        """The frame of one parallel iteration, and the loop variables that have their values in it."""
+        """
+        The frame of one parallel iteration, and the loop variables that have
+        their values in it.
+        """
         frame = _Frame({})
         for item in self.scope.loops:
             self.captured.update(effects.header_reads(item))
@@ -1001,7 +1115,10 @@ class _EventModel:
     def visit(
         self, block: Block, scalars: _Scalars, frame: _Frame
     ) -> set[Symbol]:
-        """Add the events of the block's statements; return the scalars that have a value after it."""
+        """
+        Add the events of the block's statements; return the scalars that have a
+        value after it.
+        """
         scalars = scalars.copy()
         for index, statement in enumerate(block.statements):
             here = frame.at(str(index))
@@ -1087,6 +1204,7 @@ class _EventModel:
             ),
         )
         scalars.available.update(then_available & else_available)
+
         # Branch-local values cannot be substituted after the join.
         scalars.forget(
             block_writes(statement.then_body)
@@ -1096,11 +1214,14 @@ class _EventModel:
     def facts(
         self, condition: Expr, holds: bool, scalars: _Scalars, frame: _Frame
     ) -> list[_Fact]:
-        """What the condition says of elements of integer arrays where it ``holds``, or where it does not.
+        """
+        What the condition says of elements of integer arrays where it
+        ``holds``, or where it does not.
 
         A comparison of an element with an integer constant bounds the element's
         value. Where a conjunction holds, each of its terms does; where a
-        disjunction fails, each of its terms fails. Other conditions say nothing.
+        disjunction fails, each of its terms fails. Other conditions say
+        nothing.
         """
         if isinstance(condition, Unary) and condition.operator == ".not.":
             return self.facts(condition.operand, not holds, scalars, frame)
@@ -1169,13 +1290,17 @@ class _EventModel:
             scalars.entering(statement),
             frame.at("1").inside(statement.iterator, axis),
         )
-        # A zero-trip body cannot define a scalar. Its iterator is still
-        # assigned the initial value, but its final affine value is unknown.
+
+        # A zero-trip body cannot define a scalar.
+        # Its iterator is still assigned the initial value, but its final affine
+        # value is unknown.
         scalars.available.add(statement.iterator)
         scalars.forget(block_writes(statement.body) | {statement.iterator})
 
     def accesses(self, start_values: AbstractSet[Symbol]) -> list[_Access]:
-        """Every access of every event, with the affine value of each subscript where it has one.
+        """
+        Every access of every event, with the affine value of each subscript
+        where it has one.
 
         A subscript that is not affine but does not change while the region
         runs is one unknown value: accesses through the same expression meet,
@@ -1206,8 +1331,10 @@ class _EventModel:
                             values, resolved, strict=True
                         )
                     )
+
                     # A later injectivity certificate may use affine operands of
-                    # this otherwise nonlinear expression. Collect their parameters
+                    # this otherwise nonlinear expression.
+                    # Collect their parameters
                     # before constructing any ISL spaces.
                     for expression in resolved:
                         for node in walk_expr(expression):
@@ -1231,10 +1358,14 @@ class _EventModel:
 
 @dataclass(frozen=True)
 class _Space:
-    """How the sets and maps of a model are written for ISL: its parameters and the domains of its events."""
+    """
+    How the sets and maps of a model are written for ISL: its parameters and the
+    domains of its events.
+    """
 
     # The declaration of the parameters that opens every set and map.
     prefix: str
+
     # That the extents of arrays are not negative.
     sizes: tuple[str, ...]
     events: tuple[_Event, ...]
@@ -1264,7 +1395,10 @@ class _Space:
         )
 
     def points(self, index: int, constraint: str) -> isl.Set:
-        """The points in the coordinates of the event at ``index`` that satisfy the constraint."""
+        """
+        The points in the coordinates of the event at ``index`` that satisfy the
+        constraint.
+        """
         coordinates = ",".join(self.events[index].frame.coordinates)
         return isl.Set.read_from_str(
             isl.DEFAULT_CONTEXT,
@@ -1272,7 +1406,10 @@ class _Space:
         )
 
     def runs(self, index: int) -> isl.Set:
-        """The instances of an event that the loops around it run, whatever the branches it is in decide."""
+        """
+        The instances of an event that the loops around it run, whatever the
+        branches it is in decide.
+        """
         constraint = (
             " and ".join((*self.events[index].frame.extent, *self.sizes))
             or "true"
@@ -1291,8 +1428,10 @@ class _Space:
 def _injective_squares(
     accesses: Sequence[_Access], space: _Space
 ) -> dict[tuple[Symbol, int], dict[int, str]]:
-    """The dimensions of arrays that every access addresses through the same square, where the square tells
-    its operand: per array and dimension, the axis that stands for the subscript in each event.
+    """
+    The dimensions of arrays that every access addresses through the same
+    square, where the square tells its operand: per array and dimension, the
+    axis that stands for the subscript in each event.
 
     An identical square of an affine expression is injective on a proven
     single-sign domain; in that case equality of addresses is exactly equality
@@ -1333,7 +1472,10 @@ def _injective_squares(
 
 
 class _SignedAxis(NamedTuple):
-    """The one axis that an operand follows in an event, and the signs it keeps there."""
+    """
+    The one axis that an operand follows in an event, and the signs it keeps
+    there.
+    """
 
     name: str
     nonnegative: bool
@@ -1343,7 +1485,10 @@ class _SignedAxis(NamedTuple):
 def _signed_axis(
     operand: Expr, access: _Access, space: _Space
 ) -> _SignedAxis | None:
-    """The axis that the operand follows in the access's event, if it is affine in exactly one."""
+    """
+    The axis that the operand follows in the access's event, if it is affine in
+    exactly one.
+    """
     event = space.events[access.event]
     value = affine_expression(operand, event.environment, access.active)
     if value is None:
@@ -1366,7 +1511,8 @@ def _certified_tuples(
     events: Sequence[_Event],
     injective: AbstractSet[str],
 ) -> dict[Symbol, list[tuple[Expr, ...]]]:
-    """The subscript tuples of the arrays whose accesses the caller's check covers.
+    """
+    The subscript tuples of the arrays whose accesses the caller's check covers.
 
     A caller may check, before the region runs, that the subscript tuples an
     array is written through address a different element in every iteration,
@@ -1411,8 +1557,9 @@ def _certified_tuples(
     return certified
 
 
-# An array whose element a branch knows the value of, and how far its subscripts are from those of the
-# accessed array's element: the same for every access, whatever the iteration.
+# An array whose element a branch knows the value of, and how far its subscripts
+# are from those of the accessed array's element: the same for every access,
+# whatever the iteration.
 _Known = tuple[Symbol, tuple[Affine, ...]]
 
 
@@ -1421,8 +1568,9 @@ def _known_values(
     events: Sequence[_Event],
     certified: AbstractSet[Symbol],
 ) -> dict[Symbol, tuple[_Known, ...]]:
-    """Per array, the integer arrays that some branch knows the value of at an element that the array is
-    accessed at, and that the region does not write.
+    """
+    Per array, the integer arrays that some branch knows the value of at an
+    element that the array is accessed at, and that the region does not write.
 
     Such a value is one coordinate more of the array's elements: an access
     in a branch that knows it is to an element with that value, another to
@@ -1453,8 +1601,11 @@ def _known_values(
 def _facts_of(
     access: _Access, events: Sequence[_Event]
 ) -> list[tuple[_Fact, tuple[Affine, ...]]]:
-    """The facts of the access's event about an element of another array of the access's rank, each with the
-    offset of that element's subscripts from the access's, where no loop changes it."""
+    """
+    The facts of the access's event about an element of another array of the
+    access's rank, each with the offset of that element's subscripts from the
+    access's, where no loop changes it.
+    """
     values = access.values
     if any(value is None for value in values):
         return []
@@ -1480,11 +1631,15 @@ def _facts_of(
 
 
 class _Accessed(NamedTuple):
-    """The elements that the events read or write, and whether some address stands for more than its element."""
+    """
+    The elements that the events read or write, and whether some address stands
+    for more than its element.
+    """
 
     relation: isl.UnionMap
-    # The parts of the relation of the accesses whose every subscript the model knows; None where that is every
-    # access.
+
+    # The parts of the relation of the accesses whose every subscript the model
+    # knows; None where that is every access.
     exact: tuple[str, ...] | None
     wider: bool
 
@@ -1497,7 +1652,8 @@ def _access_relation(
     certified: Mapping[Symbol, Sequence[tuple[Expr, ...]]],
     known: Mapping[Symbol, tuple[_Known, ...]],
 ) -> _Accessed:
-    """The elements that the events read or write.
+    """
+    The elements that the events read or write.
 
     Non-affine coordinates are conservatively unconstrained. An array of
     ``known`` has a coordinate more per array it names, the value of that
@@ -1511,7 +1667,8 @@ def _access_relation(
         event, symbol = space.events[access.event], access.symbol
         unknown = False
         if symbol in certified:
-            # The coordinates and the tuple stand for the element; they are not its physical position.
+            # The coordinates and the tuple stand for the element; they are not
+            # its physical position.
             conservative = True
             outputs = [
                 *event.frame.coordinates,
@@ -1567,7 +1724,10 @@ def _access_relation(
 
 
 def _schedule(space: _Space) -> isl.UnionMap:
-    """When each instance of each event runs, as a point of one time that orders them all."""
+    """
+    When each instance of each event runs, as a point of one time that orders
+    them all.
+    """
     width = max((len(event.frame.order) for event in space.events), default=0)
     parts: list[str] = []
     for index, event in enumerate(space.events):
@@ -1581,7 +1741,10 @@ def _schedule(space: _Space) -> isl.UnionMap:
 
 
 def _start_values(environment: Mapping[Symbol, Affine]) -> set[Symbol]:
-    """The integer parameters that still have the values the procedure was called with."""
+    """
+    The integer parameters that still have the values the procedure was called
+    with.
+    """
     return {
         symbol
         for symbol in environment
@@ -1672,8 +1835,9 @@ def _region_model(
 
 
 def _region_under_condition(model: _AffineRegionModel) -> ParallelRegion:
-    """The model's region where its iterations are independent, else where they are under a condition on its
-    starting values.
+    """
+    The model's region where its iterations are independent, else where they are
+    under a condition on its starting values.
 
     The condition allows no parameter values for which a conflict pairs two
     iterations, and that is all that restricting the model to those values
@@ -1697,7 +1861,9 @@ def _region_under_condition(model: _AffineRegionModel) -> ParallelRegion:
 def _interchanged(
     loops: Sequence[Loop], body: Block, outer: Sequence[int]
 ) -> Loop | None:
-    """The nest with the loops at ``outer`` around the others, each group in its order, where it is the same nest.
+    """
+    The nest with the loops at ``outer`` around the others, each group in its
+    order, where it is the same nest.
 
     The loops of a mapped prefix are perfectly nested and none of their
     headers reads what the nest computes, so the nest runs the same iterations
@@ -1730,8 +1896,10 @@ def prove_region(
     injective: AbstractSet[str] = frozenset(),
     promises: Mapping[int, IndependentLoop] = NO_PROMISES,
 ) -> ParallelRegion:
-    """The region when its iterations are independent, if need be under a condition on its starting values;
-    where they are not, ParallelizationError with the evidence. The nest has passed semantic validation.
+    """
+    The region when its iterations are independent, if need be under a condition
+    on its starting values; where they are not, ParallelizationError with the
+    evidence. The nest has passed semantic validation.
 
     Its parallel iterations are those of the loops of the nest's perfect
     prefix. Where they are not independent, those of some of the loops may
@@ -1765,7 +1933,9 @@ def prove_region(
     live = effects.upward_reads(later)
 
     def modelled(nest: Loop, depth: int) -> _AffineRegionModel:
-        """The model of the nest with its first ``depth`` loops as the region's."""
+        """
+        The model of the nest with its first ``depth`` loops as the region's.
+        """
         return _region_model(
             region_id,
             nest,
@@ -1799,7 +1969,9 @@ def _promise(
     model: _AffineRegionModel,
     promises: Mapping[int, IndependentLoop],
 ) -> IndependentLoop | None:
-    """The promise of independent iterations of the nest's loop, where it covers what the model holds.
+    """
+    The promise of independent iterations of the nest's loop, where it covers
+    what the model holds.
 
     It covers the statements of the loop, and those of the pure procedures
     that they call, which the frontend inlines and which hold no OpenMP
@@ -1826,14 +1998,17 @@ def _promise(
     )
 
 
-# A call that the frontend inlined, as the location of the statements it brought keeps it: the caller, the path
-# and line of the call, and the callee.
+# A call that the frontend inlined, as the location of the statements it brought
+# keeps it: the caller, the path and line of the call, and the callee.
 _INLINED_CALL = re.compile(r" at (?P<path>.+):(?P<line>\d+) -> ")
 
 
 def _line_in(location: SourceLocation, path: str) -> int:
-    """The line of the source at ``path`` that a statement stands for: its own, or that of the outermost call
-    through which it was inlined; 0 where that is in another source."""
+    """
+    The line of the source at ``path`` that a statement stands for: its own, or
+    that of the outermost call through which it was inlined; 0 where that is in
+    another source.
+    """
     if not location.call_stack:
         return location.line if location.path == path else 0
     call = _INLINED_CALL.search(location.call_stack[0])
@@ -1845,7 +2020,10 @@ def _line_in(location: SourceLocation, path: str) -> int:
 
 
 def _resting_on_promise(region: ParallelRegion, loop: Loop) -> ParallelRegion:
-    """The region, whose report says that its independence rests on the promise of the loop's directive."""
+    """
+    The region, whose report says that its independence rests on the promise of
+    the loop's directive.
+    """
     return replace(
         region, report=replace(region.report, promised_by=str(loop.location))
     )
@@ -1856,15 +2034,20 @@ def _fewer_loops(
     model: _AffineRegionModel,
     modelled: Callable[[Loop, int], _AffineRegionModel],
 ) -> ParallelRegion | None:
-    """The region of the loops of the prefix that are independent with the others inside them, where there is
-    one; ``model`` is that of the whole prefix, which failed, and ``modelled`` gives the model of a nest with
-    its first loops as the region's."""
+    """
+    The region of the loops of the prefix that are independent with the others
+    inside them, where there is one; ``model`` is that of the whole prefix,
+    which failed, and ``modelled`` gives the model of a nest with its first
+    loops as the region's.
+    """
     loops, body = effects.mapped_prefix(loop)
     if len(loops) == 1:
         # The one loop alone is the whole prefix.
         return None
-    # A loop outside the others pairs the same instances as the prefix does, in another order: its iterations are
-    # independent where no two instances that conflict differ along its axis.
+
+    # A loop outside the others pairs the same instances as the prefix does, in
+    # another order: its iterations are independent where no two instances that
+    # conflict differ along its axis.
     free = [
         index
         for index in range(len(loops))
@@ -1873,8 +2056,10 @@ def _fewer_loops(
     ]
     if not free or (free[0] and len(free) < len(loops) - 1):
         return None
-    # Loops that are each independent with the others inside are independent together: no two
-    # iterations that depend on each other differ in any of them.
+
+    # Loops that are each independent with the others inside are independent
+    # together: no two iterations that depend on each other differ in any of
+    # them.
     nest = (
         loop
         if free == list(range(len(free)))
@@ -1891,8 +2076,11 @@ def _fewer_loops(
 def _promised_loops(
     loop: Loop, depth: int, modelled: Callable[[Loop, int], _AffineRegionModel]
 ) -> ParallelRegion | None:
-    """The region of the first ``depth`` loops, those a promise covers, with the loops inside them in each of
-    their iterations, where the model or the promise answers for its independence."""
+    """
+    The region of the first ``depth`` loops, those a promise covers, with the
+    loops inside them in each of their iterations, where the model or the
+    promise answers for its independence.
+    """
     model = modelled(loop, depth)
     try:
         return model.require_unconditional()
@@ -1905,8 +2093,11 @@ def _promised_loops(
 
 
 def _cuts(count: int, joined: Iterable[tuple[int, int]]) -> set[int]:
-    """The places between ``count`` statements where a loop may be cut, ``k`` before the statement ``k``, when
-    each pair ``(first, last)`` of ``joined`` must stay in one part."""
+    """
+    The places between ``count`` statements where a loop may be cut, ``k``
+    before the statement ``k``, when each pair ``(first, last)`` of ``joined``
+    must stay in one part.
+    """
     cuts = set(range(1, count))
     for first, last in joined:
         cuts.difference_update(range(first + 1, last + 1))
@@ -1931,7 +2122,8 @@ def _scalar_parts(
     cuts: set[int],
     outside: AbstractSet[Symbol],
 ) -> set[int]:
-    """The cuts that leave every scalar's values in the part that gives them.
+    """
+    The cuts that leave every scalar's values in the part that gives them.
 
     A scalar that one part assigns and another reads before assigning it
     would hand a value from one to the other; so would one that two parts
@@ -1986,7 +2178,9 @@ def distribution(
     *,
     injective: AbstractSet[str] = frozenset(),
 ) -> tuple[Loop, ...] | None:
-    """Loops that do in order what the loop does, each the loop with a part of its body; None where there are none.
+    """
+    Loops that do in order what the loop does, each the loop with a part of its
+    body; None where there are none.
 
     The loop runs all of an iteration before the next iteration; the loops
     run all iterations of one part before the next part. What a later part
@@ -2007,7 +2201,10 @@ def distribution(
     models: dict[int, _Places | None] = {}
 
     def model_of(nest: Loop) -> _Places | None:
-        """The model of the nest and the places of its statements, worked out once for each nest."""
+        """
+        The model of the nest and the places of its statements, worked out once
+        for each nest.
+        """
         if id(nest) not in models:
             models[id(nest)] = _model_and_places(
                 nest, environment, defined, injective
@@ -2024,9 +2221,12 @@ def distribution(
 
 
 class _Places(NamedTuple):
-    """The model of a loop that runs its iterations in parallel, without what follows it, and per statement in
-    its body the index of the statement of the body it stands in and, inside a loop of the body, of the statement
-    of that loop's body."""
+    """
+    The model of a loop that runs its iterations in parallel, without what
+    follows it, and per statement in
+    its body the index of the statement of the body it stands in and, inside a
+    loop of the body, of the statement of that loop's body.
+    """
 
     model: _AffineRegionModel
     places: dict[int, tuple[int, int | None]]
@@ -2038,7 +2238,10 @@ def _model_and_places(
     defined: AbstractSet[Symbol],
     injective: AbstractSet[str],
 ) -> _Places | None:
-    """The model of the loop and the places of the statements of its body; None where there is no model."""
+    """
+    The model of the loop and the places of the statements of its body; None
+    where there is no model.
+    """
     if not loop.body.statements or block_writes(
         loop.body
     ) & effects.header_values(loop):
@@ -2069,8 +2272,11 @@ def _model_and_places(
 def _conflicting(
     model: _AffineRegionModel,
 ) -> Iterator[tuple[_Event, _Event, bool]]:
-    """Each pair of statements of the model with an instance that conflicts with a later instance of the other:
-    the earlier and the later, and whether two such instances are in one iteration of the loop."""
+    """
+    Each pair of statements of the model with an instance that conflicts with a
+    later instance of the other: the earlier and the later, and whether two such
+    instances are in one iteration of the loop.
+    """
     for _kind, relation in model.conflicts:
         for piece in _pieces(relation):
             source = model.events[_event_index(piece, isl.dim_type.in_)]
@@ -2111,7 +2317,10 @@ def _parts(
 def _distributed_inner(
     loop: Loop, later: Block, model_of: Callable[[Loop], _Places | None]
 ) -> Block | None:
-    """The loop's body with each loop of it split in one iteration of the loop; None where none is."""
+    """
+    The loop's body with each loop of it split in one iteration of the loop;
+    None where none is.
+    """
     statements = loop.body.statements
     splittable = [
         index
@@ -2150,8 +2359,10 @@ def _distributed_inner(
             rewritten.append(statement)
             continue
         inner = statement.body.statements
-        # What reads a scalar of this loop after it: the other statements of the body, its next iteration among
-        # them, the header, and what follows the loop.
+
+        # What reads a scalar of this loop after it: the other statements of the
+        # body, its next iteration among them, the header, and what follows the
+        # loop.
         others = Block(
             tuple(
                 item

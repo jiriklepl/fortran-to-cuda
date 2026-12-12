@@ -1,4 +1,6 @@
-"""Generated modules share the public runtime, retaining original coordinates."""
+"""
+Generated modules share the public runtime, retaining original coordinates.
+"""
 
 from __future__ import annotations
 
@@ -191,8 +193,10 @@ def generated(tmp_path_factory):
             ).read_text()
         )
         output = directory / name
+
         # This fixture must retain a protected native pass followed by a GPU
-        # pass. Fusion can legally merge guarded_value's two loops into one
+        # pass.
+        # Fusion can legally merge guarded_value's two loops into one
         # native worker, which would stop exercising the mixed continuation.
         optimization = ["--opt-level", "0"] if name == "guarded_value" else []
         report = json.loads(
@@ -371,6 +375,7 @@ def generated(tmp_path_factory):
                 for s in shared["scalar_parameters"]
             ],
         ]
+
     # Native references are compiled from the original source, not generated IR.
     reference = directory / "reference.f90"
     reference.write_text("""subroutine reference_host(a,value,nx,ny,nz) bind(C)
@@ -646,6 +651,7 @@ scope.close()
 assert list(b)==[3*i-2 for i in range(16)]
 assert list(out)==[4*i-2 for i in range(16)]
 """)
+
     # A fresh process prevents a CUDA device initialized by other tests from
     # surviving the visibility change.
     _run(
@@ -659,8 +665,10 @@ assert list(out)==[4*i-2 for i in range(16)]
 def test_guarded_reference_abi_never_reads_protected_bound(generated):
     directory, _, reports, _ = generated
     entry = reports["guarded"]["scoped"]["entry"]
-    # A child contains any SIGSEGV to this test process. The inaccessible bound
-    # proves non-evaluation, rather than relying on a convenient sentinel value.
+
+    # A child contains any SIGSEGV to this test process.
+    # The inaccessible bound proves non-evaluation, rather than relying on a
+    # convenient sentinel value.
     script = directory / "protected.py"
     script.write_text(f"""import ctypes as c
 from compiler.tests.test_scoped_runtime import Scope
@@ -718,9 +726,11 @@ def test_active_worker_keeps_conditional_scalar_protected(
     assert public["region_execution"][0]["native_footprints"] == (
         "whole-resource" if entry == "guarded_index" else "physical-sections"
     )
+
     # The first mapped domain is active, unlike the zero-trip bound test above.
-    # A value ABI would fault even though its original IF is false. The second
-    # worker proves that protecting this input does not disable the whole entry.
+    # A value ABI would fault even though its original IF is false.
+    # The second worker proves that protecting this input does not disable the
+    # whole entry.
     scalar_type = "c_double" if entry == "guarded_value" else "c_int"
     script = directory / f"protected-{entry}-{mode}.py"
     script.write_text(f"""import ctypes as c

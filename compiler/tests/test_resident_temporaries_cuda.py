@@ -1,4 +1,7 @@
-"""Lent storage at run time: the same results as the native build, and no device allocation per call."""
+"""
+Lent storage at run time: the same results as the native build, and no device
+allocation per call.
+"""
 
 import os
 import subprocess
@@ -96,15 +99,18 @@ def test_a_temporary_keeps_its_device_storage_from_call_to_call(tmp_path):
     many, long = run("smoother", 12, FORT_RUNTIME_TRACE="1")
     assert few == run("smoother-native", 3)[0]
     assert many == run("smoother-native", 12)[0]
-    # The device storage is made once, and no call waits for the queue to give it back.
+
+    # The device storage is made once, and no call waits for the queue to give
+    # it back.
     assert events(short, "allocate") == events(long, "allocate") > 0
     assert events(long, "retire") == 0
     assert events(long, "launch") + events(long, "graph_kernel") == 2 * 12
 
 
 def test_host_code_may_write_a_lent_temporary_before_any_entry_does(tmp_path):
-    # Host code that may read and change the array anywhere reads nothing of storage no value of which was
-    # defined yet: it runs, and the results are the native build's.
+    # Host code that may read and change the array anywhere reads nothing of
+    # storage no value of which was defined yet: it runs, and the results are
+    # the native build's.
     nvcc, host, fortran, architecture = cuda_toolchain()
     module, source = tmp_path / "smooth.f90", tmp_path / "smoother.f90"
     module.write_text(

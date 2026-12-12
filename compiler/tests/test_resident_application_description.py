@@ -1,4 +1,7 @@
-"""An application described in TOML: its edits, the checks of a description, and the examples under benchmarks/."""
+"""
+An application described in TOML: its edits, the checks of a description, and
+the examples under benchmarks/.
+"""
 
 import hashlib
 import json
@@ -102,6 +105,7 @@ def test_an_edit_can_add_a_procedure_before_another_or_at_the_end_of_a_module():
     assert text.index("subroutine third") < text.index("subroutine second(a)")
     text = edited(module_end="m", action="before", text="\n  ! last\n")
     assert text.endswith("  end subroutine second\n\n  ! last\nend module m\n")
+
     # Right before END MODULE, after the blank lines before it.
     spaced = apply_edit(
         SOURCE.replace("\nend module m", "\n\n\nend module m"),
@@ -113,7 +117,8 @@ def test_an_edit_can_add_a_procedure_before_another_or_at_the_end_of_a_module():
 
 
 def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_and_indented_like_it():
-    # Before the first line of the place, also where the place starts inside that line.
+    # Before the first line of the place, also where the place starts inside
+    # that line.
     text = edited(
         procedure="first", at="a + 1", action="before", lines=("!$fort enter",)
     )
@@ -121,6 +126,7 @@ def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_an
         "    call helper(a)\n    !$fort enter\n    a = a + 1\n  end subroutine first"
         in text
     )
+
     # After its last line.
     text = edited(
         procedure="first",
@@ -129,12 +135,15 @@ def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_an
         lines=("x = 1", "y = 2"),
     )
     assert "    call helper(a)\n    x = 1\n    y = 2\n    a = a + 1\n" in text
+
     # The END statement of a procedure is a place.
     text = edited(
         procedure_end="first", action="before", lines=("!$fort end stay",)
     )
     assert "    a = a + 1\n  !$fort end stay\n  end subroutine first" in text
-    # A CALL statement is found in a function as in a subroutine, and only in the procedure the edit names.
+
+    # A CALL statement is found in a function as in a subroutine, and only in
+    # the procedure the edit names.
     function = (
         "module m\ncontains\n  function f(a)\n    call helper(a)\n    f = a\n  end function f\n"
         "  subroutine s(a)\n    call helper(a)\n  end subroutine s\nend module m\n"
@@ -161,7 +170,9 @@ def test_what_the_compiler_writes_stands_on_lines_of_its_own_beside_the_place_an
                 lines=("!$fort enter",),
             ),
         )
-    # No line goes into a statement that goes on, after its first line or before its last.
+
+    # No line goes into a statement that goes on, after its first line or before
+    # its last.
     with pytest.raises(ValueError, match="a statement that goes on"):
         apply_edit(
             "a = b + &\n    c\n",
@@ -190,7 +201,9 @@ def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
         return load(tmp_path / "app.toml")
 
     place = '[[edit]]\nfile = "m.f90"\ncall = "helper"\naction = "before"\n'
-    # A stay that an edit opens in a procedure ends with it, unless an edit ends it there.
+
+    # A stay that an edit opens in a procedure ends with it, unless an edit ends
+    # it there.
     opened = edits(
         place + 'procedure = "work"\ndirective = "stay  if(on)"\n'
     ).edits
@@ -215,6 +228,7 @@ def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
     )
     assert not edits(place + 'directive = "enter"\n').clocked
     assert edits(place + 'phase = "loop"\n').clocked
+
     # A piece of code is a file of its own.
     (tmp_path / "piece.f90").write_text("    a = 2 * a\n")
     assert (
@@ -235,13 +249,16 @@ def test_a_description_names_what_the_compiler_writes_at_a_place(tmp_path):
         edits(
             '[[edit]]\nfile = "m.f90"\ncall = "helper"\naction = "replace"\ndirective = "enter"\n'
         )
-    # Without a file, an edit applies to the one source its place is in; a directive goes before its place.
+
+    # Without a file, an edit applies to the one source its place is in; a
+    # directive goes before its place.
     assert [
         (edit.file, edit.action)
         for edit in edits(
             '[[edit]]\ncall = "helper"\ndirective = "enter"\n'
         ).edits
     ] == [("", "before")]
+
     # An edit of an option is one of the main program, whatever its file.
     assert edits(
         '[[edit]]\noption = "timing"\ncall = "helper"\naction = "after"\nreport = "phases"\n'
@@ -257,7 +274,9 @@ def test_an_edit_says_who_gets_it(tmp_path):
         return load(tmp_path / "app.toml")
 
     place = 'call = "helper"\naction = "before"\nchecksum = ["a"]\n'
-    # The GPU build alone, unless the edit lists both builds, by name or by pattern.
+
+    # The GPU build alone, unless the edit lists both builds, by name or by
+    # pattern.
     for builds, both in (
         ("", False),
         ('builds = ["gpu"]\n', False),
@@ -269,7 +288,9 @@ def test_an_edit_says_who_gets_it(tmp_path):
         assert (len(application.patches), len(application.edits)) == (
             (1, 0) if both else (0, 1)
         )
-    # Or the executables that list the option it names: the edits of an option keep their order.
+
+    # Or the executables that list the option it names: the edits of an option
+    # keep their order.
     application = described(
         '[[edit]]\noption = "sums"\n'
         + place
@@ -392,7 +413,8 @@ def test_the_native_build_has_the_options_of_a_release_build_where_the_build_is_
         with pytest.raises(ValueError, match=message):
             described(wrong)
 
-    # A strict build compiles the control like the GPU build; one that is not, as the application's own does.
+    # A strict build compiles the control like the GPU build; one that is not,
+    # as the application's own does.
     assert native_options(build, strict_fp=True) == {}
     assert native_options(
         described('[build]\nfortran_options = ["-O3"]\n'), strict_fp=False
@@ -465,6 +487,7 @@ def test_an_edit_without_a_file_applies_to_the_source_its_place_is_in(tmp_path):
         )
         == tmp_path / "b.f90"
     )
+
     # A place that no source has, or that two have, needs the file named.
     with pytest.raises(ValueError, match="in 0 sources"):
         placed_in(
@@ -514,7 +537,9 @@ def test_a_directive_among_the_edits_of_a_main_program_becomes_code_in_the_resid
         },
         tmp_path,
     )
-    # The native executable keeps the comment; the resident one starts its stay on the device there.
+
+    # The native executable keeps the comment; the resident one starts its stay
+    # on the device there.
     assert "!$fort enter\ncall work\n" in mains["a-native"].read_text()
     assert "!$fort" not in mains["a"].read_text()
     assert "begin_epoch" in mains["a"].read_text()
@@ -601,7 +626,9 @@ def test_a_program_prints_the_time_of_the_phases_that_its_description_names(
     printed = subprocess.run(
         ["./timed"], cwd=tmp_path, check=True, capture_output=True, text=True
     ).stdout.splitlines()
-    # Each phase once, in the order they first began, after everything the program prints itself.
+
+    # Each phase once, in the order they first began, after everything the
+    # program prints itself.
     assert [line.split(":")[0].strip() for line in printed[-3:]] == [
         "Wall clock time for setup",
         "Wall clock time for work",
@@ -643,7 +670,9 @@ def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
         check=True,
     )
     subprocess.run(["./dumping"], cwd=tmp_path, check=True)
-    # Each allocated array as its bytes, beside its storage size, shape and bounds; nothing of the others.
+
+    # Each allocated array as its bytes, beside its storage size, shape and
+    # bounds; nothing of the others.
     assert sorted(path.name for path in tmp_path.glob("fields-*")) == [
         "fields-average.bin",
         "fields-average.shape",
@@ -666,6 +695,7 @@ def test_an_edit_can_list_arrays_to_write_out_whole_where_they_are_allocated(
         "3",
     ]
     assert (tmp_path / "fields-average.bin").stat().st_size == 6 * 8
+
     # An edit says what it inserts in one way.
     (tmp_path / "app.toml").write_text(
         (tmp_path / "app.toml").read_text() + 'directive = "close"\n'
@@ -684,13 +714,16 @@ def test_a_module_that_the_application_build_generates_goes_with_the_calls_of_wh
         "program p\n  use, intrinsic :: iso_fortran_env, only: output_unit\n  print *, 'PrintBuildInfo'\n  call work\n"
         "end program\n"
     )
+
     # An imported procedure is called by the name the USE statement gives it.
     renamed = "program p\nuse BuildInfo, only: show => PrintBuildInfo\ncall show(6)\nend program\n"
     assert (
         without_generated(renamed, ["BuildInfo"], "p.f90")
         == "program p\nend program\n"
     )
-    # Sources that do not use the module, as at a revision from before it, stay as they are.
+
+    # Sources that do not use the module, as at a revision from before it, stay
+    # as they are.
     assert (
         without_generated(
             "program p\ncall work\nend program\n", ["BuildInfo"], "p.f90"
@@ -737,7 +770,9 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
                 '[[edit]]\nfile = "a.f90"\nmodule_end = "m"\naction = "after"\ndirective = "enter"\n'
             )
         )
-    # The procedures of assumed conditions are selected like those that are only named.
+
+    # The procedures of assumed conditions are selected like those that are only
+    # named.
     described = load(
         write(
             '[selection]\nprocedures = ["step", "grid::*"]\ninline = ["halo"]\n'
@@ -763,6 +798,7 @@ def test_a_description_is_checked_where_it_is_read(tmp_path):
         load(write('[build]\ninclude = ["solver:include"]\n'))
     with pytest.raises(ValueError, match="a digest, not a revision"):
         load(write('[inputs.suite]\nsha256 = "0"\nrevision = "0"\n'))
+
     # A list is a list of strings, and what has to be there is.
     for wrong, message in (
         (
@@ -864,7 +900,9 @@ def test_an_archive_input_is_checked_against_its_digest_and_unpacked_without_its
         snapshot(archive, sha256="0" * 64)
     with pytest.raises(ValueError, match="must be the archive"):
         snapshot(tree)
-    # A member that would land outside the directory it is unpacked into is refused.
+
+    # A member that would land outside the directory it is unpacked into is
+    # refused.
     unsafe = tmp_path / "unsafe.tar"
     with tarfile.open(unsafe, "w") as members:
         members.add(tree / "suite-1.0/src/a.f90", arcname="../a.f90")
@@ -917,7 +955,9 @@ end program scale
         variant="default",
         fortran=required_fortran(),
     )
-    # A procedure is also named by its name alone, or after the procedure it stands in.
+
+    # A procedure is also named by its name alone, or after the procedure it
+    # stands in.
     for number, name in enumerate(("twice", "scale::twice")):
         prepared = prepare(
             load(describe(name)),
@@ -935,6 +975,7 @@ end program scale
             variant="default",
             fortran=required_fortran(),
         )
+
     # The driver reports a compiler error in one line.
     with pytest.raises(SystemExit):
         main(
@@ -951,6 +992,7 @@ end program scale
         capsys.readouterr().err
         == "error: Resident procedure is unavailable: $program::scale::thrice\n"
     )
+
     # It compares a preparation with an earlier one where asked to.
     main(
         [
@@ -1002,7 +1044,9 @@ def test_a_name_stands_for_the_qualified_names_of_its_procedure():
         "*::Stress",
         "*::stress::face",
     )
-    # A name that begins with a module, a pattern or what stands for no module is taken as it is.
+
+    # A name that begins with a module, a pattern or what stands for no module
+    # is taken as it is.
     for name in (
         "walls::stress",
         "walls::*",
@@ -1011,6 +1055,7 @@ def test_a_name_stands_for_the_qualified_names_of_its_procedure():
         "$program::box::report",
     ):
         assert qualified(name) == name
+
     # The main program itself, and a procedure that only the main program holds.
     assert (qualified("box"), qualified("report")) == (
         "$program::box",
@@ -1083,15 +1128,21 @@ def test_a_compiler_is_a_path_or_a_name_looked_up_on_path_as_a_shell_would(
     (tools / "wrapper").symlink_to(tools / "cxx")
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.chdir(work)
-    # A bare name is found on PATH, even where the working directory has a file of that name.
+
+    # A bare name is found on PATH, even where the working directory has a file
+    # of that name.
     assert compiler_path("cxx") == tools / "cxx"
+
     # A name with a directory is a path, relative to the working directory.
     assert compiler_path("bin/cxx") == Path.cwd() / "bin/cxx"
     assert compiler_path("./cxx") == Path.cwd() / "cxx"
-    # A symbolic link stays the name it is called by, as a wrapper such as ccache needs.
+
+    # A symbolic link stays the name it is called by, as a wrapper such as
+    # ccache needs.
     assert compiler_path("wrapper") == tools / "wrapper"
     with pytest.raises(FileNotFoundError, match="No such compiler: missing"):
         compiler_path("missing")
+
     # CMake, which runs in the build directory, is given each compiler's path.
     commands = []
     monkeypatch.setattr(
@@ -1218,7 +1269,9 @@ def test_an_input_is_a_checkout_of_its_revision_or_of_a_descendant(tmp_path):
 )
 def test_every_example_description_reads(description):
     application = load(description)
-    # The program is one of the sources, by its name or by a pattern of its directory.
+
+    # The program is one of the sources, by its name or by a pattern of its
+    # directory.
     assert application.program in application.sources or any(
         fnmatchcase(application.program, pattern)
         for pattern in application.sources
@@ -1242,7 +1295,9 @@ def test_a_pattern_of_sources_stands_for_the_files_that_are_there(tmp_path):
         'exclude = ["src/*-inc.f90", "src/*mpi*"]\n[variants.default]\ndefines = []\n'
     )
     application = load(tmp_path / "app.toml")
-    # In the order of their names, without what is excluded; a file listed by name stays where its name is.
+
+    # In the order of their names, without what is excluded; a file listed by
+    # name stays where its name is.
     assert [path.name for path in _sources(application, {})] == [
         "main.f90",
         "flow.f90",
@@ -1266,7 +1321,9 @@ def test_the_driver_refuses_to_build_inside_the_directory_of_the_description(
     tmp_path, capsys
 ):
     shutil.copytree(ROOT / "benchmarks/cdu", tmp_path / "cdu")
-    # The build copies that directory into its own. Refused before anything is prepared.
+
+    # The build copies that directory into its own.
+    # Refused before anything is prepared.
     with pytest.raises(SystemExit):
         main(
             [
@@ -1312,7 +1369,9 @@ def test_the_kernel_example_prepares_its_entries_and_keeps_the_fields_on_the_dev
         for row in prepared["sources"]
         if (row["original"] or "").endswith("main.f90")
     )
-    # The edits' directives became the domain's calls around the warm-up and the timed loop.
+
+    # The edits' directives became the domain's calls around the warm-up and the
+    # timed loop.
     text = main.read_text().lower()
     assert "begin_epoch" in text
     assert "end_epoch" in text

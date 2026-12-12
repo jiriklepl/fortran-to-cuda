@@ -1,4 +1,6 @@
-"""Replace calls to a small procedure by its statements, so that its loop nests join the caller's.
+"""
+Replace calls to a small procedure by its statements, so that its loop nests
+join the caller's.
 
 A procedure that is called several times in a row with different arrays, such
 as a halo update per field, gives one group of entries per call. Its nests
@@ -104,6 +106,7 @@ from .specialize import Conditions, Folder, visible_constants
 
 _NO_CONSTANTS: Mapping[str, int] = MappingProxyType({})
 _NO_INTEGERS: Mapping[str, str] = MappingProxyType({})
+
 # A name in the bounds of an array: a variable, an inquiry or a named constant.
 _BOUND_NAME = re.compile(r"(?i)(?<![\w%.])[a-z]\w*")
 
@@ -132,7 +135,10 @@ InlineRecord = KeptCall | InlinedCall
 
 
 class _Callee:
-    """What a procedure looks like to a caller that takes its statements; ``reason`` says why it cannot."""
+    """
+    What a procedure looks like to a caller that takes its statements;
+    ``reason`` says why it cannot.
+    """
 
     scope: Procedure
     reason: str | None
@@ -147,7 +153,9 @@ class _Callee:
 
     def __init__(self, scope: Procedure):
         self.scope, self.reason = scope, None
-        # What a procedure that cannot be taken in has: no dummies, declarations, changes or locals.
+
+        # What a procedure that cannot be taken in has: no dummies,
+        # declarations, changes or locals.
         (
             self.dummies,
             self.declared,
@@ -172,7 +180,9 @@ class _Callee:
             return
         self.dummies = list(dummy_names(node))
         self.declared = declarations_of(node)
-        # What its names stand for: its own declarations, then those of its hosts, the innermost first.
+
+        # What its names stand for: its own declarations, then those of its
+        # hosts, the innermost first.
         self.visible = visible_declarations(scope)
         kinds = {
             kind_of(item)
@@ -215,7 +225,8 @@ class _Callee:
                 kind in {"Cycle_Stmt", "Exit_Stmt"}
                 and item.items[1] is not None
             ):
-                # One without a name goes on in a loop of the callee's own, wherever its statements stand.
+                # One without a name goes on in a loop of the callee's own,
+                # wherever its statements stand.
                 self.reason = (
                     "it has a "
                     + kind.removesuffix("_Stmt").upper()
@@ -231,7 +242,8 @@ class _Callee:
             ):
                 assigned.add(variable)
             if kind == "Call_Stmt":
-                # What a call changes is not visible here; the arguments could be the dummies.
+                # What a call changes is not visible here; the arguments could
+                # be the dummies.
                 passed.update(names_in(item.items[1]))
         assigned |= passed
         self.assigned, self.passed = assigned, passed
@@ -248,7 +260,9 @@ class _Callee:
             for name, found in self.declared.items()
             if name not in self.dummies
         }
-        # The names the statements take from where the callee stands: its module's, or its host's.
+
+        # The names the statements take from where the callee stands: its
+        # module's, or its host's.
         self.free = (
             set(names_in(self.execution)) - set(self.dummies) - set(self.locals)
         )
@@ -256,7 +270,9 @@ class _Callee:
 
 @dataclass
 class _Placed:
-    """Where the elements of an array dummy are: in ``base``, at its ``subscripts``.
+    """
+    Where the elements of an array dummy are: in ``base``, at its
+    ``subscripts``.
 
     A subscript is the text the call gives, or None for a dimension that the
     dummy runs over; ``lowers`` holds, for each of those, the lower bound of
@@ -271,7 +287,10 @@ class _Placed:
 def _lower_bounds(
     name: str, declaration: Declaration, assumed: bool = False
 ) -> list[str] | None:
-    """The lower bound of each dimension of a declared array; with ``assumed``, None unless every extent is the actual's."""
+    """
+    The lower bound of each dimension of a declared array; with ``assumed``,
+    None unless every extent is the actual's.
+    """
     attributes, bounds = declaration.attributes, declaration.bounds
     if bounds is None:
         return None
@@ -306,8 +325,9 @@ def _placed(
     declared: Mapping[str, Declaration],
     declaration: Declaration,
 ) -> _Placed:
-    """Where a dummy that takes its shape from ``actual`` has its elements; raises ``Unchanged`` where the call
-    cannot say.
+    """
+    Where a dummy that takes its shape from ``actual`` has its elements; raises
+    ``Unchanged`` where the call cannot say.
 
     ``declaration`` is the dummy's, with its bounds in the caller's names.
     """
@@ -364,7 +384,9 @@ def _placed(
 def _resubscripted(
     lines: Sequence[str], sections: Mapping[str, _Placed]
 ) -> list[str]:
-    """The statements with each reference to an array dummy written as the elements it stands for.
+    """
+    The statements with each reference to an array dummy written as the elements
+    it stands for.
 
     Raises ``Unchanged`` where a reference asks for the dummy's own bounds,
     which the array it stands for does not have.
@@ -404,7 +426,9 @@ def _resubscripted(
             ):
                 if normalized(lower) == normalized(there):
                     continue
-                # Each bound of a section, and the subscript of an element, moves with the lower bound.
+
+                # Each bound of a section, and the subscript of an element,
+                # moves with the lower bound.
                 for start, stop in top_level_parts(
                     code.masked[first:last], ":"
                 )[:2]:
@@ -419,6 +443,7 @@ def _resubscripted(
                             )
                         )
                         code.change(end, end, f" - ({lower}) + ({there})")
+
             # The subscripts the call gives stand where the array has them.
             order, position = 0, 0
             for item in placed.subscripts:
@@ -445,7 +470,9 @@ def _converts_nothing(
     integers: Mapping[str, str],
     constants: Mapping[str, int],
 ) -> bool:
-    """Whether assigning ``value`` to an integer local of type ``dtype`` leaves it as it is.
+    """
+    Whether assigning ``value`` to an integer local of type ``dtype`` leaves it
+    as it is.
 
     It does when ``value`` is integer literals and scalars of the local's own
     type under + - * / and parentheses: substituted for the local, it then has
@@ -485,7 +512,10 @@ def _substituted(
     integers: Mapping[str, str],
     constants: Mapping[str, int],
 ) -> tuple[list[str], set[str]]:
-    """Replace locals that are assigned once, at the top, from values the statements leave alone."""
+    """
+    Replace locals that are assigned once, at the top, from values the
+    statements leave alone.
+    """
     code = [code_of(line) for line in lines]
     base = min(
         (len(line) - len(line.lstrip()) for line in code if line.strip()),
@@ -495,7 +525,8 @@ def _substituted(
     kept: list[str] = []
     depth = 0
     for index, line in enumerate(code):
-        # Only a statement outside every construct runs each time; folding leaves branch bodies indented.
+        # Only a statement outside every construct runs each time; folding
+        # leaves branch bodies indented.
         statement = line.strip().lower()
         closes = bool(
             re.match(r"end\s*(if|do|select|block|where|associate)\b", statement)
@@ -546,7 +577,8 @@ def _substituted(
 
 
 class _Arguments(NamedTuple):
-    """What a call gives a callee.
+    """
+    What a call gives a callee.
 
     ``mapping`` is the text each dummy is written as, ``sections`` where
     the elements of a dummy are that takes its shape from its argument, and
@@ -569,7 +601,9 @@ def _arguments(
     callee: _Callee,
     declared: Mapping[str, Declaration],
 ) -> _Arguments:
-    """What the arguments of a call are in the callee's statements; raises ``Unchanged`` where they cannot be.
+    """
+    What the arguments of a call are in the callee's statements; raises
+    ``Unchanged`` where they cannot be.
 
     The bounds of an array dummy may name scalar dummies: they are read in the
     caller's names, with each scalar dummy as the call gives it.
@@ -604,7 +638,8 @@ def _arguments(
                 normalized(lower) == normalized(there)
                 for lower, there in placed.lowers
             ):
-                # The whole array, with the dummy's lower bounds: every reference means the same.
+                # The whole array, with the dummy's lower bounds: every
+                # reference means the same.
                 given.mapping[dummy] = value
             else:
                 given.sections[dummy] = placed
@@ -620,7 +655,10 @@ def _arguments(
 
 
 class _Taken(NamedTuple):
-    """The statements of a callee as a caller takes them in, and the declarations of the locals they keep."""
+    """
+    The statements of a callee as a caller takes them in, and the declarations
+    of the locals they keep.
+    """
 
     lines: list[str]
     declarations: list[str]
@@ -635,7 +673,8 @@ def _statements(
     constants: Mapping[str, int],
     integers: Mapping[str, str],
 ) -> _Taken:
-    """The statements of a callee for one call, the ``number``-th taken in.
+    """
+    The statements of a callee for one call, the ``number``-th taken in.
 
     Raises ``Unchanged``, or ValueError where what the call's constants
     decide cannot be folded away, where they cannot be written for it.
@@ -652,7 +691,9 @@ def _statements(
     else:
         start, stop = line_span(execution)
         body_lines = list(lines[start - 1 : stop])
-    # The caller is a selected procedure: what it takes in runs serially like its own statements.
+
+    # The caller is a selected procedure: what it takes in runs serially like
+    # its own statements.
     serialize_openmp(body_lines, 0, len(body_lines))
     body_lines, gone = _substituted(
         body_lines, callee, indent, integers, constants
@@ -671,7 +712,8 @@ def _statements(
         body_lines, {**{name: fresh[name] for name in used}, **given.mapping}
     )
     if given.sections:
-        # After the names of the callee are those of the caller: the call's subscripts are the caller's.
+        # After the names of the callee are those of the caller: the call's
+        # subscripts are the caller's.
         body_lines = _resubscripted(body_lines, given.sections)
     return _Taken(
         body_lines,
@@ -687,7 +729,9 @@ def _keeps_nest_on_host(
     lines: Sequence[str],
     constants: Mapping[str, int],
 ) -> bool:
-    """Whether a call of ``scope`` keeps its nest on the host, so that it is replaced unasked.
+    """
+    Whether a call of ``scope`` keeps its nest on the host, so that it is
+    replaced unasked.
 
     It does where it stands in a counted loop, calls an internal procedure of
     ``scope`` or of its host, and passes a section of an array for a dummy
@@ -717,7 +761,9 @@ def _keeps_nest_on_host(
         declarations_of(scope.node),
         dummy_names(scope.node),
     )
-    # A bound that names nothing but constants, which no variable of the caller's hides, is the source's.
+
+    # A bound that names nothing but constants, which no variable of the
+    # caller's hides, is the source's.
     known = visible_constants(constants, visible_declarations(scope))
     for dummy, actual in zip(dummy_names(target.node), arguments, strict=False):
         kind = kind_of(actual)
@@ -758,7 +804,9 @@ def inline_calls(
     constants: Mapping[str, int] = _NO_CONSTANTS,
     integers: Mapping[str, str] = _NO_INTEGERS,
 ) -> tuple[str, list[InlineRecord]]:
-    """Replace calls to ``callees`` in the procedures matching ``callers`` by the callees' statements.
+    """
+    Replace calls to ``callees`` in the procedures matching ``callers`` by the
+    callees' statements.
 
     Both are ``module::name`` values or globs of them. A call that keeps its
     nest on the host is replaced too, named or not (see the module's
@@ -784,7 +832,9 @@ def inline_calls(
     for scope, execution in rewrite.procedures():
         if scope.qualified in inlined:
             continue
-        # A module's own arrays are whole arrays too; the caller's declarations come first.
+
+        # A module's own arrays are whole arrays too; the caller's declarations
+        # come first.
         declared = visible_declarations(scope)
         added: list[str] = []
         for call in walk(execution):
@@ -807,6 +857,7 @@ def inline_calls(
             callee = looked_at.get(target.qualified)
             if callee is None:
                 callee = looked_at[target.qualified] = _Callee(target)
+
             # A call in an IF statement stands on the lines of the IF statement.
             first, last = line_span(statement_of(call))
             record: _CallPlace = {
@@ -829,7 +880,9 @@ def inline_calls(
                         "the arguments are not all given, by position"
                     )
                 given = _arguments(arguments, callee, declared)
-                # A name of the callee's module that the caller declares for itself would mean the caller's.
+
+                # A name of the callee's module that the caller declares for
+                # itself would mean the caller's.
                 captured = (
                     []
                     if any(host is scope.node for host in callee.scope.hosts)

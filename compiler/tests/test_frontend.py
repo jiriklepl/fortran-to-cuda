@@ -864,8 +864,9 @@ def test_helper_called_in_a_loop_sees_its_counter(
     tmp_path: Path, call: str
 ) -> None:
     # The `k` loop indexes the private array `w`, so it is written out once per
-    # iteration. Its bounds are `i - 1` and `i + 1`, which is allowed only if
-    # `i` is the counter of a loop around the call.
+    # iteration.
+    # Its bounds are `i - 1` and `i + 1`, which is allowed only if `i` is the
+    # counter of a loop around the call.
     path = source_file(
         tmp_path,
         dedent(f"""\

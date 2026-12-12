@@ -1,4 +1,7 @@
-"""Queued tasks on CUDA: ordered effects, graph replay, parameter updates and cleanup."""
+"""
+Queued tasks on CUDA: ordered effects, graph replay, parameter updates and
+cleanup.
+"""
 
 from __future__ import annotations
 
@@ -305,7 +308,8 @@ def test_real_cuda_graph_execution(cuda_graph_executable, mode):
         record for record in records if record["event"] == "graph_statistics"
     ]
     if mode in {"launch_failure", "direct_failure"}:
-        assert graphs == []  # A failed context does not close.
+        # A failed context does not close.
+        assert graphs == []
     elif mode != "invalid":
         assert len(graphs) == 1
         assert graphs[0]["complete"]

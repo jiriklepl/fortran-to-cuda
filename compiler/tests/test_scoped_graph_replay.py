@@ -1,4 +1,7 @@
-"""Observation and retirement of the CPU reference backend, and the graph cache on a simulated CUDA backend."""
+"""
+Observation and retirement of the CPU reference backend, and the graph cache on
+a simulated CUDA backend.
+"""
 
 # ruff: noqa: F811 - imported pytest fixture.
 from __future__ import annotations

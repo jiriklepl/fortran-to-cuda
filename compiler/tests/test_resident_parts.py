@@ -1,4 +1,7 @@
-"""An entry binds the part of an array that the program hands on as an array of its own."""
+"""
+An entry binds the part of an array that the program hands on as an array of its
+own.
+"""
 
 import re
 
@@ -29,7 +32,9 @@ def test_nests_that_name_elements_of_a_part_handed_on_bind_that_part(tmp_path):
     prepared, text = prepared_text(tmp_path, TRACERS)
     assert prepared["selection"]["nests"] == 9
     sources = procedure(text, "sources")
-    # The part, with the lower bounds of the array, where the array is there and has it.
+
+    # The part, with the lower bounds of the array, where the array is there and
+    # has it.
     assert (
         "fort_handle_fort_part_1=resident%bind_real64(change(:,:,s), &\n"
         "          [lbound(change,1), lbound(change,2)],.true., &\n"
@@ -41,16 +46,21 @@ def test_nests_that_name_elements_of_a_part_handed_on_bind_that_part(tmp_path):
         "      if (fort_resident) then\n"
     ) in sources
     assert not re.search(r"bind_real64\((change|tracer),", sources)
+
     # The entry is told where the part's elements begin as the array says it.
     assert (
         "          lbound(change,1), &\n          lbound(change,2), &\n          lbound(tracer,1), &\n"
         in sources
     )
-    # Whether the points of the list are different elements is asked of the array, with the part's subscript.
+
+    # Whether the points of the list are different elements is asked of the
+    # array, with the part's subscript.
     assert (
         "if (any([wall_i(p), wall_j(p), s] < lbound(change)) .or. " in sources
     )
-    # The procedures that are handed the parts bind their dummies, and a nest over all parts the array.
+
+    # The procedures that are handed the parts bind their dummies, and a nest
+    # over all parts the array.
     assert "resident%bind_real64(c,lbound(c),.true." in procedure(
         text, "tendency(c, t)"
     )
@@ -64,7 +74,9 @@ def test_the_host_goes_from_part_to_part_where_the_parts_are_handed_on(
 ):
     _prepared, text = prepared_text(tmp_path, TRACERS)
     record = procedure(text, "record(weight)")
-    # A function is handed each tracer: the loop is the host's, and nothing in it asks for the array.
+
+    # A function is handed each tracer: the loop is the host's, and nothing in
+    # it asks for the array.
     totals = record[
         record.index("do s = 1, count") : record.index("do fort_arr1_3")
     ]
@@ -72,8 +84,10 @@ def test_the_host_goes_from_part_to_part_where_the_parts_are_handed_on(
         " ".join(totals.split())
         == "do s = 1, count totals(s) = totals(s) + weight * volume(tracer(:,:,s)) end do"
     )
-    # So is the last loop of the assignment of the whole arrays, whose nest binds the tracer of each
-    # iteration, with the bounds the array has in the tracer's own dimensions.
+
+    # So is the last loop of the assignment of the whole arrays, whose nest
+    # binds the tracer of each iteration, with the bounds the array has in the
+    # tracer's own dimensions.
     assert record.index(
         "do fort_arr1_3 = lbound(sums,3), ubound(sums,3)"
     ) < record.index("resident%bind_real64(")
@@ -97,7 +111,8 @@ def test_the_host_goes_from_part_to_part_where_the_parts_are_handed_on(
 
 
 def test_an_array_is_bound_whole_where_no_part_of_it_is_handed_on(tmp_path):
-    # The same nests in a procedure that hands nothing on: no other code keeps the part.
+    # The same nests in a procedure that hands nothing on: no other code keeps
+    # the part.
     alone = TRACERS.replace(
         "call tendency(change(:,:,s), tracer(:,:,s))\n", ""
     ).replace("call add(tracer(:,:,s), change(:,:,s), dt)\n", "")
@@ -112,7 +127,8 @@ def test_an_array_is_bound_whole_where_no_part_of_it_is_handed_on(tmp_path):
 def test_an_array_is_bound_whole_where_the_nests_name_more_than_the_part(
     tmp_path,
 ):
-    # An element of another part, and the array's size: the entry needs the array.
+    # An element of another part, and the array's size: the entry needs the
+    # array.
     for line in (
         "change(i,j,s) = change(i,j,s) - 0.25d0 * tracer(i,j,s) * s - tracer(i,j,1)",
         "change(i,j,s) = change(i,j,s) - 0.25d0 * tracer(i,j,s) * s / size(tracer, 3)",
@@ -134,7 +150,8 @@ def test_an_array_is_bound_whole_where_the_nests_name_more_than_the_part(
 def test_an_array_is_bound_whole_where_a_function_of_the_nests_names_it(
     tmp_path,
 ):
-    # The entry takes in the function, which reads another part: one binding of the array serves both.
+    # The entry takes in the function, which reads another part: one binding of
+    # the array serves both.
     text = TRACERS.replace(
         "change(i,j,s) = change(i,j,s) - 0.25d0 * tracer(i,j,s) * s",
         "change(i,j,s) = change(i,j,s) - 0.25d0 * tracer(i,j,s) * s - first(i, j)",
@@ -184,5 +201,7 @@ end module
         whole_part(analysis, routine.scope, binding, walk(call, Part_Ref)[0])
         for call in walk(routine.execution, Call_Stmt)
     ]
-    # An index that is an array, or an expression of one, names a copy of several planes.
+
+    # An index that is an array, or an expression of one, names a copy of
+    # several planes.
     assert handed == [True, True, False, False, False]

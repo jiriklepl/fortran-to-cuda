@@ -1,4 +1,6 @@
-"""Resident extraction shares interfaces without crossing source control/effects."""
+"""
+Resident extraction shares interfaces without crossing source control/effects.
+"""
 
 from pathlib import Path
 
@@ -128,7 +130,8 @@ def test_direct_extraction_cannot_skip_effect_or_branch_boundaries(
 
 
 def test_an_assumed_size_array_stays_on_the_host(tmp_path):
-    # The device copy of an array is as large as the array; a(*) does not say how large it is.
+    # The device copy of an array is as large as the array; a(*) does not say
+    # how large it is.
     source = tmp_path / "input.f90"
     source.write_text("""module sized
 contains
@@ -157,8 +160,9 @@ end module
 
 
 def test_comments_and_directives_ahead_of_a_loop_stand_beside_it(tmp_path):
-    # fparser puts what stands ahead of a construct into it; the entry of the loop starts at its DO statement, and
-    # an OpenMP group, with its directives, is the work of a team.
+    # fparser puts what stands ahead of a construct into it; the entry of the
+    # loop starts at its DO statement, and an OpenMP group, with its directives,
+    # is the work of a team.
     source = tmp_path / "input.f90"
     source.write_text("""module grouped
 contains

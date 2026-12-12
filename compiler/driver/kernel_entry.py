@@ -54,8 +54,11 @@ def kernel_entry_outputs(
     common_header: str = "common_functions.cuh",
     runtime: bool = True,
 ) -> dict[str, str]:
-    """The files of a compiled entry, by name: its sources and the common header they include, and with
-    ``runtime`` the scoped runtime they include as well, for a consumer that does not have it."""
+    """
+    The files of a compiled entry, by name: its sources and the common header
+    they include, and with ``runtime`` the scoped runtime they include as well,
+    for a consumer that does not have it.
+    """
     outputs = {common_header: _common_header()}
     outputs.update(
         sources.artifacts
@@ -115,7 +118,10 @@ def emit_kernel_entry(
     common_header: str,
     runtime: bool = True,
 ) -> dict[str, object]:
-    """Compile one entry, write its files into ``directory`` (see ``kernel_entry_outputs``) and return its report."""
+    """
+    Compile one entry, write its files into ``directory`` (see
+    ``kernel_entry_outputs``) and return its report.
+    """
     _function, plan, sources = compile_kernel_entry(
         source_file,
         kernel,

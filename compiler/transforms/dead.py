@@ -1,4 +1,5 @@
-"""Drop the assignments in loops to scalars whose values nothing reads.
+"""
+Drop the assignments in loops to scalars whose values nothing reads.
 
 Every scalar that a function assigns is its own: a dummy argument that it
 could write is not accepted, and it names no variable of a module. What it
@@ -37,8 +38,10 @@ from compiler.ir import (
 
 
 def without_dead_assignments(function: FunctionIR) -> FunctionIR:
-    """The function without the assignments to scalars whose values nothing reads; the function itself where
-    there are none."""
+    """
+    The function without the assignments to scalars whose values nothing reads;
+    the function itself where there are none.
+    """
     body, _live = _block(function.body, frozenset(), looped=False)
     return function if body is function.body else replace(function, body=body)
 
@@ -46,8 +49,11 @@ def without_dead_assignments(function: FunctionIR) -> FunctionIR:
 def _block(
     block: Block, live: AbstractSet[Symbol], *, looped: bool
 ) -> tuple[Block, frozenset[Symbol]]:
-    """The block without its dead assignments, given what is read after it, and what is read before it; only
-    a block in a loop, ``looped``, loses its assignments."""
+    """
+    The block without its dead assignments, given what is read after it, and
+    what is read before it; only a block in a loop, ``looped``, loses its
+    assignments.
+    """
     kept: list[Statement] = []
     changed = False
     current = frozenset(live)
@@ -64,8 +70,10 @@ def _block(
 def _statement(
     statement: Statement, live: frozenset[Symbol], *, looped: bool
 ) -> tuple[Statement | None, frozenset[Symbol]]:
-    """The statement without its dead assignments, None where nothing is left of it, and what is read before
-    it, given what is read after it."""
+    """
+    The statement without its dead assignments, None where nothing is left of
+    it, and what is read before it, given what is read after it.
+    """
     if isinstance(statement, Assignment):
         target = statement.target
         if isinstance(target, Reference) and not target.symbol.rank:
@@ -95,9 +103,14 @@ def _statement(
 def _loop(
     loop: Loop, live: frozenset[Symbol]
 ) -> tuple[Loop | None, frozenset[Symbol]]:
-    """The loop without its dead assignments, None where nothing is left of it, and what is read before it."""
+    """
+    The loop without its dead assignments, None where nothing is left of it, and
+    what is read before it.
+    """
     header = header_reads(loop)
-    # What the body reads before it assigns it in one iteration may be what it assigned in the last.
+
+    # What the body reads before it assigns it in one iteration may be what it
+    # assigned in the last.
     after = live | {loop.iterator}
     carried = frozenset[Symbol]()
     while True:
@@ -108,5 +121,7 @@ def _loop(
     if not body.statements and loop.iterator not in live:
         return None, live
     rewritten = loop if body is loop.body else replace(loop, body=body)
-    # The loop may run no iteration: what is read after it may be what came before.
+
+    # The loop may run no iteration: what is read after it may be what came
+    # before.
     return rewritten, ((start | live) - {loop.iterator}) | header

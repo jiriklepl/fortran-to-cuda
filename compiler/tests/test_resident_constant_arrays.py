@@ -1,4 +1,6 @@
-"""An array that every assignment gives one constant is read as that constant."""
+"""
+An array that every assignment gives one constant is read as that constant.
+"""
 
 import subprocess
 from pathlib import Path
@@ -59,6 +61,7 @@ def test_reads_become_the_constant_and_what_made_the_array_goes():
     assert [
         (record["array"], record.get("constant")) for record in records
     ] == [("on", ".true."), ("use", "1")]
+
     # The array that takes two values stays, with all that makes it.
     for kept in (
         "INTEGER, ALLOCATABLE :: act(:, :)",
@@ -72,7 +75,9 @@ def test_reads_become_the_constant_and_what_made_the_array_goes():
         "if (1 /= 0 .and. act(i - 1, j) /= 0 .and. .true.) u(i, j) = u(i, j) + t(i - 1, j)"
         in text
     )
-    # The loop over j that also assigned the other array is gone with its inner loop.
+
+    # The loop over j that also assigned the other array is gone with its inner
+    # loop.
     assert (text.count("do j = 1, n"), text.count("do i = ")) == (3, 2)
 
 
@@ -171,7 +176,8 @@ def test_an_array_stays_where_something_else_could_give_it_a_value_or_uses_it_wh
             "on",
             "a statement that names it shares its lines, or has a label",
         ),
-        # The loop that only fills the array would go, and the statement after it reads where it stopped.
+        # The loop that only fills the array would go, and the statement after
+        # it reads where it stopped.
         (
             changed(
                 "if (.not. open) then\n", "u(0, 1) = i\nif (.not. open) then\n"
@@ -185,7 +191,9 @@ def test_an_array_stays_where_something_else_could_give_it_a_value_or_uses_it_wh
             record["array"]: record.get("reason") for record in records
         }.get(array) == reason, (array, records)
         assert f"allocate({array}(" in result
-    # An array that is given two values, or values by sections, is none of them: it has no record.
+
+    # An array that is given two values, or values by sections, is none of them:
+    # it has no record.
     for text in (
         changed(
             "    use(i, j) = merge(1, 0, .TRUE.)\n",
@@ -273,6 +281,7 @@ def test_a_version_without_an_optional_argument_loses_the_mask_the_argument_woul
         .read_text(encoding="utf-8")
         .lower()
     )
+
     # The version with the argument keeps its mask; the one without names none.
     before, _heading, version = text.partition("subroutine " + name)
     version = version[: version.index("end subroutine")]

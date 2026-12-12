@@ -1,4 +1,7 @@
-"""Two regions that write one array share a launch while their actual sections stay apart."""
+"""
+Two regions that write one array share a launch while their actual sections stay
+apart.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +18,8 @@ from compiler.emission.cuda.scoped import generate_scoped
 from compiler.frontend import lower_file
 from compiler.offload.config import OffloadConfig
 
-# Whether [1,3] and [n-1,n] meet depends on n, so the compiler leaves it to the runtime.
+# Whether [1,3] and [n-1,n] meet depends on n, so the compiler leaves it to the
+# runtime.
 SOURCE = """module faces
 contains
 subroutine entry(u,x,n)

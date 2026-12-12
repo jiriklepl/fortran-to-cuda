@@ -1,4 +1,6 @@
-"""A second version of a procedure's body for the case that declared conditions hold.
+"""
+A second version of a procedure's body for the case that declared conditions
+hold.
 
 Branches on run-time configuration keep loop nests apart that one launch could
 run together: each branch is its own entry, and the host decides between them
@@ -53,7 +55,9 @@ from compiler.scopes.segments import statement_span
 
 # A source that may declare a named constant.
 _PARAMETER = re.compile(r"(?i)\bparameter\b")
-# Every comparison of two known integers is decided, not only the equalities a condition may state.
+
+# Every comparison of two known integers is decided, not only the equalities a
+# condition may state.
 _RELATIONS: dict[str, Callable[[int, int], bool]] = {
     "==": operator.eq,
     ".EQ.": operator.eq,
@@ -71,7 +75,9 @@ _RELATIONS: dict[str, Callable[[int, int], bool]] = {
 
 
 def integer_parameters(texts: Iterable[str]) -> dict[str, int]:
-    """Integer named constants with one literal value throughout ``texts``, by lower-case name.
+    """
+    Integer named constants with one literal value throughout ``texts``, by
+    lower-case name.
 
     A name that is given different values in different places is left out:
     without scoping, its value at a use is not known.
@@ -121,11 +127,17 @@ _MIRRORED = {"==": "==", "/=": "/=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
 
 
 class Decider(ABC):
-    """What decides the conditions of the IF statements and constructs that a ``Folder`` folds."""
+    """
+    What decides the conditions of the IF statements and constructs that a
+    ``Folder`` folds.
+    """
 
     @abstractmethod
     def atom(self, node: Base) -> bool | None:
-        """True, False, or None when ``node`` is not decided; it is no ``.not.``, ``.and.`` or ``.or.`` of others."""
+        """
+        True, False, or None when ``node`` is not decided; it is no ``.not.``,
+        ``.and.`` or ``.or.`` of others.
+        """
 
     def decide(self, node: Base) -> bool | None:
         """True, False, or None when ``node`` is not decided."""
@@ -147,7 +159,9 @@ class Decider(ABC):
 
 
 class Conditions(Decider):
-    """What a set of conditions ``expression <relation> integer constant`` decides about other conditions.
+    """
+    What a set of conditions ``expression <relation> integer constant`` decides
+    about other conditions.
 
     An equality gives the expression its value. Another relation bounds it:
     ``viscosity > 0`` decides ``viscosity <= 0``, for instance. A LOGICAL
@@ -155,7 +169,8 @@ class Conditions(Decider):
     """
 
     def __init__(self, conditions: Iterable[str], constants: Mapping[str, int]):
-        parser()  # the expression classes exist once a parser has been created
+        # The expression classes exist once a parser has been created.
+        parser()
         self.constants = constants
         self.known: dict[str, int] = {}
         self.bounds: dict[str, list[tuple[str, int]]] = {}
@@ -163,6 +178,7 @@ class Conditions(Decider):
         self.truths: dict[str, bool] = {}
         for text in conditions:
             node = Fortran2003.Expr(text)
+
             # A LOGICAL variable, or its negation, is a value of its own.
             negated = (
                 kind_of(node) == "And_Operand"
@@ -206,7 +222,10 @@ class Conditions(Decider):
             }
 
     def _implied(self, key: str, relation: str, value: int) -> bool | None:
-        """Whether the bounds known for ``key`` make ``key <relation> value`` true or false; None if neither."""
+        """
+        Whether the bounds known for ``key`` make ``key <relation> value`` true
+        or false; None if neither.
+        """
         lower, upper = (None, False), (None, False)
         for bound, constant in self.bounds.get(key, ()):
             if bound in {">", ">="} and (
@@ -221,16 +240,22 @@ class Conditions(Decider):
                 or (constant == upper[0] and bound == "<")
             ):
                 upper = (constant, bound == "<")
+
+        # Every x > value.
         above = lower[0] is not None and (
             lower[0] > value or (lower[0] == value and lower[1])
-        )  # every x > value
-        at_least = (
-            lower[0] is not None and lower[0] >= value
-        )  # every x >= value
+        )
+
+        # Every x >= value.
+        at_least = lower[0] is not None and lower[0] >= value
+
+        # Every x < value.
         below = upper[0] is not None and (
             upper[0] < value or (upper[0] == value and upper[1])
-        )  # every x < value
-        at_most = upper[0] is not None and upper[0] <= value  # every x <= value
+        )
+
+        # Every x <= value.
+        at_most = upper[0] is not None and upper[0] <= value
         truth = {
             ">": (above, at_most),
             ">=": (at_least, below),
@@ -252,7 +277,10 @@ class Conditions(Decider):
         return self.constants.get(key) if kind_of(node) == "Name" else None
 
     def atom(self, node: Base) -> bool | None:
-        """True, False, or None when the conditions do not decide a variable or a comparison."""
+        """
+        True, False, or None when the conditions do not decide a variable or a
+        comparison.
+        """
         kind = kind_of(node)
         if kind in {"Name", "Data_Ref"} and normalized(node) in self.truths:
             return self.truths[normalized(node)]
@@ -286,7 +314,9 @@ def _decides(node: Base, conditions: Decider, one_line: bool) -> bool:
 
 
 def _leading(comments: Iterable[Base], lines: Sequence[str]) -> list[str]:
-    """The lines of comments, and blank lines, the parser put in front of a construct that are lines of their own.
+    """
+    The lines of comments, and blank lines, the parser put in front of a
+    construct that are lines of their own.
 
     A comment at the end of the line before belongs to that line, which is
     written with its statement.
@@ -304,7 +334,10 @@ def _leading(comments: Iterable[Base], lines: Sequence[str]) -> list[str]:
 
 
 class _Branch(NamedTuple):
-    """A branch of an IF construct: the statement that opens it, its statements, and what the conditions say of it."""
+    """
+    A branch of an IF construct: the statement that opens it, its statements,
+    and what the conditions say of it.
+    """
 
     header: Base
     body: list[Base]
@@ -312,7 +345,9 @@ class _Branch(NamedTuple):
 
 
 class Folder:
-    """Writes the source lines of statements with the IFs that conditions decide folded away.
+    """
+    Writes the source lines of statements with the IFs that conditions decide
+    folded away.
 
     Every decided IF construct is folded, and with ``one_line`` every
     decided IF statement. Lines are written whole and once: a statement on
@@ -359,12 +394,16 @@ class Folder:
             ):
                 output += self._if_construct(node, first, last)
             else:
-                # Nothing in it is decided: it stays as it is, wherever its lines stand.
+                # Nothing in it is decided: it stays as it is, wherever its
+                # lines stand.
                 output += self._unwritten(first, last)
         return output
 
     def _unwritten(self, first: int, last: int) -> list[str]:
-        """Those of the lines ``first`` to ``last`` that are neither written nor folded away; they count as written."""
+        """
+        Those of the lines ``first`` to ``last`` that are neither written nor
+        folded away; they count as written.
+        """
         if last <= self.covered:
             return []
         lines = list(self.lines[max(first, self.covered + 1) - 1 : last])
@@ -381,7 +420,9 @@ class Folder:
             )
 
     def _loop(self, node: Base) -> list[str]:
-        """A loop whose body holds decided branches: they are decided like any others.
+        """
+        A loop whose body holds decided branches: they are decided like any
+        others.
 
         What lies between its statements stays as it is.
         """
@@ -403,7 +444,10 @@ class Folder:
         return output + self._unwritten(self.covered + 1, item_span(ending)[1])
 
     def _if_construct(self, node: Base, first: int, last: int) -> list[str]:
-        """An IF construct without the branches that the conditions rule out, or as the one branch they choose."""
+        """
+        An IF construct without the branches that the conditions rule out, or as
+        the one branch they choose.
+        """
         self._alone(first, last)
         output: list[str] = []
         branches: list[tuple[Base, list[Base]]] = []
@@ -415,7 +459,8 @@ class Folder:
             elif branches:
                 branches[-1][1].append(item)
             else:
-                # A comment the parser attached in front of the construct's first statement.
+                # A comment the parser attached in front of the construct's
+                # first statement.
                 output += _leading([item], self.lines)
         kept: list[_Branch] = []
         for header, body in branches:
@@ -452,7 +497,9 @@ class Folder:
                 output += self.fold(branch.body)
             end = item_span(node.content[-1])
             output += self.lines[end[0] - 1 : end[1]]
-        # The construct's lines are written or folded away, the comment after its END IF with them.
+
+        # The construct's lines are written or folded away, the comment after
+        # its END IF with them.
         self.covered = max(self.covered, last)
         return output
 
@@ -460,7 +507,10 @@ class Folder:
 def visible_constants(
     constants: Mapping[str, int], declared: Mapping[str, Declaration]
 ) -> dict[str, int]:
-    """The named constants that no variable among ``declared`` hides: a variable of that name is not a constant."""
+    """
+    The named constants that no variable among ``declared`` hides: a variable of
+    that name is not a constant.
+    """
     shadowed = {
         name
         for name, found in declared.items()
@@ -477,7 +527,9 @@ def specialize(
     conditions: Sequence[str],
     constants: Mapping[str, int],
 ) -> str:
-    """Give each of ``procedures`` a version of its body for the case that ``conditions`` hold.
+    """
+    Give each of ``procedures`` a version of its body for the case that
+    ``conditions`` hold.
 
     ``procedures`` are ``module::name`` names of procedures of ``text`` (see
     ``procedures.unit_names``). ``conditions`` are Fortran comparisons
@@ -501,7 +553,9 @@ def specialize(
         scope = scopes.get(name.lower())
         if scope is None:
             raise ValueError(f"Expected the procedure {name} to specialize")
-        # A variable of the procedure or of a host, the innermost declaration first, is not a constant.
+
+        # A variable of the procedure or of a host, the innermost declaration
+        # first, is not a constant.
         known = Conditions(
             conditions,
             visible_constants(constants, visible_declarations(scope)),
@@ -517,7 +571,10 @@ def _specialized(
     conditions: Iterable[str],
     known: Conditions,
 ) -> Edit:
-    """The edit that gives one procedure its version for the case that ``known`` holds."""
+    """
+    The edit that gives one procedure its version for the case that ``known``
+    holds.
+    """
     execution = part_of(procedure, "Execution_Part")
     if execution is None:
         raise ValueError(f"Procedure {name} has no executable statements")
@@ -530,7 +587,9 @@ def _specialized(
             raise ValueError(
                 f"Procedure {name} has a labelled or named statement; its body cannot be written twice"
             )
-        # The conditions are tested once, at entry: the body must not be able to change them.
+
+        # The conditions are tested once, at entry: the body must not be able to
+        # change them.
         changed: Sequence[Fortran2003.Name] = ()
         if kind_of(node) == "Assignment_Stmt":
             changed = [name for name in walk(node.items[0], Fortran2003.Name)][
