@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial, reduce
 from math import prod
 from pathlib import Path
-from typing import Any, ClassVar, TypeGuard
+from typing import Any, ClassVar, NamedTuple, TypeGuard
 
 from fparser.common.readfortran import FortranFileReader
 from fparser.two.Fortran2003 import Program
@@ -359,6 +359,16 @@ class _FixedVector:
 _Storage = Symbol | _PrivateArray | _ConstantArray
 # The value of an expression while it is lowered: a scalar, or a fixed vector of them.
 _Value = Expr | _FixedVector
+
+
+class _IteratorValues(NamedTuple):
+    """The values that the iterator of an unrolled loop takes."""
+
+    # One value per iteration, such as 1, 2 and 3 for `do k = 1, 3`.
+    iterations: list[int | Expr]
+
+    # The value the iterator has after the loop, such as 4 for `do k = 1, 3`.
+    after_loop: int | Expr
 
 
 @dataclass(frozen=True)
@@ -1277,26 +1287,30 @@ class _Lowerer:
         return Reference(symbol)
 
     def block(self, nodes: Sequence[Base], frame: _Frame) -> Block:
+        """Lower a list of statements, each with the method for its kind."""
         statements: list[Statement] = []
         for node in nodes:
             kind = kind_of(node)
             if kind in {"Comment", "Continue_Stmt"}:
                 continue
+
             location = self.location(node, frame.inlined_through_chain)
+            lowered: Sequence[Statement]
             if kind == "Assignment_Stmt":
-                statements.extend(self.assignment(node, frame, location))
+                lowered = self.lower_assignment(node, frame, location)
             elif kind == "If_Stmt":
-                statements.extend(self.if_statement(node, frame, location))
+                lowered = self.lower_if_statement(node, frame, location)
             elif kind == "If_Construct":
-                statements.extend(self.if_construct(node, frame, location))
+                lowered = self.lower_if_construct(node, frame, location)
             elif kind == "Block_Nonlabel_Do_Construct":
-                statements.extend(self.do_construct(node, frame))
+                lowered = self.lower_do_loop(node, frame)
             elif kind == "Call_Stmt":
-                statements.extend(self.call_statement(node, frame, location))
+                lowered = self.lower_call_statement(node, frame, location)
             else:
                 raise CompilationError(
                     f"unsupported execution construct {kind}: {node}", location
                 )
+            statements.extend(lowered)
         return Block(tuple(statements))
 
     def element_assignment(
@@ -1381,9 +1395,15 @@ class _Lowerer:
         )
         return statements
 
-    def assignment(
+    def lower_assignment(
         self, node: Base, frame: _Frame, location: SourceLocation
     ) -> list[Statement]:
+        """
+        Lower an assignment, such as `a(i) = f(x)`.
+
+        Statements that compute the two sides come first, such as those of the
+        helper `f`.
+        """
         indexed = self.element_assignment(node, frame, location)
         if indexed is not None:
             return indexed
@@ -1395,6 +1415,7 @@ class _Lowerer:
             )
         finally:
             self.target_node = None
+
         targets = (
             target.elements if isinstance(target, _FixedVector) else (target,)
         )
@@ -1403,6 +1424,52 @@ class _Lowerer:
                 "assignment targets must be scalar variables or array elements",
                 location,
             )
+
+        self.check_targets_writable(target_node, targets, frame, location)
+
+        value, value_prelude = self.evaluated(
+            value_node, frame.bindings, location
+        )
+        if (self.dtype(target) is ScalarType.LOGICAL) != (
+            self.dtype(value) is ScalarType.LOGICAL
+        ):
+            raise CompilationError(
+                "assignment requires compatible logical or numeric types",
+                location,
+            )
+
+        statements: list[Statement] = [*target_prelude, *value_prelude]
+        if isinstance(target, _FixedVector):
+            if (
+                not isinstance(value, _FixedVector)
+                and self.has_floating_value(value)
+            ) or self.has_floating_work(statements):
+                self.requires_numerical_environment = True
+
+            statements.extend(
+                self.assign_elements(targets, target.dtype, value, location)
+            )
+        elif isinstance(value, _FixedVector):
+            raise CompilationError(
+                "scalar assignment requires a scalar expression", location
+            )
+        else:
+            statements.append(Assignment(targets[0], value, location))
+        return statements
+
+    def check_targets_writable(
+        self,
+        target_node: Base,
+        targets: tuple[Reference | ArrayAccess, ...],
+        frame: _Frame,
+        location: SourceLocation,
+    ) -> None:
+        """
+        Check that an assignment may change each of its targets.
+
+        `target_node` is the left side as written, such as `w(1:2)`, and
+        `targets` are the variables and array elements it stands for.
+        """
         name = str(
             target_node
             if kind_of(target_node) == "Name"
@@ -1415,71 +1482,70 @@ class _Lowerer:
             raise CompilationError(
                 f"cannot write INTENT(IN) variable {name}", location
             )
+
         if any(item.symbol in frame.active_iterators for item in targets):
             raise CompilationError(
                 f"cannot modify active loop iterator {name}", location
             )
-        value, value_prelude = self.evaluated(
-            value_node, frame.bindings, location
-        )
-        if (self.dtype(target) is ScalarType.LOGICAL) != (
-            self.dtype(value) is ScalarType.LOGICAL
-        ):
-            raise CompilationError(
-                "assignment requires compatible logical or numeric types",
-                location,
-            )
-        statements: list[Statement] = [*target_prelude, *value_prelude]
-        if isinstance(target, _FixedVector):
-            if (
-                not isinstance(value, _FixedVector)
-                and self.has_floating_value(value)
-            ) or self.has_floating_work((*target_prelude, *value_prelude)):
-                self.requires_numerical_environment = True
-            if isinstance(value, _FixedVector):
-                if len(target.elements) != len(value.elements):
-                    raise CompilationError(
-                        "array assignment vector extents differ", location
-                    )
-                # Fortran evaluates all RHS values before defining any
-                # overlapping LHS element, including kind conversions.
-                snapshots = [
-                    self.stored(
-                        expression,
-                        self.dtype(target),
-                        location,
-                        "fort_snapshot",
-                        statements,
-                    )
-                    for expression in value.elements
-                ]
-            else:
-                snapshots = [
-                    self.stored(
-                        value,
-                        self.dtype(target),
-                        location,
-                        "fort_broadcast",
-                        statements,
-                    )
-                ] * len(target.elements)
-            statements.extend(
-                Assignment(destination, expression, location)
-                for destination, expression in zip(
-                    targets, snapshots, strict=True
+
+    def assign_elements(
+        self,
+        targets: tuple[Reference | ArrayAccess, ...],
+        dtype: ScalarType,
+        value: _Value,
+        location: SourceLocation,
+    ) -> list[Statement]:
+        """
+        Assign `value` to the elements of an array or an array section.
+
+        The value is first saved in temporaries of the scalar type `dtype`.
+
+        For `w(2:3) = w(1:2)`, where `w_0` is the element `w(1)`:
+
+            fort_snapshot_7 = w_0
+            fort_snapshot_8 = w_1
+            w_1 = fort_snapshot_7
+            w_2 = fort_snapshot_8
+
+        For `w(1:2) = x`:
+
+            fort_broadcast_7 = x
+            w_0 = fort_broadcast_7
+            w_1 = fort_broadcast_7
+        """
+        statements: list[Statement] = []
+        if isinstance(value, _FixedVector):
+            if len(targets) != len(value.elements):
+                raise CompilationError(
+                    "array assignment vector extents differ", location
                 )
-            )
-        elif isinstance(value, _FixedVector):
-            raise CompilationError(
-                "scalar assignment requires a scalar expression", location
-            )
+
+            # Fortran computes the whole right side before it changes the left.
+            # Without the temporaries, `w(2:3) = w(1:2)` would change `w(2)`
+            # before reading it.
+            saved = [
+                self.stored(
+                    expression, dtype, location, "fort_snapshot", statements
+                )
+                for expression in value.elements
+            ]
         else:
-            statements.append(Assignment(targets[0], value, location))
+            saved = [
+                self.stored(
+                    value, dtype, location, "fort_broadcast", statements
+                )
+            ] * len(targets)
+
+        statements.extend(
+            Assignment(target, expression, location)
+            for target, expression in zip(targets, saved, strict=True)
+        )
         return statements
 
-    def if_statement(
+    def lower_if_statement(
         self, node: Base, frame: _Frame, location: SourceLocation
     ) -> list[Statement]:
+        """Lower a one-line IF, such as `if (x > 0) y = x`."""
         value, prelude = self.evaluated(node.items[0], frame.bindings, location)
         then_body = self.block((node.items[1],), frame)
         condition = self.checked_scalar(
@@ -1487,17 +1553,45 @@ class _Lowerer:
         )
         return [*prelude, If(condition, then_body, Block(()), location)]
 
-    def if_construct(
+    def lower_if_construct(
         self, node: Base, frame: _Frame, location: SourceLocation
     ) -> tuple[Statement, ...]:
-        """An IF construct as nested two-way branches: each ELSE IF is the ELSE of the branch before it."""
-        branches: list[tuple[Base, Block]] = []
-        children: list[Base] = []
+        """
+        Lower an IF construct, which ends with `end if`.
+
+        An ELSE IF becomes an IF inside the else branch of the IF before it.
+
+        For example:
+
+            if (p) then
+                x = 1
+            else if (q) then
+                x = 2
+            else
+                x = 3
+            end if
+
+        becomes:
+
+            if (p) then
+                x = 1
+            else
+                if (q) then
+                    x = 2
+                else
+                    x = 3
+                end if
+            end if
+        """
+        # The first node can be a comment that stands before the construct.
         branch_nodes = list(node.content)
-        # fparser can attach a preceding ordinary comment to the
-        # construct. It is not the IF header or an executable arm.
         while kind_of(branch_nodes[0]) == "Comment":
             branch_nodes.pop(0)
+
+        # Lower the statements of each branch.
+        # A header is the line that starts a branch, such as `else if (q) then`.
+        branches: list[tuple[Base, Block]] = []
+        children: list[Base] = []
         header = branch_nodes[0]
         for child in branch_nodes[1:]:
             if kind_of(child) in {"Else_If_Stmt", "Else_Stmt", "End_If_Stmt"}:
@@ -1505,33 +1599,49 @@ class _Lowerer:
                 header, children = child, []
             else:
                 children.append(child)
+
+        # Nest the branches, the last one first,
+        # because each IF holds the branches after it.
+        # So the temporaries of a later condition are numbered before those of
+        # an earlier one.
         else_body = Block(())
         for header, branch_body in reversed(branches):
             if kind_of(header) == "Else_Stmt":
                 else_body = branch_body
-                continue
-            branch_location = self.location(header, frame.inlined_through_chain)
-            value, prelude = self.evaluated(
-                header.items[0], frame.bindings, branch_location
-            )
-            condition = self.checked_scalar(
-                value,
-                ScalarType.LOGICAL,
-                "IF condition must be LOGICAL",
-                branch_location,
-            )
-            else_body = Block(
-                prelude
-                + (If(condition, branch_body, else_body, branch_location),)
-            )
+            else:
+                branch_location = self.location(
+                    header, frame.inlined_through_chain
+                )
+                value, prelude = self.evaluated(
+                    header.items[0], frame.bindings, branch_location
+                )
+                condition = self.checked_scalar(
+                    value,
+                    ScalarType.LOGICAL,
+                    "IF condition must be LOGICAL",
+                    branch_location,
+                )
+                else_body = Block(
+                    prelude
+                    + (If(condition, branch_body, else_body, branch_location),)
+                )
         return else_body.statements
 
-    def do_construct(self, node: Base, frame: _Frame) -> list[Statement]:
+    def lower_do_loop(self, node: Base, frame: _Frame) -> list[Statement]:
+        """
+        Lower a DO loop, such as `do i = 1, n`.
+
+        It becomes one `Loop`, or one copy of its body per iteration when it
+        indexes a private or constant array, see `lower_unrolled_loop`.
+        """
         loop_nodes = [
             child for child in node.content if kind_of(child) != "Comment"
         ]
-        header = loop_nodes[0]
+        # The lines `do i = 1, n` and `end do` are not part of the body.
+        header, body_nodes = loop_nodes[0], tuple(loop_nodes[1:-1])
         location = self.location(header, frame.inlined_through_chain)
+
+        # Reject the other forms of DO, such as `do while (x > 0)`.
         control = header.items[1]
         if (
             control is None
@@ -1542,21 +1652,17 @@ class _Lowerer:
             raise CompilationError(
                 "only counted DO loops are supported", location
             )
+
+        # For `do i = 1, n, 2`, the ranges are `1`, `n` and `2`.
         iterator_node, ranges = control.items[1]
-        iterator = self.loop_iterator(iterator_node, frame, location)
+        iterator = self.resolve_iterator(iterator_node, frame, location)
+
         statements: list[Statement] = []
         step: Expr | int = 1
         if len(ranges) == 3:
-            value, prelude = self.evaluated(ranges[2], frame.bindings, location)
+            step, prelude = self.lower_loop_step(ranges[2], frame, location)
             statements.extend(prelude)
-            step = self.checked_scalar(
-                value,
-                ScalarType.INTEGER,
-                "loop strides must be INTEGER expressions",
-                location,
-            )
-            if constant_integer(step, location) == 0:
-                raise CompilationError("loop stride must not be zero", location)
+
         lower, prelude = self.evaluated(ranges[0], frame.bindings, location)
         statements.extend(prelude)
         upper, prelude = self.evaluated(ranges[1], frame.bindings, location)
@@ -1570,21 +1676,38 @@ class _Lowerer:
             )
             for value in (lower, upper)
         )
-        body_nodes = tuple(loop_nodes[1:-1])
+
+        # Inside the body, the iterator is active, so the body cannot change it.
+        body_frame = frame.within(iterator)
         if _indexes_bounded(
             body_nodes, str(iterator_node).lower(), frame.bindings
         ):
-            return statements + self.unrolled_loop(
-                iterator, lower, upper, step, body_nodes, frame, location
+            values = self.list_iterator_values(
+                lower, upper, step, frame, location
             )
-        body = self.block(body_nodes, frame.within(iterator))
-        statements.append(Loop(iterator, lower, upper, body, location, step))
+            statements.extend(
+                self.lower_unrolled_loop(
+                    iterator, values, body_nodes, body_frame, location
+                )
+            )
+        else:
+            body = self.block(body_nodes, body_frame)
+            statements.append(
+                Loop(iterator, lower, upper, body, location, step)
+            )
         return statements
 
-    def loop_iterator(
+    def resolve_iterator(
         self, node: Base, frame: _Frame, location: SourceLocation
     ) -> Symbol:
-        """The variable of a DO loop, which the loops around it leave free."""
+        """
+        Find the variable that a DO loop counts with.
+
+        For `do i = 1, n`, it is `i`.
+
+        It must be an INTEGER scalar that the routine may change and that no
+        loop around this one counts with.
+        """
         iterator = self.lookup(node, frame.bindings, location)
         if (
             isinstance(iterator, _BoundedArray)
@@ -1594,6 +1717,7 @@ class _Lowerer:
             raise CompilationError(
                 "loop iterators must be INTEGER scalars", location
             )
+
         if (
             iterator.intent == "in"
             or frame.declarations[str(node).lower()].intent == "in"
@@ -1602,98 +1726,160 @@ class _Lowerer:
                 "loop iterators must be writable local INTEGER scalars",
                 location,
             )
+
         if iterator in frame.active_iterators:
             raise CompilationError(
                 "nested loops cannot reuse an active iterator", location
             )
         return iterator
 
-    def unrolled_loop(
+    def lower_loop_step(
+        self, step_node: Base, frame: _Frame, location: SourceLocation
+    ) -> tuple[Expr, tuple[Statement, ...]]:
+        """
+        Lower the step of a DO loop, such as `2` in `do i = 1, n, 2`.
+
+        Also returns the statements that compute the step, which come before the
+        loop.
+        """
+        value, prelude = self.evaluated(step_node, frame.bindings, location)
+        step = self.checked_scalar(
+            value,
+            ScalarType.INTEGER,
+            "loop strides must be INTEGER expressions",
+            location,
+        )
+        if constant_integer(step, location) == 0:
+            raise CompilationError("loop stride must not be zero", location)
+        return step, prelude
+
+    def list_iterator_values(
         self,
-        iterator: Symbol,
         lower: Expr,
         upper: Expr,
         step: Expr | int,
-        body_nodes: tuple[Base, ...],
         frame: _Frame,
         location: SourceLocation,
-    ) -> list[Statement]:
-        """The iterations of a loop whose variable is a subscript of a fixed array, written out one by one.
-
-        ``step`` is 1 where the DO statement writes none.
+    ) -> _IteratorValues:
         """
-        start, stop = (
-            constant_integer(lower, location),
-            constant_integer(upper, location),
-        )
+        List the values that the iterator of an unrolled loop takes.
+
+        For `do k = 1, 3`: 1, 2 and 3, and 4 after the loop.
+
+        For `do ii = i - 1, i + 1` inside a loop over `i`:
+        `i - 1`, `i - 1 + 1` and `i - 1 + 2`, and `i - 1 + 3` after the loop.
+
+        The iterations count towards the limit on all unrolled iterations of
+        the entry. `step` is 1 where the DO statement writes none. `frame` is
+        the one outside the loop.
+        """
+        start = constant_integer(lower, location)
+        stop = constant_integer(upper, location)
         stride = (
             step if isinstance(step, int) else constant_integer(step, location)
         )
-        around = False
+
+        # The bounds of a loop such as `do ii = i - 1, i + 1` are not constants,
+        # but the number of its iterations is, because `i` is in both bounds.
+        # Then `start` and `stop` are the distances from `i`: -1 and 1.
+        is_relative = False
         if (start is None or stop is None) and stride:
-            # A loop around a point of the loops it stands in, such as ``do ii = i-3, i+3``, has as
-            # many iterations wherever the point is: its variable is the lower bound and a constant.
-            point, first = self.integer_affine(lower, location)
-            other, last = self.integer_affine(upper, location)
+            lower_terms, lower_offset = self.integer_affine(lower, location)
+            upper_terms, upper_offset = self.integer_affine(upper, location)
             if (
-                point
-                and point == other
+                lower_terms
+                and lower_terms == upper_terms
                 and all(
                     isinstance(term, Reference)
                     and term.symbol in frame.active_iterators
-                    for term in point
+                    for term in lower_terms
                 )
             ):
-                around, start, stop = True, first, last
+                is_relative = True
+                start, stop = lower_offset, upper_offset
+
         if start is None or stop is None or stride is None:
             raise CompilationError(
                 "private array indexing loops require bounded constant ranges",
                 location,
             )
+
         trip_count = max(0, (stop - start) // stride + 1)
         if self.unrolled_iterations + trip_count > SCALARIZED_ELEMENTS:
             raise CompilationError(
                 f"private array indexing loop exceeds the {SCALARIZED_ELEMENTS}-iteration unrolling budget",
                 location,
             )
+
         self.unrolled_iterations += trip_count
+
+        # Raises an error when the value after the loop does not fit an INTEGER.
+        # For `do ii = i - 1, i + 1`, it checks only the distance from `i`.
         integer_literal(str(start + trip_count * stride), location)
 
-        def reached(
-            ordinal: int, start: int = start, stride: int = stride
-        ) -> int | Expr:
-            if not around:
-                return start + ordinal * stride
-            return (
-                Binary("+", lower, integer_of(ordinal * stride))
-                if ordinal
-                else lower
-            )
+        values: list[int | Expr] = []
+        for ordinal in range(trip_count + 1):
+            distance = ordinal * stride
+            if not is_relative:
+                values.append(start + distance)
+            elif ordinal == 0:
+                values.append(lower)
+            else:
+                values.append(Binary("+", lower, integer_of(distance)))
+        return _IteratorValues(iterations=values[:-1], after_loop=values[-1])
 
+    def lower_unrolled_loop(
+        self,
+        iterator: Symbol,
+        values: _IteratorValues,
+        body_nodes: Sequence[Base],
+        body_frame: _Frame,
+        location: SourceLocation,
+    ) -> list[Statement]:
+        """
+        Write out a loop that indexes a private or constant array.
+
+        The body is written once per iteration.
+
+        For a private array `w`, whose element `w(1)` is the scalar `w_0`:
+
+            do k = 1, 2
+                w(k) = a(k)
+            end do
+
+        becomes:
+
+            k = 1
+            w_0 = a(1)
+            k = 2
+            w_1 = a(2)
+            k = 3
+        """
         statements: list[Statement] = []
-        old_values = dict(self.unrolled_values)
+        previous_values = dict(self.unrolled_values)
         try:
-            for ordinal in range(trip_count):
-                value = reached(ordinal)
+            for value in values.iterations:
                 statements.append(
                     Assignment(Reference(iterator), _written(value), location)
                 )
+
+                # While the body is lowered, the iterator stands for `value`.
                 self.unrolled_values[iterator] = value
-                statements.extend(
-                    self.block(body_nodes, frame.within(iterator)).statements
-                )
+                statements.extend(self.block(body_nodes, body_frame).statements)
         finally:
-            self.unrolled_values = old_values
+            self.unrolled_values = previous_values
+
         statements.append(
             Assignment(
-                Reference(iterator), _written(reached(trip_count)), location
+                Reference(iterator), _written(values.after_loop), location
             )
         )
         return statements
 
-    def call_statement(
+    def lower_call_statement(
         self, node: Base, frame: _Frame, location: SourceLocation
     ) -> tuple[Statement, ...]:
+        """Lower a CALL, such as `call bump(x)`, to the helper's statements."""
         name_node, argument_list = node.items
         if kind_of(name_node) != "Name":
             raise CompilationError(
