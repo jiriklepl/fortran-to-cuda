@@ -91,9 +91,13 @@ from compiler.ir.nodes import (
 # The most elements a fixed array, vector or unrolled loop is expanded into, and the most for all of an entry's.
 SCALARIZED_ELEMENTS = 256
 _SCALARIZED_TOTAL = 4096
-# How deep helper calls may nest, and how many calls an entry may take in.
+
+# The most helpers that may be nested, where each one calls the next.
 _HELPER_DEPTH = 8
+
+# The most calls that may be inlined in one entry.
 _HELPER_CALLS = 128
+
 # The most terms of a bound expression of a fixed vector that is simplified.
 _BOUND_TERMS = 32
 # A private vector shorter than this is read at a run-time index by choosing among its elements.
@@ -616,9 +620,15 @@ class _Lowerer:
             if kind_of(child) in _SUBPROGRAMS:
                 self.register_routine(child, module, key)
 
-    def resolve_routine(
+    def get_routine(
         self, key: tuple[str, str], inlined_through_chain: tuple[str, ...] = ()
     ) -> _Routine:
+        """
+        Get the routine with a routine key, such as `(flow, scale)`.
+
+        Its declarations are read the first time.
+        An error in them names the calls in `inlined_through_chain`.
+        """
         if key not in self.routines:
             module, node = self.routine_nodes[key]
             try:
@@ -683,7 +693,7 @@ class _Lowerer:
         specification = part_of(node, "Specification_Part")
         parent = self.parents[key]
         parent_kinds = (
-            self.resolve_routine(parent).kinds
+            self.get_routine(parent).kinds
             if parent
             else self.module_kinds[module.lower()]
         )
@@ -1060,11 +1070,43 @@ class _Lowerer:
         self.symbols.append(symbol)
         return symbol
 
-    def lower(self, routine: _Routine) -> FunctionIR:
+    def lower_entry(self, routine: _Routine) -> FunctionIR:
+        """Lower an entry, with the helpers that it calls inlined."""
+        self.check_entry(routine)
+
+        dummy_argument_symbols = self.create_dummy_argument_symbols(routine)
+        body = self.lower_routine_body(
+            routine,
+            dummy_argument_bindings=dummy_argument_symbols,
+            ancestors=(),
+            inlined_through_chain=(),
+            active_iterators=frozenset(),
+        )
+
+        return FunctionIR(
+            routine.name,
+            routine.module,
+            tuple(dummy_argument_symbols.values()),
+            tuple(self.symbols),
+            body,
+            self.path,
+            requires_numerical_environment=self.requires_numerical_environment,
+        )
+
+    @staticmethod
+    def check_entry(routine: _Routine) -> None:
+        """
+        Check that a routine can be an entry.
+
+        It must be a module subroutine. Its array dummy arguments must have
+        assumed shape, such as `a(:)`, and its scalar ones must be read-only,
+        such as `integer, intent(in) :: n`.
+        """
         if routine.result is not None or routine.parent is not None:
             raise CompilationError(
                 "entries must be module subroutines", routine.location
             )
+
         declarations = {
             declaration.name: declaration
             for declaration in routine.declarations
@@ -1074,6 +1116,7 @@ class _Lowerer:
                 "entry arrays must have assumed shape ':' in every dimension",
                 routine.location,
             )
+
         if any(
             not declarations[name].rank and declarations[name].intent != "in"
             for name in routine.arguments
@@ -1082,44 +1125,50 @@ class _Lowerer:
                 "writable scalar entry dummy arguments are unsupported",
                 routine.location,
             )
-        bindings = {
-            name: self.new_symbol(declarations[name], parameter=True)
-            for name in routine.arguments
-        }
-        parameters = tuple(bindings[name] for name in routine.arguments)
-        body = self.inline(routine, bindings, (), (), frozenset())
-        return FunctionIR(
-            routine.name,
-            routine.module,
-            parameters,
-            tuple(self.symbols),
-            body,
-            self.path,
-            requires_numerical_environment=self.requires_numerical_environment,
-        )
 
-    def inline(
-        self,
-        routine: _Routine,
-        parameters: Mapping[str, _Storage],
-        ancestors: tuple[str, ...],
-        inlined_through_chain: tuple[str, ...],
-        active_iterators: frozenset[Symbol],
-    ) -> Block:
-        key = "::".join(routine.key)
-        if (
-            len(ancestors) >= _HELPER_DEPTH
-            or self.inline_calls >= _HELPER_CALLS
-        ):
-            raise CompilationError(
-                "numerical helper depth/call budget exhausted", routine.location
-            )
-        self.inline_calls += 1
-        bindings: dict[str, _Storage] = dict(parameters)
+    def create_dummy_argument_symbols(
+        self, routine: _Routine
+    ) -> dict[str, Symbol]:
+        """
+        Create one symbol for each dummy argument of an entry.
+
+        They are in the order of the header, such as `a`, `n` for
+        `subroutine entry(a, n)`.
+        """
         declarations = {
             declaration.name: declaration
             for declaration in routine.declarations
         }
+        return {
+            name: self.new_symbol(declarations[name], parameter=True)
+            for name in routine.arguments
+        }
+
+    def lower_routine_body(
+        self,
+        routine: _Routine,
+        dummy_argument_bindings: Mapping[str, _Storage],
+        ancestors: tuple[str, ...],
+        inlined_through_chain: tuple[str, ...],
+        active_iterators: frozenset[Symbol],
+    ) -> Block:
+        """
+        Lower a routine whose dummy arguments already have storage.
+
+        `dummy_argument_bindings` holds that storage. For a function, it also
+        holds the storage of the result variable.
+
+        The routine's own variables get their storage here.
+        `ancestors` are the routines that it is inlined into, without itself.
+        """
+        bindings: dict[str, _Storage] = dict(dummy_argument_bindings)
+        declarations = {
+            declaration.name: declaration
+            for declaration in routine.declarations
+        }
+
+        # A routine written inside another one also sees the names of the outer
+        # routine, except those that it declares itself.
         if routine.parent is not None:
             host = next(
                 (
@@ -1142,32 +1191,42 @@ class _Lowerer:
                 },
                 **declarations,
             }
+
         for declaration in routine.declarations:
-            if declaration.name not in parameters:
-                bindings[declaration.name] = self.local_storage(declaration)
-        previous_kinds = self.active_kinds
-        self.active_kinds = routine.kinds
+            if declaration.name not in dummy_argument_bindings:
+                bindings[declaration.name] = self.create_local_storage(
+                    declaration
+                )
+
+        # The frame holds this dict, not a copy, so it also sees the elements
+        # that `lower_initializers` puts in `bindings`.
         frame = _Frame(
             routine,
             bindings,
             declarations,
-            (*ancestors, key),
+            (*ancestors, "::".join(routine.key)),
             inlined_through_chain,
             active_iterators,
         )
+
+        previous_kinds = self.active_kinds
+        self.active_kinds = routine.kinds
         self.active_frames.append(frame)
         try:
-            initializers = self.initializers(frame)
-            body = self.block(routine.execution, frame)
+            initializers = self.lower_initializers(frame)
+            body = self.lower_statements(routine.execution, frame)
             return Block(tuple(initializers) + body.statements)
         finally:
             self.active_frames.pop()
             self.active_kinds = previous_kinds
 
-    def local_storage(self, declaration: _Declaration) -> _Storage:
-        """What a name that a routine declares for itself stands for while the routine is inlined."""
+    def create_local_storage(self, declaration: _Declaration) -> _Storage:
+        """
+        Create the storage of a variable that a routine declares itself.
+
+        A constant array has no elements yet, see `lower_initializers`.
+        """
         if declaration.constant and declaration.rank:
-            # The elements come with the initializer.
             return _ConstantArray(
                 declaration.name, declaration.dtype, declaration.bounds, ()
             )
@@ -1175,8 +1234,19 @@ class _Lowerer:
             return self.private_array(declaration)
         return self.new_symbol(declaration)
 
-    def initializers(self, frame: _Frame) -> list[Statement]:
-        """The assignments that give a routine's scalar constants their values; its constant vectors get theirs."""
+    def lower_initializers(self, frame: _Frame) -> list[Statement]:
+        """
+        Lower the initial values in a routine's declarations, top to bottom.
+
+        For a scalar, returns an assignment, after the statements that compute
+        its value. They come before the routine's statements.
+        For `real(8), parameter :: h = 0.5d0`:
+
+            h = 0.5d0
+
+        For a constant array, returns nothing. It fills the array instead: it
+        puts the array with its elements in `frame.bindings`.
+        """
         initializers: list[Statement] = []
         for declaration in frame.routine.declarations:
             if declaration.initializer is None:
@@ -1192,7 +1262,7 @@ class _Lowerer:
             finally:
                 self.constant_initialization = previous_constant
             if declaration.rank:
-                frame.bindings[declaration.name] = self.constant_vector(
+                frame.bindings[declaration.name] = self.evaluate_constant_array(
                     declaration, value, prelude, frame
                 )
                 continue
@@ -1211,14 +1281,23 @@ class _Lowerer:
             )
         return initializers
 
-    def constant_vector(
+    def evaluate_constant_array(
         self,
         declaration: _Declaration,
         value: _Value,
         prelude: tuple[Statement, ...],
         frame: _Frame,
     ) -> _ConstantArray:
-        """A PARAMETER vector with the elements its initializer gives it, each a constant expression."""
+        """
+        Fill one constant array with the elements of its initial value.
+
+        For `real(8), parameter :: c(2) = (/ 0.5d0, 2.0d0 /)`, they are `0.5d0`
+        and `2.0d0`.
+        For `real(8), parameter :: c(2) = 0.5d0`, both are `0.5d0`.
+
+        The initial value can use a constant array that is declared above this
+        one, because `frame.bindings` already holds its elements.
+        """
         bindings = frame.bindings
         constant = bindings[declaration.name]
         count = _extents(declaration.bounds)[0]
@@ -1232,6 +1311,9 @@ class _Lowerer:
                 "PARAMETER vector initializer extent differs from its declaration",
                 declaration.location,
             )
+
+        # The only variables that an element may use are scalar constants, such
+        # as `h` in `real(8), parameter :: c(2) = (/ h, 2 * h /)`.
         constant_symbols = {
             bindings[name]
             for name, item in frame.declarations.items()
@@ -1286,7 +1368,7 @@ class _Lowerer:
         statements.append(Assignment(Reference(symbol), value, location))
         return Reference(symbol)
 
-    def block(self, nodes: Sequence[Base], frame: _Frame) -> Block:
+    def lower_statements(self, nodes: Sequence[Base], frame: _Frame) -> Block:
         """Lower a list of statements, each with the method for its kind."""
         statements: list[Statement] = []
         for node in nodes:
@@ -1547,7 +1629,7 @@ class _Lowerer:
     ) -> list[Statement]:
         """Lower a one-line IF, such as `if (x > 0) y = x`."""
         value, prelude = self.evaluated(node.items[0], frame.bindings, location)
-        then_body = self.block((node.items[1],), frame)
+        then_body = self.lower_statements((node.items[1],), frame)
         condition = self.checked_scalar(
             value, ScalarType.LOGICAL, "IF condition must be LOGICAL", location
         )
@@ -1595,7 +1677,9 @@ class _Lowerer:
         header = branch_nodes[0]
         for child in branch_nodes[1:]:
             if kind_of(child) in {"Else_If_Stmt", "Else_Stmt", "End_If_Stmt"}:
-                branches.append((header, self.block(tuple(children), frame)))
+                branches.append(
+                    (header, self.lower_statements(tuple(children), frame))
+                )
                 header, children = child, []
             else:
                 children.append(child)
@@ -1691,7 +1775,7 @@ class _Lowerer:
                 )
             )
         else:
-            body = self.block(body_nodes, body_frame)
+            body = self.lower_statements(body_nodes, body_frame)
             statements.append(
                 Loop(iterator, lower, upper, body, location, step)
             )
@@ -1865,7 +1949,9 @@ class _Lowerer:
 
                 # While the body is lowered, the iterator stands for `value`.
                 self.unrolled_values[iterator] = value
-                statements.extend(self.block(body_nodes, body_frame).statements)
+                statements.extend(
+                    self.lower_statements(body_nodes, body_frame).statements
+                )
         finally:
             self.unrolled_values = previous_values
 
@@ -1886,13 +1972,25 @@ class _Lowerer:
                 "only direct calls to module subroutines are supported",
                 location,
             )
-        callee = self.call_target(str(name_node), frame.routine, location)
+        callee = self.find_callee(str(name_node), frame.routine, location)
         if callee.result is not None:
             raise CompilationError("function used as a subroutine", location)
-        block, _ = self.call(callee, argument_list, frame, location)
+        block, _ = self.inline_call(callee, argument_list, frame, location)
         return block.statements
 
-    def call_key(self, name: str, routine: _Routine) -> tuple[str, str] | None:
+    def find_callee_key(
+        self, name: str, routine: _Routine
+    ) -> tuple[str, str] | None:
+        """
+        Find the routine key of the routine that `routine` calls by `name`.
+
+        For `call scale(x)` in the routine `outer` of the module `flow`, it is
+        `(flow, outer::scale)` if `scale` is written inside `outer`, and
+        `(flow, scale)` if it is written directly in the module.
+
+        It is `None` if `routine` can call no routine of the module by that
+        name.
+        """
         scope: tuple[str, str] | None = routine.key
         while scope is not None:
             key = (routine.module.lower(), scope[1] + "::" + name.lower())
@@ -1902,33 +2000,71 @@ class _Lowerer:
         key = (routine.module.lower(), name.lower())
         return key if key in self.routine_nodes else None
 
-    def call_target(
+    def find_callee(
         self, name: str, routine: _Routine, location: SourceLocation
     ) -> _Routine:
+        """
+        Find the routine that `routine` calls by `name` at `location`.
+
+        Raises an error if it can call no routine of the module by that name.
+        """
         inlined_through_chain = (
             *location.call_stack,
             f"{routine.name} at {self.path}:{location.line} -> {name}",
         )
-        key = self.call_key(name, routine)
+        key = self.find_callee_key(name, routine)
         if key is None:
             raise CompilationError(
                 f"call to unknown or external kernel {name}", location
             )
-        return self.resolve_routine(key, inlined_through_chain)
+        return self.get_routine(key, inlined_through_chain)
 
-    def call(
+    def inline_call(
         self,
         callee: _Routine,
         argument_list: Base | None,
         frame: _Frame,
         location: SourceLocation,
     ) -> tuple[Block, _Storage | None]:
-        """Inline a source-backed call after binding its actual storage."""
+        """
+        Replace one call with the statements of the helper `callee`.
+
+        The block holds the statements that prepare the arguments, then the
+        helper's statements, then the Copy-back assignments.
+        For `call bump(a(i))`, where `bump` has the INTENT(INOUT) dummy
+        argument `x`:
+
+            x = a(i)
+            x = x + 1
+            a(i) = x
+
+        Also returns the storage of the result, which is `None` for a
+        subroutine.
+        """
+        # Inlining a routine into itself would never end.
         if "::".join(callee.key) in frame.ancestors:
             raise CompilationError(
                 f"recursive kernel call to {callee.name} is unsupported",
                 location,
             )
+
+        inlined_through_chain = (
+            *frame.inlined_through_chain,
+            f"{frame.routine.name} at {self.path}:{location.line} -> {callee.name}",
+        )
+        if len(inlined_through_chain) > _HELPER_DEPTH:
+            raise CompilationError(
+                f"calls to helpers are nested more than {_HELPER_DEPTH} deep",
+                location,
+            )
+
+        self.inline_calls += 1
+        if self.inline_calls > _HELPER_CALLS:
+            raise CompilationError(
+                f"more than {_HELPER_CALLS} calls to helpers are inlined",
+                location,
+            )
+
         actual_nodes = self.arranged_actuals(callee, argument_list, location)
         if (
             self.active_frames
@@ -1939,10 +2075,6 @@ class _Lowerer:
                 f"PURE procedure cannot call non-pure helper {callee.name}",
                 location,
             )
-        inlined_through_chain = (
-            *frame.inlined_through_chain,
-            f"{frame.routine.name} at {self.path}:{location.line} -> {callee.name}",
-        )
         call = _Call(
             callee,
             frame,
@@ -1972,7 +2104,7 @@ class _Lowerer:
         read_only = call.read_only - self.read_only
         self.read_only |= read_only
         try:
-            body = self.inline(
+            body = self.lower_routine_body(
                 callee,
                 call.actuals,
                 frame.ancestors,
@@ -3212,8 +3344,11 @@ class _Lowerer:
                     "intrinsic name is shadowed by local storage: " + name,
                     location,
                 )
-            if self.call_key(name, self.active_frames[-1].routine) is not None:
-                return self.function_call(node, location)
+            if (
+                self.find_callee_key(name, self.active_frames[-1].routine)
+                is not None
+            ):
+                return self.lower_function_reference(node, location)
             return self.intrinsic(node, bindings, location)
         items = getattr(node, "items", ())
         if len(items) == 2 and str(items[0]).lower() in UNARY_OPERATORS:
@@ -3287,7 +3422,7 @@ class _Lowerer:
     ) -> _Value:
         """An element or a section of an array, or the result of a function whose name no variable has."""
         if str(node.items[0]).lower() not in bindings:
-            return self.function_call(node, location)
+            return self.lower_function_reference(node, location)
         symbol = self.lookup(node.items[0], bindings, location)
         subscripts = node.items[1].items
         if not symbol.rank or len(subscripts) != symbol.rank:
@@ -3423,18 +3558,28 @@ class _Lowerer:
             (left, right), lambda a, b: Binary(operator, a, b), dtype, location
         )
 
-    def function_call(self, node: Base, location: SourceLocation) -> _Value:
-        """The result of a function of the source, whose statements run before the expression's."""
+    def lower_function_reference(
+        self, node: Base, location: SourceLocation
+    ) -> _Value:
+        """
+        Lower a function reference, such as `f(x)` in `y = f(x) + 1`.
+
+        The statements of `f` go to `pending`, so they come before the statement
+        that contains the reference.
+
+        The value is the result variable of `f`, or a fixed vector of its
+        elements if it is an array.
+        """
         # The active iterators of this frame do not include the loops opened
         # since its routine was inlined.
         # A CALL statement in the same place sees those too.
         # This difference is kept on purpose: removing it could change which
         # calls are accepted.
         frame = self.active_frames[-1]
-        callee = self.call_target(str(node.items[0]), frame.routine, location)
+        callee = self.find_callee(str(node.items[0]), frame.routine, location)
         if callee.result is None:
             raise CompilationError("subroutine used as a function", location)
-        body, result = self.call(callee, node.items[1], frame, location)
+        body, result = self.inline_call(callee, node.items[1], frame, location)
         self.pending.extend(body.statements)
         if isinstance(result, _PrivateArray):
             # A fixed array result is the vector of its elements.
@@ -3512,7 +3657,7 @@ def lower_file(path: str | Path, entry_name: str) -> FunctionIR:
             f"entry kernel {entry_name!r} is {reason}",
             SourceLocation(str(path)),
         )
-    return lowerer.lower(lowerer.resolve_routine(matches[0]))
+    return lowerer.lower_entry(lowerer.get_routine(matches[0]))
 
 
 def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
@@ -3538,7 +3683,7 @@ def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
         try:
             lowerer = _Lowerer(path)
             lowerer.discover(tree)
-            lowerer.lower(lowerer.resolve_routine(key))
+            lowerer.lower_entry(lowerer.get_routine(key))
         except CompilationError as error:
             reason = str(error)
         candidates.append(
