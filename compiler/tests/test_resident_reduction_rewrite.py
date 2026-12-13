@@ -691,6 +691,92 @@ def test_a_private_clause_stands_in_for_what_the_procedure_cannot_show():
     )
 
 
+RESIDUAL = """module solve
+  implicit none
+  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)
+  integer :: nx, ny, nz
+contains
+  subroutine residual(bnorm)
+    real(8), intent(out) :: bnorm
+    integer :: i, j, k
+    real(8) :: t
+    bnorm = 0
+    !$fort reduction(max: bnorm) private(i, j, k, t)
+    do k = 1, nz
+      do j = 1, ny
+        do i = 1, nx
+          t = abs(b(i,j,k))
+          r(i,j,k) = b(i,j,k) - a(i,j,k)
+          bnorm = max(bnorm, t)
+        end do
+      end do
+    end do
+    bnorm = max(bnorm, tiny(1d0))
+  end subroutine residual
+end module solve
+"""
+
+
+def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
+    text, records = lower_reductions(RESIDUAL, ["solve::residual"])
+    split, rewritten = records
+    assert split == {
+        "procedure": "solve::residual",
+        "line": 12,
+        "split": ["bnorm"],
+    }
+    assert rewritten["variables"] == ["bnorm"]
+    assert "tag" in rewritten
+
+    # The other assignments run in a nest of their own, before the accumulation;
+    # the scalar that the accumulation reads is computed in both.
+    assert (
+        """\
+    bnorm = 0
+    do k = 1, nz  !$fort private(i, j, k, t)
+      do j = 1, ny
+        do i = 1, nx
+          t = abs(b(i,j,k))
+          r(i,j,k) = b(i,j,k) - a(i,j,k)
+        end do
+      end do
+    end do
+"""
+        in text
+    )
+    original = text[text.index("if (fort_red1_on) then") :]
+    assert "r(i,j,k)" not in original[: original.index("end subroutine")]
+    assert "t = abs(b(i,j,k))" in original
+    assert "bnorm = max(bnorm, t)" in original
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # The second nest would read what the first one has written for later
+        # iterations as well.
+        (
+            "          bnorm = max(bnorm, t)",
+            "          bnorm = max(bnorm, abs(r(i,j,k)))",
+        ),
+        ("          t = abs(b(i,j,k))", "          t = abs(r(i,j+1,k))"),
+        # Without a stated reduction the nest says nothing of its accumulation.
+        ("    !$fort reduction(max: bnorm) private(i, j, k, t)\n", ""),
+        # The scalar is no accumulation where it is read in another way too.
+        (
+            "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
+            "          r(i,j,k) = bnorm",
+        ),
+    ],
+)
+def test_a_nest_whose_parts_depend_on_each_other_is_not_split(old, new):
+    assert old in RESIDUAL
+    changed = RESIDUAL.replace(old, new)
+    text, records = lower_reductions(changed, ["solve::residual"])
+    assert not any("split" in record for record in records)
+    assert "r(i,j,k) = " in text[text.index("bnorm = 0") :]
+
+
 OPENMP = """module sums
   implicit none
   real(8), allocatable :: mass(:)

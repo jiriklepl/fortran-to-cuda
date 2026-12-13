@@ -153,6 +153,7 @@ from compiler.scopes.segments import (
     REDUCTION_LINE,
     count_collapsed_loops,
     parse_license,
+    write_private_marker,
 )
 
 from .storage import write_allocation_lines
@@ -516,7 +517,17 @@ class RewrittenReduction(Place):
     nests: NotRequired[int]
 
 
-ReductionRecord = Kept | RewrittenReduction
+class SplitNest(Place):
+    """
+    A nest that accumulated scalars beside other assignments, split in two
+    before its accumulations were rewritten (see ``_split_accumulations``).
+    """
+
+    # The scalars that the second of the two nests accumulates.
+    split: list[str]
+
+
+ReductionRecord = Kept | RewrittenReduction | SplitNest
 
 
 def _list_prefix_loops(
@@ -4155,6 +4166,254 @@ class _ProcedureReductions:
             )
 
 
+class _Division(NamedTuple):
+    """The statements of a nest's innermost loop, divided between two nests."""
+
+    # The statements that accumulate none of the stated scalars, comments
+    # included: the first nest.
+    others: list[Base]
+
+    # The accumulations, with the assignments of the scalars of the nest that
+    # they read: the second nest, in the order of the source.
+    accumulating: list[Base]
+
+    # The scalars that the second nest accumulates.
+    accumulated: list[str]
+
+
+def _divide_accumulations(
+    nest: Base, operators: Mapping[str, str]
+) -> _Division | None:
+    """
+    Divide the statements of a nest between the accumulations of the scalars
+    that ``operators`` names and the rest.
+
+    The accumulations take the assignments of the scalars they read with them,
+    which stay among the rest as well. None for a nest that is not a chain of
+    counted loops around assignments alone, that accumulates none of the
+    scalars or does nothing else, that names one of them in another way than
+    in its accumulation, or whose second nest would read an array the first
+    one writes: the two nests compute what the one did only without that.
+    """
+    loop = Loop.match(nest)
+    if loop is None:
+        return None
+
+    chain = loop.list_chain()
+    if any(item.read_counting() is None for item in chain):
+        return None
+
+    body = chain[-1].list_body(comments=True)
+    statements = [item for item in body if kind_of(item) != "Comment"]
+    if any(kind_of(item) != "Assignment_Stmt" for item in statements):
+        return None
+
+    # A stated scalar is accumulated where every mention of it is one of its
+    # accumulations: the target, and itself once on the right.
+    accumulating: dict[str, list[Base]] = {}
+    for statement in statements:
+        target = statement.items[0]
+        name = list_names_in(target)[0]
+        if name not in operators:
+            continue
+        if kind_of(target) != "Name" or _OPERATORS.get(
+            _read_operator(statement, name) or ""
+        ) != _OPERATORS.get(operators[name]):
+            return None
+        accumulating.setdefault(name, []).append(statement)
+
+    mentions = Counter(list_names_in(nest))
+    if not accumulating or any(
+        mentions[name]
+        != sum(
+            1 + list_names_in(item.items[2]).count(name) for item in assigned
+        )
+        for name, assigned in accumulating.items()
+    ):
+        return None
+
+    accumulations = [item for items in accumulating.values() for item in items]
+    others = [
+        item for item in body if all(item is not s for s in accumulations)
+    ]
+    if all(kind_of(item) == "Comment" for item in others):
+        return None
+
+    # The scalars the accumulations read come with their assignments, and so
+    # do the scalars those read.
+    scalars: dict[str, list[Base]] = {}
+    for statement in others:
+        if (
+            kind_of(statement) != "Comment"
+            and kind_of(statement.items[0]) == "Name"
+        ):
+            scalars.setdefault(str(statement.items[0]).lower(), []).append(
+                statement
+            )
+    taken = list(accumulations)
+    wanted = [
+        name
+        for item in accumulations
+        for name in list_names_in(item.items[2])
+        if name in scalars
+    ]
+    while wanted:
+        name = wanted.pop()
+        for statement in scalars.pop(name, []):
+            taken.append(statement)
+            wanted += [
+                read
+                for read in list_names_in(statement.items[2])
+                if read in scalars
+            ]
+
+    written = {
+        list_names_in(item.items[0])[0]
+        for item in others
+        if kind_of(item) != "Comment" and kind_of(item.items[0]) != "Name"
+    }
+    if any(
+        name in written
+        for statement in taken
+        for name in list_names_in(statement.items[2])
+    ):
+        return None
+
+    return _Division(
+        others,
+        [item for item in statements if any(item is s for s in taken)],
+        sorted(accumulating),
+    )
+
+
+def _write_split_nests(
+    chain: Sequence[Loop],
+    division: _Division,
+    marker: str,
+    private: Collection[str],
+    lines: Sequence[str],
+) -> list[str]:
+    """
+    Write the two nests that take the place of a divided nest: the rest first,
+    then the ``!$fort reduction`` line ``marker`` and the accumulations.
+
+    The DO statement of the first nest says which of the ``private`` names it
+    assigns, as the directive of the one nest did.
+    """
+
+    def copy(node: Base) -> list[str]:
+        first, last = read_line_span(node)
+        return list(lines[first - 1 : last])
+
+    heads = [line for loop in chain for line in copy(loop.statement)]
+    ends = [line for loop in reversed(chain) for line in copy(loop.end)]
+    assigned = {
+        list_names_in(item.items[0])[0]
+        for item in division.others
+        if kind_of(item) == "Assignment_Stmt"
+    } | {loop.variable for loop in chain}
+    own = sorted(name for name in private if name in assigned)
+    opening = (
+        [heads[0].rstrip("\n") + "  " + write_private_marker(own) + "\n"]
+        if own
+        else heads[:1]
+    )
+    return [
+        *opening,
+        *heads[1:],
+        *(line for item in division.others for line in copy(item)),
+        *ends,
+        marker,
+        *heads,
+        *(line for item in division.accumulating for line in copy(item)),
+        *ends,
+    ]
+
+
+def _split_accumulations(
+    text: str, procedures: Iterable[str]
+) -> tuple[str, list[SplitNest]]:
+    """
+    Split each nest of the selected procedures that accumulates the scalars of
+    its ``!$fort reduction`` line beside other assignments in two.
+
+    A nest such as::
+
+        !$fort reduction(max: bnorm) private(i, j, k)
+        do k = 1, nz
+          do j = 1, ny
+            do i = 1, nx
+              r(i,j,k) = b(i,j,k) - a(i,j,k)
+              bnorm = max(bnorm, abs(b(i,j,k)))
+            end do
+          end do
+        end do
+
+    is no nest that only accumulates, and no nest whose iterations each write
+    their own elements either. It becomes::
+
+        do k = 1, nz  !$fort private(i, j, k)
+          do j = 1, ny
+            do i = 1, nx
+              r(i,j,k) = b(i,j,k) - a(i,j,k)
+            end do
+          end do
+        end do
+        !$fort reduction(max: bnorm) private(i, j, k)
+        do k = 1, nz
+          do j = 1, ny
+            do i = 1, nx
+              bnorm = max(bnorm, abs(b(i,j,k)))
+            end do
+          end do
+        end do
+
+    whose first nest is an ordinary one, and whose second the rewrite of
+    ``lower_reductions`` takes. See ``_divide_accumulations`` for the nests
+    split. Returns the new text and a record for each nest split.
+    """
+    rewrite = Rewrite.begin(text, procedures)
+    if rewrite is None or "!$fort reduction" not in text.lower():
+        return text, []
+
+    lines, records = rewrite.lines, []
+    for scope, execution in rewrite.list_procedures():
+        for run, _ in _find_runs(execution):
+            for nest in run:
+                first, last = read_line_span(nest)
+                stated = find_marker_before(lines, first)
+                if stated is None:
+                    continue
+
+                operators, private = parse_license(stated.match.group(0))
+                division = _divide_accumulations(nest, operators)
+                if division is None:
+                    continue
+
+                chain = Loop(nest).list_chain()
+                rewrite.edits.append(
+                    Edit(
+                        stated.position + 1,
+                        last,
+                        _write_split_nests(
+                            chain,
+                            division,
+                            lines[stated.position],
+                            private,
+                            lines,
+                        ),
+                    )
+                )
+                records.append(
+                    {
+                        "procedure": scope.qualified,
+                        "line": first,
+                        "split": division.accumulated,
+                    }
+                )
+    return rewrite.write_result(), records
+
+
 def lower_reductions(
     text: str, procedures: Iterable[str], *, unordered: Iterable[str] = ()
 ) -> tuple[str, list[ReductionRecord]]:
@@ -4169,16 +4428,21 @@ def lower_reductions(
     ``procedure`` and ``line``, and either ``reason``, why it stays as it is, or
     ``tag``, the prefix of the names the rewrite introduced, with
     ``variables``. ``!$fort reduction`` lines are consumed either way.
+
+    A nest that accumulates beside other assignments is split in two first
+    (see ``_split_accumulations``), with a record of its own that names what
+    the second nest accumulates (``split``).
     """
+    text, split = _split_accumulations(text, procedures)
     rewrite, unordered = (
         Rewrite.begin(text, procedures),
         Selected.make(unordered),
     )
     if rewrite is None:
-        return text, []
+        return text, list(split)
 
     lines, edits = rewrite.lines, rewrite.edits
-    records: list[ReductionRecord] = []
+    records: list[ReductionRecord] = [*split]
     kept_values: dict[str, dict[str, _Cell]] = {}
     numbers = Numbered(Prefix.REDUCTION)
     for scope, execution in rewrite.list_procedures():
