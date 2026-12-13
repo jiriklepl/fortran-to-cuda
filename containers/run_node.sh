@@ -8,7 +8,7 @@ node="" partition="" account="" config="" steps=""
 precision="" grid="" domain_size="" end_time="" cfl="" advection="" re_number="" timeout="" build_timeout=""
 deps="${DEPS_ROOT:-}" solver="${SOLVER_ROOT:-}" cache="${CACHE_ROOT:-}"
 output="${OUTPUT_DIR:-}" work="${WORK_DIR:-}"
-elmm=master case_name=channel-simple threads=4 gpu_threads=1 gpu_budget="" jobs="" repeats=7 warmups=1 arch=auto
+elmm=master case_name="" threads=4 gpu_threads=1 gpu_budget="" jobs="" repeats=7 warmups=1 arch=auto
 cpus=8 memory=32G time_limit="" gpus=1 runtime=auto
 sif="${SIF_FILE:-${workspace}/fortran-abomination.sif}"
 wait_job=1 dry_run=0 interactive=0 jobs_explicit=0 fast_fp=0 nsys=0
@@ -23,8 +23,10 @@ Submit a fresh resident comparison; no local fallback or headnode setup.
   --experiment resident           Optional; resident is the only experiment
   --deps DIR --solver DIR         Optional dependency and solver checkouts in place of the pinned revisions
   --cache DIR                     Or CACHE_ROOT: downloads kept between runs (default: WORKSPACE/.cache)
-  --elmm master|dev               ELMM of its master branch (default) or the head of its development branch
-  --case NAME                     channel-simple (default) or channel
+  --elmm master|dev|cut-cells     ELMM of its master branch (default), the head of its development branch,
+                                  or the head of its branch momentum-cut-cells
+  --case NAME                     channel-simple (default), channel, or sphere (default with
+                                  --elmm cut-cells, which alone runs it)
   --config DIR                    Explicit application configuration
   --precision dp|sp               Floating-point precision (default: dp)
   --fast-fp                       Opt in to FMA contraction and fast CUDA div/sqrt, and to a native
@@ -49,7 +51,7 @@ Submit a fresh resident comparison; no local fallback or headnode setup.
   --repeats N --warmups N          Defaults: 7 measured, 1 warmup
   --arch ARCH                     Default: auto, detected on the worker GPU
   -o, --output-dir DIR             Logs/results (default: results/runs/NODE-TIME-PRECISION[-GRID][-sSTEPS][-fast],
-                                   with dev and the case before the precision unless they are master and channel,
+                                   with the ELMM and the case before the precision unless they are master and channel,
                                    and each runtime switch after it, as scope_cuda_graphs-0)
   --work-dir DIR                   Writable work (default: OUTPUT/work)
   --runtime auto|apptainer|native  Default: auto
@@ -138,8 +140,14 @@ fi
     fail "--advection must be 2, 4, 5 or 6"
 [[ -z "$timeout" ]] || positive timeout "$timeout"
 [[ -z "$build_timeout" ]] || positive build-timeout "$build_timeout"
-[[ "$elmm" == master || "$elmm" == dev ]] || fail "elmm must be master or dev"
-[[ "$case_name" == channel-simple || "$case_name" == channel ]] || fail "case must be channel-simple or channel"
+[[ "$elmm" == master || "$elmm" == dev || "$elmm" == cut-cells ]] || fail "elmm must be master, dev or cut-cells"
+# The sphere case is that of the cut-cells description, and only that ELMM runs it.
+if [[ -z "$case_name" ]]; then
+    if [[ "$elmm" == cut-cells ]]; then case_name=sphere; else case_name=channel-simple; fi
+fi
+[[ "$case_name" == channel-simple || "$case_name" == channel || "$case_name" == sphere ]] || \
+    fail "case must be channel-simple, channel or sphere"
+[[ "$case_name" != sphere || "$elmm" == cut-cells ]] || fail "the case sphere runs only with --elmm cut-cells"
 [[ -z "$deps" ]] || deps="$(cd -- "$deps" && pwd -P)"
 if [[ -n "$solver" ]]; then
     [[ -d "$solver" ]] || fail "Poisson solver checkout is missing: $solver"

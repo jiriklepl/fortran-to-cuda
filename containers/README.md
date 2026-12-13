@@ -1,9 +1,11 @@
 # GPU node experiments
 
-ELMM has two descriptions in `benchmarks/elmm`: `master.toml` describes ELMM
-as its master branch has it, and `dev.toml` as the head of its development
-branch (`compact-filters`) has it. A run takes the master branch; `--elmm dev`
-takes the other. It checks out the sources it builds at the revisions that the
+ELMM has three descriptions in `benchmarks/elmm`: `master.toml` describes ELMM
+as its master branch has it, `dev.toml` as the head of its development branch
+(`compact-filters`) has it, and `cut-cells.toml` as the head of its branch
+`momentum-cut-cells` has it, with the sphere of the `sphere` case. A run takes
+the master branch; `--elmm dev` or `--elmm cut-cells` takes another. It checks
+out the sources it builds at the revisions that the
 `[inputs]` of that description pin: ELMM, PoisFFT, VkFFT and the device Poisson
 solver (see the source cache below). Run source preparation on a worker with
 network access.
@@ -12,7 +14,8 @@ network access.
 
 `./run_on_node.sh` and `containers/entrypoint.sh resident` run the `resident`
 comparison. It builds ELMM with the current compiler from ELMM's description,
-`benchmarks/elmm/master.toml` or with `--elmm dev` `benchmarks/elmm/dev.toml`
+`benchmarks/elmm/master.toml`, or with `--elmm dev` `benchmarks/elmm/dev.toml`
+and with `--elmm cut-cells` `benchmarks/elmm/cut-cells.toml`
 (`python -m compiler.resident`), builds the local
 CUDA Poisson solver with it, and compares fresh ELMM executables:
 
@@ -48,8 +51,9 @@ cache can be filled by hand on any host that sees it:
 python3 containers/source_cache.py --cache .cache benchmarks/elmm/master.toml elmm PoisFFT VkFFT solver
 ```
 
-(`benchmarks/elmm/dev.toml` for a run with `--elmm dev`: the two pin different
-revisions of ELMM.)
+(`benchmarks/elmm/dev.toml` for a run with `--elmm dev` and
+`benchmarks/elmm/cut-cells.toml` for one with `--elmm cut-cells`: the three pin
+different revisions of ELMM.)
 
 A native run that has to install its Python packages keeps that environment in
 the cache too (`CACHE_ROOT/python`, one for each interpreter and package list,
@@ -78,8 +82,9 @@ The runner checks the pinned application sources out into its own work
 directory. It rejects unclean or mismatched application/VkFFT checkouts; local
 solver edits are snapshotted and hashed. The pinned revisions are the `[inputs]`
 of the run's description (`benchmarks/elmm/master.toml`, or `dev.toml` with
-`--elmm dev`, whose ELMM is `fb4342db601dd8c7fe56718aeacf29e651149a14`); the
-report says which under `elmm`. The compiler and the description are the
+`--elmm dev`, whose ELMM is `fb4342db601dd8c7fe56718aeacf29e651149a14`, or
+`cut-cells.toml` with `--elmm cut-cells`, whose ELMM is
+`e6cba55bd590a600ae8ea124ff77a656e20c19eb`); the report says which under `elmm`. The compiler and the description are the
 current workspace sources. Keep the same revisions and source receipts to
 repeat a particular comparison.
 
@@ -110,6 +115,16 @@ Each invocation runs one case:
 |---|---|---:|---:|
 | `channel-simple` (default) | Reviewed `containers/cases/channel-simple` input | 2 | 0.5 |
 | `channel` | Pinned ELMM `examples/channel` input | 4 | 50 |
+| `sphere` (default of `--elmm cut-cells`) | `containers/cases/sphere` input, see below | 2 | 20 |
+
+The `sphere` case runs only with `--elmm cut-cells`: its configuration turns on
+ELMM's momentum cut cells (`cmd.conf`), which only the head of the branch
+`momentum-cut-cells` has. Its body is a sphere that the description's own
+source (`benchmarks/elmm/sources/sphere.f90`, which ELMM builds in where
+`CUSTOMSB` is defined) reads from `sphere.conf`. The case follows the sphere
+example of the branch's commit messages; `cases/sphere/README.md` says what is
+taken from them and what was chosen here. `--grid` refines the cells around the
+same sphere, but `--domain-size` does not move or scale the sphere.
 
 `--config DIR` selects a custom configuration directory instead of the case's
 input. `--grid`, `--domain-size`, `--end-time`, `--cfl`, `--advection` and
@@ -246,7 +261,9 @@ Both executables are built from the same upstream ELMM and PoisFFT sources:
 by default the revisions the run's description names (ELMM
 `ddb426fca5b020216083f02a218292fea70c1df2`, the head of its branch `master`, or
 with `--elmm dev` `fb4342db601dd8c7fe56718aeacf29e651149a14`, of its branch
-`compact-filters`). ELMM's
+`compact-filters`, or with `--elmm cut-cells`
+`e6cba55bd590a600ae8ea124ff77a656e20c19eb`, of its branch
+`momentum-cut-cells`). ELMM's
 description changes the loops of one procedure (its edit of both builds) in the copy it builds from: the sums
 of the pressure's reference, which ELMM does with OpenMP reductions whose result differs
 in rounding from run to run, are done by one thread, so that a native run
@@ -279,7 +296,7 @@ that goes with a comparison of values:
 What remains of this project in the native executable: the revision of ELMM
 named above, the sum of the pressure's reference by one thread, and the clocks
 of the three phases.
-ELMM's description (`benchmarks/elmm/master.toml` or `dev.toml`) names the revision of each
+ELMM's description (`benchmarks/elmm/master.toml`, `dev.toml` or `cut-cells.toml`) names the revision of each
 source tree it is written for, and a checkout of that revision or of a
 descendant is accepted as it is. The comparison builds from a clean clone of
 the commit the checkout stands at, and its receipt records that commit and

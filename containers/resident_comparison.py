@@ -26,16 +26,16 @@ import numpy.typing as npt
 import source_cache
 from application_basis import application_paths, digest, prepare_application_basis
 from configuration import parse_domain_size_spec, parse_grid_spec, prepare_config
-from elmm_cases import compare_outputs, read_outputs, select_configuration
+from elmm_cases import CASE_NAMES, check_case, compare_outputs, default_case, read_outputs, select_configuration
 from fields import Field, compare_fields, fields
 from validation import VTK, compare_vtk, read_vtk, validate_log
 from workflow import COMPILER, doctor, plot_experiment, source_identity
 
 # ELMM's resident build: a description, read by python -m compiler.resident, pins the source trees too. There
-# is one of ELMM's master branch, which a comparison takes unless it is told otherwise, and one of the head of
-# its development branch.
+# is one of ELMM's master branch, which a comparison takes unless it is told otherwise, one of the head of its
+# development branch, and one of the head of its branch momentum-cut-cells with the sphere case's body.
 APPLICATION = COMPILER / "benchmarks/elmm"
-DESCRIPTIONS = {name: APPLICATION / (name + ".toml") for name in ("master", "dev")}
+DESCRIPTIONS = {name: APPLICATION / (name + ".toml") for name in ("master", "dev", "cut-cells")}
 REQUIRED_FIELDS = {
     "fields-" + name + ".bin"
     for name in ["U", "V", "W", "Pr", "Viscosity", "U2", "V2", "W2", "Ustar", "Vstar", "Wstar"]
@@ -1167,10 +1167,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--elmm",
         choices=tuple(DESCRIPTIONS),
         default="master",
-        help="Which ELMM is built and run: that of its master branch (the default) or the head of "
-        "its development branch; each has its description in benchmarks/elmm",
+        help="Which ELMM is built and run: that of its master branch (the default), the head of its "
+        "development branch, or the head of its branch momentum-cut-cells; each has its description in "
+        "benchmarks/elmm",
     )
-    parser.add_argument("--case", choices=("channel-simple", "channel"), default="channel-simple")
+    parser.add_argument(
+        "--case",
+        choices=CASE_NAMES,
+        help="The configuration run (default: sphere with --elmm cut-cells, which alone runs it, "
+        "else channel-simple)",
+    )
     parser.add_argument("--config", type=Path)
     parser.add_argument("--steps", type=int)
     parser.add_argument(
@@ -1237,6 +1243,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
     if args.work_dir is None:
         args.work_dir = args.output_dir / "work"
+    if args.case is None:
+        args.case = default_case(args.elmm)
+    try:
+        check_case(args.case, args.elmm)
+    except ValueError as error:
+        parser.error(str(error))
     if args.grid is not None:
         try:
             parse_grid_spec(args.grid)

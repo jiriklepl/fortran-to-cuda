@@ -7,7 +7,25 @@ from pathlib import Path
 from typing import Any, Protocol
 
 HERE = Path(__file__).resolve().parent
-CASE_NAMES = ("channel-simple", "channel")
+CASE_NAMES = ("channel-simple", "channel", "sphere")
+# The cases that one ELMM alone runs: the sphere's configuration turns on the momentum cut cells, which only the
+# head of ELMM's branch momentum-cut-cells has, and its body comes from a source that only that description
+# builds in (benchmarks/elmm/cut-cells.toml).
+CASE_ELMM = {"sphere": "cut-cells"}
+# The case of a run that names none: that of its ELMM's description, or channel-simple.
+DEFAULT_CASES = {"cut-cells": "sphere"}
+
+
+def default_case(elmm: str) -> str:
+    """The case that a run of the given ELMM takes unless it is told otherwise."""
+    return DEFAULT_CASES.get(elmm, "channel-simple")
+
+
+def check_case(case: str, elmm: str) -> None:
+    """Refuse a case that the given ELMM cannot run."""
+    required = CASE_ELMM.get(case)
+    if required is not None and required != elmm:
+        raise ValueError(f"the case {case} runs only with --elmm {required}")
 
 
 class Comparison[Compared](Protocol):
@@ -23,10 +41,10 @@ def select_configuration(originals: Mapping[str, Path], case: str, config: Path 
     if case not in CASE_NAMES:
         raise ValueError("unsupported ELMM case: " + case)
     if config is None:
-        if case == "channel-simple":
-            config = HERE / "cases/channel-simple"
-        else:
+        if case == "channel":
             config = originals["elmm"] / "examples/channel"
+        else:
+            config = HERE / "cases" / case
     source = config.resolve(strict=True)
     if source.is_file():
         source = source.parent

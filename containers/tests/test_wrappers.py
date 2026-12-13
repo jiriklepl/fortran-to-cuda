@@ -161,6 +161,9 @@ def test_node_default_submission_and_full_case(sandbox):
     # ELMM's development branch is in the name; its master branch, which a run takes unasked, is not.
     (("--elmm", "dev", "--case", "channel", "--precision", "sp"), "-dev-sp"),
     (("--elmm", "master", "--case", "channel", "--precision", "sp"), "-sp"),
+    # The cut-cells ELMM runs its sphere unless asked for another case; both are in the name.
+    (("--elmm", "cut-cells", "--precision", "sp"), "-cut-cells-sphere-sp"),
+    (("--elmm", "cut-cells", "--case", "channel", "--precision", "sp"), "-cut-cells-sp"),
     # A switch of the runtime makes it another experiment: each is in the name, after the rest.
     (("--case", "channel", "--precision", "sp", "--fast-fp", "--gpu-env", "FORT_SCOPE_CUDA_GRAPHS=0",
       "--gpu-env", "FORT_SCOPE_GRAPH_QUEUE_WORK=65536"), "-sp-fast-scope_cuda_graphs-0-scope_graph_queue_work-65536"),
@@ -182,7 +185,7 @@ def test_node_names_a_result_directory_after_what_the_run_is(sandbox, options, n
     assert f"Output directory: {directory}" in result.stdout
 
 
-def test_node_runs_the_development_branch_of_elmm_where_asked_and_no_third(sandbox):
+def test_node_runs_the_development_branch_of_elmm_where_asked_and_no_other(sandbox):
     _, _, capture, stub, invoke = sandbox
     fake_workspace(sandbox)
     stub("sbatch")
@@ -192,10 +195,26 @@ def test_node_runs_the_development_branch_of_elmm_where_asked_and_no_third(sandb
     assert values(json.loads(capture.read_text())["argv"], "--elmm") == ["dev"]
     result = invoke("run_node.sh", "hopper01", "--elmm", "compact-filters")
     assert result.returncode == 2
-    assert "elmm must be master or dev" in result.stderr
+    assert "elmm must be master, dev or cut-cells" in result.stderr
     result = invoke("run_node.sh", "hopper01", "--", "--elmm", "dev")
     assert result.returncode == 2
     assert "use --elmm before --" in result.stderr
+
+
+def test_node_runs_the_sphere_with_the_cut_cells_elmm_and_with_no_other(sandbox):
+    _, _, capture, stub, invoke = sandbox
+    fake_workspace(sandbox)
+    stub("sbatch")
+    result = invoke("run_node.sh", "hopper01", "--elmm", "cut-cells")
+    assert result.returncode == 0, result.stderr
+    assert execute_payload(sandbox).returncode == 0
+    argv = json.loads(capture.read_text())["argv"]
+    assert values(argv, "--elmm") == ["cut-cells"]
+    assert values(argv, "--case") == ["sphere"]  # unstated: the case of that ELMM's description
+    for elmm in ("master", "dev"):
+        result = invoke("run_node.sh", "hopper01", "--elmm", elmm, "--case", "sphere")
+        assert result.returncode == 2
+        assert "the case sphere runs only with --elmm cut-cells" in result.stderr
 
 
 @pytest.mark.parametrize(

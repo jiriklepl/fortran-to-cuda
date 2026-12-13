@@ -21,7 +21,8 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 # The description of ELMM's master branch: a description is the one place that says which revisions it is
-# written for. That of the head of ELMM's development branch stands beside it, as dev.toml.
+# written for. Those of the heads of ELMM's development branch and of its branch momentum-cut-cells stand
+# beside it, as dev.toml and cut-cells.toml.
 DESCRIPTION = HERE.parent / "benchmarks/elmm/master.toml"
 
 

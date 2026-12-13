@@ -124,6 +124,7 @@ def test_the_revisions_are_those_of_a_description_of_elmm_and_of_its_master_unle
     for name, described in (
         ("master", basis.revisions()),
         ("dev", basis.revisions(CONTAINERS.parent / "benchmarks/elmm/dev.toml")),
+        ("cut-cells", basis.revisions(CONTAINERS.parent / "benchmarks/elmm/cut-cells.toml")),
     ):
         inputs = tomllib.loads((CONTAINERS.parent / "benchmarks/elmm" / (name + ".toml")).read_text())["inputs"]
         assert described == {

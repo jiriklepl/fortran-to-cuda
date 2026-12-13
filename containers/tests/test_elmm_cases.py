@@ -42,8 +42,31 @@ def test_a_custom_configuration_is_used_as_given(tmp_path, case):
     assert cases.select_configuration({}, case, source / "main.conf") == source
 
 
-def test_the_channel_simple_case_is_the_one_kept_with_the_containers():
+def test_the_channel_simple_and_sphere_cases_are_those_kept_with_the_containers():
     assert cases.select_configuration({}, "channel-simple") == CONTAINERS / "cases/channel-simple"
+    assert cases.select_configuration({}, "sphere") == CONTAINERS / "cases/sphere"
+
+
+def test_the_sphere_is_the_case_of_the_cut_cells_elmm_and_of_no_other():
+    assert cases.default_case("cut-cells") == "sphere"
+    assert cases.default_case("master") == cases.default_case("dev") == "channel-simple"
+    cases.check_case("sphere", "cut-cells")
+    for case in ("channel-simple", "channel"):
+        for elmm in ("master", "dev", "cut-cells"):
+            cases.check_case(case, elmm)
+    for elmm in ("master", "dev"):
+        with pytest.raises(ValueError, match="only with --elmm cut-cells"):
+            cases.check_case("sphere", elmm)
+
+
+def test_the_sphere_case_gives_the_body_that_its_description_builds_in():
+    sphere = CONTAINERS / "cases/sphere"
+    # The source the description adds reads this file; ELMM itself reads the cut-cell options.
+    assert "&sphere" in (sphere / "sphere.conf").read_text()
+    assert "enable_momentum_cut_cells = T" in (sphere / "cmd.conf").read_text()
+    description = CONTAINERS.parent / "benchmarks/elmm/cut-cells.toml"
+    assert "sources/sphere.f90" in description.read_text()
+    assert 'namelist /sphere/' in (description.parent / "sources/sphere.f90").read_text()
 
 
 def test_unknown_case_and_missing_configuration_are_rejected(tmp_path):

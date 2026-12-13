@@ -806,6 +806,23 @@ def test_fast_fp_is_opt_in_across_cli_cmake_and_resident_build(tmp_path, monkeyp
         assert report["elmm"] == elmm
 
 
+def test_the_case_of_a_run_follows_its_elmm_unless_named(tmp_path, monkeypatch):
+    parsed = []
+    monkeypatch.setattr(runner, "run", parsed.append)
+    runner.main(["--output-dir", str(tmp_path)])
+    runner.main(["--output-dir", str(tmp_path), "--elmm", "cut-cells"])
+    runner.main(["--output-dir", str(tmp_path), "--elmm", "cut-cells", "--case", "channel"])
+    assert [(args.elmm, args.case) for args in parsed] == [
+        ("master", "channel-simple"),
+        ("cut-cells", "sphere"),
+        ("cut-cells", "channel"),
+    ]
+    assert runner.DESCRIPTIONS["cut-cells"] == runner.APPLICATION / "cut-cells.toml"
+    # The sphere needs the momentum cut cells and the body that only the cut-cells description builds in.
+    with pytest.raises(SystemExit):
+        runner.main(["--output-dir", str(tmp_path), "--elmm", "dev", "--case", "sphere"])
+
+
 def test_nsys_options_and_isolated_profile_run(tmp_path, monkeypatch):
     # CLI parsing: default off, --nsys-steps implies --nsys, non-positive rejected.
     parsed = []
