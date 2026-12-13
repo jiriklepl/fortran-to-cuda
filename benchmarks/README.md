@@ -52,14 +52,22 @@ which is the same for both.
 
 ## ELMM
 
-ELMM has two descriptions, which share the files of `elmm/`: `elmm/master.toml`
-describes ELMM as its master branch has it, and `elmm/dev.toml` as the head of
-its development branch (`compact-filters`, 515 commits later) has it. They
-differ in the revision of ELMM and in a few lines that follow from it: only
-the later ELMM has a module that its build generates and a procedure of the
-filter to inline, and only the earlier one compiles its wall models without
-link-time optimization. The containers build the master branch unless they
-are asked for the other (`--elmm dev`).
+ELMM has three descriptions, which share the files of `elmm/`: `elmm/master.toml`
+describes ELMM as its master branch has it, `elmm/dev.toml` as the head of
+its development branch (`compact-filters`, 515 commits later) has it, and
+`elmm/cut-cells.toml` as the head of its branch `momentum-cut-cells` (40
+commits after that) has it. The first two differ in the revision of ELMM and in
+a few lines that follow from it: only the later ELMM has a module that its build
+generates and a procedure of the filter to inline, and only the earlier one
+compiles its wall models without link-time optimization. The third is the
+second at a later revision, with the case of the momentum cut cells, which
+that branch adds: a sphere as a solid body. ELMM reads no sphere from its
+configuration, so the description adds a source of its own,
+`elmm/sources/sphere.f90`, as ELMM's build does for a custom body
+(`customSB=yes`). The source reads the sphere from the case's `sphere.conf`.
+The description's `[[assume]]` tables give the boundary types of that case,
+not those of a channel. The containers build the master branch unless they
+are asked for another (`--elmm dev`, `--elmm cut-cells`).
 
 Each pins the revisions of ELMM, PoisFFT, VkFFT and the device
 Poisson solver (`solver`, github.com/jiriklepl/poisson-solver) in its

@@ -119,9 +119,11 @@ the directives, the supported Fortran and the compiler's other entry point
 
 `benchmarks/elmm` describes ELMM's time step on the GPU, with a device Poisson
 solver for the pressure: `master.toml` for ELMM's master branch (about 700
-entries) and `dev.toml` for the head of its development branch (about 870).
+entries), `dev.toml` for the head of its development branch (about 870) and
+`cut-cells.toml` for the head of its branch `momentum-cut-cells`, whose case is
+a sphere as a solid body in ELMM's momentum cut cells.
 `./run_on_node.sh` and `containers/` build ELMM from one of them on a GPU node,
-the master branch unless `--elmm dev` asks for the other, run the native and the resident
+the master branch unless `--elmm dev` or `--elmm cut-cells` asks for another, run the native and the resident
 executables on the same case, compare their fields and record the times; see
 [`containers/README.md`](containers/README.md).
 

@@ -1,6 +1,6 @@
 # ELMM, the large-eddy simulation of the atmospheric boundary layer, with its time step on the GPU: ELMM as its
-# master branch has it. dev.toml beside this file describes the head of ELMM's development branch; the two
-# share the files of this directory.
+# master branch has it. dev.toml beside this file describes the head of ELMM's development branch, and
+# cut-cells.toml the head of its branch momentum-cut-cells; the three share the files of this directory.
 #
 # The time step runs as compiled entries of ELMM's own loops: the subgrid model, the momentum terms, the
 # boundaries, advection, the filter, the pressure step around the device Poisson solver of poisson-solver, the
