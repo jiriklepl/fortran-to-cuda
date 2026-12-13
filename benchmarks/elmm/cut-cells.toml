@@ -180,6 +180,18 @@ template = "templates/device-poisson-call.f90"
 module_end = "Pressure"
 template = "templates/device-poisson-supported.f90"
 
+# The masked projection of the cut cells (poisson_solver = 4) solves with PoisFFT in its preconditioner, once in
+# every iteration: the device solver stands in there too, where it can and the fields are on the device.
+[[edit]]
+procedure = "Precondition"
+call = "Poiss_PoisFFT"
+action = "replace"
+template = "templates/device-poisson-precondition.f90"
+
+[[edit]]
+module_end = "MaskedPoisson"
+template = "templates/device-precondition-supported.f90"
+
 # Every value comes back while all fields still exist.
 [[edit]]
 call = "Dynamics_Deallocate"
