@@ -3,6 +3,7 @@ A nest that sums into elements that its own values choose sums into a copy of
 the arrays for each of many slots.
 """
 
+import json
 import subprocess
 from textwrap import dedent
 
@@ -519,3 +520,115 @@ def test_an_openmp_reduction_into_a_histogram_becomes_entries(tmp_path):
         "nests": 8,
         "rejected": [],
     }
+
+
+# The mass sources of ELMM's immersed boundary: each point adds its flux to the
+# cell on one side of its face and takes it from the cell on the other, so two
+# points next to each other add to one cell.
+SOURCES = """module forcing
+implicit none
+type point
+  integer :: xi, yj, zk
+end type
+type(point), allocatable :: up(:)
+real(8), allocatable :: dx(:)
+contains
+subroutine sources(q, u)
+real(8), intent(inout) :: q(0:,0:,0:)
+real(8), intent(in) :: u(-2:,-2:,-2:)
+integer :: i, xi, yj, zk
+do i = 1, ubound(up, 1)  !$fort private(xi, yj, zk)
+  xi = up(i)%xi
+  yj = up(i)%yj
+  zk = up(i)%zk
+  q(xi,yj,zk) = q(xi,yj,zk) + u(xi,yj,zk) / dx(xi)
+  q(xi+1,yj,zk) = q(xi+1,yj,zk) - u(xi,yj,zk) / dx(xi+1)
+end do
+end subroutine
+end module
+"""
+
+
+def test_a_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest_for_each():
+    text, records = lower_scattered_sums(
+        SOURCES, ["forcing::sources"], unordered=["*"]
+    )
+    assert records == [
+        {
+            "procedure": "forcing::sources",
+            "line": 13,
+            "arrays": ["q"],
+            "split": 2,
+        }
+    ]
+    head = "do i = 1, ubound(up, 1)  !$fort private(xi, yj, zk)  !$fort alone\n"
+    scalars = "  xi = up(i)%xi\n  yj = up(i)%yj\n  zk = up(i)%zk\n"
+    assert (
+        head
+        + scalars
+        + "  q(xi,yj,zk) = q(xi,yj,zk) + u(xi,yj,zk) / dx(xi)\nend do\n"
+        + head
+        + scalars
+        + "  q(xi+1,yj,zk) = q(xi+1,yj,zk) - u(xi,yj,zk) / dx(xi+1)\nend do\n"
+        in text
+    )
+
+    # The order of the sums is that of the source unless something leaves it
+    # free.
+    assert lower_scattered_sums(SOURCES, ["forcing::sources"]) == (SOURCES, [])
+    licensed = SOURCES.replace("do i = 1", "!$fort reduction(+: q)\ndo i = 1")
+    assert (
+        lower_scattered_sums(licensed, ["forcing::sources"])[1][0]["split"] == 2
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # A value one iteration leaves for the next would start each nest anew.
+        ("  zk = up(i)%zk\n", "  zk = zk + up(i)%zk\n"),
+        # The first nest would have changed what the second reads.
+        ("  zk = up(i)%zk\n", "  zk = up(i)%zk + int(q(1,1,1))\n"),
+        ("u(xi,yj,zk) / dx(xi+1)", "q(xi,yj,zk) / dx(xi+1)"),
+        # Not an addition.
+        ("q(xi,yj,zk) + u(xi,yj,zk) / dx(xi)", "u(xi,yj,zk) / dx(xi)"),
+        # Two additions to one element: one entry checks that tuple alone.
+        ("q(xi+1,yj,zk) = q(xi+1,yj,zk)", "q(xi,yj,zk) = q(xi,yj,zk)"),
+    ],
+)
+def test_a_nest_whose_additions_depend_on_each_other_is_not_split(old, new):
+    assert old in SOURCES
+    changed = SOURCES.replace(old, new)
+    assert lower_scattered_sums(
+        changed, ["forcing::sources"], unordered=["*"]
+    ) == (changed, [])
+
+
+@pytest.mark.skipif(
+    find_fortran_compiler() is None,
+    reason="GNU Fortran is required for preprocessing",
+)
+def test_each_nest_of_a_split_checks_only_its_own_elements(tmp_path):
+    source = tmp_path / "forcing.f90"
+    source.write_text(SOURCES)
+    prepared = prepare(
+        ResidentProject(
+            (source,), Selection(("forcing::sources",), reorder_sums=("*",))
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["scattered_sums"][0]["split"] == 2
+    assert prepared["selection"]["entries"] == 2
+    assert prepared["selection"]["rejected"] == []
+
+    # Each entry asks that the cells of its own addition differ.
+    package = json.loads((tmp_path / "prepared/packages.json").read_text())
+    regions = [item["region"] for item in package[0]["entries"]]
+    assert [
+        [requirement["indices"] for requirement in region["injective"]]
+        for region in regions
+    ] == [
+        [["(up(i) % xi)", "(up(i) % yj)", "(up(i) % zk)"]],
+        [["(up(i) % xi) + 1", "(up(i) % yj)", "(up(i) % zk)"]],
+    ]

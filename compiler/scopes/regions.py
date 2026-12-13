@@ -309,7 +309,7 @@ def _list_element_names(routine: Routine, binding: Binding) -> list[str]:
     ]
 
 
-def _list_do_line_comments(loop: Base) -> list[str]:
+def list_do_line_comments(loop: Base) -> list[str]:
     """
     List the comments on the line of a loop's DO statement.
 
@@ -335,7 +335,7 @@ def _read_openmp_private(loop: Base) -> set[str]:
     case; none without the comment.
     """
     return set[str]().union(
-        *(read_private_names(text) for text in _list_do_line_comments(loop))
+        *(read_private_names(text) for text in list_do_line_comments(loop))
     )
 
 
@@ -352,7 +352,7 @@ def _count_collapsed_loops(loop: Base) -> int:
             1,
             *(
                 count_collapsed_loops(text)
-                for text in _list_do_line_comments(loop)
+                for text in list_do_line_comments(loop)
             ),
         ]
     )
@@ -381,7 +381,7 @@ def _read_promise(loop: Base) -> _Promise | None:
     and the private name ``t``. Returns None where the comment has no
     ``!$fort independent``: the directive promised nothing.
     """
-    text = " ".join(_list_do_line_comments(loop))
+    text = " ".join(list_do_line_comments(loop))
     found = INDEPENDENT_MARKER.search(text)
     return (
         None

@@ -32,7 +32,7 @@ from compiler.ir import CompilationError
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.region_context import collect_original_region_context
-from compiler.scopes.regions import extract_region
+from compiler.scopes.regions import extract_region, list_do_line_comments
 from compiler.scopes.resident_calls import list_callees
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
 from compiler.scopes.resident_followed import HostRecord
@@ -97,6 +97,7 @@ from compiler.scopes.resident_values import (
     replace_with_scalars,
 )
 from compiler.scopes.segments import (
+    ALONE_MARKER,
     Group,
     Spans,
     group_nodes,
@@ -766,9 +767,18 @@ class _SelectedProcedure(_ProcedureScan):
                 nodes, lambda start, index: objects[index] != objects[start]
             )
 
+        # A loop from part to part of an array runs on the host, and a nest that
+        # the preparation split off another is an entry of its own (see
+        # ``ALONE_MARKER``).
         apart = [
             kind_of(node) == DO_CONSTRUCT
-            and is_over_parts_of_nests(self.facts, self.routine, node)
+            and (
+                is_over_parts_of_nests(self.facts, self.routine, node)
+                or any(
+                    ALONE_MARKER.search(text)
+                    for text in list_do_line_comments(node)
+                )
+            )
             for node in nodes
         ]
         if any(apart):

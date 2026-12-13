@@ -258,16 +258,23 @@ INDEPENDENT_MARKER = re.compile(
 )
 
 
+# The comment that ends a DO statement of a nest that the preparation split off
+# another (see ``compiler.resident.reductions``): the nest is an entry of its
+# own, so that its checks are its own.
+ALONE = "!$fort alone"
+ALONE_MARKER = re.compile(r"!\$fort\s+alone\b", re.IGNORECASE)
+
+
 def is_residency_directive(node: Base) -> bool:
     """
     Tell whether a node is a ``!$fort`` line that says something of residency.
 
     The lines that a loop's OpenMP directive left, ``private`` and
-    ``independent``, say nothing of it.
+    ``independent``, say nothing of it, and neither does ``alone``.
     """
     text = str(node).lstrip().lower()
     return text.startswith("!$fort") and not re.match(
-        r"!\$fort\s+(?:private|independent)\b", text
+        r"!\$fort\s+(?:private|independent|alone)\b", text
     )
 
 

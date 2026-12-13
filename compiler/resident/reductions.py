@@ -150,6 +150,7 @@ from compiler.resident.procedures import (
     read_line_span,
 )
 from compiler.scopes.segments import (
+    ALONE,
     REDUCTION_LINE,
     count_collapsed_loops,
     parse_license,
@@ -1463,6 +1464,11 @@ class ElementSums(Place):
 
     arrays: list[str]
 
+    # The nests that took its place, one for each subscript tuple, where it
+    # added to elements through several tuples and was split instead (see
+    # ``_split_scattered_additions``).
+    split: NotRequired[int]
+
 
 def _adds_to(statement: Base, name: str) -> bool:
     """
@@ -2333,6 +2339,141 @@ def _sum_in_copies(
     return _Summed(text, declarations)
 
 
+class _Addition(NamedTuple):
+    """
+    The additions of a nest that is split that name one element, with the
+    statements of their nest.
+    """
+
+    # The array they add to.
+    array: str
+
+    # The assignments of the nest's scalars and the additions, in the order of
+    # the source.
+    statements: list[Base]
+
+
+def _divide_scattered_additions(nest: Base) -> list[_Addition] | None:
+    """
+    Divide a nest that adds to array elements through several subscript
+    tuples into the statements of one nest for each tuple.
+
+    Each nest takes all the assignments of scalars and the additions through
+    one tuple, in the order of the source. None for a nest that is not a
+    chain of counted loops around assignments alone, that adds through fewer
+    than two tuples, assigns an element in another way, reads a scalar it
+    assigns before assigning it (a value carried from one iteration to the
+    next), or reads an array it adds to anywhere but in the addition itself:
+    with none of that, each element ends with the same terms, added in
+    another order, and each scalar with the same value.
+    """
+    loop = Loop.match(nest)
+    if loop is None:
+        return None
+
+    chain = loop.list_chain()
+    if any(item.read_counting() is None for item in chain):
+        return None
+
+    body = chain[-1].list_body()
+    if any(kind_of(item) != "Assignment_Stmt" for item in body):
+        return None
+
+    additions = [item for item in body if kind_of(item.items[0]) != "Name"]
+    arrays = {list_names_in(item.items[0])[0] for item in additions}
+    targets = {
+        str(item.items[0]).lower()
+        for item in body
+        if kind_of(item.items[0]) == "Name"
+    }
+    tuples: dict[str, list[Base]] = {}
+    for item in additions:
+        tuples.setdefault(normalize(item.items[0]), []).append(item)
+    if len(tuples) < 2:
+        return None
+
+    assigned: set[str] = set()
+    for item in body:
+        target = list_names_in(item.items[0])
+        read = set(target[1:]) | set(list_names_in(item.items[2]))
+        if read & targets - assigned:
+            return None
+
+        if kind_of(item.items[0]) == "Name":
+            if read & arrays:
+                return None
+            assigned.add(target[0])
+        elif not _adds_to(item, target[0]) or read & arrays - {target[0]}:
+            return None
+
+    return [
+        _Addition(
+            list_names_in(group[0].items[0])[0],
+            [
+                item
+                for item in body
+                if any(item is addition for addition in group)
+                or kind_of(item.items[0]) == "Name"
+            ],
+        )
+        for group in tuples.values()
+    ]
+
+
+def _split_scattered_additions(
+    nest: Base, parts: Sequence[_Addition], lines: Sequence[str]
+) -> list[str]:
+    """
+    Write the nests that take the place of a nest that adds to array elements
+    through several subscript tuples, one for each tuple (see
+    ``_divide_scattered_additions``).
+
+    A nest such as::
+
+        do i = 1, size(points)
+          k = points(i)%k
+          q(k) = q(k) + flux(i)
+          q(k+1) = q(k+1) - flux(i)
+        end do
+
+    adds to elements that its values choose: as an entry it needs the elements
+    of all its additions to be distinct, and two points next to each other add
+    to one element. It becomes::
+
+        do i = 1, size(points)  !$fort alone
+          k = points(i)%k
+          q(k) = q(k) + flux(i)
+        end do
+        do i = 1, size(points)  !$fort alone
+          k = points(i)%k
+          q(k+1) = q(k+1) - flux(i)
+        end do
+
+    The DO statement of each says that it is an entry of its own: nests over
+    the same iterations would be one kernel, whose elements would have to be
+    distinct across both. As two entries, each needs the elements of its own
+    tuple to be distinct.
+    """
+
+    def copy(node: Base) -> list[str]:
+        first, last = read_line_span(node)
+        return list(lines[first - 1 : last])
+
+    chain = Loop(nest).list_chain()
+    heads = [line for loop in chain for line in copy(loop.statement)]
+    heads[0] = heads[0].rstrip("\n") + "  " + ALONE + "\n"
+    ends = [line for loop in reversed(chain) for line in copy(loop.end)]
+    return [
+        line
+        for part in parts
+        for line in (
+            *heads,
+            *(line for item in part.statements for line in copy(item)),
+            *ends,
+        )
+    ]
+
+
 def lower_scattered_sums(
     text: str,
     procedures: Iterable[str],
@@ -2383,6 +2524,10 @@ def lower_scattered_sums(
     that is not allocated, or has more than ``SCATTER_ELEMENTS`` elements,
     keeps the nest as it is, which runs then; so does a nest of no
     iterations. See ``_find_scattered_sums`` for the nests taken.
+
+    A nest that this does not take, and that adds to elements through several
+    subscript tuples where the order of its sums is free in the same way, is
+    split into one nest for each tuple (see ``_split_scattered_additions``).
     ``procedures`` and ``unordered`` are ``module::name`` values or globs, as
     in a selection; ``sources`` the texts of the project's other sources, for
     what the names of a module stand for. Returns the new text and a record
@@ -2435,6 +2580,27 @@ def lower_scattered_sums(
                 else None
             )
             if found is None or written is None:
+                parts = _divide_scattered_additions(nest)
+                if parts is None or not all(
+                    free or operators.get(part.array) == "+" for part in parts
+                ):
+                    continue
+
+                edits.append(
+                    Edit(
+                        first,
+                        last,
+                        _split_scattered_additions(nest, parts, lines),
+                    )
+                )
+                records.append(
+                    {
+                        "procedure": scope.qualified,
+                        "line": first,
+                        "arrays": sorted({part.array for part in parts}),
+                        "split": len(parts),
+                    }
+                )
                 continue
 
             numbers.take()
