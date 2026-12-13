@@ -1,19 +1,27 @@
-"""What a relation reaches from given items, in turn: the calls of procedures, the parents of types."""
+"""
+What a relation reaches from given items, in turn: the calls of procedures, the
+parents of types.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable, Mapping
-from typing import TypeVar
-
-_T = TypeVar("_T", bound=Hashable)
 
 
-def closure(seeds: Iterable[_T], step: Callable[[_T], Iterable[_T]]) -> list[_T]:
-    """The seeds and what ``step`` reaches from them in turn, each once, in the order they are taken up.
-
-    The items wait on a stack: the last seed is taken up first, and the last
-    of what ``step`` gives for an item next.
+def compute_closure[T: Hashable](
+    seeds: Iterable[T], step: Callable[[T], Iterable[T]]
+) -> list[T]:
     """
-    found: dict[_T, None] = {}
+    List the seeds and what ``step`` reaches from them in turn.
+
+    Each item is listed once, in the order the items are taken up. The items
+    wait on a stack: the last seed is taken up first, and the last of what
+    ``step`` gives for an item next.
+
+    For the seeds ``a`` and ``b``, where ``step`` gives ``c`` and ``d`` for
+    ``b`` and nothing for the others, the result is ``[b, d, c, a]``.
+    """
+    found: dict[T, None] = {}
     pending = list(seeds)
     while pending:
         item = pending.pop()
@@ -23,9 +31,18 @@ def closure(seeds: Iterable[_T], step: Callable[[_T], Iterable[_T]]) -> list[_T]
     return list(found)
 
 
-def inverse(edges: Mapping[_T, Iterable[_T]]) -> dict[_T, set[_T]]:
-    """The edges the other way round: by each item they lead to, the items they lead from."""
-    found: dict[_T, set[_T]] = {}
+def invert_edges[T: Hashable](
+    edges: Mapping[T, Iterable[T]],
+) -> dict[T, set[T]]:
+    """
+    Turn the edges the other way round.
+
+    ``edges`` maps an item to the items it leads to. The result maps each item
+    that an edge leads to, to the items that lead to it: for the calls
+    ``{"a": ["b", "c"], "b": ["c"]}`` it gives the callers
+    ``{"b": {"a"}, "c": {"a", "b"}}``.
+    """
+    found: dict[T, set[T]] = {}
     for source, targets in edges.items():
         for target in targets:
             found.setdefault(target, set()).add(source)

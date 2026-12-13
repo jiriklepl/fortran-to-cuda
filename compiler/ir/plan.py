@@ -19,7 +19,9 @@ class RegionReport:
     war: str
     waw: str
     conservative: bool = False
-    # Where the region's independence rests on the source's promise: the loop whose OpenMP directive made it.
+
+    # Where the region's independence rests on the source's promise: the loop
+    # whose OpenMP directive made it.
     promised_by: str | None = None
 
 
@@ -80,7 +82,9 @@ class ParallelRegion:
 
     schedule: RegionSchedule | None = None
     addressing: RegionAddressing | None = None
-    # Conditions on the values the region starts with under which its iterations are independent.
+
+    # Conditions on the values the region starts with under which its iterations
+    # are independent.
     # They hold whenever the region runs: whoever starts it checks them first.
     assumptions: tuple[Expr, ...] = ()
 
@@ -100,15 +104,28 @@ class ExecutionPlan:
     steps: tuple[HostBlock | ParallelRegion | ConditionalRegion, ...]
     reports: tuple[str, ...] = ()
 
-    def map_regions(self, change: Callable[[ParallelRegion], tuple[ParallelRegion, Iterable[str]]]) -> ExecutionPlan:
-        """The plan with each region, those in its conditions too, as ``change`` makes it; what ``change`` says
-        of a region goes to the reports of the plan that holds the region."""
+    def map_regions(
+        self,
+        change: Callable[
+            [ParallelRegion], tuple[ParallelRegion, Iterable[str]]
+        ],
+    ) -> ExecutionPlan:
+        """
+        Make the plan with each region as ``change`` makes it, those in its
+        conditions too.
+
+        ``change`` returns the new region and what it says of it, which goes to
+        the reports of the plan that holds the region.
+        """
         steps: list[HostBlock | ParallelRegion | ConditionalRegion] = []
         reports = list(self.reports)
         for step in self.steps:
             if isinstance(step, ConditionalRegion):
-                step = replace(step, then_plan=step.then_plan.map_regions(change),
-                               else_plan=step.else_plan.map_regions(change))
+                step = replace(
+                    step,
+                    then_plan=step.then_plan.map_regions(change),
+                    else_plan=step.else_plan.map_regions(change),
+                )
             elif isinstance(step, ParallelRegion):
                 step, notes = change(step)
                 reports.extend(notes)

@@ -1,12 +1,22 @@
-"""A wall law in an application's own style compiles from its source: lists, pointers, cases, vectors, privates."""
+"""
+A wall law in an application's own style compiles from its source: lists,
+pointers, cases, vectors, privates.
+"""
+
 from pathlib import Path
 
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import fortran_compiler, required_fortran
+from compiler.tests.resident_application_support import (
+    find_fortran_compiler,
+    require_fortran,
+)
 
-pytestmark = pytest.mark.skipif(fortran_compiler() is None, reason="GNU Fortran is required for preprocessing")
+pytestmark = pytest.mark.skipif(
+    find_fortran_compiler() is None,
+    reason="GNU Fortran is required for preprocessing",
+)
 
 LAW = """module law
 implicit none
@@ -94,20 +104,102 @@ end module
 def test_the_flux_loop_of_a_wall_law_is_an_entry(tmp_path):
     source = tmp_path / "law.f90"
     source.write_text(LAW)
-    prepared = prepare(ResidentProject((source,), Selection(("law::fluxes",), minimum_nests=1)),
-                       tmp_path / "prepared", fortran=required_fortran())
+    prepared = prepare(
+        ResidentProject(
+            (source,), Selection(("law::fluxes",), minimum_nests=1)
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
     summary = prepared["selection"]
-    assert (summary["entries"], summary["nests"], summary["rejected"]) == (1, 1, [])
-    # The pointer to the element is the element, the optional result has a version without it.
-    kinds = {next(key for key in ("pointer", "cases", "version", "returns", "loop") if key in item)
-             for item in prepared["helpers"]}
+    assert (summary["entries"], summary["nests"], summary["rejected"]) == (
+        1,
+        1,
+        [],
+    )
+
+    # The pointer to the element is the element, the optional result has a
+    # version without it.
+    kinds = {
+        next(
+            key
+            for key in ("pointer", "cases", "version", "returns", "loop")
+            if key in item
+        )
+        for item in prepared["helpers"]
+    }
     assert {"pointer", "cases", "version"} <= kinds
     text = Path(prepared["sources"][0]["resident"]).read_text()
-    # The OpenMP directive is gone; what it said of the loop's scalars stays at the DO statement.
+
+    # The OpenMP directive is gone; what it said of the loop's scalars stays at
+    # the DO statement.
     assert "!$omp" not in text
-    assert "do i = 1, size(points)  !$fort private(i, mag, p, tan_vect, vel, wall, xi)" in text
+    assert (
+        "do i = 1, size(points)  !$fort private(i, mag, p, tan_vect, vel, wall, xi)"
+        in text
+    )
+
     # The table of reciprocals goes to the entry element by element.
-    call = text[text.index("call resident_require(fort_device_run("):]
+    call = text[text.index("call resident_require(fort_device_run(") :]
     assert all(f"drec({index})" in call for index in range(1, 7))
+
     # A LOGICAL scalar of the module goes in the entry's own kind.
     assert "logical(buoyant, c_bool)" in call
+
+
+# The stress of a list of points without a wall law: the neighbour along the
+# point's own component is chosen with a unit vector that the loop sets at the
+# component, which only the point says.
+VISCOUS = """module viscous
+implicit none
+integer, parameter :: knd = 8
+type point
+  integer :: component, i, j
+  real(knd) :: distance
+end type
+type(point), allocatable :: points(:)
+contains
+subroutine stress(u2, v2, u, v, nu)
+real(knd), dimension(-2:,-2:), intent(inout) :: u2, v2
+real(knd), dimension(-2:,-2:), intent(in) :: u, v, nu
+integer :: m, e(2)
+real(knd) :: vel(2), force
+!$omp parallel do private(m, e, vel, force)
+do m = 1, size(points)
+  e = 0
+  e(points(m)%component) = 1
+  vel = [u(points(m)%i, points(m)%j), v(points(m)%i, points(m)%j)]
+  force = - (nu(points(m)%i, points(m)%j) + nu(points(m)%i + e(1), points(m)%j + e(2))) / 2 &
+          * vel(points(m)%component) / points(m)%distance
+  select case (points(m)%component)
+    case (1)
+      u2(points(m)%i, points(m)%j) = u2(points(m)%i, points(m)%j) + force
+    case default
+      v2(points(m)%i, points(m)%j) = v2(points(m)%i, points(m)%j) + force
+  end select
+end do
+!$omp end parallel do
+end subroutine
+end module
+"""
+
+
+def test_a_loop_that_sets_a_private_array_at_an_index_its_point_gives_is_an_entry(
+    tmp_path,
+):
+    source = tmp_path / "viscous.f90"
+    source.write_text(VISCOUS)
+    prepared = prepare(
+        ResidentProject(
+            (source,), Selection(("viscous::stress",), minimum_nests=1)
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    summary = prepared["selection"]
+    assert (summary["entries"], summary["nests"], summary["rejected"]) == (
+        1,
+        1,
+        [],
+    )
+    assert [item for item in prepared["helpers"] if "cases" in item]

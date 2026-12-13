@@ -4,39 +4,79 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from compiler.emission.common.c_family import indent, render_assignment, render_expression, wide_iterator_name
-from compiler.emission.common.names import extent_name, lower_name, ordinal_name, stride_name, upper_name
+from compiler.emission.common.c_family import (
+    indent,
+    name_wide_iterator,
+    render_assignment,
+    render_expression,
+)
+from compiler.emission.common.names import (
+    name_extent,
+    name_lower,
+    name_ordinal,
+    name_stride,
+    name_upper,
+)
 from compiler.ir import Assignment, Block, If, Loop
 
 if TYPE_CHECKING:
     from compiler.ir import ParallelRegion, RegionAddressing
 
 
-def _loop_step(loop: Loop) -> str:
-    return str(loop.step) if isinstance(loop.step, int) else render_expression(loop.step)
+def _render_loop_step(loop: Loop) -> str:
+    return (
+        str(loop.step)
+        if isinstance(loop.step, int)
+        else render_expression(loop.step)
+    )
 
 
-def loop_snapshot(loop: Loop, suffix: str, active: str | None = None, *, device: bool = False) -> list[str]:
-    """Evaluate bounds once and count positive or negative Fortran DO trips."""
-    lower = lower_name(suffix)
-    upper = upper_name(suffix)
-    stride = stride_name(suffix)
-    extent = extent_name(suffix)
+def write_loop_snapshot(
+    loop: Loop, suffix: str, active: str | None = None, *, device: bool = False
+) -> list[str]:
+    """
+    Write the lines that evaluate a DO loop's header once and count its trips.
+
+    The lower bound, the upper bound, the stride and the number of iterations
+    are declared under the names of ``common/names.py`` with ``suffix``. The
+    stride may be positive or negative, as in Fortran. The generated code
+    stops where it is zero: with ``device`` as a kernel does, else as host
+    code does.
+
+    With ``active``, a C++ condition, the header is evaluated only where it
+    holds, and the values are zero elsewhere.
+    """
+    lower = name_lower(suffix)
+    upper = name_upper(suffix)
+    stride = name_stride(suffix)
+    extent = name_extent(suffix)
 
     def evaluate(expression: str) -> str:
         return f"({active}) ? ({expression}) : 0" if active else expression
 
-    location = str(loop.location).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
+    location = (
+        str(loop.location)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
     lines = [
         f"const int {lower} = {evaluate(render_expression(loop.lower))};",
         f"const int {upper} = {evaluate(render_expression(loop.upper))};",
-        f"const int {stride} = {evaluate(_loop_step(loop))};",
+        f"const int {stride} = {evaluate(_render_loop_step(loop))};",
     ]
     condition = f"({active}) && {stride} == 0" if active else f"{stride} == 0"
     failure = (
-        [f'    printf("%s\\n", "{location}: DO stride must be nonzero");', '    asm("trap;");']
+        [
+            f'    printf("%s\\n", "{location}: DO stride must be nonzero");',
+            '    asm("trap;");',
+        ]
         if device
-        else [f'    std::cerr << "{location}: DO stride must be nonzero" << std::endl;', "    std::abort();"]
+        else [
+            f'    std::cerr << "{location}: DO stride must be nonzero" << std::endl;',
+            "    std::abort();",
+        ]
     )
     lines.extend(
         [
@@ -53,31 +93,39 @@ def loop_snapshot(loop: Loop, suffix: str, active: str | None = None, *, device:
     return lines
 
 
-def iteration_value(suffix: str, ordinal: str) -> str:
-    return f"static_cast<int>({_wide_iteration_value(suffix, ordinal)})"
+def render_iteration_value(suffix: str, ordinal: str) -> str:
+    return f"static_cast<int>({_render_wide_iteration_value(suffix, ordinal)})"
 
 
-def _wide_iteration_value(suffix: str, ordinal: str) -> str:
-    return (
-        f"static_cast<long long>({lower_name(suffix)})"
-        f" + static_cast<long long>({ordinal}) * {stride_name(suffix)}"
-    )
+def _render_wide_iteration_value(suffix: str, ordinal: str) -> str:
+    return f"static_cast<long long>({name_lower(suffix)}) + static_cast<long long>({ordinal}) * {name_stride(suffix)}"
 
 
-def mapped_coordinates(region: ParallelRegion) -> list[str]:
-    """Reconstruct source integers and independently planned wide address aliases."""
+def write_mapped_coordinates(region: ParallelRegion) -> list[str]:
+    """
+    Write the declarations that give the region's loop variables their values.
+
+    Each is reconstructed from the ordinal of its loop, as the INTEGER of the
+    source. A loop variable that the addressing planned wide is, independently,
+    declared as a ``long long`` too.
+    """
     lines: list[str] = []
     for axis, loop in enumerate(region.loops):
-        ordinal = ordinal_name(axis)
-        lines.append(f"const int {loop.iterator.cpp_name} = {iteration_value(str(axis), ordinal)};")
-        if region.addressing is not None and loop.iterator in region.addressing.wide_iterators:
+        ordinal = name_ordinal(axis)
+        lines.append(
+            f"const int {loop.iterator.cpp_name} = {render_iteration_value(str(axis), ordinal)};"
+        )
+        if (
+            region.addressing is not None
+            and loop.iterator in region.addressing.wide_iterators
+        ):
             lines.append(
-                f"const long long {wide_iterator_name(loop.iterator)} = {_wide_iteration_value(str(axis), ordinal)};"
+                f"const long long {name_wide_iterator(loop.iterator)} = {_render_wide_iteration_value(str(axis), ordinal)};"
             )
     return lines
 
 
-def sequential_block(
+def write_sequential_block(
     block: Block,
     depth: int,
     counter: list[int],
@@ -85,43 +133,87 @@ def sequential_block(
     device: bool = False,
     addressing: RegionAddressing | None = None,
 ) -> list[str]:
+    """
+    Write the statements of a block that one thread runs in order.
+
+    The lines are indented by ``depth`` levels. ``counter`` holds the number
+    that the next loop of the block gets in its names; a caller starts it at
+    ``[0]``. With ``device`` the code is that of a kernel, else that of host
+    code.
+    """
     lines: list[str] = []
     for statement in block.statements:
         if isinstance(statement, Assignment):
-            lines.extend(indent([render_assignment(statement, addressing=addressing)], depth))
+            lines.extend(
+                indent(
+                    [render_assignment(statement, addressing=addressing)], depth
+                )
+            )
             continue
         if isinstance(statement, If):
-            lines.extend(indent([f"if ({render_expression(statement.condition, addressing=addressing)}) {{"], depth))
             lines.extend(
-                sequential_block(statement.then_body, depth + 1, counter, device=device, addressing=addressing)
+                indent(
+                    [
+                        f"if ({render_expression(statement.condition, addressing=addressing)}) {{"
+                    ],
+                    depth,
+                )
+            )
+            lines.extend(
+                write_sequential_block(
+                    statement.then_body,
+                    depth + 1,
+                    counter,
+                    device=device,
+                    addressing=addressing,
+                )
             )
             if statement.else_body.statements:
                 lines.extend(indent(["} else {"], depth))
                 lines.extend(
-                    sequential_block(statement.else_body, depth + 1, counter, device=device, addressing=addressing)
+                    write_sequential_block(
+                        statement.else_body,
+                        depth + 1,
+                        counter,
+                        device=device,
+                        addressing=addressing,
+                    )
                 )
             lines.extend(indent(["}"], depth))
             continue
+
         suffix = f"_serial{counter[0]}"
         counter[0] += 1
-        ordinal = ordinal_name(suffix)
+        ordinal = name_ordinal(suffix)
         lines.extend(indent(["{"], depth))
-        lines.extend(indent(loop_snapshot(statement, suffix, device=device), depth + 1))
+        lines.extend(
+            indent(
+                write_loop_snapshot(statement, suffix, device=device), depth + 1
+            )
+        )
         lines.extend(
             indent(
                 [
-                    f"for (std::size_t {ordinal} = 0; {ordinal} < {extent_name(suffix)}; ++{ordinal}) {{",
-                    f"    {statement.iterator.cpp_name} = {iteration_value(suffix, ordinal)};",
+                    f"for (std::size_t {ordinal} = 0; {ordinal} < {name_extent(suffix)}; ++{ordinal}) {{",
+                    f"    {statement.iterator.cpp_name} = {render_iteration_value(suffix, ordinal)};",
                 ],
                 depth + 1,
             )
         )
-        lines.extend(sequential_block(statement.body, depth + 2, counter, device=device, addressing=addressing))
+        lines.extend(
+            write_sequential_block(
+                statement.body,
+                depth + 2,
+                counter,
+                device=device,
+                addressing=addressing,
+            )
+        )
         lines.extend(
             indent(
                 [
                     "}",
-                    f"{statement.iterator.cpp_name} = {iteration_value(suffix, extent_name(suffix))};",
+                    f"{statement.iterator.cpp_name} = {render_iteration_value(suffix, name_extent(suffix))};",
                 ],
                 depth + 1,
             )

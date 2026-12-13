@@ -1,4 +1,7 @@
-"""Execute emitted coordinates on native simulation and CUDA, including wide products."""
+"""
+Execute emitted coordinates on native simulation and CUDA, including wide
+products.
+"""
 
 from __future__ import annotations
 
@@ -9,52 +12,136 @@ import shutil
 import subprocess
 import sys
 from dataclasses import replace
+from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
-from compiler.emission.common.schedules import checked_product
-from compiler.emission.cuda.kernels import generate_kernel, generate_launch, kernel_name
-from compiler.ir import ArrayAccess, Assignment, Binary, Block, Reference, RegionSchedule, ScalarType, Symbol
-from compiler.tests.test_scheduling import LOCATION, _compile_shared, _example, _integer
+from compiler.emission.common.schedules import write_checked_product
+from compiler.emission.cuda.kernels import (
+    generate_kernel,
+    generate_launch,
+    name_kernel,
+)
+from compiler.ir import (
+    ArrayAccess,
+    Assignment,
+    Binary,
+    Block,
+    ParallelRegion,
+    Reference,
+    RegionSchedule,
+    ScalarType,
+    Symbol,
+)
+from compiler.tests.test_scheduling import (
+    LOCATION,
+    _build_example,
+    _compile_shared,
+    _make_integer,
+)
 
 
-def _cases():
+class LoopBounds(NamedTuple):
+    """The header of a counted loop, `do i = lower, upper, step`."""
+
+    lower: int
+    upper: int
+    step: int
+
+
+class Case(NamedTuple):
+    """The region of one case, and the loops it runs."""
+
+    region: ParallelRegion
+
+    # One for each loop, the outermost first.
+    bounds: tuple[LoopBounds, ...]
+
+    # The number of iterations of each loop.
+    counts: tuple[int, ...]
+
+
+class CompiledCase(NamedTuple):
+    """A case as the compiled program has it, and the loops it runs."""
+
+    # The number in the names of the case's functions, `case_<n>` and
+    # `decode_<n>`.
+    identifier: int
+
+    bounds: tuple[LoopBounds, ...]
+    counts: tuple[int, ...]
+
+
+def _list_cases():
     cases = []
     for rank in range(1, 6):
         natural = tuple(range(rank))
-        orders = dict.fromkeys((natural, tuple(reversed(natural)), natural[1:] + natural[:1]))
+        orders = dict.fromkeys(
+            (natural, tuple(reversed(natural)), natural[1:] + natural[:1])
+        )
         for order in orders:
             for reverse in (False, True):
-                cases.append(pytest.param(rank, order, reverse, id=f"rank-{rank}-{order}-{reverse}"))
+                cases.append(
+                    pytest.param(
+                        rank,
+                        order,
+                        reverse,
+                        id=f"rank-{rank}-{order}-{reverse}",
+                    )
+                )
     return cases
 
 
-CASES = _cases()
+CASES = _list_cases()
 COUNTS = (5, 3, 4, 2, 3)
 LOWERS = (-9, 8, -11, 6, -17)
 SENTINEL = -87654321
 
 
-def _case(rank, order, reverse, identifier):
+def _build_case(rank, order, reverse, identifier):
+    """
+    Build the region of one case: `rank` loops run in the schedule `order`,
+    with every step negated when `reverse` is set.
+    """
     counts = COUNTS[:rank]
-    steps = tuple((2 if axis % 2 == 0 else -3) * (-1 if reverse else 1) for axis in range(rank))
+    steps = tuple(
+        (2 if axis % 2 == 0 else -3) * (-1 if reverse else 1)
+        for axis in range(rank)
+    )
     bounds = tuple(
-        (lower, lower + (count - 1) * step, step)
+        LoopBounds(lower, lower + (count - 1) * step, step)
         for lower, count, step in zip(LOWERS[:rank], counts, steps, strict=True)
     )
-    _function, plan = _example(rank, bounds)
+    _function, plan = _build_example(rank, bounds)
     original = plan.regions[0]
     assignment = original.assignments[0]
-    # Store by dense ordinal while retaining original signed logical indices
-    # as the computed values. This checks coordinates separately from layout.
+
+    # Store by dense ordinal while retaining original signed logical indices as
+    # the computed values.
+    # This checks coordinates separately from layout.
     indices = tuple(
-        Binary("+", Binary("/", Binary("-", Reference(loop.iterator), _integer(lower)), _integer(step)), _integer(1))
-        for loop, (lower, _upper, step) in zip(original.loops, bounds, strict=True)
+        Binary(
+            "+",
+            Binary(
+                "/",
+                Binary("-", Reference(loop.iterator), _make_integer(lower)),
+                _make_integer(step),
+            ),
+            _make_integer(1),
+        )
+        for loop, (lower, _upper, step) in zip(
+            original.loops, bounds, strict=True
+        )
     )
-    assignment = replace(assignment, target=replace(assignment.target, indices=indices))
+    assignment = replace(
+        assignment, target=replace(assignment.target, indices=indices)
+    )
     visits = Symbol(100, "visits", ScalarType.INTEGER, rank, "inout", True)
     cell = ArrayAccess(visits, indices)
-    count_visit = Assignment(cell, Binary("+", cell, _integer(1)), LOCATION)
+    count_visit = Assignment(
+        cell, Binary("+", cell, _make_integer(1)), LOCATION
+    )
     region = replace(
         original,
         id=identifier,
@@ -63,14 +150,17 @@ def _case(rank, order, reverse, identifier):
         captured_symbols=(*original.captured_symbols, visits),
         schedule=RegionSchedule(order),
     )
-    return region, bounds, counts
+    return Case(region, bounds, counts)
 
 
 @pytest.fixture(scope="module")
 def coordinate_program(tmp_path_factory):
     directory = tmp_path_factory.mktemp("coordinate_quotient")
     source = [
-        '#include <cstdlib>\n#include "support.cuh"\n#define __global__',
+        dedent("""\
+            #include <cstdlib>
+            #include "support.cuh"
+            #define __global__"""),
         "struct dimension { unsigned x; };",
         "dimension blockIdx, threadIdx, blockDim, gridDim;",
         "using namespace generated_kernels::indexing;",
@@ -78,13 +168,26 @@ def coordinate_program(tmp_path_factory):
     cases = {}
     for identifier, parameter in enumerate(CASES):
         rank, order, reverse = parameter.values
-        region, bounds, counts = _case(rank, order, reverse, identifier)
-        cases[(rank, order, reverse)] = (identifier, bounds, counts)
+        region, bounds, counts = _build_case(rank, order, reverse, identifier)
+        cases[(rank, order, reverse)] = CompiledCase(identifier, bounds, counts)
         kernel = generate_kernel(region)
         source.extend(kernel)
-        arguments = ["out+1", *(str(count) for count in counts), "visits+1", *(str(count) for count in counts)]
-        for axis, ((lower, _upper, step), count) in enumerate(zip(bounds, counts, strict=True)):
-            arguments.extend((str(lower), str(step), f"empty_axis == {axis} ? 0ULL : {count}ULL"))
+        arguments = [
+            "out+1",
+            *(str(count) for count in counts),
+            "visits+1",
+            *(str(count) for count in counts),
+        ]
+        for axis, ((lower, _upper, step), count) in enumerate(
+            zip(bounds, counts, strict=True)
+        ):
+            arguments.extend(
+                (
+                    str(lower),
+                    str(step),
+                    f"empty_axis == {axis} ? 0ULL : {count}ULL",
+                )
+            )
         arguments.append(f"empty_axis < 0 ? {math.prod(counts)}ULL : 0ULL")
         source.extend(
             [
@@ -92,10 +195,11 @@ def coordinate_program(tmp_path_factory):
                 "    gridDim.x=blocks; blockDim.x=threads;",
                 "    for (blockIdx.x=0; blockIdx.x<blocks; ++blockIdx.x)",
                 "        for (threadIdx.x=0; threadIdx.x<threads; ++threadIdx.x)",
-                f"            {kernel_name(region)}({', '.join(arguments)});",
+                f"            {name_kernel(region)}({', '.join(arguments)});",
                 "}",
             ]
         )
+
         # Compile the actual emitted decoder separately to sample huge domains
         # without allocating their arrays or iterating billions of work items.
         start = next(
@@ -103,18 +207,34 @@ def coordinate_program(tmp_path_factory):
             for index, line in enumerate(kernel)
             if "std::size_t fort_internal_index = fort_internal_point;" in line
         )
-        end = next(index for index in range(start + 1, len(kernel)) if "const int " in kernel[index])
+        end = next(
+            index
+            for index in range(start + 1, len(kernel))
+            if "const int " in kernel[index]
+        )
         source.append(
             f'extern "C" void decode_{identifier}(std::size_t flat,const std::size_t *extents,std::size_t *out) {{'
         )
         source.append("    const std::size_t fort_internal_point=flat;")
-        source.extend(f"    const std::size_t fort_internal_extent{axis}=extents[{axis}];" for axis in range(rank))
-        source.append("    const std::size_t fort_internal_total=" + "*".join(f"extents[{a}]" for a in range(rank)) + ";")
+        source.extend(
+            f"    const std::size_t fort_internal_extent{axis}=extents[{axis}];"
+            for axis in range(rank)
+        )
+        source.append(
+            "    const std::size_t fort_internal_total="
+            + "*".join(f"extents[{a}]" for a in range(rank))
+            + ";"
+        )
         source.extend(kernel[start:end])
-        source.extend(f"    out[{axis}]=fort_internal_ordinal{axis};" for axis in range(rank))
+        source.extend(
+            f"    out[{axis}]=fort_internal_ordinal{axis};"
+            for axis in range(rank)
+        )
         source.append("}")
-    source.append('extern "C" std::size_t product(std::size_t a,std::size_t b,std::size_t c) {')
-    source.extend(checked_product("total", ("a", "b", "c")))
+    source.append(
+        'extern "C" std::size_t product(std::size_t a,std::size_t b,std::size_t c) {'
+    )
+    source.extend(write_checked_product("total", ("a", "b", "c")))
     source.extend(["return total;", "}"])
     return _compile_shared(directory, "\n".join(source)), cases
 
@@ -122,7 +242,9 @@ def coordinate_program(tmp_path_factory):
 @pytest.mark.native
 @pytest.mark.parametrize(("rank", "order", "reverse"), CASES)
 @pytest.mark.parametrize("grid", [(1, 1), (2, 3), (4, 7), (2, 64)])
-def test_generated_coordinates_cover_each_signed_work_item_once(coordinate_program, rank, order, reverse, grid):
+def test_generated_coordinates_cover_each_signed_work_item_once(
+    coordinate_program, rank, order, reverse, grid
+):
     library, cases = coordinate_program
     identifier, bounds, counts = cases[(rank, order, reverse)]
     total = math.prod(counts)
@@ -139,10 +261,15 @@ def test_generated_coordinates_cover_each_signed_work_item_once(coordinate_progr
     function(values, visits, *grid, -1)
     expected = [SENTINEL] * (total + 2)
     for ordinals in itertools.product(*(range(count) for count in counts)):
-        offset = sum(ordinal * math.prod(counts[:axis]) for axis, ordinal in enumerate(ordinals))
+        offset = sum(
+            ordinal * math.prod(counts[:axis])
+            for axis, ordinal in enumerate(ordinals)
+        )
         expected[offset + 1] = sum(
             10**axis * (lower + ordinal * step)
-            for axis, (ordinal, (lower, _upper, step)) in enumerate(zip(ordinals, bounds, strict=True))
+            for axis, (ordinal, (lower, _upper, step)) in enumerate(
+                zip(ordinals, bounds, strict=True)
+            )
         )
     assert list(values) == expected
     assert list(visits) == [0, *([1] * total), 0]
@@ -150,7 +277,9 @@ def test_generated_coordinates_cover_each_signed_work_item_once(coordinate_progr
 
 @pytest.mark.native
 @pytest.mark.parametrize(("rank", "order", "reverse"), CASES)
-def test_empty_extent_at_each_schedule_position_skips_the_decoder(coordinate_program, rank, order, reverse):
+def test_empty_extent_at_each_schedule_position_skips_the_decoder(
+    coordinate_program, rank, order, reverse
+):
     library, cases = coordinate_program
     identifier, _bounds, counts = cases[(rank, order, reverse)]
     total = math.prod(counts)
@@ -181,18 +310,35 @@ WIDE_EXTENTS = {
 
 @pytest.mark.native
 @pytest.mark.parametrize(("rank", "order", "reverse"), CASES)
-def test_emitted_decoder_matches_divmod_near_size_t_limits(coordinate_program, rank, order, reverse):
+def test_emitted_decoder_matches_divmod_near_size_t_limits(
+    coordinate_program, rank, order, reverse
+):
     if ctypes.sizeof(ctypes.c_size_t) != 8:
         pytest.skip("64-bit size_t required for the wide-domain fixture")
+
     library, cases = coordinate_program
     identifier, _bounds, _counts = cases[(rank, order, reverse)]
     extents = WIDE_EXTENTS[rank]
     total = math.prod(extents)
     assert total <= ctypes.c_size_t(-1).value
     function = getattr(library, f"decode_{identifier}")
-    function.argtypes = [ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+    function.argtypes = [
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
     physical = (ctypes.c_size_t * rank)(*extents)
-    points = {0, 1, extents[order[0]] - 1, extents[order[0]], 2**32 - 1, 2**32, total // 2, total - 2, total - 1}
+    points = {
+        0,
+        1,
+        extents[order[0]] - 1,
+        extents[order[0]],
+        2**32 - 1,
+        2**32,
+        total // 2,
+        total - 2,
+        total - 1,
+    }
     for flat in sorted(point for point in points if point < total):
         observed = (ctypes.c_size_t * rank)()
         function(flat, physical, observed)
@@ -205,14 +351,24 @@ def test_emitted_decoder_matches_divmod_near_size_t_limits(coordinate_program, r
 
 @pytest.mark.native
 @pytest.mark.parametrize(
-    ("factors", "valid"), [((2**64 - 1, 1, 1), True), ((2**64 - 1, 2, 0), True), ((2**64 - 1, 2, 1), False)]
+    ("factors", "valid"),
+    [
+        ((2**64 - 1, 1, 1), True),
+        ((2**64 - 1, 2, 0), True),
+        ((2**64 - 1, 2, 1), False),
+    ],
 )
-def test_launch_product_keeps_empty_first_and_overflow_rejection(coordinate_program, factors, valid):
+def test_launch_product_keeps_empty_first_and_overflow_rejection(
+    coordinate_program, factors, valid
+):
     if ctypes.sizeof(ctypes.c_size_t) != 8:
         pytest.skip("64-bit size_t required for the checked-product fixture")
+
     library, _cases = coordinate_program
-    # An overflow intentionally aborts in the existing launch guard. Isolate it
-    # from pytest and suppress core files; no CUDA or large allocations occur.
+
+    # An overflow intentionally aborts in the existing launch guard.
+    # Isolate it from pytest and suppress core files; no CUDA or large
+    # allocations occur.
     probe = """import ctypes,resource,sys
 resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 lib=ctypes.CDLL(sys.argv[1])
@@ -221,7 +377,13 @@ lib.product.restype=ctypes.c_size_t
 print(lib.product(*(int(value) for value in sys.argv[2:])))
 """
     result = subprocess.run(
-        [sys.executable, "-c", probe, library._name, *(str(value) for value in factors)],
+        [
+            sys.executable,
+            "-c",
+            probe,
+            library._name,
+            *(str(value) for value in factors),
+        ],
         capture_output=True,
         text=True,
         timeout=10,
@@ -237,47 +399,94 @@ print(lib.product(*(int(value) for value in sys.argv[2:])))
 def test_only_the_final_axis_uses_the_quotient_and_launch_policy_is_preserved():
     for identifier, parameter in enumerate(CASES):
         rank, order, reverse = parameter.values
-        region, _bounds, _counts = _case(rank, order, reverse, identifier)
+        region, _bounds, _counts = _build_case(rank, order, reverse, identifier)
         kernel = "\n".join(generate_kernel(region))
         final = order[-1]
         assert f"fort_internal_ordinal{final} = fort_internal_index;" in kernel
-        assert f"fort_internal_index % fort_internal_extent{final}" not in kernel
+        assert (
+            f"fort_internal_index % fort_internal_extent{final}" not in kernel
+        )
         for axis in order[:-1]:
             assert f"fort_internal_index % fort_internal_extent{axis}" in kernel
-        # The product of the extents is checked where the bounds are evaluated (see the test above).
-        launch = "\n".join(generate_launch(region, stream="stream", error_check="check();", launch_record="record();"))
+
+        # The product of the extents is checked where the bounds are evaluated
+        # (see the test above).
+        launch = "\n".join(
+            generate_launch(
+                region,
+                stream="stream",
+                error_check="check();",
+                launch_record="record();",
+            )
+        )
         assert "constexpr unsigned int fort_internal_threads = 256;" in launch
         assert "fort_internal_needed_blocks > 65535 ? 65535" in launch
 
 
 @pytest.mark.cuda
 def test_actual_device_decoder_matches_full_width_divmod(tmp_path):
-    nvcc, host = shutil.which("nvcc"), shutil.which("g++-14") or shutil.which("g++")
+    nvcc, host = (
+        shutil.which("nvcc"),
+        shutil.which("g++-14") or shutil.which("g++"),
+    )
     if not nvcc or not host:
         pytest.skip("CUDA toolkit required")
+
     order = (4, 2, 0, 3, 1)
-    region, _, _ = _case(5, order, False, 0)
+    region, _, _ = _build_case(5, order, False, 0)
     lines = generate_kernel(region)
-    start = next(i for i, line in enumerate(lines) if "std::size_t fort_internal_index = fort_internal_point;" in line)
-    end = next(i for i in range(start + 1, len(lines)) if "const int " in lines[i])
+    start = next(
+        i
+        for i, line in enumerate(lines)
+        if "std::size_t fort_internal_index = fort_internal_point;" in line
+    )
+    end = next(
+        i for i in range(start + 1, len(lines)) if "const int " in lines[i]
+    )
     decoder = "\n".join(lines[start:end])
-    declarations = "\n".join(f"const std::size_t fort_internal_extent{a}=r.extents[{a}];" for a in range(5))
-    stores = "\n".join(f"r.actual[{a}]=fort_internal_ordinal{a};" for a in range(5))
-    source = DEVICE_DECODER.replace("// DECLARATIONS", declarations).replace("// DECODER", decoder).replace("// STORES", stores)
+    declarations = "\n".join(
+        f"const std::size_t fort_internal_extent{a}=r.extents[{a}];"
+        for a in range(5)
+    )
+    stores = "\n".join(
+        f"r.actual[{a}]=fort_internal_ordinal{a};" for a in range(5)
+    )
+    source = (
+        DEVICE_DECODER.replace("// DECLARATIONS", declarations)
+        .replace("// DECODER", decoder)
+        .replace("// STORES", stores)
+    )
     path = tmp_path / "decoder.cu"
     path.write_text(source)
     binary = tmp_path / "decoder"
-    compiled = subprocess.run([nvcc, "-O3", "-std=c++17", "-arch=sm_86", "-ccbin", host, str(path), "-o", str(binary)],
-                              capture_output=True, text=True, timeout=120)
+    compiled = subprocess.run(
+        [
+            nvcc,
+            "-O3",
+            "-std=c++17",
+            "-arch=sm_86",
+            "-ccbin",
+            host,
+            str(path),
+            "-o",
+            str(binary),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
-    run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+    run = subprocess.run(
+        [str(binary)], capture_output=True, text=True, timeout=60
+    )
     if run.returncode == 77:
         pytest.skip("CUDA device unavailable")
+
     assert run.returncode == 0, run.stdout + run.stderr
     assert "DEVICE_DECODER_PASS" in run.stdout
 
 
-DEVICE_DECODER = r'''
+DEVICE_DECODER = r"""
 #include <cuda_runtime.h>
 #include <cstddef>
 #include <cstdint>
@@ -326,4 +535,4 @@ int main() {
     }
     std::printf("DEVICE_DECODER_PASS %zu rows\n",rows.size());
 }
-'''
+"""

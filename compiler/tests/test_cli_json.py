@@ -1,24 +1,51 @@
-"""The public CLI exposes authoritative generation results without IR imports."""
+"""
+The public CLI exposes authoritative generation results without IR imports.
+"""
 
 import json
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-OUTPUTS = {"shared_entry.cu", "shared_interface.f90", "scoped-runtime.json", "common_functions.cuh"}
+OUTPUTS = {
+    "shared_entry.cu",
+    "shared_interface.f90",
+    "scoped-runtime.json",
+    "common_functions.cuh",
+}
+
+
+class CompileRun(NamedTuple):
+    """What one run of the command line with `--json` gave."""
+
+    result: subprocess.CompletedProcess
+
+    # The record the command printed.
+    report: dict
+
+    # The directory the command was told to write its files to.
+    output: Path
 
 
 def compile_report(tmp_path, body, *arguments, entry="advance"):
     source = tmp_path / "input.f90"
-    source.write_text(
-        f"module ordinary\ncontains\nsubroutine {entry}(a,b,n,m)\n"
-        "real(8),intent(inout)::a(:,:),b(:,:)\ninteger,intent(in)::n,m\n"
-        "integer::i,j\nreal(8)::temporary\n"
-        f"{body}\nend subroutine\nend module\n"
-    )
+    source.write_text(f"""\
+module ordinary
+contains
+subroutine {entry}(a,b,n,m)
+real(8),intent(inout)::a(:,:),b(:,:)
+integer,intent(in)::n,m
+integer::i,j
+real(8)::temporary
+{body}
+end subroutine
+end module
+""")
     output = tmp_path / "generated"
     result = subprocess.run(
         [
@@ -40,10 +67,12 @@ def compile_report(tmp_path, body, *arguments, entry="advance"):
         check=False,
         timeout=30,
     )
-    return result, json.loads(result.stdout), output
+    return CompileRun(result, json.loads(result.stdout), output)
 
 
-def test_json_generation_preserves_ordered_dependences_and_verbose_stderr(tmp_path):
+def test_json_generation_preserves_ordered_dependences_and_verbose_stderr(
+    tmp_path,
+):
     result, report, output = compile_report(
         tmp_path,
         """
@@ -110,11 +139,29 @@ endif
 @pytest.mark.parametrize(
     ("entry", "body", "reason", "arguments"),
     [
-        ("advance", "do i=2,n\na(i,1)=a(i-1,1)\nenddo", "RAW", ()),
-        ("advance", "do i=1,n\na(i,1)=2.0_8\nenddo", "conflicts", ("--common-header", "shared_entry.cu")),
+        (
+            "advance",
+            dedent("""\
+                do i=2,n
+                a(i,1)=a(i-1,1)
+                enddo"""),
+            "RAW",
+            (),
+        ),
+        (
+            "advance",
+            dedent("""\
+                do i=1,n
+                a(i,1)=2.0_8
+                enddo"""),
+            "conflicts",
+            ("--common-header", "shared_entry.cu"),
+        ),
     ],
 )
-def test_json_rejection_does_not_publish_or_replace_outputs(tmp_path, entry, body, reason, arguments):
+def test_json_rejection_does_not_publish_or_replace_outputs(
+    tmp_path, entry, body, reason, arguments
+):
     output = tmp_path / "generated"
     output.mkdir()
     before = {filename: "existing " + filename for filename in OUTPUTS}
@@ -136,9 +183,23 @@ def test_json_generation_distinguishes_valid_host_only_entry(tmp_path):
 
 
 def test_json_candidate_list_retains_existing_record_shape(tmp_path):
-    compile_report(tmp_path, "do i=1,n\na(i,1)=2.0_8\nenddo")
+    compile_report(
+        tmp_path,
+        dedent("""\
+            do i=1,n
+            a(i,1)=2.0_8
+            enddo"""),
+    )
     result = subprocess.run(
-        [sys.executable, "-m", "compiler", "--input", str(tmp_path / "input.f90"), "--list-candidates", "--json"],
+        [
+            sys.executable,
+            "-m",
+            "compiler",
+            "--input",
+            str(tmp_path / "input.f90"),
+            "--list-candidates",
+            "--json",
+        ],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -146,13 +207,38 @@ def test_json_candidate_list_retains_existing_record_shape(tmp_path):
         timeout=30,
     )
     (record,) = json.loads(result.stdout)
-    assert set(record) == {"module", "name", "qualified_name", "path", "line", "annotated", "supported", "reason"}
+    assert set(record) == {
+        "module",
+        "name",
+        "qualified_name",
+        "path",
+        "line",
+        "annotated",
+        "supported",
+        "reason",
+    }
     assert record["supported"]
-    # A host-thread budget the compiler cannot use is the command's error, not every candidate's reason.
+
+    # A host-thread budget the compiler cannot use is the command's error, not
+    # every candidate's reason.
     refused = subprocess.run(
-        [sys.executable, "-m", "compiler", "--input", str(tmp_path / "input.f90"), "--list-candidates", "--json",
-         "--host-threads", "0"],
-        cwd=ROOT, capture_output=True, text=True, timeout=30,
+        [
+            sys.executable,
+            "-m",
+            "compiler",
+            "--input",
+            str(tmp_path / "input.f90"),
+            "--list-candidates",
+            "--json",
+            "--host-threads",
+            "0",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     assert refused.returncode != 0
-    assert "Host thread budget must be positive" in refused.stdout + refused.stderr
+    assert (
+        "Host thread budget must be positive" in refused.stdout + refused.stderr
+    )

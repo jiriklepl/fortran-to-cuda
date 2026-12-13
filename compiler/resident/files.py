@@ -1,4 +1,8 @@
-"""Files a preparation or a build reads and writes: their identities, their names, and the records about them."""
+"""
+Files a preparation or a build reads and writes: their identities, their names,
+and the records about them.
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -14,15 +18,32 @@ class Identity(TypedDict):
     sha256: str
 
 
-def identity(path: str | Path) -> Identity:
-    """The identity of a file that exists."""
+def read_identity(path: str | Path) -> Identity:
+    """
+    Read the identity of a file.
+
+    Raises ``FileNotFoundError`` where the file does not exist.
+    """
     path = Path(path).resolve(strict=True)
-    return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    return {
+        "path": str(path),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
 
 
-def distinct_name(path: Path) -> str:
-    """A file name for a copy of ``path`` that copies of other files of the same name do not take."""
-    return hashlib.sha256(str(path).encode()).hexdigest()[:_NAME_DIGITS] + "_" + path.name
+def make_distinct_name(path: Path) -> str:
+    """
+    Make a file name for a copy of ``path`` that copies of other files of the
+    same name do not take.
+
+    The name of the file follows digits of the digest of the whole path, as in
+    ``0f3a91c2b7d4_flow.f90``.
+    """
+    return (
+        hashlib.sha256(str(path).encode()).hexdigest()[:_NAME_DIGITS]
+        + "_"
+        + path.name
+    )
 
 
 def write_record(path: Path, value: object) -> None:
@@ -30,5 +51,6 @@ def write_record(path: Path, value: object) -> None:
     path.write_text(json.dumps(value, indent=2) + "\n")
 
 
-# Hexadecimal digits of a path's digest that tell copies of files of one name apart.
+# Hexadecimal digits of a path's digest that tell copies of files of one name
+# apart.
 _NAME_DIGITS = 12

@@ -1,3 +1,47 @@
+# FTC
+This is the current top-level README.
+Some information may be duplicated but it will settle as I restructure the repo.
+
+## Development setup
+
+Get started with
+```bash
+git submodule update --init -- poisson-solver
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade "pip>=25.1"
+python -m pip install --group dev
+```
+Two git hooks check the code.
+The pre-commit hook runs `ruff`, the formatter and linter.
+The pre-push hook runs the tests.
+Activate both
+```bash
+git config core.hooksPath scripts
+```
+Tests may not run in their entirety if the current machine doesn't satisfy requirements for their execution.
+For example, CUDA tests won't run on a machine without `nvcc`.
+If you wish to skip a hook for the current commit or push (not recommended), use
+```bash
+git commit --no-verify
+git push --no-verify
+```
+The pre-push hook tests the files in your working folder, and warns you when they may differ from the commits you push.
+(e.g. when pushing to branch b1 while on branch b2)
+
+To invoke the linter and formatter manually use
+```bash
+python -m ruff check .
+python -m ruff format --check .
+```
+
+Run all tests with
+```bash
+python -m pytest -n auto
+```
+
+Below follows the old top-level README.
+
 # Fortran applications on the GPU, from their own source
 
 A source-to-source compiler that moves the loop nests of a Fortran application
@@ -23,7 +67,7 @@ benchmarks/        applications described for the resident build
 └── polybench/     PolyBench/Fortran: 30 programs of linear algebra, data mining and stencils
 containers/        the ELMM comparison (native and resident) on GPU nodes: Docker, Apptainer, Slurm
 run_on_node.sh     submits an ELMM comparison to a Slurm node (see containers/README.md)
-requirements.txt   Python dependencies
+pyproject.toml     Python dependencies and their versions, pytest and ruff settings
 ```
 
 ## Setup
@@ -32,10 +76,10 @@ requirements.txt   Python dependencies
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade "pip>=25.1"
-python -m pip install -r requirements.txt --group ./compiler/pyproject.toml:dev
+python -m pip install --group dev
 ```
 
-The compiler needs Python 3.11 or newer. Preparing an application needs GNU
+The compiler needs Python 3.12 or newer. Preparing an application needs GNU
 Fortran, which preprocesses the sources. Building it also needs:
 
 - a C++ compiler;

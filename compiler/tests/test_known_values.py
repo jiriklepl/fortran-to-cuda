@@ -1,6 +1,10 @@
-"""A nest that writes the elements where an integer mask says one thing and reads those where it says another
-is independent: an element it writes is never one it reads, whatever the mask holds. Assignments whose values
-nothing reads go first, with the arrays they read."""
+"""
+A nest that writes the elements where an integer mask says one thing and reads
+those where it says another is independent: an element it writes is never one
+it reads, whatever the mask holds.
+Assignments whose values nothing reads go first, with the arrays they read.
+"""
+
 from pathlib import Path
 
 import pytest
@@ -9,24 +13,48 @@ from compiler.analysis import ParallelizationError
 from compiler.frontend import lower_file
 from compiler.ir import format_ir
 from compiler.transforms import optimize_function
-from compiler.transforms.dead import without_dead_assignments
+from compiler.transforms.dead import drop_dead_assignments
 
-NEIGHBOURS = [("i-1,j,k", "i>2"), ("i+1,j,k", "i<nx"), ("i,j-1,k", "j>2"), ("i,j+1,k", "j<ny"),
-              ("i,j,k-1", "k>2"), ("i,j,k+1", "k<nz")]
+NEIGHBOURS = [
+    ("i-1,j,k", "i>2"),
+    ("i+1,j,k", "i<nx"),
+    ("i,j-1,k", "j>2"),
+    ("i,j+1,k", "j<ny"),
+    ("i,j,k-1", "k>2"),
+    ("i,j,k+1", "k<nz"),
+]
 
 
-def fill(read: str = "<=0", join: str = ".and.", extra: str = "") -> str:
-    """Solid cells (mask > 0) take the mean of their free neighbours; with none, a sum that nothing reads."""
-    free = "".join(f"""          if ({condition} {join} mask({element}){read}) then
+def write_fill_source(
+    read: str = "<=0", join: str = ".and.", extra: str = ""
+) -> str:
+    """
+    Write a module whose entry gives each solid cell the mean of its free
+    neighbours.
+
+    A cell is solid where `mask > 0`.
+    Where a solid cell has no free neighbour, the entry computes a sum that
+    nothing reads.
+    `read` is the test of a neighbour's mask that makes it free, `join` joins
+    that test to the test of the edge, and `extra` holds lines that come first
+    where a cell is solid.
+    """
+    free = "".join(
+        f"""          if ({condition} {join} mask({element}){read}) then
             t = t + a({element})
             n = n + 1
           end if
-""" for element, condition in NEIGHBOURS)
-    every = "".join(f"""            if ({condition}) then
+"""
+        for element, condition in NEIGHBOURS
+    )
+    every = "".join(
+        f"""            if ({condition}) then
               t = t + a({element})
               n = n + 1
             end if
-""" for element, condition in NEIGHBOURS)
+"""
+        for element, condition in NEIGHBOURS
+    )
     return f"""module fill
 contains
 subroutine entry(a, mask, nx, ny, nz)
@@ -56,39 +84,57 @@ end module
 """
 
 
-def lowered(tmp_path: Path, source: str):
+def lower_source(tmp_path: Path, source: str):
     path = tmp_path / "fill.f90"
     path.write_text(source)
     return lower_file(path, "entry")
 
 
 def test_the_sums_that_nothing_reads_go(tmp_path: Path) -> None:
-    function = lowered(tmp_path, fill())
-    text = format_ir(without_dead_assignments(function))
+    function = lower_source(tmp_path, write_fill_source())
+    text = format_ir(drop_dead_assignments(function))
+
     # What is left reads the neighbours only where they are free.
     assert text.count("fort_v0_a(") == 7
     assert "else" not in text
-    unchanged = lowered(tmp_path, fill().replace("a(i,j,k) = t / n", "a(i,j,k) = t / n + mask(i,j,k)"))
-    assert without_dead_assignments(without_dead_assignments(unchanged)) == without_dead_assignments(unchanged)
+    unchanged = lower_source(
+        tmp_path,
+        write_fill_source().replace(
+            "a(i,j,k) = t / n", "a(i,j,k) = t / n + mask(i,j,k)"
+        ),
+    )
+    assert drop_dead_assignments(
+        drop_dead_assignments(unchanged)
+    ) == drop_dead_assignments(unchanged)
 
 
-def test_a_nest_that_writes_where_the_mask_reads_elsewhere_is_one_region(tmp_path: Path) -> None:
-    _function, plan = optimize_function(lowered(tmp_path, fill()))
-    region, = plan.regions
+def test_a_nest_that_writes_where_the_mask_reads_elsewhere_is_one_region(
+    tmp_path: Path,
+) -> None:
+    _function, plan = optimize_function(
+        lower_source(tmp_path, write_fill_source())
+    )
+    (region,) = plan.regions
     assert len(region.loops) == 3
 
 
-@pytest.mark.parametrize("source", [
-    # It reads solid neighbours, which it may write.
-    fill(read=">0"),
-    # A neighbour is read where it is free or at the edge: that says nothing of its value.
-    fill(join=".or."),
-    # It writes the mask, which then says nothing of what it held before.
-    fill(extra="          mask(i,j,k) = 1\n"),
-])
-def test_what_does_not_tell_the_elements_apart_leaves_the_nest_dependent(tmp_path: Path, source: str) -> None:
+@pytest.mark.parametrize(
+    "source",
+    [
+        # It reads solid neighbours, which it may write.
+        write_fill_source(read=">0"),
+        # A neighbour is read where it is free or at the edge: that says nothing
+        # of its value.
+        write_fill_source(join=".or."),
+        # It writes the mask, which then says nothing of what it held before.
+        write_fill_source(extra="          mask(i,j,k) = 1\n"),
+    ],
+)
+def test_what_does_not_tell_the_elements_apart_leaves_the_nest_dependent(
+    tmp_path: Path, source: str
+) -> None:
     with pytest.raises(ParallelizationError, match="Cannot parallelize"):
-        optimize_function(lowered(tmp_path, source))
+        optimize_function(lower_source(tmp_path, source))
 
 
 MODULE = """module cells
@@ -165,28 +211,69 @@ end program
 
 
 @pytest.mark.cuda
-def test_the_device_fills_the_masked_cells_as_the_source_does(tmp_path: Path) -> None:
+def test_the_device_fills_the_masked_cells_as_the_source_does(
+    tmp_path: Path,
+) -> None:
     import os
     import subprocess
 
     from compiler.resident.build import build
     from compiler.resident.project import ResidentProject, Selection, prepare
-    from compiler.tests.resident_application_support import cuda_toolchain
+    from compiler.tests.resident_application_support import (
+        require_cuda_toolchain,
+    )
 
-    nvcc, host, fortran, architecture = cuda_toolchain()
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, source = tmp_path / "cells.f90", tmp_path / "main.f90"
     module.write_text(MODULE)
     source.write_text(MAIN)
-    project = ResidentProject((module, source), Selection(("cells::smooth",), minimum_nests=1))
+    project = ResidentProject(
+        (module, source), Selection(("cells::smooth",), minimum_nests=1)
+    )
     prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    assert (prepared["selection"]["entries"], prepared["selection"]["rejected"]) == (1, [])
-    binaries = build(prepared, tmp_path / "built", name="main", programs={"main": source}, fortran=fortran,
-                     cxx=host, nvcc=nvcc, architecture=architecture, jobs=min(8, os.cpu_count() or 2))
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("FORT_")}
+    assert (
+        prepared["selection"]["entries"],
+        prepared["selection"]["rejected"],
+    ) == (1, [])
+    binaries = build(
+        prepared,
+        tmp_path / "built",
+        name="main",
+        programs={"main": source},
+        fortran=fortran,
+        cxx=host,
+        nvcc=nvcc,
+        architecture=architecture,
+        jobs=min(8, os.cpu_count() or 2),
+    )
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("FORT_")
+    }
     environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-    outputs = [subprocess.run([str(binaries[name])], cwd=tmp_path, env={**environment, **extra}, capture_output=True,
-                              text=True, timeout=300, check=True)
-               for name, extra in (("main", {"FORT_RUNTIME_TRACE": "1"}), ("main-native", {}))]
+    outputs = [
+        subprocess.run(
+            [str(binaries[name])],
+            cwd=tmp_path,
+            env={**environment, **extra},
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=True,
+        )
+        for name, extra in (
+            ("main", {"FORT_RUNTIME_TRACE": "1"}),
+            ("main-native", {}),
+        )
+    ]
     assert outputs[0].stdout == outputs[1].stdout
-    assert sum(line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
-               for line in outputs[0].stderr.splitlines()) == 1
+    assert (
+        sum(
+            line.startswith(
+                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
+            )
+            for line in outputs[0].stderr.splitlines()
+        )
+        == 1
+    )

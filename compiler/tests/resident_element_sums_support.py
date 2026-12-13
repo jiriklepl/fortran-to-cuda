@@ -1,8 +1,12 @@
-"""A nest that sums into the elements of a profile while it moves values between planes: the sources of its tests."""
+"""
+A nest that sums into the elements of a profile while it moves values between
+planes: the sources of its tests.
+"""
 
-# Every other plane gives a part of each element to the plane above and adds the parts to its element of the
-# profile; the planes between follow. A part is half of a small multiple of a half, of a quarter in the next
-# call and so on: every sum of them is exact, so that no order of a sum shows.
+# Every other plane gives a part of each element to the plane above and adds the
+# parts to its element of the profile; the planes between follow.
+# A part is half of a small multiple of a half, of a quarter in the next call
+# and so on: every sum of them is exact, so that no order of a sum shows.
 SUMS = """module sums
 implicit none
 integer :: n

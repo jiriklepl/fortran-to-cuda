@@ -1,4 +1,6 @@
-"""Source-backed call bindings without evaluating actuals or rebasing sections.
+"""
+Source-backed call bindings without evaluating actual arguments or rebasing
+sections.
 
 Resolved objects borrow the original syntax during analysis. Public records are
 plain values suitable for summary caches; they never contain parser objects or
@@ -10,333 +12,708 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import partial
-from typing import TYPE_CHECKING, Any, TypeGuard
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
 
 from fparser.two.utils import Base
 
-from compiler.frontend.arguments import Misplaced, MisplacedArgument, by_dummy, keyword_of
-from compiler.frontend.component_bindings import _classname, _typename, declaring, source_scope_for
+from compiler.frontend.arguments import (
+    Misplaced,
+    MisplacedArgument,
+    match_actuals_to_dummies,
+    read_keyword,
+)
+from compiler.frontend.component_bindings import (
+    _read_classname,
+    _read_typename,
+    find_declaring_schema,
+    find_source_scope,
+)
 from compiler.frontend.kinds import PLAIN_TYPES, is_double_literal
-from compiler.frontend.source_scopes import Binding, ComponentSchema, Routine, Scope, schemas
-from compiler.frontend.syntax import children_of, declared_type, kind_of, required_part
+from compiler.frontend.source_scopes import (
+    Binding,
+    ComponentSchema,
+    Routine,
+    Scope,
+    make_schema_resolver,
+)
+from compiler.frontend.syntax import (
+    kind_of,
+    list_children,
+    read_intrinsic_type_spec,
+    require_part,
+)
 from compiler.ir import CompilationError, SourceLocation
 from compiler.ir.kinds import DEFAULT_KIND, DOUBLE_KIND
 
 if TYPE_CHECKING:
     from compiler.frontend.source_effects import SourceEffects
 
-# The type, kind and rank of a value; the kind is None where it is not known.
-_Signature = tuple[str, int | None, int]
-# The kinds of the numbers that an expression of an actual argument may be of, and those of the elements of an
-# array constructor.
+
+class _Signature(NamedTuple):
+    """The type, kind and rank of a value, such as ``("real", 8, 0)``."""
+
+    dtype: str
+
+    # None where the kind is not known.
+    kind: int | None
+
+    rank: int
+
+
+class _SupportedSignature(NamedTuple):
+    """A signature of the supported target ABI, whose kind is always known."""
+
+    dtype: str
+    kind: int
+    rank: int
+
+
+# The kinds of the numbers that an expression of an actual argument may be of.
 _NUMBER_KINDS = frozenset({DEFAULT_KIND, DOUBLE_KIND})
+
+# The kinds of the elements of an array constructor.
 _ELEMENT_KINDS = _NUMBER_KINDS | {1}
-# The attributes of a dummy with which a call needs an explicit interface.
-_DESCRIPTOR_ATTRIBUTES = frozenset({"optional", "allocatable", "pointer", "value", "contiguous", "asynchronous",
-                                    "volatile"})
+
+# The attributes of a dummy argument with which a call needs an explicit
+# interface.
+_DESCRIPTOR_ATTRIBUTES = frozenset(
+    {
+        "optional",
+        "allocatable",
+        "pointer",
+        "value",
+        "contiguous",
+        "asynchronous",
+        "volatile",
+    }
+)
+
 # What is wrong with a source call whose actual argument is not in its place.
-_MISPLACED = {Misplaced.UNKNOWN_KEYWORD: "unknown source-call keyword: ",
-              Misplaced.POSITIONAL_AFTER_KEYWORD: "positional source-call argument follows a keyword",
-              Misplaced.TOO_MANY: "too many source-call arguments",
-              Misplaced.DUPLICATE: "duplicate source-call argument: "}
+_MISPLACED = {
+    Misplaced.UNKNOWN_KEYWORD: "unknown source-call keyword: ",
+    Misplaced.POSITIONAL_AFTER_KEYWORD: "positional source-call argument follows a keyword",
+    Misplaced.TOO_MANY: "too many source-call arguments",
+    Misplaced.DUPLICATE: "duplicate source-call argument: ",
+}
 
 
-def _arrange(callee: Routine, original: Sequence[Any]) -> tuple[Base | None, ...]:
-    """The actuals of a CALL in the order of the callee's dummies, ``None`` for an absent optional one."""
+def _arrange(
+    callee: Routine, original: Sequence[Any]
+) -> tuple[Base | None, ...]:
+    """
+    Arrange the actual arguments of a CALL in the order of the callee's dummy
+    arguments.
+
+    For ``subroutine scale(arr, val, n)`` and ``call scale(a, n=m, val=half)``
+    they are ``a``, ``half`` and ``m``. An absent optional one is ``None``.
+
+    ``original`` holds the actual arguments as the CALL writes them. Raises
+    ``CompilationError`` where one is not in its place or a required one is
+    missing.
+    """
     try:
-        values = by_dummy(callee.arguments, original)
+        values = match_actuals_to_dummies(callee.arguments, original)
     except MisplacedArgument as error:
         raise CompilationError(_MISPLACED[error.reason] + error.name) from error
-    for formal in callee.arguments:
-        binding = callee.scope.bindings.get(formal)
+
+    for dummy in callee.arguments:
+        binding = callee.scope.bindings.get(dummy)
         if binding is None:
-            raise CompilationError("source-call formal declaration is unavailable: " + formal)
-        if formal not in values and "optional" not in binding.attributes:
-            raise CompilationError("required source-call argument is missing: " + formal)
-    return tuple(values.get(formal) for formal in callee.arguments)
+            raise CompilationError(
+                "source-call formal declaration is unavailable: " + dummy
+            )
+
+        if dummy not in values and "optional" not in binding.attributes:
+            raise CompilationError(
+                "required source-call argument is missing: " + dummy
+            )
+    return tuple(values.get(dummy) for dummy in callee.arguments)
 
 
-_SUPPORTED: frozenset[tuple[str, int, int]] = frozenset(
-    (dtype, kind, 0) for dtype in ("integer", "real") for kind in _NUMBER_KINDS)
+_SUPPORTED: frozenset[_SupportedSignature] = frozenset(
+    _SupportedSignature(dtype, kind, 0)
+    for dtype in ("integer", "real")
+    for kind in _NUMBER_KINDS
+)
 
 
-def _supported(signature: _Signature) -> TypeGuard[tuple[str, int, int]]:
-    """Whether a signature is one of the supported target ABI's."""
+def _is_supported(signature: _Signature) -> TypeGuard[_SupportedSignature]:
+    """Tell whether a signature is one of the supported target ABI's."""
     return signature in _SUPPORTED
 
 
-def scalar_numeric_result(operator: str, left: _Signature, right: _Signature) -> _Signature | None:
-    """Return the supported target ABI signature or decline the operation.
+def find_scalar_numeric_result(
+    operator: str, left: _Signature, right: _Signature
+) -> _Signature | None:
+    """
+    Find the signature that ``left operator right`` has in the supported target
+    ABI.
+
+    For a REAL of kind 4 to the power of an INTEGER of kind 8 it is
+    ``("real", 4, 0)``, and for the sum of INTEGERs of kinds 4 and 8 it is
+    ``("integer", 8, 0)``. Returns None, which declines the operation, for any
+    other operator or operand.
 
     Fortran 2023 10.1.5.1 and 10.1.9.3 determine type and kind independently
     of evaluation. In particular REAL ** INTEGER keeps the REAL kind, while
     two INTEGER kinds use the greater exponent range, including for **.
     This service never folds, rewrites or authorizes evaluating an expression.
     """
-    if operator not in {"+", "-", "*", "/", "**"} or not _supported(left) or not _supported(right):
+    if (
+        operator not in {"+", "-", "*", "/", "**"}
+        or not _is_supported(left)
+        or not _is_supported(right)
+    ):
         return None
-    reals = [value[1] for value in (left, right) if value[0] == "real"]
-    return ("real", max(reals), 0) if reals else ("integer", max(left[1], right[1]), 0)
+
+    reals = [value.kind for value in (left, right) if value.dtype == "real"]
+    return (
+        _Signature("real", max(reals), 0)
+        if reals
+        else _Signature("integer", max(left.kind, right.kind), 0)
+    )
 
 
-def _match_signature(declaration: Binding, signature: _Signature | None) -> None:
-    if (signature is None or None in (declaration.kind, signature[1])
-            or declaration.signature() != signature):
-        raise CompilationError("source-call type, kind or rank mismatch: " + declaration.name)
+def _match_signature(
+    declaration: Binding, signature: _Signature | None
+) -> None:
+    """
+    Check that an actual argument has the type, kind and rank that the
+    declaration of its dummy argument has.
+
+    Raises ``CompilationError`` where they differ, and where the signature or
+    one of the two kinds is not known.
+    """
+    if (
+        signature is None
+        or None in (declaration.kind, signature.kind)
+        or declaration.make_signature() != signature
+    ):
+        raise CompilationError(
+            "source-call type, kind or rank mismatch: " + declaration.name
+        )
 
 
-def _external_interface(routine: Routine) -> str | None:
-    """Why an external procedure's implicit interface is not known well enough to call, or None.
+def _find_external_interface_reason(routine: Routine) -> str | None:
+    """
+    Find why an external procedure's implicit interface is not known well
+    enough to call.
+
+    Returns None where it is known well enough.
 
     Available implementation source is not itself an explicit caller
-    interface. Descriptor dummies, keyword calls and changed calling
+    interface. Descriptor dummy arguments, keyword calls and changed calling
     conventions must wait for a proof of that original interface.
     """
-    statement = required_part(routine.scope.node, "Subroutine_Stmt")
+    statement = require_part(routine.scope.node, "Subroutine_Stmt")
     prefix, _name, _arguments, suffix = statement.items
     reason: str | None = None
-    if suffix is not None or any(str(item).lower() == "elemental" for item in children_of(prefix)):
-        reason = "external calling convention requires a proven explicit interface"
+    if suffix is not None or any(
+        str(item).lower() == "elemental" for item in list_children(prefix)
+    ):
+        reason = (
+            "external calling convention requires a proven explicit interface"
+        )
+
     for name in routine.arguments:
         binding = routine.scope.bindings.get(name)
-        if binding is None or binding.dtype not in PLAIN_TYPES or binding.kind is None:
-            reason = reason or "external formal type requires a proven explicit interface"
-        elif (binding.attributes & _DESCRIPTOR_ATTRIBUTES or any(
-                kind_of(axis) != "Explicit_Shape_Spec" and not (
-                    kind_of(axis) == "Assumed_Size_Spec" and index == binding.rank-1)
-                for index, axis in enumerate(binding.shape_nodes))):
-            reason = reason or "external descriptor or shape requires a proven explicit interface"
+        if (
+            binding is None
+            or binding.dtype not in PLAIN_TYPES
+            or binding.kind is None
+        ):
+            reason = (
+                reason
+                or "external formal type requires a proven explicit interface"
+            )
+        elif binding.attributes & _DESCRIPTOR_ATTRIBUTES or any(
+            kind_of(axis) != "Explicit_Shape_Spec"
+            and not (
+                kind_of(axis) == "Assumed_Size_Spec"
+                and index == binding.rank - 1
+            )
+            for index, axis in enumerate(binding.shape_nodes)
+        ):
+            reason = (
+                reason
+                or "external descriptor or shape requires a proven explicit interface"
+            )
     return reason
 
 
-def _literal_signature(scope: Scope, node: Base) -> _Signature:
-    """The type, kind and rank of a literal constant; the kind is None where it cannot be evaluated."""
-    dtype = {"Int_Literal_Constant": "integer", "Real_Literal_Constant": "real",
-             "Logical_Literal_Constant": "logical"}[kind_of(node)]
-    width = DOUBLE_KIND if dtype == "real" and is_double_literal(node.items[0]) else DEFAULT_KIND
+def _read_literal_signature(scope: Scope, node: Base) -> _Signature:
+    """
+    Read the type, kind and rank of a literal constant.
+
+    For ``1.0d0`` they are ``("real", 8, 0)``. The kind is None where the
+    literal names a kind, as in ``1.0_wp``, that cannot be evaluated.
+    """
+    dtype = {
+        "Int_Literal_Constant": "integer",
+        "Real_Literal_Constant": "real",
+        "Logical_Literal_Constant": "logical",
+    }[kind_of(node)]
+    width = (
+        DOUBLE_KIND
+        if dtype == "real" and is_double_literal(node.items[0])
+        else DEFAULT_KIND
+    )
     if node.items[1] is not None:
         try:
-            width = scope.constant(node.items[1])
+            width = scope.evaluate_constant(node.items[1])
         except CompilationError:
             width = None
-    return dtype, width, 0
+    return _Signature(dtype, width, 0)
 
 
-def _resolve_candidates(analysis: SourceEffects, scope: Scope, call_node: Base,
-                        associate: Callable[[Routine, tuple[Base | None, ...]], None]) -> Routine:
-    """The one procedure a CALL can mean whose dummies its actuals associate with."""
+def _resolve_candidates(
+    analysis: SourceEffects,
+    scope: Scope,
+    call_node: Base,
+    associate: Callable[[Routine, tuple[Base | None, ...]], None],
+) -> Routine:
+    """
+    Resolve a CALL to the one procedure it can mean whose dummy arguments its
+    actual arguments associate with.
+
+    ``associate`` checks one candidate with the actual arguments in the order
+    of its dummy arguments, and raises ``CompilationError`` where they do not
+    associate. Raises ``CompilationError`` where no candidate or more than one
+    is left, and where the source of a candidate is not there.
+    """
     target, arguments = call_node.items
     if kind_of(target) != "Name":
         raise CompilationError("indirect calls are scope boundaries")
-    original = tuple(children_of(arguments))
+
+    original = tuple(list_children(arguments))
     matches: list[Routine]
     errors: list[CompilationError]
     matches, errors = [], []
-    candidates = analysis._candidates(scope, target)
-    unavailable = [procedure for procedure in candidates if procedure not in analysis.routines]
+    candidates = analysis._list_candidates(scope, target)
+    unavailable = [
+        procedure
+        for procedure in candidates
+        if procedure not in analysis.routines
+    ]
     if unavailable:
-        raise CompilationError("source call interface closure unavailable: " + ", ".join(unavailable))
+        raise CompilationError(
+            "source call interface closure unavailable: "
+            + ", ".join(unavailable)
+        )
+
     for procedure in candidates:
         callee = analysis.routines[procedure]
         try:
             if callee.source_kind == "external":
-                reason = _external_interface(callee)
+                reason = _find_external_interface_reason(callee)
                 if reason is not None:
                     raise CompilationError(reason + ": " + procedure)
-                if any(keyword_of(item) is not None for item in original):
-                    raise CompilationError("external keyword arguments require a proven explicit interface: " + procedure)
+
+                if any(read_keyword(item) is not None for item in original):
+                    raise CompilationError(
+                        "external keyword arguments require a proven explicit interface: "
+                        + procedure
+                    )
+
             associate(callee, _arrange(callee, original))
             matches.append(callee)
         except OriginalCallBudgetExceeded:
             raise
         except CompilationError as error:
             errors.append(error)
+
     if len(matches) != 1:
-        if not matches and errors and len({str(error) for error in errors}) == 1:
+        if (
+            not matches
+            and errors
+            and len({str(error) for error in errors}) == 1
+        ):
             raise errors[0]
-        raise CompilationError("source call is unresolved or ambiguous: " + str(target))
+        raise CompilationError(
+            "source call is unresolved or ambiguous: " + str(target)
+        )
     return matches[0]
 
 
-# This association layer retains original source semantics only. In particular,
-# its storage reference is not a rectangle, a capture, or a no-alias proof.
+# This association layer retains original source semantics only.
+# In particular, its storage reference is not a rectangle, a capture, or a
+# no-alias proof.
+
+
 class OriginalCallBudgetExceeded(CompilationError):
     """Original association inspection exceeded a bounded source scan."""
 
 
 @dataclass(frozen=True)
 class OriginalActualType:
+    """
+    The type, kind and rank of an actual argument or of a declared variable.
+    """
+
     dtype: str
+
+    # None where the kind is not known.
     kind: int | None
+
     rank: int
+
+    # The variable that the value is or is a part of.
+    # None for an expression that is no variable.
     binding: Binding | None = field(default=None, compare=False, repr=False)
-    schema: ComponentSchema | None = field(default=None, compare=False, repr=False)
+
+    # The derived type of the value.
+    # None for a number or a truth value.
+    schema: ComponentSchema | None = field(
+        default=None, compare=False, repr=False
+    )
 
 
 class _OriginalTypes:
-    """Bounded declaration/type inspection; no layout, payload or index evaluation."""
+    """
+    Bounded declaration/type inspection; no layout, payload or index evaluation.
+    """
+
     def __init__(self, analysis: SourceEffects, caller_scope: Scope):
         self.analysis, self.caller_scope = analysis, caller_scope
         self.visits = self.type_lookups = 0
-        # The derived type that a name means in a scope, through USE and host association.
-        self.resolve = schemas(analysis.modules, visit=self.count_lookup).resolve
+
+        # The derived type that a name means in a scope, through USE and host
+        # association.
+        self.resolve = make_schema_resolver(
+            analysis.modules, visit=self.count_lookup
+        ).resolve
 
     def count_lookup(self, depth: int) -> None:
-        """Count one lookup of a type's name, which the budget of the analysis has to allow."""
+        """
+        Count one lookup of a type's name, which the budget of the analysis has
+        to allow.
+        """
         self.type_lookups += 1
-        if self.type_lookups > self.analysis.procedure_limit or depth >= self.analysis.depth_limit:
-            raise CompilationError("source object type resolution budget exhausted")
+        if (
+            self.type_lookups > self.analysis.procedure_limit
+            or depth >= self.analysis.depth_limit
+        ):
+            raise CompilationError(
+                "source object type resolution budget exhausted"
+            )
 
-    def schema(self, scope: Scope | None, dtype: str, *, polymorphic: bool = False) -> ComponentSchema | None:
-        """The type a declared type names; with ``polymorphic``, also the declared type of a polymorphic one."""
-        name = _typename(dtype) or (_classname(dtype) if polymorphic else None)
+    def find_schema(
+        self, scope: Scope | None, dtype: str, *, polymorphic: bool = False
+    ) -> ComponentSchema | None:
+        """
+        Find the derived type that a declared type names, such as ``type(t)``.
+
+        With ``polymorphic``, also the declared type of a polymorphic one,
+        ``class(t)``. Returns None for a number or a truth value, and raises
+        ``CompilationError`` for any other type and for a derived type that is
+        unknown or unsupported.
+        """
+        name = _read_typename(dtype) or (
+            _read_classname(dtype) if polymorphic else None
+        )
         if name is None:
             if dtype not in PLAIN_TYPES:
-                raise CompilationError("original call requires a known nonpolymorphic declared type")
+                raise CompilationError(
+                    "original call requires a known nonpolymorphic declared type"
+                )
             return None
+
         schema = self.resolve(scope, name)
         if schema is None or schema.reason:
-            raise CompilationError("original call declaring type is unavailable or unsupported")
+            raise CompilationError(
+                "original call declaring type is unavailable or unsupported"
+            )
         return schema
 
-    def declared(self, binding: Binding, *, components: bool = False) -> OriginalActualType:
-        """What a declared binding is; with ``components``, as the object whose components a reference names.
+    def read_declared_type(
+        self, binding: Binding, *, components: bool = False
+    ) -> OriginalActualType:
+        """
+        Read what a declared binding is; with ``components``, as the object
+        whose components a reference names.
 
         A component that an object of ``CLASS(t)`` holds is declared in ``t``
         or in a parent of it, whatever type the object has as it runs.
         """
-        # A binding that no scope declares, such as an ASSOCIATE alias of a component, is no declared binding.
+        # A binding that no scope declares, such as an ASSOCIATE alias of a
+        # component, is no declared binding.
         scope = binding.declaring_scope
         if scope is None or scope.bindings.get(binding.name) is not binding:
-            raise CompilationError("original call requires an exact declared binding")
-        return OriginalActualType(binding.dtype, binding.kind, binding.rank, binding,
-                                  self.schema(scope, binding.dtype, polymorphic=components))
+            raise CompilationError(
+                "original call requires an exact declared binding"
+            )
+        return OriginalActualType(
+            binding.dtype,
+            binding.kind,
+            binding.rank,
+            binding,
+            self.find_schema(scope, binding.dtype, polymorphic=components),
+        )
 
-    def indices(self, scope: Scope, part: Base, rank: int, depth: int) -> int:
+    def count_selected_axes(
+        self, scope: Scope, part: Base, rank: int, depth: int
+    ) -> int:
+        """
+        Count the axes that one part of a reference keeps of an array of
+        ``rank`` axes.
+
+        For an array ``a`` of rank 2, ``a`` keeps 2, the section ``a(i, :)``
+        keeps 1 and the element ``a(i, j)`` keeps none.
+
+        Raises ``CompilationError`` where the number of subscripts is not
+        ``rank``, or where a subscript, or a bound or the stride of a section,
+        is no INTEGER scalar.
+        """
         if kind_of(part) != "Part_Ref":
             return rank
-        indices = tuple(children_of(part.items[1]))
+
+        indices = tuple(list_children(part.items[1]))
         if len(indices) != rank:
-            raise CompilationError("original call array subscripts do not match declared rank")
+            raise CompilationError(
+                "original call array subscripts do not match declared rank"
+            )
+
         logical_rank = 0
         for index in indices:
-            values = index.items if kind_of(index) == "Subscript_Triplet" else (index,)
+            values = (
+                index.items
+                if kind_of(index) == "Subscript_Triplet"
+                else (index,)
+            )
             logical_rank += kind_of(index) == "Subscript_Triplet"
             for value in values:
                 if value is not None:
-                    typed = self.actual(scope, value, depth + 1)
+                    typed = self.read_actual_type(scope, value, depth + 1)
                     if typed.dtype != "integer" or typed.rank:
-                        raise CompilationError("original call requires scalar INTEGER section indices")
+                        raise CompilationError(
+                            "original call requires scalar INTEGER section indices"
+                        )
         return logical_rank
 
-    def storage(self, scope: Scope, node: Base, depth: int) -> OriginalActualType | None:
+    def find_storage(
+        self, scope: Scope, node: Base, depth: int
+    ) -> OriginalActualType | None:
+        """
+        Find the type, kind and rank of the storage that a reference names.
+
+        The reference is a variable, an element or a section of an array, or a
+        component, such as ``a``, ``a(i, :)`` or ``object%field``. Returns None
+        where it does not start with a variable that is known.
+        """
         parts = tuple(node.items) if kind_of(node) == "Data_Ref" else (node,)
-        base = parts[0].items[0] if kind_of(parts[0]) == "Part_Ref" else parts[0]
+        base = (
+            parts[0].items[0] if kind_of(parts[0]) == "Part_Ref" else parts[0]
+        )
         if kind_of(base) != "Name":
             return None
-        binding = self.analysis._binding(scope, base)
+
+        binding = self.analysis._find_binding(scope, base)
         if binding is None:
             return None
-        typed = self.declared(binding, components=len(parts) > 1)
-        rank = self.indices(scope, parts[0], typed.rank, depth)
+
+        typed = self.read_declared_type(binding, components=len(parts) > 1)
+        rank = self.count_selected_axes(scope, parts[0], typed.rank, depth)
         dtype, width, schema = typed.dtype, typed.kind, typed.schema
         for part in parts[1:]:
-            self.tick(depth)
+            self.count_visit(depth)
             if schema is None:
-                raise CompilationError("original call component requires a declared source type")
-            name = str(part.items[0] if kind_of(part) == "Part_Ref" else part).lower()
-            found = declaring(schema, name, self.resolve)
+                raise CompilationError(
+                    "original call component requires a declared source type"
+                )
+
+            name = str(
+                part.items[0] if kind_of(part) == "Part_Ref" else part
+            ).lower()
+            found = find_declaring_schema(schema, name, self.resolve)
             if found is None:
-                raise CompilationError("original call component declaration unavailable: " + name)
+                raise CompilationError(
+                    "original call component declaration unavailable: " + name
+                )
+
             schema, component = found
             if schema.hides(component, scope):
-                raise CompilationError("original call component is inaccessible: " + name)
+                raise CompilationError(
+                    "original call component is inaccessible: " + name
+                )
+
             spec, field_rank = component.dtype, len(component.axes)
             if rank and field_rank:
-                raise CompilationError("original call requires at most one array part in a component reference")
+                raise CompilationError(
+                    "original call requires at most one array part in a component reference"
+                )
+
             if kind_of(spec) == "Intrinsic_Type_Spec":
-                dtype, width = declared_type(spec, schema.scope.kinds, SourceLocation(str(scope.path)))
+                dtype, width = read_intrinsic_type_spec(
+                    spec, schema.scope.kinds, SourceLocation(str(scope.path))
+                )
             else:
                 dtype, width = str(spec).lower(), None
             owner = schema.scope
-            schema = self.schema(owner, dtype)
-            rank += self.indices(scope, part, field_rank, depth)
+            schema = self.find_schema(owner, dtype)
+            rank += self.count_selected_axes(scope, part, field_rank, depth)
         return OriginalActualType(dtype, width, rank, binding, schema)
 
-    def tick(self, depth: int) -> None:
+    def count_visit(self, depth: int) -> None:
+        """
+        Count one inspection of an expression, which the budget of the analysis
+        has to allow.
+        """
         self.visits += 1
-        if depth > self.analysis.depth_limit or self.visits > self.analysis.operation_limit:
-            raise OriginalCallBudgetExceeded("original call type inspection budget exhausted")
+        if (
+            depth > self.analysis.depth_limit
+            or self.visits > self.analysis.operation_limit
+        ):
+            raise OriginalCallBudgetExceeded(
+                "original call type inspection budget exhausted"
+            )
 
-    def actual(self, scope: Scope, node: Base, depth: int = 0) -> OriginalActualType:
-        self.tick(depth)
+    def read_actual_type(
+        self, scope: Scope, node: Base, depth: int = 0
+    ) -> OriginalActualType:
+        """
+        Read the type, kind and rank of an actual argument without evaluating
+        it.
+
+        For ``2 * x`` with a REAL ``x`` of kind 8 they are ``real``, 8 and 0.
+
+        Raises ``CompilationError`` for an expression whose type this
+        inspection cannot tell, such as a reference to a function.
+        """
+        self.count_visit(depth)
         if kind_of(node) in {"Name", "Part_Ref", "Data_Ref"}:
-            storage = self.storage(scope, node, depth)
+            storage = self.find_storage(scope, node, depth)
             if storage is not None:
                 return storage
-        items = children_of(node)
-        if kind_of(node) == "Array_Constructor" and kind_of(node.items[1]) == "Ac_Value_List":
+
+        items = list_children(node)
+        if (
+            kind_of(node) == "Array_Constructor"
+            and kind_of(node.items[1]) == "Ac_Value_List"
+        ):
             # Type association only: retain the original vector expression and
-            # its evaluation point. Implied DOs, explicit type specifications,
-            # nested arrays and mixed kinds require separate expression proof.
-            values = tuple(children_of(node.items[1]))
+            # its evaluation point.
+            # Implied DOs, explicit type specifications, nested arrays and mixed
+            # kinds require separate expression proof.
+            values = tuple(list_children(node.items[1]))
             if values:
-                typed = tuple(self.actual(scope, value, depth + 1) for value in values)
+                typed = tuple(
+                    self.read_actual_type(scope, value, depth + 1)
+                    for value in values
+                )
                 first = typed[0]
-                if (first.dtype in PLAIN_TYPES and first.kind in _ELEMENT_KINDS
-                        and not first.rank
-                        and all((value.dtype, value.kind, value.rank) == (first.dtype, first.kind, 0)
-                                for value in typed)):
+                if (
+                    first.dtype in PLAIN_TYPES
+                    and first.kind in _ELEMENT_KINDS
+                    and not first.rank
+                    and all(
+                        (value.dtype, value.kind, value.rank)
+                        == (first.dtype, first.kind, 0)
+                        for value in typed
+                    )
+                ):
                     return OriginalActualType(first.dtype, first.kind, 1)
+
         if kind_of(node) == "Parenthesis":
-            typed = self.actual(scope, items[1], depth + 1)
-            return OriginalActualType(typed.dtype, typed.kind, typed.rank, schema=typed.schema)
+            typed = self.read_actual_type(scope, items[1], depth + 1)
+            return OriginalActualType(
+                typed.dtype, typed.kind, typed.rank, schema=typed.schema
+            )
+
         if len(items) == 2 and str(items[0]) in {"+", "-"}:
-            typed = self.actual(scope, items[1], depth + 1)
-            if typed.dtype in {"integer", "real"} and typed.kind in _NUMBER_KINDS and not typed.rank:
+            typed = self.read_actual_type(scope, items[1], depth + 1)
+            if (
+                typed.dtype in {"integer", "real"}
+                and typed.kind in _NUMBER_KINDS
+                and not typed.rank
+            ):
                 return OriginalActualType(typed.dtype, typed.kind, 0)
+
         if len(items) == 3 and str(items[1]) in {"+", "-", "*", "/", "**"}:
-            left, right = (self.actual(scope, child, depth + 1) for child in (items[0], items[2]))
-            signature = scalar_numeric_result(str(items[1]), (left.dtype, left.kind, left.rank),
-                                              (right.dtype, right.kind, right.rank))
+            left, right = (
+                self.read_actual_type(scope, child, depth + 1)
+                for child in (items[0], items[2])
+            )
+            signature = find_scalar_numeric_result(
+                str(items[1]),
+                _Signature(left.dtype, left.kind, left.rank),
+                _Signature(right.dtype, right.kind, right.rank),
+            )
             if signature is not None:
                 return OriginalActualType(*signature)
-        if kind_of(node) in {"Int_Literal_Constant", "Real_Literal_Constant", "Logical_Literal_Constant"}:
-            signature = _literal_signature(scope, node)
-            if signature[1] is not None:
+
+        if kind_of(node) in {
+            "Int_Literal_Constant",
+            "Real_Literal_Constant",
+            "Logical_Literal_Constant",
+        }:
+            signature = _read_literal_signature(scope, node)
+            if signature.kind is not None:
                 return OriginalActualType(*signature)
-        raise CompilationError("original call actual type requires separate source expression authority: " + str(node))
+        raise CompilationError(
+            "original call actual type requires separate source expression authority: "
+            + str(node)
+        )
 
-    def associate(self, callee: Routine, actuals: Sequence[Base | None], *, known: bool = False) -> None:
-        """Check that each actual associates with its dummy: type, kind, rank and, where written, storage.
-
-        With ``known`` only the actuals whose type can be told are checked; one whose type cannot may be of any.
+    def associate(
+        self,
+        callee: Routine,
+        actuals: Sequence[Base | None],
+        *,
+        known: bool = False,
+    ) -> None:
         """
-        for formal, actual in zip(callee.arguments, actuals, strict=True):
-            declaration = callee.scope.bindings[formal]
-            expected = self.declared(declaration)
+        Check that each actual argument associates with its dummy argument:
+        type, kind, rank and, where written, storage.
+
+        With ``known`` only the actual arguments whose type can be told are
+        checked; one whose type cannot may be of any.
+        """
+        for dummy, actual in zip(callee.arguments, actuals, strict=True):
+            declaration = callee.scope.bindings[dummy]
+            expected = self.read_declared_type(declaration)
             if actual is None:
                 continue
+
             try:
-                typed = self.actual(self.caller_scope, actual)
+                typed = self.read_actual_type(self.caller_scope, actual)
             except OriginalCallBudgetExceeded:
                 raise
             except CompilationError:
                 if known:
                     continue
                 raise
+
             if expected.schema is not None:
-                if expected.schema is not typed.schema or expected.rank != typed.rank:
-                    raise CompilationError("source-call canonical declaring type or rank mismatch: " + formal)
+                if (
+                    expected.schema is not typed.schema
+                    or expected.rank != typed.rank
+                ):
+                    raise CompilationError(
+                        "source-call canonical declaring type or rank mismatch: "
+                        + dummy
+                    )
             else:
-                _match_signature(declaration, (typed.dtype, typed.kind, typed.rank))
-            if typed.binding is None and (declaration.intent in {"out", "inout"}
-                                          or declaration.attributes & {"pointer", "allocatable"}):
-                raise CompilationError("source-call writable or descriptor actual requires original storage: " + formal)
+                _match_signature(
+                    declaration,
+                    _Signature(typed.dtype, typed.kind, typed.rank),
+                )
+
+            if typed.binding is None and (
+                declaration.intent in {"out", "inout"}
+                or declaration.attributes & {"pointer", "allocatable"}
+            ):
+                raise CompilationError(
+                    "source-call writable or descriptor actual requires original storage: "
+                    + dummy
+                )
 
 
-def called_procedure(analysis: SourceEffects, scope: Scope, call_node: Base) -> Routine:
-    """The procedure that a CALL statement calls, for what it may reach rather than how its arguments associate.
+def find_called_procedure(
+    analysis: SourceEffects, scope: Scope, call_node: Base
+) -> Routine:
+    """
+    Find the procedure that a CALL statement calls, for what it may reach rather
+    than how its arguments associate.
 
     As ``resolve_original_call``, or, where the type of an actual argument
     cannot be told (an expression of an intrinsic function), the one
@@ -349,20 +726,38 @@ def called_procedure(analysis: SourceEffects, scope: Scope, call_node: Base) -> 
         raise
     except CompilationError:
         types = _OriginalTypes(analysis, scope)
-        return _resolve_candidates(analysis, scope, call_node, partial(types.associate, known=True))
+        return _resolve_candidates(
+            analysis, scope, call_node, partial(types.associate, known=True)
+        )
 
 
-def resolve_original_call(analysis: SourceEffects, scope: Scope, call_node: Base) -> Routine:
-    """The procedure, a ``Routine`` of the analysis, that a CALL statement of a procedure calls.
+def resolve_original_call(
+    analysis: SourceEffects, scope: Scope, call_node: Base
+) -> Routine:
+    """
+    Resolve a CALL statement of a procedure to the procedure it calls, a
+    ``Routine`` of the analysis.
 
-    ``scope`` is the scope the statement stands in. The answer is kept per statement.
+    ``scope`` is the scope the statement stands in. The answer is kept per
+    statement. Raises ``CompilationError`` where no one procedure fits the
+    actual arguments.
     """
     if kind_of(call_node) != "Call_Stmt":
-        raise CompilationError("original association requires the corresponding CALL syntax")
-    if source_scope_for(analysis, call_node) is not scope:
-        raise CompilationError("original call requires its exact original statement and lexical scope")
+        raise CompilationError(
+            "original association requires the corresponding CALL syntax"
+        )
+
+    if find_source_scope(analysis, call_node) is not scope:
+        raise CompilationError(
+            "original call requires its exact original statement and lexical scope"
+        )
+
     callee = analysis.resolved_calls.get(id(call_node))
     if callee is None:
         callee = analysis.resolved_calls[id(call_node)] = _resolve_candidates(
-            analysis, scope, call_node, _OriginalTypes(analysis, scope).associate)
+            analysis,
+            scope,
+            call_node,
+            _OriginalTypes(analysis, scope).associate,
+        )
     return callee
