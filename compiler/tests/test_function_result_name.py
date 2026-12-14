@@ -139,8 +139,8 @@ def test_discovery_reports_only_the_callers_of_a_helper_with_bind(
         for candidate in discover_file(write_called_function(tmp_path, header))
     }
     assert not candidates["entry"].lowerable
-    assert (
-        "BIND function suffixes are unsupported" in candidates["entry"].reason
+    assert "BIND function suffixes are unsupported" in (
+        candidates["entry"].reason or ""
     )
     assert candidates["alone"].lowerable
 
