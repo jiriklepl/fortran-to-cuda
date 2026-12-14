@@ -14,15 +14,17 @@ value at either time and changes nothing:
       r = p%dist * f(p%i)
     end function
 
-A function that assigns anything but its result and its locals, whose locals
-keep values from call to call (SAVE, or an initial value), whose dummy
+A function that assigns anything but its result and its locals (a counted DO
+assigns its variable), whose locals keep values from call to call (SAVE, an
+initial value or DATA) or share storage (COMMON, EQUIVALENCE), whose dummy
 arguments are not INTENT(IN) or VALUE, or that holds another kind of
 statement than assignments, IF, SELECT CASE and DO, does not only compute its
 result; neither does one that calls a function that does not. A function
 written inside the procedure sees its variables: it must not name the arrays
-that the other nests write. A function written elsewhere cannot see them where
-they are the procedure's own dummy arguments or locals and no call is handed
-them.
+that the other nests write, nor the scalars that the nest assigns, which it
+would read at another time. A function written elsewhere cannot see them
+where they are the procedure's own dummy arguments or locals and no call is
+handed the arrays.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ from compiler.resident.names import (
 )
 from compiler.resident.procedures import (
     Procedure,
+    find_do_variable,
     list_dummy_names,
     list_names_in,
     read_declarations,
@@ -66,6 +69,12 @@ _STATEMENTS = frozenset(
         "Continue_Stmt",
         "Return_Stmt",
     }
+)
+
+# The statements its specification part may hold: none gives a local storage
+# that lasts from call to call or that another name shares.
+_DECLARATIONS = frozenset(
+    {"Use_Stmt", "Implicit_Stmt", "Type_Declaration_Stmt", "Parameter_Stmt"}
 )
 
 # Defined operations call procedures that no name in the expression shows.
@@ -99,14 +108,20 @@ class ResultFunctions:
         self._checked: dict[tuple[int, frozenset[str]], bool] = {}
 
     def calls_only_results(
-        self, statement: Base, hidden: Collection[str]
+        self,
+        statement: Base,
+        hidden: Collection[str],
+        unseen: Collection[str] = (),
     ) -> bool:
         """
         Tell whether every function that a statement calls only computes its
-        result and cannot see the arrays ``hidden``, in lower case.
+        result and cannot see the variables ``hidden`` and ``unseen``, in lower
+        case.
 
-        Where the statement calls a function at all, every hidden array must be
-        a dummy argument or a local of the procedure, and no call is handed one.
+        Where the statement calls a function at all, every one of them must be
+        a dummy argument or a local of the procedure, and no call is handed a
+        hidden one. A call may be handed an unseen one: it reads its value at
+        the call.
         """
         calls = _list_calls(statement, self.names)
         if calls is None:
@@ -114,14 +129,15 @@ class ResultFunctions:
         if not calls:
             return True
 
+        invisible = set(hidden) | set(unseen)
         if any(
             name not in self.names.own or self.names.locate(name) is None
-            for name in hidden
+            for name in invisible
         ):
             return False
         return all(
             not set(list_names_in(call)) & set(hidden)
-            and self._check(name, self.scope, self.names, set(hidden), _DEPTH)
+            and self._check(name, self.scope, self.names, invisible, _DEPTH)
             for name, call in calls
         )
 
@@ -164,6 +180,15 @@ class ResultFunctions:
         if hidden & set(list_names_in(node)):
             return False
 
+        # SAVE, DATA, COMMON and EQUIVALENCE statements, among others, give a
+        # local storage that lasts or that another name shares.
+        specification = find_part(node, "Specification_Part")
+        if specification is not None and any(
+            kind_of(item) not in _DECLARATIONS
+            for item in _list_statements(specification)
+        ):
+            return False
+
         declared = read_declarations(node)
         dummies = set(list_dummy_names(node))
         result = _read_result_name(heading)
@@ -189,10 +214,17 @@ class ResultFunctions:
         if any(kind_of(item) not in _STATEMENTS for item in statements):
             return False
 
-        if any(
-            kind_of(item) == "Assignment_Stmt"
-            and list_names_in(item.items[0])[0] not in assignable
+        # A counted DO assigns its variable.
+        targets = [
+            list_names_in(item.items[0])[0]
+            if kind_of(item) == "Assignment_Stmt"
+            else find_do_variable(item)
             for item in statements
+            if kind_of(item) in {"Assignment_Stmt", "Nonlabel_Do_Stmt"}
+        ]
+        if any(
+            target is not None and target not in assignable
+            for target in targets
         ):
             return False
 
@@ -306,9 +338,10 @@ def _list_calls(node: Base, names: Names) -> list[tuple[str, Base]] | None:
     List the calls in a statement or an expression, each with the lower-case
     name of what it calls.
 
-    A reference with subscripts calls a function where its name is no variable
-    that the procedure sees. Returns None for a defined operation, whose
-    procedure no name shows.
+    A reference with subscripts calls a function where its name is no array
+    that the procedure sees: ``real :: tick`` may declare the type of an
+    external function. Returns None for a defined operation, whose procedure
+    no name shows.
     """
     calls: list[tuple[str, Base]] = []
     for item in walk(node):
@@ -321,6 +354,7 @@ def _list_calls(node: Base, names: Names) -> list[tuple[str, Base]] | None:
             kind_of(item.parent) != "Data_Ref" or item.parent.items[0] is item
         ):
             name = str(item.items[0]).lower()
-            if names.locate(name) is None:
+            located = names.locate(name)
+            if located is None or located[1].bounds is None:
                 calls.append((name, item))
     return calls

@@ -767,11 +767,14 @@ def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
             "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
             "          r(i,j,k) = bnorm",
         ),
-        # A copy of the loops would count from the bound the first nest left.
+        # A copy of the loops would count from the bound the first nest left,
+        # or begin from where it left the loop's variable.
         (
             "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
             "          r(i,j,k) = b(i,j,k) - a(i,j,k)\n          nx = 1",
         ),
+        ("        do i = 1, nx", "        do i = i, nx"),
+        ("      do j = 1, ny", "      do j = i, ny"),
         # Each nest would carry t on from where the other left it.
         ("          t = abs(b(i,j,k))", "          t = t + abs(b(i,j,k))"),
         # Another name may reach what the first nest writes.
@@ -792,43 +795,73 @@ def test_a_nest_whose_parts_depend_on_each_other_is_not_split(old, new):
     assert "r(i,j,k) = " in text[text.index("bnorm = 0") :]
 
 
-def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_is_split():
-    # The first nest writes the procedure's own r, which no function written
-    # elsewhere sees, and the accumulation calls a function written inside the
-    # procedure that names nothing but its argument.
-    own = RESIDUAL.replace(
+# RESIDUAL with r a dummy argument, which no function written elsewhere sees,
+# and an accumulation that calls a function written inside the procedure that
+# names nothing but its argument. Of the two functions for a loop bound, one
+# only computes its result and the other counts its calls.
+INNER = (
+    RESIDUAL.replace(
         "  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)",
         "  real(8), allocatable :: a(:,:,:), b(:,:,:)",
-    ).replace(
+    )
+    .replace(
+        "  integer :: nx, ny, nz\n", "  integer :: nx, ny, nz, calls = 0\n"
+    )
+    .replace(
         "  subroutine residual(bnorm)\n    real(8), intent(out) :: bnorm\n",
         "  subroutine residual(bnorm, r)\n    real(8), intent(out) :: bnorm\n"
         "    real(8), intent(out) :: r(:,:,:)\n",
     )
-    inner = own.replace(
+    .replace(
         "          bnorm = max(bnorm, t)",
         "          bnorm = max(bnorm, half(t))",
-    ).replace(
+    )
+    .replace(
         "    bnorm = max(bnorm, tiny(1d0))\n",
         "    bnorm = max(bnorm, tiny(1d0))\n"
         "  contains\n"
         "    real(8) function half(x)\n"
         "      real(8), intent(in) :: x\n"
         "      half = x / 2\n"
+        "    end function\n"
+        "    integer function width(n)\n"
+        "      integer, intent(in) :: n\n"
+        "      width = n\n"
+        "    end function\n"
+        "    integer function counted(n)\n"
+        "      integer, intent(in) :: n\n"
+        "      calls = calls + 1\n"
+        "      counted = n\n"
         "    end function\n",
     )
-    assert "subroutine residual(bnorm, r)" in inner
-    assert "allocatable :: r" not in inner
-    assert lower_reductions(inner, ["solve::residual"])[1][0]["split"] == [
+)
+
+# The specification of half, to which a case adds a local.
+HALF = "      real(8), intent(in) :: x\n      half = x / 2\n"
+
+
+def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_is_split():
+    assert "subroutine residual(bnorm, r)" in INNER
+    assert "allocatable :: r" not in INNER
+    assert lower_reductions(INNER, ["solve::residual"])[1][0]["split"] == [
+        "bnorm"
+    ]
+
+    # Each copy of the loops may call a function that only computes its result
+    # in a bound.
+    bounded = INNER.replace("do i = 1, nx", "do i = 1, width(nx)")
+    assert "width(nx)" in bounded
+    assert lower_reductions(bounded, ["solve::residual"])[1][0]["split"] == [
         "bnorm"
     ]
 
     # A function that changes a variable, or one that sees r, keeps the nest
     # whole; so does r as a module array, which any function may read.
     for changed in (
-        inner.replace(
+        INNER.replace(
             "      half = x / 2\n", "      half = x / 2\n      nx = 1\n"
         ),
-        inner.replace(
+        INNER.replace(
             "      half = x / 2\n", "      half = x / 2 + r(1,1,1)\n"
         ),
         RESIDUAL.replace(
@@ -848,6 +881,61 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
             "split" in record
             for record in lower_reductions(changed, ["solve::residual"])[1]
         )
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        # The second nest would read t, which only the first nest computes.
+        [
+            ("half(t)", "half(1d0)"),
+            ("      half = x / 2\n", "      half = x / 2 + t\n"),
+        ],
+        # A local that lasts from call to call, or that another name shares.
+        *(
+            [
+                (
+                    HALF,
+                    "      real(8), intent(in) :: x\n"
+                    "      real(8) :: uses\n"
+                    f"      {storage}\n"
+                    "      uses = uses + 1\n"
+                    "      half = x / 2\n",
+                )
+            ]
+            for storage in (
+                "save uses",
+                "data uses /0d0/",
+                "common /counts/ uses",
+            )
+        ),
+        # A counted DO assigns its variable, a variable of the module here.
+        [
+            (
+                "      half = x / 2\n",
+                "      half = x / 2\n      do nx = 1, 1\n      end do\n",
+            )
+        ],
+        # A scalar with subscripts is a function written elsewhere.
+        [
+            ("half(t))", "half(t) + tick(1))"),
+            ("    real(8) :: t\n", "    real(8) :: t, tick\n"),
+        ],
+        # Each copy of the loops would call a function that counts its calls.
+        [("do i = 1, nx", "do i = 1, counted(nx)")],
+    ],
+)
+def test_a_function_that_does_more_than_compute_its_result_keeps_the_nest_whole(
+    edits,
+):
+    changed = INNER
+    for old, new in edits:
+        assert changed.count(old) == 1
+        changed = changed.replace(old, new)
+    assert not any(
+        "split" in record
+        for record in lower_reductions(changed, ["solve::residual"])[1]
+    )
 
 
 def test_the_selected_procedures_may_be_given_once_as_an_iterator():

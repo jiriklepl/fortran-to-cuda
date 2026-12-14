@@ -1955,24 +1955,29 @@ def _is_same_type_here(dtype: str, names: Names, module: str | None) -> bool:
 _NOT_PLAIN = re.compile(r"\b(pointer|target|volatile|asynchronous|optional)\b")
 
 
-def _changes_its_loops(
-    chain: Sequence[Loop], statements: Sequence[Base]
+def _loops_count_alike(
+    chain: Sequence[Loop], statements: Sequence[Base], calls: ResultFunctions
 ) -> bool:
     """
-    Tell whether assignments of a nest change what the bounds or the steps of
-    its loops name.
+    Tell whether copies of a nest's loops count as its loops do.
 
     A loop counts as often as its bounds said when it began; a copy of the loops
-    after the nest would count from what the nest left.
+    after the nest begins where the nest ended. The copies count alike where
+    the bounds and the steps name nothing that the nest's assignments assign,
+    neither the loop's own variable nor that of a loop inside it, and where
+    every function they call only computes its result and sees none of those
+    (see ``ResultFunctions``): each copy calls it again.
     """
     assigned = {
         list_names_in(item.items[0])[0]
         for item in statements
         if kind_of(item) == "Assignment_Stmt"
     }
-    return any(
-        assigned & set(list_names_in(limit))
-        for loop in chain
+    variables = [str(loop.variable) for loop in chain]
+    return all(
+        not (assigned | set(variables[index:])) & set(list_names_in(limit))
+        and calls.calls_only_results(limit, assigned, variables)
+        for index, loop in enumerate(chain)
         for limit in loop.limits
     )
 
@@ -2435,15 +2440,17 @@ def _divide_scattered_additions(
     chain of counted loops around assignments alone, that adds through fewer
     than two tuples or through one whose element no value of the nest
     chooses (the proof takes such a nest as it is), assigns an element in
-    another way, changes what the bounds of its loops name, reads a scalar it assigns before assigning it
-    (a value carried from one iteration to the next), or reads an array it
-    adds to anywhere but in the addition itself; None also where an array it
-    adds to is one that another name may reach (a pointer or a target, say),
-    or where a statement calls a function that does more than compute its
-    result or may see the arrays (see ``ResultFunctions``), as the
-    assignments of scalars, which every nest repeats, may not either: with
-    none of that, each element ends with the same terms, added in another
-    order, and each scalar with the same value.
+    another way, whose copies of its loops would not count as its loops do
+    (see ``_loops_count_alike``), that reads a scalar it assigns before
+    assigning it (a value carried from one iteration to the next), or reads
+    an array it adds to anywhere but in the addition itself; None also where
+    an array it adds to is one that another name may reach (a pointer or a
+    target, say), or where a statement calls a function that does more than
+    compute its result or may see the arrays or the scalars that the nest
+    assigns (see ``ResultFunctions``), as the assignments of scalars, which
+    every nest repeats, may not either: with none of that, each element ends
+    with the same terms, added in another order, and each scalar with the
+    same value.
     """
     loop = Loop.match(nest)
     if loop is None:
@@ -2475,7 +2482,7 @@ def _divide_scattered_additions(
                 list_subscripts(item.items[0]) for item in additions
             )
         )
-        or _changes_its_loops(chain, body)
+        or not _loops_count_alike(chain, body, calls)
         or _carries_scalars(body)
     ):
         return None
@@ -2489,9 +2496,13 @@ def _divide_scattered_additions(
         elif not _adds_to(item, target[0]) or read & arrays - {target[0]}:
             return None
 
+    # A function that reads a scalar that the nest assigns would read, in the
+    # first iteration of a later nest, what the earlier nest left.
     if not all(
         _is_plain_element(names, item.items[0]) for item in additions
-    ) or not all(calls.calls_only_results(item, arrays) for item in body):
+    ) or not all(
+        calls.calls_only_results(item, arrays, computed) for item in body
+    ):
         return None
 
     return [
@@ -4451,13 +4462,14 @@ def _divide_accumulations(
     which stay among the rest as well. None for a nest that is not a chain of
     counted loops around assignments alone, that accumulates none of the
     scalars or does nothing else, that names one of them in another way than
-    in its accumulation, that changes what the bounds of its loops name, or
-    reads a scalar it assigns before assigning it (a value carried from one
-    iteration to the next); None also where the first nest writes an array
-    that another name may reach (a pointer or a target, say), where the
-    second nest would read an array the first one writes, or where a
-    statement calls a function that does more than compute its result or may
-    see what the other nest writes (see ``ResultFunctions``), as the
+    in its accumulation, whose copies of its loops would not count as its
+    loops do (see ``_loops_count_alike``), or that reads a scalar it assigns
+    before assigning it (a value carried from one iteration to the next);
+    None also where the first nest writes an array that another name may
+    reach (a pointer or a target, say), where the second nest would read an
+    array the first one writes, or where a statement calls a function that
+    does more than compute its result or may see what the other nest writes
+    or a scalar that the nest assigns (see ``ResultFunctions``), as the
     assignments of scalars that both nests hold may not either: the two nests
     compute what the one did only without that.
     """
@@ -4504,7 +4516,7 @@ def _divide_accumulations(
     ]
     if (
         all(kind_of(item) == "Comment" for item in others)
-        or _changes_its_loops(chain, statements)
+        or not _loops_count_alike(chain, statements, calls)
         or _carries_scalars(statements, accumulating)
     ):
         return None
@@ -4543,6 +4555,14 @@ def _divide_accumulations(
         if kind_of(item) != "Comment" and kind_of(item.items[0]) != "Name"
     ]
     written = {list_names_in(target)[0] for target in elements}
+    # A function that reads a scalar that the nest assigns would read one that
+    # the second nest does not compute, or, in its first iteration, what the
+    # first nest left.
+    computed = {
+        str(item.items[0]).lower()
+        for item in statements
+        if kind_of(item.items[0]) == "Name"
+    }
     if (
         any(
             name in written
@@ -4551,10 +4571,11 @@ def _divide_accumulations(
         )
         or not all(_is_plain_element(names, target) for target in elements)
         or not all(
-            calls.calls_only_results(statement, written) for statement in taken
+            calls.calls_only_results(statement, written, computed)
+            for statement in taken
         )
         or not all(
-            calls.calls_only_results(statement, set(accumulating))
+            calls.calls_only_results(statement, set(accumulating), computed)
             for statement in others
             if kind_of(statement) != "Comment"
         )

@@ -571,6 +571,10 @@ real(8) function peek(i)
 integer, intent(in) :: i
 peek = q(i,1,1)
 end function
+integer function depth(i)
+integer, intent(in) :: i
+depth = zk + i
+end function
 real(8) function face(i, j, k)
 integer, intent(in) :: i, j, k
 face = merge(0d0, u(i,j,k), closed(i))
@@ -681,11 +685,18 @@ def test_a_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest
             "q(xi+1,yj,zk) = q(xi+1,yj,zk) - u(xi,yj,zk) / dx(xi+1)",
             "q(i+1,1,1) = q(i+1,1,1) - u(xi,yj,zk) / dx(xi+1)",
         ),
-        # A copy of the loop would count from the bound the first nest left.
+        # A copy of the loop would count from the bound the first nest left,
+        # begin from where it left the loop's variable, or call a function
+        # that counts its calls again.
         (
             "do i = 1, ubound(up, 1)  !$fort private(xi, yj, zk)\n",
             "do i = 1, last  !$fort private(xi, yj, zk)\n  last = 1\n",
         ),
+        ("do i = 1, ubound(up, 1)", "do i = i, ubound(up, 1)"),
+        ("do i = 1, ubound(up, 1)", "do i = 1, counted(1)"),
+        # The function reads zk before the iteration assigns it: the second
+        # nest would begin with the zk that the first one left.
+        ("  xi = up(i)%xi\n", "  xi = up(i)%xi + depth(i)\n"),
         # Another name may reach q.
         (
             "real(8), intent(inout) :: q(0:,0:,0:)",
