@@ -254,6 +254,24 @@ class Modules:
                     opened.setdefault(name, []).append(text)
         return opened
 
+    def find_module(self, module: str) -> Base | None:
+        """
+        Find the node of ``module`` in the project's sources.
+
+        Returns None for a module that no source of the project holds.
+        """
+        for text in self._opened.get(module, ()):
+            # The whole source: the tree of a text that the passes read is
+            # parsed once.
+            for item in parse_fortran(text).content:
+                if (
+                    kind_of(item) == "Module"
+                    and str(require_part(item, "Module_Stmt").items[1]).lower()
+                    == module
+                ):
+                    return item
+        return None
+
     def _read_module(self, module: str) -> _Module | None:
         """
         Read what ``module`` offers, the first time it is looked for.
@@ -261,26 +279,11 @@ class Modules:
         Returns None for a module that no source of the project holds.
         """
         if module not in self.read:
-            self.read[module] = None
-            for text in self._opened.get(module, ()):
-                # The whole source: the tree of a text that the passes read is
-                # parsed once.
-                node = next(
-                    (
-                        item
-                        for item in parse_fortran(text).content
-                        if kind_of(item) == "Module"
-                        and str(
-                            require_part(item, "Module_Stmt").items[1]
-                        ).lower()
-                        == module
-                    ),
-                    None,
-                )
-                if node is None:
-                    continue
-
-                self.read[module] = _Module(
+            node = self.find_module(module)
+            self.read[module] = (
+                None
+                if node is None
+                else _Module(
                     {
                         **read_declarations(node),
                         **dict.fromkeys(_collect_shaped_elsewhere(node)),
@@ -288,7 +291,7 @@ class Modules:
                     read_imports(node),
                     read_derived_types(node),
                 )
-                break
+            )
         return self.read[module]
 
     def find_offered[Offered: (Declaration, DerivedType)](

@@ -1237,8 +1237,11 @@ def rewrite_sources(
     # Nests that only accumulate scalars get a form whose partial results the
     # device can store.
     reductions = sources.rewrite_each(
-        lambda _original, text: lower_reductions(
-            text, selected, unordered=unordered
+        lambda original, text: lower_reductions(
+            text,
+            selected,
+            unordered=unordered,
+            sources=sources.list_others(original),
         )
     )
     return PassRecords(

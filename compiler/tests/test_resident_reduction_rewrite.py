@@ -767,6 +767,21 @@ def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
             "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
             "          r(i,j,k) = bnorm",
         ),
+        # A copy of the loops would count from the bound the first nest left.
+        (
+            "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
+            "          r(i,j,k) = b(i,j,k) - a(i,j,k)\n          nx = 1",
+        ),
+        # Each nest would carry t on from where the other left it.
+        ("          t = abs(b(i,j,k))", "          t = t + abs(b(i,j,k))"),
+        # Another name may reach what the first nest writes.
+        (
+            "  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)",
+            "  real(8), allocatable, target :: r(:,:,:)\n"
+            "  real(8), allocatable :: a(:,:,:), b(:,:,:)",
+        ),
+        # Both nests would call the function that the copied assignment calls.
+        ("          t = abs(b(i,j,k))", "          t = abs(b(i,j,k)) + tick()"),
     ],
 )
 def test_a_nest_whose_parts_depend_on_each_other_is_not_split(old, new):
@@ -775,6 +790,74 @@ def test_a_nest_whose_parts_depend_on_each_other_is_not_split(old, new):
     text, records = lower_reductions(changed, ["solve::residual"])
     assert not any("split" in record for record in records)
     assert "r(i,j,k) = " in text[text.index("bnorm = 0") :]
+
+
+def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_is_split():
+    # The first nest writes the procedure's own r, which no function written
+    # elsewhere sees, and the accumulation calls a function written inside the
+    # procedure that names nothing but its argument.
+    own = RESIDUAL.replace(
+        "  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)",
+        "  real(8), allocatable :: a(:,:,:), b(:,:,:)",
+    ).replace(
+        "  subroutine residual(bnorm)\n    real(8), intent(out) :: bnorm\n",
+        "  subroutine residual(bnorm, r)\n    real(8), intent(out) :: bnorm\n"
+        "    real(8), intent(out) :: r(:,:,:)\n",
+    )
+    inner = own.replace(
+        "          bnorm = max(bnorm, t)",
+        "          bnorm = max(bnorm, half(t))",
+    ).replace(
+        "    bnorm = max(bnorm, tiny(1d0))\n",
+        "    bnorm = max(bnorm, tiny(1d0))\n"
+        "  contains\n"
+        "    real(8) function half(x)\n"
+        "      real(8), intent(in) :: x\n"
+        "      half = x / 2\n"
+        "    end function\n",
+    )
+    assert "subroutine residual(bnorm, r)" in inner
+    assert "allocatable :: r" not in inner
+    assert lower_reductions(inner, ["solve::residual"])[1][0]["split"] == [
+        "bnorm"
+    ]
+
+    # A function that changes a variable, or one that sees r, keeps the nest
+    # whole; so does r as a module array, which any function may read.
+    for changed in (
+        inner.replace(
+            "      half = x / 2\n", "      half = x / 2\n      nx = 1\n"
+        ),
+        inner.replace(
+            "      half = x / 2\n", "      half = x / 2 + r(1,1,1)\n"
+        ),
+        RESIDUAL.replace(
+            "          bnorm = max(bnorm, t)",
+            "          bnorm = max(bnorm, half(t))",
+        ).replace(
+            "    bnorm = max(bnorm, tiny(1d0))\n",
+            "    bnorm = max(bnorm, tiny(1d0))\n"
+            "  contains\n"
+            "    real(8) function half(x)\n"
+            "      real(8), intent(in) :: x\n"
+            "      half = x / 2\n"
+            "    end function\n",
+        ),
+    ):
+        assert not any(
+            "split" in record
+            for record in lower_reductions(changed, ["solve::residual"])[1]
+        )
+
+
+def test_the_selected_procedures_may_be_given_once_as_an_iterator():
+    text, records = lower_reductions(
+        RESIDUAL, (name for name in ["solve::residual"])
+    )
+    assert [sorted(record) for record in records] == [
+        ["line", "procedure", "split"],
+        ["line", "procedure", "tag", "variables"],
+    ]
 
 
 OPENMP = """module sums
