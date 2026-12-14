@@ -65,6 +65,12 @@ _SOME = GENERATED + "some_"
 # The mask of the elements that index values name.
 _SEEN = GENERATED + "seen_"
 
+# For an array that is also read through index values: the number of the
+# iteration that the check is at, and where the numbers of each group of loops
+# start.
+_COUNT = GENERATED + "count"
+_STARTS = GENERATED + "starts_"
+
 # The names of a block around host statements.
 # This one says whether the domain is asked.
 _HOST = GENERATED + "host"
@@ -166,6 +172,9 @@ def _write_distinct_check(
         END DO
         deallocate(fort_seen_1)
     """
+    if any(requirement.get("read") for requirement in requirements):
+        return _write_apart_check(requirements, number)
+
     array, rank = requirements[0]["array"], len(requirements[0]["indices"])
     seen = f"{_SEEN}{number}"
     lines = [
@@ -196,6 +205,137 @@ def _write_distinct_check(
             endif""").split("\n")
         lines += ["endif"] if where else []
         lines += ["END DO"] * len(requirement["loops"])
+    lines.append(f"deallocate({seen})")
+    return ["          " + line for line in lines]
+
+
+def _list_loop_groups(
+    requirements: Sequence[Mapping[str, Any]],
+) -> list[tuple[str, ...]]:
+    """
+    List the loops around the tuples that write an array, each group once, in
+    the order of the requirements.
+    """
+    return list(
+        dict.fromkeys(
+            tuple(requirement["loops"])
+            for requirement in requirements
+            if not requirement.get("read")
+        )
+    )
+
+
+def _write_apart_check(
+    requirements: Sequence[Mapping[str, Any]], number: int
+) -> list[str]:
+    """
+    Write the check that the tuples an array is written through name each
+    element once, and that those it is only read through name no element that
+    another iteration writes.
+
+    The mask holds the number of the iteration that writes each element. The
+    iterations of the loops around a tuple are counted from a start of those
+    loops' own, so that the read and the write of one iteration have one
+    number: a read of the element that its own iteration writes keeps to the
+    order of the iteration's statements, a read of one that another iteration
+    writes clears ``distinct``. A read in loops that no write stands in may
+    meet no write at all.
+
+    For ``v(points(i)%xi) = v(points(i)%left)`` in ``DO i = 1, n``, each line
+    after ten blanks:
+
+        allocate(fort_seen_1(lbound(v,1):ubound(v,1)))
+        fort_seen_1 = 0
+        fort_count = 0
+        fort_starts_1(1) = fort_count
+        DO i = 1, n
+        fort_count = fort_count + 1
+        if (any([points(i)%xi] < lbound(v)) .or. any([points(i)%xi] > ubound(v))) then
+          fort_distinct = .false.
+        else if (fort_seen_1(points(i)%xi) /= 0) then
+          fort_distinct = .false.
+        else
+          fort_seen_1(points(i)%xi) = fort_count
+        endif
+        END DO
+        fort_count = fort_starts_1(1)
+        DO i = 1, n
+        fort_count = fort_count + 1
+        if (any([points(i)%left] < lbound(v)) .or. any([points(i)%left] > ubound(v))) then
+          fort_distinct = .false.
+        else if (fort_seen_1(points(i)%left) /= 0 .and. fort_seen_1(points(i)%left) /= fort_count) then
+          fort_distinct = .false.
+        endif
+        END DO
+        deallocate(fort_seen_1)
+    """
+    array, rank = requirements[0]["array"], len(requirements[0]["indices"])
+    seen, starts = f"{_SEEN}{number}", f"{_STARTS}{number}"
+    groups = _list_loop_groups(requirements)
+    lines = [
+        f"allocate({seen}("
+        + ",".join(
+            f"lbound({array},{axis}):ubound({array},{axis})"
+            for axis in range(1, rank + 1)
+        )
+        + "))",
+        f"{seen} = 0",
+        f"{_COUNT} = 0",
+    ]
+
+    def visit(requirement: Mapping[str, Any], test: list[str]) -> list[str]:
+        subscripts = ", ".join(requirement["indices"])
+        tuple_text = f"[{subscripts}]"
+        where = requirement.get("where")
+        return [
+            *requirement["loops"],
+            f"{_COUNT} = {_COUNT} + 1",
+            *([f"if ({where}) then"] if where else []),
+            f"if (any({tuple_text} < lbound({array})) .or. any({tuple_text} > ubound({array}))) then",
+            f"  {_DISTINCT} = .false.",
+            *test,
+            "endif",
+            *(["endif"] if where else []),
+            *["END DO"] * len(requirement["loops"]),
+        ]
+
+    # The writes, which give each element they name the number of their
+    # iteration.
+    for place, group in enumerate(groups, 1):
+        lines.append(f"{starts}({place}) = {_COUNT}")
+        for requirement in requirements:
+            if requirement.get("read") or tuple(requirement["loops"]) != group:
+                continue
+            subscripts = ", ".join(requirement["indices"])
+            lines += [f"{_COUNT} = {starts}({place})"]
+            lines += visit(
+                requirement,
+                [
+                    f"else if ({seen}({subscripts}) /= 0) then",
+                    f"  {_DISTINCT} = .false.",
+                    "else",
+                    f"  {seen}({subscripts}) = {_COUNT}",
+                ],
+            )
+
+    # The reads, each in the iterations its writes were counted in.
+    for requirement in requirements:
+        if not requirement.get("read"):
+            continue
+        subscripts = ", ".join(requirement["indices"])
+        group = tuple(requirement["loops"])
+        if group in groups:
+            lines.append(f"{_COUNT} = {starts}({groups.index(group) + 1})")
+            other = f" .and. {seen}({subscripts}) /= {_COUNT}"
+        else:
+            other = ""
+        lines += visit(
+            requirement,
+            [
+                f"else if ({seen}({subscripts}) /= 0{other}) then",
+                f"  {_DISTINCT} = .false.",
+            ],
+        )
     lines.append(f"deallocate({seen})")
     return ["          " + line for line in lines]
 
@@ -717,12 +857,23 @@ def _write_distinct_block(
         }
     )
     values = _list_checked_values(checks)
+    # An array that is also read through index values has a mask of numbers.
+    apart = {
+        number: _list_loop_groups(group)
+        for number, group in enumerate(checked_arrays.values(), 1)
+        if any(requirement.get("read") for requirement in group)
+    }
     declarations = [
         f"      logical, save :: {_DISTINCT} = .false.",
         f"      integer(c_int64_t), save :: {_CHECKED}({2 + len(indices) + len(values)}) = -1_c_int64_t",
         *(
-            f"      logical, allocatable :: {_SEEN}{number}({','.join(':' * len(group[0]['indices']))})"
+            f"      {'integer' if number in apart else 'logical'}, allocatable :: {_SEEN}{number}({','.join(':' * len(group[0]['indices']))})"
             for number, group in enumerate(checked_arrays.values(), 1)
+        ),
+        *([f"      integer :: {_COUNT}"] if apart else []),
+        *(
+            f"      integer :: {_STARTS}{number}({max(1, len(groups))})"
+            for number, groups in apart.items()
         ),
     ]
     since = (
