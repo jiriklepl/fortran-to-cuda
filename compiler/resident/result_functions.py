@@ -31,7 +31,8 @@ that name or brings it by a USE statement holds under it, as Fortran's rules
 of host and use association say: a procedure's USE statement hides a function
 of its host, and a function of the project may hide an intrinsic one. A module
 that the sources do not hold may bring any name. An operator or an assignment
-calls a procedure where a generic interface redefines it (see
+calls a procedure where a generic interface redefines it, and so do an
+assignment and a return where a FINAL binding finalizes an object (see
 ``ResultFunctions._may_redefine``); where one may, nothing is taken for a
 result.
 """
@@ -45,9 +46,15 @@ from typing import NamedTuple
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.kinds import INTRINSIC_KINDS
-from compiler.frontend.syntax import find_part, kind_of, list_children
+from compiler.frontend.syntax import find_part, kind_of
 from compiler.frontend.uses import IEEE_MODULES
-from compiler.resident.names import Import, Modules, Names, read_imports
+from compiler.resident.names import (
+    Import,
+    Modules,
+    Names,
+    read_imports,
+    read_path,
+)
 from compiler.resident.procedures import (
     Procedure,
     find_do_variable,
@@ -285,12 +292,16 @@ class ResultFunctions:
         that the procedure sees: ``real :: tick`` may declare the type of an
         external function. A reference that the parser takes for an intrinsic
         one calls what a scope of the caller holds under the name, if any.
-        Returns None for a defined operation, whose procedure no name shows.
+        Returns None for a defined operation, and for a reference to a
+        component that no type shows to be data, as ``object%next(1)`` is
+        where ``next`` is bound to the type: no name shows their procedures.
         """
         calls: list[tuple[str, Base]] = []
         for item in walk(node):
             kind = kind_of(item)
-            if kind in _DEFINED_OPERATIONS:
+            if kind in _DEFINED_OPERATIONS or (
+                kind == "Data_Ref" and names.locate_reference(item) is None
+            ):
                 return None
 
             if kind in {
@@ -407,7 +418,7 @@ class ResultFunctions:
             if node is not None:
                 self._offered[key] = (
                     self._find_held(name, (node,), f"{module}::{name}", False)
-                    if _is_public(node, name)
+                    if self.modules.shows(module, name)
                     else None
                 )
         return self._offered[key]
@@ -415,13 +426,16 @@ class ResultFunctions:
     def _may_redefine(self, chain: Sequence[Base]) -> bool:
         """
         Tell whether an intrinsic operator or an assignment may call a procedure
-        in the scope ``chain[0]``, in the scopes ``chain[1:]``.
+        in the scope ``chain[0]``, in the scopes ``chain[1:]``, or the scope
+        call one as it returns.
 
         It may where a generic interface for an operator or for assignment is
         accessible there: one that a scope of the chain defines, or that its
         USE statements bring. A derived type binds such an interface wherever
         its objects are, so a binding in any module used on the way, directly
         or not, counts too, and so does a module that the sources do not hold.
+        So does a FINAL binding, whose procedure an assignment calls on the
+        object that it replaces and a return on each local object.
         """
         key = id(chain[0])
         if key not in self._redefining:
@@ -432,9 +446,10 @@ class ResultFunctions:
 
     def _redefines(self, node: Base, accessible: bool) -> bool:
         """
-        Tell whether a scope gives an operator or assignment a procedure: a
-        derived type that it defines binds one, it defines a generic interface
-        for one, or a module that it uses does either.
+        Tell whether a scope gives an operator, assignment or finalization a
+        procedure: a derived type that it defines binds one, it defines a
+        generic interface for an operator or assignment, or a module that it
+        uses does either.
 
         Where the scope is not ``accessible`` from the one asked about, only
         what derived types bind counts.
@@ -450,15 +465,21 @@ class ResultFunctions:
                     )
                 ):
                     return True
-            elif (
-                kind == "Generic_Binding"
-                or (kind == "Interface_Stmt" and accessible)
-            ) and _REDEFINING.search(str(item)):
+            elif kind == "Final_Binding" or (
+                (
+                    kind == "Generic_Binding"
+                    or (kind == "Interface_Stmt" and accessible)
+                )
+                and _REDEFINING.search(str(item))
+            ):
                 return True
         return False
 
     def _module_redefines(self, module: str, accessible: bool) -> bool:
-        """Tell whether a module gives an operator or assignment a procedure."""
+        """
+        Tell whether a module gives an operator, assignment or finalization a
+        procedure.
+        """
         if module in _INTRINSIC_MODULES:
             return False
 
@@ -511,24 +532,6 @@ def _declares(node: Base, name: str) -> bool:
     )
 
 
-def _is_public(module: Base, name: str) -> bool:
-    """
-    Tell whether a module lets the scopes that use it see ``name``: as PUBLIC
-    and PRIVATE statements say, PUBLIC where none does.
-    """
-    public = True
-    for item in list_children(find_part(module, "Specification_Part")):
-        if kind_of(item) != "Access_Stmt":
-            continue
-
-        named = str(item.items[0]).upper() == "PUBLIC"
-        if item.items[1] is None:
-            public = named
-        elif name in list_names_in(item.items[1]):
-            return named
-    return public
-
-
 def _list_offering(
     imports: Iterable[Import], name: str
 ) -> Iterable[tuple[str, bool, str]]:
@@ -552,13 +555,10 @@ def _reaches_out(target: Base, names: Names) -> bool:
     """
     if kind_of(target) != "Data_Ref":
         return False
-    if any(kind_of(part) not in {"Name", "Part_Ref"} for part in target.items):
-        return True
 
-    path = [
-        str(part.items[0] if kind_of(part) == "Part_Ref" else part).lower()
-        for part in target.items
-    ]
+    path = read_path(target)
+    if path is None:
+        return True
     for end in range(2, len(path) + 1):
         found = names.locate_component(path[:end])
         if found is None or "pointer" in found[1].attributes:

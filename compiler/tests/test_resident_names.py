@@ -60,3 +60,160 @@ def test_a_name_means_what_the_innermost_scope_that_holds_it_says():
     assert names.locate("scale") is not None
     assert names.locate("scale")[0] is None
     assert names.locate("x") is not None
+
+
+# Modules that offer a function, a generic one, an array they keep to
+# themselves, one but a single name of all theirs, and one that passes a name
+# of another module on but keeps the rest.
+OFFERS = """module counters
+implicit none
+integer :: calls = 0
+contains
+real(8) function tick(i)
+integer, intent(in) :: i
+calls = calls + 1
+tick = i
+end function
+end module
+module generics
+implicit none
+interface step
+module procedure step_once
+end interface
+interface
+! A function of no module.
+real(8) function outside(x)
+real(8), intent(in) :: x
+end function
+end interface
+contains
+real(8) function step_once(x)
+real(8), intent(in) :: x
+step_once = x
+end function
+end module
+module hidden
+implicit none
+real(8), private :: level(10)
+real(8) :: shown
+end module
+module closed
+implicit none
+private
+real(8) :: scale(10)
+real(8), public :: opened
+end module
+module source
+implicit none
+real(8) :: relayed(10), passed(10)
+end module
+module relay
+use source
+implicit none
+private
+public :: passed
+end module
+"""
+
+USES = """module host
+implicit none
+real(8) :: tick(10), step(10), outside(10), cell(10)
+real(8), target :: level(10), scale(10), relayed(10)
+contains
+subroutine s()
+use counters
+use generics
+use hidden
+use closed
+use relay
+type cell
+real(8) :: v
+end type
+real(8) :: x
+x = tick(1) + step(1) + outside(1) + level(1) + scale(1) + relayed(1)
+x = x + shown + opened + passed(1)
+end subroutine
+end module
+"""
+
+
+def test_a_name_that_a_scope_holds_as_no_variable_hides_the_hosts():
+    scope = next(
+        procedure
+        for procedure in list_procedures(parse_fortran(USES))
+        if procedure.qualified == "host::s"
+    )
+    names = Names(scope, Modules(USES, [OFFERS]))
+
+    # A function, a generic interface, an interface body and a derived type
+    # hide the host's arrays of their names.
+    for name in ("tick", "step", "outside", "cell"):
+        assert names.locate(name) is None
+
+    # A private name of a module is no name of the scopes that use it, nor is
+    # one it brings and keeps private: the host's arrays, targets all, are the
+    # ones named.
+    for name in ("level", "scale", "relayed"):
+        located = names.locate(name)
+        assert located is not None
+        assert located[0] is None
+        assert "target" in located[1].attributes
+
+    # What the modules make public is the module's that declares it.
+    assert names.locate("shown")[0] == "hidden"
+    assert names.locate("opened")[0] == "closed"
+    assert names.locate("passed")[0] == "source"
+
+
+# A module whose object is of a type that it keeps private, and one whose
+# object is of a type that it brings and does not pass on.
+TYPED = """module objects
+implicit none
+type, private :: inner
+real(8) :: v(4)
+end type
+type(inner), public :: thing
+end module
+module shapes
+implicit none
+type box
+real(8) :: w(3)
+end type
+end module
+module stores
+use shapes, only: box
+implicit none
+private
+type(box), public :: crate
+end module
+"""
+
+USER = """module user
+implicit none
+contains
+subroutine s()
+use objects
+use stores
+real(8) :: x
+x = thing%v(1) + crate%w(1)
+end subroutine
+end module
+"""
+
+
+def test_a_component_is_of_the_type_that_the_module_of_its_object_sees():
+    scope = next(
+        procedure
+        for procedure in list_procedures(parse_fortran(USER))
+        if procedure.qualified == "user::s"
+    )
+    names = Names(scope, Modules(USER, [TYPED]))
+
+    # Neither type is a name of the procedure.
+    assert names.locate("inner") is None
+    assert names.locate("box") is None
+
+    assert names.locate_component(["thing", "v"])[0] == "objects"
+    assert names.locate_component(["thing", "v"])[1].bounds == "4"
+    assert names.locate_component(["crate", "w"])[0] == "shapes"
+    assert names.locate_component(["crate", "w"])[1].bounds == "3"

@@ -924,6 +924,64 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
         ],
         # Each copy of the loops would call a function that counts its calls.
         [("do i = 1, nx", "do i = 1, counted(nx)")],
+        # A type-bound function, which counts its calls, called through an object:
+        # the assignment of t, which both nests hold, would call it twice.
+        [
+            (
+                "  integer :: nx, ny, nz, calls = 0\n",
+                "  integer :: nx, ny, nz, calls = 0\n"
+                "  type counter\n"
+                "    integer :: n = 0\n"
+                "  contains\n"
+                "    procedure :: next => counter_next\n"
+                "  end type\n",
+            ),
+            (
+                "    real(8) :: t\n",
+                "    real(8) :: t\n    type(counter) :: c\n",
+            ),
+            (
+                "          t = abs(b(i,j,k))",
+                "          t = abs(b(i,j,k)) + c%next(1)",
+            ),
+            (
+                "end module solve\n",
+                "  integer function counter_next(c, k)\n"
+                "    class(counter), intent(in) :: c\n"
+                "    integer, intent(in) :: k\n"
+                "    calls = calls + 1\n"
+                "    counter_next = k\n"
+                "  end function\n"
+                "end module solve\n",
+            ),
+        ],
+        # A local of a type whose FINAL procedure counts: the function calls it
+        # when it returns.
+        [
+            (
+                "  integer :: nx, ny, nz, calls = 0\n",
+                "  integer :: nx, ny, nz, calls = 0\n"
+                "  type tally\n"
+                "    integer :: n = 0\n"
+                "  contains\n"
+                "    final :: drop\n"
+                "  end type\n",
+            ),
+            (
+                HALF,
+                "      real(8), intent(in) :: x\n"
+                "      type(tally) :: kept\n"
+                "      half = x / 2\n",
+            ),
+            (
+                "end module solve\n",
+                "  subroutine drop(t)\n"
+                "    type(tally), intent(inout) :: t\n"
+                "    calls = calls + 1\n"
+                "  end subroutine\n"
+                "end module solve\n",
+            ),
+        ],
         # An assignment through a pointer component writes what the component
         # points to: a variable of the module, as the copied object brings it.
         [
@@ -1094,6 +1152,33 @@ def test_a_procedure_calls_the_function_its_own_use_statement_brings():
     assert _is_split(
         hidden.replace("    use counters, only: pick\n", ""), [COUNTERS]
     )
+
+
+def test_a_function_that_a_plain_use_statement_brings_hides_the_hosts_array():
+    # The procedure's USE statement, without ONLY, brings the pick of
+    # counters, which counts its calls, and it hides the host's array pick:
+    # both nests would call it.
+    hidden = _edit(
+        INNER,
+        [
+            (
+                "  integer :: nx, ny, nz, calls = 0\n",
+                "  integer :: nx, ny, nz, calls = 0\n  real(8) :: pick(10) = 0\n",
+            ),
+            (
+                "  subroutine residual(bnorm, r)\n",
+                "  subroutine residual(bnorm, r)\n    use counters\n",
+            ),
+            (
+                "          t = abs(b(i,j,k))",
+                "          t = abs(b(i,j,k)) + pick(1)",
+            ),
+        ],
+    )
+    assert not _is_split(hidden, [COUNTERS])
+
+    # Without that USE statement pick(1) is an element of the host's array.
+    assert _is_split(hidden.replace("    use counters\n", ""), [COUNTERS])
 
 
 # A module with a defined assignment, and a variable to use without it.

@@ -32,6 +32,7 @@ from compiler.resident.procedures import (
     list_written_in,
     normalize,
     read_declarations,
+    read_entity_name,
     read_heading,
 )
 
@@ -147,6 +148,62 @@ class _Scope(NamedTuple):
     types: dict[str, DerivedType]
 
 
+class Access(NamedTuple):
+    """
+    What a module lets the scopes that use it see: whether a name is public
+    where nothing names it, and, by name, whether one is.
+    """
+
+    public: bool
+    named: dict[str, bool]
+
+    def shows(self, name: str) -> bool:
+        """Tell whether the module lets the scopes that use it see ``name``."""
+        return self.named.get(name, self.public)
+
+
+def read_access(node: Base) -> Access:
+    """
+    Read what a module's PUBLIC and PRIVATE statements say, and the PUBLIC and
+    PRIVATE attributes of what it declares.
+    """
+    public = True
+    named: dict[str, bool] = {}
+    for statement in list_children(find_part(node, "Specification_Part")):
+        kind = kind_of(statement)
+        if kind == "Access_Stmt":
+            says = str(statement.items[0]).upper() == "PUBLIC"
+            if statement.items[1] is None:
+                public = says
+            else:
+                named |= {
+                    str(item).lower(): says
+                    for item in walk(statement.items[1])
+                    if kind_of(item) == "Name"
+                }
+            continue
+
+        if kind == "Type_Declaration_Stmt":
+            attributes = statement.items[1]
+            declared = [
+                read_entity_name(item) for item in statement.items[2].items
+            ]
+        elif kind == "Procedure_Declaration_Stmt":
+            attributes = statement.items[1]
+            declared = _read_procedures_declared(statement)
+        elif kind == "Derived_Type_Def":
+            heading = require_part(statement, "Derived_Type_Stmt")
+            attributes = heading.items[0]
+            declared = [str(heading.items[1]).lower()]
+        else:
+            continue
+        for item in list_children(attributes):
+            if kind_of(item) == "Access_Spec":
+                says = str(item).upper() == "PUBLIC"
+                named |= dict.fromkeys(declared, says)
+    return Access(public, named)
+
+
 class Unchanged(Exception):
     """Why a statement stays as it is."""
 
@@ -230,13 +287,15 @@ class Modules:
     is looked for.
     """
 
-    # What each module that was looked for offers.
-    # None for one that no source of the project holds.
+    # What each module that was looked for declares and brings, None for one
+    # that no source of the project holds, and what each one held lets the
+    # scopes that use it see.
     read: dict[str, _Scope | None]
+    access: dict[str, Access]
 
     def __init__(self, own: str, others: Sequence[str]):
         # The other sources are read only when a name leads out of this one.
-        self.own, self.others, self.read = own, others, {}
+        self.own, self.others, self.read, self.access = own, others, {}, {}
 
     @cached_property
     def _opened(self) -> dict[str, list[str]]:
@@ -276,14 +335,45 @@ class Modules:
 
     def _read_module(self, module: str) -> _Scope | None:
         """
-        Read what ``module`` offers, the first time it is looked for.
+        Read what ``module`` declares and brings, and what it lets the scopes
+        that use it see, the first time it is looked for.
 
         Returns None for a module that no source of the project holds.
         """
         if module not in self.read:
             node = self.find_module(module)
             self.read[module] = None if node is None else _read_scope(node)
+            if node is not None:
+                self.access[module] = read_access(node)
         return self.read[module]
+
+    def shows(self, module: str, name: str) -> bool:
+        """
+        Tell whether ``module``, one that the sources hold, lets the scopes that
+        use it see ``name``.
+        """
+        if self._read_module(module) is None:
+            return False
+        return self.access[module].shows(name)
+
+    def holds(
+        self, imports: Iterable[Import], name: str, seen: tuple[str, ...] = ()
+    ) -> bool:
+        """
+        Tell whether USE statements bring ``name`` from a module that the
+        sources hold, as anything: a variable, a derived type or a procedure.
+        """
+        for module, there in list_brought_from(imports, name):
+            offer = self._read_module(module)
+            if offer is None or module in seen or not self.shows(module, there):
+                continue
+            if (
+                there in offer.variables
+                or there in offer.types
+                or self.holds(offer.imports, there, (*seen, module))
+            ):
+                return True
+        return False
 
     def find_offered[Offered: (Declaration, DerivedType)](
         self,
@@ -293,21 +383,38 @@ class Modules:
         seen: tuple[str, ...] = (),
     ) -> tuple[str, Offered] | None:
         """
-        Find what ``module`` offers as ``name`` in ``table``.
+        Find what ``module`` offers as ``name`` in ``table``: what the module
+        means by the name (see ``find_within``), where it lets the scopes that
+        use it see the name.
 
-        It is the module's own or what the module passes on, and comes with
-        the name of the module that holds it. ``table`` gives the variables or
-        the derived types of a module; ``seen`` are the modules that were
-        asked on the way. Returns None if unknown.
+        ``seen`` are the modules that were asked on the way.
+        """
+        if module in seen or not self.shows(module, name):
+            return None
+        return self.find_within(module, name, table, seen)
+
+    def find_within[Offered: (Declaration, DerivedType)](
+        self,
+        module: str,
+        name: str,
+        table: Callable[[_Scope], Mapping[str, Offered | None]],
+        seen: tuple[str, ...] = (),
+    ) -> tuple[str, Offered] | None:
+        """
+        Find what ``module`` itself means by ``name`` in ``table``, public or
+        not: what it declares, or what its USE statements bring.
+
+        It comes with the name of the module that holds it. ``table`` gives the
+        variables or the derived types of a module; ``seen`` are the modules
+        that were asked on the way. Returns None if unknown.
         """
         offer = self._read_module(module)
-        if offer is None or module in seen:
+        if offer is None:
             return None
 
         if name in table(offer):
             found = table(offer)[name]
             return None if found is None else (module, found)
-
         return self.find_brought(offer.imports, name, table, (*seen, module))
 
     def find_brought[Offered: (Declaration, DerivedType)](
@@ -330,8 +437,51 @@ class Modules:
         return None
 
 
+def _collect_procedures_named(node: Base) -> set[str]:
+    """
+    Collect the lower-case names that a scope gives procedures it does not
+    write: the generic names and the bodies of its interface blocks, and what
+    its PROCEDURE and EXTERNAL statements declare.
+    """
+    found: set[str] = set()
+    for statement in list_children(find_part(node, "Specification_Part")):
+        kind = kind_of(statement)
+        if kind == "Interface_Block":
+            # An operator's interface names no procedure.
+            generic = require_part(statement, "Interface_Stmt").items[0]
+            if kind_of(generic) == "Name":
+                found.add(str(generic).lower())
+            # A comment may come before the heading of a body.
+            found |= {
+                str(read_heading(body).items[1]).lower()
+                for body in statement.content
+                if kind_of(body) in {"Subroutine_Body", "Function_Body"}
+            }
+        elif kind == "Procedure_Declaration_Stmt":
+            found |= set(_read_procedures_declared(statement))
+        elif kind == "External_Stmt":
+            found |= {str(item).lower() for item in statement.items[1].items}
+    return found
+
+
+def _read_procedures_declared(statement: Base) -> list[str]:
+    """
+    Read the lower-case names that a PROCEDURE statement declares: ``hook``
+    for ``procedure(shape), pointer :: hook => null()``.
+    """
+    return [
+        str(item if kind_of(item) == "Name" else item.items[0]).lower()
+        for item in statement.items[2].items
+    ]
+
+
 def _read_scope(node: Base) -> _Scope:
-    """Read what a module or a procedure declares and what it brings."""
+    """
+    Read what a module or a procedure declares and what it brings.
+
+    The procedures that the scope writes, or names without writing them, are
+    among its variables as None: names that hold no variable.
+    """
     return _Scope(
         {
             **read_declarations(node),
@@ -340,6 +490,7 @@ def _read_scope(node: Base) -> _Scope:
                 str(read_heading(item).items[1]).lower()
                 for item in list_written_in(node)
             ),
+            **dict.fromkeys(_collect_procedures_named(node)),
         },
         read_imports(node),
         read_derived_types(node),
@@ -362,6 +513,22 @@ def list_brought_from(
         elif not only and name not in names.values():
             # Not on the list, or renamed away.
             yield module, name
+
+
+def read_path(reference: Base) -> list[str] | None:
+    """
+    Read the lower-case names of the parts of a reference to a component,
+    ``["objects", "a"]`` for ``objects(i)%a``.
+
+    Returns None where a part is neither a name nor one with subscripts.
+    """
+    parts = reference.items
+    if any(kind_of(part) not in {"Name", "Part_Ref"} for part in parts):
+        return None
+    return [
+        str(part.items[0] if kind_of(part) == "Part_Ref" else part).lower()
+        for part in parts
+    ]
 
 
 class Names:
@@ -415,22 +582,40 @@ class Names:
         Find what the procedure means by ``name`` in ``table``, with the module
         that holds it: None for a scope of the procedure's own.
 
-        It is what the innermost scope that declares the name says, or what
-        that scope's USE statements bring: a name that the procedure's USE
-        statement brings hides the one its host declares. ``table`` gives the
-        variables or the derived types of a scope. Returns None if unknown.
+        It is what the innermost scope that declares the name, as anything,
+        says, or what that scope's USE statements bring: a name that the
+        procedure's USE statement brings hides the one its host declares, a
+        procedure or a type as much as a variable, and a name that the module
+        keeps private hides nothing. ``table`` gives the variables or the
+        derived types of a scope. Returns None if unknown.
         """
         for scope in self.scopes:
             if name in table(scope):
                 found = table(scope)[name]
                 return None if found is None else (None, found)
+            if name in scope.variables or name in scope.types:
+                return None
 
             brought = self.modules.find_brought(scope.imports, name, table)
-            if brought is not None or any(
-                name in item.names for item in scope.imports
+            if (
+                brought is not None
+                or any(name in item.names for item in scope.imports)
+                or self.modules.holds(scope.imports, name)
             ):
                 return brought
         return None
+
+    def locate_reference(self, reference: Base) -> Located | None:
+        """
+        Locate what a reference to a component selects, ``objects(i)%a`` as
+        much as ``object%a``, as ``locate_component`` does.
+
+        Returns None where the reference selects no data component the types
+        show: a procedure bound to a type, or a part that is neither a name nor
+        one with subscripts.
+        """
+        path = read_path(reference)
+        return None if path is None else self.locate_component(path)
 
     def locate_component(self, path: Sequence[str]) -> Located | None:
         """
@@ -484,12 +669,13 @@ class Names:
         """
         Find the derived type ``name`` and the module that defines it.
 
-        The type is looked for as ``module`` offers it or, where ``module`` is
-        None, as the procedure and its hosts see it. The module that defines
-        it is None for a type of the procedure or of its hosts.
+        The type is looked for as ``module``, which declares what is of the
+        type, sees it or, where ``module`` is None, as the procedure and its
+        hosts see it. The module that defines it is None for a type of the
+        procedure or of its hosts.
         """
         if module is not None:
-            return self.modules.find_offered(
+            return self.modules.find_within(
                 module, name, lambda offer: offer.types
             )
         return self._find_in_scopes(name, lambda offer: offer.types)

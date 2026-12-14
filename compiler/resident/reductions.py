@@ -1938,7 +1938,7 @@ def _is_same_type_here(dtype: str, names: Names, module: str | None) -> bool:
         there = (
             here
             if module is None
-            else names.modules.find_offered(
+            else names.modules.find_within(
                 module, word, lambda entry: entry.variables
             )
         )
@@ -2087,21 +2087,7 @@ def _is_data_only(nest: Base, names: Names) -> bool:
             return False
 
         if kind == "Data_Ref":
-            parts = node.items
-            if (
-                any(kind_of(part) not in {"Name", "Part_Ref"} for part in parts)
-                or names.locate_component(
-                    [
-                        str(
-                            part.items[0]
-                            if kind_of(part) == "Part_Ref"
-                            else part
-                        ).lower()
-                        for part in parts
-                    ]
-                )
-                is None
-            ):
+            if names.locate_reference(node) is None:
                 return False
         elif kind == "Part_Ref" and (
             kind_of(node.parent) != "Data_Ref" or node.parent.items[0] is node
