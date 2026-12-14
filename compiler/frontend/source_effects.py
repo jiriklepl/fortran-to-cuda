@@ -43,6 +43,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     read_intrinsic_type_spec,
+    read_result_name,
     require_part,
 )
 from compiler.frontend.uses import (
@@ -638,11 +639,7 @@ class SourceEffects:
             ),
             None,
         )
-        result = str(
-            stmt.items[3].items[0]
-            if stmt.items[3] is not None
-            else stmt.items[1]
-        ).lower()
+        result = read_result_name(stmt)
         if prefix_type is None or result in scope.bindings:
             return
 

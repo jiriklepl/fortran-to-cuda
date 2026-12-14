@@ -36,6 +36,7 @@ from compiler.frontend.syntax import (
     list_children,
     parse_fortran,
     read_item_span,
+    read_result_name,
     require_part,
 )
 from compiler.ir import CompilationError
@@ -1475,15 +1476,7 @@ def _find_result_roots(analysis: SourceEffects, routine: Routine) -> set[str]:
     if statement is None:
         return set()
 
-    suffix = statement.items[3]
-    result = (
-        next((item for item in walk(suffix, F.Name)), None)
-        if suffix is not None
-        else None
-    )
-    binding = analysis._find_binding(
-        routine.scope, result if result is not None else statement.items[1]
-    )
+    binding = analysis._find_binding(routine.scope, read_result_name(statement))
     return {binding.root} if binding is not None else set()
 
 

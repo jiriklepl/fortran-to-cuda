@@ -13,8 +13,14 @@ from fparser.two.Fortran2003 import Function_Stmt
 from fparser.two.utils import walk
 
 from compiler.frontend import discover_file, lower_file
-from compiler.frontend.syntax import parse_fortran, read_result_name
+from compiler.frontend.source_effects import SourceEffects
+from compiler.frontend.syntax import (
+    parse_fortran,
+    read_result_name,
+    require_part,
+)
 from compiler.ir import CompilationError
+from compiler.scopes.regions import extract_region
 
 
 class Header(NamedTuple):
@@ -129,3 +135,59 @@ def test_discovery_reports_only_the_callers_of_a_helper_with_bind(
         candidates["entry"].reason or ""
     )
     assert candidates["alone"].lowerable
+
+
+def analyze_function(tmp_path: Path, header: Header) -> SourceEffects:
+    """
+    Analyze a module `example` whose function `f` sets its result in a loop.
+
+    Its header has the suffix of `header`, and its type is `real(8)`.
+    """
+    path = tmp_path / "example.f90"
+    path.write_text(
+        dedent(f"""\
+            module example
+            character(*), parameter :: label = 'x'
+            contains
+            real(8) function f(a) {header.suffix}
+                real(8), intent(inout) :: a(:)
+                integer :: k
+                do k = 1, size(a)
+                    {header.result} = a(k)
+                    a(k) = 2
+                end do
+            end function
+            end module
+            """)
+    )
+    return SourceEffects([path])
+
+
+@each_header
+def test_the_header_declares_the_result(tmp_path: Path, header: Header) -> None:
+    analysis = analyze_function(tmp_path, header)
+    bindings = analysis.numerical_helpers["example::f"].scope.bindings
+    assert bindings.keys() == {"a", "k", header.result}
+
+    result = bindings[header.result]
+    assert (result.root, result.dtype, result.kind, result.rank) == (
+        f"example::f::{header.result}",
+        "real",
+        8,
+        0,
+    )
+
+
+@each_header
+def test_a_region_that_sets_the_result_is_rejected(
+    tmp_path: Path, header: Header
+) -> None:
+    analysis = analyze_function(tmp_path, header)
+    function = analysis.numerical_helpers["example::f"]
+    loop = require_part(function.execution, "Block_Nonlabel_Do_Construct")
+
+    # The caller of the function reads the result after the region.
+    with pytest.raises(
+        CompilationError, match="loop-written scalar is live after the region"
+    ):
+        extract_region(analysis, function, (loop,))
