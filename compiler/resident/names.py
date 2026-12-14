@@ -653,7 +653,8 @@ class Names:
         self.modules = modules
 
         # Innermost first: the routine, then its hosts.
-        self.scopes = [_read_scope(node) for node in (scope.node, *scope.hosts)]
+        self.nodes = (scope.node, *scope.hosts)
+        self.scopes = [_read_scope(node) for node in self.nodes]
 
         self.own = read_declarations(scope.node)
         heading = read_heading(scope.node)
@@ -681,6 +682,28 @@ class Names:
             name.lower(), lambda offer: offer.variables
         )
         return None if found is None else Located(found.module, found.value)
+
+    def find_holder(self, name: str) -> str | None:
+        """
+        Find the module that holds the variable ``name``: the module that the
+        procedure is written in, or one that its USE statements bring the
+        variable from.
+
+        Returns None for a variable of the procedure or of a host procedure,
+        and where the sources do not say.
+        """
+        name = name.lower()
+        found = self._find_in_scopes(name, lambda offer: offer.variables)
+        if found is None or found.module is not None:
+            return None if found is None else found.module
+
+        # The scope that declares the variable: a module, or a procedure.
+        for node, scope in zip(self.nodes, self.scopes, strict=True):
+            if name in scope.variables or name in scope.types:
+                if kind_of(node) != "Module":
+                    return None
+                return str(require_part(node, "Module_Stmt").items[1]).lower()
+        return None
 
     def _find_in_scopes[Offered: (Declaration, DerivedType)](
         self,
