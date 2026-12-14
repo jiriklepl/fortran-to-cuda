@@ -77,7 +77,7 @@ def write_declaration_source(type_spec: str) -> Source:
 
 ## The plain expression over the special case
 
-Write the plain expression when the special case it ignores is harmless or cannot happen.
+Write the plain expression when the special case it ignores is harmless.
 
 Why: code that handles a case nobody would notice makes the reader look for a reason that is not there.
 
@@ -87,16 +87,6 @@ header = " ".join(word for word in ("pure", type_spec, "function f(i)") if word)
 
 # This: Fortran ignores the extra space.
 header = f"pure {type_spec} function f(i)"
-```
-
-```python
-# Not this: `reason` is None only for a lowerable candidate.
-assert not candidate.lowerable
-assert "unsupported" in (candidate.reason or "")
-
-# This:
-assert not candidate.lowerable
-assert "unsupported" in candidate.reason
 ```
 
 ## Empty lines between groups
