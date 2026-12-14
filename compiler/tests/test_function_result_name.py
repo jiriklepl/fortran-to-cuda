@@ -27,10 +27,15 @@ from compiler.scopes.regions import extract_region
 
 
 class Header(NamedTuple):
-    """What follows `function f(i)` in a header, and the result it gives."""
+    """A header of the function `f`, and the name it gives to the result."""
 
+    # What follows the dummy arguments, such as `result(r) bind(c)`.
     suffix: str
-    result: str
+
+    # The name of the variable that holds the value the function returns.
+    # It is `r` with `result(r)`, and `f` without a RESULT clause
+    # (for fucntion named `f`).
+    result_name: str
 
 
 # The headers with `bind(c)` and no RESULT clause.
@@ -72,7 +77,7 @@ def test_the_header_gives_the_name_of_the_result(header: Header) -> None:
             """)
     )
     (statement,) = walk(tree, Function_Stmt)
-    assert get_result_name(statement) == header.result
+    assert get_result_name(statement) == header.result_name
 
 
 def write_called_function(tmp_path: Path, header: Header) -> Path:
@@ -100,7 +105,7 @@ def write_called_function(tmp_path: Path, header: Header) -> Path:
             end subroutine
             pure real(8) function f(i) {header.suffix}
                 integer, intent(in) :: i
-                {header.result} = i
+                {header.result_name} = i
             end function
             end module
             """)
@@ -156,7 +161,7 @@ def analyze_function(tmp_path: Path, header: Header) -> SourceEffects:
                 real(8), intent(inout) :: a(:)
                 integer :: k
                 do k = 1, size(a)
-                    {header.result} = a(k)
+                    {header.result_name} = a(k)
                     a(k) = 2
                 end do
             end function
@@ -170,11 +175,11 @@ def analyze_function(tmp_path: Path, header: Header) -> SourceEffects:
 def test_the_header_declares_the_result(tmp_path: Path, header: Header) -> None:
     analysis = analyze_function(tmp_path, header)
     bindings = analysis.numerical_helpers["example::f"].scope.bindings
-    assert bindings.keys() == {"a", "k", header.result}
+    assert bindings.keys() == {"a", "k", header.result_name}
 
-    result = bindings[header.result]
+    result = bindings[header.result_name]
     assert (result.root, result.dtype, result.kind, result.rank) == (
-        f"example::f::{header.result}",
+        f"example::f::{header.result_name}",
         "real",
         8,
         0,
@@ -215,7 +220,7 @@ def test_the_copy_of_a_helper_assigns_to_its_own_result(
             end subroutine
             pure real(8) function f(i) {header.suffix}
                 integer, intent(in) :: i
-                {header.result} = i
+                {header.result_name} = i
             end function
             end module
             """)
@@ -226,9 +231,11 @@ def test_the_copy_of_a_helper_assigns_to_its_own_result(
     source = extract_region(analysis, routine, (loop,)).source
 
     # A result with a name of its own keeps it.
-    result = "fort_helper_0" if header.result == "f" else header.result
+    result_name = (
+        "fort_helper_0" if header.result_name == "f" else header.result_name
+    )
     copy = source[source.index("FUNCTION fort_helper_0") :]
-    assert f"\n{result} = i\n" in copy
+    assert f"\n{result_name} = i\n" in copy
 
 
 @each_header
@@ -237,12 +244,12 @@ def test_the_result_leaves_the_function_by_its_own_name(header: Header) -> None:
         dedent(f"""\
             real(8) function f(i) {header.suffix}
                 integer, intent(in) :: i
-                {header.result} = i
+                {header.result_name} = i
             end function
             """)
     )
     (function,) = walk(tree, Function_Subprogram)
-    assert collect_escaping_names(function) == {"i", header.result}
+    assert collect_escaping_names(function) == {"i", header.result_name}
 
 
 def write_sum(header: Header) -> str:
@@ -258,10 +265,10 @@ def write_sum(header: Header) -> str:
         contains
             real(8) function f() {header.suffix}
                 integer :: q
-                {header.result} = 0
-                !$fort reduction(+: {header.result})
+                {header.result_name} = 0
+                !$fort reduction(+: {header.result_name})
                 do q = 1, size(mass)
-                    {header.result} = {header.result} + mass(q)
+                    {header.result_name} = {header.result_name} + mass(q)
                 end do
             end function
         end module
@@ -302,8 +309,8 @@ def test_the_version_of_a_helper_assigns_to_its_own_result(
         pure real(8) function f(x, factor) {header.suffix}
         real(8), intent(in) :: x
         real(8), intent(in), optional :: factor
-        {header.result} = x
-        if (present(factor)) {header.result} = factor * x
+        {header.result_name} = x
+        if (present(factor)) {header.result_name} = factor * x
         end function
         end module
         """)
@@ -311,11 +318,13 @@ def test_the_version_of_a_helper_assigns_to_its_own_result(
     assert record["version"] == "f_fort_1"
 
     # A result with a name of its own keeps it.
-    result = "f_fort_1" if header.result == "f" else header.result
+    result_name = (
+        "f_fort_1" if header.result_name == "f" else header.result_name
+    )
     version = dedent(f"""\
         pure real(8) function f_fort_1(x) {header.suffix}
         real(8), intent(in) :: x
-        {result} = x
+        {result_name} = x
         end function
         """)
     assert version in text
