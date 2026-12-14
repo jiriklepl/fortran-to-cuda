@@ -32,6 +32,7 @@ from compiler.frontend.kinds import (
     is_double_literal,
 )
 from compiler.frontend.syntax import (
+    find_header_suffix,
     find_part,
     kind_of,
     list_children,
@@ -1055,28 +1056,40 @@ class _Lowerer:
         For `function twice(x)`: `twice`.
         For a subroutine, which has no result: None.
 
-        Any suffix of a subroutine is rejected, and so is a BIND suffix of a
-        function, such as `bind(c)` in `function twice(x) bind(c)`.
+        A header with an unsupported suffix is rejected.
         """
-        suffix = statement.items[3]
         if kind_of(statement) != "Function_Stmt":
-            if suffix is not None:
-                raise self.make_error(
-                    "BIND and other subroutine suffixes are unsupported",
-                    statement,
-                )
+            self.check_subroutine_suffix(statement)
             return None
 
+        self.check_function_suffix(statement)
+        return read_result_name(statement)
+
+    def check_subroutine_suffix(self, statement: Base) -> None:
+        """
+        Reject a subroutine header with a suffix, such as `bind(c)` in
+        `subroutine scale(x) bind(c)`.
+        """
+        if find_header_suffix(statement) is not None:
+            raise self.make_error(
+                "BIND and other subroutine suffixes are unsupported", statement
+            )
+
+    def check_function_suffix(self, statement: Base) -> None:
+        """
+        Reject a function header with a BIND suffix, such as `bind(c)` in
+        `function twice(x) bind(c)`.
+
+        `result(y)` is accepted, but not `result(y) bind(c)`.
+        """
         # `bind(c)` is the whole suffix, or a part of it beside RESULT.
         if any(
             kind_of(node) == "Language_Binding_Spec"
-            for node in _walk_nodes(suffix)
+            for node in _walk_nodes(find_header_suffix(statement))
         ):
             raise self.make_error(
                 "BIND function suffixes are unsupported", statement
             )
-
-        return read_result_name(statement)
 
     def read_prefix(self, statement: Base) -> _RoutinePrefix:
         """
