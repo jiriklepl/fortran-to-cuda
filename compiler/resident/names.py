@@ -29,6 +29,7 @@ from compiler.resident.procedures import (
     Declaration,
     Procedure,
     list_dummy_names,
+    list_written_in,
     normalize,
     read_declarations,
     read_heading,
@@ -133,11 +134,12 @@ class DerivedType(NamedTuple):
     parent: str | None
 
 
-class _Module(NamedTuple):
+class _Scope(NamedTuple):
     """
-    What a module offers: its variables (None for a name given a shape or
-    storage outside a type declaration, of which nothing is told), its USE
-    statements and its derived types.
+    What a module or a procedure declares, a module what it offers: its
+    variables (None for a name given a shape or storage outside a type
+    declaration, of which nothing is told, and for a procedure written in it),
+    its USE statements and its derived types.
     """
 
     variables: dict[str, Declaration | None]
@@ -230,7 +232,7 @@ class Modules:
 
     # What each module that was looked for offers.
     # None for one that no source of the project holds.
-    read: dict[str, _Module | None]
+    read: dict[str, _Scope | None]
 
     def __init__(self, own: str, others: Sequence[str]):
         # The other sources are read only when a name leads out of this one.
@@ -272,7 +274,7 @@ class Modules:
                     return item
         return None
 
-    def _read_module(self, module: str) -> _Module | None:
+    def _read_module(self, module: str) -> _Scope | None:
         """
         Read what ``module`` offers, the first time it is looked for.
 
@@ -280,25 +282,14 @@ class Modules:
         """
         if module not in self.read:
             node = self.find_module(module)
-            self.read[module] = (
-                None
-                if node is None
-                else _Module(
-                    {
-                        **read_declarations(node),
-                        **dict.fromkeys(_collect_shaped_elsewhere(node)),
-                    },
-                    read_imports(node),
-                    read_derived_types(node),
-                )
-            )
+            self.read[module] = None if node is None else _read_scope(node)
         return self.read[module]
 
     def find_offered[Offered: (Declaration, DerivedType)](
         self,
         module: str,
         name: str,
-        table: Callable[[_Module], Mapping[str, Offered | None]],
+        table: Callable[[_Scope], Mapping[str, Offered | None]],
         seen: tuple[str, ...] = (),
     ) -> tuple[str, Offered] | None:
         """
@@ -323,7 +314,7 @@ class Modules:
         self,
         imports: Iterable[Import],
         name: str,
-        table: Callable[[_Module], Mapping[str, Offered | None]],
+        table: Callable[[_Scope], Mapping[str, Offered | None]],
         seen: tuple[str, ...] = (),
     ) -> tuple[str, Offered] | None:
         """
@@ -337,6 +328,22 @@ class Modules:
             if found is not None:
                 return found
         return None
+
+
+def _read_scope(node: Base) -> _Scope:
+    """Read what a module or a procedure declares and what it brings."""
+    return _Scope(
+        {
+            **read_declarations(node),
+            **dict.fromkeys(_collect_shaped_elsewhere(node)),
+            **dict.fromkeys(
+                str(read_heading(item).items[1]).lower()
+                for item in list_written_in(node)
+            ),
+        },
+        read_imports(node),
+        read_derived_types(node),
+    )
 
 
 def list_brought_from(
@@ -361,25 +368,18 @@ class Names:
     """
     What the scopes of one procedure declare, and what reaches them from
     modules.
+
+    A name means what the innermost scope that declares it, or that brings it
+    by a USE statement, says of it: the procedure, else its host, and so on.
     """
 
-    # What the type declarations of the procedure and of its hosts say.
-    declared: dict[str, Declaration]
-
-    # The names that they give a shape or storage outside a type declaration.
-    elsewhere: set[str]
     dummies: set[str]
 
     def __init__(self, scope: Procedure, modules: Modules):
-        self.declared, self.elsewhere = {}, set()
         self.modules = modules
 
-        # Innermost first: the procedure's own USE statements, then its hosts'.
-        self.imports = [
-            item
-            for node in (scope.node, *scope.hosts)
-            for item in read_imports(node)
-        ]
+        # Innermost first: the procedure, then its hosts.
+        self.scopes = [_read_scope(node) for node in (scope.node, *scope.hosts)]
 
         self.own = read_declarations(scope.node)
         heading = read_heading(scope.node)
@@ -389,12 +389,6 @@ class Names:
 
         # A main program has no arguments.
         self.dummies = set(list_dummy_names(scope.node))
-
-        self.types: dict[str, DerivedType] = {}
-        for node in (*reversed(scope.hosts), scope.node):
-            self.declared.update(read_declarations(node))
-            self.elsewhere |= _collect_shaped_elsewhere(node)
-            self.types.update(read_derived_types(node))
 
     def find(self, name: str) -> Declaration | None:
         """
@@ -410,16 +404,33 @@ class Names:
         The module is None for a name of the procedure or of its hosts. Returns
         None when the sources do not say.
         """
-        name = name.lower()
-        if name in self.elsewhere:
-            return None
+        return self._find_in_scopes(name.lower(), lambda offer: offer.variables)
 
-        if name in self.declared:
-            return None, self.declared[name]
+    def _find_in_scopes[Offered: (Declaration, DerivedType)](
+        self,
+        name: str,
+        table: Callable[[_Scope], Mapping[str, Offered | None]],
+    ) -> tuple[str | None, Offered] | None:
+        """
+        Find what the procedure means by ``name`` in ``table``, with the module
+        that holds it: None for a scope of the procedure's own.
 
-        return self.modules.find_brought(
-            self.imports, name, lambda offer: offer.variables
-        )
+        It is what the innermost scope that declares the name says, or what
+        that scope's USE statements bring: a name that the procedure's USE
+        statement brings hides the one its host declares. ``table`` gives the
+        variables or the derived types of a scope. Returns None if unknown.
+        """
+        for scope in self.scopes:
+            if name in table(scope):
+                found = table(scope)[name]
+                return None if found is None else (None, found)
+
+            brought = self.modules.find_brought(scope.imports, name, table)
+            if brought is not None or any(
+                name in item.names for item in scope.imports
+            ):
+                return brought
+        return None
 
     def locate_component(self, path: Sequence[str]) -> Located | None:
         """
@@ -481,13 +492,7 @@ class Names:
             return self.modules.find_offered(
                 module, name, lambda offer: offer.types
             )
-
-        if name in self.types:
-            return None, self.types[name]
-
-        return self.modules.find_brought(
-            self.imports, name, lambda offer: offer.types
-        )
+        return self._find_in_scopes(name, lambda offer: offer.types)
 
     def is_array(self, name: str) -> bool:
         found = self.find(name)

@@ -106,6 +106,7 @@ from compiler.frontend.syntax import (
     list_children,
     parse_fortran_once,
     require_part,
+    walk_ancestors,
 )
 from compiler.resident.editing import (
     INDENT,
@@ -2012,19 +2013,54 @@ def _carries_scalars(
     return False
 
 
+def _is_unaliased(names: Names, name: str) -> bool:
+    """
+    Tell whether no other name reaches a variable: one that the sources declare
+    and that is neither a pointer, a target, volatile, asynchronous nor
+    optional.
+    """
+    located = names.locate(name)
+    return located is not None and not _NOT_PLAIN.search(located[1].attributes)
+
+
 def _is_plain_element(names: Names, target: Base) -> bool:
     """
     Tell whether an assignment's target is an element of an array that no other
-    name reaches: a variable that is neither a pointer, a target, volatile,
-    asynchronous nor optional.
+    name reaches (see ``_is_unaliased``).
     """
-    if kind_of(target) != "Part_Ref":
-        return False
-    located = names.locate(str(target.items[0]))
     return (
-        located is not None
-        and located[1].bounds is not None
-        and not _NOT_PLAIN.search(located[1].attributes)
+        kind_of(target) == "Part_Ref"
+        and names.is_array(str(target.items[0]))
+        and _is_unaliased(names, str(target.items[0]))
+    )
+
+
+# The constructs that give names a meaning of their own in a part of a
+# procedure: an associate name stands for another variable.
+_CONSTRUCT_SCOPES = frozenset(
+    {"Block_Construct", "Associate_Construct", "Select_Type_Construct"}
+)
+
+
+def _has_unaliased_names(
+    nest: Base, chain: Sequence[Loop], assigned: Collection[str], names: Names
+) -> bool:
+    """
+    Tell whether the names of a nest that a split would divide are the only
+    ones that reach what they name.
+
+    The split follows the names: what a statement writes through one name and
+    another reads through a second, or what a loop's bound reads, would escape
+    it. So every variable that the nest assigns, ``assigned``, and every
+    variable of its loops must be unaliased (see ``_is_unaliased``), and the
+    nest must not lie in a construct that declares or associates names of its
+    own.
+    """
+    return not any(
+        kind_of(item) in _CONSTRUCT_SCOPES for item in walk_ancestors(nest)
+    ) and all(
+        _is_unaliased(names, name)
+        for name in (*assigned, *(str(loop.variable) for loop in chain))
     )
 
 
@@ -2444,13 +2480,14 @@ def _divide_scattered_additions(
     (see ``_loops_count_alike``), that reads a scalar it assigns before
     assigning it (a value carried from one iteration to the next), or reads
     an array it adds to anywhere but in the addition itself; None also where
-    an array it adds to is one that another name may reach (a pointer or a
-    target, say), or where a statement calls a function that does more than
-    compute its result or may see the arrays or the scalars that the nest
-    assigns (see ``ResultFunctions``), as the assignments of scalars, which
-    every nest repeats, may not either: with none of that, each element ends
-    with the same terms, added in another order, and each scalar with the
-    same value.
+    a variable it assigns or counts with is one that another name may reach
+    (a pointer or a target, say), where it lies in a construct with names of
+    its own (see ``_has_unaliased_names``), or where a statement calls a
+    function that does more than compute its result or may see the arrays or
+    the scalars that the nest assigns (see ``ResultFunctions``), as the
+    assignments of scalars, which every nest repeats, may not either: with
+    none of that, each element ends with the same terms, added in another
+    order, and each scalar with the same value.
     """
     loop = Loop.match(nest)
     if loop is None:
@@ -2484,6 +2521,7 @@ def _divide_scattered_additions(
         )
         or not _loops_count_alike(chain, body, calls)
         or _carries_scalars(body)
+        or not _has_unaliased_names(nest, chain, computed, names)
     ):
         return None
 
@@ -4465,13 +4503,15 @@ def _divide_accumulations(
     in its accumulation, whose copies of its loops would not count as its
     loops do (see ``_loops_count_alike``), or that reads a scalar it assigns
     before assigning it (a value carried from one iteration to the next);
-    None also where the first nest writes an array that another name may
-    reach (a pointer or a target, say), where the second nest would read an
-    array the first one writes, or where a statement calls a function that
-    does more than compute its result or may see what the other nest writes
-    or a scalar that the nest assigns (see ``ResultFunctions``), as the
-    assignments of scalars that both nests hold may not either: the two nests
-    compute what the one did only without that.
+    None also where a variable it assigns or counts with is one that another
+    name may reach (a pointer or a target, say), where it lies in a construct
+    with names of its own (see ``_has_unaliased_names``), where the second
+    nest would read an array the first one writes, or where a statement calls
+    a function that does more than compute its result or may see what the
+    other nest writes or a scalar that the nest assigns (see
+    ``ResultFunctions``), as the assignments of scalars that both nests hold
+    may not either: the two nests compute what the one did only without
+    that.
     """
     loop = Loop.match(nest)
     if loop is None:
@@ -4514,10 +4554,16 @@ def _divide_accumulations(
     others = [
         item for item in body if all(item is not s for s in accumulations)
     ]
+    computed = {
+        str(item.items[0]).lower()
+        for item in statements
+        if kind_of(item.items[0]) == "Name"
+    }
     if (
         all(kind_of(item) == "Comment" for item in others)
         or not _loops_count_alike(chain, statements, calls)
         or _carries_scalars(statements, accumulating)
+        or not _has_unaliased_names(nest, chain, computed, names)
     ):
         return None
 
@@ -4558,11 +4604,6 @@ def _divide_accumulations(
     # A function that reads a scalar that the nest assigns would read one that
     # the second nest does not compute, or, in its first iteration, what the
     # first nest left.
-    computed = {
-        str(item.items[0]).lower()
-        for item in statements
-        if kind_of(item.items[0]) == "Name"
-    }
     if (
         any(
             name in written

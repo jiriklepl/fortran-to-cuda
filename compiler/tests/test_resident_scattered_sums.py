@@ -717,6 +717,34 @@ def test_a_nest_whose_additions_depend_on_each_other_is_not_split(old, new):
     ) == (changed, [])
 
 
+def test_a_nest_whose_bound_another_name_changes_is_not_split():
+    # p is another name for last: the first nest leaves last at 1, and the
+    # second would count to that.
+    changed = WITH_FUNCTIONS
+    for old, new in [
+        ("integer :: last = 0\n", "integer, target :: last = 0\n"),
+        (
+            "integer :: i, xi, yj, zk\n",
+            "integer :: i, xi, yj, zk\ninteger, pointer :: p\n",
+        ),
+        (
+            "do i = 1, ubound(up, 1)  !$fort private(xi, yj, zk)\n",
+            "p => last\ndo i = 1, last  !$fort private(xi, yj, zk)\n  p = 1\n",
+        ),
+    ]:
+        assert changed.count(old) == 1
+        changed = changed.replace(old, new)
+    assert lower_scattered_sums(
+        changed, ["forcing::sources"], unordered=["*"]
+    ) == (changed, [])
+
+    # Through its own name, as the bound reads it, the change shows.
+    plain = changed.replace("  p = 1\n", "  last = 1\n")
+    assert lower_scattered_sums(
+        plain, ["forcing::sources"], unordered=["*"]
+    ) == (plain, [])
+
+
 @pytest.mark.skipif(
     find_fortran_compiler() is None,
     reason="GNU Fortran is required for preprocessing",

@@ -368,6 +368,21 @@ class Selected:
         )
 
 
+def list_written_in(node: Base) -> Iterator[Base]:
+    """
+    List the functions and subroutines written in a module or a procedure,
+    after its CONTAINS.
+    """
+    for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part"):
+        found = find_part(node, part)
+        for item in found.content if found is not None else ():
+            if kind_of(item) in {
+                "Function_Subprogram",
+                "Subroutine_Subprogram",
+            }:
+                yield item
+
+
 def list_procedures(tree: Base) -> Iterator[Procedure]:
     def list_subprograms(
         nodes: Iterable[Base], prefix: str, hosts: tuple[Base, ...]

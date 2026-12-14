@@ -4,6 +4,7 @@ partial results.
 """
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
@@ -923,6 +924,39 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
         ],
         # Each copy of the loops would call a function that counts its calls.
         [("do i = 1, nx", "do i = 1, counted(nx)")],
+        # An assignment through a pointer component writes what the component
+        # points to: a variable of the module, as the copied object brings it.
+        [
+            (
+                "  integer :: nx, ny, nz, calls = 0\n",
+                "  integer :: nx, ny, nz, calls = 0\n"
+                "  type box\n"
+                "    real(8), pointer :: v => null()\n"
+                "  end type\n"
+                "  type(box) :: shared\n",
+            ),
+            (
+                HALF,
+                "      real(8), intent(in) :: x\n"
+                "      type(box) :: local\n"
+                "      local = shared\n"
+                "      local%v = x\n"
+                "      half = x / 2\n",
+            ),
+        ],
+        # A function of the procedure's own hides the intrinsic of its name: the
+        # assignment of t, which both nests hold, would call it twice.
+        [
+            (
+                "    integer function width(n)\n",
+                "    real(8) function abs(x)\n"
+                "      real(8), intent(in) :: x\n"
+                "      calls = calls + 1\n"
+                "      abs = x\n"
+                "    end function\n"
+                "    integer function width(n)\n",
+            )
+        ],
     ],
 )
 def test_a_function_that_does_more_than_compute_its_result_keeps_the_nest_whole(
@@ -946,6 +980,203 @@ def test_the_selected_procedures_may_be_given_once_as_an_iterator():
         ["line", "procedure", "split"],
         ["line", "procedure", "tag", "variables"],
     ]
+
+
+def _is_split(text: str, sources: Sequence[str] = ()) -> bool:
+    """Tell whether the nest of the residual is split."""
+    return any(
+        "split" in record
+        for record in lower_reductions(
+            text, ["solve::residual"], sources=sources
+        )[1]
+    )
+
+
+def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
+    """Make each edit of a text, each in the one place it fits."""
+    for old, new in edits:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        # p is another name for nx: the first nest leaves nx at 1, and the
+        # second would count to that.
+        [
+            (
+                "  integer :: nx, ny, nz\n",
+                "  integer, target :: nx\n  integer :: ny, nz\n",
+            ),
+            (
+                "    real(8) :: t\n",
+                "    real(8) :: t\n    integer, pointer :: p\n",
+            ),
+            ("    bnorm = 0\n", "    bnorm = 0\n    p => nx\n"),
+            (
+                "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
+                "          r(i,j,k) = b(i,j,k) - a(i,j,k)\n          p = 1",
+            ),
+        ],
+        # The nest assigns t through pt: the second nest, which takes no
+        # assignment of t, would read the t that the first left.
+        [
+            (
+                "    real(8) :: t\n",
+                "    real(8), target :: t\n    real(8), pointer :: pt\n",
+            ),
+            ("    bnorm = 0\n", "    bnorm = 0\n    pt => t\n"),
+            ("          t = abs(b(i,j,k))", "          pt = abs(b(i,j,k))"),
+        ],
+        # u is another name for t, as the construct associates them.
+        [
+            ("    bnorm = 0\n", "    bnorm = 0\n    associate (u => t)\n"),
+            (
+                "    bnorm = max(bnorm, tiny(1d0))\n",
+                "    end associate\n    bnorm = max(bnorm, tiny(1d0))\n",
+            ),
+            (
+                "          bnorm = max(bnorm, t)",
+                "          bnorm = max(bnorm, u)",
+            ),
+        ],
+    ],
+)
+def test_a_nest_that_another_name_reaches_into_is_not_split(edits):
+    assert _is_split(RESIDUAL)
+    assert not _is_split(_edit(RESIDUAL, edits))
+
+
+# A module whose function counts its calls.
+COUNTERS = """module counters
+  implicit none
+  integer :: calls = 0
+contains
+  real(8) function pick(x)
+    real(8), intent(in) :: x
+    calls = calls + 1
+    pick = x
+  end function
+end module counters
+"""
+
+
+def test_a_procedure_calls_the_function_its_own_use_statement_brings():
+    # The host's pick only computes its result; the procedure's USE statement
+    # brings the pick of counters, which hides it, and both nests would call
+    # that one.
+    hidden = _edit(
+        INNER,
+        [
+            (
+                "  subroutine residual(bnorm, r)\n",
+                "  subroutine residual(bnorm, r)\n    use counters, only: pick\n",
+            ),
+            (
+                "          t = abs(b(i,j,k))",
+                "          t = pick(abs(b(i,j,k)))",
+            ),
+            (
+                "end module solve\n",
+                "  real(8) function pick(x)\n"
+                "    real(8), intent(in) :: x\n"
+                "    pick = x\n"
+                "  end function\n"
+                "end module solve\n",
+            ),
+        ],
+    )
+    assert not _is_split(hidden, [COUNTERS])
+
+    # Without that USE statement the call is the host's.
+    assert _is_split(
+        hidden.replace("    use counters, only: pick\n", ""), [COUNTERS]
+    )
+
+
+# A module with a defined assignment, and a variable to use without it.
+OVERLOADS = """module overloads
+  implicit none
+  integer :: calls = 0
+  real(8) :: scale = 1
+  type cell
+    real(8) :: v
+  end type
+  interface assignment(=)
+    module procedure assign
+  end interface
+contains
+  subroutine assign(c, x)
+    type(cell), intent(out) :: c
+    real(8), intent(in) :: x
+    calls = calls + 1
+    c%v = x
+  end subroutine
+end module overloads
+"""
+
+# The same assignment, bound by the type.
+BOUND = """module overloads
+  implicit none
+  integer :: calls = 0
+  real(8) :: scale = 1
+  type cell
+    real(8) :: v
+  contains
+    procedure :: assign
+    generic :: assignment(=) => assign
+  end type
+contains
+  subroutine assign(c, x)
+    class(cell), intent(out) :: c
+    real(8), intent(in) :: x
+    calls = calls + 1
+    c%v = x
+  end subroutine
+end module overloads
+"""
+
+
+def test_an_assignment_that_may_call_a_procedure_keeps_the_nest_whole():
+    # The assignment of t, which both nests would hold, calls assign.
+    def using(listed: str) -> str:
+        return _edit(
+            RESIDUAL,
+            [
+                (
+                    "module solve\n  implicit none\n",
+                    f"module solve\n  use overloads{listed}\n  implicit none\n",
+                ),
+                ("    real(8) :: t\n", "    type(cell) :: t\n"),
+                (
+                    "          bnorm = max(bnorm, t)",
+                    "          bnorm = max(bnorm, t%v)",
+                ),
+            ],
+        )
+
+    assert not _is_split(using(""), [OVERLOADS])
+    assert not _is_split(using(", only: cell, assignment(=)"), [OVERLOADS])
+
+    # A type binds its assignment wherever its objects are.
+    assert not _is_split(using(", only: cell"), [BOUND])
+
+    # A generic interface that the ONLY list does not name is not accessible:
+    # the assignments of real numbers are intrinsic.
+    assert _is_split(
+        _edit(
+            RESIDUAL,
+            [
+                (
+                    "module solve\n  implicit none\n",
+                    "module solve\n  use overloads, only: scale\n  implicit none\n",
+                )
+            ],
+        ),
+        [OVERLOADS],
+    )
 
 
 OPENMP = """module sums
