@@ -1758,25 +1758,38 @@ def _find_signed_axis(
     )
 
 
+class _Certified(NamedTuple):
+    """
+    The subscript tuples of an array whose accesses the caller's check covers,
+    and the places among them of those that the region only reads through.
+    """
+
+    tuples: list[tuple[Expr, ...]]
+    read: frozenset[int]
+
+
 def _collect_certified_tuples(
     accesses: Sequence[_Access],
     events: Sequence[_Event],
     injective: AbstractSet[str],
-) -> dict[Symbol, list[tuple[Expr, ...]]]:
+) -> dict[Symbol, _Certified]:
     """
     Collect the subscript tuples of the arrays whose accesses the caller's
     check covers.
 
     A caller may check, before the region runs, that the subscript tuples an
     array is written through address a different element in every iteration,
-    and different elements from one another. When every access to that array
-    in the region goes through such a tuple at the same loop depth, two
-    accesses touch the same element exactly when they use the same tuple in
-    the same iteration, whatever the index values are. A tuple that is only
-    read is not covered: nothing was checked about the elements it names.
+    and different elements from one another, and that those it is only read
+    through address no element that another iteration writes. When every
+    access to that array in the region goes through such a tuple at the same
+    loop depth, two writes touch the same element exactly when they use the
+    same tuple in the same iteration, and a read meets a write of its own
+    iteration only, whatever the index values are.
 
-    ``injective`` are the names of the arrays that the caller checks, in lower
-    case.
+    The check covers the tuples of the region's own statements, as the source
+    writes them: a tuple that is only read in the statements of an inlined
+    helper is not covered. ``injective`` are the names of the arrays that the
+    caller checks, in lower case.
     """
     by_symbol: dict[Symbol, list[_Access]] = {}
     for access in accesses:
@@ -1803,14 +1816,20 @@ def _collect_certified_tuples(
             for entry in entries:
                 if entry.subscripts not in tuples:
                     tuples.append(entry.subscripts)
-            if all(
-                any(
+            read = frozenset(
+                place
+                for place, item in enumerate(tuples)
+                if not any(
                     entry.kind == "write" and entry.subscripts == item
                     for entry in entries
                 )
-                for item in tuples
+            )
+            if len(read) < len(tuples) and not any(
+                tuples.index(entry.subscripts) in read
+                and events[entry.event].origin.location.call_stack
+                for entry in entries
             ):
-                certified[symbol] = tuples
+                certified[symbol] = _Certified(tuples, read)
     return certified
 
 
@@ -1921,7 +1940,7 @@ def _build_access_relation(
     accesses: Sequence[_Access],
     space: _Space,
     squares: Mapping[tuple[Symbol, int], Mapping[int, str]],
-    certified: Mapping[Symbol, Sequence[tuple[Expr, ...]]],
+    certified: Mapping[Symbol, _Certified],
     known: Mapping[Symbol, tuple[_Known, ...]],
 ) -> _Accessed:
     """
@@ -1947,11 +1966,15 @@ def _build_access_relation(
         unknown = False
         if symbol in certified:
             # The coordinates and the tuple stand for the element; they are not
-            # its physical position.
+            # its physical position. A tuple that is only read may name the
+            # element of any write of its iteration.
             conservative = True
+            place = certified[symbol].tuples.index(access.subscripts)
             outputs = [
                 *event.frame.coordinates,
-                str(certified[symbol].index(access.subscripts)),
+                f"{_ANY}{len(event.frame.coordinates)}"
+                if place in certified[symbol].read
+                else str(place),
             ]
         else:
             outputs = []
