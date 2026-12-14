@@ -462,15 +462,14 @@ class _ProcedureScan:
         Build the record of an array that called host procedures reach.
 
         The record gives the name the array has in this procedure. A component
-        of an object of a module goes by the name the object has here.
+        of an object of a module, or a field of the elements of an array of
+        one, goes by the name the object or the array has here.
         """
         entity = root.rsplit("::", 1)[-1]
         module = root.split("::", 1)[0]
-        variable, separator, component = (
-            entity.partition("%")
-            if "element_field" not in binding.attributes
-            else (entity, "", "")
-        )
+        # A component, or the field of the elements of an array, is named
+        # through its object or its array.
+        variable, separator, component = entity.partition("%")
         here = self.analysis._find_binding(self.routine.scope, variable)
         item: ArrayItem = {
             "name": entity,
