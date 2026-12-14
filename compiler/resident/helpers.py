@@ -131,6 +131,7 @@ from compiler.resident.procedures import (
     declare,
     find_called,
     find_line_span,
+    list_dummy_names,
     list_procedures,
     list_type_declarations,
     read_constant_bounds,
@@ -141,10 +142,18 @@ from compiler.resident.procedures import (
 )
 
 from .associations import write_out_association
+from .element_versions import (
+    HandedElement,
+    list_handed_elements,
+    write_calls_of_version,
+    write_element_version,
+)
 from .names import (
     ELEMENTAL,
     MODULE_LINE,
     Import,
+    Modules,
+    Names,
     Unchanged,
     list_brought_from,
     list_subscripts,
@@ -185,6 +194,22 @@ class VersionRecord(TypedDict):
     version: NotRequired[str]
 
 
+class ElementVersionRecord(TypedDict):
+    """
+    A call that hands elements of arrays of derived type: the array whose
+    element each dummy argument takes (``handed``), and the ``version`` that
+    takes their indices, which the call calls now, or the ``reason`` it stays
+    (see ``element_versions``).
+    """
+
+    caller: str
+    callee: str
+    line: int
+    handed: dict[str, str]
+    reason: NotRequired[str]
+    version: NotRequired[str]
+
+
 class RewriteRecord(TypedDict):
     """
     A rewrite of a procedure (``pointer``, ``cases``, ``associate``, ``left``,
@@ -202,7 +227,7 @@ class RewriteRecord(TypedDict):
     reason: NotRequired[str]
 
 
-HelperRecord = VersionRecord | RewriteRecord
+HelperRecord = VersionRecord | ElementVersionRecord | RewriteRecord
 
 
 class _Literals(Decider):
@@ -1518,11 +1543,13 @@ def _find_reached(
 
 class _Versioning:
     """
-    The versions of procedures for calls that leave out optional arguments, and
-    the edits that add them.
+    The versions of procedures for calls that leave out optional arguments or
+    hand elements of arrays of derived type, and the edits that add them.
 
     ``versions`` holds the name of each version made so far, by its
-    procedure and the dummies it is without.
+    procedure and the dummies it is without, or, for a version that takes
+    indices of elements, by its procedure and ``dummy->array`` for each
+    element (see ``element_versions``).
     """
 
     def __init__(
@@ -1552,28 +1579,64 @@ class _Versioning:
         """
         key = (callee.qualified, absent)
         if key not in self.versions:
-            base = callee.qualified.rsplit("::", 1)[-1][:_BASE_LENGTH]
-            taken = {item.rsplit("::", 1)[-1] for item in self.scopes} | set(
-                self.versions.values()
-            )
-            number = 1
-            while f"{base}{Prefix.VERSION}{number}" in taken:
-                number += 1
-            copy = _copy(
-                callee,
-                self.lines,
-                f"{base}{Prefix.VERSION}{number}",
-                absent,
-                optional,
-            )
+            name = self._find_free_name(callee)
+            copy = _copy(callee, self.lines, name, absent, optional)
             if copy is None:
                 raise Unchanged("the statements name an absent dummy")
 
-            self.versions[key] = f"{base}{Prefix.VERSION}{number}"
-            self.edits.append(
-                Edit.insert_after(read_line_span(callee.node)[1], ["\n", *copy])
+            self._add(key, callee, name, copy)
+        return self.versions[key]
+
+    def ensure_element_version(
+        self, callee: Procedure, handed: Sequence[HandedElement]
+    ) -> str:
+        """
+        Find the name of the version of ``callee`` that takes the indices of
+        the elements ``handed``, and make the version if it is not there yet.
+
+        Raises ``Unchanged`` where such a version would not read what
+        ``callee`` reads (see ``element_versions``).
+        """
+        key = (
+            callee.qualified,
+            frozenset(f"{item.dummy}->{item.array}" for item in handed),
+        )
+        if key not in self.versions:
+            name = self._find_free_name(callee)
+            self._add(
+                key,
+                callee,
+                name,
+                write_element_version(callee, self.lines, name, handed),
             )
         return self.versions[key]
+
+    def _find_free_name(self, callee: Procedure) -> str:
+        """
+        Find a name for a new version: the procedure's name with a number,
+        ``flat_stress_fort_1`` for ``flat_stress``.
+        """
+        base = callee.qualified.rsplit("::", 1)[-1][:_BASE_LENGTH]
+        taken = {item.rsplit("::", 1)[-1] for item in self.scopes} | set(
+            self.versions.values()
+        )
+        number = 1
+        while f"{base}{Prefix.VERSION}{number}" in taken:
+            number += 1
+        return f"{base}{Prefix.VERSION}{number}"
+
+    def _add(
+        self,
+        key: tuple[str, frozenset[str]],
+        callee: Procedure,
+        name: str,
+        copy: Sequence[str],
+    ) -> None:
+        """Add the version ``name`` right after its procedure."""
+        self.versions[key] = name
+        self.edits.append(
+            Edit.insert_after(read_line_span(callee.node)[1], ["\n", *copy])
+        )
 
 
 class _Reference(NamedTuple):
@@ -1749,6 +1812,185 @@ def _make_optional_versions(
             if changed != lines[first - 1 : last]:
                 edits.append(Edit(first, last, changed))
     return "".join(apply_edits(lines, edits)), records
+
+
+# The nodes that call a routine: a CALL statement, and the references that may
+# be function references.
+_CALLING = frozenset(
+    {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"}
+)
+
+
+class _Handing(NamedTuple):
+    """
+    The calls of one routine in one statement that hand it elements: the name
+    the statement calls it by, the routine, and the elements.
+    """
+
+    written: str
+    callee: Procedure
+    handed: list[HandedElement]
+
+
+def _list_handing(
+    scope: Procedure,
+    find: Callable[[str], Procedure | None],
+    names: Callable[[Procedure], Names],
+    records: list[ElementVersionRecord],
+) -> dict[int, tuple[Base, dict[str, _Handing]]]:
+    """
+    List the calls of a routine's statements that hand elements of arrays of
+    derived type to the routines that ``find`` finds by name, by statement
+    and by the name each statement calls a routine by.
+
+    ``names`` gives the names of a routine. A call that hands an element to a
+    dummy that no version can take, and a statement whose calls of one
+    routine hand different elements, get a record with the reason in
+    ``records`` (see ``element_versions``).
+    """
+    execution = find_part(scope.node, "Execution_Part")
+    found: dict[int, tuple[Base, dict[str, _Handing]]] = {}
+    for call in walk(execution) if execution is not None else ():
+        if kind_of(call) not in _CALLING or kind_of(call.items[0]) not in {
+            "Name",
+            "Type_Name",
+        }:
+            continue
+
+        written = str(call.items[0])
+        callee = find(written.lower())
+        if callee is None:
+            continue
+
+        statement = find_statement_of(call)
+        record: ElementVersionRecord = {
+            "caller": scope.qualified,
+            "callee": callee.qualified,
+            "line": read_line_span(statement)[0],
+            "handed": {},
+        }
+        try:
+            handed = list_handed_elements(
+                call, callee, names(scope), names(callee)
+            )
+        except Unchanged as error:
+            records.append({**record, "reason": str(error)})
+            continue
+        if not handed:
+            continue
+
+        calls = found.setdefault(id(statement), (statement, {}))[1]
+        before = calls.setdefault(
+            written.lower(), _Handing(written, callee, handed)
+        )
+        if before.handed != handed:
+            records.append(
+                {
+                    **record,
+                    "handed": {item.dummy: item.array for item in handed},
+                    "reason": "one statement hands it different elements",
+                }
+            )
+            calls[written.lower()] = _Handing(written, callee, [])
+    return found
+
+
+def _version_handing(
+    statement: Base,
+    calls: Iterable[_Handing],
+    lines: Sequence[str],
+    caller: tuple[Procedure, Names],
+    ensure: Callable[[Procedure, Sequence[HandedElement]], str],
+    records: list[ElementVersionRecord],
+) -> list[str]:
+    """
+    Write the lines of a statement with its calls that hand elements calling
+    the versions that take their indices.
+
+    ``ensure`` finds or makes the version of a routine for its elements, and
+    ``caller`` is the routine that holds the statement, with its names. Each
+    call gets a record in ``records``.
+    """
+    first, last = read_line_span(statement)
+    changed = list(lines[first - 1 : last])
+    for written, callee, handed in calls:
+        record: ElementVersionRecord = {
+            "caller": caller[0].qualified,
+            "callee": callee.qualified,
+            "line": first,
+            "handed": {item.dummy: item.array for item in handed},
+        }
+        if not handed:
+            continue
+
+        try:
+            version = ensure(callee, handed)
+            changed = write_calls_of_version(
+                changed,
+                written,
+                list_dummy_names(callee.node),
+                version,
+                handed,
+                caller[1],
+            )
+        except Unchanged as error:
+            records.append({**record, "reason": str(error)})
+            continue
+        records.append({**record, "version": version})
+    return changed
+
+
+def _make_element_versions(
+    text: str,
+    selected: Selected,
+    versions: dict[tuple[str, frozenset[str]], str],
+    also: Collection[str] = (),
+    others: Sequence[str] = (),
+) -> tuple[str, list[ElementVersionRecord]]:
+    """
+    Make one round of versions for the calls that hand elements of arrays of
+    derived type to routines of the text (see ``element_versions``).
+
+    The calls are those in the procedures that ``selected`` and ``also``
+    reach. ``versions`` holds the versions the text has already, and gets
+    the new ones; ``others`` are the other sources of the project, where the
+    modules that the routines use are found. Returns the new text and one
+    record per call.
+    """
+    lines = text.splitlines(keepends=True)
+    scopes, reached = _find_reached(text, selected, also)
+    versioning = _Versioning(lines, scopes, versions)
+    modules = Modules(text, others)
+    known: dict[str, Names] = {}
+
+    def names(scope: Procedure) -> Names:
+        if scope.qualified not in known:
+            known[scope.qualified] = Names(scope, modules)
+        return known[scope.qualified]
+
+    records: list[ElementVersionRecord] = []
+    edits: list[Edit] = []
+    for qualified in sorted(reached):
+        scope = scopes[qualified]
+        found = _list_handing(
+            scope,
+            lambda name, scope=scope: find_called(scope, name, scopes),
+            names,
+            records,
+        )
+        for statement, calls in found.values():
+            first, last = read_line_span(statement)
+            changed = _version_handing(
+                statement,
+                calls.values(),
+                lines,
+                (scope, names(scope)),
+                versioning.ensure_element_version,
+                records,
+            )
+            if changed != lines[first - 1 : last]:
+                edits.append(Edit(first, last, changed))
+    return "".join(apply_edits(lines, [*versioning.edits, *edits])), records
 
 
 class _Pointed(NamedTuple):
@@ -2370,6 +2612,7 @@ def prepare_helpers(
     procedures: Iterable[str],
     also: Collection[str] = (),
     versions: dict[tuple[str, frozenset[str]], str] | None = None,
+    others: Sequence[str] = (),
 ) -> tuple[str, list[HelperRecord]]:
     """
     Rewrite what the selected procedures call so that their nests can take it
@@ -2380,11 +2623,14 @@ def prepare_helpers(
     sources by what is selected there: they are rewritten like those the
     selected procedures of the text call. ``versions`` holds the versions
     the text has already, by procedure and absent dummies, and gets those
-    made here.
+    made here; ``others`` are the other sources of the project, where the
+    modules that the procedures use are found.
 
     Returns the new text and one record per rewrite: optional versions
     (``caller``, ``callee``, ``line``, ``absent`` and the ``version`` called
-    now), RETURN statements taken out (``procedure``, ``returns``) and
+    now), versions for elements (``handed`` in place of ``absent``, see
+    ``element_versions``), RETURN statements taken out (``procedure``,
+    ``returns``) and
     counted loops (``procedure``, ``loop``), each with a ``reason`` instead
     where the rewrite cannot be made.
     """
@@ -2393,10 +2639,31 @@ def prepare_helpers(
         return text, []
 
     by_call: dict[_CallKey, VersionRecord] = {}
+    by_element: dict[str, ElementVersionRecord] = {}
     if versions is None:
         versions = {}
 
     for _round in range(_ROUNDS):
+        text, handing = _make_element_versions(
+            text, selected, versions, also, others
+        )
+
+        # A call that stays is seen again in every round, at a line that may
+        # have moved.
+        by_element.update(
+            (
+                repr(
+                    sorted(
+                        (key, str(value))
+                        for key, value in record.items()
+                        if key != "line"
+                    )
+                ),
+                record,
+            )
+            for record in handing
+        )
+
         text, found = _make_optional_versions(text, selected, versions, also)
 
         # A call that stays is seen again in every round, at a line that may
@@ -2415,10 +2682,10 @@ def prepare_helpers(
             for record in found
         )
 
-        if not any("version" in record for record in found):
+        if not any("version" in record for record in [*found, *handing]):
             break
 
-    records: list[HelperRecord] = list(by_call.values())
+    records: list[HelperRecord] = [*by_call.values(), *by_element.values()]
 
     # The rewrites of a procedure change its own lines only, and do not change
     # what it calls: one procedure is rewritten after the other, and parsed
@@ -2581,6 +2848,114 @@ class _Elsewhere[Source: Hashable]:
         return next(iter(found.values())) if len(found) == 1 else None
 
 
+class _ElementsElsewhere[Source: Hashable](NamedTuple):
+    """
+    What the calls of one routine that hand elements to routines of other
+    sources change: the edits of the routine's lines, the USE statements it
+    needs, the statements the edits cover, the versions made, each with its
+    source, and the records.
+    """
+
+    edits: list[Edit]
+    used: list[str]
+    statements: set[int]
+    made: list[tuple[Source, str]]
+    records: list[ElementVersionRecord]
+
+
+def _version_elsewhere[Source: Hashable](
+    scope: Procedure,
+    source: Source,
+    texts: dict[Source, str],
+    elsewhere: _Elsewhere[Source],
+    versions: dict[Source, dict[tuple[str, frozenset[str]], str]],
+    selected: Selected,
+) -> _ElementsElsewhere[Source]:
+    """
+    Make the calls of a routine of ``source`` that hand elements of arrays of
+    derived type to routines of other sources call versions there that take
+    their indices (see ``element_versions``).
+
+    A version stands right after its routine in the routine's source, which
+    declares it PUBLIC; ``texts`` gets the new text of that source. A routine
+    that is selected gets no version: the edits of a description name it.
+    """
+    lines = texts[source].splitlines(keepends=True)
+    defined: dict[str, _Definition[Source]] = {}
+
+    def find(name: str) -> Procedure | None:
+        definition = elsewhere.find_definition(scope, name)
+        if definition is None or definition.source == source:
+            return None
+        defined[definition.procedure.qualified] = definition
+        return definition.procedure
+
+    known: dict[int, Names] = {}
+
+    def names(procedure: Procedure) -> Names:
+        if id(procedure.node) not in known:
+            home = defined.get(procedure.qualified)
+            own = texts[home.source if home is not None else source]
+            known[id(procedure.node)] = Names(
+                procedure,
+                Modules(own, [text for text in texts.values() if text != own]),
+            )
+        return known[id(procedure.node)]
+
+    result: _ElementsElsewhere[Source] = _ElementsElsewhere(
+        [], [], set(), [], []
+    )
+
+    def ensure(callee: Procedure, handed: Sequence[HandedElement]) -> str:
+        other, _defined, module = defined[callee.qualified]
+        if callee.qualified in selected:
+            raise Unchanged(
+                "the procedure is selected, in another source: the edits of "
+                "a description name it there"
+            )
+
+        # The routine as its source stands now: versions made in this round
+        # may have moved its lines.
+        theirs = texts[other].splitlines(keepends=True)
+        scopes = {
+            item.qualified: item
+            for item in list_procedures(parse_fortran(texts[other]))
+        }
+        fresh = scopes[callee.qualified]
+        versioning = _Versioning(theirs, scopes, versions[other])
+        version = versioning.ensure_element_version(fresh, handed)
+        if versioning.edits:
+            texts[other] = _publish_version(
+                "".join(apply_edits(theirs, versioning.edits)), fresh, version
+            )
+            result.made.append((other, f"{module}::{version}"))
+
+        use = f"use {module}, only: {version}"
+        if use not in result.used and not any(
+            item.module == module and version in item.names
+            for item in read_imports(scope.node)
+        ):
+            result.used.append(use)
+        return version
+
+    for statement, calls in _list_handing(
+        scope, find, names, result.records
+    ).values():
+        first, last = read_line_span(statement)
+        result.statements.add(id(statement))
+        changed = _version_handing(
+            statement,
+            calls.values(),
+            lines,
+            (scope, names(scope)),
+            ensure,
+            result.records,
+        )
+        if changed != lines[first - 1 : last]:
+            result.edits.append(Edit(first, last, changed))
+    return result
+
+
 def _publish_version(text: str, callee: Procedure, version: str) -> str:
     """
     Write ``text`` with the version of a module procedure declared PUBLIC,
@@ -2661,7 +3036,11 @@ def prepare_helpers_across[Source: Hashable](
     for _round in range(_ROUNDS):
         for source in [item for item in texts if item in pending]:
             texts[source], found = prepare_helpers(
-                texts[source], selected, also[source], versions[source]
+                texts[source],
+                selected,
+                also[source],
+                versions[source],
+                [text for other, text in texts.items() if other != source],
             )
             keep(source, found)
 
@@ -2678,7 +3057,18 @@ def prepare_helpers_across[Source: Hashable](
             for qualified in sorted(reached):
                 scope = scopes[qualified]
                 execution = find_part(scope.node, "Execution_Part")
-                used: list[str] = []
+
+                # The calls that hand elements to routines of other sources.
+                handing = _version_elsewhere(
+                    scope, source, texts, elsewhere, versions, selected
+                )
+                keep(source, handing.records)
+                edits += handing.edits
+                used: list[str] = list(handing.used)
+                for other, version in handing.made:
+                    also[other].add(version)
+                    pending.add(other)
+
                 for call in walk(execution) if execution is not None else ():
                     if kind_of(call) not in {
                         "Call_Stmt",
@@ -2686,6 +3076,12 @@ def prepare_helpers_across[Source: Hashable](
                         "Function_Reference",
                         "Structure_Constructor",
                     } or kind_of(call.items[0]) not in {"Name", "Type_Name"}:
+                        continue
+
+                    # A statement that hands elements calls the version that
+                    # takes their indices; its optional arguments wait for the
+                    # next round.
+                    if id(find_statement_of(call)) in handing.statements:
                         continue
 
                     name = str(call.items[0]).lower()

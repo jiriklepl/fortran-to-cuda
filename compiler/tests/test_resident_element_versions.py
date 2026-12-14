@@ -1,0 +1,262 @@
+"""
+A call that hands an element of an array of derived type to a routine calls a
+version of the routine that takes the element's index.
+"""
+
+import json
+
+import pytest
+
+from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import require_fortran
+
+# A helper reads fields of a point; the nest hands it each point in turn.
+WALLS = """module walls
+implicit none
+type point
+  integer :: xi, yj, zk
+  real(8) :: dist
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u)
+  end do
+end subroutine
+end module
+"""
+
+# The routines of the points in a module of their own, the first handing the
+# point on to the second.
+SHAPES = """module shapes
+implicit none
+type point
+  integer :: xi, yj, zk
+  real(8) :: dist
+end type
+type(point), allocatable :: points(:)
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * sampled(p, f)
+end function
+
+pure function sampled(q, f)
+  type(point), intent(in) :: q
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: sampled
+  sampled = f(q%xi, q%yj, q%zk)
+end function
+end module
+"""
+
+# The nest that calls them, in another source.
+USER = """module user
+use shapes, only: points, weighted
+implicit none
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u)
+  end do
+end subroutine
+end module
+"""
+
+
+def _prepare(tmp_path, texts, selected):
+    sources = []
+    for name, text in texts.items():
+        sources.append(tmp_path / name)
+        sources[-1].write_text(text)
+    prepared = prepare(
+        ResidentProject(tuple(sources), Selection((selected,))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    records = [
+        {key: value for key, value in record.items() if key != "source"}
+        for record in prepared["helpers"]
+        if "handed" in record
+    ]
+    return prepared, records
+
+
+def test_a_call_that_hands_an_element_calls_a_version_that_takes_its_index(
+    tmp_path,
+):
+    prepared, records = _prepare(
+        tmp_path, {"walls.f90": WALLS}, "walls::sample"
+    )
+    assert (
+        prepared["selection"]["entries"],
+        prepared["selection"]["nests"],
+    ) == (
+        1,
+        1,
+    )
+    # The line is that of the source as the pass reads it.
+    assert [
+        {key: value for key, value in record.items() if key != "line"}
+        for record in records
+    ] == [
+        {
+            "caller": "walls::sample",
+            "callee": "walls::weighted",
+            "handed": {"p": "points"},
+            "version": "weighted_fort_1",
+        }
+    ]
+
+    # The version reads the element where the routine reads the dummy; its
+    # fields are the element fields that the entry binds.
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    version = text[
+        text.index("function weighted_fort_1") : text.index(
+            "end function", text.index("function weighted_fort_1")
+        )
+    ]
+    assert "  integer, intent(in) :: p\n" in version
+    assert (
+        "  r = points(p)%dist * f(points(p)%xi, points(p)%yj, points(p)%zk)\n"
+        in version
+    )
+    assert "    w(i) = weighted_fort_1(i, u)\n" in text
+    package = json.loads((tmp_path / "prepared/packages.json").read_text())
+    assert {
+        resource["name"]
+        for resource in package[0]["entries"][0]["region"]["resources"]
+    } >= {"points%dist", "points%xi", "points%yj", "points%zk"}
+
+
+def test_an_index_that_is_no_default_integer_variable_goes_as_one(tmp_path):
+    shifted = WALLS.replace(
+        "    w(i) = weighted(points(i), u)",
+        "    w(i) = weighted(points(size(points) + 1 - i), u)",
+    )
+    prepared, records = _prepare(
+        tmp_path, {"walls.f90": shifted}, "walls::sample"
+    )
+    assert records[0]["version"] == "weighted_fort_1"
+    assert (
+        "    w(i) = weighted_fort_1(int(size(points) + 1 - i), u)\n"
+        in (tmp_path / "prepared/sources/walls.f90").read_text()
+    )
+    assert prepared["selection"]["entries"] == 1
+
+
+def test_a_version_in_another_source_hands_the_element_on_to_a_version_of_its_own(
+    tmp_path,
+):
+    prepared, records = _prepare(
+        tmp_path, {"shapes.f90": SHAPES, "user.f90": USER}, "user::sample"
+    )
+    assert (
+        prepared["selection"]["entries"],
+        prepared["selection"]["nests"],
+    ) == (
+        1,
+        1,
+    )
+    assert sorted(
+        (record["caller"], record["callee"], record["version"])
+        for record in records
+    ) == [
+        ("shapes::weighted_fort_1", "shapes::sampled", "sampled_fort_1"),
+        ("user::sample", "shapes::weighted", "weighted_fort_1"),
+    ]
+
+    # The module of the routine declares the version PUBLIC, and the caller
+    # names it in a USE statement of its own.
+    shapes = (tmp_path / "prepared/sources/shapes.f90").read_text()
+    assert "public :: weighted_fort_1\n" in shapes
+    assert "  r = points(p)%dist * sampled_fort_1(p, f)\n" in shapes
+    assert (
+        "  sampled_fort_1 = f(points(q)%xi, points(q)%yj, points(q)%zk)\n"
+        in shapes
+    )
+    user = (tmp_path / "prepared/sources/user.f90").read_text()
+    assert "use shapes, only: weighted_fort_1\n" in user
+    assert "    w(i) = weighted_fort_1(i, u)\n" in user
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        # The routine may change the element.
+        (
+            "  type(point), intent(in) :: p\n",
+            "  type(point), intent(inout) :: p\n",
+            "p of walls::weighted is not only read",
+        ),
+        # The routine cannot name an array of the caller's own.
+        (
+            "  integer :: i\n  do i = 1, size(points)\n"
+            "    w(i) = weighted(points(i), u)\n",
+            "  integer :: i\n  type(point) :: near(2)\n"
+            "  do i = 1, size(points)\n"
+            "    w(i) = weighted(near(1 + mod(i, 2)), u)\n",
+            "near is no variable of a module",
+        ),
+        # The routine has a variable of that name of its own.
+        (
+            "  real(8) :: r\n",
+            "  real(8) :: r\n  real(8) :: points\n",
+            "walls::weighted does not see points by that name",
+        ),
+        # A routine written inside it might name the dummy as its own.
+        (
+            "  r = p%dist * f(p%xi, p%yj, p%zk)\nend function\n",
+            "  r = half(p%dist) * f(p%xi, p%yj, p%zk)\n"
+            "contains\n"
+            "  pure real(8) function half(x)\n"
+            "    real(8), intent(in) :: x\n"
+            "    half = x / 2\n"
+            "  end function\n"
+            "end function\n",
+            "walls::weighted has routines written inside it",
+        ),
+        # The name of the dummy is also the keyword of another routine's.
+        (
+            "  r = p%dist * f(p%xi, p%yj, p%zk)\nend function\n",
+            "  r = twice(p=p) * f(p%xi, p%yj, p%zk)\n"
+            "end function\n"
+            "pure real(8) function twice(p)\n"
+            "  type(point), intent(in) :: p\n"
+            "  twice = 2 * p%dist\n"
+            "end function\n",
+            "walls::weighted names the dummy as a keyword",
+        ),
+    ],
+)
+def test_a_call_whose_element_no_version_can_take_stays(
+    tmp_path, old, new, reason
+):
+    assert WALLS.count(old) == 1
+    prepared, records = _prepare(
+        tmp_path, {"walls.f90": WALLS.replace(old, new)}, "walls::sample"
+    )
+    (record,) = (
+        item for item in records if item["callee"] == "walls::weighted"
+    )
+    assert record["reason"].startswith(reason)
+    assert "version" not in record
+    assert (
+        "weighted_fort_"
+        not in (tmp_path / "prepared/sources/walls.f90").read_text()
+    )
+    assert prepared["selection"]["entries"] == 0
