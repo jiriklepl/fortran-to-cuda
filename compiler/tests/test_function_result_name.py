@@ -15,8 +15,8 @@ from fparser.two.utils import walk
 from compiler.frontend import discover_file, lower_file
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import (
+    get_result_name,
     parse_fortran,
-    read_result_name,
     require_part,
 )
 from compiler.ir import CompilationError
@@ -72,7 +72,7 @@ def test_the_header_gives_the_name_of_the_result(header: Header) -> None:
             """)
     )
     (statement,) = walk(tree, Function_Stmt)
-    assert read_result_name(statement) == header.result
+    assert get_result_name(statement) == header.result
 
 
 def write_called_function(tmp_path: Path, header: Header) -> Path:

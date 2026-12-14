@@ -19,10 +19,10 @@ from fparser.two.utils import Base
 
 from compiler.frontend.syntax import (
     find_part,
+    get_result_name,
     kind_of,
     list_children,
     parse_fortran,
-    read_result_name,
     require_part,
 )
 from compiler.resident.editing import (
@@ -242,7 +242,7 @@ def collect_escaping_names(node: Base) -> set[str]:
     names = set(list_dummy_names(node))
     heading = read_heading(node)
     if kind_of(heading) == "Function_Stmt":
-        names.add(read_result_name(heading))
+        names.add(get_result_name(heading))
     return names
 
 

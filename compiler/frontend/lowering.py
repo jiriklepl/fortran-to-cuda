@@ -32,12 +32,12 @@ from compiler.frontend.kinds import (
     is_double_literal,
 )
 from compiler.frontend.syntax import (
-    find_header_suffix,
     find_part,
+    get_header_suffix,
+    get_result_name,
     kind_of,
     list_children,
     load_parser,
-    read_result_name,
     require_part,
     walk_ancestors,
 )
@@ -1063,14 +1063,14 @@ class _Lowerer:
             return None
 
         self.check_function_suffix(statement)
-        return read_result_name(statement)
+        return get_result_name(statement)
 
     def check_subroutine_suffix(self, statement: Base) -> None:
         """
         Reject a subroutine header with a suffix, such as `bind(c)` in
         `subroutine scale(x) bind(c)`.
         """
-        if find_header_suffix(statement) is not None:
+        if get_header_suffix(statement) is not None:
             raise self.make_error(
                 "BIND and other subroutine suffixes are unsupported", statement
             )
@@ -1085,7 +1085,7 @@ class _Lowerer:
         # `bind(c)` is the whole suffix, or a part of it beside RESULT.
         if any(
             kind_of(node) == "Language_Binding_Spec"
-            for node in _walk_nodes(find_header_suffix(statement))
+            for node in _walk_nodes(get_header_suffix(statement))
         ):
             raise self.make_error(
                 "BIND function suffixes are unsupported", statement

@@ -102,12 +102,12 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_result_name,
     kind_of,
     list_children,
     parse_fortran,
     parse_fortran_once,
     read_item_span,
-    read_result_name,
     walk_ancestors,
 )
 from compiler.resident.editing import (
@@ -425,7 +425,7 @@ def _copy(
 
     if (
         kind_of(heading) == "Function_Stmt"
-        and read_result_name(heading) == original.lower()
+        and get_result_name(heading) == original.lower()
     ):
         # The result goes by the function's name: in the copy, by the copy's.
         own = compile_name_pattern(original)

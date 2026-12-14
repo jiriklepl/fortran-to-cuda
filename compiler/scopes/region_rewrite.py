@@ -26,10 +26,10 @@ from compiler.frontend.component_bindings import (
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_part,
+    get_result_name,
+    get_routine_name,
     kind_of,
     list_children,
-    read_result_name,
-    read_routine_name,
     require_part,
 )
 from compiler.ir import CompilationError
@@ -1186,8 +1186,8 @@ class Rewriter:
             else None
         )
         if statement is not None:
-            function = read_routine_name(statement)
-            if str(value).lower() == function == read_result_name(statement):
+            function = get_routine_name(statement)
+            if str(value).lower() == function == get_result_name(statement):
                 return F.Name(self.interface.helper_names[owner.qualified])
 
         binding = self.analysis._find_binding(owner.scope, value)

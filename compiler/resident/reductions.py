@@ -101,11 +101,11 @@ from fparser.two.utils import Base, NoMatchError, walk
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
+    get_result_name,
     is_inside,
     kind_of,
     list_children,
     parse_fortran_once,
-    read_result_name,
     require_part,
 )
 from compiler.resident.editing import (
@@ -325,7 +325,7 @@ def _find_declaration(name: str, scope: Base) -> _Declared | None:
         )
         if typed is None and kind_of(prefix) == "Intrinsic_Type_Spec":
             typed = prefix
-        if read_result_name(statement) == name and typed is not None:
+        if get_result_name(statement) == name and typed is not None:
             return _Declared(str(typed), "", False)
 
     for declaration in list_type_declarations(scope):

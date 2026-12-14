@@ -40,10 +40,10 @@ from compiler.frontend.source_scopes import (
 from compiler.frontend.syntax import (
     find_kind_selector,
     find_part,
+    get_result_name,
     kind_of,
     list_children,
     read_intrinsic_type_spec,
-    read_result_name,
     require_part,
 )
 from compiler.frontend.uses import (
@@ -639,7 +639,7 @@ class SourceEffects:
             ),
             None,
         )
-        result = read_result_name(stmt)
+        result = get_result_name(stmt)
         if prefix_type is None or result in scope.bindings:
             return
 

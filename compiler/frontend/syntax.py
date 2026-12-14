@@ -129,9 +129,9 @@ def require_part(node: Base, name: str) -> Base:
     return part
 
 
-def read_routine_name(statement: Base) -> str:
+def get_routine_name(statement: Base) -> str:
     """
-    Read the lower-case name of a routine from its ``Subroutine_Stmt`` or
+    Get the lower-case name of a routine from its ``Subroutine_Stmt`` or
     ``Function_Stmt``.
 
     For ``subroutine Scale(arr, val)`` it is ``scale``.
@@ -139,9 +139,9 @@ def read_routine_name(statement: Base) -> str:
     return str(statement.items[1]).lower()
 
 
-def find_header_suffix(statement: Base) -> Base | None:
+def get_header_suffix(statement: Base) -> Base | None:
     """
-    Find what follows the dummy arguments in a ``Subroutine_Stmt`` or
+    Get what follows the dummy arguments in a ``Subroutine_Stmt`` or
     ``Function_Stmt``.
 
     For ``function f(x) result(y) bind(c)`` it is ``result(y) bind(c)``, a
@@ -151,20 +151,20 @@ def find_header_suffix(statement: Base) -> Base | None:
     return statement.items[3]
 
 
-def read_result_name(statement: Base) -> str:
+def get_result_name(statement: Base) -> str:
     """
-    Read the lower-case name of a function's result from its
+    Get the lower-case name of a function's result from its
     ``Function_Stmt``.
 
     For ``function f(x) result(y)`` it is ``y``. Without a RESULT clause it is
     ``f``, also for ``function f(x) bind(c)``.
     """
-    suffix = find_header_suffix(statement)
+    suffix = get_header_suffix(statement)
 
     # Only a header with a RESULT clause has a ``Suffix``.
     if suffix is not None and kind_of(suffix) == "Suffix":
         return str(require_part(suffix, "Name")).lower()
-    return read_routine_name(statement)
+    return get_routine_name(statement)
 
 
 def read_item_span(node: Base) -> tuple[int, int]:
