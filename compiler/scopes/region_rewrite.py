@@ -29,6 +29,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     read_result_name,
+    read_routine_name,
     require_part,
 )
 from compiler.ir import CompilationError
@@ -1185,7 +1186,7 @@ class Rewriter:
             else None
         )
         if statement is not None:
-            function = str(statement.items[1]).lower()
+            function = read_routine_name(statement)
             if str(value).lower() == function == read_result_name(statement):
                 return F.Name(self.interface.helper_names[owner.qualified])
 
