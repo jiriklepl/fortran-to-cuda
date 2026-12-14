@@ -20,6 +20,7 @@ from compiler.frontend.syntax import (
     require_part,
 )
 from compiler.ir import CompilationError
+from compiler.resident.helpers import prepare_helpers
 from compiler.resident.procedures import collect_escaping_names
 from compiler.resident.reductions import lower_reductions
 from compiler.scopes.regions import extract_region
@@ -49,6 +50,11 @@ HEADERS = (
 
 each_header = pytest.mark.parametrize(
     "header", HEADERS, ids=lambda header: header.suffix or "no suffix"
+)
+each_bind = pytest.mark.parametrize(
+    "header",
+    [header for header in HEADERS if "bind" in header.suffix],
+    ids=lambda header: header.suffix,
 )
 each_bind_alone = pytest.mark.parametrize(
     "header", BIND_ALONE, ids=lambda header: header.suffix
@@ -98,13 +104,6 @@ def write_called_function(tmp_path: Path, header: Header) -> Path:
             """)
     )
     return path
-
-
-each_bind = pytest.mark.parametrize(
-    "header",
-    [header for header in HEADERS if "bind" in header.suffix],
-    ids=lambda header: header.suffix,
-)
 
 
 @each_bind
@@ -281,3 +280,40 @@ def test_a_sum_into_the_result_is_rewritten_as_without_bind(
     assert text == expected.replace(
         "real(8) function f() \n", f"real(8) function f() {header.suffix}\n"
     )
+
+
+@each_header
+def test_the_version_of_a_helper_assigns_to_its_own_result(
+    header: Header,
+) -> None:
+    source = dedent(f"""\
+        module example
+        character(*), parameter :: label = 'x'
+        contains
+        subroutine fill(a)
+        real(8), intent(inout) :: a(:)
+        integer :: k
+        do k = 1, size(a)
+        a(k) = f(a(k))
+        end do
+        end subroutine
+        pure real(8) function f(x, factor) {header.suffix}
+        real(8), intent(in) :: x
+        real(8), intent(in), optional :: factor
+        {header.result} = x
+        if (present(factor)) {header.result} = factor * x
+        end function
+        end module
+        """)
+    text, (record,) = prepare_helpers(source, ["example::fill"])
+    assert record["version"] == "f_fort_1"
+
+    # A result with a name of its own keeps it.
+    result = "f_fort_1" if header.result == "f" else header.result
+    version = dedent(f"""\
+        pure real(8) function f_fort_1(x) {header.suffix}
+        real(8), intent(in) :: x
+        {result} = x
+        end function
+        """)
+    assert version in text
