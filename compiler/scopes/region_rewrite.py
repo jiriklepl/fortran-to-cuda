@@ -1174,20 +1174,19 @@ class Rewriter:
         ``fort_region_constant_0``, or the capture that the entry is given for
         it. A default INTEGER constant that is neither becomes its value, and
         so does a kind of an intrinsic module, such as ``real32``. The name of
-        a helper function, which stands for its result, becomes the name of
-        the helper's copy.
+        a helper function without a RESULT clause, which stands for its
+        result, becomes the name of the helper's copy.
         """
-        # In a helper function without a RESULT clause, its name stands for its
-        # result, which takes the helper's new name; in the region's own
-        # function it is the result variable, a scalar like any other.
+        # In the region's own function, its name is the result variable, a
+        # scalar like any other.
         statement = (
             find_part(owner.scope.node, "Function_Stmt")
             if owner is not self.routine
             else None
         )
         if statement is not None:
-            name = str(statement.items[1]).lower()
-            if str(value).lower() == name == read_result_name(statement):
+            function = str(statement.items[1]).lower()
+            if str(value).lower() == function == read_result_name(statement):
                 return F.Name(self.interface.helper_names[owner.qualified])
 
         binding = self.analysis._find_binding(owner.scope, value)

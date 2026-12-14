@@ -33,7 +33,7 @@ class Header(NamedTuple):
     result: str
 
 
-# The headers that give the result the name of the function.
+# The headers with `bind(c)` and no RESULT clause.
 BIND_ALONE = (
     Header("bind(c)", "f"),
     Header("bind(c, name='x')", "f"),
@@ -51,11 +51,13 @@ HEADERS = (
 each_header = pytest.mark.parametrize(
     "header", HEADERS, ids=lambda header: header.suffix or "no suffix"
 )
+
 each_bind = pytest.mark.parametrize(
     "header",
     [header for header in HEADERS if "bind" in header.suffix],
     ids=lambda header: header.suffix,
 )
+
 each_bind_alone = pytest.mark.parametrize(
     "header", BIND_ALONE, ids=lambda header: header.suffix
 )
@@ -115,7 +117,7 @@ def test_lowering_rejects_a_helper_with_bind(
         lower_file(path, "entry")
     assert failure.value.message == "BIND function suffixes are unsupported"
 
-    # The line of the header of `f`, and the calls that lead there.
+    # The line of the header of `f`, and the inlined-through chain.
     assert failure.value.location.line == 16
     assert failure.value.location.call_stack == (
         f"entry at {path}:6 -> middle",
