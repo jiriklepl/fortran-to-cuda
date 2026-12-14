@@ -129,6 +129,22 @@ def require_part(node: Base, name: str) -> Base:
     return part
 
 
+def read_result_name(statement: Base) -> str:
+    """
+    Read the lower-case name of a function's result from its
+    ``Function_Stmt``.
+
+    For ``function f(x) result(y)`` it is ``y``. Without a RESULT clause it is
+    ``f``, also for ``function f(x) bind(c)``.
+    """
+    _, name, _, suffix = statement.items
+
+    # Only a header with a RESULT clause has a ``Suffix``: ``bind(c)`` alone is
+    # a ``Language_Binding_Spec``.
+    result = suffix.items[0] if kind_of(suffix) == "Suffix" else name
+    return str(result).lower()
+
+
 def read_item_span(node: Base) -> tuple[int, int]:
     """
     Read the first and last source line of a statement or comment.

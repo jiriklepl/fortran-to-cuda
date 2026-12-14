@@ -36,6 +36,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     load_parser,
+    read_result_name,
     require_part,
     walk_ancestors,
 )
@@ -1055,10 +1056,9 @@ class _Lowerer:
         For a subroutine, which has no result: None.
 
         Any suffix of a subroutine is rejected, and so is a BIND suffix of a
-        function, such as `bind(c)` in `function twice(x) result(y) bind(c)`.
-        A function with `bind(c)` and no RESULT crashes instead.
+        function, such as `bind(c)` in `function twice(x) bind(c)`.
         """
-        _, name, _, suffix = statement.items
+        suffix = statement.items[3]
         if kind_of(statement) != "Function_Stmt":
             if suffix is not None:
                 raise self.make_error(
@@ -1067,14 +1067,16 @@ class _Lowerer:
                 )
             return None
 
-        if suffix is not None and suffix.items[1] is not None:
+        # `bind(c)` is the whole suffix, or a part of it beside RESULT.
+        if any(
+            kind_of(node) == "Language_Binding_Spec"
+            for node in _walk_nodes(suffix)
+        ):
             raise self.make_error(
                 "BIND function suffixes are unsupported", statement
             )
 
-        if suffix is not None and suffix.items[0]:
-            return str(suffix.items[0]).lower()
-        return str(name).lower()
+        return read_result_name(statement)
 
     def read_prefix(self, statement: Base) -> _RoutinePrefix:
         """
