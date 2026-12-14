@@ -150,12 +150,19 @@ def test_no_promise_without_the_directive_or_with_a_construct_that_orders_iterat
         ),
         "solid::fill",
     )
-    assert result["selection"]["entries"] == 0
-    (reason,) = list_reasons(result)
-    assert (
-        "RAW possible loop-carried conflict involving temperature; conservative dependence model"
-        in reason
-    )
+    # No promise is taken. The nest reads the free neighbours through the index
+    # values the cells give, which the call checks: no read may name a cell
+    # that another iteration writes.
+    assert result["selection"]["entries"] == 1
+    assert list_reasons(result) == []
+    (plan,) = read_plans(result)
+    assert "promised by the OpenMP directive" not in plan
+    package = json.loads((tmp_path / "prepared/packages.json").read_text())
+    (entry,) = package[0]["entries"]
+    assert {
+        requirement.get("read", False)
+        for requirement in entry["region"]["injective"]
+    } == {False, True}
 
 
 SHIFT = """module shift

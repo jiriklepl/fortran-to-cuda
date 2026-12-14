@@ -20,6 +20,7 @@ from compiler.frontend.syntax import (
     list_children,
     walk_ancestors,
 )
+from compiler.scopes.regions import list_do_line_comments
 from compiler.scopes.resident_records import IndexRequirement
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
@@ -28,7 +29,7 @@ from compiler.scopes.resident_syntax import (
     write_text_of,
 )
 from compiler.scopes.resident_uses import collect_structure_fields
-from compiler.scopes.segments import list_loop_body
+from compiler.scopes.segments import INDEPENDENT_MARKER, list_loop_body
 
 
 class _Accesses(TypedDict):
@@ -63,12 +64,17 @@ def list_indirect_writes(
     caller makes: each requirement names the array, the DO statements around
     one subscript tuple and its subscripts, all in original source text.
 
-    The caller checks all requirements of an array together: no two tuples,
-    in any iterations of any of the nests, may address the same element. Then
-    the nests are also independent of each other. An array gets requirements
-    only when every nest that writes it is checkable: it is written through
-    each of its subscript tuples, all of which go through index values, with
-    no scalar the nest itself computes.
+    The caller checks all requirements of an array together: no two tuples
+    that write it, in any iterations of any of the nests, may address the
+    same element. Then the nests are also independent of each other. A tuple
+    that a nest only reads the array through is a requirement too, marked
+    ``read``: it may address no element that another iteration writes, as in
+    ``v(points(i)%xi) = v(points(i)%left)``. An array gets requirements only
+    when every nest that writes it is checkable: each of its subscript
+    tuples goes through index values, with no scalar the nest itself
+    computes. Where the nest's OpenMP directive promised its iterations
+    independent, the promise decides: an array that the nest also only reads
+    through a tuple gets no requirement, which the check could refuse.
 
     Where every reference to the array stands under conditions on the fields
     of the element that the loop is at, as in a loop over points of which
@@ -79,6 +85,10 @@ def list_indirect_writes(
     found: dict[str, list[IndexRequirement]] = {}
     refused: set[str] = set()
     for loop in loops:
+        promised = (
+            INDEPENDENT_MARKER.search(" ".join(list_do_line_comments(loop)))
+            is not None
+        )
         computed = {
             str(statement.items[0]).lower()
             for statement in walk(loop, Assignment_Stmt)
@@ -135,8 +145,8 @@ def list_indirect_writes(
                 continue
 
             uses_computed = False
-            by_tuple: list[tuple[Base, dict[str, str]]] = []
-            for reference in item["tuples"].values():
+            by_tuple: list[tuple[str, Base, dict[str, str]]] = []
+            for key, reference in item["tuples"].items():
                 subscripts = list_children(reference.items[1])
                 indexed: dict[str, str] = {}
                 named = {
@@ -182,10 +192,10 @@ def list_indirect_writes(
                         ):
                             indexed[index.root] = index.name
 
-                by_tuple.append((reference, indexed))
+                by_tuple.append((key, reference, indexed))
 
             if (
-                not any(indexed for _, indexed in by_tuple)
+                not any(indexed for _, _, indexed in by_tuple)
                 and not uses_computed
             ):
                 # Subscripts of loop variables only: the ordinary dependence
@@ -194,18 +204,17 @@ def list_indirect_writes(
 
             if (
                 uses_computed
-                or not all(indexed for _, indexed in by_tuple)
-                or set(item["tuples"]) != item["written"]
+                or not all(indexed for _, _, indexed in by_tuple)
+                or promised
+                and set(item["tuples"]) != item["written"]
             ):
-                # A tuple that is only read names elements the check says
-                # nothing about.
                 refused.add(root)
                 continue
 
             where, fields = _write_where_condition(
                 analysis, routine, item["references"], loop
             )
-            for reference, indexed in by_tuple:
+            for key, reference, indexed in by_tuple:
                 enclosing = [
                     read_do_statement(node)
                     for node in chain((reference,), walk_ancestors(reference))
@@ -246,6 +255,7 @@ def list_indirect_writes(
                         if name.lower() not in forwarded
                     ],
                     **({"where": where} if where else {}),
+                    **({"read": True} if key not in item["written"] else {}),
                 }
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
