@@ -6,6 +6,8 @@ element reads gathered copies of them.
 import pytest
 
 from compiler.resident.list_gathers import gather_lists
+from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import require_fortran
 
 # Each point interpolates from the points of its own list.
 WALLS = """module walls
@@ -34,6 +36,46 @@ subroutine interpolate()
 end subroutine
 end module
 """
+
+
+def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
+    tmp_path,
+):
+    source = tmp_path / "walls.f90"
+    source.write_text(WALLS)
+    prepared = prepare(
+        ResidentProject((source,), Selection(("walls::interpolate",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert (
+        prepared["selection"]["entries"],
+        prepared["selection"]["nests"],
+    ) == (1, 1)
+    # The line is that of the source as the pass reads it.
+    assert [
+        {
+            key: value
+            for key, value in record.items()
+            if key not in {"source", "line"}
+        }
+        for record in prepared["gathered_lists"]
+    ] == [{"procedure": "walls::interpolate", "lists": ["points%ip"]}]
+
+    # The nest reads the copies, which the procedure allocates and the routines
+    # written inside it count and fill right before.
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert (
+        "      s = s + fort_gath1_1_coef(fort_gath1_1_start(i) + (j)) * "
+        "u(fort_gath1_1_xi(fort_gath1_1_start(i) + (j)))\n"
+    ) in text
+    assert text.index("call fort_gath1_count(fort_gath1_1_n)") < text.index(
+        "allocate(fort_gath1_1_coef(max(fort_gath1_1_n, 1)))"
+    )
+    assert text.index("call fort_gath1()") < text.index(
+        "do i = 1, size(points)"
+    )
+    assert "fort_gath1_1_coef(n) = points(e)%ip(k)%coef" in text
 
 
 @pytest.mark.parametrize(

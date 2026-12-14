@@ -34,6 +34,7 @@ from compiler.resident.directives import expand_directives, find_stay_holders
 from compiler.resident.files import make_distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.inlining import InlineRecord, inline_calls
+from compiler.resident.list_gathers import gather_lists
 from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import (
     Selected,
@@ -174,6 +175,7 @@ class PreparedProject(TypedDict):
     element_accumulators: list[dict[str, Any]]
     private_arrays: list[dict[str, Any]]
     constant_arrays: list[dict[str, Any]]
+    gathered_lists: list[dict[str, Any]]
     strips: list[dict[str, Any]]
     automatic: list[dict[str, Any]]
     followed: list[str]
@@ -1055,6 +1057,7 @@ class PassRecords:
     private_arrays: list[dict[str, Any]]
     strips: list[dict[str, Any]]
     helpers: list[dict[str, Any]]
+    gathered_lists: list[dict[str, Any]]
     constant_arrays: list[dict[str, Any]]
     section_operations: list[dict[str, Any]]
     array_statements: list[dict[str, Any]]
@@ -1168,6 +1171,14 @@ def rewrite_sources(
     )
     selected = selection.selected
 
+    # A nest that goes from element to element of an array reads gathered
+    # copies of the lists the elements hold.
+    gathered_lists = sources.rewrite_each(
+        lambda original, text: gather_lists(
+            text, selected, sources.list_others(original)
+        )
+    )
+
     # An array that every assignment gives one constant is read as the constant:
     # a version without an optional argument is left with such an array where
     # the argument would have refined a default.
@@ -1252,6 +1263,7 @@ def rewrite_sources(
         private_arrays,
         strips,
         helpers,
+        gathered_lists,
         constant_arrays,
         section_operations,
         array_statements,
@@ -1325,6 +1337,10 @@ def prepare(
       ``compiler.resident.private_arrays``), ``forwarded`` to where it is read
       (see ``compiler.resident.cache_forms``) or with the ``reason`` it stays as
       it is;
+    - ``gathered_lists``: the nests that read the lists of the elements of an
+      array where they choose the element, each with the ``lists`` it reads
+      gathered copies of or with the ``reason`` it reads them as they are
+      (see ``compiler.resident.list_gathers``);
     - ``constant_arrays``: the arrays that every assignment gives one constant,
       each read as that ``constant`` or with the ``reason`` it stays (see
       ``compiler.resident.constant_arrays``);
@@ -1468,6 +1484,7 @@ def prepare(
         ),
         "private_arrays": _make_report_records(passes.private_arrays, ()),
         "constant_arrays": _make_report_records(passes.constant_arrays, ()),
+        "gathered_lists": _make_report_records(passes.gathered_lists, ()),
         "strips": _make_report_records(passes.strips, ()),
         "automatic": _make_report_records(passes.automatic, ()),
         "followed": followed,
