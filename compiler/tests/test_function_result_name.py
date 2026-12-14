@@ -9,7 +9,7 @@ from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
-from fparser.two.Fortran2003 import Function_Stmt
+from fparser.two.Fortran2003 import Function_Stmt, Function_Subprogram
 from fparser.two.utils import walk
 
 from compiler.frontend import discover_file, lower_file
@@ -20,6 +20,8 @@ from compiler.frontend.syntax import (
     require_part,
 )
 from compiler.ir import CompilationError
+from compiler.resident.procedures import collect_escaping_names
+from compiler.resident.reductions import lower_reductions
 from compiler.scopes.regions import extract_region
 
 
@@ -226,3 +228,56 @@ def test_the_copy_of_a_helper_assigns_to_its_own_result(
     result = "fort_helper_0" if header.result == "f" else header.result
     copy = source[source.index("FUNCTION fort_helper_0") :]
     assert f"\n{result} = i\n" in copy
+
+
+@each_header
+def test_the_result_leaves_the_function_by_its_own_name(header: Header) -> None:
+    tree = parse_fortran(
+        dedent(f"""\
+            real(8) function f(i) {header.suffix}
+                integer, intent(in) :: i
+                {header.result} = i
+            end function
+            """)
+    )
+    (function,) = walk(tree, Function_Subprogram)
+    assert collect_escaping_names(function) == {"i", header.result}
+
+
+def write_sum(header: Header) -> str:
+    """
+    Write a module `example` whose function `f` sums an array in a loop.
+
+    The directive above the loop allows any order of the sum.
+    """
+    return dedent(f"""\
+        module example
+            character(*), parameter :: label = 'x'
+            real(8), allocatable :: mass(:)
+        contains
+            real(8) function f() {header.suffix}
+                integer :: q
+                {header.result} = 0
+                !$fort reduction(+: {header.result})
+                do q = 1, size(mass)
+                    {header.result} = {header.result} + mass(q)
+                end do
+            end function
+        end module
+        """)
+
+
+@each_bind_alone
+def test_a_sum_into_the_result_is_rewritten_as_without_bind(
+    header: Header,
+) -> None:
+    expected, (expected_record,) = lower_reductions(
+        write_sum(Header("", "f")), ["example::f"]
+    )
+    assert expected_record["variables"] == ["f"]
+
+    text, (record,) = lower_reductions(write_sum(header), ["example::f"])
+    assert record == expected_record
+    assert text == expected.replace(
+        "real(8) function f() \n", f"real(8) function f() {header.suffix}\n"
+    )

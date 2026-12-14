@@ -105,6 +105,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     parse_fortran_once,
+    read_result_name,
     require_part,
 )
 from compiler.resident.editing import (
@@ -313,11 +314,6 @@ def _find_declaration(name: str, scope: Base) -> _Declared | None:
     """
     statement = find_part(scope, "Function_Stmt")
     if statement is not None:
-        result = str(
-            statement.items[3].items[0]
-            if statement.items[3] is not None
-            else statement.items[1]
-        ).lower()
         prefix = statement.items[0]
         typed = next(
             (
@@ -329,7 +325,7 @@ def _find_declaration(name: str, scope: Base) -> _Declared | None:
         )
         if typed is None and kind_of(prefix) == "Intrinsic_Type_Spec":
             typed = prefix
-        if result == name and typed is not None:
+        if read_result_name(statement) == name and typed is not None:
             return _Declared(str(typed), "", False)
 
     for declaration in list_type_declarations(scope):

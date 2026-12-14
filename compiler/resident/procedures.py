@@ -22,6 +22,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     parse_fortran,
+    read_result_name,
     require_part,
 )
 from compiler.resident.editing import (
@@ -241,11 +242,7 @@ def collect_escaping_names(node: Base) -> set[str]:
     names = set(list_dummy_names(node))
     heading = read_heading(node)
     if kind_of(heading) == "Function_Stmt":
-        result = str(heading.items[1]).lower()
-        for item in getattr(heading.items[3], "items", None) or ():
-            if item is not None and kind_of(item) == "Name":
-                result = str(item).lower()
-        names.add(result)
+        names.add(read_result_name(heading))
     return names
 
 
