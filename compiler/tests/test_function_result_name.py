@@ -191,3 +191,38 @@ def test_a_region_that_sets_the_result_is_rejected(
         CompilationError, match="loop-written scalar is live after the region"
     ):
         extract_region(analysis, function, (loop,))
+
+
+@each_header
+def test_the_copy_of_a_helper_assigns_to_its_own_result(
+    tmp_path: Path, header: Header
+) -> None:
+    path = tmp_path / "example.f90"
+    path.write_text(
+        dedent(f"""\
+            module example
+            character(*), parameter :: label = 'x'
+            contains
+            subroutine fill(a)
+                real(8), intent(inout) :: a(:)
+                integer :: k
+                do k = 1, size(a)
+                    a(k) = f(k)
+                end do
+            end subroutine
+            pure real(8) function f(i) {header.suffix}
+                integer, intent(in) :: i
+                {header.result} = i
+            end function
+            end module
+            """)
+    )
+    analysis = SourceEffects([path])
+    routine = analysis.routines["example::fill"]
+    loop = require_part(routine.execution, "Block_Nonlabel_Do_Construct")
+    source = extract_region(analysis, routine, (loop,)).source
+
+    # A result with a name of its own keeps it.
+    result = "fort_helper_0" if header.result == "f" else header.result
+    copy = source[source.index("FUNCTION fort_helper_0") :]
+    assert f"\n{result} = i\n" in copy
