@@ -259,11 +259,12 @@ def list_indirect_writes(
                 analysis, routine, item["references"], loop
             )
             for text, references, indexed in by_tuple:
-                reach, reach_fields = where, fields
-                if text not in item["written"]:
-                    reach, reach_fields = _write_where_condition(
-                        analysis, routine, references, loop
-                    )
+                read_only = text not in item["written"]
+                tuple_where, tuple_fields = (
+                    _write_where_condition(analysis, routine, references, loop)
+                    if read_only
+                    else (where, fields)
+                )
 
                 reference = references[0]
                 enclosing = [
@@ -310,20 +311,14 @@ def list_indirect_writes(
                         _substitute_forwarded(write_text_of(part), forwarded)
                         for part in subscripts
                     ],
-                    "index_resources": sorted(
-                        {*indexed, *reach_fields} if reach else indexed
-                    ),
+                    "index_resources": sorted({*indexed, *tuple_fields}),
                     "values": [
                         name
                         for name in scalars
                         if name.lower() not in forwarded
                     ],
-                    **({"where": reach} if reach else {}),
-                    **(
-                        {"read_only": True}
-                        if text not in item["written"]
-                        else {}
-                    ),
+                    **({"where": tuple_where} if tuple_where else {}),
+                    **({"read_only": True} if read_only else {}),
                 }
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
