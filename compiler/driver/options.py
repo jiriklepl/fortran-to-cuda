@@ -44,6 +44,10 @@ class CompilerOptions:
     # address a different element in every iteration of each nest that uses it.
     injective_arrays: tuple[str, ...] = ()
 
+    # Arrays of ``injective_arrays`` whose other subscript tuples the caller
+    # checks too, to read no element that another iteration writes.
+    checked_reads: tuple[str, ...] = ()
+
     # Loops whose iterations the source promises independent: the dependence
     # proof takes the promise for the conflicts its model cannot decide (see
     # ``analysis.dependence.prove_region``).
@@ -61,7 +65,7 @@ class CompilerOptions:
 
         if any(
             not isinstance(name, str) or not name
-            for name in self.injective_arrays
+            for name in (*self.injective_arrays, *self.checked_reads)
         ):
             raise CompilationError(
                 "injective arrays are named by their entry arguments"

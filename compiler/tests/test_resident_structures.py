@@ -322,18 +322,26 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
         for region in report["scoped"]["region_execution"]
     )
 
-    # The assumption covers a tuple that the array is only read through, as
-    # well: the check finds that it names no element another iteration writes.
+    # It covers a tuple that the array is only read through where the caller
+    # checks the reads too: none names an element another iteration writes.
     shifted = by_procedure["shifted"]
-    with pytest.raises(CompilationError, match="Cannot parallelize"):
-        compile_resident_entry(
-            shifted["input_path"], shifted["entry"], tmp_path / "unshifted"
-        )
+    for directory, checked in (
+        ("shifted-unchecked", {}),
+        ("shifted-writes", {"injective": ["a"]}),
+    ):
+        with pytest.raises(CompilationError, match="Cannot parallelize"):
+            compile_resident_entry(
+                shifted["input_path"],
+                shifted["entry"],
+                tmp_path / directory,
+                **checked,
+            )
     report = compile_resident_entry(
         shifted["input_path"],
         shifted["entry"],
         tmp_path / "shifted",
         injective=["a"],
+        checked_reads=["a"],
     )
     assert all(
         region["gpu_available"]

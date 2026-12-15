@@ -85,6 +85,9 @@ def list_indirect_writes(
     A tuple that a nest only reads the array through is a requirement too,
     marked ``read``: it may address no element that another iteration writes, as
     in ``v(points(i)%xi) = v(points(i)%left)``.
+    A nest that reads the array through index values without writing it gets
+    no requirement, so not all reads of the array are checked: an array that
+    would need requirements of reads is then refused.
     An array gets requirements only when every nest that writes it is checkable:
     each of its subscript tuples goes through index values, with no scalar the
     nest itself computes.
@@ -100,6 +103,9 @@ def list_indirect_writes(
     """
     found: dict[str, list[IndexRequirement]] = {}
     refused: set[str] = set()
+
+    # The arrays that a nest reads through index values without writing them.
+    unchecked: set[str] = set()
     for loop in loops:
         promised = (
             INDEPENDENT_MARKER.search(" ".join(list_do_line_comments(loop)))
@@ -157,9 +163,6 @@ def list_indirect_writes(
                 )
 
         for root, item in accesses.items():
-            if not item["written"]:
-                continue
-
             uses_computed = False
             by_tuple: list[_IndexedTuple] = []
             for text, reference in item["tuples"].items():
@@ -216,6 +219,10 @@ def list_indirect_writes(
             ):
                 # Subscripts of loop variables only: the ordinary dependence
                 # proof decides.
+                continue
+
+            if not item["written"]:
+                unchecked.add(root)
                 continue
 
             if (
@@ -275,6 +282,12 @@ def list_indirect_writes(
                 }
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
+
+    refused |= {
+        root
+        for root in unchecked
+        if any(requirement.get("read") for requirement in found.get(root, ()))
+    }
     return [
         requirement
         for root, requirements in sorted(found.items())

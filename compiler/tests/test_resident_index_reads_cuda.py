@@ -6,13 +6,20 @@ no read meets the write of another iteration and on the host where one does.
 
 import os
 import subprocess
+from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_cuda_toolchain
-from compiler.tests.test_resident_index_reads import FILL
+from compiler.tests.test_resident_index_reads import (
+    FILL,
+    PASSES,
+    READ_PASS,
+    WRITE_PASS,
+)
 
 pytestmark = pytest.mark.cuda
 
@@ -41,22 +48,59 @@ end program
 """
 
 
-def test_reads_beside_index_writes_are_the_native_ones(tmp_path):
+# The first nest writes each cell, the second reads the next one: joined, the
+# read of one iteration would race the write of another.
+PASSING = """program passing
+use passes
+implicit none
+integer :: i, n
+n = 4000000
+allocate(cell(n), a(n + 1), b(n), v(n))
+do i = 1, n
+  cell(i) = i
+  v(i) = i
+end do
+a = 0
+b = 0
+!$fort enter
+call twopass()
+!$fort leave
+print '(a, f24.1)', 'sum of b: ', sum(b)
+!$fort close
+end program
+"""
+
+
+class Run(NamedTuple):
+    """What a program printed, and the trace of its runtime."""
+
+    output: str
+    trace: list[str]
+
+
+def build_program(tmp_path, module_text, program_text, procedure):
+    """
+    Build the program, with the module's procedure as an entry, and its native
+    twin.
+
+    Returns the paths of the binaries by name: the program's own name, and that
+    name with ``-native``.
+    """
     nvcc, host, fortran, architecture = require_cuda_toolchain()
-    module, program = tmp_path / "walls.f90", tmp_path / "filling.f90"
-    module.write_text(FILL)
-    program.write_text(MAIN)
+    module, program = tmp_path / "module.f90", tmp_path / "program.f90"
+    module.write_text(module_text)
+    program.write_text(program_text)
     prepared = prepare(
-        ResidentProject((module, program), Selection(("walls::fill",))),
+        ResidentProject((module, program), Selection((procedure,))),
         tmp_path / "prepared",
         fortran=fortran,
     )
     assert not prepared["selection"]["rejected"]
-    binaries = build(
+    return build(
         prepared,
         tmp_path / "built",
-        name="filling",
-        programs={"filling": program},
+        name="program",
+        programs={"program": program},
         fortran=fortran,
         cxx=host,
         nvcc=nvcc,
@@ -64,36 +108,63 @@ def test_reads_beside_index_writes_are_the_native_ones(tmp_path):
         jobs=min(8, os.cpu_count() or 2),
     )
 
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr.splitlines()
 
-    values, trace = run("filling", FORT_RUNTIME_TRACE="1")
-    assert values == run("filling-native")[0]
-    assert len(values.splitlines()) == 2
+def run_program(binary: Path, **variables) -> Run:
+    """Run a binary in its own directory, with the variables set."""
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("FORT_")
+    }
+    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables)
+    result = subprocess.run(
+        [str(binary)],
+        cwd=binary.parent,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-4000:]
+    return Run(result.stdout, result.stderr.splitlines())
 
-    # The first call runs on the device; the second, whose point 3 reads the
-    # cell that point 2 writes, on the host.
-    launches = [
+
+def list_launches(trace: list[str]) -> list[str]:
+    """List the lines of a trace that launch a kernel."""
+    return [
         line
         for line in trace
         if line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
     ]
-    assert len(launches) == 1, "\n".join(trace[-40:])
+
+
+def test_reads_beside_index_writes_are_the_native_ones(tmp_path):
+    binaries = build_program(tmp_path, FILL, MAIN, "walls::fill")
+    device = run_program(binaries["program"], FORT_RUNTIME_TRACE="1")
+    native = run_program(binaries["program-native"])
+    assert device.output == native.output
+    assert len(device.output.splitlines()) == 2
+
+    # The first call runs on the device; the second, whose point 3 reads the
+    # cell that point 2 writes, on the host.
+    launches = list_launches(device.trace)
+    assert len(launches) == 1, "\n".join(device.trace[-40:])
+
+
+def test_a_nest_that_only_reads_the_array_runs_after_the_one_that_writes_it(
+    tmp_path,
+):
+    binaries = build_program(
+        tmp_path,
+        PASSES.format(nests=WRITE_PASS + READ_PASS),
+        PASSING,
+        "passes::twopass",
+    )
+    device = run_program(binaries["program"], FORT_RUNTIME_TRACE="1")
+    native = run_program(binaries["program-native"])
+    assert device.output == native.output
+
+    # Each nest runs on the device, in a launch of its own.
+    launches = list_launches(device.trace)
+    assert len(launches) == 2, "\n".join(device.trace[-40:])

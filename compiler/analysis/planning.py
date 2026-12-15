@@ -72,6 +72,7 @@ class ProofCache:
         later: Block,
         *,
         injective: AbstractSet[str] = frozenset(),
+        checked_reads: AbstractSet[str] = frozenset(),
         promises: Mapping[int, IndependentLoop] = NO_PROMISES,
     ) -> ParallelRegion:
         """
@@ -92,6 +93,7 @@ class ProofCache:
             frozenset(defined),
             live,
             frozenset(injective),
+            frozenset(checked_reads),
             frozenset(promises.values()),
         )
         known = self._proofs.get(key)
@@ -107,6 +109,7 @@ class ProofCache:
                     defined,
                     later,
                     injective=injective,
+                    checked_reads=checked_reads,
                     promises=promises,
                 )
             except ParallelizationError as error:
@@ -177,6 +180,7 @@ def _plan(
 
     proofs = proofs or ProofCache()
     injective = frozenset(name.lower() for name in options.injective_arrays)
+    checked_reads = frozenset(name.lower() for name in options.checked_reads)
     promises = {loop.first: loop for loop in options.independent_loops}
     environment = {
         symbol: Affine.make_variable(name_value(symbol))
@@ -284,6 +288,7 @@ def _plan(
                         defined,
                         later,
                         injective=injective,
+                        checked_reads=checked_reads,
                         promises=promises,
                     )
                 except ParallelizationError:
@@ -338,7 +343,12 @@ def _plan(
         allows no split or one of the loops is no region.
         """
         loops = distribute_loop(
-            loop, environment, defined, later, injective=injective
+            loop,
+            environment,
+            defined,
+            later,
+            injective=injective,
+            checked_reads=checked_reads,
         )
         if loops is None:
             return None

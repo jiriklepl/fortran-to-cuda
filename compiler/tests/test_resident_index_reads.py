@@ -5,6 +5,9 @@ iteration.
 """
 
 import json
+from pathlib import Path
+
+import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_fortran
@@ -92,3 +95,120 @@ def test_a_tuple_read_in_a_helper_stays_unchecked(tmp_path):
         fortran=require_fortran(),
     )
     assert prepared["selection"]["entries"] == 0
+
+
+# One nest writes the array through index values; the other only reads it,
+# through others.
+WRITE_PASS = """\
+  do i = 1, size(cell)
+    a(cell(i)) = v(i)
+  end do
+"""
+READ_PASS = """\
+  do i = 1, size(cell)
+    b(i) = a(cell(i) + 1)
+  end do
+"""
+PASSES = """module passes
+implicit none
+integer, allocatable :: cell(:)
+real(8), allocatable :: a(:), b(:), v(:)
+contains
+subroutine twopass()
+  integer :: i
+{nests}end subroutine
+end module
+"""
+
+
+def prepare_source(tmp_path, source, procedure):
+    path = tmp_path / "work.f90"
+    path.write_text(source)
+    return prepare(
+        ResidentProject((path,), Selection((procedure,))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+
+
+def read_reports(prepared):
+    return [
+        json.loads((Path(entry) / "compiler-report.json").read_text())
+        for entry in prepared["entries"]
+    ]
+
+
+@pytest.mark.parametrize(
+    "nests",
+    [WRITE_PASS + READ_PASS, READ_PASS + WRITE_PASS],
+    ids=["read after", "read before"],
+)
+def test_a_nest_that_only_reads_the_array_is_not_joined_to_one_that_writes_it(
+    tmp_path, nests
+):
+    prepared = prepare_source(
+        tmp_path, PASSES.format(nests=nests), "passes::twopass"
+    )
+    assert prepared["selection"]["entries"] == 1
+
+    # A nest that does not write the array has no requirement: the check covers
+    # only the tuple that writes.
+    package = json.loads((tmp_path / "prepared/packages.json").read_text())
+    (entry,) = package[0]["entries"]
+    assert [
+        requirement["indices"] for requirement in entry["region"]["injective"]
+    ] == [["cell(i)"]]
+
+    # Joined, the read would meet the writes of other iterations, which nothing
+    # checked: the nests stay two regions.
+    (report,) = read_reports(prepared)
+    assert len(report["scoped"]["region_execution"]) == 2
+
+
+# The first nest reads beside its writes; the second only reads, through other
+# index values.
+FILL_AND_READ = """module walls
+implicit none
+type point
+  integer :: xi, left, right
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:), w(:)
+contains
+subroutine fill()
+  integer :: i
+  do i = 1, size(points)
+    v(points(i)%xi) = v(points(i)%left)
+  end do
+  do i = 1, size(points)
+    w(i) = v(points(i)%right)
+  end do
+end subroutine
+end module
+"""
+
+
+def test_nests_whose_reads_are_not_all_checked_are_entries_of_their_own(
+    tmp_path,
+):
+    # A check of the first nest's reads would leave out the second's: each nest
+    # is an entry, and only the first one's reads are checked.
+    prepared = prepare_source(tmp_path, FILL_AND_READ, "walls::fill")
+    package = json.loads((tmp_path / "prepared/packages.json").read_text())
+    assert [
+        (
+            len(entry["region"]["source_loop_spans"]),
+            [
+                (requirement["indices"], requirement.get("read", False))
+                for requirement in entry["region"]["injective"]
+            ],
+        )
+        for entry in package[0]["entries"]
+    ] == [
+        (1, [(["points(i) % xi"], False), (["points(i) % left"], True)]),
+        (1, []),
+    ]
+    assert all(
+        len(report["scoped"]["region_execution"]) == 1
+        for report in read_reports(prepared)
+    )

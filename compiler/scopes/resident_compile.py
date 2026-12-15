@@ -49,6 +49,7 @@ def compile_resident_entry(
     *,
     host_threads: int = HOST_THREADS,
     injective: tuple[str, ...] = (),
+    checked_reads: tuple[str, ...] = (),
     independent: tuple[IndependentLoop, ...] = (),
 ) -> dict[str, Any]:
     """
@@ -58,8 +59,10 @@ def compile_resident_entry(
     include and ``compiler-report.json``; the scoped runtime they include as
     well is the one the application builds once (``compiler.runtime``).
     Returns the report; its ``scoped`` member is what a caller needs to bind
-    arguments and call the entry. ``independent`` are the loops whose OpenMP
-    directive promised their iterations independent.
+    arguments and call the entry. ``injective`` and ``checked_reads`` are the
+    arrays whose subscript tuples the caller checks, as ``CompilerOptions``
+    says. ``independent`` are the loops whose OpenMP directive promised their
+    iterations independent.
 
     Raises ``CompilationError`` where the entry does not compile.
     """
@@ -75,6 +78,7 @@ def compile_resident_entry(
     options = CompilerOptions(
         opt_level=_OPT_LEVEL,
         injective_arrays=injective,
+        checked_reads=checked_reads,
         independent_loops=independent,
     )
 
@@ -103,6 +107,10 @@ class _Job(NamedTuple):
     # written at distinct elements, by name.
     injective: tuple[str, ...]
 
+    # Those of them that the caller also checks to be read through their other
+    # subscript tuples only where no other iteration writes.
+    checked_reads: tuple[str, ...]
+
     # The loops whose OpenMP directive promised their iterations independent.
     independent: tuple[IndependentLoop, ...] = ()
 
@@ -125,6 +133,7 @@ def _attempt(job: _Job) -> _Outcome:
             job.directory,
             host_threads=job.host_threads,
             injective=job.injective,
+            checked_reads=job.checked_reads,
             independent=job.independent,
         ), None
     except CompilationError as error:
@@ -258,19 +267,29 @@ def _make_job(
     """
     from compiler.driver.options import IndependentLoop
 
-    checked = {
-        requirement["resource"] for requirement in region.get("injective", ())
+    requirements = region.get("injective", ())
+    checked = {requirement["resource"] for requirement in requirements}
+    read = {
+        requirement["resource"]
+        for requirement in requirements
+        if requirement.get("read")
     }
+
+    def name_dummies(resources: Collection[str]) -> tuple[str, ...]:
+        """Name the entry's dummy arguments for the arrays of ``resources``."""
+        return tuple(
+            dummy["name"]
+            for dummy in region["parameters"]
+            if dummy["rank"] and dummy["resource"] in resources
+        )
+
     return _Job(
         region["input_path"],
         region["entry"],
         directory / region["source_identity"][:ID_LENGTH],
         host_threads,
-        tuple(
-            dummy["name"]
-            for dummy in region["parameters"]
-            if dummy["rank"] and dummy["resource"] in checked
-        ),
+        name_dummies(checked),
+        name_dummies(read),
         tuple(
             IndependentLoop(
                 item["first_line"],
