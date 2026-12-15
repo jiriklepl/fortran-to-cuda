@@ -666,14 +666,16 @@ std::shared_ptr<const Effects> parsed_effects(Context &c, const Buffer &b, const
     key.insert(key.end(),b.extents.begin(),b.extents.end());
     if (!access_words(key,b.extents.size(),access)) return std::make_shared<const Effects>(effects(b,access));
     const uint64_t hash = hash_words(key);
-    auto &bucket = c.parsed_accesses[hash];
-    for (const auto &entry : bucket) if (entry.key == key) return entry.effects;
+    const auto found = c.parsed_accesses.find(hash);
+    if (found != c.parsed_accesses.end())
+        for (const auto &entry : found->second) if (entry.key == key) return entry.effects;
+    // A list that the checks reject throws here, before anything of it is kept.
     auto parsed = std::make_shared<const Effects>(effects(b,access));
     if (c.parsed_access_count >= 4096) {
         // Queued commands keep the lists they use alive.
         c.parsed_accesses.clear(); c.parsed_access_count = 0;
-        c.parsed_accesses[hash].push_back({key,parsed});
-    } else bucket.push_back({key,parsed});
+    }
+    c.parsed_accesses[hash].push_back({key,parsed});
     ++c.parsed_access_count;
     return parsed;
 }
@@ -1900,6 +1902,12 @@ extern "C" int fort_scope_wait(fort_scope_t h) {
 extern "C" int fort_scope_stats_get(fort_scope_t h, fort_scope_stats *out) {
     return with_failed(h, [&](Context &c) { require(out, FORT_SCOPE_ARGUMENT, "missing stats output"); *out = c.stats; });
 }
+#ifdef FORT_SCOPE_CPU_TEST
+// For the tests of the reference backend: how many lists of sections the context keeps parsed, by hash.
+extern "C" int fort_scope_test_parsed_access_lists(fort_scope_t h, size_t *out) {
+    return with_failed(h, [&](Context &c) { require(out, FORT_SCOPE_ARGUMENT, "missing output"); *out = c.parsed_accesses.size(); });
+}
+#endif
 extern "C" int fort_scope_unregister(fort_scope_t h, fort_buffer_t handle) {
     return with(h, [&](Context &c) {
         drain_resources(c,&handle,1);

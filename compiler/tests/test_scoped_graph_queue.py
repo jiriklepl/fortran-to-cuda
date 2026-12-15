@@ -431,6 +431,56 @@ def test_invalid_enqueue_preserves_previously_accepted_tasks(queue):
     scope.close()
 
 
+def test_rejected_section_lists_are_not_kept_parsed(queue):
+    queue.fort_scope_test_parsed_access_lists.argtypes = [
+        TOKEN,
+        c.POINTER(SIZE),
+    ]
+    scope = Scope(queue)
+
+    def kept():
+        out = SIZE()
+        scope.check(
+            queue.fort_scope_test_parsed_access_lists(
+                scope.handle, c.byref(out)
+            )
+        )
+        return out.value
+
+    # Each list reads past the end of the eight values, and is rejected.
+    _, a = reserve(scope, 1, initialized=True)
+    for upper in range(9, 1009):
+        access = make_access(read=[([0], [upper])])
+        assert enqueue(scope, 1, pack((a, access))) == 1
+    assert kept() == 0
+
+    # A list that is accepted is kept once, and found again.
+    for key in (2, 3):
+        scope.check(
+            enqueue(scope, key, pack((a, make_access(read=[([0], [4])]))))
+        )
+    assert kept() == 1
+    scope.check(queue.fort_scope_graph_queue_cancel_v1(scope.handle))
+
+    # Past 4,096 lists the context begins anew; the queued tasks keep theirs.
+    values = (c.c_double * 4200)()
+    status, wide = scope.register(values, [4200], identity=2, initialized=True)
+    scope.check(status)
+    pointer = c.c_void_p()
+    scope.check(
+        queue.fort_scope_device_reserve_many_v1(
+            scope.handle, c.byref(wide), 1, c.byref(pointer)
+        )
+    )
+    for upper in range(1, 4201):
+        access = make_access(read=[([0], [upper])])
+        scope.check(enqueue(scope, 4, pack((wide, access))))
+    # Of 4,201 lists in all, the first 4,096 went.
+    assert kept() == 4201 - 4096
+    scope.check(queue.fort_scope_graph_queue_cancel_v1(scope.handle))
+    scope.close()
+
+
 @pytest.mark.native
 def test_deferred_chain_exceeds_old_source_windows_without_executing(queue):
     scope = Scope(queue)
