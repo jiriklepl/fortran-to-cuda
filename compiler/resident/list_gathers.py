@@ -65,7 +65,9 @@ The copies are exact where the nest only reads the lists while it runs:
   or that may be an element of a list under another name;
 - it allocates, frees and points nothing, and does no input or output;
 - it calls no subroutine, and no function but one of its source that says it
-  is PURE and whose result is not of derived type;
+  is PURE, whose result is not of derived type, and which reads no list,
+  itself or through the routines it calls, since an entry would read such a
+  list as one list for all the calls;
 - it uses an object of derived type only to read its fields or to ask its
   bounds, since an operator or an assignment may call a routine for one;
 - it names a list only to read a field of one of its elements on one line,
@@ -566,7 +568,7 @@ def _check_only_reads(
             _check_object(item, reads, names)
 
         if _is_call(item, scope, scopes, names):
-            _check_called(read_reference_name(item), scope, scopes)
+            _check_called(read_reference_name(item), scope, scopes, names)
 
     for read in reads.values():
         type_spec = read.declaration.dtype
@@ -606,14 +608,13 @@ def _is_call(
 
 
 def _check_called(
-    name: str, scope: Procedure, scopes: Mapping[str, Procedure]
+    name: str, scope: Procedure, scopes: Mapping[str, Procedure], names: Names
 ) -> None:
     """
-    Check that a function that a nest calls by ``name`` changes nothing: it is
-    one of the source that says it is PURE, whose result is not of derived
-    type.
+    Check that a function that a nest calls by ``name`` changes nothing and
+    reads no list (see the module's description).
 
-    Raises ``Unchanged`` where it may change something.
+    Raises ``Unchanged`` where it may do more.
     """
     called = find_called(scope, name, scopes)
     if called is None or not is_declared_pure(called.node):
@@ -626,6 +627,75 @@ def _check_called(
         raise Unchanged(
             f"the nest calls a function whose result is of derived type: {name}"
         )
+
+    if _may_read_lists(called, scopes, names.modules):
+        raise Unchanged(f"the nest calls a function that reads a list: {name}")
+
+
+def _may_read_lists(
+    function: Procedure, scopes: Mapping[str, Procedure], modules: Modules
+) -> bool:
+    """
+    Tell whether a function may read a list, itself or through the routines it
+    calls.
+
+    It may where it names a list or what the sources do not declare, and where
+    it calls a routine that the source does not hold, or one through an
+    operator.
+    """
+    pending, seen = [function], set[str]()
+    while pending:
+        routine = pending.pop()
+        if routine.qualified in seen:
+            continue
+
+        seen.add(routine.qualified)
+        names = Names(routine, modules)
+        for item in walk(routine.node):
+            kind = kind_of(item)
+            if kind in DEFINED_OPERATIONS or (
+                kind == "Data_Ref" and _may_name_list(item, names)
+            ):
+                return True
+
+            if kind == "Call_Stmt" or _is_call(item, routine, scopes, names):
+                called = find_called(routine, read_reference_name(item), scopes)
+                if called is None:
+                    return True
+                pending.append(called)
+    return False
+
+
+def _may_name_list(reference: Base, names: Names) -> bool:
+    """
+    Tell whether a reference to a component may name a list: where it selects
+    one on its way, as ``points(k)%ip(1)%coef`` does, or where the sources do
+    not declare what it selects.
+    """
+    path = read_path(reference)
+    if path is None or names.find_component(path) is None:
+        return True
+
+    return any(
+        _is_list(names.find_component(path[:end]))
+        for end in range(2, len(path) + 1)
+    )
+
+
+def _is_list(declaration: Declaration | None) -> bool:
+    """
+    Tell whether a declaration declares a list: an allocatable or pointer array
+    of derived type.
+    """
+    return (
+        declaration is not None
+        and declaration.bounds is not None
+        and _is_derived(declaration)
+        and any(
+            attribute in declaration.attributes
+            for attribute in ("allocatable", "pointer")
+        )
+    )
 
 
 def _read_first_line(statement: Base) -> str:

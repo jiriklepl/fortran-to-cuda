@@ -183,6 +183,14 @@ CALLED = dedent("""\
       real(8), intent(in) :: x
       f = x
     end function
+    pure real(8) function first_coef(k)
+      integer, intent(in) :: k
+      first_coef = points(k)%ip(1)%coef
+    end function
+    pure real(8) function twice_first_coef(k)
+      integer, intent(in) :: k
+      twice_first_coef = 2 * first_coef(k)
+    end function
     """)
 
 # A type whose sum with a number and whose assignment to one are routines of the
@@ -348,6 +356,16 @@ VECTORS = {
         (
             {**VECTORS, "w(i) = s": "w(i) = make(s) + s"},
             "the nest calls a function whose result is of derived type: make",
+        ),
+        # A function may read a list too, itself or through another, which an
+        # entry would read as one list for all the calls.
+        (
+            {"w(i) = s": "w(i) = s + first_coef(i)"},
+            "the nest calls a function that reads a list: first_coef",
+        ),
+        (
+            {"w(i) = s": "w(i) = s + twice_first_coef(i)"},
+            "the nest calls a function that reads a list: twice_first_coef",
         ),
         # The list is named for its size.
         (
