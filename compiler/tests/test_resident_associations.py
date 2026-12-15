@@ -679,6 +679,33 @@ def test_a_construct_whose_inner_selector_calls_a_function_it_hides_stays():
     ]
 
 
+def test_a_construct_stays_where_an_inner_selector_changes_the_name_it_hides():
+    # The inner selector hands ``bump`` the outer ``m``: the inner construct's
+    # own ``m`` hides it only in the inner body.
+    body = """    m = 1
+    do j = 1, n
+      associate(p => a(m))
+        associate(m => bump(m))
+          flux(j) = m
+        end associate
+        p = 9
+      end associate
+    end do
+  contains
+    integer function bump(k)
+      integer, intent(inout) :: k
+      k = k + 1
+      bump = k
+    end function
+"""
+    text, records = write_out_associations(body)
+    assert text == HEAD + body + TAIL
+    assert [record["reason"] for record in records] == [
+        "the construct changes m, which a selector's subscripts read",
+        "the selector of m may call a function: bump(m)",
+    ]
+
+
 SHARED = """module shared
   implicit none
   integer :: k = 2

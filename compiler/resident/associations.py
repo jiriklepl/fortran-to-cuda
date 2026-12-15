@@ -445,11 +445,11 @@ def _find_reason_to_keep(
     counting = _list_loop_variables(construct, scopes.routine.node)
     for statement in _list_body(construct):
         changed = {
-            _resolve_name(name, item, construct)
+            scopes.resolve(name, item, construct)
             for item in walk(statement, _CHANGING)
             for name in _collect_changed_names(item)
         } | {
-            _resolve_name(name, node, construct)
+            scopes.resolve(name, node, construct)
             for node in walk(statement)
             if _calls_function(node, node, scopes)
             for name in list_names_in(node)
@@ -699,9 +699,9 @@ def _calls_function(node: Base, at: Base, scopes: _Scopes) -> bool:
 class _Scopes:
     """
     The scopes that the names in a construct's selectors come from, from the
-    construct outward: the ASSOCIATE and BLOCK constructs around it, then the
-    routine that holds it, the routine's hosts and the modules that these use
-    (see ``Names.find_named``).
+    construct outward: the ASSOCIATE, SELECT TYPE and BLOCK constructs around
+    it, then the routine that holds it, the routine's hosts and the modules
+    that these use (see ``Names.find_named``).
 
     The innermost scope that names a name decides what it is. In
 
@@ -733,9 +733,10 @@ class _Scopes:
         if isinstance(found, _Associated):
             # The components of an associate name are those of what it stands
             # for.
+            selected = read_path(found.selector)
             return len(path) == 1 or (
-                found.selected is not None
-                and self.is_array([*found.selected, *path[1:]], found.construct)
+                selected is not None
+                and self.is_array([*selected, *path[1:]], found.construct)
             )
 
         if found is not None and len(path) > 1:
@@ -770,6 +771,29 @@ class _Scopes:
             return Reach.ANYTHING
         return self.names.find_reach(name)
 
+    def resolve(self, name: str, at: Base, construct: Base) -> str:
+        """
+        Resolve a name at ``at``, a node of ``construct``, to the name of the
+        variable that it stands for there.
+
+        An associate name of ``construct``, or of a construct inside it around
+        ``at``, stands for the variable that its selector starts from. In
+
+            associate(p => a(m))
+              associate(c => m)
+                c = c + 1
+
+        ``c`` at the assignment resolves to ``m``, and ``p`` would resolve to
+        ``a``. Any other name resolves to itself.
+        """
+        found = self._find_around(name, at)
+        while isinstance(found, _Associated) and _stands_in(
+            found.construct, construct
+        ):
+            name = _read_base(found.selector)
+            found = self._find_around(name, found.construct)
+        return name
+
     def may_call(self, construct: Base) -> bool:
         """
         Tell whether the body of ``construct`` may call a routine: by a
@@ -789,8 +813,8 @@ class _Scopes:
 
     def _find_around(self, name: str, at: Base) -> _Associated | Named | None:
         """
-        Find what the innermost ASSOCIATE or BLOCK construct around ``at`` that
-        names ``name`` makes it, as ``find`` finds it.
+        Find what the innermost ASSOCIATE, SELECT TYPE or BLOCK construct
+        around ``at`` that names ``name`` makes it, as ``find`` finds it.
 
         Returns None where none of them names the name.
         """
@@ -801,15 +825,13 @@ class _Scopes:
 
             # A selector reads the names around its own construct.
             kind = kind_of(outer)
-            if kind == "Associate_Construct" and below is not _read_opening(
-                outer
-            ):
+            if kind in _OPENINGS and below is not _read_opening(outer):
                 selectors = {
                     str(associate_name).lower(): selector
                     for associate_name, selector in _list_associations(outer)
                 }
                 if name in selectors:
-                    return _Associated(outer, read_path(selectors[name]))
+                    return _Associated(outer, selectors[name])
             elif kind == "Block_Construct":
                 found = self.names.find_named_in(outer, name)
                 if found is not None:
@@ -834,16 +856,17 @@ class _Scopes:
 
 
 class _Associated(NamedTuple):
-    """
-    An associate name: the construct that gives it, and what its selector
-    selects.
-    """
+    """An associate name: the construct that gives it, and its selector."""
 
     construct: Base
+    selector: Base
 
-    # The path of names that the selector selects, ``["points", "x"]`` for
-    # ``points(j)%x(2)``; None for one that is no such path.
-    selected: list[str] | None
+
+def _stands_in(node: Base, construct: Base) -> bool:
+    """Tell whether ``node`` is ``construct`` or stands in it."""
+    return node is construct or any(
+        above is construct for above in walk_ancestors(node)
+    )
 
 
 def _list_parts(designator: Base) -> tuple[Base, ...]:
@@ -937,38 +960,6 @@ def _find_assigned_unit(statement: Base) -> Base | None:
         if keyword in {None, "UNIT"}
     )
     return unit if kind_of(unit) in {"Name", "Part_Ref", "Data_Ref"} else None
-
-
-def _resolve_name(name: str, node: Base, construct: Base) -> str:
-    """
-    Resolve a name at ``node`` through the ASSOCIATE and SELECT TYPE
-    constructs that hold ``node``, from the innermost out to ``construct``.
-
-    Where one of them has ``name`` as an associate name, the name stands for
-    the variable that construct's selector starts from. In
-
-        associate(p => a(m))
-          associate(c => m)
-            c = c + 1
-
-    ``c`` at the assignment resolves to ``m``, and ``p`` would resolve to
-    ``a``. A name that none of them has resolves to itself.
-    """
-    resolved = name
-    for above in walk_ancestors(node):
-        if kind_of(above) in _OPENINGS:
-            resolved = next(
-                (
-                    _read_base(selector)
-                    for associate_name, selector in _list_associations(above)
-                    if str(associate_name).lower() == resolved
-                ),
-                resolved,
-            )
-
-        if above is construct:
-            break
-    return resolved
 
 
 def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
