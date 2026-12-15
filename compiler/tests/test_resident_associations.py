@@ -606,7 +606,7 @@ contains
   end subroutine
 end module
 """,
-        # The routine's USE statement, against the array of the module's.
+        # The routine's USE statement, against an array that the module uses.
         """module m
   use arrays
   implicit none

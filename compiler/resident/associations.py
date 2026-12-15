@@ -24,16 +24,15 @@ designates: no name in its subscripts is changed, by its own name or by
 an associate name that stands for it, and its base is not allocated,
 deallocated or pointed elsewhere. The associate name then stands for the
 same variable wherever it is used. A name with subscripts in a selector is
-an element only where the innermost scope that names it makes it an array.
-The scopes are the ASSOCIATE and BLOCK constructs around the construct, the
-routine and its hosts, and the modules that these use, in this source or in
-the project's others. Any other name may be a function, which each use of
-the associate name would call again, and so may the name of an intrinsic
-function where a scope names it. A construct with another selector (a
-section, an expression, a name that may be a function) stays as it is, and
-evaluates its selector once, where it begins. The routines that the selected
-ones call get the same rewrite of every construct, in a loop or not
-(``write_out_association``, see ``compiler.resident.helpers``).
+an element only where the innermost scope that names it, in this source or
+in the project's others, makes it an array (see ``_Scopes``). Any other name
+may be a function, which each use of the associate name would call again,
+and so may the name of an intrinsic function where a scope names it. A
+construct with another selector (a section, an expression, a name that may
+be a function) stays as it is, and evaluates its selector once, where it
+begins. The routines that the selected ones call get the same rewrite of
+every construct, in a loop or not (``write_out_association``, see
+``compiler.resident.helpers``).
 
 In the body of an inner construct with the same associate name, the name
 stands for the inner construct's variable and stays. A construct stays as it
