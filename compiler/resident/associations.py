@@ -38,9 +38,9 @@ In the body of an inner ASSOCIATE construct, its associate names hide the
 outer ones of the same name: such a name there stands for the inner
 construct's variable and stays. A construct stays as it is where another
 scope inside it hides one of its associate names: a SELECT TYPE or BLOCK
-construct, or an index of a DO CONCURRENT or a FORALL. It stays too where an
-inner scope hides a name that a selector reads, and uses that selector's
-associate name.
+construct, or an index of a DO CONCURRENT, a FORALL or an implied DO in an
+array constructor. It stays too where an inner scope hides a name that a
+selector reads, and uses that selector's associate name.
 """
 
 from __future__ import annotations
@@ -58,6 +58,7 @@ from fparser.two.Fortran2003 import (
     Call_Stmt,
     Deallocate_Stmt,
     Forall_Triplet_Spec,
+    Io_Implied_Do_Control,
     Label_Do_Stmt,
     Name,
     Nonlabel_Do_Stmt,
@@ -102,12 +103,15 @@ from compiler.resident.procedures import (
 # The statements by which the body of a construct may change a name: what it
 # assigns, a loop's variable, what a call may change through its arguments, and
 # what an input statement reads into.
+# The control of an implied DO in an input or output list changes the
+# routine's variable that it counts with.
 _CHANGING = (
     Assignment_Stmt,
     Nonlabel_Do_Stmt,
     Label_Do_Stmt,
     Call_Stmt,
     Read_Stmt,
+    Io_Implied_Do_Control,
 )
 
 # The statements by which it may give a selector's base other storage.
@@ -446,8 +450,8 @@ class _InnerScope(NamedTuple):
     names of the routine and of the construct there.
     """
 
-    # An ASSOCIATE, SELECT TYPE or BLOCK construct, or a DO CONCURRENT or a
-    # FORALL.
+    # An ASSOCIATE, SELECT TYPE or BLOCK construct, a DO CONCURRENT or a
+    # FORALL, or an implied DO in an array constructor.
     node: Base
 
     # The names it gives, in lower case.
@@ -462,8 +466,9 @@ def _list_inner_scopes(construct: Base) -> Iterator[_InnerScope]:
     """
     List the scopes inside a construct's body that give names anew: the
     ASSOCIATE and SELECT TYPE constructs, which give associate names, the
-    BLOCK constructs, which declare names of their own, and each DO CONCURRENT
-    and FORALL, whose indices are variables of its own.
+    BLOCK constructs, which declare names of their own, and each DO CONCURRENT,
+    FORALL and implied DO of an array constructor, whose indices are variables
+    of its own: ``k`` in ``[(a(k), k = 1, n)]``.
     """
     for node in walk(_list_body(construct)):
         kind = kind_of(node)
@@ -491,12 +496,16 @@ def _list_inner_scopes(construct: Base) -> Iterator[_InnerScope]:
                 },
                 [indexed],
             )
+        elif kind == "Ac_Implied_Do":
+            control = require_part(node, "Ac_Implied_Do_Control")
+            yield _InnerScope(node, {_read_counted_name(control)}, [node])
 
 
 def _read_counted_name(control: Base) -> str:
     """
-    Read the lower-case name that an index of a DO CONCURRENT or a FORALL
-    counts with: ``m`` for ``m = 1:n``.
+    Read the lower-case name that an index of a DO CONCURRENT or a FORALL, or
+    the control of an implied DO, counts with: ``m`` for ``m = 1:n`` and for
+    ``m = 1, n``.
     """
     return str(control.items[0]).lower()
 
@@ -957,8 +966,9 @@ def _collect_changed_names(statement: Base) -> set[str]:
     Collect the names that a statement may change, in lower case.
 
     An assignment changes the variable its left side starts from, and a loop
-    that counts its variable. Of every other statement, such as a call or
-    an input statement, each name counts.
+    that counts its variable, as does the control of an implied DO in an input
+    or output list. Of every other statement, such as a call or an input
+    statement, each name counts.
     """
     kind = kind_of(statement)
     if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
@@ -971,6 +981,8 @@ def _collect_changed_names(statement: Base) -> set[str]:
             control.items[1] if kind_of(control) == "Loop_Control" else None
         )
         return {str(counted[0]).lower()} if counted else set()
+    if kind == "Io_Implied_Do_Control":
+        return {_read_counted_name(statement)}
     return {str(item).lower() for item in walk(statement, Name)}
 
 

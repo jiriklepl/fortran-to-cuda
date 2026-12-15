@@ -309,6 +309,16 @@ def test_a_construct_whose_selector_reads_a_name_an_inner_one_hides_stays():
 """,
             "the selector of p reads m, which an inner scope hides",
         ),
+        # And an implied DO in an array constructor.
+        (
+            """    do j = 1, n
+      associate(p => a(m))
+        flux(1:2) = [(p + m, m = 1, 2)]
+      end associate
+    end do
+""",
+            "the selector of p reads m, which an inner scope hides",
+        ),
     ],
 )
 def test_a_construct_whose_names_an_inner_scope_hides_stays(body, reason):
@@ -407,6 +417,16 @@ def test_a_component_after_a_blank_is_no_use_of_a_name():
     end do
 """,
             "the construct changes j, which a selector's subscripts read",
+        ),
+        # An implied DO in an output list counts with the routine's variable.
+        (
+            """    do j = 1, n
+      associate(p => a(m))
+        print *, (p + m, m = 1, 2)
+      end associate
+    end do
+""",
+            "the construct changes m, which a selector's subscripts read",
         ),
     ],
 )
