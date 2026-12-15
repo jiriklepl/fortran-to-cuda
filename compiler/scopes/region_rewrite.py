@@ -26,6 +26,7 @@ from compiler.frontend.component_bindings import (
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_part,
+    is_declared_pure,
     kind_of,
     list_children,
     require_part,
@@ -37,7 +38,6 @@ from compiler.scopes.constant_parameters import (
     evaluate_integer_constant,
 )
 from compiler.scopes.helper_closure import (
-    is_declared_pure,
     is_intrinsic_shadowed,
     is_same_named,
     resolve_helper_actuals,
@@ -491,7 +491,7 @@ class Rewriter:
         ) or require_part(helper.scope.node, "Function_Stmt")
         header = copy.copy(statement)
         prefix = self.rewrite(statement.items[0], helper)
-        if not is_declared_pure(helper):
+        if not is_declared_pure(helper.scope.node):
             # The analysis found it pure; the entry's own copy says so.
             prefix = F.Prefix(
                 ("pure " + str(prefix)) if prefix is not None else "pure"

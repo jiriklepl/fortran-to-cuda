@@ -86,6 +86,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
 from compiler.frontend.syntax import (
     find_part,
+    is_declared_pure,
     kind_of,
     list_children,
     read_assignment_target,
@@ -114,7 +115,6 @@ from compiler.resident.procedures import (
     Rewrite,
     find_called,
     find_do_variable,
-    is_declared_pure,
     list_names_in,
     list_procedures,
     normalize,

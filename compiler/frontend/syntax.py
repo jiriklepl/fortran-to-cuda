@@ -394,3 +394,23 @@ def find_kind_selector(spec: Base) -> Base | None:
     if selector is None or kind_of(selector) == "Length_Selector":
         return None
     return selector.items[1]
+
+
+def is_declared_pure(routine: Base) -> bool:
+    """
+    Tell whether a routine's header says that it is PURE.
+
+    It says so in that word, or as an ELEMENTAL routine that is not IMPURE:
+    ``elemental function f(x)`` does, ``impure elemental function f(x)`` does
+    not, and a main program does not either.
+    """
+    header = find_part(routine, "Subroutine_Stmt") or find_part(
+        routine, "Function_Stmt"
+    )
+    if header is None:
+        return False
+
+    prefixes = {
+        str(prefix).lower() for prefix in list_children(header.items[0])
+    }
+    return "impure" not in prefixes and bool(prefixes & {"pure", "elemental"})

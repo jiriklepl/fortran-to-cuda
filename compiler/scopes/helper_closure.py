@@ -23,9 +23,9 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     find_part,
+    is_declared_pure,
     kind_of,
     list_children,
-    require_part,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import LASTING
@@ -143,23 +143,6 @@ def is_host_only(
     )
 
 
-def is_declared_pure(helper: Routine) -> bool:
-    """
-    Tell whether a procedure says that it is PURE.
-
-    It says so in that word, or as an ELEMENTAL that is not IMPURE.
-    """
-    statement = find_part(helper.scope.node, "Subroutine_Stmt") or require_part(
-        helper.scope.node, "Function_Stmt"
-    )
-    prefixes = [
-        str(prefix).lower() for prefix in list_children(statement.items[0])
-    ]
-    if "impure" in prefixes:
-        return False
-    return any(prefix in {"pure", "elemental"} for prefix in prefixes)
-
-
 def is_pure(
     analysis: SourceEffects, helper: Routine, visiting: tuple[str, ...] = ()
 ) -> bool:
@@ -177,7 +160,7 @@ def is_pure(
     ``visiting`` are the helpers whose calls led here: one that comes to
     itself again, or that is reached too deep, is not taken for pure.
     """
-    if is_declared_pure(helper):
+    if is_declared_pure(helper.scope.node):
         return True
 
     if helper.qualified in visiting or len(visiting) >= analysis.depth_limit:
