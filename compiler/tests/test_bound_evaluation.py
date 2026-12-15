@@ -121,22 +121,15 @@ def _run(command: list[str], directory: Path) -> None:
 
 
 def _compile_cuda(
-    source: str, target: str, directory: Path, runtime: Path
+    nvcc: list[str], source: str, target: str, directory: Path, runtime: Path
 ) -> None:
-    """
-    Compile a CUDA source of the directory against the runtime's headers, with
-    every undefined behaviour of its host code fatal.
-    """
+    """Compile a CUDA source of the directory against the runtime's headers."""
     _run(
         [
-            str(shutil.which("nvcc")),
-            "-ccbin",
-            str(shutil.which("g++-14")),
+            *nvcc,
             "-std=c++17",
             "-arch=" + os.environ.get("FORT_TEST_CUDA_ARCH", "native"),
             *list_cuda_compile_options(),
-            "-Xcompiler=-fopenmp,-fsanitize=undefined",
-            "-Xcompiler=-fno-sanitize-recover=all",
             "-I",
             str(runtime),
             "-c",
@@ -149,22 +142,41 @@ def _compile_cuda(
 
 
 @pytest.fixture(scope="module")
-def runtime(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def nvcc() -> list[str]:
+    """
+    Give the command that compiles and links CUDA, with every undefined
+    behaviour of host code fatal.
+
+    Its host compiler is g++-14, or g++ where there is none. Skips the tests
+    that build where nvcc, a host compiler or gfortran is missing.
+    """
+    executable = shutil.which("nvcc")
+    host = shutil.which("g++-14") or shutil.which("g++")
+    if not (executable and host and shutil.which("gfortran")):
+        pytest.skip("nvcc, g++ and gfortran are required")
+
+    return [
+        executable,
+        "-ccbin",
+        host,
+        "-Xcompiler=-fopenmp,-fsanitize=undefined,-fno-sanitize-recover=all",
+    ]
+
+
+@pytest.fixture(scope="module")
+def runtime(tmp_path_factory: pytest.TempPathFactory, nvcc: list[str]) -> Path:
     """
     Build the scoped runtime that every entry calls.
 
     Returns its directory, which holds its sources, its objects and the module
     of its Fortran interface.
     """
-    if not all(map(shutil.which, ("nvcc", "g++-14", "gfortran"))):
-        pytest.skip("nvcc, g++-14 and gfortran are required")
-
     directory = tmp_path_factory.mktemp("bounds") / "runtime"
     directory.mkdir()
     sources, _manifest = read_scoped_runtime()
     for name, text in sources.items():
         (directory / name).write_text(text)
-    _compile_cuda("scoped_runtime.cu", "runtime.o", directory, directory)
+    _compile_cuda(nvcc, "scoped_runtime.cu", "runtime.o", directory, directory)
     _run(["gfortran", "-c", "fort_scoped_memory.f90"], directory)
     return directory
 
@@ -182,7 +194,7 @@ def level(request: pytest.FixtureRequest) -> int:
 
 
 @pytest.fixture(scope="module")
-def program(entry: str, level: int, runtime: Path) -> Path:
+def program(entry: str, level: int, runtime: Path, nvcc: list[str]) -> Path:
     """Build a program that calls the entry, compiled at the level."""
     directory = runtime.parent / f"{entry}-{level}"
     directory.mkdir()
@@ -201,15 +213,12 @@ def program(entry: str, level: int, runtime: Path) -> Path:
         DRIVER.format(module=report["scoped"]["fortran_module"])
     )
 
-    _compile_cuda("shared_entry.cu", "entry.o", directory, runtime)
+    _compile_cuda(nvcc, "shared_entry.cu", "entry.o", directory, runtime)
     _run(["gfortran", "-c", "shared_interface.f90"], directory)
     _run(["gfortran", "-I", str(runtime), "-c", "driver.f90"], directory)
     _run(
         [
-            str(shutil.which("nvcc")),
-            "-ccbin",
-            str(shutil.which("g++-14")),
-            "-Xcompiler=-fopenmp,-fsanitize=undefined",
+            *nvcc,
             "driver.o",
             "shared_interface.o",
             "entry.o",
