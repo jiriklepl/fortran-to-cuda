@@ -11,7 +11,7 @@ import pytest
 from compiler.analysis import ParallelizationError
 from compiler.driver.options import CompilerOptions
 from compiler.frontend import lower_file
-from compiler.ir import Loop
+from compiler.ir import ExecutionPlan, Loop
 from compiler.transforms import optimize_function
 
 HEAD = """module distribution
@@ -59,6 +59,23 @@ def optimize_body(tmp_path: Path, body: str, *, opt_level: int = 1):
     )
 
 
+def name_region_loops(plan: ExecutionPlan) -> list[tuple[list[str], list[str]]]:
+    """
+    Name the loops of each region of the plan by their iterators: those it runs
+    in parallel, and its `source_loops`.
+
+    For a region that runs `i` in parallel and `j` inside each of its
+    iterations, of `do j` around `do i`: `(["i"], ["j", "i"])`.
+    """
+    return [
+        (
+            [loop.iterator.name for loop in region.loops],
+            [loop.iterator.name for loop in region.source_loops],
+        )
+        for region in plan.regions
+    ]
+
+
 def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
     tmp_path: Path,
 ) -> None:
@@ -78,15 +95,42 @@ def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
     )
 
 
-@pytest.mark.parametrize("opt_level", [0, 1])
+@pytest.mark.parametrize(
+    ("opt_level", "region_loops", "fusion_reports"),
+    [
+        (
+            0,
+            [(["i"], []), (["i"], []), (["j"], ["i", "j"])],
+            ("fusion: disabled (optimization level 0)",),
+        ),
+        # The setting of b(i) joins its sum again.
+        (
+            1,
+            [(["i"], []), (["j"], ["i", "j"])],
+            (
+                "fusion at {source}:9 and {source}:9: applied; moved 0 scalar "
+                "setup assignment(s)",
+                "fusion at {source}:9 and {source}:9: skipped (different "
+                "domains, runtime strides, or iterator/array-valued bounds)",
+            ),
+        ),
+    ],
+    ids=["opt0", "opt1"],
+)
 def test_the_report_names_a_split_before_the_order_of_its_loops(
-    tmp_path: Path, opt_level: int
+    tmp_path: Path,
+    opt_level: int,
+    region_loops: list[tuple[list[str], list[str]]],
+    fusion_reports: tuple[str, ...],
 ) -> None:
     _function, plan = optimize_body(tmp_path, ATAX, opt_level=opt_level)
+    assert name_region_loops(plan) == region_loops
+
     source = tmp_path / "distribution.f90"
-    assert plan.reports[:2] == (
+    assert plan.reports == (
         f"distribution at {source}:9: applied; 3 loops",
         f"interchange at {source}:15: applied; j outside i",
+        *(report.format(source=source) for report in fusion_reports),
     )
 
 
@@ -102,6 +146,7 @@ def test_the_report_names_a_split_before_the_order_of_its_loops(
             ),
         ),
     ],
+    ids=["opt0", "opt1"],
 )
 def test_the_report_names_each_part_of_a_split_whose_loops_are_interchanged(
     tmp_path: Path, opt_level: int, fusion_reports: tuple[str, ...]
@@ -119,13 +164,7 @@ def test_the_report_names_each_part_of_a_split_whose_loops_are_interchanged(
 """,
         opt_level=opt_level,
     )
-    assert [
-        (
-            [loop.iterator.name for loop in region.loops],
-            [loop.iterator.name for loop in region.source_loops],
-        )
-        for region in plan.regions
-    ] == [(["i"], ["j", "i"])] * 2
+    assert name_region_loops(plan) == [(["i"], ["j", "i"])] * 2
 
     source = tmp_path / "distribution.f90"
     assert plan.reports == (

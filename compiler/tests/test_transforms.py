@@ -568,11 +568,16 @@ end module
 """)
     _, plan = optimize_function(lower_file(source, "entry"))
     assert len(plan.regions) == 1
-    assert [
-        report.rsplit(": ", 1)[1]
-        for report in plan.reports
-        if report.startswith("fusion")
-    ] == ["applied; moved 0 scalar setup assignment(s)"] * 2
+
+    # The nest that the first fusion makes starts with the loop over i of line
+    # 8, which the interchange put outside.
+    assert plan.reports == (
+        f"interchange at {source}:9: applied; i outside j",
+        f"fusion at {source}:7 and {source}:12: applied; moved 0 scalar setup "
+        "assignment(s)",
+        f"fusion at {source}:8 and {source}:15: applied; moved 0 scalar setup "
+        "assignment(s)",
+    )
 
 
 def test_nests_whose_bounds_the_source_reaches_only_inside_a_loop_stay_apart(
