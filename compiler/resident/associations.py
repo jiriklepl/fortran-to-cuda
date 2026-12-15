@@ -80,6 +80,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     parse_fortran,
+    read_module_name,
     read_reference_name,
     require_part,
     walk_ancestors,
@@ -813,18 +814,11 @@ def _find_module(name: str, modules: Modules) -> Base | None:
                     item
                     for item in parse_fortran(text).content
                     if kind_of(item) == "Module"
-                    and _read_module_name(item) == name
+                    and read_module_name(item) == name
                 ),
                 None,
             )
     return None
-
-
-def _read_module_name(module: Base) -> str:
-    """Read the lower-case name of a module: ``grid`` for ``module grid``."""
-    return str(
-        next(iter(walk(require_part(module, "Module_Stmt"), Name)))
-    ).lower()
 
 
 def _is_public(module: Base, name: str) -> bool:
