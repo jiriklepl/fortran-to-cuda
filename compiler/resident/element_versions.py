@@ -387,7 +387,7 @@ def _read_element_array(
         declared is None
         or not normalize(declared.dtype).startswith("type(")
         or declared.bounds is None
-        or "," in declared.bounds
+        or len(find_top_level_parts(declared.bounds, ",")) != 1
     ):
         return None
     return _ElementArray(name, declared)

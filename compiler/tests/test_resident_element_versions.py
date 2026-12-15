@@ -534,3 +534,18 @@ def test_host_code_names_an_element_field_of_another_module_through_its_array(
     host = text[text.index("      else\n") :]
     assert "use gases, only: fort_gases_species => species\n" in host
     assert "resident%held(fort_gases_species%eps)" in host
+
+
+def test_an_array_whose_bound_holds_a_comma_is_of_rank_one(tmp_path):
+    bounded = WALLS.replace(
+        "type(point), allocatable :: points(:)\n",
+        """\
+integer, parameter :: n = 7
+type(point) :: points(max(n, 1))
+""",
+    )
+    prepared, records = _prepare(
+        tmp_path, {"walls.f90": bounded}, "walls::sample"
+    )
+    assert [record.get("version") for record in records] == ["weighted_fort_1"]
+    assert prepared["selection"]["entries"] == 1
