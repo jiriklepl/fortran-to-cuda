@@ -1806,12 +1806,12 @@ def _make_element_versions(
     scopes, reached = _find_reached(text, selected, also)
     versioning = _Versioning(lines, versions)
     modules = Modules(text, others)
-    known: dict[str, Names] = {}
+    known: dict[int, Names] = {}
 
     def read_names(scope: Procedure) -> Names:
-        if scope.qualified not in known:
-            known[scope.qualified] = Names(scope, modules)
-        return known[scope.qualified]
+        if id(scope.node) not in known:
+            known[id(scope.node)] = Names(scope, modules)
+        return known[id(scope.node)]
 
     records: list[ElementVersionRecord] = []
     edits: list[Edit] = []
