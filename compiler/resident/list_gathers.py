@@ -104,6 +104,7 @@ from compiler.frontend.syntax import (
     find_kind_selector,
     find_part,
     is_declared_pure,
+    is_inside,
     kind_of,
     list_children,
     read_assignment_target,
@@ -111,7 +112,6 @@ from compiler.frontend.syntax import (
     read_module_name,
     read_reference_name,
     read_result_name,
-    walk_ancestors,
 )
 from compiler.ir import CompilationError, SourceLocation
 from compiler.ir.intrinsics import ARRAY_INQUIRIES
@@ -401,9 +401,7 @@ def gather_lists(
 def _list_outer_loops(execution: Base) -> Iterator[Base]:
     """List the loops of a routine's statements that no loop stands in."""
     for item in walk(execution):
-        if kind_of(item) == LOOP and not any(
-            kind_of(outer) == LOOP for outer in walk_ancestors(item)
-        ):
+        if kind_of(item) == LOOP and not is_inside(item, {LOOP}, execution):
             yield item
 
 
