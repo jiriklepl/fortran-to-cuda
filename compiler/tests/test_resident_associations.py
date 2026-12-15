@@ -180,10 +180,80 @@ def test_a_construct_whose_selector_reads_a_name_an_inner_one_hides_stays():
         {
             "procedure": "lists::step",
             "line": 15,
-            "reason": "the selector of p reads m, which an inner construct hides",
+            "reason": "the selector of p reads m, which an inner scope hides",
         },
         {"procedure": "lists::step", "line": 16, "names": ["m"]},
     ]
+
+
+# In each, a scope inside the construct gives a name anew, where the
+# construct's associate name written out would read it.
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        # A SELECT TYPE construct gives the associate name anew.
+        (
+            """    class(*), allocatable :: o
+    do j = 1, n
+      associate(p => a(j))
+        select type (p => o)
+        type is (real(8))
+          flux(j) = p
+        end select
+      end associate
+    end do
+""",
+            "an inner scope hides p",
+        ),
+        # So does one that selects it by its name alone.
+        (
+            """    class(*), allocatable :: items(:)
+    do j = 1, n
+      associate(p => items(j))
+        select type (p)
+        type is (real(8))
+          flux(j) = p
+        end select
+      end associate
+    end do
+""",
+            "an inner scope hides p",
+        ),
+        # A SELECT TYPE construct gives a name that the selector reads anew.
+        (
+            """    class(*), allocatable :: o
+    do j = 1, n
+      associate(p => a(m))
+        select type (m => o)
+        type is (real(8))
+          flux(j) = p + m
+        end select
+      end associate
+    end do
+""",
+            "the selector of p reads m, which an inner scope hides",
+        ),
+        # A name of a SELECT TYPE construct changes what a subscript reads.
+        (
+            """    class(point), allocatable :: here
+    do j = 1, n
+      associate(p => a(here%k))
+        select type (q => here)
+        class is (point)
+          q%k = j
+        end select
+        flux(j) = p
+      end associate
+    end do
+""",
+            "the construct changes here, which a selector's subscripts read",
+        ),
+    ],
+)
+def test_a_construct_whose_names_an_inner_scope_hides_stays(body, reason):
+    text, records = write_out_associations(body)
+    assert text == HEAD + body + TAIL
+    assert [record["reason"] for record in records] == [reason]
 
 
 def test_a_keyword_and_a_string_are_no_uses_of_a_name():

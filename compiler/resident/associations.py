@@ -34,11 +34,12 @@ begins. The routines that the selected ones call get the same rewrite of
 every construct, in a loop or not (``write_out_association``, see
 ``compiler.resident.helpers``).
 
-In the body of an inner construct, its associate names hide the outer ones of
-the same name: such a name there stands for the inner construct's variable
-and stays. A construct stays as it is where an inner construct hides a name
-that a selector reads, and the body of the inner construct uses that
-selector's associate name.
+In the body of an inner ASSOCIATE construct, its associate names hide the
+outer ones of the same name: such a name there stands for the inner
+construct's variable and stays. A construct stays as it is where an inner
+SELECT TYPE construct hides one of its associate names. It stays too where an
+inner scope hides a name that a selector reads, and uses that selector's
+associate name.
 """
 
 from __future__ import annotations
@@ -151,6 +152,13 @@ _ROUTINE_LISTS = {
     "Procedure_Declaration_Stmt": "Proc_Decl_List",
     "External_Stmt": "External_Name_List",
     "Intrinsic_Stmt": "Intrinsic_Procedure_Name_List",
+}
+
+# The constructs that give associate names, each with the statement that gives
+# them.
+_OPENINGS = {
+    "Associate_Construct": "Associate_Stmt",
+    "Select_Type_Construct": "Select_Type_Stmt",
 }
 
 
@@ -318,14 +326,20 @@ def write_out_association(
 
 def _list_associations(construct: Base) -> list[tuple[Base, Base]]:
     """
-    List the ``(associate name, selector)`` pairs of a construct.
+    List the ``(associate name, selector)`` pairs of an ASSOCIATE or a SELECT
+    TYPE construct.
 
     For ``associate(p => points(j), w => a(j))`` these are ``(p, points(j))``
-    and ``(w, a(j))``.
+    and ``(w, a(j))``. ``select type (shape)`` gives the name of its selector
+    anew: its pair is ``(shape, shape)``.
     """
+    opening = _read_opening(construct)
+    if kind_of(opening) == "Select_Type_Stmt":
+        name, selector = opening.items
+        return [(selector if name is None else name, selector)]
     return [
         (item.items[0], item.items[2])
-        for item in list_children(_read_opening(construct).items[1])
+        for item in list_children(opening.items[1])
     ]
 
 
@@ -339,12 +353,12 @@ def _list_associate_names(construct: Base) -> list[str]:
 
 def _read_opening(construct: Base) -> Base:
     """
-    Read the ASSOCIATE statement of a construct.
+    Read the ASSOCIATE or SELECT TYPE statement of a construct.
 
     It need not be the first node: comments before it belong to the construct
     too.
     """
-    return require_part(construct, "Associate_Stmt")
+    return require_part(construct, _OPENINGS[kind_of(construct)])
 
 
 def _find_reason_to_keep(construct: Base, scopes: _Scopes) -> str | None:
@@ -405,18 +419,51 @@ def _find_reason_to_keep(construct: Base, scopes: _Scopes) -> str | None:
                 f"the construct gives {', '.join(sorted(moved))} other storage"
             )
 
-    # Written in the body of an inner construct, a selector would read the
-    # names that the inner construct hides.
+    # Written where an inner scope gives names anew, a selector would read the
+    # names that the scope hides.
     # A use of an associate name that it hides is a use of the inner one.
-    for inner in walk(_list_body(construct), Associate_Construct):
-        hiding = set(_list_associate_names(inner))
-        used = {str(item).lower() for item in walk(_list_body(inner), Name)}
+    for inner in _list_inner_scopes(construct):
+        used = {str(item).lower() for item in walk(inner.region, Name)}
         for name, selector in _list_associations(construct):
-            hidden = hiding & set(list_names_in(selector))
-            if hidden and str(name).lower() in used - hiding:
-                return f"the selector of {name} reads {', '.join(sorted(hidden))}, which an inner construct hides"
+            hidden = inner.names & set(list_names_in(selector))
+            if hidden and str(name).lower() in used - inner.names:
+                return f"the selector of {name} reads {', '.join(sorted(hidden))}, which an inner scope hides"
+
+        # Only the names of an inner ASSOCIATE construct stay where the outer
+        # ones are written out (see ``_map_inner_names``).
+        reused = inner.names & set(_list_associate_names(construct))
+        if reused and kind_of(inner.node) != "Associate_Construct":
+            return f"an inner scope hides {', '.join(sorted(reused))}"
 
     return None
+
+
+class _InnerScope(NamedTuple):
+    """
+    A scope inside a construct's body that gives names anew, which hide the
+    names of the routine and of the construct there.
+    """
+
+    # An ASSOCIATE or SELECT TYPE construct.
+    node: Base
+
+    # The names it gives, in lower case.
+    names: set[str]
+
+    # Where they hide the outer ones: the body of ``node``.
+    region: Sequence[Base]
+
+
+def _list_inner_scopes(construct: Base) -> Iterator[_InnerScope]:
+    """
+    List the scopes inside a construct's body that give names anew: the
+    ASSOCIATE and SELECT TYPE constructs, which give associate names.
+    """
+    for node in walk(_list_body(construct)):
+        if kind_of(node) in _OPENINGS:
+            yield _InnerScope(
+                node, set(_list_associate_names(node)), _list_body(node)
+            )
 
 
 def _is_variable(selector: Base) -> bool:
@@ -894,8 +941,8 @@ def _collect_changed_names(statement: Base) -> set[str]:
 
 def _resolve_in_inner_constructs(name: str, node: Base, construct: Base) -> str:
     """
-    Resolve a name at ``node`` through the constructs inside ``construct``
-    that hold ``node``, innermost first.
+    Resolve a name at ``node`` through the ASSOCIATE and SELECT TYPE
+    constructs inside ``construct`` that hold ``node``, innermost first.
 
     Where one of them has ``name`` as an associate name, the name stands for
     the variable that construct's selector starts from. In
@@ -912,7 +959,7 @@ def _resolve_in_inner_constructs(name: str, node: Base, construct: Base) -> str:
         if above is construct:
             break
 
-        if kind_of(above) == "Associate_Construct":
+        if kind_of(above) in _OPENINGS:
             resolved = next(
                 (
                     _read_base(selector)
@@ -1009,7 +1056,7 @@ def _read_body_span(construct: Base) -> tuple[int, int]:
 def _list_body(construct: Base) -> list[Base]:
     """
     List the statements, constructs and comments of a construct's body: those
-    between its ASSOCIATE and its END ASSOCIATE statement.
+    between its ASSOCIATE or SELECT TYPE statement and its END statement.
     """
     return construct.content[
         find_index_of(construct.content, _read_opening(construct)) + 1 : -1
