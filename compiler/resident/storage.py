@@ -156,6 +156,8 @@ def keep_automatic_arrays(
         # The dummy arguments and the result of a function are the caller's:
         # they stay as they are.
         dummies = collect_escaping_names(scope.node)
+
+        # The named constants that the routine sees.
         known = constants.find_values(scope)
 
         # The names that an OpenMP directive of the procedure makes private.
