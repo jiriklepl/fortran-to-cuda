@@ -323,7 +323,7 @@ _INPUT_OUTPUT_STATEMENTS = frozenset(
 )
 
 # The type specs of the fields that are gathered, of whichever kind (see
-# ``_is_bound_kind``).
+# ``_is_entry_kind``).
 _GATHERED_TYPE_SPEC = re.compile(r"(?i)(real|integer|double\s*precision)\b")
 
 # The type spec of a derived type, as a declaration or a function's header
@@ -578,7 +578,7 @@ def _check_only_reads(
             )
 
         _check_kind_names(read, scope, names)
-        if not _is_bound_kind(type_spec, scope):
+        if not _is_entry_kind(type_spec, scope):
             raise Unchanged(
                 f"the field {read.field} of {read.lists} is {type_spec}, "
                 "of a kind that an entry does not bind"
@@ -649,7 +649,7 @@ def _check_kind_names(read: _Read, scope: Procedure, names: Names) -> None:
         if variable is None and defined is None:
             # A name that the sources do not declare, such as a kind of an
             # intrinsic module, is read alike where both give it one value.
-            values = {_evaluate_kind(name, scope, each) for each in kinds}
+            values = {_evaluate_kind(name, scope, known) for known in kinds}
             alike = None not in values and len(values) == 1
         else:
             alike = variable == defined
@@ -682,7 +682,7 @@ def _evaluate_kind(name: str, scope: Procedure, kinds: KindScope) -> int | None:
         return None
 
 
-def _is_bound_kind(type_spec: str, scope: Procedure) -> bool:
+def _is_entry_kind(type_spec: str, scope: Procedure) -> bool:
     """
     Tell whether an entry binds an array of a REAL or INTEGER type spec, of the
     kind that the selected routine and its hosts give it: REAL of kind 4 or 8,
@@ -692,14 +692,14 @@ def _is_bound_kind(type_spec: str, scope: Procedure) -> bool:
     taken for one that an entry binds.
     """
     try:
-        bound = read_intrinsic_type_spec(
+        type_and_kind = read_intrinsic_type_spec(
             Intrinsic_Type_Spec(type_spec),
             _read_kinds(scope),
             SourceLocation(scope.qualified),
         )
     except CompilationError:
         return True
-    return bound in NUMERIC_TYPES
+    return type_and_kind in NUMERIC_TYPES
 
 
 def _check_assigned(
@@ -1136,8 +1136,12 @@ def _write_counter(gathering: _Gathering) -> str:
     """
     counts: list[str] = []
     for lists, list_copies in gathering.copies.items():
-        each, total = gathering.write_list(lists), list_copies.total
-        counting = f"if (allocated({each})) {total} = {total} + size({each})"
+        element_list = gathering.write_list(lists)
+        total = list_copies.total
+        counting = (
+            f"if (allocated({element_list})) "
+            f"{total} = {total} + size({element_list})"
+        )
         counts.append(
             dedent("""\
                 {total} = 0
@@ -1189,51 +1193,51 @@ def _write_gatherer(gathering: _Gathering) -> str:
     """
     element = gathering.element
     index = f"{gathering.routine}_k"
-    place = f"{gathering.routine}_n"
+    copied = f"{gathering.routine}_n"
     gathered: list[str] = []
     for lists, list_copies in gathering.copies.items():
-        each = gathering.write_list(lists)
+        element_list = gathering.write_list(lists)
         fields = "\n".join(
-            f"{field_copy.copy}({place}) = {each}({index})%{field}"
+            f"{field_copy.copy}({copied}) = {element_list}({index})%{field}"
             for field, field_copy in list_copies.fields.items()
         )
         copying = dedent("""\
-            if (allocated({each})) then
-              {start}({element}) = {place} + 1 - lbound({each}, 1)
-              do {index} = lbound({each}, 1), ubound({each}, 1)
-                {place} = {place} + 1
+            if (allocated({element_list})) then
+              {start}({element}) = {copied} + 1 - lbound({element_list}, 1)
+              do {index} = lbound({element_list}, 1), ubound({element_list}, 1)
+                {copied} = {copied} + 1
             {fields}
               end do
             else
               {start}({element}) = 0
             end if""").format(
-            each=each,
+            element_list=element_list,
             start=list_copies.start,
             element=element,
             index=index,
-            place=place,
+            copied=copied,
             fields=indent(fields, "    "),
         )
         gathered.append(
             _guard(
                 lists,
                 dedent("""\
-                    {place} = 0
+                    {copied} = 0
                     {loop}""").format(
-                    place=place,
+                    copied=copied,
                     loop=_write_element_loop(gathering, lists, copying),
                 ),
             )
         )
     return dedent("""\
         subroutine {routine}()
-          integer :: {element}, {index}, {place}
+          integer :: {element}, {index}, {copied}
         {gathered}
         end subroutine {routine}""").format(
         routine=gathering.routine,
         element=element,
         index=index,
-        place=place,
+        copied=copied,
         gathered=indent("\n".join(gathered), "  "),
     )
 
