@@ -286,36 +286,68 @@ def test_a_construct_whose_names_could_mean_other_variables_stays(body, reason):
 
 COUNTER = """module counter
   implicit none
-  integer :: hits = 0
+  integer :: hits = 0, factor = 1
 contains
   integer function get(i)
     integer, intent(in) :: i
     hits = hits + 1
     get = hits
   end function
+  pure integer function scaled(i)
+    integer, intent(in) :: i
+    scaled = factor * i
+  end function
   subroutine step(a, b)
     integer, intent(inout) :: a(2), b(2)
     integer :: i
     do i = 1, 2
-      associate (p => get(i))
-        a(i) = p
-        b(i) = p
-      end associate
-    end do
+"""
+COUNTER_TAIL = """    end do
   end subroutine
 end module
 """
 
 
-def test_a_construct_whose_selector_calls_a_function_stays():
-    # Each use of the name would call the function again.
-    assert expand_associations(COUNTER, ["counter::step"]) == (
-        COUNTER,
+# Each use of the name would call the function again: one that counts its
+# calls, one that reads what the construct changes, and one that a subscript
+# calls.
+@pytest.mark.parametrize(
+    ("body", "selector"),
+    [
+        (
+            """      associate (p => get(i))
+        a(i) = p
+        b(i) = p
+      end associate
+""",
+            "get(i)",
+        ),
+        (
+            """      associate (p => scaled(i))
+        factor = 2
+        a(i) = p
+      end associate
+""",
+            "scaled(i)",
+        ),
+        (
+            """      associate (p => b(get(i)))
+        a(i) = p + p
+      end associate
+""",
+            "b(get(i))",
+        ),
+    ],
+)
+def test_a_construct_whose_selector_calls_a_function_stays(body, selector):
+    text = COUNTER + body + COUNTER_TAIL
+    assert expand_associations(text, ["counter::step"]) == (
+        text,
         [
             {
                 "procedure": "counter::step",
-                "line": 14,
-                "reason": "the selector of p may call a function: get(i)",
+                "line": 18,
+                "reason": f"the selector of p may call a function: {selector}",
             }
         ],
     )

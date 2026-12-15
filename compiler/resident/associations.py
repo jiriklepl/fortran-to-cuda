@@ -101,6 +101,13 @@ _REASSOCIATING = (
     Nullify_Stmt,
 )
 
+# The nodes by which an expression calls a function whatever its names are: a
+# reference that cannot be an element, such as ``f()``, ``f(x = 1)`` or
+# ``t%f()``, and an operator that the source defines, such as ``.cross.``.
+_CALLING = frozenset(
+    {"Structure_Constructor", "Function_Reference", "Expr", "Level_1_Expr"}
+)
+
 
 class AssociationRecord(TypedDict, total=False):
     """
@@ -360,20 +367,31 @@ def _is_variable(selector: Base) -> bool:
 
 def _calls_no_function(selector: Base, construct: Base, names: Names) -> bool:
     """
-    Tell whether a variable that a construct selects names arrays wherever it
-    has subscripts.
+    Tell whether a variable that a construct selects, and what its subscripts
+    read, name arrays wherever they have subscripts.
 
-    Where it does not, a part with subscripts may be a function reference,
-    and each use of the associate name would call the function again.
-    For ``points(j)%x(2)``, ``points`` and the component ``x`` of its type
+    Elsewhere, a name with subscripts may be a function, and each use of the
+    associate name would call it again. In ``points(idx(j))%x(2)``,
+    ``points``, ``idx`` and the component ``x`` of the type of ``points``
     are arrays (see ``_is_array``).
     """
-    path = _read_path(selector)
-    return path is not None and all(
-        _is_array(path[: place + 1], construct, names)
-        for place, part in enumerate(_list_parts(selector))
-        if kind_of(part) == "Part_Ref"
-    )
+    for node in walk(selector):
+        kind = kind_of(node)
+        if kind in _CALLING:
+            return False
+
+        # The parts of a path of components are looked at with the path.
+        if kind == "Data_Ref" or (
+            kind == "Part_Ref" and kind_of(node.parent) != "Data_Ref"
+        ):
+            path = _read_path(node)
+            if path is None or not all(
+                _is_array(path[: place + 1], construct, names)
+                for place, part in enumerate(_list_parts(node))
+                if kind_of(part) == "Part_Ref"
+            ):
+                return False
+    return True
 
 
 def _is_array(path: Sequence[str], construct: Base, names: Names) -> bool:
