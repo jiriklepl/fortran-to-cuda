@@ -297,8 +297,8 @@ def build_and_run(tmp_path, module_text, program_text, *routines):
         jobs=min(8, os.cpu_count() or 2),
     )
     return Runs(
-        run_program(binaries["program"], FORT_RUNTIME_TRACE="1"),
-        run_program(binaries["program-native"]),
+        device=run_program(binaries["program"], FORT_RUNTIME_TRACE="1"),
+        native=run_program(binaries["program-native"]),
     )
 
 
@@ -352,7 +352,7 @@ def test_a_read_that_its_iteration_skips_keeps_the_nest_on_the_device(
 @pytest.mark.parametrize(
     "source",
     [*(CHANGING.format(body=body) for body in CHANGES.values()), PRIVATE_INDEX],
-    ids=[*CHANGES, "a private array of the index"],
+    ids=[*CHANGES, "a private array"],
 )
 def test_a_nest_that_changes_what_its_check_reads_keeps_the_native_values(
     tmp_path, source
