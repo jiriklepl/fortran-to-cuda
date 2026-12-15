@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.storage import keep_automatic_arrays
 from compiler.tests.resident_application_support import require_fortran
@@ -67,7 +68,7 @@ def test_each_array_of_a_declaration_is_judged_for_itself():
         "az(k) *", "az(k) * weights(1) * plane(1, 2) *"
     )
     text, records = keep_automatic_arrays(
-        body, ["columns::diffuse"], constants=["levels"]
+        body, ["columns::diffuse"], collect_integer_constants([body])
     )
     assert [record["array"] for record in records] == ["az", "plane"]
 
@@ -102,12 +103,22 @@ def test_each_array_of_a_declaration_is_judged_for_itself():
 def test_an_array_that_is_not_one_calls_own_storage_of_real_values_stays(
     changes,
 ):
-    constants = ["levels"]
     source = write_columns(**changes)
+    constants = collect_integer_constants([source])
     assert keep_automatic_arrays(source, ["columns::diffuse"], constants) == (
         source,
         [],
     )
+
+
+def test_a_bound_names_a_constant_only_where_the_procedure_sees_one():
+    # Another module's `n` is a constant; that of `diffuse` is its argument.
+    source = "module sizes\ninteger, parameter :: n = 8\nend module\n"
+    source += write_columns()
+    text, records = keep_automatic_arrays(
+        source, ["columns::diffuse"], collect_integer_constants([source])
+    )
+    assert [record["array"] for record in records] == ["az"]
 
 
 def test_a_procedure_that_is_not_selected_keeps_its_arrays():

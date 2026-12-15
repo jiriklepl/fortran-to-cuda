@@ -54,7 +54,7 @@ from compiler.resident.reductions import (
     lower_scattered_sums,
     write_original_marker,
 )
-from compiler.resident.specialize import collect_integer_parameters, specialize
+from compiler.resident.specialize import specialize
 from compiler.resident.storage import (
     keep_automatic_arrays,
     lend_storage,
@@ -1161,8 +1161,7 @@ def rewrite_sources(
     out optional arguments or hand elements.
     """
     selected = selection.selected
-    constants = collect_integer_parameters(sources.texts.values())
-    named_constants = collect_integer_constants(sources.texts.values())
+    constants = collect_integer_constants(sources.texts.values())
     integers = collect_integer_variables(sources.texts.values())
 
     # Calls are replaced first, so that assumed conditions also fold what the
@@ -1173,13 +1172,13 @@ def rewrite_sources(
             sources.texts[original],
             selected.patterns,
             selection.inline,
-            named_constants,
+            constants,
             integers,
         )
         sources.update(original, text)
         inlined += records
     for assumption in selection.assumptions:
-        _specialize_procedures(sources, assumption, named_constants)
+        _specialize_procedures(sources, assumption, constants)
 
     # An associate name in a loop is the variable it stands for, so that the
     # loop's nests can name it.

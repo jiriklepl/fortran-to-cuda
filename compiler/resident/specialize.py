@@ -44,16 +44,11 @@ from compiler.resident.editing import (
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.procedures import (
     LOOP,
-    TypeDeclaration,
     collapse_blanks,
     list_procedures,
     normalize,
-    read_entity_name,
 )
 from compiler.scopes.segments import read_statement_span
-
-# A source that may declare a named constant.
-_PARAMETER = re.compile(r"(?i)\bparameter\b")
 
 # Every comparison of two known integers is decided, not only the equalities a
 # condition may state.
@@ -71,51 +66,6 @@ _RELATIONS: dict[str, Callable[[int, int], bool]] = {
     ">=": operator.ge,
     ".GE.": operator.ge,
 }
-
-
-def collect_integer_parameters(texts: Iterable[str]) -> dict[str, int]:
-    """
-    Collect the integer named constants that ``texts`` give one literal value.
-
-    For ``integer, parameter :: A = 1, B = -4``: ``{"a": 1, "b": -4}``, by
-    lower-case name. A constant whose value is no literal, such as
-    ``WALL + 1``, is left out. So is a name that is given different values in
-    different places: without scoping, its value at a use is not known.
-    """
-    values: dict[str, int] = {}
-    conflicting: set[str] = set()
-    for text in texts:
-        if not _PARAMETER.search(text):
-            continue
-
-        for statement in walk(
-            parse_fortran(text), Fortran2003.Type_Declaration_Stmt
-        ):
-            declaration = TypeDeclaration.read(statement)
-            if not declaration.dtype.lower().startswith(
-                "integer"
-            ) or "parameter" not in (
-                attribute.lower() for attribute in declaration.attributes
-            ):
-                continue
-
-            for entity in declaration.entities:
-                value = (
-                    ""
-                    if entity.items[3] is None
-                    else str(entity.items[3].items[1]).replace(" ", "")
-                )
-                if (
-                    entity.items[1] is None
-                    and INTEGER_LITERAL.match(value)
-                    and values.setdefault(read_entity_name(entity), int(value))
-                    != int(value)
-                ):
-                    conflicting.add(read_entity_name(entity))
-
-    return {
-        name: value for name, value in values.items() if name not in conflicting
-    }
 
 
 # The symbol of each relation that is written with letters.

@@ -28,6 +28,7 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.resident.editing import Edit, apply_edits, read_indent
+from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.procedures import (
     LOOP,
     Place,
@@ -94,7 +95,9 @@ _NOT_AUTOMATIC = re.compile(
 
 
 def keep_automatic_arrays(
-    text: str, procedures: Iterable[str], constants: Collection[str] = ()
+    text: str,
+    procedures: Iterable[str],
+    constants: IntegerConstants = NO_CONSTANTS,
 ) -> tuple[str, list[KeptArray]]:
     """
     Keep the automatic arrays that the loops of the selected procedures use from
@@ -129,16 +132,17 @@ def keep_automatic_arrays(
     loop of the procedure names, or a loop of one of its internal procedures
     that does not declare the name itself, and that no OpenMP directive made
     private.
-    ``constants`` are the names of the integer constants of the sources: an
-    array whose bounds name nothing else is no automatic array. A RECURSIVE,
-    PURE or ELEMENTAL procedure keeps its arrays as they are, since each of
-    its calls needs its own. Returns the new text and a record per array.
+    ``constants`` are the integer named constants of the sources (see
+    ``named_constants.collect_integer_constants``): an array whose bounds name
+    nothing but constants that its procedure sees is no automatic array. A
+    RECURSIVE, PURE or ELEMENTAL procedure keeps its arrays as they are, since
+    each of its calls needs its own. Returns the new text and a record per
+    array.
     """
     rewrite = Rewrite.begin(text, procedures)
     if rewrite is None:
         return text, []
 
-    known = {name.lower() for name in constants}
     lines, changes = rewrite.lines, rewrite.edits
     records: list[KeptArray] = []
     for scope, execution in rewrite.list_procedures():
@@ -152,6 +156,7 @@ def keep_automatic_arrays(
         # The dummy arguments and the result of a function are the caller's:
         # they stay as they are.
         dummies = collect_escaping_names(scope.node)
+        known = constants.find_values(scope)
 
         # The names that an OpenMP directive of the procedure makes private.
         first, last = read_line_span(scope.node)
