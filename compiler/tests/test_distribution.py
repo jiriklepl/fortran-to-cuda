@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from compiler.analysis import ParallelizationError
+from compiler.driver.options import CompilerOptions
 from compiler.frontend import lower_file
 from compiler.ir import Loop
 from compiler.transforms import optimize_function
@@ -28,15 +29,20 @@ end module
 """
 
 
-def optimize_body(tmp_path: Path, body: str):
+def optimize_body(tmp_path: Path, body: str, *, opt_level: int = 1):
     """
-    Lower and optimize an entry whose statements are `body`.
+    Lower an entry whose statements are `body`, and optimize it at the level
+    `opt_level`.
 
+    Its source is `distribution.f90` in `tmp_path`, with `body` from line 9.
     Returns the optimized function and its plan.
     """
     source = tmp_path / "distribution.f90"
     source.write_text(HEAD + body + TAIL)
-    return optimize_function(lower_file(source, "entry"))
+    return optimize_function(
+        lower_file(source, "entry"),
+        options=CompilerOptions(opt_level=opt_level),
+    )
 
 
 def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
@@ -107,6 +113,30 @@ def test_a_part_that_reads_what_an_earlier_part_wrote_in_an_earlier_iteration_ma
 """,
     )
     assert len(plan.regions) == 2
+
+
+def test_level_0_splits_a_loop_too_and_its_report_says_so(
+    tmp_path: Path,
+) -> None:
+    # As one loop, each iteration reads what the one before wrote.
+    function, plan = optimize_body(
+        tmp_path,
+        """\
+    do i = 2, n
+      b(i) = x(i) * 2
+      c(i) = b(i - 1) + 1
+    end do
+""",
+        opt_level=0,
+    )
+    assert len(function.body.statements) == 2
+    assert len(plan.regions) == 2
+
+    source = tmp_path / "distribution.f90"
+    assert plan.reports == (
+        f"distribution at {source}:9: applied; 2 loops",
+        "fusion: disabled (optimization level 0)",
+    )
 
 
 @pytest.mark.parametrize(

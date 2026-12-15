@@ -361,10 +361,7 @@ def optimize_function(
     if not options.opt_level:
         return function, replace(
             plan,
-            reports=(
-                *plan.reports,
-                "optimization: disabled (source regions retained)",
-            ),
+            reports=(*plan.reports, "fusion: disabled (optimization level 0)"),
         )
 
     # Only parallel-proof failures are optimization skip reasons.
