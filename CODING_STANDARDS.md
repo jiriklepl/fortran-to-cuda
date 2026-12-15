@@ -14,12 +14,15 @@ The rules ruff checks are not repeated here.
 
 Comments and docstrings wrap at 80 columns, which ruff does not check.
 
-## Named types over nested data
+## Names over positions
 
-Use a `NamedTuple` or a frozen `@dataclass` where a tuple, or a dict of tuples of functions, would hold values whose
-meaning depends on their position.
+Give a value a name where the reader would have to know what its position means:
 
-Why: a field name says what a value is, while a position has to be looked up every time the value is read.
+- Use a `NamedTuple` or a frozen `@dataclass` where a tuple, or a dict of tuples of functions, would hold values whose
+  meaning depends on their position.
+- Read a part of an fparser node through a getter instead of indexing into its `items`.
+
+Why: a name says what a value is, while a position has to be looked up every time the value is read.
 
 ```python
 # Not this: what is the third element?
@@ -37,6 +40,14 @@ class Row(NamedTuple):
 
 
 TYPES = [Row("real(8)", REAL, REAL, REAL)]
+```
+
+```python
+# Not this: what is the fourth item?
+suffix = statement.items[3]
+
+# This:
+suffix = get_header_suffix(statement)
 ```
 
 ## Docstrings: a brief description and an example
