@@ -20,7 +20,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple, NotRequired, TypedDict
 
-from compiler.frontend.syntax import parse_fortran
+from fparser.two.utils import walk
+
+from compiler.frontend.syntax import find_part, parse_fortran, require_part
 from compiler.resident.array_statements import (
     lower_array_statements,
     lower_section_operations,
@@ -40,6 +42,8 @@ from compiler.resident.procedures import (
     Selected,
     collect_integer_variables,
     collect_unit_names,
+    normalize,
+    read_line_span,
 )
 from compiler.resident.reductions import (
     LOWERED_NESTS,
@@ -978,6 +982,100 @@ def _settle_array_statements(
     return package
 
 
+def _settle_gathers(
+    package: dict[str, Any],
+    gathered: Iterable[dict[str, Any]],
+    sources: _Sources,
+) -> dict[str, Any]:
+    """
+    Keep a nest that reads gathered copies of lists where all of it compiled,
+    and the original nest otherwise; return the package without what the other
+    of the two left.
+
+    The two stand in the branches of a switch (see
+    ``compiler.resident.list_gathers``), so only one of them runs. Each record
+    of ``gathered`` is marked ``compiled``, or gets the ``reason`` it is not.
+    """
+    for record in gathered:
+        procedure = record["procedure"]
+        rewritten, original = _find_switch_branches(
+            sources.texts[record["source"]], record["tag"]
+        )
+        failed = [
+            item
+            for key in ("rejected", "descended")
+            for item in package.get(key, ())
+            if _stands_in(item, procedure, rewritten)
+        ]
+        record["compiled"] = not failed and any(
+            _stands_in(item["region"], procedure, rewritten)
+            for item in package["entries"]
+        )
+        if not record["compiled"]:
+            record["reason"] = (
+                "the nest that reads gathered copies does not compile: "
+                + (
+                    "; ".join(sorted({item["reason"] for item in failed}))
+                    or "it was not exported"
+                )
+            )
+
+        idle = original if record["compiled"] else rewritten
+        package = {
+            **package,
+            **{
+                key: [
+                    item
+                    for item in package[key]
+                    if not _stands_in(item.get("region", item), procedure, idle)
+                ]
+                for key in (
+                    "entries",
+                    "rejected",
+                    "descended",
+                    "host_statements",
+                )
+                if key in package
+            },
+        }
+    return package
+
+
+def _find_switch_branches(
+    text: str, tag: str
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    """
+    Find the first and last lines of the two branches of the switch whose
+    condition is named after ``tag``: the rewritten nest's, then the original
+    nest's.
+    """
+    for construct in walk(parse_fortran(text)):
+        heading = find_part(construct, "If_Then_Stmt")
+        if heading is not None and normalize(heading) == (
+            f"if({tag}compiled)then"
+        ):
+            first, middle, last = (
+                read_line_span(require_part(construct, kind))[0]
+                for kind in ("If_Then_Stmt", "Else_Stmt", "End_If_Stmt")
+            )
+            return (first + 1, middle - 1), (middle + 1, last - 1)
+    raise ValueError(f"Lost the switch {tag}compiled")
+
+
+def _stands_in(
+    item: Mapping[str, Any], procedure: str, lines: tuple[int, int]
+) -> bool:
+    """
+    Tell whether what the export found of ``procedure`` stands within the
+    first and last of ``lines``.
+    """
+    return (
+        item["procedure"] == procedure
+        and lines[0] <= item["first_line"]
+        and item["last_line"] <= lines[1]
+    )
+
+
 def _compile(
     selected: Selected,
     extracted: Mapping[str, Any],
@@ -1339,8 +1437,9 @@ def prepare(
       it is;
     - ``gathered_lists``: the nests that read the lists of the elements of a
       table where they choose the element, each with the ``lists`` it reads
-      gathered copies of or with the ``reason`` it reads them as they are
-      (see ``compiler.resident.list_gathers``);
+      gathered copies of and whether that nest ``compiled``, and with the
+      ``reason`` it reads them as they are where it does not (see
+      ``compiler.resident.list_gathers``);
     - ``constant_arrays``: the arrays that every assignment gives one constant,
       each read as that ``constant`` or with the ``reason`` it stays (see
       ``compiler.resident.constant_arrays``);
@@ -1384,6 +1483,7 @@ def prepare(
     passes, selection = rewrite_sources(sources, project.selection)
     selected = selection.selected
     lowered = [record for record in passes.reductions if "tag" in record]
+    gathered = [record for record in passes.gathered_lists if "tag" in record]
 
     extracted = export_resident_entries(
         list(sources.files.values()),
@@ -1407,6 +1507,7 @@ def prepare(
         package = _settle_array_statements(
             package, passes.array_statements, selected, sources, host_nests
         )
+        package = _settle_gathers(package, gathered, sources)
         if _count_nests(package) < selection.minimum_nests:
             raise ValueError(
                 f"Entries cover {_count_nests(package)} loop nests; at least {selection.minimum_nests} are required"
@@ -1438,7 +1539,11 @@ def prepare(
             kept=host.kept,
         )
         texts, touched, added = _build_final_texts(
-            project, sources, spliced, host.temporaries, lowered
+            project,
+            sources,
+            spliced,
+            host.temporaries,
+            [*lowered, *gathered],
         )
 
         # What stands in for the copies that calls would hand procedures that
@@ -1484,7 +1589,7 @@ def prepare(
         ),
         "private_arrays": _make_report_records(passes.private_arrays, ()),
         "constant_arrays": _make_report_records(passes.constant_arrays, ()),
-        "gathered_lists": _make_report_records(passes.gathered_lists, ()),
+        "gathered_lists": _make_report_records(passes.gathered_lists, {"tag"}),
         "strips": _make_report_records(passes.strips, ()),
         "automatic": _make_report_records(passes.automatic, ()),
         "followed": followed,
@@ -1636,14 +1741,15 @@ def _build_final_texts(
     sources: _Sources,
     spliced: Mapping[str, Any],
     temporaries: Iterable[Mapping[str, Any]],
-    lowered: Iterable[Mapping[str, Any]],
+    switched: Iterable[Mapping[str, Any]],
 ) -> _FinalTexts:
     """
     Build the text of each source with the entry calls in place.
 
     The texts take the spliced sources, lend the storage of the temporaries, run
-    the original nest of each rewritten reduction that did not compile, and get
-    the project's edit.
+    the original nest of each rewrite with a switch that did not compile (a
+    reduction summed in parts, a nest that reads gathered lists), and get the
+    project's edit.
     """
     replaced = {
         item["original"]["path"]: Path(item["replacement"]["path"])
@@ -1675,13 +1781,12 @@ def _build_final_texts(
             texts[original] = lend_storage(texts[original], names)
             touched.add(original)
 
-    for record in lowered:
+    for record in switched:
         if not record.get("compiled"):
-            # Its original nest runs instead, after the device values are
-            # published.
+            # Its original nest runs instead, as host code.
             if texts[record["source"]].count(write_switch(record["tag"])) != 1:
                 raise ValueError(
-                    "Lost the switch of the rewritten reduction in "
+                    "Lost the switch of the rewritten nest in "
                     + record["procedure"]
                 )
 

@@ -5,6 +5,7 @@ values are the native program's, also after the host changes a list.
 
 import os
 import subprocess
+from textwrap import dedent
 
 import pytest
 
@@ -16,17 +17,23 @@ from compiler.tests.test_resident_list_gathers import INTERPOLATING, WALLS
 pytestmark = pytest.mark.cuda
 
 
-def test_interpolations_from_gathered_lists_are_the_native_ones(tmp_path):
+def _run_interpolating(tmp_path, walls):
+    """
+    Prepare, build and run the program that interpolates with the module
+    ``walls``, beside its native build.
+
+    Returns what ``prepare`` returned, what each build printed, and the
+    runtime's trace of the prepared one.
+    """
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, program = tmp_path / "walls.f90", tmp_path / "interpolating.f90"
-    module.write_text(WALLS)
+    module.write_text(walls)
     program.write_text(INTERPOLATING)
     prepared = prepare(
         ResidentProject((module, program), Selection(("walls::interpolate",))),
         tmp_path / "prepared",
         fortran=fortran,
     )
-    assert not prepared["selection"]["rejected"]
     binaries = build(
         prepared,
         tmp_path / "built",
@@ -61,16 +68,61 @@ def test_interpolations_from_gathered_lists_are_the_native_ones(tmp_path):
         return result.stdout, result.stderr.splitlines()
 
     values, trace = run("interpolating", FORT_RUNTIME_TRACE="1")
-    assert values == run("interpolating-native")[0]
+    return prepared, values, run("interpolating-native")[0], trace
+
+
+def _count_launches(trace):
+    return sum(
+        line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
+        for line in trace
+    )
+
+
+def test_interpolations_from_gathered_lists_are_the_native_ones(tmp_path):
+    prepared, values, native, trace = _run_interpolating(tmp_path, WALLS)
+    assert not prepared["selection"]["rejected"]
+    assert values == native
     assert len(values.splitlines()) == 3
 
     # The three calls run on the device, each from the lists as they are then.
-    assert (
-        sum(
-            line.startswith(
-                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
-            )
-            for line in trace
+    assert _count_launches(trace) == 3, "\n".join(trace[-40:])
+
+
+def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
+    tmp_path,
+):
+    # A defined assignment changes a list where the nest names none, and no
+    # entry takes it.
+    flagging = (
+        WALLS.replace(
+            "real(8), allocatable :: u(:), w(:)\n",
+            dedent("""\
+                real(8), allocatable :: u(:), w(:)
+                interface assignment(=)
+                  module procedure from_flag
+                end interface
+                """),
         )
-        == 3
-    ), "\n".join(trace[-40:])
+        .replace("  real(8) :: s\n", "  real(8) :: s, t\n")
+        .replace(
+            "    w(i) = s\n",
+            "    w(i) = s\n    t = s > 0\n    w(i) = w(i) + t\n",
+        )
+        .replace(
+            "end module",
+            dedent("""\
+                subroutine from_flag(r, f)
+                  real(8), intent(out) :: r
+                  logical, intent(in) :: f
+                  r = merge(1d0, 0d0, f)
+                  points(4)%ip(1)%coef = points(4)%ip(1)%coef + 1
+                end subroutine
+                end module"""),
+        )
+    )
+    prepared, values, native, trace = _run_interpolating(tmp_path, flagging)
+    assert values == native
+    assert [record["compiled"] for record in prepared["gathered_lists"]] == [
+        False
+    ]
+    assert _count_launches(trace) == 0

@@ -25,28 +25,41 @@ The selected routine then allocates the copies where their shapes no longer
 fit, so that an entry finds them where it bound them before.
 Another routine copies each field that the nest reads into an array of its
 own, the lists of all the elements one after the other, and where each
-element's list starts, less its lower bound, into one more array:
+element's list starts, less its lower bound, into one more array.
+The original nest stays beside the one that reads the copies:
 
-    call fort_gath1_count(fort_gath1_n1)
-    if (allocated(points)) then
-      ...  ! fort_gath1_start1, fort_gath1_1_coef and fort_gath1_1_xi
-    end if
-    call fort_gath1()
-    do i = 1, size(points)
-      s = 0
-      do j = 1, points(i)%n
-        s = s + fort_gath1_1_coef(fort_gath1_start1(i) + (j)) * &
-            u(fort_gath1_1_xi(fort_gath1_start1(i) + (j)))
+    if (fort_gath1_compiled) then
+      call fort_gath1_count(fort_gath1_n1)
+      if (allocated(points)) then
+        ...  ! fort_gath1_start1, fort_gath1_1_coef and fort_gath1_1_xi
+      end if
+      call fort_gath1()
+      do i = 1, size(points)
+        s = 0
+        do j = 1, points(i)%n
+          s = s + fort_gath1_1_coef(fort_gath1_start1(i) + (j)) * &
+              u(fort_gath1_1_xi(fort_gath1_start1(i) + (j)))
+        end do
+        w(i) = s
       end do
-      w(i) = s
-    end do
+    else
+      do i = 1, size(points)
+        ...  ! as it was
+      end do
+    end if
+
+Where the nest that reads the copies does not compile into an entry, the
+preparation turns the switch off (``project._settle_gathers``), and the
+original nest runs as it was, without gathering.
 
 The copies are made anew whenever the nest runs, so they hold what the lists
 hold then, on the host as on the device.
 They are SAVE allocatable variables of the selected routine, which an entry
 binds like any array of its own.
+Every call of the routine shares them, as a selected routine runs on one
+thread at a time.
 
-That is exact where the nest only reads the lists while it runs:
+The copies are exact where the nest only reads the lists while it runs:
 
 - it assigns nothing of the table, and nothing that the sources do not declare
   or that may be an element of a list under another name;
@@ -70,7 +83,8 @@ name of its kind as the module that defines the field's type does.
 That routine is not PURE, since a PURE routine could hold no SAVE variable.
 It is not written inside another routine, since Fortran would allow no
 routines inside it.
-The loop has no label, which a branch could go to past the gathering.
+The nest has no label and no construct name, which the original nest beside
+it would repeat.
 A list whose element the nest does not choose itself is bound as it is
 (``component_bindings._bind_list``), and is left alone here.
 """
@@ -108,7 +122,6 @@ from compiler.resident.editing import (
     Numbered,
     Prefix,
     compile_name_pattern,
-    read_code,
     read_indent,
 )
 from compiler.resident.names import (
@@ -133,20 +146,25 @@ from compiler.resident.procedures import (
     read_line_span,
     read_routine_prefix,
 )
+from compiler.resident.reductions import write_switch
 from compiler.resident.storage import write_allocation_lines
 
 
 class GatherRecord(TypedDict):
     """
     A nest that reads lists of the elements of a table where it chooses the
-    element: the ``lists`` it reads gathered copies of now, or the ``reason``
-    it reads them as it did.
+    element: the ``lists`` that the nest written beside it reads gathered
+    copies of, or the ``reason`` it reads them as it did.
     """
 
     procedure: str
     line: int
     lists: NotRequired[list[str]]
     reason: NotRequired[str]
+
+    # The prefix of the names of the gathering, ``fort_gath1_``, which the name
+    # of the switch between the two nests begins with too.
+    tag: NotRequired[str]
 
 
 class _Lists(NamedTuple):
@@ -222,6 +240,14 @@ class _Gathering(NamedTuple):
     routine: str
 
     copies: dict[_Lists, _Copies]
+
+    @property
+    def tag(self) -> str:
+        """
+        The prefix of the names of the copies and of the switch between the
+        nest that reads them and the original nest: ``fort_gath1_``.
+        """
+        return f"{self.routine}_"
 
     @property
     def element(self) -> str:
@@ -309,9 +335,6 @@ _REFERENCES = frozenset({"Data_Ref", "Part_Ref"})
 # nest calls.
 _DEFINED_OPERATIONS = frozenset({"Expr", "Level_1_Expr"})
 
-# A line that begins with a statement label.
-_LABELED = re.compile(r"\s*\d")
-
 # A line of directives that stands before a loop and goes with it.
 _DIRECTIVE = re.compile(r"(?i)^\s*!\$(fort|omp)\b")
 
@@ -348,7 +371,7 @@ def gather_lists(
             first, last = read_line_span(nest)
             record: GatherRecord = {"procedure": scope.qualified, "line": first}
             try:
-                _check_place(scope, lines[first - 1])
+                _check_place(scope, nest)
                 _check_only_reads(nest, reads, scope, scopes, names)
                 gathering = _name_copies(
                     f"{Prefix.GATHER}{numbers.next}", reads.values()
@@ -361,19 +384,16 @@ def gather_lists(
                 continue
 
             numbers.take()
-            preparation = indent(
-                _write_preparation(gathering), read_indent(lines[first - 1])
+            rewrite.edits.append(
+                _write_switch(gathering, lines, first, last, rewritten)
             )
-            rewrite.edits += [
-                Edit.insert_before(
-                    _find_directives_start(lines, first),
-                    [line + "\n" for line in preparation.splitlines()],
-                ),
-                Edit(first, last, rewritten),
-            ]
             gatherings.append(gathering)
             records.append(
-                {**record, "lists": sorted(map(str, gathering.copies))}
+                {
+                    **record,
+                    "lists": sorted(map(str, gathering.copies)),
+                    "tag": gathering.tag,
+                }
             )
 
         if gatherings:
@@ -471,12 +491,12 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
     return reads
 
 
-def _check_place(scope: Procedure, line: str) -> None:
+def _check_place(scope: Procedure, nest: Base) -> None:
     """
-    Check that the gathering can be written for the loop that begins at
-    ``line`` (see the module's description).
+    Check that the gathering, and the switch between the nests, can be written
+    for a nest (see the module's description).
 
-    Raises ``Unchanged`` with the reason where it cannot.
+    Raises ``Unchanged`` with the reason where they cannot.
     """
     if is_declared_pure(scope.node):
         raise Unchanged(f"{scope.qualified} is PURE: it can keep no copies")
@@ -487,10 +507,11 @@ def _check_place(scope: Procedure, line: str) -> None:
             "hold no routines that gather"
         )
 
-    if _LABELED.match(read_code(line)):
-        raise Unchanged(
-            "the loop has a label: a branch to it would skip the gathering"
-        )
+    for item in walk(nest):
+        line = getattr(item, "item", None)
+        name = getattr(line, "label", None) or getattr(line, "name", None)
+        if name:
+            raise Unchanged(f"the nest has a label or a construct name: {name}")
 
 
 def _check_only_reads(
@@ -909,6 +930,54 @@ def _find_directives_start(lines: Sequence[str], first: int) -> int:
     return start
 
 
+def _write_switch(
+    gathering: _Gathering,
+    lines: Sequence[str],
+    first: int,
+    last: int,
+    rewritten: Sequence[str],
+) -> Edit:
+    """
+    Write the nest that reads the copies after what gathers them, in place of
+    the nest at lines ``first`` to ``last``, and the original nest beside them,
+    for where the former does not compile.
+
+    For the lists ``points%ip``:
+
+        if (fort_gath1_compiled) then
+          call fort_gath1_count(fort_gath1_n1)
+          ...
+          do i = 1, size(points)  ! reads fort_gath1_1_coef
+            ...
+          end do
+        else
+          do i = 1, size(points)  ! reads points(i)%ip(j)%coef
+            ...
+          end do
+        end if
+
+    The directives that stand before the nest stand before each of the two.
+    """
+    start = _find_directives_start(lines, first)
+    margin = read_indent(lines[first - 1])
+    directives = lines[start - 1 : first - 1]
+    preparation = indent(_write_preparation(gathering), margin + "  ")
+    return Edit(
+        start,
+        last,
+        [
+            f"{margin}if ({gathering.tag}compiled) then\n",
+            *(line + "\n" for line in preparation.splitlines()),
+            *directives,
+            *rewritten,
+            f"{margin}else\n",
+            *directives,
+            *lines[first - 1 : last],
+            f"{margin}end if\n",
+        ],
+    )
+
+
 def _write_preparation(gathering: _Gathering) -> str:
     """
     Write what stands before a nest: the count of the elements of the lists,
@@ -974,29 +1043,30 @@ def _guard(lists: _Lists, block: str) -> str:
 
 def _write_copy_declarations(gatherings: Iterable[_Gathering]) -> list[str]:
     """
-    Write the declarations of the copies that a selected routine gathers its
-    lists into, SAVE allocatable variables of its own, and of the totals of the
-    lists' elements.
+    Write the declarations of the switches between the nests, of the copies
+    that a selected routine gathers its lists into, SAVE allocatable variables
+    of its own, and of the totals of the lists' elements.
 
     For the lists ``points%ip`` and their field ``coef``:
 
+        logical, parameter :: fort_gath1_compiled = .true.
         integer :: fort_gath1_n1
         integer, allocatable, save :: fort_gath1_start1(:)
         REAL(KIND = 8), allocatable, save :: fort_gath1_1_coef(:)
     """
-    return [
-        declaration
-        for gathering in gatherings
-        for list_copies in gathering.copies.values()
-        for declaration in (
-            f"integer :: {list_copies.total}",
-            f"integer, allocatable, save :: {list_copies.start}(:)",
-            *(
-                f"{type_spec}, allocatable, save :: {copy}(:)"
-                for copy, type_spec in list_copies.fields.values()
-            ),
-        )
-    ]
+    declarations: list[str] = []
+    for gathering in gatherings:
+        declarations.append(write_switch(gathering.tag))
+        for list_copies in gathering.copies.values():
+            declarations += [
+                f"integer :: {list_copies.total}",
+                f"integer, allocatable, save :: {list_copies.start}(:)",
+                *(
+                    f"{type_spec}, allocatable, save :: {copy}(:)"
+                    for copy, type_spec in list_copies.fields.values()
+                ),
+            ]
+    return declarations
 
 
 def _write_gatherers(

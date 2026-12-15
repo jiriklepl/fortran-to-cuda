@@ -91,10 +91,13 @@ def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
         tmp_path / "prepared",
         fortran=require_fortran(),
     )
+    # The original nest, which runs only where the nest that reads the copies
+    # does not compile, is no rejected nest.
     assert (
         prepared["selection"]["entries"],
         prepared["selection"]["nests"],
-    ) == (1, 1)
+        prepared["selection"]["rejected"],
+    ) == (1, 1, [])
     # The line is that of the source as the pass reads it.
     assert [
         {
@@ -103,7 +106,13 @@ def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
             if key not in {"source", "line"}
         }
         for record in prepared["gathered_lists"]
-    ] == [{"procedure": "walls::interpolate", "lists": ["points%ip"]}]
+    ] == [
+        {
+            "procedure": "walls::interpolate",
+            "lists": ["points%ip"],
+            "compiled": True,
+        }
+    ]
 
     # The nest reads the copies, which the routine allocates and the routines
     # written inside it count and fill right before.
@@ -122,6 +131,47 @@ def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
         "fort_gath1_1_coef(fort_gath1_n) = "
         "points(fort_gath1_e)%ip(fort_gath1_k)%coef"
     ) in text
+
+
+def test_a_nest_whose_gathered_copies_do_not_compile_reads_its_lists(
+    tmp_path,
+):
+    # No entry takes a BLOCK construct.
+    blocked = WALLS.replace(
+        "    w(i) = s\n",
+        dedent("""\
+            w(i) = s
+            block
+              real(8), parameter :: half = 0.5d0
+              w(i) = w(i) * half
+            end block
+        """),
+    )
+    source = tmp_path / "walls.f90"
+    source.write_text(blocked)
+    prepared = prepare(
+        ResidentProject((source,), Selection(("walls::interpolate",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["selection"]["entries"] == 0
+    assert [
+        (record["lists"], record["compiled"], record["reason"])
+        for record in prepared["gathered_lists"]
+    ] == [
+        (
+            ["points%ip"],
+            False,
+            "the nest that reads gathered copies does not compile: "
+            "unsupported inline numerical statement: Block_Construct",
+        )
+    ]
+
+    # The original statements run, and the original nest is the one that the
+    # selection rejects.
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert "logical, parameter :: fort_gath1_compiled = .false.\n" in text
+    assert len(prepared["selection"]["rejected"]) == 1
 
 
 # Routines that the nests of the cases below call.
@@ -335,10 +385,20 @@ VECTORS = {
             "the field xi of points%ip is INTEGER(KIND = wide), of a kind "
             "that an entry does not bind",
         ),
-        # A branch to the loop's label would skip what gathers the lists.
+        # The original nest beside the one that reads the copies would repeat
+        # a label or a construct name.
         (
             {"  do i = 1, size(points)": "10 do i = 1, size(points)"},
-            "the loop has a label",
+            "the nest has a label or a construct name: 10",
+        ),
+        (
+            {
+                "    do j = 1, points(i)%n\n": (
+                    "    inner: do j = 1, points(i)%n\n"
+                ),
+                "    end do\n    w(i) = s\n": "    end do inner\n    w(i) = s\n",
+            },
+            "the nest has a label or a construct name: inner",
         ),
         # Fortran allows no routines inside a routine written inside another.
         (

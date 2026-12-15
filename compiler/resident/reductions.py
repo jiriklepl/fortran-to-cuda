@@ -193,9 +193,11 @@ _END_DO_LINE = re.compile(r"(?i)\s*end\s*do\b")
 
 def write_switch(tag: str, compiled: bool = True) -> str:
     """
-    Write the declaration that says whether the nests of a rewritten reduction
-    run.
+    Write the declaration that says whether the nests of a rewrite run, or the
+    original nest beside them.
 
+    The rewrite is that of a reduction, or of a nest that reads gathered lists
+    (see ``compiler.resident.list_gathers``).
     For the tag ``fort_red1_``, as the rewrite writes it:
 
         logical, parameter :: fort_red1_compiled = .true.
