@@ -2486,7 +2486,7 @@ def _collect_source_options(
     """
     Collect the compile options of single sources, by the paths of the sources.
 
-    A source that has a resident version gives it the same options.
+    The resident source made from one of them gets the same options.
     """
     resident_by_original = {
         Path(row["original"]).resolve(): Path(row["resident"]).resolve()
