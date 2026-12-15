@@ -536,7 +536,7 @@ def test_a_copy_is_declared_where_its_kind_is_that_of_its_field(
 
 
 @pytest.mark.parametrize(
-    ("brought", "field", "declared"),
+    ("brought", "declaration", "replacement"),
     [
         ("", "real(8) :: coef", "real(kind(1.0d0)) :: coef"),
         ("", "real(8) :: coef", "real(kind=selected_real_kind(15)) :: coef"),
@@ -551,11 +551,11 @@ def test_a_copy_is_declared_where_its_kind_is_that_of_its_field(
     ],
 )
 def test_a_field_of_a_kind_that_no_name_of_the_sources_gives_is_gathered(
-    brought, field, declared
+    brought, declaration, replacement
 ):
     # An intrinsic function or module gives the kind.
     text = WALLS.replace("implicit none\n", brought + "implicit none\n")
-    text = text.replace(field, declared)
+    text = text.replace(declaration, replacement)
     changed, records = gather_lists(text, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
 
@@ -618,9 +618,9 @@ def test_a_gathering_nest_computes_what_the_original_did(tmp_path):
     # The table has the name of a variable that the routines which gather could
     # declare, the fields have the names of the variables that say where each
     # list stands in the copies, and one field is DOUBLE PRECISION.
-    names = {"points": "e", "xi": "n", "coef": "start"}
+    renames = {"points": "e", "xi": "n", "coef": "start"}
     original, program = WALLS, INTERPOLATING
-    for old, new in names.items():
+    for old, new in renames.items():
         original, program = (
             original.replace(old, new),
             program.replace(old, new),
