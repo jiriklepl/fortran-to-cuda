@@ -2218,7 +2218,9 @@ def prove_region(
     one that hands a value on to the next element. That is the source's order
     for everything that depends on each other: what two different parallel
     iterations do is independent, and what one of them does keeps the order
-    of the loops that are left.
+    of the loops that are left. The region's ``source_loops`` keep the
+    source's order of the loops for their bounds, which the source evaluates
+    only where the loops around them have an iteration.
 
     The first loop goes inside only where every other loop is parallel then.
     Otherwise the nest is no region: whoever asked may run that loop itself
