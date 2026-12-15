@@ -4,7 +4,10 @@ it declares for them.
 """
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    read_entry_source,
+    require_fortran,
+)
 from compiler.tests.resident_helper_arrays_support import GRADS
 
 
@@ -19,7 +22,7 @@ def test_a_helper_shifts_its_dummy_by_its_own_bounds_and_hands_it_on_as_it_came(
         fortran=require_fortran(),
     )
     assert prepared["selection"]["rejected"] == []
-    entry = next((tmp_path / "prepared/extracted").glob("*.f90")).read_text()
+    entry = read_entry_source(prepared["entries"][0])
 
     # The nest reads its own array by the bounds it has there, and hands the
     # helpers another.
