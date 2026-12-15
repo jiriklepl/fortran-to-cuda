@@ -488,8 +488,8 @@ def _may_share_storage(first: _Storage, second: _Storage) -> bool:
     Arrays of modules and procedures are told apart by their resources, an
     array and its fields alike. A dummy argument or a pointer is known by its
     name only (see ``may_be_kept``): it may be any array of its type and kind,
-    and a field of one the same field of any array. One that is no field may
-    also be a field of its type and kind.
+    or where it is a field, the same field of any array. One that is no field
+    may also be a field of its type and kind.
     """
     if any(
         one == other
