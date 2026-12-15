@@ -3,9 +3,7 @@ The integer named constants of a project's sources, and the value that a name
 has in one routine.
 
 Two modules may each declare a constant of one name, with a value of its own.
-A name in a routine means what the routine sees: its own declaration, else that
-of the routine it is written in, else its module's, and in each of these
-scopes also what a USE statement brings. With
+With
 
     module kinds
       integer, parameter :: wall = 1, inlet = 4
@@ -231,8 +229,6 @@ class IntegerConstants:
     """
     The integer named constants of a project's modules, each read where it is
     declared.
-
-    ``find_values`` gives the value that a name has in one routine.
     """
 
     def __init__(self, modules: Mapping[str, Sequence[_Module]]):
