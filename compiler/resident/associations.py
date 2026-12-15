@@ -80,8 +80,8 @@ from compiler.resident.procedures import (
     Selected,
     collapse_blanks,
     list_names_in,
-    read_heading,
     read_line_span,
+    read_routine_name,
 )
 
 # The statements by which the body of a construct may change a name: what it
@@ -240,9 +240,10 @@ def _find_routine(construct: Base, scope: Procedure) -> Procedure:
             break
 
         if kind_of(above) in {"Subroutine_Subprogram", "Function_Subprogram"}:
-            name = str(read_heading(above).items[1]).lower()
             return Procedure(
-                f"{scope.qualified}::{name}", above, (scope.node, *scope.hosts)
+                f"{scope.qualified}::{read_routine_name(above)}",
+                above,
+                (scope.node, *scope.hosts),
             )
     return scope
 
@@ -475,16 +476,9 @@ def _read_path(designator: Base) -> list[str] | None:
     ``b(:, j)``. Returns None for an expression, such as ``a + 1``.
     """
     parts = _list_parts(designator)
-    if not all(
-        kind_of(part) == "Name"
-        or (kind_of(part) == "Part_Ref" and kind_of(part.items[0]) == "Name")
-        for part in parts
-    ):
+    if not all(kind_of(part) in {"Name", "Part_Ref"} for part in parts):
         return None
-    return [
-        str(part.items[0] if kind_of(part) == "Part_Ref" else part).lower()
-        for part in parts
-    ]
+    return [_read_base(part) for part in parts]
 
 
 def _read_base(designator: Base) -> str:
