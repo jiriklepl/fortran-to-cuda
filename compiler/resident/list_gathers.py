@@ -169,19 +169,28 @@ class _Read(NamedTuple):
 class _FieldCopy(NamedTuple):
     """The copy of one field of lists, and the field's type spec."""
 
+    # The array that holds the field of the elements of all the lists, one list
+    # after the other: ``fort_gath1_1_coef``.
     copy: str
+
     type_spec: str
 
 
 class _Copies(NamedTuple):
     """
-    The copies of the lists of a table: the count of their elements, where
-    each element's list starts, and each field, by name, with its copy and its
-    type spec.
+    The copies of the lists of a table, and the variables that say where each
+    element's list stands in them (see ``_name_copies``).
     """
 
-    count: str
+    # The variable that holds how many elements the lists have together:
+    # ``fort_gath1_1_n``.
+    total: str
+
+    # The array that holds where the list of each element of the table starts
+    # in the copies, less the list's lower bound: ``fort_gath1_1_start``.
     start: str
+
+    # The copy of each field, by the field's name.
     fields: dict[str, _FieldCopy]
 
 
@@ -199,8 +208,10 @@ class _Reference(NamedTuple):
     """
 
     end: int
-    element: str
-    index: str
+
+    # The text of the subscripts: ``i`` and ``j`` of ``points(i)%ip(j)%coef``.
+    element_subscript: str
+    list_subscript: str
 
 
 # The statements that may change what a table or its lists hold, besides an
@@ -218,7 +229,7 @@ _CHANGING_STATEMENTS = frozenset(
 # The statements of input and output.
 # They may write what they name, such as the items of a READ, and an entry
 # takes none of them.
-_INPUT_OUTPUT = frozenset(
+_INPUT_OUTPUT_STATEMENTS = frozenset(
     {
         "Read_Stmt",
         "Write_Stmt",
@@ -234,7 +245,8 @@ _INPUT_OUTPUT = frozenset(
     }
 )
 
-# The types of the fields that are gathered.
+# The type specs of the fields that are gathered, of whichever kind (see
+# ``_is_bound_kind``).
 _GATHERED_TYPE_SPEC = re.compile(r"(?i)(real|integer|double\s*precision)\b")
 
 # The words of a type spec that are no names.
@@ -320,7 +332,7 @@ def gather_lists(
             )
 
         if gatherings:
-            rewrite.declare(scope.node, _declare_copies(gatherings))
+            rewrite.declare(scope.node, _write_copy_declarations(gatherings))
             rewrite.edits.append(_write_gatherers(scope, gatherings))
     return rewrite.write_result(), records
 
@@ -359,21 +371,21 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         if kind_of(item) != "Data_Ref" or len(list_children(item)) != 3:
             continue
 
-        element, member, field = list_children(item)
+        element_reference, list_reference, field = list_children(item)
         if (
-            kind_of(element) != "Part_Ref"
-            or kind_of(member) != "Part_Ref"
+            kind_of(element_reference) != "Part_Ref"
+            or kind_of(list_reference) != "Part_Ref"
             or kind_of(field) != "Name"
         ):
             continue
 
         # The element is one of a rank-one table that the nest chooses.
-        subscript, *more = list_subscripts(element)
+        subscript, *more = list_subscripts(element_reference)
         if more or not set(list_names_in(subscript)) & varying:
             continue
 
-        table = read_reference_name(element)
-        component = read_reference_name(member)
+        table = read_reference_name(element_reference)
+        component = read_reference_name(list_reference)
         table_declaration = names.find(table)
         list_declaration = _find_declaration(names, [table, component])
         field_declaration = _find_declaration(
@@ -381,10 +393,10 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         )
 
         # A section of a list is no element of it.
-        index, *more = list_subscripts(member)
+        list_subscript, *more = list_subscripts(list_reference)
         if (
             more
-            or kind_of(index) == "Subscript_Triplet"
+            or kind_of(list_subscript) == "Subscript_Triplet"
             or table_declaration is None
             or "pointer" in table_declaration.attributes
             or "*" in (table_declaration.bounds or "")
@@ -512,7 +524,7 @@ def _check_only_reads(
                 + str(item).split("\n", 1)[0].strip()
             )
 
-        if kind in _INPUT_OUTPUT:
+        if kind in _INPUT_OUTPUT_STATEMENTS:
             raise Unchanged(
                 "the nest does input or output: "
                 + str(item).split("\n", 1)[0].strip()
@@ -628,8 +640,8 @@ def _check_assigned(
     Raises ``Unchanged`` where it may write the lists.
     """
     path = _read_path(target)
-    declared = _find_designated(names, target)
-    if path is None or declared is None:
+    target_declaration = _find_designated(names, target)
+    if path is None or target_declaration is None:
         raise Unchanged(
             f"the nest assigns what the sources do not declare: {target}"
         )
@@ -777,7 +789,7 @@ def _write_reads(
         code.change(
             match.start(),
             reference.end,
-            f"{list_copies.fields[read.field].copy}({list_copies.start}({reference.element}) + ({reference.index}))",
+            f"{list_copies.fields[read.field].copy}({list_copies.start}({reference.element_subscript}) + ({reference.list_subscript}))",
         )
         cursor = reference.end
         count += 1
@@ -801,26 +813,26 @@ def _find_reference(code: Code, opening: int) -> _Reference | None:
     read goes on in the next line.
     """
     closing = code.find_closing(opening)
-    member = re.match(r"\s*%\s*\w+\s*\(", code.masked[closing + 1 :])
-    if member is None:
+    component = re.match(r"\s*%\s*\w+\s*\(", code.masked[closing + 1 :])
+    if component is None:
         return None
 
-    inner = closing + member.end()
-    inner_closing = code.find_closing(inner)
+    list_opening = closing + component.end()
+    list_closing = code.find_closing(list_opening)
     field = re.match(
-        r"\s*%\s*\w+\b(?!\s*[(%])", code.masked[inner_closing + 1 :]
+        r"\s*%\s*\w+\b(?!\s*[(%])", code.masked[list_closing + 1 :]
     )
     if field is None:
         return None
 
-    end = inner_closing + 1 + field.end()
+    end = list_closing + 1 + field.end()
     if "\n" in code.masked[opening:end]:
         return None
 
     return _Reference(
         end,
         code.text[opening + 1 : closing].strip(),
-        code.text[inner + 1 : inner_closing].strip(),
+        code.text[list_opening + 1 : list_closing].strip(),
     )
 
 
@@ -850,24 +862,24 @@ def _write_preparation(gathering: _Gathering) -> str:
         call fort_gath1()
     """
     routine, copies = gathering
-    counts = ", ".join(list_copies.count for list_copies in copies.values())
+    totals = ", ".join(list_copies.total for list_copies in copies.values())
     allocations = "".join(
         _guard(lists, _write_allocations(lists, list_copies))
         for lists, list_copies in copies.items()
     )
     return (
-        f"call {routine}_count({counts})\n"
+        f"call {routine}_count({totals})\n"
         + allocations
         + f"call {routine}()\n"
     )
 
 
-def _write_allocations(lists: _Lists, copies: _Copies) -> str:
+def _write_allocations(lists: _Lists, list_copies: _Copies) -> str:
     """
     Write the allocation of the copies of the lists where their shapes no
     longer fit (see ``storage.write_allocation_lines``).
     """
-    start = copies.start
+    start = list_copies.start
     shapes = [
         (
             start,
@@ -878,10 +890,10 @@ def _write_allocations(lists: _Lists, copies: _Copies) -> str:
         *(
             (
                 copy,
-                f"size({copy}) /= max({copies.count}, 1)",
-                f"max({copies.count}, 1)",
+                f"size({copy}) /= max({list_copies.total}, 1)",
+                f"max({list_copies.total}, 1)",
             )
-            for copy, _type_spec in copies.fields.values()
+            for copy, _type_spec in list_copies.fields.values()
         ),
     ]
     return "".join(
@@ -902,10 +914,11 @@ def _guard(lists: _Lists, block: str) -> str:
     return f"if (allocated({lists.table})) then\n{indent(block, '  ')}end if\n"
 
 
-def _declare_copies(gatherings: Iterable[_Gathering]) -> list[str]:
+def _write_copy_declarations(gatherings: Iterable[_Gathering]) -> list[str]:
     """
-    Declare the copies that a selected routine gathers its lists into, as SAVE
-    allocatable variables of its own with the counts of their elements.
+    Write the declarations of the copies that a selected routine gathers its
+    lists into, SAVE allocatable variables of its own, and of the totals of the
+    lists' elements.
 
     For the lists ``points%ip`` and their field ``coef``:
 
@@ -918,7 +931,7 @@ def _declare_copies(gatherings: Iterable[_Gathering]) -> list[str]:
         for gathering in gatherings
         for list_copies in gathering.copies.values()
         for declaration in (
-            f"integer :: {list_copies.count}",
+            f"integer :: {list_copies.total}",
             f"integer, allocatable, save :: {list_copies.start}(:)",
             *(
                 f"{type_spec}, allocatable, save :: {copy}(:)"
@@ -950,38 +963,38 @@ def _write_counter(gathering: _Gathering) -> str:
     Write the routine that counts the elements of the lists of the elements of
     each table.
 
-    For the lists ``points%ip``, with ``e`` and ``n`` short for ``fort_gath1_e``
+    For the lists ``points%ip``, with ``e`` and ``t`` short for ``fort_gath1_e``
     and ``fort_gath1_1_n``:
 
-        subroutine fort_gath1_count(n)
-          integer, intent(out) :: n
+        subroutine fort_gath1_count(t)
+          integer, intent(out) :: t
           integer :: e
-          n = 0
+          t = 0
           if (allocated(points)) then
             do e = lbound(points, 1), ubound(points, 1)
-              if (allocated(points(e)%ip)) n = n + size(points(e)%ip)
+              if (allocated(points(e)%ip)) t = t + size(points(e)%ip)
             end do
           end if
         end subroutine fort_gath1_count
     """
     routine, copies = gathering
-    counts = ", ".join(list_copies.count for list_copies in copies.values())
+    totals = ", ".join(list_copies.total for list_copies in copies.values())
     element = f"{routine}_e"
     body = ""
     for lists, list_copies in copies.items():
         each = f"{lists.table}({element})%{lists.component}"
-        body += f"{list_copies.count} = 0\n" + _guard(
+        body += f"{list_copies.total} = 0\n" + _guard(
             lists,
             dedent(f"""\
                 do {element} = lbound({lists.table}, 1), ubound({lists.table}, 1)
-                  if (allocated({each})) {list_copies.count} = {list_copies.count} + size({each})
+                  if (allocated({each})) {list_copies.total} = {list_copies.total} + size({each})
                 end do
                 """),
         )
     return (
         dedent(f"""\
-            subroutine {routine}_count({counts})
-              integer, intent(out) :: {counts}
+            subroutine {routine}_count({totals})
+              integer, intent(out) :: {totals}
               integer :: {element}
             """)
         + indent(body, "  ")
@@ -1016,7 +1029,9 @@ def _write_gatherer(gathering: _Gathering) -> str:
         end subroutine fort_gath1
     """
     routine, copies = gathering
-    element, index, place = (f"{routine}_{name}" for name in "ekn")
+    element = f"{routine}_e"
+    index = f"{routine}_k"
+    place = f"{routine}_n"
     body = ""
     for lists, list_copies in copies.items():
         each = f"{lists.table}({element})%{lists.component}"
