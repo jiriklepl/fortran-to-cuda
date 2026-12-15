@@ -2,8 +2,8 @@
 A nest that writes the elements where an integer mask says one thing and reads
 those where it says another is independent: an element it writes is never one
 it reads, whatever the mask holds.
-Assignments whose values nothing reads go first, with the arrays they read,
-once the function is checked as written.
+Assignments whose values nothing reads go first, with the arrays they read, once
+the function is checked as written.
 """
 
 from pathlib import Path
@@ -143,8 +143,8 @@ def test_what_does_not_tell_the_elements_apart_leaves_the_nest_dependent(
 
 def write_dead_assignment_source(value: str) -> str:
     """
-    Write a module whose entry fills an array and gives `value` to a scalar
-    `t` that nothing reads.
+    Write a module whose entry fills an array and gives `value` to a scalar `t`
+    that nothing reads.
 
     The scalar `k` is never given a value.
     """
@@ -184,8 +184,8 @@ def test_a_dead_assignment_that_reads_an_undefined_scalar_is_an_error(
 def test_a_valid_dead_assignment_is_dropped_before_the_nest_is_proved(
     tmp_path: Path,
 ) -> None:
-    # Each iteration reads the element that the next one writes: as written,
-    # the nest is no region.
+    # Each iteration reads the element that the next one writes: as written, the
+    # nest is no region.
     function = lower_source(tmp_path, write_dead_assignment_source("a(i + 1)"))
     with pytest.raises(ParallelizationError, match="WAR"):
         build_execution_plan(function)

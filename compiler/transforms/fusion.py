@@ -326,7 +326,7 @@ def optimize_function(
     other are then fused where the fused nest is proved independent.
 
     Raises a CompilationError where the function as written is not valid, its
-    dead assignments included, as ``build_execution_plan`` does.
+    dead assignments included.
     """
     proofs = ProofCache()
 
