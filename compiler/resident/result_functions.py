@@ -1,12 +1,11 @@
 """
 Tell whether the functions that a statement calls only compute their results.
 
-A pass that splits a loop nest runs some statements of an iteration after the
-other statements of all iterations, and copies others into several nests. A
-call in such a statement runs at another time, or more than once. Where the
-called function only computes its result, from its arguments and what it
-reads, and cannot see the arrays that the other nests write, it gives the same
-value at either time and changes nothing:
+A split runs some statements of an iteration after the other statements of all
+iterations, and copies others into several nests.
+A call in such a statement runs at another time, or more than once.
+That changes nothing where the function only computes its result, from its
+arguments and what it reads, and cannot see what the other nests write:
 
     pure real(8) function weighted(p, f) result(r)   ! or without PURE
       type(point), intent(in) :: p
@@ -14,27 +13,23 @@ value at either time and changes nothing:
       r = p%dist * f(p%i)
     end function
 
-A function that assigns anything but its result and its locals (a counted DO
-assigns its variable, and a pointer component leads out of a local), whose
-locals keep values from call to call (SAVE, an initial value or DATA) or share
-storage (COMMON, EQUIVALENCE), whose dummy arguments are not INTENT(IN) or
-VALUE, or that holds another kind of statement than assignments, IF, SELECT
-CASE and DO, does not only compute its result; neither does one that calls a
-function that does not. A function written inside the procedure sees its
-variables: it must not name the arrays that the other nests write, nor the
-scalars that the nest assigns, which it would read at another time. A function
-written elsewhere cannot see them where they are the procedure's own dummy
-arguments or locals and no call is handed the arrays.
+A function does more where it:
+- assigns anything but its result and its locals;
+- has a local that keeps its value between calls (SAVE, DATA, an initial value)
+  or shares its storage (COMMON, EQUIVALENCE);
+- has a dummy argument that is neither INTENT(IN) nor VALUE;
+- holds a statement other than an assignment, IF, SELECT CASE or DO;
+- calls a function that does more.
 
-A name means what the innermost scope that declares it, writes a procedure of
-that name or brings it by a USE statement holds under it, as Fortran's rules
-of host and use association say: a procedure's USE statement hides a function
-of its host, and a function of the project may hide an intrinsic one. A module
-that the sources do not hold may bring any name. An operator or an assignment
-calls a procedure where a generic interface redefines it, and so do an
-assignment and a return where a FINAL binding finalizes an object (see
-``ResultFunctions._may_redefine``); where one may, nothing is taken for a
-result.
+A function written inside the routine must not name the arrays that the other
+nests write, nor the scalars that the nest assigns.
+A function written elsewhere cannot see them where they are the routine's own
+dummy arguments or locals and no call is handed the arrays.
+
+A name means what Fortran's host and use association make it.
+A module that the sources do not hold may bring any name.
+Where an operator, an assignment or a return may call a routine that no name
+shows, nothing is taken for a result (see ``ResultFunctions._may_redefine``).
 """
 
 from __future__ import annotations
@@ -101,14 +96,14 @@ _DECLARATIONS = frozenset(
 
 # The statements of a specification that name what they do not declare: what a
 # USE statement brings is the module's, and a PUBLIC or PRIVATE statement or a
-# MODULE PROCEDURE line names a procedure written elsewhere.
+# MODULE PROCEDURE line names a routine written elsewhere.
 _NOT_DECLARING = frozenset({"Use_Stmt", "Access_Stmt", "Procedure_Stmt"})
 
-# Defined operations call procedures that no name in the expression shows.
+# Defined operations call routines that no name in the expression shows.
 _DEFINED_OPERATIONS = frozenset({"Expr", "Level_1_Expr"})
 
 # A generic interface that may give an intrinsic operator, or assignment, a
-# procedure of its own.
+# routine of its own.
 _REDEFINING = re.compile(r"(?i)\b(?:operator|assignment)\s*\(")
 
 # The modules of the processor: they bring none of the names of the project's
@@ -126,8 +121,8 @@ class _Function(NamedTuple):
 
     procedure: Procedure
 
-    # Whether it is written inside the procedure whose statement calls it,
-    # where it sees that procedure's variables.
+    # Whether it is written inside the routine whose statement calls it, where
+    # it sees that routine's variables.
     inside: bool
 
 
@@ -142,8 +137,8 @@ class _Held(NamedTuple):
 
 class ResultFunctions:
     """
-    The calls of the statements of one procedure, and whether the functions
-    they reach only compute their results.
+    The calls of the statements of one routine, and whether the functions they
+    reach only compute their results.
     """
 
     def __init__(self, scope: Procedure, names: Names, modules: Modules):
@@ -162,13 +157,12 @@ class ResultFunctions:
     ) -> bool:
         """
         Tell whether every function that a statement calls only computes its
-        result and cannot see the variables ``hidden`` and ``unseen``, in lower
-        case.
+        result and cannot see the lower-case names ``hidden`` and ``unseen``.
 
-        Where the statement calls a function at all, every one of them must be
-        a dummy argument or a local of the procedure, and no call is handed a
-        hidden one. A call may be handed an unseen one: it reads its value at
-        the call.
+        Where the statement calls a function, those must be dummy arguments or
+        locals of the routine.
+        A call may be handed an unseen one, whose value it reads at the call,
+        but not a hidden one.
         """
         if self._may_redefine((self.scope.node, *self.scope.hosts)):
             return False
@@ -296,13 +290,13 @@ class ResultFunctions:
         List the calls in a statement or an expression of ``caller``, each with
         the lower-case name of what it calls.
 
-        A reference with subscripts calls a function where its name is no array
-        that the procedure sees: ``real :: tick`` may declare the type of an
-        external function. A reference that the parser takes for an intrinsic
-        one calls what a scope of the caller holds under the name, if any.
-        Returns None for a defined operation, and for a reference to a
-        component that no type shows to be data, as ``object%next(1)`` is
-        where ``next`` is bound to the type: no name shows their procedures.
+        A reference with subscripts is a call where its name is no array of the
+        routine: ``real :: tick`` may declare an external function.
+        A reference that the parser takes for an intrinsic is a call where a
+        scope of the caller holds its name.
+        Returns None where a routine that no name shows may be called: by a
+        defined operation, or through a component, as ``object%next(1)`` is
+        where ``next`` is bound to the type.
         """
         calls: list[tuple[str, Base]] = []
         for item in walk(node):
@@ -337,15 +331,15 @@ class ResultFunctions:
         Find what ``caller`` calls by ``name``: what the innermost of its scopes
         that holds the name holds under it.
 
-        Returns None where none does: the name is an intrinsic procedure's, or
-        one of no source of the project.
+        Returns None where none does: the name is an intrinsic routine's, or one
+        of no source of the project.
         """
         key = (id(caller.node), name)
         if key not in self._found:
             chain = (caller.node, *caller.hosts)
             held = None
             for index in range(len(chain)):
-                # Written in the procedure itself, or in one written inside it.
+                # Written in the routine itself, or in one written inside it.
                 inside = any(item is self.scope.node for item in chain[index:])
                 held = self._find_held(
                     name, chain[index:], f"{caller.qualified}::{name}", inside
@@ -391,8 +385,8 @@ class ResultFunctions:
         Find what USE statements bring under ``name``.
 
         A statement brings the name where its ONLY list names it, or where it
-        has none and does not rename it, and its module offers it. Returns None
-        where none brings it.
+        has none and does not rename it, and its module offers it.
+        Returns None where none brings it.
         """
         found: dict[int, _Function] = {}
         for module, listed, there in _list_offering(imports, name):
@@ -412,8 +406,8 @@ class ResultFunctions:
         where it lets the scopes that use it see it.
 
         A module of the processor offers none of the project's names, and one
-        that the sources do not hold may offer any. Returns None where the
-        module offers nothing under the name.
+        that the sources do not hold may offer any.
+        Returns None where the module offers nothing under the name.
         """
         if module in _INTRINSIC_MODULES:
             return None
@@ -433,17 +427,17 @@ class ResultFunctions:
 
     def _may_redefine(self, chain: Sequence[Base]) -> bool:
         """
-        Tell whether an intrinsic operator or an assignment may call a procedure
-        in the scope ``chain[0]``, in the scopes ``chain[1:]``, or the scope
-        call one as it returns.
+        Tell whether a routine that no name shows may be called in the scope
+        ``chain[0]``, in the scopes ``chain[1:]``.
 
-        It may where a generic interface for an operator or for assignment is
-        accessible there: one that a scope of the chain defines, or that its
-        USE statements bring. A derived type binds such an interface wherever
-        its objects are, so a binding in any module used on the way, directly
-        or not, counts too, and so does a module that the sources do not hold.
-        So does a FINAL binding, whose procedure an assignment calls on the
-        object that it replaces and a return on each local object.
+        An intrinsic operator or an assignment may call one where a generic
+        interface for it is accessible: defined in a scope of the chain, or
+        brought by its USE statements.
+        A derived type binds such an interface wherever its objects are, so a
+        binding in any module used on the way counts too, and so does a module
+        that the sources do not hold.
+        A FINAL binding counts as well: an assignment calls its routine on the
+        object it replaces, and a return on each local object.
         """
         key = id(chain[0])
         if key not in self._redefining:
@@ -455,12 +449,11 @@ class ResultFunctions:
     def _redefines(self, node: Base, accessible: bool) -> bool:
         """
         Tell whether a scope gives an operator, assignment or finalization a
-        procedure: a derived type that it defines binds one, it defines a
-        generic interface for an operator or assignment, or a module that it
-        uses does either.
+        routine: by a binding of a derived type it defines, by a generic
+        interface for an operator or assignment, or through a module it uses.
 
-        Where the scope is not ``accessible`` from the one asked about, only
-        what derived types bind counts.
+        Where the scope is not ``accessible`` from the one asked about, only the
+        bindings of derived types count.
         """
         specification = find_part(node, "Specification_Part")
         for item in walk(specification) if specification is not None else ():
@@ -487,7 +480,7 @@ class ResultFunctions:
     def _module_redefines(self, module: str, accessible: bool) -> bool:
         """
         Tell whether a module gives an operator, assignment or finalization a
-        procedure.
+        routine.
         """
         if module in _INTRINSIC_MODULES:
             return False
@@ -522,10 +515,10 @@ def _list_statements(node: Base) -> Iterable[Base]:
 
 def _declares(node: Base, name: str) -> bool:
     """
-    Tell whether a scope gives ``name`` a meaning of its own besides a
-    procedure written in it: a dummy argument, or what a statement of its
-    specification declares (a variable, an interface, an external or
-    intrinsic procedure, a derived type).
+    Tell whether a scope gives ``name`` a meaning of its own besides a routine
+    written in it: a dummy argument, or what a statement of its specification
+    declares (a variable, an interface, an external or intrinsic routine, a
+    derived type).
     """
     if kind_of(node) in {
         "Function_Subprogram",

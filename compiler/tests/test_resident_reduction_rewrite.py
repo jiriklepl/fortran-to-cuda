@@ -798,8 +798,9 @@ def test_a_nest_whose_parts_depend_on_each_other_is_not_split(old, new):
 
 # RESIDUAL with r a dummy argument, which no function written elsewhere sees,
 # and an accumulation that calls a function written inside the procedure that
-# names nothing but its argument. Of the two functions for a loop bound, one
-# only computes its result and the other counts its calls.
+# names nothing but its argument.
+# Of the two functions for a loop bound, one only computes its result and the
+# other counts its calls.
 INNER = (
     RESIDUAL.replace(
         "  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)",
@@ -1167,7 +1168,8 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
             ),
         ],
         # pr points to r, which the first nest writes and the second would read
-        # through pr. Only a TARGET may be pointed to, so r is one.
+        # through pr.
+        # Only a TARGET may be pointed to, so r is one.
         [
             (
                 "  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)",

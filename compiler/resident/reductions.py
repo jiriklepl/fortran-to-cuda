@@ -1965,12 +1965,12 @@ def _loops_count_alike(
     """
     Tell whether copies of a nest's loops count as its loops do.
 
-    A loop counts as often as its bounds said when it began; a copy of the loops
-    after the nest begins where the nest ended. The copies count alike where
-    the bounds and the steps name nothing that the nest's assignments assign,
-    neither the loop's own variable nor that of a loop inside it, and where
-    every function they call only computes its result and sees none of those
-    (see ``ResultFunctions``): each copy calls it again.
+    A loop counts as its bounds said when it began; a copy after the nest begins
+    where the nest ended.
+    The copies count alike where the bounds and steps name nothing that the nest
+    assigns, neither a loop's own variable nor an inner loop's, and where every
+    function they call only computes its result and sees none of that
+    (``ResultFunctions``): each copy calls it again.
     """
     assigned = {
         list_names_in(read_assignment_target(item))[0]
@@ -2038,8 +2038,8 @@ def _is_plain_element(names: Names, target: Base) -> bool:
     )
 
 
-# The constructs that give names a meaning of their own in a part of a
-# procedure: an associate name stands for another variable.
+# The constructs that give names a meaning of their own in a part of a routine:
+# an associate name stands for another variable.
 _CONSTRUCT_SCOPES = frozenset(
     {"Block_Construct", "Associate_Construct", "Select_Type_Construct"}
 )
@@ -2052,13 +2052,14 @@ def _has_unaliased_names(
     Tell whether the names of a nest that a split would divide are the only
     ones that reach what they name.
 
-    The split follows the names: what a statement writes through one name and
-    another reads through a second, or what a loop's bound reads, would escape
-    it. So every variable that the nest assigns, ``assigned``, and every
-    variable of its loops must be unaliased (see ``_is_unaliased``), no
-    variable that the nest writes may have a second name in it (see
-    ``_names_written_once``), and the nest must not lie in a construct that
-    declares or associates names of its own.
+    The split follows names: a write through one name that another name reads,
+    or that a loop's bound reads, would escape it.
+    So:
+    - every variable that the nest assigns, ``assigned``, and every variable of
+      its loops is unaliased (``_is_unaliased``);
+    - no variable that the nest writes has a second name in it
+      (``_names_written_once``);
+    - the nest lies in no construct that declares or associates names.
     """
     return (
         not any(
@@ -2495,23 +2496,23 @@ def _divide_scattered_additions(
     Divide a nest that adds to array elements through several subscript
     tuples into the statements of one nest for each tuple.
 
-    Each nest takes all the assignments of scalars and the additions through
-    one tuple, in the order of the source. None for a nest that is not a
-    chain of counted loops around assignments alone, that adds through fewer
-    than two tuples or through one whose element no value of the nest
-    chooses (the proof takes such a nest as it is), assigns an element in
-    another way, whose copies of its loops would not count as its loops do
-    (see ``_loops_count_alike``), that reads a scalar it assigns before
-    assigning it (a value carried from one iteration to the next), or reads
-    an array it adds to anywhere but in the addition itself; None also where
-    a variable it assigns or counts with is one that another name may reach
-    (a pointer or a target, say), where it lies in a construct with names of
-    its own (see ``_has_unaliased_names``), or where a statement calls a
-    function that does more than compute its result or may see the arrays or
-    the scalars that the nest assigns (see ``ResultFunctions``), as the
-    assignments of scalars, which every nest repeats, may not either: with
-    none of that, each element ends with the same terms, added in another
-    order, and each scalar with the same value.
+    Each nest takes all the assignments of scalars and the additions through one
+    tuple, in the order of the source.
+    Each element then ends with the same terms, added in another order, and each
+    scalar with the same value.
+
+    None where the nest:
+    - is not a chain of counted loops around assignments alone;
+    - adds through fewer than two tuples, or through one whose element no value
+      of the nest chooses (the proof takes such a nest as it is);
+    - assigns an element in another way;
+    - has loops whose copies would not count alike (``_loops_count_alike``);
+    - reads a scalar before the iteration assigns it;
+    - reads an array that it adds to anywhere but in the addition;
+    - writes or counts with a variable that another name may reach, or lies in
+      a construct with names of its own (``_has_unaliased_names``);
+    - calls a function that does more than compute its result, or that may see
+      the arrays or the scalars the nest assigns (``ResultFunctions``).
     """
     loop = Loop.match(nest)
     if loop is None:
@@ -4529,21 +4530,20 @@ def _divide_accumulations(
     that ``operators`` names and the rest.
 
     The accumulations take the assignments of the scalars they read with them,
-    which stay among the rest as well. None for a nest that is not a chain of
-    counted loops around assignments alone, that accumulates none of the
-    scalars or does nothing else, that names one of them in another way than
-    in its accumulation, whose copies of its loops would not count as its
-    loops do (see ``_loops_count_alike``), or that reads a scalar it assigns
-    before assigning it (a value carried from one iteration to the next);
-    None also where a variable it assigns or counts with is one that another
-    name may reach (a pointer or a target, say), where it lies in a construct
-    with names of its own (see ``_has_unaliased_names``), where the second
-    nest would read an array the first one writes, or where a statement calls
-    a function that does more than compute its result or may see what the
-    other nest writes or a scalar that the nest assigns (see
-    ``ResultFunctions``), as the assignments of scalars that both nests hold
-    may not either: the two nests compute what the one did only without
-    that.
+    which stay among the rest as well.
+
+    None where the nest:
+    - is not a chain of counted loops around assignments alone;
+    - accumulates none of the scalars, or does nothing else;
+    - names one of them in another way than in its accumulation;
+    - has loops whose copies would not count alike (``_loops_count_alike``);
+    - reads a scalar before the iteration assigns it;
+    - writes or counts with a variable that another name may reach, or lies in
+      a construct with names of its own (``_has_unaliased_names``);
+    - would have its second nest read an array that the first one writes;
+    - calls a function that does more than compute its result, or that may see
+      what the other nest writes or a scalar the nest assigns
+      (``ResultFunctions``).
     """
     loop = Loop.match(nest)
     if loop is None:
@@ -4746,10 +4746,10 @@ def _split_accumulations(
         end do
 
     whose first nest is an ordinary one, and whose second the rewrite of
-    ``lower_reductions`` takes. See ``_divide_accumulations`` for the nests
-    split; ``sources`` are the texts of the project's other sources, for what
-    the names of a module stand for. Returns the new text and a record for
-    each nest split.
+    ``lower_reductions`` takes.
+    See ``_divide_accumulations`` for the nests split; ``sources`` are the texts
+    of the project's other sources, for what the names of a module stand for.
+    Returns the new text and a record for each nest split.
     """
     rewrite = Rewrite.begin(text, procedures)
     if rewrite is None or "!$fort reduction" not in text.lower():

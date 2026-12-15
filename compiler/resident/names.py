@@ -147,10 +147,11 @@ class DerivedType(NamedTuple):
 
 class _Scope(NamedTuple):
     """
-    What a module or a procedure declares, a module what it offers: its
-    variables (None for a name given a shape or storage outside a type
-    declaration, of which nothing is told, and for a procedure written in it),
-    its USE statements and its derived types.
+    What a module or a routine declares and brings.
+
+    A variable that a statement other than its type declaration shapes or
+    stores is None: nothing is told of it.
+    So is a routine that the scope writes or names.
     """
 
     variables: dict[str, Declaration | None]
@@ -308,10 +309,11 @@ class Modules:
     is looked for.
     """
 
-    # What each module that was looked for declares and brings, None for one
-    # that no source of the project holds, and what each one held lets the
-    # scopes that use it see.
+    # What each module looked for declares and brings.
+    # None for one that no source of the project holds.
     read: dict[str, _Scope | None]
+
+    # What each module held lets the scopes that use it see.
     access: dict[str, Access]
 
     def __init__(self, own: str, others: Sequence[str]):
@@ -381,7 +383,7 @@ class Modules:
     ) -> bool:
         """
         Tell whether USE statements bring ``name`` from a module that the
-        sources hold, as anything: a variable, a derived type or a procedure.
+        sources hold, as anything: a variable, a derived type or a routine.
         """
         for module, there in list_brought_from(imports, name):
             offer = self._read_module(module)
@@ -403,8 +405,8 @@ class Modules:
         that declares it, and the name it has there.
 
         Two names that USE statements bring for one variable of a module, as
-        ``use sizes, only: p => nx`` beside ``nx``, find the same. Returns None
-        where they bring nothing that the sources show.
+        ``use sizes, only: p => nx`` beside ``nx``, find the same.
+        Returns None where they bring nothing that the sources show.
         """
         for module, there in list_brought_from(imports, name):
             offer = self._read_module(module)
@@ -446,9 +448,10 @@ class Modules:
         Find what ``module`` itself means by ``name`` in ``table``, public or
         not: what it declares, or what its USE statements bring.
 
-        It comes with the name of the module that holds it. ``table`` gives the
-        variables or the derived types of a module; ``seen`` are the modules
-        that were asked on the way. Returns None if unknown.
+        It comes with the name of the module that holds it.
+        ``table`` gives the variables or the derived types of a module; ``seen``
+        are the modules that were asked on the way.
+        Returns None if unknown.
         """
         offer = self._read_module(module)
         if offer is None:
@@ -479,11 +482,12 @@ class Modules:
         return None
 
 
-def _collect_procedures_named(node: Base) -> set[str]:
+def _collect_routines_named(node: Base) -> set[str]:
     """
-    Collect the lower-case names that a scope gives procedures it does not
-    write: the generic names and the bodies of its interface blocks, and what
-    its PROCEDURE and EXTERNAL statements declare.
+    Collect the lower-case names that a scope gives routines it does not write.
+
+    They are the generic names and bodies of its interface blocks, and what its
+    PROCEDURE and EXTERNAL statements declare.
     """
     found: set[str] = set()
     for statement in list_children(find_part(node, "Specification_Part")):
@@ -503,10 +507,9 @@ def _collect_procedures_named(node: Base) -> set[str]:
 
 def _read_scope(node: Base) -> _Scope:
     """
-    Read what a module or a procedure declares and what it brings.
+    Read what a module or a routine declares and brings.
 
-    The procedures that the scope writes, or names without writing them, are
-    among its variables as None: names that hold no variable.
+    The routines that the scope writes or names are among its variables as None.
     """
     return _Scope(
         {
@@ -515,7 +518,7 @@ def _read_scope(node: Base) -> _Scope:
             **dict.fromkeys(
                 read_routine_name(item) for item in list_written_in(node)
             ),
-            **dict.fromkeys(_collect_procedures_named(node)),
+            **dict.fromkeys(_collect_routines_named(node)),
         },
         read_imports(node),
         read_derived_types(node),
@@ -606,15 +609,16 @@ class Names:
         table: Callable[[_Scope], Mapping[str, Offered | None]],
     ) -> tuple[str | None, Offered] | None:
         """
-        Find what the procedure means by ``name`` in ``table``, with the module
-        that holds it: None for a scope of the procedure's own.
+        Find what the routine means by ``name`` in ``table``, with the module
+        that holds it: None for a scope of the routine's own.
 
-        It is what the innermost scope that declares the name, as anything,
-        says, or what that scope's USE statements bring: a name that the
-        procedure's USE statement brings hides the one its host declares, a
-        procedure or a type as much as a variable, and a name that the module
-        keeps private hides nothing. ``table`` gives the variables or the
-        derived types of a scope. Returns None if unknown.
+        The innermost scope that declares the name as anything, or brings it by
+        a USE statement, decides.
+        A routine or a type that a USE statement brings hides a variable of the
+        host as much as a variable does; a name that its module keeps private
+        hides nothing.
+        ``table`` gives the variables or the derived types of a scope.
+        Returns None if unknown.
         """
         for scope in self.scopes:
             if name in table(scope):
@@ -636,7 +640,7 @@ class Names:
         """
         Find what ``name`` stands for, as ``locate`` finds it: the module that
         declares it and the name it has there, or None and ``name`` for what
-        the procedure or a host declares.
+        the routine or a host declares.
 
         Two names of one variable find the same (see ``Modules.find_origin``).
         Returns None where the sources do not show what the name is.
@@ -661,7 +665,7 @@ class Names:
         much as ``object%a``, as ``locate_component`` does.
 
         Returns None where the reference selects no data component the types
-        show: a procedure bound to a type, or a part that is neither a name nor
+        show: a routine bound to a type, or a part that is neither a name nor
         one with subscripts.
         """
         path = read_path(reference)
@@ -721,8 +725,9 @@ class Names:
 
         The type is looked for as ``module``, which declares what is of the
         type, sees it or, where ``module`` is None, as the procedure and its
-        hosts see it. The module that defines it is None for a type of the
-        procedure or of its hosts.
+        hosts see it.
+        The module that defines it is None for a type of the procedure or of its
+        hosts.
         """
         if module is not None:
             return self.modules.find_within(
