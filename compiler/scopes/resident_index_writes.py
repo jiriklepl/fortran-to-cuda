@@ -40,9 +40,9 @@ class _Accesses(TypedDict):
 
     name: str
 
-    # The first reference with each subscript tuple, by the text of the tuple
-    # in lower case, such as ``idx(i)`` for ``a(idx(i))``.
-    tuples: dict[str, Base]
+    # The references with each subscript tuple, by its text (see
+    # ``_write_tuple_text``).
+    tuples: dict[str, list[Base]]
 
     # The texts of the subscript tuples that the nest assigns.
     written: set[str]
@@ -61,8 +61,8 @@ class _IndexedTuple(NamedTuple):
     # The text of the tuple in lower case, as ``_Accesses.tuples`` keys it.
     text: str
 
-    # The first reference with the tuple.
-    reference: Base
+    # The references with the tuple.
+    references: list[Base]
 
     # What the subscripts read index values from: the name of each array or
     # field, by its root.
@@ -162,8 +162,8 @@ def list_indirect_writes(
                     "references": [],
                 },
             )
-            text = write_text_of(reference.items[1]).lower()
-            item["tuples"].setdefault(text, reference)
+            text = _write_tuple_text(reference)
+            item["tuples"].setdefault(text, []).append(reference)
             item["references"].append(reference)
             if _is_passed_to_call(reference):
                 item["passed"].add(text)
@@ -176,14 +176,13 @@ def list_indirect_writes(
                 else None
             )
             if binding is not None and binding.root in accesses:
-                accesses[binding.root]["written"].add(
-                    write_text_of(target.items[1]).lower()
-                )
+                accesses[binding.root]["written"].add(_write_tuple_text(target))
 
         for root, item in accesses.items():
             uses_computed = False
             by_tuple: list[_IndexedTuple] = []
-            for text, reference in item["tuples"].items():
+            for text, references in item["tuples"].items():
+                reference = references[0]
                 subscripts = list_children(reference.items[1])
                 indexed: dict[str, str] = {}
                 named = {
@@ -229,7 +228,7 @@ def list_indirect_writes(
                         ):
                             indexed[index.root] = index.name
 
-                by_tuple.append(_IndexedTuple(text, reference, indexed))
+                by_tuple.append(_IndexedTuple(text, references, indexed))
 
             if (
                 not any(indexed_tuple.indexed for indexed_tuple in by_tuple)
@@ -258,22 +257,16 @@ def list_indirect_writes(
             where, fields = _write_where_condition(
                 analysis, routine, item["references"], loop
             )
-            for text, reference, indexed in by_tuple:
+            for text, references, indexed in by_tuple:
                 reach, reach_fields = where, fields
                 if text not in item["written"]:
                     # A read is checked only where the nest reaches it: in the
                     # other iterations its index values may name no element.
                     reach, reach_fields = _write_where_condition(
-                        analysis,
-                        routine,
-                        [
-                            other
-                            for other in item["references"]
-                            if write_text_of(other.items[1]).lower() == text
-                        ],
-                        loop,
+                        analysis, routine, references, loop
                     )
 
+                reference = references[0]
                 enclosing = [
                     read_do_statement(node)
                     for node in chain((reference,), walk_ancestors(reference))
@@ -493,6 +486,14 @@ def _write_where_condition(
         if text not in alternatives:
             alternatives.append(text)
     return " .or. ".join(f"({text})" for text in alternatives), fields
+
+
+def _write_tuple_text(reference: Base) -> str:
+    """
+    Write the subscript tuple of a reference in lower case, such as ``idx(i)``
+    for ``a(idx(i))``.
+    """
+    return write_text_of(reference.items[1]).lower()
 
 
 def _is_passed_to_call(reference: Base) -> bool:
