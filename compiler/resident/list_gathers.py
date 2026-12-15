@@ -462,9 +462,8 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         if more or kind_of(list_subscript) == "Subscript_Triplet":
             continue
 
-        # The sources declare the table, the list and the field.
-        # The table is no pointer and not of assumed size, and the list is an
-        # allocatable rank-one array of derived type.
+        # The table, the list and the field are as the module's description
+        # asks.
         table = read_reference_name(element_reference)
         component = read_reference_name(list_reference)
         table_declaration = names.find(table)
@@ -533,8 +532,6 @@ def _check_only_reads(
 
     Raises ``Unchanged`` with the reason where it may do more.
     """
-    # A pointer, or a dummy argument that is a TARGET, may stand for a field of
-    # a list of a TARGET, and write it.
     for read in reads.values():
         if read.lists.target:
             raise Unchanged(
@@ -697,12 +694,9 @@ def _evaluate_kind(name: str, scope: Procedure, kinds: KindScope) -> int | None:
 
 def _is_entry_kind(spec: Base, scope: Procedure) -> bool:
     """
-    Tell whether an entry binds an array of a REAL or INTEGER type spec, of the
-    kind that the selected routine and its hosts give it: REAL of kind 4 or 8,
-    or INTEGER of the default kind.
-
-    A kind that they do not tell, such as one that a module they use names, is
-    taken for one that an entry binds.
+    Tell whether an entry binds an array of a REAL or INTEGER type spec, as the
+    selected routine and its hosts give its kind (see the module's
+    description).
     """
     try:
         type_and_kind = read_intrinsic_type_spec(
