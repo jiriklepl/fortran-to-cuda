@@ -1092,6 +1092,89 @@ end module
     assert printed == [["1.0", "2.0", "3.0"]] * 2
 
 
+@pytest.mark.parametrize(
+    ("routines", "reasons"),
+    [
+        # A USE statement of the caller brings another routine of the name,
+        # whose version could not see the points either.
+        (
+            """\
+subroutine sample()
+  use negated, only: weighted
+  integer :: i
+  do i = 1, 3
+    w(i) = weighted(points(i), u)
+  end do
+end subroutine""",
+            [
+                "negated::weighted does not see walls::points",
+                "walls::sample gives weighted a meaning of its own",
+            ],
+        ),
+        # A dummy procedure of the caller has the name.
+        (
+            """\
+subroutine sample()
+  use negated, only: negative => weighted
+  call apply(negative)
+end subroutine
+
+subroutine apply(weighted)
+  interface
+    pure function weighted(p, f) result(r)
+      import :: point
+      type(point), intent(in) :: p
+      real(8), intent(in) :: f(:,:,:)
+      real(8) :: r
+    end function
+  end interface
+  integer :: i
+  do i = 1, 3
+    w(i) = weighted(points(i), u)
+  end do
+end subroutine""",
+            ["walls::apply gives weighted a meaning of its own"],
+        ),
+    ],
+)
+def test_a_call_whose_caller_names_another_routine_so_stays(
+    tmp_path, routines, reasons
+):
+    walls = f"""\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function
+
+{routines}
+end module
+"""
+    texts = {"spare": SPARE, "negated": NEGATED, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert (
+        sorted(
+            record.get("reason")
+            for _source, record in records
+            if "handed" in record
+        )
+        == reasons
+    )
+
+    # The calls call the routine of the other module.
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
+
+
 # A caller of the points' routine that has a routine of the same name.
 OWN_WEIGHTED = """\
 module user

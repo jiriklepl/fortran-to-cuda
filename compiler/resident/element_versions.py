@@ -48,6 +48,10 @@ the one the call names:
   association such as ``associate (points => f)``, a pointer assignment, a
   construct named so, or a BLOCK that names it in its specification part or
   uses a module without ONLY;
+- the routine that holds the call, and a routine that holds that one, give the
+  routine's name no meaning of their own: no dummy argument, interface or
+  declaration of the name, nor a USE statement that brings it where the
+  routine is of their own module;
 - around the call, each name of the call means what it means in the routine
   that holds it: the constructs there are DO, IF, SELECT CASE, WHERE, FORALL
   and CRITICAL constructs, an ASSOCIATE that associates none of them, and a
@@ -92,6 +96,7 @@ from compiler.resident.editing import (
     rename_in_lines,
 )
 from compiler.resident.names import (
+    Modules,
     Names,
     Unchanged,
     list_subscripts,
@@ -296,9 +301,11 @@ def _list_handing(
         if not handed:
             continue
 
-        # Each name of the call must mean there what it means to the routine
-        # that holds it: the routine's, an array's, an index's.
-        around = _find_reason_around(
+        # The name of the routine must mean it where the call stands, and each
+        # other name of the call what it means to the routine that holds it.
+        around = _find_reason_in_caller(
+            scope, written.lower(), callee, read_names(scope).modules
+        ) or _find_reason_around(
             statement, sorted({str(name).lower() for name in walk(call, Name)})
         )
         if around is not None:
@@ -329,6 +336,43 @@ def _list_handing(
             # calls: the inner one calls the version in the next round.
             calls[written.lower()] = before._replace(count=before.count + 1)
     return list(found.values())
+
+
+def _find_reason_in_caller(
+    scope: Procedure, name: str, callee: Procedure, modules: Modules
+) -> str | None:
+    """
+    Find why the routine ``scope``, or a routine that holds it, may give the
+    name of the routine ``callee`` a meaning of its own.
+
+    One may where ``name`` is one of its dummy arguments, or where its
+    specification part names it: an interface, a PROCEDURE statement, a
+    declaration.
+    A USE statement that brings the name, as ``modules`` show, brings
+    ``callee`` where it is of another module, and hides it where it is of the
+    module of ``scope``.
+    Returns None where none may.
+    """
+    own = callee.qualified.split("::")[0] == scope.qualified.split("::")[0]
+    for node in (scope.node, *scope.hosts):
+        if kind_of(node) == "Module":
+            break
+
+        imports = read_imports(node)
+        named = {
+            str(item).lower()
+            for statement in list_children(
+                find_part(node, "Specification_Part")
+            )
+            if kind_of(statement) != "Use_Stmt"
+            for item in walk(statement, Name)
+        }
+        brought = any(name in item.names for item in imports) or modules.holds(
+            imports, name
+        )
+        if name in named or name in list_dummy_names(node) or (own and brought):
+            return f"{scope.qualified} gives {name} a meaning of its own"
+    return None
 
 
 def _find_reason_around(statement: Base, names: Sequence[str]) -> str | None:
