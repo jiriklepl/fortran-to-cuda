@@ -169,11 +169,11 @@ def _can_fuse_bounds(left: ParallelRegion, right: ParallelRegion) -> bool:
     Tell whether the nest that fuses the regions may evaluate the bounds of the
     first wherever the first nest stands.
 
-    The source evaluates them there where the first region keeps the order of
-    its nest. Otherwise it evaluates some of them only where the region's
-    sequential loops have an iteration. The second region makes up for that
-    where it keeps the order of its nest too and has the same bounds, which
-    the source evaluates wherever the second nest stands.
+    The source does where the first region keeps the order of its nest, and
+    otherwise evaluates some of them only where the region's sequential loops
+    have an iteration. The second region makes up for that where it keeps the
+    order of its nest too and has the same bounds, which the source evaluates
+    wherever the second nest stands.
     """
     return not left.source_loops or (
         not right.source_loops

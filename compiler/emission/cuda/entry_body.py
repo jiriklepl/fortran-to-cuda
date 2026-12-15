@@ -296,11 +296,17 @@ class EntryBody:
 
     def write_bounds(self, region: ParallelRegion) -> list[str]:
         """
-        Write the lines that evaluate the bounds of the region's loops.
+        Write the lines that evaluate the bounds of the region's source loops.
 
-        They evaluate those of its source loops, in the source's order, each
-        only where every loop before it has an iteration, as the source does.
-        They also count the region's points, as ``fort_internal_total``.
+        They evaluate them in the source's order, each only where every loop
+        before it has an iteration, and count the region's points, as
+        ``fort_internal_total``. For `do i = 1, n` around `do j = 1, 4/n`, where
+        the region runs `j` in parallel and `i` as a sequential loop inside it:
+
+        const int fort_internal_upper_outer0 = fort_v1_n;
+        ...
+        const int fort_internal_upper0 =
+            (fort_internal_extent_outer0 > 0) ? ((4 / fort_v1_n)) : 0;
         """
         suffixes = {
             loop.iterator: str(axis) for axis, loop in enumerate(region.loops)

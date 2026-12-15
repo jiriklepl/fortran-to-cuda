@@ -208,8 +208,8 @@ def test_regions_that_write_sections_of_one_array_not_known_to_meet_share_a_laun
             do i=1,x(1)
             u(i)=2*u(i)
             enddo"""),
-        # The bound of a loop that the region runs inside its iterations, which
-        # the entry evaluates first, where the source does.
+        # The bound of a sequential loop around the region's own, which the
+        # entry evaluates first, where the source does.
         dedent("""\
             do j=1,x(1)
             do i=1,n

@@ -89,9 +89,9 @@ class ParallelRegion:
     assumptions: tuple[Expr, ...] = ()
 
     # The loops of the source's nest down to the last of the region's own, in
-    # the source's order.
-    # Besides the region's own they are those that it runs inside its
-    # iterations but that enclose some of its own in the source.
+    # the source's order: its own, and some of its sequential loops.
+    # For `do i` around `do j`, where the region runs `j` in parallel and `i` as
+    # a sequential loop inside each of its iterations: `(i, j)`.
     # The source evaluates the bounds of each only where every loop before it
     # has an iteration.
     # Empty where they are the region's own loops, in their order.

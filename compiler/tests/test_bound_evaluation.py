@@ -20,7 +20,7 @@ from compiler.emission.numerical_contract import list_cuda_compile_options
 from compiler.offload.config import OffloadConfig
 
 # In each nest the loop over `i` cannot run in parallel and the one over `j`
-# can: the region runs `j` in parallel and `i` inside each of its iterations.
+# can: the region runs `j` in parallel and `i` as a sequential loop inside it.
 # The source evaluates `4/n` only where the loop over `i` has an iteration.
 # `twice` has two such nests of one domain, which fusion at level 1 could join.
 SOURCE = dedent("""\
