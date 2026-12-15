@@ -196,23 +196,20 @@ def test_the_statements_of_an_inner_loop_are_split_first(
     ] == [["i"], ["j"], ["i"]]
 
 
+@pytest.mark.parametrize(
+    ("opt_level", "fusion_start"),
+    [
+        (0, "fusion: disabled (optimization level 0)"),
+        (
+            1,
+            "fusion at {source}:9 and {source}:9: skipped (Cannot "
+            "parallelize: RAW loop-carried conflict",
+        ),
+    ],
+    ids=["opt0", "opt1"],
+)
 def test_a_part_that_reads_what_an_earlier_part_wrote_in_an_earlier_iteration_may_follow_it(
-    tmp_path: Path,
-) -> None:
-    _function, plan = optimize_body(
-        tmp_path,
-        """\
-    do i = 2, n
-      b(i) = x(i) * 2
-      c(i) = b(i - 1) + 1
-    end do
-""",
-    )
-    assert len(plan.regions) == 2
-
-
-def test_level_0_splits_a_loop_too_and_its_report_says_so(
-    tmp_path: Path,
+    tmp_path: Path, opt_level: int, fusion_start: str
 ) -> None:
     # As one loop, each iteration reads what the one before wrote.
     function, plan = optimize_body(
@@ -223,16 +220,15 @@ def test_level_0_splits_a_loop_too_and_its_report_says_so(
       c(i) = b(i - 1) + 1
     end do
 """,
-        opt_level=0,
+        opt_level=opt_level,
     )
     assert len(function.body.statements) == 2
     assert len(plan.regions) == 2
 
     source = tmp_path / "distribution.f90"
-    assert plan.reports == (
-        f"distribution at {source}:9: applied; 2 loops",
-        "fusion: disabled (optimization level 0)",
-    )
+    distribution, fusion = plan.reports
+    assert distribution == f"distribution at {source}:9: applied; 2 loops"
+    assert fusion.startswith(fusion_start.format(source=source))
 
 
 @pytest.mark.parametrize(
