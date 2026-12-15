@@ -1795,7 +1795,7 @@ def _collect_certified_tuples(
     for access in accesses:
         by_symbol.setdefault(access.symbol, []).append(access)
 
-    certified: dict[Symbol, list[tuple[Expr, ...]]] = {}
+    certified: dict[Symbol, _Certified] = {}
     for symbol, entries in by_symbol.items():
         coordinates = events[entries[0].event].frame.coordinates
         if (
