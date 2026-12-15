@@ -678,12 +678,17 @@ def list_brought_from(
 
 def read_path(reference: Base) -> list[str] | None:
     """
-    Read the lower-case names of the parts of a reference to a component,
-    ``["objects", "a"]`` for ``objects(i)%a``.
+    Read the lower-case names of a variable and of the components that a
+    reference selects of it: ``["objects", "a"]`` for ``objects(i)%a``,
+    ``["a"]`` for ``a`` and for ``a(i)``.
 
     Returns None where a part is neither a name nor one with subscripts.
     """
-    parts = list_children(reference)
+    parts = (
+        list_children(reference)
+        if kind_of(reference) == "Data_Ref"
+        else [reference]
+    )
     if any(kind_of(part) not in {"Name", "Part_Ref"} for part in parts):
         return None
 

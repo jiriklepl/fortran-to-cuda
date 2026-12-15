@@ -107,7 +107,13 @@ from compiler.resident.editing import (
     read_code,
     read_indent,
 )
-from compiler.resident.names import Modules, Names, Unchanged, list_subscripts
+from compiler.resident.names import (
+    Modules,
+    Names,
+    Unchanged,
+    list_subscripts,
+    read_path,
+)
 from compiler.resident.procedures import (
     LOOP,
     Declaration,
@@ -459,39 +465,6 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
     return reads
 
 
-def _find_designated(names: Names, designator: Base) -> Declaration | None:
-    """
-    Find the declaration of the variable or the component that a designator
-    selects: that of ``coef`` for ``last(1)%coef``.
-
-    None where the sources do not say.
-    """
-    path = _read_path(designator)
-    return names.find_component(path) if path is not None else None
-
-
-def _read_path(designator: Base) -> list[str] | None:
-    """
-    Read the lower-case names of a variable and of the components that a
-    designator selects of it: ``["last", "coef"]`` for ``last(1)%coef``.
-
-    None for a designator of any other form, such as a substring.
-    """
-    path: list[str] = []
-    for part in (
-        list_children(designator)
-        if kind_of(designator) == "Data_Ref"
-        else [designator]
-    ):
-        if kind_of(part) == "Name":
-            path.append(str(part).lower())
-        elif kind_of(part) == "Part_Ref":
-            path.append(read_reference_name(part))
-        else:
-            return None
-    return path
-
-
 def _check_place(scope: Procedure, line: str) -> None:
     """
     Check that the gathering can be written for the loop that begins at
@@ -559,7 +532,7 @@ def _check_only_reads(
 
         # A component that the sources do not declare is a function that a type
         # binds.
-        if kind == "Data_Ref" and _find_designated(names, item) is None:
+        if kind == "Data_Ref" and names.locate_reference(item) is None:
             raise Unchanged(
                 f"the nest names what the sources do not declare: {item}"
             )
@@ -588,7 +561,7 @@ def _check_only_reads(
                 )
 
         # A list is named only to read a field of one of its elements.
-        path = _read_path(item) if kind == "Data_Ref" else None
+        path = read_path(item) if kind == "Data_Ref" else None
         if (
             path is not None
             and any(read.lists.is_selected_by(path) for read in reads.values())
@@ -662,7 +635,7 @@ def _check_assigned(
 
     Raises ``Unchanged`` where it may write the lists.
     """
-    path = _read_path(target)
+    path = read_path(target)
     if path is None or names.find_component(path) is None:
         raise Unchanged(
             f"the nest assigns what the sources do not declare: {target}"
@@ -698,17 +671,17 @@ def _names_derived_object(item: Base, names: Names) -> bool:
     """
     kind = kind_of(item)
     if kind == "Data_Ref":
-        declaration = _find_designated(names, item)
+        located = names.locate_reference(item)
     elif kind == "Part_Ref" and kind_of(item.parent) != "Data_Ref":
-        declaration = names.find(read_reference_name(item))
+        located = names.locate(read_reference_name(item))
     elif kind == "Name" and kind_of(item.parent) not in _REFERENCES:
-        declaration = names.find(str(item))
+        located = names.locate(str(item))
     else:
         return False
 
     return (
-        declaration is not None
-        and _is_derived(declaration)
+        located is not None
+        and _is_derived(located.declaration)
         and not _is_inquired(item)
     )
 
