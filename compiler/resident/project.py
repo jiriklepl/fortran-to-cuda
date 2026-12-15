@@ -35,6 +35,10 @@ from compiler.resident.files import make_distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.inlining import InlineRecord, inline_calls
 from compiler.resident.list_gathers import gather_lists
+from compiler.resident.named_constants import (
+    IntegerConstants,
+    collect_integer_constants,
+)
 from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import (
     Selected,
@@ -740,7 +744,7 @@ def _qualify(
 
 
 def _specialize_procedures(
-    sources: _Sources, assumption: Assumption, constants: Mapping[str, int]
+    sources: _Sources, assumption: Assumption, constants: IntegerConstants
 ) -> None:
     """
     Give the procedures of an assumption their specializations for its
@@ -1158,6 +1162,7 @@ def rewrite_sources(
     """
     selected = selection.selected
     constants = collect_integer_parameters(sources.texts.values())
+    named_constants = collect_integer_constants(sources.texts.values())
     integers = collect_integer_variables(sources.texts.values())
 
     # Calls are replaced first, so that assumed conditions also fold what the
@@ -1174,7 +1179,7 @@ def rewrite_sources(
         sources.update(original, text)
         inlined += records
     for assumption in selection.assumptions:
-        _specialize_procedures(sources, assumption, constants)
+        _specialize_procedures(sources, assumption, named_constants)
 
     # An associate name in a loop is the variable it stands for, so that the
     # loop's nests can name it.

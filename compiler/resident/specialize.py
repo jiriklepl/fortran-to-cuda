@@ -41,6 +41,7 @@ from compiler.resident.editing import (
     read_indent,
     shares_lines,
 )
+from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.procedures import (
     LOOP,
     Declaration,
@@ -49,7 +50,6 @@ from compiler.resident.procedures import (
     list_procedures,
     normalize,
     read_entity_name,
-    read_visible_declarations,
 )
 from compiler.scopes.segments import read_statement_span
 
@@ -647,7 +647,7 @@ def specialize(
     text: str,
     procedures: Iterable[str],
     conditions: Sequence[str],
-    constants: Mapping[str, int],
+    constants: IntegerConstants = NO_CONSTANTS,
 ) -> str:
     """
     Give each of ``procedures`` a specialization, a second body for the case
@@ -656,12 +656,14 @@ def specialize(
     ``procedures`` are ``module::name`` names of procedures of ``text`` (see
     ``procedures.collect_unit_names``). ``conditions`` are Fortran comparisons
     ``<expression> <relation> <integer constant>``, or LOGICAL variables and
-    their negations, that the procedures can evaluate; ``constants`` maps named
-    constants to their values (see ``collect_integer_parameters``). An IF
-    branch is folded when the conditions decide it. A procedure tests the
-    conditions once at entry and runs the original body when they do not hold,
-    so nothing it calls may change what they test: that is not checked where a
-    callee reaches a tested variable as a module variable.
+    their negations, that the procedures can evaluate; ``constants`` are the
+    integer named constants of the sources (see
+    ``named_constants.collect_integer_constants``), of which a procedure reads
+    those that it sees. An IF branch is folded when the conditions decide it.
+    A procedure tests the conditions once at entry and runs the original body
+    when they do not hold, so nothing it calls may change what they test: that
+    is not checked where a callee reaches a tested variable as a module
+    variable.
 
     Raises ValueError when the conditions decide no branch of a procedure,
     when a procedure itself assigns to a variable they name or passes one to
@@ -677,14 +679,7 @@ def specialize(
         if scope is None:
             raise ValueError(f"Expected the procedure {name} to specialize")
 
-        # A variable of the procedure or of a host, the innermost declaration
-        # first, is not a constant.
-        known = Conditions(
-            conditions,
-            select_visible_constants(
-                constants, read_visible_declarations(scope)
-            ),
-        )
+        known = Conditions(conditions, constants.find_values(scope))
         edits.append(
             _specialize_procedure(scope.node, name, lines, conditions, known)
         )
