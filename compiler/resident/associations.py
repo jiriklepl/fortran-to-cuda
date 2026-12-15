@@ -30,7 +30,7 @@ or the associate name of a construct around it. Any other name may be a
 function, which each use of the associate name would call again. A
 construct with another selector (a section, an expression, a name that may
 be a function) stays as it is, and evaluates its selector once, where it
-begins. The procedures that the selected ones call get the same rewrite of
+begins. The routines that the selected ones call get the same rewrite of
 every construct, in a loop or not (``write_out_association``, see
 ``compiler.resident.helpers``).
 

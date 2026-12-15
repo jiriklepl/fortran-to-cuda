@@ -392,7 +392,7 @@ def test_an_element_of_the_name_of_a_construct_around_the_loop_is_written_out():
 
 
 def test_a_construct_of_an_internal_routine_reads_the_names_of_that_routine():
-    # The array is an argument of the internal routine alone.
+    # The array is a dummy argument of the internal routine alone.
     text, records = write_out_associations("""    call scale(a)
   contains
   subroutine scale(list)
