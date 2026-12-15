@@ -32,6 +32,7 @@ from compiler.resident.editing import (
     Edit,
     apply_edits,
     find_closing_parenthesis,
+    find_top_level_parts,
     make_margin,
     rename_in_lines,
     wrap_statement,
@@ -98,6 +99,21 @@ class Declaration(NamedTuple):
     attributes: str
     bounds: str | None
     initialized: bool
+
+
+def is_derived_array_of_rank_one(declaration: Declaration) -> bool:
+    """
+    Tell whether a declaration declares a rank-one array of a derived type that
+    is not polymorphic.
+
+    ``type(point) :: points(:)`` does; ``class(point) :: points(:)`` does not,
+    nor does ``type(point) :: grid(:, :)``.
+    """
+    return (
+        normalize(declaration.dtype).startswith("type(")
+        and declaration.bounds is not None
+        and len(find_top_level_parts(declaration.bounds, ",")) == 1
+    )
 
 
 def normalize(node: Base | str) -> str:

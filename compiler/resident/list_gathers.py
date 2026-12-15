@@ -74,7 +74,9 @@ The copies are exact where the nest only reads the lists while it runs:
 The table is of rank one, and not of assumed size.
 It is neither a pointer nor a TARGET, whose lists a pointer or a dummy argument
 could write under another name.
-The list is a rank-one allocatable component of derived type.
+The list is a rank-one allocatable component of derived type, and not a
+polymorphic one, as an element version asks of its array too
+(``is_derived_array_of_rank_one``).
 The field is a scalar of a type that an entry binds: REAL of kind 4 or 8, or
 INTEGER of the default kind.
 A kind that a module the routine uses names is taken for one of those.
@@ -138,6 +140,7 @@ from compiler.resident.procedures import (
     Rewrite,
     find_called,
     find_do_variable,
+    is_derived_array_of_rank_one,
     list_names_in,
     list_procedures,
     normalize,
@@ -465,9 +468,7 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
             or list_declaration is None
             or field_located is None
             or "allocatable" not in list_declaration.attributes
-            or list_declaration.bounds is None
-            or "," in list_declaration.bounds
-            or not normalize(list_declaration.dtype).startswith("type(")
+            or not is_derived_array_of_rank_one(list_declaration)
         ):
             continue
 
