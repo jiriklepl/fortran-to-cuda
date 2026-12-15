@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import NamedTuple
 
-from fparser.two.utils import Base
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
@@ -115,6 +115,14 @@ def _list_names_outside_type_declarations(node: Base) -> Iterator[str]:
                 yield from list_names_in(item)
 
 
+def _includes_file(node: Base) -> bool:
+    """Tell whether the specification part of a scope has an INCLUDE line."""
+    return any(
+        kind_of(item) == "Include_Stmt"
+        for item in walk(find_part(node, "Specification_Part"))
+    )
+
+
 def _read_declared(node: Base) -> _Values:
     """
     Read the names that a module or a routine declares itself, each with its
@@ -174,6 +182,10 @@ class _Module(NamedTuple):
     # public.
     listed: dict[str, bool]
 
+    # Whether its specification part includes a file, which may declare any name
+    # and make any name public or private.
+    includes: bool
+
 
 class _Brought(NamedTuple):
     """
@@ -183,8 +195,8 @@ class _Brought(NamedTuple):
 
     values: _Values
 
-    # Whether a USE statement without ONLY uses a module that no source holds,
-    # itself or through modules that pass their names on.
+    # Whether a USE statement without ONLY uses a module whose names no source
+    # shows, itself or through modules that pass their names on.
     unknown: bool
 
 
@@ -212,7 +224,13 @@ def _read_module(node: Base) -> _Module:
                 for entity in declaration.entities
             )
 
-    return _Module(_read_declared(node), read_imports(node), public, listed)
+    return _Module(
+        _read_declared(node),
+        read_imports(node),
+        public,
+        listed,
+        _includes_file(node),
+    )
 
 
 class IntegerConstants:
@@ -239,13 +257,14 @@ class IntegerConstants:
         it declares and those that its USE statements bring. A name whose value
         is not known stands for no constant, and hides the name of an outer
         scope all the same: a variable, a constant whose value is no literal, a
-        name that two USE statements bring with different values, or one that a
-        module which no source holds may bring.
+        name that two USE statements bring with different values, one that a
+        module which no source holds may bring, or one that an included file may
+        declare.
         """
         values: _Values = {}
         for node in (*reversed(scope.hosts), scope.node):
             brought = self._find_brought(read_imports(node))
-            if brought.unknown:
+            if brought.unknown or _includes_file(node):
                 values = {}
             values |= brought.values | _read_declared(node)
         return {
@@ -298,7 +317,9 @@ class IntegerConstants:
         Find the names that a USE statement of ``module`` may bring: those that
         the module lets other scopes use, each with its value.
         """
-        if module not in self._modules:
+        if module not in self._modules or any(
+            found.includes for found in self._modules[module]
+        ):
             return _UNKNOWN
 
         if module not in self._offered:

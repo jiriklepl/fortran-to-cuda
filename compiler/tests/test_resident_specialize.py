@@ -183,6 +183,10 @@ def test_a_constant_of_another_module_does_not_decide_a_branch(modules):
         # its name outside the sources.
         "use iso_fortran_env",
         "use ieee_exceptions",
+        # An included file may declare any name, and in a module make any name
+        # public.
+        "include 'names.inc'",
+        "use including",
     ],
 )
 def test_a_name_of_no_known_value_hides_the_constant_of_an_outer_scope(
@@ -193,6 +197,10 @@ def test_a_name_of_no_known_value_hides_the_constant_of_an_outer_scope(
 end module
 module passing
   use outside
+end module
+module including
+  private
+  include 'names.inc'
 end module
 """
     config = write_config("integer, parameter :: flag = 1", statement)
