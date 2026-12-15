@@ -233,7 +233,7 @@ def _run(directory, texts):
     ).stdout
 
 
-def _print_before_and_after(directory, original, rewritten, main):
+def _run_before_and_after(directory, original, rewritten, main):
     """
     Build the sources before and after the pass, each with ``main`` as one
     program, run them, and return the words that each prints.
@@ -255,7 +255,7 @@ def test_a_version_reads_the_element_of_the_call_where_the_routine_moves_the_ind
     ]
 
     # Each call reads the point that idx names, before the routine moves k on.
-    printed = _print_before_and_after(
+    printed = _run_before_and_after(
         tmp_path, [STEPPED], [texts["walls"]], STEPPED_MAIN
     )
     assert printed == [["1.0", "10.0", "100.0"]] * 2
@@ -355,7 +355,7 @@ def test_a_call_inside_another_call_of_its_routine_calls_the_version_too(
         "    w(i) = scaled_fort_1(i, scaled_fort_1(i, 1d0))\n" in texts["walls"]
     )
 
-    printed = _print_before_and_after(
+    printed = _run_before_and_after(
         tmp_path, [NESTED], [texts["walls"]], NESTED_MAIN
     )
     assert printed == [["1.0", "4.0", "9.0"]] * 2
@@ -715,7 +715,7 @@ end module
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert [record.get("reason") for _source, record in records] == [reason]
 
-    printed = _print_before_and_after(
+    printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
     )
     assert printed == [["1.0", "2.0", "3.0"]] * 2
@@ -829,7 +829,7 @@ end module
         if "handed" in record
     ] == [reason]
 
-    printed = _print_before_and_after(
+    printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
     )
     assert printed == [expected] * 2
@@ -873,7 +873,7 @@ end module
         "walls::weighted names the dummy as a keyword, or assigns it"
     ]
 
-    printed = _print_before_and_after(
+    printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
     )
     assert printed == [["2.0", "4.0", "6.0"]] * 2
@@ -952,7 +952,7 @@ end module
         "character constant over lines"
     ]
 
-    printed = _print_before_and_after(
+    printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
     )
     assert printed == [["1.0", "2.0", "3.0"]] * 2
@@ -994,7 +994,7 @@ end module
         "character constant over lines"
     ]
 
-    printed = _print_before_and_after(
+    printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
     )
     assert printed == [["2.0", "4.0", "6.0"]] * 2
@@ -1075,7 +1075,7 @@ end module
     ]
 
     # The routine reads the element it was handed.
-    printed = _print_before_and_after(
+    printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), POINTED_MAIN
     )
     assert printed == [["1.0", "2.0", "3.0"]] * 2
@@ -1280,7 +1280,7 @@ def test_a_version_takes_a_name_that_no_source_has(tmp_path, texts, selected):
     assert None not in called.values()
     assert len(set(called.values())) == 2
 
-    printed = _print_before_and_after(
+    printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), WEIGHTED_MAIN
     )
     assert printed == [["101.0", "202.0", "303.0"]] * 2
@@ -1324,7 +1324,7 @@ call sample()
 print '(3f8.1)', w
 end program
 """
-    printed = _print_before_and_after(
+    printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), main
     )
     assert printed == [["1.0", "2.0", "3.0"]] * 2

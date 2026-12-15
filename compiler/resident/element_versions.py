@@ -2,8 +2,8 @@
 Versions of routines for calls that hand an element of an array of derived
 type.
 
-An **Entry** binds an array of derived type only as its **Element fields**:
-the field ``dist`` of all the elements of ``points`` is one array.
+On the GPU, an **Entry** has an array of derived type only as its **Element
+fields**: the field ``dist`` of all the elements of ``points`` is one array.
 A **Routine** whose **Dummy argument** is an object of the type has nothing to
 stand for in an entry where the **Actual argument** is an element,
 ``points(i)``.
@@ -242,8 +242,8 @@ class _Handing(NamedTuple):
     handed: list[HandedElement]
 
     # How many of the statement's calls of the routine hand it these elements,
-    # but for those inside another of them: the writer must find as many in its
-    # text.
+    # but for those inside another of them: ``_write_calls_of_version`` must
+    # find as many in its text.
     count: int
 
 
@@ -325,8 +325,8 @@ def _list_handing(
             )
             calls[written.lower()] = _Handing(written, callee, [], 0)
         elif not _is_inside_call_of(call, written, statement):
-            # The writer rewrites the outer one of two nested calls: the inner
-            # one calls the version in the next round.
+            # ``_write_calls_of_version`` rewrites the outer one of two nested
+            # calls: the inner one calls the version in the next round.
             calls[written.lower()] = before._replace(count=before.count + 1)
     return list(found.values())
 
@@ -661,7 +661,8 @@ def write_element_version(
                 for line in lines[first - 1 : last]
             ):
                 raise Unchanged(
-                    f"{callee.qualified} names the dummy in its declarations"
+                    f"{callee.qualified} names the dummy in its specification "
+                    "part"
                 )
             output += lines[first - 1 : last]
             continue

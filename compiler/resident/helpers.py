@@ -2722,9 +2722,8 @@ class _ElementsElsewhere[Source: Hashable]:
     # The ``id`` of each statement that the edits cover.
     statements: set[int] = field(default_factory=set)
 
-    # The versions that changed the texts of other sources: those sources are
-    # rewritten again.
-    made: list[_VersionElsewhere[Source]] = field(default_factory=list)
+    # Their sources are rewritten again.
+    changed: list[_VersionElsewhere[Source]] = field(default_factory=list)
 
     records: list[ElementVersionRecord] = field(default_factory=list)
 
@@ -2789,7 +2788,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
         published = versioning.write_published(fresh, version)
         if published != texts[other]:
             texts[other] = published
-            result.made.append(
+            result.changed.append(
                 _VersionElsewhere(other, f"{definition.module}::{version}")
             )
 
@@ -2958,9 +2957,9 @@ def prepare_helpers_across[Source: Hashable](
                 keep(source, handing.records)
                 edits += handing.edits
                 used: list[str] = list(handing.used)
-                for made in handing.made:
-                    also[made.source].add(made.qualified)
-                    pending.add(made.source)
+                for changed in handing.changed:
+                    also[changed.source].add(changed.qualified)
+                    pending.add(changed.source)
 
                 for call in walk(execution) if execution is not None else ():
                     written = read_called_name(call)
@@ -2977,11 +2976,11 @@ def prepare_helpers_across[Source: Hashable](
                     if find_called(scope, name, scopes) is not None:
                         continue
 
-                    defined = elsewhere.find_definition(scope, name)
-                    if defined is None:
+                    definition = elsewhere.find_definition(scope, name)
+                    if definition is None:
                         continue
 
-                    other, callee, module = defined
+                    other, callee, module = definition
                     if (
                         callee.qualified not in also[other]
                         and callee.qualified not in selected
@@ -3022,7 +3021,7 @@ def prepare_helpers_across[Source: Hashable](
                         continue
 
                     reason = _find_reason_for_no_version(
-                        defined, source, selected
+                        definition, source, selected
                     )
                     if reason is not None:
                         keep(source, [{**record, "reason": reason}])
