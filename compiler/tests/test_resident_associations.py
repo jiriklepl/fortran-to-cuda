@@ -327,6 +327,43 @@ def test_a_construct_whose_names_an_inner_scope_hides_stays(body, reason):
     assert [record["reason"] for record in records] == [reason]
 
 
+# Each statement after a semicolon belongs to the body of the construct whose
+# ASSOCIATE or END ASSOCIATE statement it follows or comes before.
+@pytest.mark.parametrize(
+    "body",
+    [
+        """    do j = 1, n
+      associate(p => a(j)); flux(j) = p
+        b(j, 1) = p
+      end associate
+    end do
+""",
+        """    do j = 1, n
+      associate(p => a(j))
+        associate(p => flux(j) * 2); b(j, 1) = p
+        end associate
+      end associate
+    end do
+""",
+        """    do j = 1, n
+      associate(p => a(j))
+        associate(p => flux(j) * 2)
+          b(j, 1) = p; end associate
+      end associate
+    end do
+""",
+    ],
+)
+def test_a_construct_that_shares_a_line_with_a_statement_stays(body):
+    text, records = write_out_associations(body)
+    assert text == HEAD + body + TAIL
+    assert records[0] == {
+        "procedure": "lists::step",
+        "line": 15,
+        "reason": "another statement shares a line with an ASSOCIATE or END ASSOCIATE statement",
+    }
+
+
 def test_a_keyword_and_a_string_are_no_uses_of_a_name():
     text, _records = write_out_associations("""    do j = 1, n
       associate(p => a(j))

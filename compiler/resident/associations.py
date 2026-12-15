@@ -41,6 +41,10 @@ scope inside it hides one of its associate names: a SELECT TYPE or BLOCK
 construct, or an index of a DO CONCURRENT, a FORALL or an implied DO in an
 array constructor. It stays too where an inner scope hides a name that a
 selector reads, and uses that selector's associate name.
+
+A construct is written out by whole lines. It stays as it is where another
+statement shares a line with its ASSOCIATE or END ASSOCIATE statement, or
+with those of an ASSOCIATE construct inside it.
 """
 
 from __future__ import annotations
@@ -79,7 +83,12 @@ from compiler.frontend.syntax import (
     require_part,
     walk_ancestors,
 )
-from compiler.resident.editing import Edit, apply_edits, change_outside_literals
+from compiler.resident.editing import (
+    Edit,
+    apply_edits,
+    change_outside_literals,
+    shares_lines,
+)
 from compiler.resident.names import (
     MODULE_LINE,
     Import,
@@ -216,7 +225,7 @@ def expand_associations(
         written = None
         for scope in selected.select_from(parse_fortran(text)):
             for construct, reason in _walk_constructs(
-                scope.node, scope, modules, in_loops_only=True
+                scope.node, lines, scope, modules, in_loops_only=True
             ):
                 line = given[read_line_span(construct)[0] - 1]
                 if (scope.qualified, line) in kept:
@@ -264,22 +273,27 @@ def expand_associations(
 
 
 def _walk_constructs(
-    top: Base, scope: Procedure, modules: Modules, in_loops_only: bool
+    top: Base,
+    lines: Sequence[str],
+    scope: Procedure,
+    modules: Modules,
+    in_loops_only: bool,
 ) -> Iterator[tuple[Base, str | None]]:
     """
     Walk the ASSOCIATE constructs in ``top``, the outer first.
 
-    ``top`` is a part of the routine ``scope``. Each construct comes with the
-    reason it stays, which is None where it may be written out. Its selectors
-    read the names of the routine it stands in (see ``_find_routine``), which
-    may come from ``modules``. With ``in_loops_only``, only the constructs in
-    the body of a loop below ``top`` are given.
+    ``top`` is a part of the routine ``scope``, whose source has ``lines``.
+    Each construct comes with the reason it stays, which is None where it may
+    be written out. Its selectors read the names of the routine it stands in
+    (see ``_find_routine``), which may come from ``modules``. With
+    ``in_loops_only``, only the constructs in the body of a loop below
+    ``top`` are given.
     """
     for construct in walk(top, Associate_Construct):
         if not in_loops_only or is_inside(construct, {LOOP}, top):
             routine = _find_routine(construct, scope)
             scopes = _Scopes(routine, Names(routine, modules))
-            yield construct, _find_reason_to_keep(construct, scopes)
+            yield construct, _find_reason_to_keep(construct, scopes, lines)
 
 
 def _find_routine(construct: Base, scope: Procedure) -> Procedure:
@@ -317,7 +331,7 @@ def write_out_association(
         (
             construct
             for construct, reason in _walk_constructs(
-                top, scope, modules, in_loops_only=False
+                top, lines, scope, modules, in_loops_only=False
             )
             if reason is None
         ),
@@ -367,12 +381,15 @@ def _read_opening(construct: Base) -> Base:
     return require_part(construct, _OPENINGS[kind_of(construct)])
 
 
-def _find_reason_to_keep(construct: Base, scopes: _Scopes) -> str | None:
+def _find_reason_to_keep(
+    construct: Base, scopes: _Scopes, lines: Sequence[str]
+) -> str | None:
     """
     Find the reason a construct stays as it is.
 
-    ``scopes`` are those of the routine the construct stands in. Returns None
-    where the construct's associate names may be written out.
+    ``scopes`` are those of the routine the construct stands in, and
+    ``lines`` those of its source. Returns None where the construct's
+    associate names may be written out.
     """
     subscripted: set[str] = set()
     bases: set[str] = set()
@@ -441,7 +458,34 @@ def _find_reason_to_keep(construct: Base, scopes: _Scopes) -> str | None:
         if reused and kind_of(inner.node) != "Associate_Construct":
             return f"an inner scope hides {', '.join(sorted(reused))}"
 
+    if _shares_associate_lines(construct, lines):
+        return "another statement shares a line with an ASSOCIATE or END ASSOCIATE statement"
+
     return None
+
+
+def _shares_associate_lines(construct: Base, lines: Sequence[str]) -> bool:
+    """
+    Tell whether another statement shares a line with the ASSOCIATE or END
+    ASSOCIATE statement of a construct, or of an ASSOCIATE construct inside
+    it.
+
+    The construct is written out by whole lines: ``_write_out`` leaves out
+    the lines of its own two statements, and tells the body of an inner
+    construct by the lines between the inner one's (see
+    ``_map_inner_names``).
+    """
+    return any(
+        shares_lines(lines[first - 1 : last])
+        for checked in (
+            construct,
+            *walk(_list_body(construct), Associate_Construct),
+        )
+        for first, last in (
+            read_line_span(_read_opening(checked)),
+            read_line_span(checked.content[-1]),
+        )
+    )
 
 
 class _InnerScope(NamedTuple):
