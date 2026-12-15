@@ -2908,7 +2908,7 @@ def _version_elsewhere[Source: Hashable](
 
     def find(name: str) -> Procedure | None:
         definition = elsewhere.find_definition(scope, name)
-        if definition is None or definition.source == source:
+        if definition is None:
             return None
         defined[definition.procedure.qualified] = definition
         return definition.procedure
@@ -2931,6 +2931,10 @@ def _version_elsewhere[Source: Hashable](
 
     def ensure(callee: Procedure, handed: Sequence[HandedElement]) -> str:
         other, _defined, module = defined[callee.qualified]
+        if other == source:
+            raise Unchanged(
+                "the routine is of another module of the same source"
+            )
         if callee.qualified in selected:
             raise Unchanged(
                 "the procedure is selected, in another source: the edits of "

@@ -346,3 +346,27 @@ end module
             "weighted_fort_"
             not in (tmp_path / "prepared/sources" / name).read_text()
         )
+
+
+def test_a_call_of_a_routine_of_another_module_of_the_same_source_stays(
+    tmp_path,
+):
+    prepared, records = _prepare(
+        tmp_path, {"all.f90": SHAPES + "\n" + USER}, "user::sample"
+    )
+    assert [
+        {key: value for key, value in record.items() if key != "line"}
+        for record in records
+    ] == [
+        {
+            "caller": "user::sample",
+            "callee": "shapes::weighted",
+            "handed": {"p": "points"},
+            "reason": "the routine is of another module of the same source",
+        }
+    ]
+    assert (
+        "weighted_fort_"
+        not in (tmp_path / "prepared/sources/all.f90").read_text()
+    )
+    assert prepared["selection"]["entries"] == 0
