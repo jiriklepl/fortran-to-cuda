@@ -233,6 +233,17 @@ def _run(directory, texts):
     ).stdout
 
 
+def _print_before_and_after(directory, original, rewritten, main):
+    """
+    Build the sources before and after the pass, each with ``main`` as one
+    program, run them, and return the words that each prints.
+    """
+    return [
+        _run(directory / "before", [*original, main]).split(),
+        _run(directory / "after", [*rewritten, main]).split(),
+    ]
+
+
 def test_a_version_reads_the_element_of_the_call_where_the_routine_moves_the_index(
     tmp_path,
 ):
@@ -244,11 +255,10 @@ def test_a_version_reads_the_element_of_the_call_where_the_routine_moves_the_ind
     ]
 
     # Each call reads the point that idx names, before the routine moves k on.
-    printed = [
-        _run(tmp_path / "before", [STEPPED, STEPPED_MAIN]),
-        _run(tmp_path / "after", [texts["walls"], STEPPED_MAIN]),
-    ]
-    assert [item.split() for item in printed] == [["1.0", "10.0", "100.0"]] * 2
+    printed = _print_before_and_after(
+        tmp_path, [STEPPED], [texts["walls"]], STEPPED_MAIN
+    )
+    assert printed == [["1.0", "10.0", "100.0"]] * 2
 
 
 @pytest.mark.parametrize(
@@ -345,11 +355,10 @@ def test_a_call_inside_another_call_of_its_routine_calls_the_version_too(
         "    w(i) = scaled_fort_1(i, scaled_fort_1(i, 1d0))\n" in texts["walls"]
     )
 
-    printed = [
-        _run(tmp_path / "before", [NESTED, NESTED_MAIN]),
-        _run(tmp_path / "after", [texts["walls"], NESTED_MAIN]),
-    ]
-    assert [item.split() for item in printed] == [["1.0", "4.0", "9.0"]] * 2
+    printed = _print_before_and_after(
+        tmp_path, [NESTED], [texts["walls"]], NESTED_MAIN
+    )
+    assert printed == [["1.0", "4.0", "9.0"]] * 2
 
 
 def test_a_version_in_another_source_hands_the_element_on_to_a_version_of_its_own(
@@ -705,11 +714,10 @@ end module
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert [record.get("reason") for _source, record in records] == [reason]
 
-    printed = [
-        _run(tmp_path / "before", [*texts.values(), SPARE_MAIN]),
-        _run(tmp_path / "after", [*rewritten.values(), SPARE_MAIN]),
-    ]
-    assert [item.split() for item in printed] == [["1.0", "2.0", "3.0"]] * 2
+    printed = _print_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["1.0", "2.0", "3.0"]] * 2
 
 
 # A caller of the points' routine that has a routine of the same name.
@@ -911,13 +919,10 @@ def test_a_version_takes_a_name_that_no_source_has(tmp_path, texts, selected):
     assert None not in called.values()
     assert len(set(called.values())) == 2
 
-    printed = [
-        _run(tmp_path / "before", [*texts.values(), WEIGHTED_MAIN]),
-        _run(tmp_path / "after", [*rewritten.values(), WEIGHTED_MAIN]),
-    ]
-    assert [item.split() for item in printed] == [
-        ["101.0", "202.0", "303.0"]
-    ] * 2
+    printed = _print_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), WEIGHTED_MAIN
+    )
+    assert printed == [["101.0", "202.0", "303.0"]] * 2
 
 
 def test_a_version_made_before_is_public_for_a_caller_in_another_source(
@@ -958,11 +963,10 @@ call sample()
 print '(3f8.1)', w
 end program
 """
-    printed = [
-        _run(tmp_path / "before", [*texts.values(), main]),
-        _run(tmp_path / "after", [*rewritten.values(), main]),
-    ]
-    assert [item.split() for item in printed] == [["1.0", "2.0", "3.0"]] * 2
+    printed = _print_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), main
+    )
+    assert printed == [["1.0", "2.0", "3.0"]] * 2
 
 
 @pytest.mark.parametrize(
