@@ -778,9 +778,8 @@ Forms beyond plain array loops that are supported in selected procedures:
   `points` in each element of `faces`. The list is bound as the array it is
   when the entry is called. The subscripts of the table are therefore names
   or constants that the nest leaves alone. A nest of a selected routine that
-  goes from element to element of a rank-one table and only reads REAL or
-  default INTEGER fields of their allocatable lists reads copies of those
-  fields, which the host gathers anew each time the nest runs;
+  goes from element to element of a rank-one table, and only reads REAL or
+  default INTEGER fields of their allocatable lists, runs on the device too;
   `prepared.json` lists such nests under `gathered_lists`. Any other loop
   that goes from list to list is the host's, and what stands in it is an
   entry per list. A list
