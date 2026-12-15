@@ -110,19 +110,17 @@ def list_indirect_writes(
     tuple gets no requirements where:
 
     - a nest reads it through index values without writing it;
-    - the nests set a scalar that the check reads, other than one that a
-      subscript stands for (see ``_find_forwarded_scalars``);
-    - the check reads what its answer is not kept by: anything but integer
-      scalars, constants, index values and the bounds of the array and of the
-      arrays it reads index values from (see ``_find_inquired_arrays``);
-    - the check reads a scalar that a loop around the nests may set, so that it
-      would run again at each iteration of that loop;
+    - the check reads anything but integer scalars, constants, index values and
+      the bounds of the array or of the arrays it reads index values from (see
+      ``_find_inquired_arrays``);
+    - the nests set a scalar that the check reads, other than a forwarded
+      scalar in a subscript (see ``_find_forwarded_scalars``);
+    - a loop around the nests may set a scalar that the check reads: the check
+      would run again at each of its iterations;
     - the nest's OpenMP directive promised its iterations independent: the
       promise decides, whether or not the proof takes it.
 
-    The caller refuses the array also where an **Entry** writes, or does not
-    bind, an array or field that the check reads (see
-    ``refuse_stale_read_checks``).
+    ``refuse_stale_read_checks`` refuses more of them across the preparation.
 
     Where every reference to the array stands under conditions on the fields
     of the element that the loop is at, as in a loop over points of which
@@ -389,11 +387,11 @@ def refuse_stale_read_checks(
     Refuse the requirements of the arrays that entries also read through index
     values, where their check may keep an answer that no longer holds.
 
-    The check keeps its answer until host code changes what it reads, and it
-    notices changes only to the arrays and fields that the entry binds. So an
-    entry keeps such an array's requirements only where it binds all that the
-    check reads, and none of it may be what an entry of ``writers`` writes
-    (see ``_may_share_storage``).
+    The check sees index values change only where host code changes them, and
+    only in the arrays and fields that the entry binds. So an entry keeps such
+    an array's requirements only where it binds every array and field that the
+    check reads index values from, and none of them may be what an entry of
+    ``writers`` writes (see ``_may_share_storage``).
     """
     written = [
         _read_storage(resource, writer["resources"])
@@ -715,17 +713,16 @@ def _find_inquired_arrays(
     analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
 ) -> set[str] | None:
     """
-    Find the arrays whose bounds a check asks for, where it reads nothing else
-    but integer scalars, constants and index values.
+    Find the arrays whose bounds a check asks for, where all else it reads is
+    integer scalars, constants and index values: elements of numeric arrays and
+    fields of elements.
 
     ``nodes`` are what the check evaluates: its DO statements, the subscripts
-    and the values of forwarded scalars. Its answer is kept by the integer
-    scalars, and by the index values where the caller has the entry bind
-    them: elements of numeric arrays and fields of elements. Returns the
-    resources of the arrays that ``SIZE``, ``LBOUND`` and ``UBOUND`` ask
-    about, and None where ``nodes`` read anything else, such as a REAL
-    scalar, a component of a scalar structure, an array named whole or a
-    function that is no intrinsic one.
+    and the values of forwarded scalars. Returns the resources of the arrays
+    that ``SIZE``, ``LBOUND`` and ``UBOUND`` ask about, and None where
+    ``nodes`` read anything else, which the answer of the check is not kept
+    by: a REAL scalar, a component of a scalar structure, an array named whole,
+    a function that is no intrinsic one.
 
     For ``DO i = 1, SIZE(points)`` and ``points(i)%left + k``, with ``k`` an
     integer, it is ``points``; with ``nint(moved)`` for ``k``, ``moved`` a REAL
