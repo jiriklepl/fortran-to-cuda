@@ -51,9 +51,15 @@ Proved scalar motion and loop fusion are enabled by default. Equal rectangular
 loop domains fuse only when fresh dependence analysis proves the combined region
 independent; inconclusive candidates keep their original passes. A rectangular
 perfect prefix maps to parallel iterations; its remaining ordered body can contain
-assignments, conditionals, and sequential inner loops. `--opt-level 0` retains the
-source regions, source indexing, and source axis order unless overridden by
-`--indexing` or `--schedule`. Automatic axis ordering favors Fortran locality.
+assignments, conditionals, and sequential inner loops. `--opt-level 0` turns
+fusion off and uses source indexing and the source schedule unless `--indexing`
+or `--schedule` overrides them. It plans the regions that level 1 plans before
+fusion: a loop whose iterations depend on each other is still split into loops
+whose iterations do not, and an independent inner loop still runs outside one
+that carries a dependence, where the nest would otherwise be refused or run
+fewer of its loops in parallel. `--verbose` reports each split and each nest
+whose loops run in another order.
+Automatic axis ordering favors Fortran locality.
 Parallelization is strict: a region whose independence is unproved is an
 error.
 

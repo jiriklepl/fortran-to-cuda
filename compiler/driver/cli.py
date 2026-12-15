@@ -70,7 +70,7 @@ def _parse_args() -> argparse.Namespace:
         type=int,
         choices=(0, 1),
         default=1,
-        help="Optimization level: 0 retains source passes; 1 enables checked scalar motion, fusion, "
+        help="Optimization level: 0 fuses no loops; 1 enables checked scalar motion, fusion, "
         "and addressing (default).",
     )
     parser.add_argument(

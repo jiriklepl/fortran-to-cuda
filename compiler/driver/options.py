@@ -27,7 +27,7 @@ class IndependentLoop(NamedTuple):
 
 @dataclass(frozen=True)
 class CompilerOptions:
-    # 0 retains the passes of the source.
+    # 0 plans the regions that 1 plans before fusion, and fuses none.
     # 1 enables checked scalar motion, fusion and addressing.
     opt_level: int = 1
 
