@@ -114,7 +114,10 @@ def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
     assert text.index("call fort_gath1()") < text.index(
         "do i = 1, size(points)"
     )
-    assert "fort_gath1_1_coef(n) = points(e)%ip(k)%coef" in text
+    assert (
+        "fort_gath1_1_coef(fort_gath1_n) = "
+        "points(fort_gath1_e)%ip(fort_gath1_k)%coef"
+    ) in text
 
 
 # Routines that the nests of the cases below call.
@@ -298,17 +301,22 @@ def test_a_list_that_a_pointer_component_holds_is_left_alone():
 
 
 def test_a_gathering_nest_computes_what_the_original_did(tmp_path):
-    # A field is DOUBLE PRECISION.
-    original = WALLS.replace("real(8) :: coef", "double precision :: coef")
+    # The array has the name of a variable that the routines which gather could
+    # declare, and a field is DOUBLE PRECISION.
+    original = WALLS.replace("points", "e").replace(
+        "real(8) :: coef", "double precision :: coef"
+    )
     gathered, records = gather_lists(original, ["walls::interpolate"])
-    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert [record.get("lists") for record in records] == [["e%ip"]]
 
     fortran = require_fortran()
     printed = []
     for name, text in (("original", original), ("gathered", gathered)):
         (tmp_path / name).mkdir()
         (tmp_path / name / "walls.f90").write_text(text)
-        (tmp_path / name / "interpolating.f90").write_text(INTERPOLATING)
+        (tmp_path / name / "interpolating.f90").write_text(
+            INTERPOLATING.replace("points", "e")
+        )
         subprocess.run(
             [
                 fortran,

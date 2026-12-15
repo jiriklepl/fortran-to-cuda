@@ -812,29 +812,31 @@ def _write_counter(routine: str, copies: Mapping[_List, _Copies]) -> list[str]:
     Write the routine that counts the elements of the lists of the elements of
     each array.
 
-    For the list ``points%ip``:
+    For the list ``points%ip``, with ``e`` and ``n`` short for ``fort_gath1_e``
+    and ``fort_gath1_1_n``:
 
-        subroutine fort_gath1_count(n1)
-          integer, intent(out) :: n1
+        subroutine fort_gath1_count(n)
+          integer, intent(out) :: n
           integer :: e
-          n1 = 0
+          n = 0
           if (allocated(points)) then
             do e = lbound(points, 1), ubound(points, 1)
-              if (allocated(points(e)%ip)) n1 = n1 + size(points(e)%ip)
+              if (allocated(points(e)%ip)) n = n + size(points(e)%ip)
             end do
           end if
         end subroutine fort_gath1_count
     """
-    counts = [f"n{place}" for place in range(1, len(copies) + 1)]
+    counts = [_name_count(named) for named in copies.values()]
+    element = f"{routine}_e"
     body = [
         f"subroutine {routine}_count({', '.join(counts)})\n",
         f"  integer, intent(out) :: {', '.join(counts)}\n",
-        "  integer :: e\n",
+        f"  integer :: {element}\n",
     ]
     for count, item in zip(counts, copies, strict=True):
-        each = f"{item.array}(e)%{item.component}"
+        each = f"{item.array}({element})%{item.component}"
         loop = [
-            f"do e = lbound({item.array}, 1), ubound({item.array}, 1)\n",
+            f"do {element} = lbound({item.array}, 1), ubound({item.array}, 1)\n",
             f"  if (allocated({each})) {count} = {count} + size({each})\n",
             "end do\n",
         ]
@@ -858,7 +860,8 @@ def _write_gatherer(routine: str, copies: Mapping[_List, _Copies]) -> list[str]:
     Write the routine that gathers the fields of the lists of the elements of
     arrays into their copies, which the selected routine has allocated.
 
-    For the list ``points%ip`` and its field ``coef``:
+    For the list ``points%ip`` and its field ``coef``, with ``e``, ``k`` and
+    ``n`` short for ``fort_gath1_e``, ``fort_gath1_k`` and ``fort_gath1_n``:
 
         subroutine fort_gath1()
           integer :: e, k, n
@@ -878,23 +881,27 @@ def _write_gatherer(routine: str, copies: Mapping[_List, _Copies]) -> list[str]:
           end if
         end subroutine fort_gath1
     """
-    body = [f"subroutine {routine}()\n", "  integer :: e, k, n\n"]
+    element, index, place = (f"{routine}_{name}" for name in "ekn")
+    body = [
+        f"subroutine {routine}()\n",
+        f"  integer :: {element}, {index}, {place}\n",
+    ]
     for item, named in copies.items():
-        each = f"{item.array}(e)%{item.component}"
+        each = f"{item.array}({element})%{item.component}"
         lines = [
-            "n = 0\n",
-            f"do e = lbound({item.array}, 1), ubound({item.array}, 1)\n",
+            f"{place} = 0\n",
+            f"do {element} = lbound({item.array}, 1), ubound({item.array}, 1)\n",
             f"  if (allocated({each})) then\n",
-            f"    {named.start}(e) = n + 1 - lbound({each}, 1)\n",
-            f"    do k = lbound({each}, 1), ubound({each}, 1)\n",
-            "      n = n + 1\n",
+            f"    {named.start}({element}) = {place} + 1 - lbound({each}, 1)\n",
+            f"    do {index} = lbound({each}, 1), ubound({each}, 1)\n",
+            f"      {place} = {place} + 1\n",
             *(
-                f"      {copy}(n) = {each}(k)%{field}\n"
+                f"      {copy}({place}) = {each}({index})%{field}\n"
                 for field, (copy, _dtype) in named.fields.items()
             ),
             "    end do\n",
             "  else\n",
-            f"    {named.start}(e) = 0\n",
+            f"    {named.start}({element}) = 0\n",
             "  end if\n",
             "end do\n",
         ]
