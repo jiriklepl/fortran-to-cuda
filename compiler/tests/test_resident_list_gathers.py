@@ -163,6 +163,20 @@ CALLED = dedent("""\
             },
             "the nest may write the lists through another name: last(1)",
         ),
+        # So may a pointer to a field of one, where the array is a TARGET.
+        (
+            {
+                "type(point), allocatable :: points(:)\n": dedent("""\
+                    type(point), allocatable, target :: points(:)
+                    real(8), pointer :: coef
+                    """),
+                "w(i) = s\n": dedent("""\
+                    w(i) = s
+                    coef = s
+                    """),
+            },
+            "the array points is a TARGET",
+        ),
         # A READ statement writes what it names.
         (
             {
@@ -323,6 +337,19 @@ def test_a_list_that_a_pointer_component_holds_is_left_alone():
         "type(stencil_point), pointer :: ip(:) => null()",
     )
     assert gather_lists(pointed, ["walls::interpolate"]) == (pointed, [])
+
+
+def test_an_array_of_assumed_size_is_left_alone():
+    # Gathering goes to the last element, which such an array does not know.
+    assumed = WALLS.replace(
+        "subroutine interpolate()\n",
+        dedent("""\
+            subroutine interpolate(points, m)
+              type(point), intent(in) :: points(*)
+              integer, intent(in) :: m
+            """),
+    ).replace("do i = 1, size(points)", "do i = 1, m")
+    assert gather_lists(assumed, ["walls::interpolate"]) == (assumed, [])
 
 
 def test_a_gathering_nest_computes_what_the_original_did(tmp_path):

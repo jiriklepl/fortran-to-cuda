@@ -55,9 +55,11 @@ That is exact where the nest only reads the lists while it runs:
 - it names a list only to read a field of one of its elements on one line,
   ``points(i)%ip(j)%coef``.
 
-The array is a rank-one array of derived type, the list a rank-one allocatable
-component of derived type, and the field a REAL or INTEGER scalar whose kind
-has a name in the selected routine.
+The array is a rank-one array of derived type that is not of assumed size.
+It is neither a pointer nor a TARGET, whose lists a pointer or a dummy argument
+could write under another name.
+The list is a rank-one allocatable component of derived type, and the field a
+REAL or INTEGER scalar whose kind has a name in the selected routine.
 That routine is not PURE, since a PURE routine could hold no SAVE variable.
 It is not written inside another routine, since Fortran would allow no
 routines inside it, and the loop has no label that a branch could skip the
@@ -130,8 +132,9 @@ class _Lists(NamedTuple):
     array: str
     component: str
 
-    # Whether the array is allocatable.
+    # Whether the array is allocatable, and whether it is a TARGET.
     allocatable: bool
+    target: bool
 
     def __str__(self) -> str:
         return f"{self.array}%{self.component}"
@@ -362,6 +365,7 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
             or kind_of(index) == "Subscript_Triplet"
             or array_declaration is None
             or "pointer" in array_declaration.attributes
+            or "*" in (array_declaration.bounds or "")
             or list_declaration is None
             or field_declaration is None
             or "allocatable" not in list_declaration.attributes
@@ -373,7 +377,10 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
 
         reads[normalize(item)] = _Read(
             _Lists(
-                array, component, "allocatable" in array_declaration.attributes
+                array,
+                component,
+                "allocatable" in array_declaration.attributes,
+                "target" in array_declaration.attributes,
             ),
             str(field).lower(),
             field_declaration.dtype if field_declaration.bounds is None else "",
@@ -465,6 +472,15 @@ def _check_only_reads(
 
     Raises ``Unchanged`` with the reason where it may do more.
     """
+    # A pointer, or a dummy argument that is a TARGET, may stand for a field of
+    # a list of a TARGET, and write it.
+    for read in reads.values():
+        if read.lists.target:
+            raise Unchanged(
+                f"the array {read.lists.array} is a TARGET: another name may "
+                "write its lists"
+            )
+
     lists = {str(read.lists) for read in reads.values()}
     for item in walk(nest):
         kind = kind_of(item)
