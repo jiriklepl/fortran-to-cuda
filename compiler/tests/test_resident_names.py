@@ -217,3 +217,35 @@ def test_a_component_is_of_the_type_that_the_module_of_its_object_sees():
     assert names.locate_component(["thing", "v"])[1].bounds == "4"
     assert names.locate_component(["crate", "w"])[0] == "shapes"
     assert names.locate_component(["crate", "w"])[1].bounds == "3"
+
+
+SHARED = """module host
+implicit none
+real(8) :: nx(10)
+contains
+subroutine s()
+real(8) :: t, u, x
+common /nx/ t
+common /work/ u
+x = t + u + nx(1)
+end subroutine
+end module
+"""
+
+
+def test_a_variable_in_a_common_block_is_one_its_declaration_does_not_tell():
+    scope = next(
+        procedure
+        for procedure in list_procedures(parse_fortran(SHARED))
+        if procedure.qualified == "host::s"
+    )
+    names = Names(scope, Modules(SHARED, []))
+
+    # Another routine may name the storage of t and u through the block.
+    assert names.locate("t") is None
+    assert names.locate("u") is None
+    assert names.locate("x") is not None
+
+    # A block's name names no variable: nx is the host's array.
+    assert names.locate("nx") is not None
+    assert names.locate("nx")[1].bounds == "10"

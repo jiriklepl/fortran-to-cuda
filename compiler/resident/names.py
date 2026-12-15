@@ -221,15 +221,29 @@ def _collect_shaped_elsewhere(node: Base) -> set[str]:
     """
     Collect the lower-case names that a scope shapes outside a type declaration.
 
-    They are the names in its statements of the kinds in ``ELSEWHERE``.
+    They are the names in its statements of the kinds in ``ELSEWHERE``, but for
+    the names of COMMON blocks, which name no variable.
     """
-    return {
-        str(name).lower()
-        for statement in list_children(find_part(node, "Specification_Part"))
-        if kind_of(statement) in ELSEWHERE
-        for name in walk(statement)
-        if kind_of(name) == "Name"
-    }
+    found: set[str] = set()
+    for statement in list_children(find_part(node, "Specification_Part")):
+        kind = kind_of(statement)
+        if kind not in ELSEWHERE:
+            continue
+
+        # A COMMON statement holds each block as a pair of its name and its
+        # objects, in a list that ``walk`` does not enter.
+        parts = (
+            [objects for _block, objects in statement.items[0]]
+            if kind == "Common_Stmt"
+            else [statement]
+        )
+        found |= {
+            str(name).lower()
+            for part in parts
+            for name in walk(part)
+            if kind_of(name) == "Name"
+        }
+    return found
 
 
 def read_derived_types(node: Base) -> dict[str, DerivedType]:
@@ -374,6 +388,28 @@ class Modules:
             ):
                 return True
         return False
+
+    def find_origin(
+        self, imports: Iterable[Import], name: str, seen: tuple[str, ...] = ()
+    ) -> tuple[str, str] | None:
+        """
+        Find what USE statements bring as ``name``: the module of the sources
+        that declares it, and the name it has there.
+
+        Two names that USE statements bring for one variable of a module, as
+        ``use sizes, only: p => nx`` beside ``nx``, find the same. Returns None
+        where they bring nothing that the sources show.
+        """
+        for module, there in list_brought_from(imports, name):
+            offer = self._read_module(module)
+            if offer is None or module in seen or not self.shows(module, there):
+                continue
+            if there in offer.variables or there in offer.types:
+                return module, there
+            found = self.find_origin(offer.imports, there, (*seen, module))
+            if found is not None:
+                return found
+        return None
 
     def find_offered[Offered: (Declaration, DerivedType)](
         self,
@@ -603,6 +639,29 @@ class Names:
                 or self.modules.holds(scope.imports, name)
             ):
                 return brought
+        return None
+
+    def find_entity(self, name: str) -> tuple[str | None, str] | None:
+        """
+        Find what ``name`` stands for, as ``locate`` finds it: the module that
+        declares it and the name it has there, or None and ``name`` for what
+        the procedure or a host declares.
+
+        Two names of one variable find the same (see ``Modules.find_origin``).
+        Returns None where the sources do not show what the name is.
+        """
+        name = name.lower()
+        for scope in self.scopes:
+            if name in scope.variables or name in scope.types:
+                return None, name
+
+            found = self.modules.find_origin(scope.imports, name)
+            if found is not None:
+                return found
+            if any(
+                name in item.names for item in scope.imports
+            ) or self.modules.holds(scope.imports, name):
+                return None
         return None
 
     def locate_reference(self, reference: Base) -> Located | None:

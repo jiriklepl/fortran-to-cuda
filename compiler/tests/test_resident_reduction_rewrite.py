@@ -924,6 +924,33 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
         ],
         # Each copy of the loops would call a function that counts its calls.
         [("do i = 1, nx", "do i = 1, counted(nx)")],
+        # A function reads through its pointer dummy the r that the first nest
+        # writes: the call names pr, not r, but pr can point to r only where r
+        # is a TARGET.
+        [
+            (
+                "    real(8), intent(out) :: r(:,:,:)\n",
+                "    real(8), intent(out), target :: r(:,:,:)\n",
+            ),
+            (
+                "    real(8) :: t\n",
+                "    real(8) :: t\n    real(8), pointer :: pr(:,:,:)\n",
+            ),
+            ("    bnorm = 0\n", "    bnorm = 0\n    pr => r\n"),
+            (
+                "          bnorm = max(bnorm, half(t))",
+                "          bnorm = max(bnorm, half(t) + at(pr, i, j, k))",
+            ),
+            (
+                "      counted = n\n    end function\n",
+                "      counted = n\n    end function\n"
+                "    real(8) function at(p, i, j, k)\n"
+                "      real(8), pointer, intent(in) :: p(:,:,:)\n"
+                "      integer, intent(in) :: i, j, k\n"
+                "      at = p(i, j, k)\n"
+                "    end function\n",
+            ),
+        ],
         # A type-bound function, which counts its calls, called through an object:
         # the assignment of t, which both nests hold, would call it twice.
         [
@@ -1099,6 +1126,77 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
                 "          bnorm = max(bnorm, t)",
                 "          bnorm = max(bnorm, u)",
             ),
+        ],
+        # p and nx are one variable of sizes, which two USE statements bring
+        # under two names: the first nest leaves nx at 1.
+        [
+            (
+                "module solve\n  implicit none\n",
+                "module sizes\n  implicit none\n  integer :: nx\n"
+                "end module sizes\n"
+                "module solve\n  use sizes, only: nx\n  implicit none\n",
+            ),
+            ("  integer :: nx, ny, nz\n", "  integer :: ny, nz\n"),
+            (
+                "  subroutine residual(bnorm)\n",
+                "  subroutine residual(bnorm)\n    use sizes, only: p => nx\n",
+            ),
+            (
+                "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
+                "          r(i,j,k) = b(i,j,k) - a(i,j,k)\n          p = 1",
+            ),
+        ],
+        # v and w are one array of fields under two names: the second nest
+        # would read through v what the first wrote through w.
+        [
+            (
+                "module solve\n  implicit none\n",
+                "module fields\n  implicit none\n"
+                "  real(8), allocatable :: w(:,:,:)\n"
+                "end module fields\n"
+                "module solve\n  use fields, only: w\n  implicit none\n",
+            ),
+            (
+                "  subroutine residual(bnorm)\n",
+                "  subroutine residual(bnorm)\n    use fields, only: v => w\n",
+            ),
+            ("          t = abs(b(i,j,k))", "          t = abs(v(i,j,k))"),
+            (
+                "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
+                "          w(i,j,k) = b(i,j,k) - a(i,j,k)",
+            ),
+        ],
+        # pr points to r, which the first nest writes and the second would read
+        # through pr. Only a TARGET may be pointed to, so r is one.
+        [
+            (
+                "  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)",
+                "  real(8), allocatable, target :: r(:,:,:)\n"
+                "  real(8), allocatable :: a(:,:,:), b(:,:,:)\n"
+                "  real(8), pointer :: pr(:,:,:)",
+            ),
+            ("    bnorm = 0\n", "    bnorm = 0\n    pr => r\n"),
+            ("          t = abs(b(i,j,k))", "          t = abs(pr(i,j,k))"),
+        ],
+        # u shares t's storage: the second nest, which takes no assignment of
+        # t, would read the t that the first left.
+        [
+            (
+                "    real(8) :: t\n",
+                "    real(8) :: t, u\n    equivalence (t, u)\n",
+            ),
+            (
+                "          bnorm = max(bnorm, t)",
+                "          bnorm = max(bnorm, u)",
+            ),
+        ],
+        # A COMMON block shares t, and i, with every routine that names it.
+        [("    real(8) :: t\n", "    real(8) :: t\n    common /work/ t\n")],
+        [
+            (
+                "    integer :: i, j, k\n",
+                "    integer :: i, j, k\n    common /loops/ i\n",
+            )
         ],
     ],
 )

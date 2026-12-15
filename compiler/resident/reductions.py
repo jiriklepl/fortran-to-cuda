@@ -2052,15 +2052,50 @@ def _has_unaliased_names(
     The split follows the names: what a statement writes through one name and
     another reads through a second, or what a loop's bound reads, would escape
     it. So every variable that the nest assigns, ``assigned``, and every
-    variable of its loops must be unaliased (see ``_is_unaliased``), and the
-    nest must not lie in a construct that declares or associates names of its
-    own.
+    variable of its loops must be unaliased (see ``_is_unaliased``), no
+    variable that the nest writes may have a second name in it (see
+    ``_names_written_once``), and the nest must not lie in a construct that
+    declares or associates names of its own.
     """
+    return (
+        not any(
+            kind_of(item) in _CONSTRUCT_SCOPES for item in walk_ancestors(nest)
+        )
+        and all(
+            _is_unaliased(names, name)
+            for name in (*assigned, *(str(loop.variable) for loop in chain))
+        )
+        and _names_written_once(nest, names)
+    )
+
+
+def _names_written_once(nest: Base, names: Names) -> bool:
+    """
+    Tell whether each variable that a nest writes, by an assignment or as the
+    variable of a loop, has one name in the nest.
+
+    USE statements may bring one variable of a module under two names, as
+    ``use sizes, only: p => nx`` beside ``use sizes, only: nx``: a write to
+    ``p`` changes the bound ``nx`` of a loop (see ``Names.find_entity``).
+    """
+    written = {
+        list_names_in(item.items[0])[0]
+        for item in walk(nest)
+        if kind_of(item) == "Assignment_Stmt"
+    } | {
+        variable
+        for item in walk(nest)
+        if kind_of(item) == "Nonlabel_Do_Stmt"
+        for variable in [find_do_variable(item)]
+        if variable is not None
+    }
+    named: dict[tuple[str | None, str], set[str]] = {}
+    for name in set(list_names_in(nest)):
+        entity = names.find_entity(name)
+        if entity is not None:
+            named.setdefault(entity, set()).add(name)
     return not any(
-        kind_of(item) in _CONSTRUCT_SCOPES for item in walk_ancestors(nest)
-    ) and all(
-        _is_unaliased(names, name)
-        for name in (*assigned, *(str(loop.variable) for loop in chain))
+        len(group) > 1 and group & written for group in named.values()
     )
 
 
