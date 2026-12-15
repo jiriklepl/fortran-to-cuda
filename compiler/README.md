@@ -1158,7 +1158,10 @@ its `DEALLOCATE` later among the same statements (in one branch, with nothing
 between them that leaves), it becomes a contiguous pointer and the statements
 ask the domain: while values are kept on the device it hands out
 host and device storage that stays from call to call, one piece per place in
-the source and shape; otherwise the array is allocated as before. The exchange
+the source and shape; otherwise the array is allocated as before. When an epoch
+ends, a place that the epoch asked of keeps the pieces it lent more than once,
+and as many others as calls of it were under way at once, those lent last: a
+place whose bounds change from call to call keeps no piece for each. The exchange
 is made only where a pointer behaves like the allocatable did: the array is
 used by its elements, sections and bounds, or passed whole to a procedure that
 takes an ordinary array, the procedure has no RETURN, and no internal

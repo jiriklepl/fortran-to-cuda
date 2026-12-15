@@ -1068,7 +1068,8 @@ contains
   ! stays from one call to the next while values are kept on the device, so
   ! that a call neither allocates on the device nor waits for the queue when
   ! it is through, and an ordinary allocation otherwise. site names the place
-  ! in the source; each shape asked for there has storage of its own.
+  ! in the source; each shape asked for there has storage of its own, until an
+  ! epoch ends that does not need it again (see trim_work).
   !
   ! In place of the DEALLOCATE of such an array stands work_done: lent storage
   ! goes back to the domain with its values dead, anything else is deallocated.
