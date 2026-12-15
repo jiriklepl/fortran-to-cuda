@@ -6,24 +6,41 @@ values are the native program's, also after the host changes a list.
 import os
 import subprocess
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
 from compiler.resident.build import build
-from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.resident.project import (
+    PreparedProject,
+    ResidentProject,
+    Selection,
+    prepare,
+)
 from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.test_resident_list_gathers import INTERPOLATING, WALLS
 
 pytestmark = pytest.mark.cuda
 
 
+class _Run(NamedTuple):
+    """A run of the program that interpolates, prepared and native."""
+
+    # What ``prepare`` returned.
+    prepared: PreparedProject
+
+    # What the prepared build printed, and what the native one did.
+    values: str
+    native_values: str
+
+    # The runtime's trace of the prepared build, one line an event.
+    trace: list[str]
+
+
 def _run_interpolating(tmp_path, walls):
     """
     Prepare, build and run the program that interpolates with the module
     ``walls``, beside its native build.
-
-    Returns what ``prepare`` returned, what each build printed, and the
-    runtime's trace of the prepared one.
     """
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, program = tmp_path / "walls.f90", tmp_path / "interpolating.f90"
@@ -65,10 +82,15 @@ def _run_interpolating(tmp_path, walls):
             check=False,
         )
         assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr.splitlines()
+        return result
 
-    values, trace = run("interpolating", FORT_RUNTIME_TRACE="1")
-    return prepared, values, run("interpolating-native")[0], trace
+    traced = run("interpolating", FORT_RUNTIME_TRACE="1")
+    return _Run(
+        prepared,
+        traced.stdout,
+        run("interpolating-native").stdout,
+        traced.stderr.splitlines(),
+    )
 
 
 def _count_launches(trace):
@@ -79,13 +101,13 @@ def _count_launches(trace):
 
 
 def test_interpolations_from_gathered_lists_are_the_native_ones(tmp_path):
-    prepared, values, native, trace = _run_interpolating(tmp_path, WALLS)
-    assert not prepared["selection"]["rejected"]
-    assert values == native
-    assert len(values.splitlines()) == 3
+    run = _run_interpolating(tmp_path, WALLS)
+    assert not run.prepared["selection"]["rejected"]
+    assert run.values == run.native_values
+    assert len(run.values.splitlines()) == 3
 
     # The three calls run on the device, each from the lists as they are then.
-    assert _count_launches(trace) == 3, "\n".join(trace[-40:])
+    assert _count_launches(run.trace) == 3, "\n".join(run.trace[-40:])
 
 
 def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
@@ -105,8 +127,12 @@ def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
         )
         .replace("  real(8) :: s\n", "  real(8) :: s, t\n")
         .replace(
-            "    w(i) = s\n",
-            "    w(i) = s\n    t = s > 0\n    w(i) = w(i) + t\n",
+            "w(i) = s\n",
+            dedent("""\
+                w(i) = s
+                t = s > 0
+                w(i) = w(i) + t
+                """),
         )
         .replace(
             "end module",
@@ -120,9 +146,9 @@ def test_a_nest_that_changes_its_lists_unseen_runs_as_it_is_written(
                 end module"""),
         )
     )
-    prepared, values, native, trace = _run_interpolating(tmp_path, flagging)
-    assert values == native
-    assert [record["compiled"] for record in prepared["gathered_lists"]] == [
-        False
-    ]
-    assert _count_launches(trace) == 0
+    run = _run_interpolating(tmp_path, flagging)
+    assert run.values == run.native_values
+    assert [
+        record["compiled"] for record in run.prepared["gathered_lists"]
+    ] == [False]
+    assert _count_launches(run.trace) == 0
