@@ -191,7 +191,8 @@ class _Scope(NamedTuple):
     imports: list[Import]
     types: dict[str, DerivedType]
 
-    # The name of the module, in lower case; None for a routine.
+    # The name of the module, in lower case.
+    # None for a routine.
     module: str | None
 
 

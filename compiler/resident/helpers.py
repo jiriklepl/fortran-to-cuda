@@ -2695,7 +2695,10 @@ class _Elsewhere[Source: Hashable]:
 
 
 class _VersionElsewhere[Source: Hashable](NamedTuple):
-    """A version made in another source."""
+    """
+    A version that changed the text of another source: a new one, or one made
+    before that the source declares PUBLIC only now.
+    """
 
     source: Source
 
@@ -2719,7 +2722,10 @@ class _ElementsElsewhere[Source: Hashable]:
     # The ``id`` of each statement that the edits cover.
     statements: set[int] = field(default_factory=set)
 
+    # The versions that changed the texts of other sources: those sources are
+    # rewritten again.
     made: list[_VersionElsewhere[Source]] = field(default_factory=list)
+
     records: list[ElementVersionRecord] = field(default_factory=list)
 
 
