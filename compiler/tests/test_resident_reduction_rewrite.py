@@ -772,7 +772,9 @@ def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
         # or begin from where it left the loop's variable.
         (
             "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
-            "          r(i,j,k) = b(i,j,k) - a(i,j,k)\n          nx = 1",
+            """\
+          r(i,j,k) = b(i,j,k) - a(i,j,k)
+          nx = 1""",
         ),
         ("        do i = 1, nx", "        do i = i, nx"),
         ("      do j = 1, ny", "      do j = i, ny"),
@@ -781,8 +783,9 @@ def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
         # Another name may reach what the first nest writes.
         (
             "  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)",
-            "  real(8), allocatable, target :: r(:,:,:)\n"
-            "  real(8), allocatable :: a(:,:,:), b(:,:,:)",
+            """\
+  real(8), allocatable, target :: r(:,:,:)
+  real(8), allocatable :: a(:,:,:), b(:,:,:)""",
         ),
         # Both nests would call the function that the copied assignment calls.
         ("          t = abs(b(i,j,k))", "          t = abs(b(i,j,k)) + tick()"),
@@ -810,9 +813,15 @@ INNER = (
         "  integer :: nx, ny, nz\n", "  integer :: nx, ny, nz, calls = 0\n"
     )
     .replace(
-        "  subroutine residual(bnorm)\n    real(8), intent(out) :: bnorm\n",
-        "  subroutine residual(bnorm, r)\n    real(8), intent(out) :: bnorm\n"
-        "    real(8), intent(out) :: r(:,:,:)\n",
+        """\
+  subroutine residual(bnorm)
+    real(8), intent(out) :: bnorm
+""",
+        """\
+  subroutine residual(bnorm, r)
+    real(8), intent(out) :: bnorm
+    real(8), intent(out) :: r(:,:,:)
+""",
     )
     .replace(
         "          bnorm = max(bnorm, t)",
@@ -820,26 +829,31 @@ INNER = (
     )
     .replace(
         "    bnorm = max(bnorm, tiny(1d0))\n",
-        "    bnorm = max(bnorm, tiny(1d0))\n"
-        "  contains\n"
-        "    real(8) function half(x)\n"
-        "      real(8), intent(in) :: x\n"
-        "      half = x / 2\n"
-        "    end function\n"
-        "    integer function width(n)\n"
-        "      integer, intent(in) :: n\n"
-        "      width = n\n"
-        "    end function\n"
-        "    integer function counted(n)\n"
-        "      integer, intent(in) :: n\n"
-        "      calls = calls + 1\n"
-        "      counted = n\n"
-        "    end function\n",
+        """\
+    bnorm = max(bnorm, tiny(1d0))
+  contains
+    real(8) function half(x)
+      real(8), intent(in) :: x
+      half = x / 2
+    end function
+    integer function width(n)
+      integer, intent(in) :: n
+      width = n
+    end function
+    integer function counted(n)
+      integer, intent(in) :: n
+      calls = calls + 1
+      counted = n
+    end function
+""",
     )
 )
 
 # The specification of half, to which a case adds a local.
-HALF = "      real(8), intent(in) :: x\n      half = x / 2\n"
+HALF = """\
+      real(8), intent(in) :: x
+      half = x / 2
+"""
 
 
 def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_is_split():
@@ -861,7 +875,11 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
     # whole; so does r as a module array, which any function may read.
     for changed in (
         INNER.replace(
-            "      half = x / 2\n", "      half = x / 2\n      nx = 1\n"
+            "      half = x / 2\n",
+            """\
+      half = x / 2
+      nx = 1
+""",
         ),
         INNER.replace(
             "      half = x / 2\n", "      half = x / 2 + r(1,1,1)\n"
@@ -871,12 +889,14 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
             "          bnorm = max(bnorm, half(t))",
         ).replace(
             "    bnorm = max(bnorm, tiny(1d0))\n",
-            "    bnorm = max(bnorm, tiny(1d0))\n"
-            "  contains\n"
-            "    real(8) function half(x)\n"
-            "      real(8), intent(in) :: x\n"
-            "      half = x / 2\n"
-            "    end function\n",
+            """\
+    bnorm = max(bnorm, tiny(1d0))
+  contains
+    real(8) function half(x)
+      real(8), intent(in) :: x
+      half = x / 2
+    end function
+""",
         ),
     ):
         assert not any(
@@ -898,11 +918,13 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
             [
                 (
                     HALF,
-                    "      real(8), intent(in) :: x\n"
-                    "      real(8) :: uses\n"
-                    f"      {storage}\n"
-                    "      uses = uses + 1\n"
-                    "      half = x / 2\n",
+                    f"""\
+      real(8), intent(in) :: x
+      real(8) :: uses
+      {storage}
+      uses = uses + 1
+      half = x / 2
+""",
                 )
             ]
             for storage in (
@@ -915,7 +937,11 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
         [
             (
                 "      half = x / 2\n",
-                "      half = x / 2\n      do nx = 1, 1\n      end do\n",
+                """\
+      half = x / 2
+      do nx = 1, 1
+      end do
+""",
             )
         ],
         # A scalar with subscripts is a function written elsewhere.
@@ -935,21 +961,36 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
             ),
             (
                 "    real(8) :: t\n",
-                "    real(8) :: t\n    real(8), pointer :: pr(:,:,:)\n",
+                """\
+    real(8) :: t
+    real(8), pointer :: pr(:,:,:)
+""",
             ),
-            ("    bnorm = 0\n", "    bnorm = 0\n    pr => r\n"),
+            (
+                "    bnorm = 0\n",
+                """\
+    bnorm = 0
+    pr => r
+""",
+            ),
             (
                 "          bnorm = max(bnorm, half(t))",
                 "          bnorm = max(bnorm, half(t) + at(pr, i, j, k))",
             ),
             (
-                "      counted = n\n    end function\n",
-                "      counted = n\n    end function\n"
-                "    real(8) function at(p, i, j, k)\n"
-                "      real(8), pointer, intent(in) :: p(:,:,:)\n"
-                "      integer, intent(in) :: i, j, k\n"
-                "      at = p(i, j, k)\n"
-                "    end function\n",
+                """\
+      counted = n
+    end function
+""",
+                """\
+      counted = n
+    end function
+    real(8) function at(p, i, j, k)
+      real(8), pointer, intent(in) :: p(:,:,:)
+      integer, intent(in) :: i, j, k
+      at = p(i, j, k)
+    end function
+""",
             ),
         ],
         # A type-bound function, which counts its calls, called through an
@@ -958,16 +999,21 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
         [
             (
                 "  integer :: nx, ny, nz, calls = 0\n",
-                "  integer :: nx, ny, nz, calls = 0\n"
-                "  type counter\n"
-                "    integer :: n = 0\n"
-                "  contains\n"
-                "    procedure :: next => counter_next\n"
-                "  end type\n",
+                """\
+  integer :: nx, ny, nz, calls = 0
+  type counter
+    integer :: n = 0
+  contains
+    procedure :: next => counter_next
+  end type
+""",
             ),
             (
                 "    real(8) :: t\n",
-                "    real(8) :: t\n    type(counter) :: c\n",
+                """\
+    real(8) :: t
+    type(counter) :: c
+""",
             ),
             (
                 "          t = abs(b(i,j,k))",
@@ -975,13 +1021,15 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
             ),
             (
                 "end module solve\n",
-                "  integer function counter_next(c, k)\n"
-                "    class(counter), intent(in) :: c\n"
-                "    integer, intent(in) :: k\n"
-                "    calls = calls + 1\n"
-                "    counter_next = k\n"
-                "  end function\n"
-                "end module solve\n",
+                """\
+  integer function counter_next(c, k)
+    class(counter), intent(in) :: c
+    integer, intent(in) :: k
+    calls = calls + 1
+    counter_next = k
+  end function
+end module solve
+""",
             ),
         ],
         # A local of a type whose final subroutine counts: the function calls
@@ -989,26 +1037,32 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
         [
             (
                 "  integer :: nx, ny, nz, calls = 0\n",
-                "  integer :: nx, ny, nz, calls = 0\n"
-                "  type tally\n"
-                "    integer :: n = 0\n"
-                "  contains\n"
-                "    final :: drop\n"
-                "  end type\n",
+                """\
+  integer :: nx, ny, nz, calls = 0
+  type tally
+    integer :: n = 0
+  contains
+    final :: drop
+  end type
+""",
             ),
             (
                 HALF,
-                "      real(8), intent(in) :: x\n"
-                "      type(tally) :: kept\n"
-                "      half = x / 2\n",
+                """\
+      real(8), intent(in) :: x
+      type(tally) :: kept
+      half = x / 2
+""",
             ),
             (
                 "end module solve\n",
-                "  subroutine drop(t)\n"
-                "    type(tally), intent(inout) :: t\n"
-                "    calls = calls + 1\n"
-                "  end subroutine\n"
-                "end module solve\n",
+                """\
+  subroutine drop(t)
+    type(tally), intent(inout) :: t
+    calls = calls + 1
+  end subroutine
+end module solve
+""",
             ),
         ],
         # An assignment through a pointer component writes what the component
@@ -1016,19 +1070,23 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
         [
             (
                 "  integer :: nx, ny, nz, calls = 0\n",
-                "  integer :: nx, ny, nz, calls = 0\n"
-                "  type box\n"
-                "    real(8), pointer :: v => null()\n"
-                "  end type\n"
-                "  type(box) :: shared\n",
+                """\
+  integer :: nx, ny, nz, calls = 0
+  type box
+    real(8), pointer :: v => null()
+  end type
+  type(box) :: shared
+""",
             ),
             (
                 HALF,
-                "      real(8), intent(in) :: x\n"
-                "      type(box) :: local\n"
-                "      local = shared\n"
-                "      local%v = x\n"
-                "      half = x / 2\n",
+                """\
+      real(8), intent(in) :: x
+      type(box) :: local
+      local = shared
+      local%v = x
+      half = x / 2
+""",
             ),
         ],
         # A function of the routine's own hides the intrinsic of its name: the
@@ -1036,12 +1094,14 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
         [
             (
                 "    integer function width(n)\n",
-                "    real(8) function abs(x)\n"
-                "      real(8), intent(in) :: x\n"
-                "      calls = calls + 1\n"
-                "      abs = x\n"
-                "    end function\n"
-                "    integer function width(n)\n",
+                """\
+    real(8) function abs(x)
+      real(8), intent(in) :: x
+      calls = calls + 1
+      abs = x
+    end function
+    integer function width(n)
+""",
             )
         ],
     ],
@@ -1095,16 +1155,30 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
         [
             (
                 "  integer :: nx, ny, nz\n",
-                "  integer, target :: nx\n  integer :: ny, nz\n",
+                """\
+  integer, target :: nx
+  integer :: ny, nz
+""",
             ),
             (
                 "    real(8) :: t\n",
-                "    real(8) :: t\n    integer, pointer :: p\n",
+                """\
+    real(8) :: t
+    integer, pointer :: p
+""",
             ),
-            ("    bnorm = 0\n", "    bnorm = 0\n    p => nx\n"),
+            (
+                "    bnorm = 0\n",
+                """\
+    bnorm = 0
+    p => nx
+""",
+            ),
             (
                 "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
-                "          r(i,j,k) = b(i,j,k) - a(i,j,k)\n          p = 1",
+                """\
+          r(i,j,k) = b(i,j,k) - a(i,j,k)
+          p = 1""",
             ),
         ],
         # The nest assigns t through pt: the second nest, which takes no
@@ -1112,17 +1186,35 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
         [
             (
                 "    real(8) :: t\n",
-                "    real(8), target :: t\n    real(8), pointer :: pt\n",
+                """\
+    real(8), target :: t
+    real(8), pointer :: pt
+""",
             ),
-            ("    bnorm = 0\n", "    bnorm = 0\n    pt => t\n"),
+            (
+                "    bnorm = 0\n",
+                """\
+    bnorm = 0
+    pt => t
+""",
+            ),
             ("          t = abs(b(i,j,k))", "          pt = abs(b(i,j,k))"),
         ],
         # u is another name for t, as the construct associates them.
         [
-            ("    bnorm = 0\n", "    bnorm = 0\n    associate (u => t)\n"),
+            (
+                "    bnorm = 0\n",
+                """\
+    bnorm = 0
+    associate (u => t)
+""",
+            ),
             (
                 "    bnorm = max(bnorm, tiny(1d0))\n",
-                "    end associate\n    bnorm = max(bnorm, tiny(1d0))\n",
+                """\
+    end associate
+    bnorm = max(bnorm, tiny(1d0))
+""",
             ),
             (
                 "          bnorm = max(bnorm, t)",
@@ -1133,34 +1225,59 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
         # under two names: the first nest leaves nx at 1.
         [
             (
-                "module solve\n  implicit none\n",
-                "module sizes\n  implicit none\n  integer :: nx\n"
-                "end module sizes\n"
-                "module solve\n  use sizes, only: nx\n  implicit none\n",
+                """\
+module solve
+  implicit none
+""",
+                """\
+module sizes
+  implicit none
+  integer :: nx
+end module sizes
+module solve
+  use sizes, only: nx
+  implicit none
+""",
             ),
             ("  integer :: nx, ny, nz\n", "  integer :: ny, nz\n"),
             (
                 "  subroutine residual(bnorm)\n",
-                "  subroutine residual(bnorm)\n    use sizes, only: p => nx\n",
+                """\
+  subroutine residual(bnorm)
+    use sizes, only: p => nx
+""",
             ),
             (
                 "          r(i,j,k) = b(i,j,k) - a(i,j,k)",
-                "          r(i,j,k) = b(i,j,k) - a(i,j,k)\n          p = 1",
+                """\
+          r(i,j,k) = b(i,j,k) - a(i,j,k)
+          p = 1""",
             ),
         ],
         # v and w are one array of fields under two names: the second nest
         # would read through v what the first wrote through w.
         [
             (
-                "module solve\n  implicit none\n",
-                "module fields\n  implicit none\n"
-                "  real(8), allocatable :: w(:,:,:)\n"
-                "end module fields\n"
-                "module solve\n  use fields, only: w\n  implicit none\n",
+                """\
+module solve
+  implicit none
+""",
+                """\
+module fields
+  implicit none
+  real(8), allocatable :: w(:,:,:)
+end module fields
+module solve
+  use fields, only: w
+  implicit none
+""",
             ),
             (
                 "  subroutine residual(bnorm)\n",
-                "  subroutine residual(bnorm)\n    use fields, only: v => w\n",
+                """\
+  subroutine residual(bnorm)
+    use fields, only: v => w
+""",
             ),
             ("          t = abs(b(i,j,k))", "          t = abs(v(i,j,k))"),
             (
@@ -1174,11 +1291,18 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
         [
             (
                 "  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)",
-                "  real(8), allocatable, target :: r(:,:,:)\n"
-                "  real(8), allocatable :: a(:,:,:), b(:,:,:)\n"
-                "  real(8), pointer :: pr(:,:,:)",
+                """\
+  real(8), allocatable, target :: r(:,:,:)
+  real(8), allocatable :: a(:,:,:), b(:,:,:)
+  real(8), pointer :: pr(:,:,:)""",
             ),
-            ("    bnorm = 0\n", "    bnorm = 0\n    pr => r\n"),
+            (
+                "    bnorm = 0\n",
+                """\
+    bnorm = 0
+    pr => r
+""",
+            ),
             ("          t = abs(b(i,j,k))", "          t = abs(pr(i,j,k))"),
         ],
         # u shares t's storage: the second nest, which takes no assignment of
@@ -1186,7 +1310,10 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
         [
             (
                 "    real(8) :: t\n",
-                "    real(8) :: t, u\n    equivalence (t, u)\n",
+                """\
+    real(8) :: t, u
+    equivalence (t, u)
+""",
             ),
             (
                 "          bnorm = max(bnorm, t)",
@@ -1194,11 +1321,22 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
             ),
         ],
         # A COMMON block shares t, and i, with every routine that names it.
-        [("    real(8) :: t\n", "    real(8) :: t\n    common /work/ t\n")],
+        [
+            (
+                "    real(8) :: t\n",
+                """\
+    real(8) :: t
+    common /work/ t
+""",
+            )
+        ],
         [
             (
                 "    integer :: i, j, k\n",
-                "    integer :: i, j, k\n    common /loops/ i\n",
+                """\
+    integer :: i, j, k
+    common /loops/ i
+""",
             )
         ],
     ],
@@ -1231,7 +1369,10 @@ def test_a_routine_calls_the_function_its_own_use_statement_brings():
         [
             (
                 "  subroutine residual(bnorm, r)\n",
-                "  subroutine residual(bnorm, r)\n    use counters, only: pick\n",
+                """\
+  subroutine residual(bnorm, r)
+    use counters, only: pick
+""",
             ),
             (
                 "          t = abs(b(i,j,k))",
@@ -1239,11 +1380,13 @@ def test_a_routine_calls_the_function_its_own_use_statement_brings():
             ),
             (
                 "end module solve\n",
-                "  real(8) function pick(x)\n"
-                "    real(8), intent(in) :: x\n"
-                "    pick = x\n"
-                "  end function\n"
-                "end module solve\n",
+                """\
+  real(8) function pick(x)
+    real(8), intent(in) :: x
+    pick = x
+  end function
+end module solve
+""",
             ),
         ],
     )
@@ -1264,11 +1407,17 @@ def test_a_function_that_a_plain_use_statement_brings_hides_the_hosts_array():
         [
             (
                 "  integer :: nx, ny, nz, calls = 0\n",
-                "  integer :: nx, ny, nz, calls = 0\n  real(8) :: pick(10) = 0\n",
+                """\
+  integer :: nx, ny, nz, calls = 0
+  real(8) :: pick(10) = 0
+""",
             ),
             (
                 "  subroutine residual(bnorm, r)\n",
-                "  subroutine residual(bnorm, r)\n    use counters\n",
+                """\
+  subroutine residual(bnorm, r)
+    use counters
+""",
             ),
             (
                 "          t = abs(b(i,j,k))",
@@ -1332,8 +1481,15 @@ def test_an_assignment_that_may_call_a_routine_keeps_the_nest_whole():
             RESIDUAL,
             [
                 (
-                    "module solve\n  implicit none\n",
-                    f"module solve\n  use overloads{listed}\n  implicit none\n",
+                    """\
+module solve
+  implicit none
+""",
+                    f"""\
+module solve
+  use overloads{listed}
+  implicit none
+""",
                 ),
                 ("    real(8) :: t\n", "    type(cell) :: t\n"),
                 (
@@ -1358,8 +1514,15 @@ def test_an_assignment_that_may_call_a_routine_keeps_the_nest_whole():
             RESIDUAL,
             [
                 (
-                    "module solve\n  implicit none\n",
-                    "module solve\n  use overloads, only: scale\n  implicit none\n",
+                    """\
+module solve
+  implicit none
+""",
+                    """\
+module solve
+  use overloads, only: scale
+  implicit none
+""",
                 )
             ],
         ),

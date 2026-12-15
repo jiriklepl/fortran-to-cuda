@@ -554,9 +554,15 @@ end module
 # face, and one of them calls a function of another module.
 WITH_FUNCTIONS = SOURCES.replace(
     "real(8), allocatable :: dx(:)\n",
-    "real(8), allocatable :: dx(:)\ninteger :: last = 0\n",
+    """\
+real(8), allocatable :: dx(:)
+integer :: last = 0
+""",
 ).replace(
-    "end subroutine\nend module\n",
+    """\
+end subroutine
+end module
+""",
     """contains
 integer function first(i)
 integer, intent(in) :: i
@@ -599,8 +605,15 @@ end module
 
 def test_a_split_nest_may_call_functions_that_only_compute_their_results():
     with_face = WITH_FUNCTIONS.replace(
-        "module forcing\nimplicit none\n",
-        "module forcing\nuse walls\nimplicit none\n",
+        """\
+module forcing
+implicit none
+""",
+        """\
+module forcing
+use walls
+implicit none
+""",
     ).replace("u(xi,yj,zk) / dx(xi+1)", "face(xi,yj,zk) / dx(xi+1)")
     assert "face(xi,yj,zk)" in with_face
     assert "use walls" in with_face
@@ -627,7 +640,11 @@ def test_a_split_nest_may_call_functions_that_only_compute_their_results():
 
     # A function that changes a variable does more than compute its result.
     changing = WALLS.replace(
-        "res = i == wall\n", "res = i == wall\nwall = wall + 1\n"
+        "res = i == wall\n",
+        """\
+res = i == wall
+wall = wall + 1
+""",
     )
     assert lower_scattered_sums(
         with_face, ["forcing::sources"], unordered=["*"], sources=[changing]
@@ -690,7 +707,10 @@ def test_a_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest
         # that counts its calls again.
         (
             "do i = 1, ubound(up, 1)  !$fort private(xi, yj, zk)\n",
-            "do i = 1, last  !$fort private(xi, yj, zk)\n  last = 1\n",
+            """\
+do i = 1, last  !$fort private(xi, yj, zk)
+  last = 1
+""",
         ),
         ("do i = 1, ubound(up, 1)", "do i = i, ubound(up, 1)"),
         ("do i = 1, ubound(up, 1)", "do i = 1, counted(1)"),
@@ -725,11 +745,18 @@ def test_a_nest_whose_bound_another_name_changes_is_not_split():
         ("integer :: last = 0\n", "integer, target :: last = 0\n"),
         (
             "integer :: i, xi, yj, zk\n",
-            "integer :: i, xi, yj, zk\ninteger, pointer :: p\n",
+            """\
+integer :: i, xi, yj, zk
+integer, pointer :: p
+""",
         ),
         (
             "do i = 1, ubound(up, 1)  !$fort private(xi, yj, zk)\n",
-            "p => last\ndo i = 1, last  !$fort private(xi, yj, zk)\n  p = 1\n",
+            """\
+p => last
+do i = 1, last  !$fort private(xi, yj, zk)
+  p = 1
+""",
         ),
     ]:
         assert changed.count(old) == 1
