@@ -120,3 +120,60 @@ def test_an_array_of_more_elements_than_a_default_integer_counts_is_kept_and_rel
 ):
     # Bound, asked for by host statements, and retired by its release.
     assert run(reference_domain, tmp_path, LARGE) == ["T", "1", "F"]
+
+
+# Three sites of lent storage: one whose bounds shift on each call, one of
+# which two calls are under way at once, as in a recursive routine, and one
+# that comes back to one shape and then takes another once.
+LENT = """\
+program lent
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  type(resident_domain) :: owner
+  real(c_float), pointer, contiguous :: values(:,:,:), inner(:,:,:)
+  integer :: k
+  call owner%begin_epoch(0_c_int, 268435456_c_size_t)
+  do k = 1, 64
+    call owner%work(77_c_int64_t, [k, 1, 1], [k + 63, 64, 64], values)
+    values = 1
+    call owner%work_done(values)
+  enddo
+  call owner%work(78_c_int64_t, [1, 1, 1], [8, 8, 8], values)
+  call owner%work(78_c_int64_t, [1, 1, 1], [8, 8, 8], inner)
+  call owner%work_done(inner)
+  call owner%work_done(values)
+  do k = 1, 3
+    call owner%work(79_c_int64_t, [1, 1, 1], [16, 16, 16], values)
+    call owner%work_done(values)
+  enddo
+  call owner%work(79_c_int64_t, [1, 1, 1], [4, 4, 4], values)
+  call owner%work_done(values)
+  print '(i0)', owner%lent_bytes()
+  call owner%end_epoch()
+  print '(i0)', owner%lent_bytes()
+  call owner%begin_epoch(0_c_int)
+  call owner%end_epoch()
+  print '(i0)', owner%lent_bytes()
+  call owner%close()
+end program
+"""
+
+
+def test_an_epoch_keeps_of_each_site_as_many_slots_as_it_lent_at_once(
+    reference_domain, tmp_path
+):
+    mib, small = 64 * 64 * 64 * 4, 8 * 8 * 8 * 4
+    third = 16 * 16 * 16 * 4 + 4 * 4 * 4 * 4
+    during, after, next_epoch = map(int, run(reference_domain, tmp_path, LENT))
+
+    # A slot for each set of bounds while the epoch lasts.
+    assert during == 64 * mib + 2 * small + third
+
+    # Then one of the first site, the last lent, both of the second, and both
+    # of the third: the shape it came back to, and the one it took last.
+    assert after == mib + 2 * small + third
+
+    # An epoch that lends nothing leaves them.
+    assert next_epoch == after
