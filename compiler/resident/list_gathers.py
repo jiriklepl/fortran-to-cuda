@@ -1046,6 +1046,9 @@ def _write_allocations(lists: _Lists, list_copies: _Copies) -> str:
         f"ubound({start}, 1) /= ubound({table}, 1)",
         shape=f"lbound({table}, 1):ubound({table}, 1)",
     )
+
+    # A copy of a field has one element at least: the domain keeps no empty
+    # array, so the nest would run on the host where all the lists are empty.
     for field_copy in list_copies.fields.values():
         lines += write_allocation_lines(
             field_copy.copy,
