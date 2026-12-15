@@ -550,7 +550,7 @@ end module
 
 
 # The same, with functions that a nest may call and a loop bound to change: the
-# functions are written inside the procedure, as ELMM writes the velocity of a
+# functions are written inside the routine, as ELMM writes the velocity of a
 # face, and one of them calls a function of another module.
 WITH_FUNCTIONS = SOURCES.replace(
     "real(8), allocatable :: dx(:)\n",

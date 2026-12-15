@@ -1,6 +1,6 @@
 """
-What a name means in a procedure: what the innermost scope that declares it,
-writes a procedure of that name or brings it by a USE statement says.
+What a name means in a routine: what the innermost scope that declares it,
+writes a routine of that name or brings it by a USE statement says.
 """
 
 from compiler.frontend.syntax import parse_fortran
@@ -39,13 +39,13 @@ end module
 
 def test_a_name_means_what_the_innermost_scope_that_holds_it_says():
     scope = next(
-        procedure
-        for procedure in list_procedures(parse_fortran(HOST))
-        if procedure.qualified == "host::s"
+        routine
+        for routine in list_procedures(parse_fortran(HOST))
+        if routine.qualified == "host::s"
     )
     names = Names(scope, Modules(HOST, [COUNTERS]))
 
-    # The procedure's USE statements bring the function tick and the array
+    # The routine's USE statements bring the function tick and the array
     # weights of counters, which hide the host's arrays of those names.
     assert names.locate("tick") is None
     weights = names.locate("weights")
@@ -53,10 +53,10 @@ def test_a_name_means_what_the_innermost_scope_that_holds_it_says():
     assert weights[0] == "counters"
     assert "target" in weights[1].attributes
 
-    # A function written in the procedure hides the host's variable.
+    # A function written in the routine hides the host's variable.
     assert names.locate("level") is None
 
-    # What no scope nearer holds is the host's, and the procedure's own is its.
+    # What no scope nearer holds is the host's, and the routine's own is its.
     assert names.locate("scale") is not None
     assert names.locate("scale")[0] is None
     assert names.locate("x") is not None
@@ -139,9 +139,9 @@ end module
 
 def test_a_name_that_a_scope_holds_as_no_variable_hides_the_hosts():
     scope = next(
-        procedure
-        for procedure in list_procedures(parse_fortran(USES))
-        if procedure.qualified == "host::s"
+        routine
+        for routine in list_procedures(parse_fortran(USES))
+        if routine.qualified == "host::s"
     )
     names = Names(scope, Modules(USES, [OFFERS]))
 
@@ -203,13 +203,13 @@ end module
 
 def test_a_component_is_of_the_type_that_the_module_of_its_object_sees():
     scope = next(
-        procedure
-        for procedure in list_procedures(parse_fortran(USER))
-        if procedure.qualified == "user::s"
+        routine
+        for routine in list_procedures(parse_fortran(USER))
+        if routine.qualified == "user::s"
     )
     names = Names(scope, Modules(USER, [TYPED]))
 
-    # Neither type is a name of the procedure.
+    # Neither type is a name of the routine.
     assert names.locate("inner") is None
     assert names.locate("box") is None
 
@@ -235,9 +235,9 @@ end module
 
 def test_a_variable_in_a_common_block_is_one_its_declaration_does_not_tell():
     scope = next(
-        procedure
-        for procedure in list_procedures(parse_fortran(SHARED))
-        if procedure.qualified == "host::s"
+        routine
+        for routine in list_procedures(parse_fortran(SHARED))
+        if routine.qualified == "host::s"
     )
     names = Names(scope, Modules(SHARED, []))
 

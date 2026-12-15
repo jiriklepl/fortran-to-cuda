@@ -377,7 +377,7 @@ class Selected:
 
 def list_written_in(node: Base) -> Iterator[Base]:
     """
-    List the functions and subroutines written in a module or a procedure,
+    List the functions and subroutines written in a module or a routine,
     after its CONTAINS.
     """
     for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part"):

@@ -797,7 +797,7 @@ def test_a_nest_whose_parts_depend_on_each_other_is_not_split(old, new):
 
 
 # RESIDUAL with r a dummy argument, which no function written elsewhere sees,
-# and an accumulation that calls a function written inside the procedure that
+# and an accumulation that calls a function written inside the routine that
 # names nothing but its argument.
 # Of the two functions for a loop bound, one only computes its result and the
 # other counts its calls.
@@ -984,8 +984,8 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
                 "end module solve\n",
             ),
         ],
-        # A local of a type whose FINAL procedure counts: the function calls it
-        # when it returns.
+        # A local of a type whose final subroutine counts: the function calls
+        # it when it returns.
         [
             (
                 "  integer :: nx, ny, nz, calls = 0\n",
@@ -1031,7 +1031,7 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
                 "      half = x / 2\n",
             ),
         ],
-        # A function of the procedure's own hides the intrinsic of its name: the
+        # A function of the routine's own hides the intrinsic of its name: the
         # assignment of t, which both nests hold, would call it twice.
         [
             (
@@ -1059,7 +1059,7 @@ def test_a_function_that_does_more_than_compute_its_result_keeps_the_nest_whole(
     )
 
 
-def test_the_selected_procedures_may_be_given_once_as_an_iterator():
+def test_the_selected_routines_may_be_given_once_as_an_iterator():
     text, records = lower_reductions(
         RESIDUAL, (name for name in ["solve::residual"])
     )
@@ -1222,8 +1222,8 @@ end module counters
 """
 
 
-def test_a_procedure_calls_the_function_its_own_use_statement_brings():
-    # The host's pick only computes its result; the procedure's USE statement
+def test_a_routine_calls_the_function_its_own_use_statement_brings():
+    # The host's pick only computes its result; the routine's USE statement
     # brings the pick of counters, which hides it, and both nests would call
     # that one.
     hidden = _edit(
@@ -1256,7 +1256,7 @@ def test_a_procedure_calls_the_function_its_own_use_statement_brings():
 
 
 def test_a_function_that_a_plain_use_statement_brings_hides_the_hosts_array():
-    # The procedure's USE statement, without ONLY, brings the pick of
+    # The routine's USE statement, without ONLY, brings the pick of
     # counters, which counts its calls, and it hides the host's array pick:
     # both nests would call it.
     hidden = _edit(
@@ -1325,7 +1325,7 @@ end module overloads
 """
 
 
-def test_an_assignment_that_may_call_a_procedure_keeps_the_nest_whole():
+def test_an_assignment_that_may_call_a_routine_keeps_the_nest_whole():
     # The assignment of t, which both nests would hold, calls assign.
     def write_using(listed: str) -> str:
         return _edit(

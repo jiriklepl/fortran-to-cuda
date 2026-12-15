@@ -198,13 +198,13 @@ def read_access(node: Base) -> Access:
             attributes = declaration.attributes
             declared = [read_entity_name(item) for item in declaration.entities]
         elif kind in {"Procedure_Declaration_Stmt", "Derived_Type_Def"}:
-            heading = (
+            declaring = (
                 statement
                 if kind == "Procedure_Declaration_Stmt"
                 else require_part(statement, "Derived_Type_Stmt")
             )
-            attributes = list_attributes(heading)
-            declared = list_declared_names(heading)
+            attributes = list_attributes(declaring)
+            declared = list_declared_names(declaring)
         else:
             continue
         for attribute in attributes:
@@ -563,11 +563,25 @@ def read_path(reference: Base) -> list[str] | None:
 
 class Names:
     """
-    What the scopes of one procedure declare, and what reaches them from
+    What the scopes of one routine declare, and what reaches them from
     modules.
 
-    A name means what the innermost scope that declares it, or that brings it
-    by a USE statement, says of it: the procedure, else its host, and so on.
+    A name is looked up from the routine outwards: the routine, then the
+    routine or module that contains it, and so on.
+    The first of these scopes that declares the name, or brings it by a USE
+    statement, decides what it means, and the scopes outside it are not read.
+    In::
+
+        module grid
+          real :: dx(10)
+        contains
+          subroutine step()
+            use sizes, only: dx
+            dx = 1
+          end subroutine
+        end module
+
+    ``dx`` in ``step`` is the variable of ``sizes``, not the array of ``grid``.
     """
 
     dummies: set[str]
@@ -575,7 +589,7 @@ class Names:
     def __init__(self, scope: Procedure, modules: Modules):
         self.modules = modules
 
-        # Innermost first: the procedure, then its hosts.
+        # Innermost first: the routine, then its hosts.
         self.scopes = [_read_scope(node) for node in (scope.node, *scope.hosts)]
 
         self.own = read_declarations(scope.node)
@@ -724,9 +738,9 @@ class Names:
         Find the derived type ``name`` and the module that defines it.
 
         The type is looked for as ``module``, which declares what is of the
-        type, sees it or, where ``module`` is None, as the procedure and its
-        hosts see it.
-        The module that defines it is None for a type of the procedure or of its
+        type, sees it or, where ``module`` is None, as the routine and its hosts
+        see it.
+        The module that defines it is None for a type of the routine or of its
         hosts.
         """
         if module is not None:

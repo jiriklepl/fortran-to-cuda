@@ -218,7 +218,8 @@ def read_generic_name(block: Base) -> str | None:
     Read the lower-case generic name of an interface block.
 
     ``step`` for ``interface step``; None for an abstract or nameless block,
-    and for one that gives an operator or assignment procedures.
+    and for one that defines an operator or assignment, such as
+    ``interface operator(+)``.
     """
     generic = require_part(block, "Interface_Stmt").items[0]
     return str(generic).lower() if kind_of(generic) == "Name" else None

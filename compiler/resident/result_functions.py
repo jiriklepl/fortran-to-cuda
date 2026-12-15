@@ -119,7 +119,7 @@ _DEPTH = 4
 class _Function(NamedTuple):
     """A function that a call reaches, with the scopes its names come from."""
 
-    procedure: Procedure
+    routine: Procedure
 
     # Whether it is written inside the routine whose statement calls it, where
     # it sees that routine's variables.
@@ -198,7 +198,7 @@ class ResultFunctions:
 
         found = held.function
         key = (
-            id(found.procedure.node),
+            id(found.routine.node),
             frozenset(hidden if found.inside else ()),
         )
         if key not in self._checked:
@@ -214,12 +214,12 @@ class ResultFunctions:
         self, found: _Function, hidden: set[str], depth: int
     ) -> bool:
         """Tell whether a function's body only computes its result."""
-        node = found.procedure.node
-        heading = read_heading(node)
+        node = found.routine.node
+        header = read_heading(node)
         if (
-            kind_of(heading) != "Function_Stmt"
+            kind_of(header) != "Function_Stmt"
             or hidden & set(list_names_in(node))
-            or self._may_redefine((node, *found.procedure.hosts))
+            or self._may_redefine((node, *found.routine.hosts))
         ):
             return False
 
@@ -244,7 +244,7 @@ class ResultFunctions:
         ):
             return False
 
-        assignable = {_read_result_name(heading)} | {
+        assignable = {_read_result_name(header)} | {
             name
             for name, declaration in declared.items()
             if name not in dummies
@@ -256,7 +256,7 @@ class ResultFunctions:
         if any(kind_of(item) not in _STATEMENTS for item in statements):
             return False
 
-        names = Names(found.procedure, self.modules)
+        names = Names(found.routine, self.modules)
         for item in statements:
             # A counted DO assigns its variable.
             variable = (
@@ -275,9 +275,9 @@ class ResultFunctions:
                 return False
 
         for statement in statements:
-            calls = self._list_calls(statement, names, found.procedure)
+            calls = self._list_calls(statement, names, found.routine)
             if calls is None or not all(
-                self._check(name, found.procedure, hidden, depth - 1)
+                self._check(name, found.routine, hidden, depth - 1)
                 for name, _call in calls
             ):
                 return False
@@ -395,7 +395,7 @@ class ResultFunctions:
                 continue
             if held is None or held.function is None:
                 return _Held(None)
-            found[id(held.function.procedure.node)] = held.function
+            found[id(held.function.routine.node)] = held.function
         if not found:
             return None
         return _Held(next(iter(found.values())) if len(found) == 1 else None)
@@ -496,16 +496,16 @@ class ResultFunctions:
         return self._modules_redefining[key]
 
 
-def _read_result_name(heading: Base) -> str:
+def _read_result_name(header: Base) -> str:
     """Read the name of a function's result: that of RESULT, or its own."""
-    suffix = heading.items[3] if len(heading.items) > 3 else None
+    suffix = header.items[3] if len(header.items) > 3 else None
     if (
         suffix is not None
         and kind_of(suffix) == "Suffix"
         and suffix.items[0] is not None
     ):
         return str(suffix.items[0]).lower()
-    return str(heading.items[1]).lower()
+    return str(header.items[1]).lower()
 
 
 def _list_statements(node: Base) -> Iterable[Base]:
