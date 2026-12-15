@@ -159,6 +159,45 @@ def test_an_index_that_is_no_default_integer_variable_goes_as_one(tmp_path):
     assert prepared["selection"]["entries"] == 1
 
 
+@pytest.mark.parametrize(
+    ("statement", "written"),
+    [
+        # The arguments go on over lines.
+        (
+            """\
+    w(i) = weighted(points(i), &
+                    u)
+""",
+            """\
+    w(i) = weighted_fort_1(i, &
+                    u)
+""",
+        ),
+        # The element goes on over lines, the next one marked as continuing.
+        (
+            """\
+    w(i) = weighted(points( &
+      & i), u)
+""",
+            """\
+    w(i) = weighted_fort_1(&
+      & i, u)
+""",
+        ),
+    ],
+)
+def test_a_call_that_goes_on_over_lines_calls_the_version(
+    tmp_path, statement, written
+):
+    continued = WALLS.replace("    w(i) = weighted(points(i), u)\n", statement)
+    prepared, records = _prepare(
+        tmp_path, {"walls.f90": continued}, "walls::sample"
+    )
+    assert [record.get("version") for record in records] == ["weighted_fort_1"]
+    assert written in (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert prepared["selection"]["entries"] == 1
+
+
 def test_a_version_in_another_source_hands_the_element_on_to_a_version_of_its_own(
     tmp_path,
 ):

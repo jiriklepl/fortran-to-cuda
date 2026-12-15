@@ -60,6 +60,7 @@ from compiler.frontend.syntax import (
     read_reference_name,
 )
 from compiler.resident.editing import (
+    Code,
     compile_name_pattern,
     find_closing_parenthesis,
     find_top_level_parts,
@@ -87,8 +88,12 @@ _NOT_READ_ONLY = re.compile(
     r"\b(pointer|allocatable|optional|target|value|volatile|asynchronous|save)\b"
 )
 
-# An actual argument that is one element of an array: ``points(i)``.
-_ELEMENT = re.compile(r"(?is)\s*(\w+)\s*\((.*)\)\s*")
+# The keyword that an actual argument may begin with: ``p=`` of ``p=q``.
+_KEYWORD = re.compile(r"\s*(\w+)\s*=(?!=)")
+
+# The start of an actual argument that is one element of an array: ``points(``
+# of ``points(i)``.
+_ELEMENT = re.compile(r"\s*(\w+)\s*\(")
 
 
 class HandedElement(NamedTuple):
@@ -349,69 +354,76 @@ def write_calls_of_version(
     the routine that holds the statement.
     An index that is no default INTEGER variable goes as ``int(...)``, the kind
     the version takes.
-    Raises ``Unchanged`` where a call does not stand on one line, or hands
-    another argument where an element goes.
+    Raises ``Unchanged`` where a call hands another argument where an element
+    goes.
     """
     arrays = {item.dummy: item.array for item in handed}
-    called = compile_name_pattern(callee, r"\s*\(")
-    changed: list[str] = []
-    for line in lines:
-        code, comment = read_code(line), read_comment(line)
-        written: list[str] = []
-        cursor = 0
-        for found in called.finditer(code):
-            if found.start() < cursor:
+    code = Code(lines)
+
+    # Outside character constants, an ``&`` only says that a line goes on: as
+    # a blank, a call reads the same on one line as over several.
+    plain = code.masked.replace("&", " ")
+    cursor = 0
+    for found in compile_name_pattern(callee, r"\s*\(").finditer(plain):
+        if found.start() < cursor:
+            continue
+
+        opening = found.end() - 1
+        closing = find_closing_parenthesis(plain, opening)
+        if closing is None:
+            raise Unchanged(
+                f"a call of {callee} is not closed in its statement"
+            )
+
+        code.change(found.start(), found.start() + len(callee), version)
+        parts = find_top_level_parts(plain[opening + 1 : closing], ",")
+        for position, (begin, end) in enumerate(parts):
+            first, last = opening + 1 + begin, opening + 1 + end
+            keyword = _KEYWORD.match(plain, first, last)
+            dummy = (
+                keyword.group(1).lower()
+                if keyword is not None
+                else dummies[position]
+                if position < len(dummies)
+                else None
+            )
+            if dummy not in arrays:
                 continue
 
-            opening = found.end() - 1
-            closing = find_closing_parenthesis(code, opening)
-            if closing is None:
-                raise Unchanged(f"a call of {callee} goes on over lines")
-
-            arguments = code[opening + 1 : closing]
-            parts = [
-                arguments[begin:end]
-                for begin, end in find_top_level_parts(arguments, ",")
-            ]
-            for position, part in enumerate(parts):
-                keyword = re.match(r"(?is)\s*(\w+)\s*=(?!=)(.*)", part)
-                dummy = (
-                    keyword.group(1).lower()
-                    if keyword is not None
-                    else dummies[position]
-                    if position < len(dummies)
-                    else None
-                )
-                if dummy not in arrays:
-                    continue
-
-                value = keyword.group(2) if keyword is not None else part
-                element = _ELEMENT.fullmatch(value)
-                if element is None or element.group(1).lower() != arrays[dummy]:
-                    raise Unchanged(
-                        f"a call of {callee} hands {dummy} another argument"
-                    )
-                index = element.group(2).strip()
-                if not _is_default_integer(index, caller):
-                    index = f"int({index})"
-                parts[position] = (
-                    f"{keyword.group(1)}={index}"
-                    if keyword is not None
-                    else f" {index}"
-                    if position
-                    else index
+            element = _ELEMENT.match(
+                plain, keyword.end() if keyword is not None else first, last
+            )
+            subscript_end = (
+                find_closing_parenthesis(plain, element.end() - 1)
+                if element is not None
+                else None
+            )
+            if (
+                element is None
+                or subscript_end is None
+                or element.group(1).lower() != arrays[dummy]
+                or plain[subscript_end + 1 : last].strip()
+            ):
+                raise Unchanged(
+                    f"a call of {callee} hands {dummy} another argument"
                 )
 
-            written += [
-                code[cursor : found.start()],
-                version,
-                "(",
-                ",".join(parts),
-                ")",
-            ]
-            cursor = closing + 1
-        changed.append("".join(written) + code[cursor:] + comment + "\n")
-    return changed
+            # The index as written, with the ends of lines in it.
+            index = code.text[element.end() : subscript_end].strip(" \t")
+            if not _is_default_integer(
+                plain[element.end() : subscript_end].strip(), caller
+            ):
+                index = f"int({index})"
+
+            # What stands between the array's name and its parenthesis stays:
+            # it may end a line.
+            code.change(
+                element.start(1),
+                subscript_end + 1,
+                code.text[element.end(1) : element.end() - 1] + index,
+            )
+        cursor = closing + 1
+    return code.write_lines()
 
 
 def _is_default_integer(index: str, caller: Names) -> bool:
