@@ -28,6 +28,20 @@ TAIL = """\
 end module
 """
 
+# atax: b(i) is made over j, then every y(j) sums over i.
+# Split, the sums run with j in parallel, i inside.
+ATAX = """\
+    do i = 1, n
+      b(i) = 0
+      do j = 1, m
+        b(i) = b(i) + a(j, i) * x(j)
+      end do
+      do j = 1, m
+        y(j) = y(j) + a(j, i) * b(i)
+      end do
+    end do
+"""
+
 
 def optimize_body(tmp_path: Path, body: str, *, opt_level: int = 1):
     """
@@ -48,22 +62,7 @@ def optimize_body(tmp_path: Path, body: str, *, opt_level: int = 1):
 def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
     tmp_path: Path,
 ) -> None:
-    # atax: b(i) is made over j, then every y(j) sums over i.
-    # Split, the sums run with j in parallel, i inside.
-    function, plan = optimize_body(
-        tmp_path,
-        """\
-    do i = 1, n
-      b(i) = 0
-      do j = 1, m
-        b(i) = b(i) + a(j, i) * x(j)
-      end do
-      do j = 1, m
-        y(j) = y(j) + a(j, i) * b(i)
-      end do
-    end do
-""",
-    )
+    function, plan = optimize_body(tmp_path, ATAX)
     assert any(
         "distribution" in report and "applied; 3 loops" in report
         for report in plan.reports
