@@ -1405,7 +1405,7 @@ end module
     ]
 
 
-def test_a_function_named_like_an_intrinsic_one_is_called_by_its_name():
+def test_a_selector_that_calls_a_function_named_like_an_intrinsic_one_stays():
     # MAX is the intrinsic function, which gives the same value at each use.
     # The parser writes the name of an intrinsic function in upper case.
     text, records = expand_associations(
