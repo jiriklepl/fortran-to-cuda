@@ -778,19 +778,20 @@ Forms beyond plain array loops that are supported in selected procedures:
   `points` in each element of `faces`. The list is bound as the array it is
   when the entry is called. The subscripts of the table are therefore names
   or constants that the nest leaves alone. A nest of a selected routine that
-  goes from element to element of a rank-one array and only reads REAL or
-  INTEGER fields of their allocatable lists reads copies of those fields
-  that are gathered right before it (`compiler.resident.list_gathers`);
+  goes from element to element of a rank-one table and only reads REAL or
+  default INTEGER fields of their allocatable lists reads copies of those
+  fields, which the host gathers anew each time the nest runs;
   `prepared.json` lists such nests under `gathered_lists`. Any other loop
   that goes from list to list is the host's, and what stands in it is an
-  entry per list. A list that is not associated, that is empty, or whose
-  elements stand apart (`points => all(1:n:2)`) leaves the statements to the
-  host. A list may be an array that also has a name of its own, or a part of
-  one. A nest that writes a field and uses the same field of the same type
-  under another such name stays on the host, and the domain keeps one copy
-  of a value however it is bound: a field bound as a part of what is kept,
-  or across it, brings the kept copy back first and is kept as it is bound
-  now, which the standard error says once per place.
+  entry per list. A list
+  that is not associated, that is empty, or whose elements stand apart
+  (`points => all(1:n:2)`) leaves the statements to the host. A list may be
+  an array that also has a name of its own, or a part of one. A nest that
+  writes a field and uses the same field of the same type under another
+  such name stays on the host, and the domain keeps one copy of a value
+  however it is bound: a field bound as a part of what is kept, or across
+  it, brings the kept copy back first and is kept as it is bound now, which
+  the standard error says once per place.
 - **Arrays that one object holds.** `current%energy(k)`, for a scalar
   variable of derived type and an array of numbers that is its component,
   names an array of its own: one of fixed size inside the object, or an
