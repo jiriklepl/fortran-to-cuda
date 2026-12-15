@@ -427,14 +427,20 @@ def _find_reason_to_keep(
 
     # What a statement changes through an associate name, it changes in the
     # variable the selector starts from.
+    # A function may change what a reference to it names, as a call does.
     for statement in _list_body(construct):
         changed = {
             _resolve_name(name, item, construct)
             for item in walk(statement, _CHANGING)
             for name in _collect_changed_names(item)
-        } & subscripted
-        if changed:
-            return f"the construct changes {', '.join(sorted(changed))}, which a selector's subscripts read"
+        } | {
+            _resolve_name(name, node, construct)
+            for node in walk(statement)
+            if _calls_function(node, node, scopes)
+            for name in list_names_in(node)
+        }
+        if changed & subscripted:
+            return f"the construct changes {', '.join(sorted(changed & subscripted))}, which a selector's subscripts read"
 
         moved = {
             name
@@ -600,38 +606,46 @@ def _may_call_function(
     selector: Base, construct: Base, scopes: _Scopes
 ) -> bool:
     """
-    Tell whether a construct's selector may call a function.
-
-    It may where it holds a node of ``_CALLING``, a name with subscripts that
-    is no array, or the name of an intrinsic function that a scope gives a
-    routine. ``points(idx(j))%x(2)`` calls none where ``points``, ``idx``
-    and the component ``x`` of the type of ``points`` are arrays (see
-    ``_Scopes.is_array``).
+    Tell whether a construct's selector may call a function: whether a node
+    of it does (see ``_calls_function``).
     """
-    for node in walk(selector):
-        kind = kind_of(node)
-        if kind in _CALLING:
-            return True
+    return any(
+        _calls_function(node, construct, scopes) for node in walk(selector)
+    )
 
-        # The parser takes a reference for one to an intrinsic function by its
-        # name alone.
-        # A scope that names it makes it a routine of its own, or an array.
-        if kind == "Intrinsic_Function_Reference":
-            found = scopes.find(read_reference_name(node), construct)
-            if isinstance(found, Named) and not found.is_array:
-                return True
 
-        # The parts of a path of components are looked at with the path.
-        if kind == "Data_Ref" or (
-            kind == "Part_Ref" and kind_of(node.parent) != "Data_Ref"
-        ):
-            path = read_path(node)
-            if path is None or not all(
-                scopes.is_array(path[: place + 1], construct)
-                for place, part in enumerate(_list_parts(node))
-                if kind_of(part) == "Part_Ref"
-            ):
-                return True
+def _calls_function(node: Base, at: Base, scopes: _Scopes) -> bool:
+    """
+    Tell whether a node may call a function, its names looked up from the
+    scopes around ``at``.
+
+    It may where it is a node of ``_CALLING``, a reference with subscripts
+    whose name is no array, or the name of an intrinsic function that a scope
+    gives a routine. ``points(idx(j))%x(2)`` calls none where ``points`` and
+    the component ``x`` of its type are arrays (see ``_Scopes.is_array``), and
+    ``idx(j)`` none where ``idx`` is.
+    """
+    kind = kind_of(node)
+    if kind in _CALLING:
+        return True
+
+    # The parser takes a reference for one to an intrinsic function by its name
+    # alone.
+    # A scope that names it makes it a routine of its own, or an array.
+    if kind == "Intrinsic_Function_Reference":
+        found = scopes.find(read_reference_name(node), at)
+        return isinstance(found, Named) and not found.is_array
+
+    # The parts of a path of components are looked at with the path.
+    if kind == "Data_Ref" or (
+        kind == "Part_Ref" and kind_of(node.parent) != "Data_Ref"
+    ):
+        path = read_path(node)
+        return path is None or not all(
+            scopes.is_array(path[: place + 1], at)
+            for place, part in enumerate(_list_parts(node))
+            if kind_of(part) == "Part_Ref"
+        )
     return False
 
 
@@ -660,15 +674,16 @@ class _Scopes:
     # What the names of the routine stand for.
     names: Names
 
-    def is_array(self, path: Sequence[str], construct: Base) -> bool:
+    def is_array(self, path: Sequence[str], at: Base) -> bool:
         """
-        Tell whether what a path of names selects in a selector of
-        ``construct`` is an array.
+        Tell whether what a path of names selects at ``at`` is an array.
 
         The path is ``["points"]`` for ``points(j)`` and ``["points", "x"]``
         for ``points(j)%x(2)``.
+        ``at`` is the construct whose selector holds the path, or a node of a
+        construct's body: its names are those of the scopes around it.
         """
-        found = self.find(path[0], construct)
+        found = self.find(path[0], at)
         if isinstance(found, _Associated):
             # The components of an associate name are those of what it stands
             # for.
@@ -681,15 +696,15 @@ class _Scopes:
             found = self.names.find_component_of(found, path[1:])
         return found is not None and found.is_array
 
-    def find(self, name: str, construct: Base) -> _Associated | Named | None:
+    def find(self, name: str, at: Base) -> _Associated | Named | None:
         """
-        Find what the innermost scope that names ``name`` in a selector of
-        ``construct`` makes it: an associate name, or what a BLOCK construct
-        or the routine makes it.
+        Find what the innermost scope around ``at`` that names ``name`` makes
+        it: an associate name, or what a BLOCK construct or the routine makes
+        it (see ``is_array``).
 
         Returns None where no scope names the name.
         """
-        for outer in walk_ancestors(construct):
+        for outer in walk_ancestors(at):
             if outer is self.routine.node:
                 break
 

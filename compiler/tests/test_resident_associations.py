@@ -609,6 +609,7 @@ def test_a_construct_whose_statement_changes_a_subscript_by_a_specifier_stays(
     ("selector", "change", "changed"),
     [
         ("a(len_trim(text))", "write(text, '(i1)') j", "text"),
+        ("a(m)", "flux(j) = take(m)", "m"),
     ],
 )
 def test_a_construct_whose_statement_changes_what_its_subscript_reads_stays(
