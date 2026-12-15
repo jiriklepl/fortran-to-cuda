@@ -122,6 +122,28 @@ _CALLING = frozenset(
     {"Structure_Constructor", "Function_Reference", "Expr", "Level_1_Expr"}
 )
 
+# The statements besides type declarations that may give a name an array spec,
+# which only a variable has.
+_SHAPING = frozenset(
+    {
+        "Dimension_Stmt",
+        "Allocatable_Stmt",
+        "Target_Stmt",
+        "Pointer_Stmt",
+        "Common_Stmt",
+    }
+)
+
+# The array specs that follow a name in them, such as ``(n, :)``.
+_ARRAY_SPECS = frozenset(
+    {
+        "Explicit_Shape_Spec_List",
+        "Assumed_Shape_Spec_List",
+        "Deferred_Shape_Spec_List",
+        "Assumed_Size_Spec",
+    }
+)
+
 # The statements that name routines, each with the part that lists the names:
 # ``procedure(shape), pointer :: hook``, ``external :: f`` and
 # ``intrinsic :: count``.
@@ -666,10 +688,11 @@ def _read_named(scope: Base) -> _Named:
 
         subroutine step(a, f)
           real :: a(n), b
+          dimension b(4)
           external :: f
 
-    ``a`` is an array, and ``step``, ``b`` and ``f`` others: a routine, a
-    scalar and a dummy argument that may be a routine.
+    ``a`` and ``b`` are arrays, and ``step`` and ``f`` others: a routine
+    and a dummy argument that may be one.
     """
     routines = {read_routine_name(item) for item in list_written_in(scope)}
     for statement in list_children(find_part(scope, "Specification_Part")):
@@ -701,12 +724,41 @@ def _read_named(scope: Base) -> _Named:
         name
         for name, declaration in declared.items()
         if declaration.bounds is not None
-    }
+    } | _collect_shaped(scope)
     return _Named(
         arrays - routines,
         (routines | set(declared) | _collect_header_names(scope))
         - (arrays - routines),
     )
+
+
+def _collect_shaped(scope: Base) -> set[str]:
+    """
+    Collect the lower-case names that statements of a scope other than its
+    type declarations give an array spec: ``w`` and ``c`` for
+    ``dimension w(8)`` and ``allocatable :: c(:)``.
+    """
+    found: set[str] = set()
+    pending: list[object] = [
+        statement
+        for statement in list_children(find_part(scope, "Specification_Part"))
+        if kind_of(statement) in _SHAPING
+    ]
+    while pending:
+        node = pending.pop()
+
+        # A DIMENSION or COMMON statement holds a name and its array spec in a
+        # tuple, which ``walk`` does not enter.
+        items = list(list_children(node))
+        found |= {
+            str(item).lower()
+            for item, after in zip(items, items[1:], strict=False)
+            if kind_of(item) == "Name" and kind_of(after) in _ARRAY_SPECS
+        }
+        pending += [
+            item for item in items if isinstance(item, Base | tuple | list)
+        ]
+    return found
 
 
 def _collect_header_names(scope: Base) -> set[str]:

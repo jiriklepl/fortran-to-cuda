@@ -478,13 +478,29 @@ def test_a_preparation_writes_out_an_element_of_an_array_of_another_source(
     ] == [("scaled::step", ["w"])]
 
 
-# A statement besides the type declaration gives the array storage that only
-# a variable has.
+# A statement besides the type declaration gives the array its shape, or
+# storage that only a variable has.
 @pytest.mark.parametrize(
     "body",
     [
         """    real(8) :: w(8)
     target :: w
+    do j = 1, n
+      associate (p => w(j))
+        p = 0
+      end associate
+    end do
+""",
+        """    real(8) :: w
+    dimension w(8)
+    do j = 1, n
+      associate (p => w(j))
+        p = 0
+      end associate
+    end do
+""",
+        """    real(8) :: w
+    common /work/ w(8)
     do j = 1, n
       associate (p => w(j))
         p = 0
