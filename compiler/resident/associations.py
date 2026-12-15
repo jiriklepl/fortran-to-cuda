@@ -28,7 +28,8 @@ an element only where the innermost scope that names it makes it an array.
 The scopes are the ASSOCIATE and BLOCK constructs around the construct, the
 routine and its hosts, and the modules that these use, in this source or in
 the project's others. Any other name may be a function, which each use of
-the associate name would call again. A construct with another selector (a
+the associate name would call again, and so may the name of an intrinsic
+function where a scope names it. A construct with another selector (a
 section, an expression, a name that may be a function) stays as it is, and
 evaluates its selector once, where it begins. The routines that the selected
 ones call get the same rewrite of every construct, in a loop or not
@@ -441,15 +442,24 @@ def _may_call_function(
     """
     Tell whether a construct's selector may call a function.
 
-    It may where it holds a node of ``_CALLING``, or a name with subscripts
-    that is no array. ``points(idx(j))%x(2)`` calls none where ``points``,
-    ``idx`` and the component ``x`` of the type of ``points`` are arrays
-    (see ``_Scopes.is_array``).
+    It may where it holds a node of ``_CALLING``, a name with subscripts that
+    is no array, or the name of an intrinsic function that a scope gives a
+    routine. ``points(idx(j))%x(2)`` calls none where ``points``, ``idx``
+    and the component ``x`` of the type of ``points`` are arrays (see
+    ``_Scopes.is_array``).
     """
     for node in walk(selector):
         kind = kind_of(node)
         if kind in _CALLING:
             return True
+
+        # The parser takes a reference for one to an intrinsic function by its
+        # name alone.
+        # A scope that names it makes it a routine of its own, or an array.
+        if kind == "Intrinsic_Function_Reference":
+            named = scopes.find_meaning(_read_reference_name(node), construct)
+            if named is False:
+                return True
 
         # The parts of a path of components are looked at with the path.
         if kind == "Data_Ref" or (
@@ -527,6 +537,17 @@ class _Scopes:
             else None
         )
         return located is not None and located[1].bounds is not None
+
+    def find_meaning(self, name: str, construct: Base) -> bool | None:
+        """
+        Tell whether ``name`` in a selector of ``construct`` is an array.
+
+        Returns True for an array, False for anything else that a scope
+        names, such as a routine or a scalar, and None where no scope names
+        it.
+        """
+        found = self._find_scope(name, construct)
+        return None if found is None else found[1]
 
     def _find_scope(
         self, name: str, construct: Base
@@ -800,6 +821,14 @@ def _read_path(designator: Base) -> list[str] | None:
     if not all(kind_of(part) in {"Name", "Part_Ref"} for part in parts):
         return None
     return [_read_base(part) for part in parts]
+
+
+def _read_reference_name(reference: Base) -> str:
+    """
+    Read the lower-case name that a reference with arguments begins with:
+    ``count`` for ``count(i)``.
+    """
+    return str(reference.items[0]).lower()
 
 
 def _read_base(designator: Base) -> str:

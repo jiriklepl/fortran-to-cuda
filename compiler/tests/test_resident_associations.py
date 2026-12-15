@@ -737,6 +737,48 @@ def test_a_construct_whose_selector_a_nearer_scope_makes_a_call_stays(text):
     ]
 
 
+def test_a_function_named_like_an_intrinsic_one_is_called_by_its_name():
+    # MAX is the intrinsic function, which gives the same value at each use.
+    # The parser writes the name of an intrinsic function in upper case.
+    text, records = expand_associations(
+        """module m
+  use arrays
+  implicit none
+contains
+  integer function count(i)
+    use functions, only: hits
+    integer, intent(in) :: i
+    hits = hits + 1
+    count = hits
+  end function
+  subroutine step(a)
+    integer, intent(inout) :: a(2)
+    integer :: i
+    do i = 1, 2
+      associate (p => v(max(i, 1)))
+        a(i) = p + p
+      end associate
+      associate (p => v(count(i)))
+        a(i) = a(i) + p + p
+      end associate
+    end do
+  end subroutine
+end module
+""",
+        ["m::step"],
+        [ARRAY_V, FUNCTION_V],
+    )
+    assert "        a(i) = v(MAX(i, 1)) + v(MAX(i, 1))\n" in text
+    assert records == [
+        {"procedure": "m::step", "line": 15, "names": ["p"]},
+        {
+            "procedure": "m::step",
+            "line": 18,
+            "reason": "the selector of p may call a function: v(COUNT(i))",
+        },
+    ]
+
+
 def test_a_construct_outside_every_loop_and_other_procedures_are_left_alone():
     body = """    associate(p => points(1))
       p%k = 0
