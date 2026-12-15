@@ -212,12 +212,14 @@ def _run(directory, texts):
     """Build the texts as one program, run it, and return what it prints."""
     directory.mkdir()
     (directory / "all.f90").write_text("".join(texts))
-    subprocess.run(
+    built = subprocess.run(
         [require_fortran(), "all.f90", "-o", "run"],
         cwd=directory,
-        check=True,
+        check=False,
         capture_output=True,
+        text=True,
     )
+    assert built.returncode == 0, built.stderr
     return subprocess.run(
         ["./run"], cwd=directory, check=True, capture_output=True, text=True
     ).stdout
@@ -455,6 +457,162 @@ def test_a_call_whose_element_no_version_can_take_stays(
         not in (tmp_path / "prepared/sources/walls.f90").read_text()
     )
     assert prepared["selection"]["entries"] == 0
+
+
+# A caller of the points' routine that has a routine of the same name.
+OWN_WEIGHTED = """\
+module user
+use shapes, only: points, sw => weighted
+implicit none
+type item
+  real(8) :: v
+end type
+type(item), allocatable :: items(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted(q, f) result(r)
+  type(item), intent(in) :: q
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = q%v + 0 * f(1, 1, 1)
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = sw(points(i), u) + weighted(items(i), u)
+  end do
+end subroutine
+end module
+"""
+
+# Another module with a routine of the same name, and a caller of both.
+OTHERS = """\
+module others
+implicit none
+type item
+  real(8) :: v
+end type
+type(item), allocatable :: items(:)
+contains
+pure function weighted(q) result(r)
+  type(item), intent(in) :: q
+  real(8) :: r
+  r = q%v
+end function
+end module
+"""
+
+OTHER_WEIGHTED = """\
+module user
+use shapes, only: points, sw => weighted
+use others, only: item, items, ow => weighted
+implicit none
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = sw(points(i), u) + ow(items(i))
+  end do
+end subroutine
+end module
+"""
+
+# The distances of the points are 1, 2 and 3, the values of the items 100,
+# 200 and 300.
+WEIGHTED_MAIN = """\
+program check
+use shapes, only: point, points
+use user, only: item, items, u, w, sample
+implicit none
+integer :: n
+allocate(points(3), items(3), u(1, 1, 1), w(3))
+u = 1
+do n = 1, 3
+  points(n) = point(1, 1, 1, real(n, 8))
+  items(n) = item(real(100 * n, 8))
+end do
+call sample()
+print '(3f8.1)', w
+end program
+"""
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        {"shapes": SHAPES, "user": OWN_WEIGHTED},
+        {"shapes": SHAPES, "others": OTHERS, "user": OTHER_WEIGHTED},
+    ],
+)
+def test_a_version_has_a_name_that_the_calling_source_does_not_have(
+    tmp_path, texts
+):
+    rewritten, records = prepare_helpers_across(texts, ["user::sample"])
+    assert (
+        len(
+            {
+                record["version"]
+                for _source, record in records
+                if record.get("caller") == "user::sample"
+            }
+        )
+        == 2
+    )
+
+    printed = [
+        _run(tmp_path / "before", [*texts.values(), WEIGHTED_MAIN]),
+        _run(tmp_path / "after", [*rewritten.values(), WEIGHTED_MAIN]),
+    ]
+    assert [item.split() for item in printed] == [
+        ["101.0", "202.0", "303.0"]
+    ] * 2
+
+
+# A routine of the points' module that hands one of them to its own routine.
+REPORT = """\
+
+subroutine report(f, first)
+  real(8), intent(in) :: f(:,:,:)
+  real(8), intent(out) :: first
+  first = weighted(points(1), f)
+end subroutine
+end module
+"""
+
+
+def test_a_version_made_before_stays_uncalled_where_the_calling_source_has_its_name(
+    tmp_path,
+):
+    # A selected routine of the points' module makes the version first.
+    texts = {
+        "shapes": SHAPES.replace("end module\n", REPORT),
+        "user": OWN_WEIGHTED,
+    }
+    rewritten, records = prepare_helpers_across(
+        texts, ["user::sample", "shapes::report"]
+    )
+    assert sorted(
+        (record["callee"], record.get("version"), record.get("reason"))
+        for _source, record in records
+        if record.get("caller") == "user::sample"
+    ) == [
+        (
+            "shapes::weighted",
+            None,
+            "the calling source has a weighted_fort_1 of its own",
+        ),
+        ("user::weighted", "weighted_fort_1", None),
+    ]
+
+    printed = [
+        _run(tmp_path / "before", [*texts.values(), WEIGHTED_MAIN]),
+        _run(tmp_path / "after", [*rewritten.values(), WEIGHTED_MAIN]),
+    ]
+    assert [item.split() for item in printed] == [
+        ["101.0", "202.0", "303.0"]
+    ] * 2
 
 
 def test_a_call_that_stays_leaves_no_version_in_another_source(tmp_path):

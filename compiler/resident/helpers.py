@@ -1494,6 +1494,19 @@ def _find_reached(
     return scopes, reached
 
 
+def _make_element_version_key(
+    callee: Procedure, handed: Sequence[HandedElement]
+) -> tuple[str, frozenset[str]]:
+    """
+    Make the key of the version of ``callee`` that takes the indices of the
+    elements ``handed``: ``("walls::weighted", frozenset({"p->points"}))``.
+    """
+    return (
+        callee.qualified,
+        frozenset(f"{item.dummy}->{item.array}" for item in handed),
+    )
+
+
 class _Versioning:
     """
     The versions of routines for calls that leave out optional arguments or
@@ -1501,6 +1514,8 @@ class _Versioning:
 
     A new version stands right after its routine, under the routine's name with
     a number: ``flat_stress_fort_1`` for ``flat_stress``.
+    The number gives a name that neither the source nor ``others``, the texts
+    of other sources that may call the version, have yet.
     ``versions`` holds the name of each version made so far, by its routine and
     the dummies it is without, or, for a version that takes indices of
     elements, by its routine and ``dummy->array`` for each element (see
@@ -1510,10 +1525,10 @@ class _Versioning:
     def __init__(
         self,
         lines: list[str],
-        scopes: Mapping[str, Procedure],
         versions: dict[tuple[str, frozenset[str]], str],
+        others: Sequence[str] = (),
     ) -> None:
-        self.lines, self.scopes, self.versions = lines, scopes, versions
+        self.lines, self.versions, self.others = lines, versions, others
         self.edits: list[Edit] = []
 
     def ensure_version(
@@ -1549,10 +1564,7 @@ class _Versioning:
         Raises ``Unchanged`` where such a version would not read what
         ``callee`` reads (see ``element_versions``).
         """
-        key = (
-            callee.qualified,
-            frozenset(f"{item.dummy}->{item.array}" for item in handed),
-        )
+        key = _make_element_version_key(callee, handed)
         if key not in self.versions:
             name = self._find_free_name(callee)
             self._add(
@@ -1566,11 +1578,16 @@ class _Versioning:
     def _find_free_name(self, callee: Procedure) -> str:
         """Find a name for a new version of ``callee``."""
         base = callee.qualified.rsplit("::", 1)[-1][:_BASE_LENGTH]
-        taken = {item.rsplit("::", 1)[-1] for item in self.scopes} | set(
-            self.versions.values()
-        )
+        texts = ["".join(self.lines), *self.others]
+
+        def is_taken(name: str) -> bool:
+            pattern = compile_name_pattern(name)
+            return name in self.versions.values() or any(
+                pattern.search(text) for text in texts
+            )
+
         number = 1
-        while f"{base}{Prefix.VERSION}{number}" in taken:
+        while is_taken(f"{base}{Prefix.VERSION}{number}"):
             number += 1
         return f"{base}{Prefix.VERSION}{number}"
 
@@ -1617,7 +1634,7 @@ def _make_optional_versions(
     """
     lines = text.splitlines(keepends=True)
     scopes, reached = _find_reached(text, selected, also)
-    versioning = _Versioning(lines, scopes, versions)
+    versioning = _Versioning(lines, versions)
     edits = versioning.edits
     records: list[VersionRecord] = []
     for qualified in sorted(reached):
@@ -1783,7 +1800,7 @@ def _make_element_versions(
     """
     lines = text.splitlines(keepends=True)
     scopes, reached = _find_reached(text, selected, also)
-    versioning = _Versioning(lines, scopes, versions)
+    versioning = _Versioning(lines, versions)
     modules = Modules(text, others)
     known: dict[str, Names] = {}
 
@@ -2705,6 +2722,8 @@ def _version_elsewhere[Source: Hashable](
     ``texts`` gets the new text of that source.
     A selected routine gets no version: the edits of a description name it.
     Nor does a routine of another module of the same source.
+    A version made before is not called where the calling source has its name
+    for something else.
     """
     lines = texts[source].splitlines(keepends=True)
     defined: dict[str, _Definition[Source]] = {}
@@ -2747,15 +2766,29 @@ def _version_elsewhere[Source: Hashable](
                 "description name it there"
             )
 
+        # A version made before keeps its name: the calling routine must not
+        # mean something else by it.
+        made = versions[other].get(_make_element_version_key(callee, handed))
+        calling = "\n".join([texts[source], *result.used])
+        if (
+            made is not None
+            and compile_name_pattern(made).search(calling)
+            and f"use {module}, only: {made}" not in calling
+        ):
+            raise Unchanged(f"the calling source has a {made} of its own")
+
         # The routine as its source stands now: versions made in this round
         # may have moved its lines.
         theirs = texts[other].splitlines(keepends=True)
-        scopes = {
+        fresh = {
             item.qualified: item
             for item in list_procedures(parse_fortran(texts[other]))
-        }
-        fresh = scopes[callee.qualified]
-        versioning = _Versioning(theirs, scopes, versions[other])
+        }[callee.qualified]
+        versioning = _Versioning(
+            theirs,
+            versions[other],
+            [text for key, text in texts.items() if key != other],
+        )
         version = versioning.ensure_element_version(fresh, handed)
         if versioning.edits:
             texts[other] = _publish_version(
@@ -2972,13 +3005,8 @@ def prepare_helpers_across[Source: Hashable](
                     theirs = texts[other].splitlines(keepends=True)
                     versioning = _Versioning(
                         theirs,
-                        {
-                            item.qualified: item
-                            for item in list_procedures(
-                                parse_fortran(texts[other])
-                            )
-                        },
                         versions[other],
+                        [text for key, text in texts.items() if key != other],
                     )
                     try:
                         version = versioning.ensure_version(
