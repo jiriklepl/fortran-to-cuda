@@ -307,6 +307,24 @@ VECTORS = {
             },
             "a read of a list does not stand on one line",
         ),
+        # An entry binds INTEGER only of the default kind, by number or by a
+        # name that the module gives the number.
+        (
+            {"  integer :: xi\n": "  integer(8) :: xi\n"},
+            "the field xi of points%ip is INTEGER(KIND = 8), of a kind that "
+            "an entry does not bind",
+        ),
+        (
+            {
+                "implicit none\n": dedent("""\
+                    implicit none
+                    integer, parameter :: wide = 8
+                    """),
+                "  integer :: xi\n": "  integer(wide) :: xi\n",
+            },
+            "the field xi of points%ip is INTEGER(KIND = wide), of a kind "
+            "that an entry does not bind",
+        ),
         # A branch to the loop's label would skip what gathers the lists.
         (
             {"  do i = 1, size(points)": "10 do i = 1, size(points)"},

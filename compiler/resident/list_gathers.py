@@ -60,8 +60,10 @@ That is exact where the nest only reads the lists while it runs:
 The array is a rank-one array of derived type that is not of assumed size.
 It is neither a pointer nor a TARGET, whose lists a pointer or a dummy argument
 could write under another name.
-The list is a rank-one allocatable component of derived type, and the field a
-REAL or INTEGER scalar whose kind has a name in the selected routine.
+The list is a rank-one allocatable component of derived type.
+The field is a scalar of a type that an entry binds: REAL of kind 4 or 8, or
+INTEGER of the default kind, whose kind has a name in the selected routine.
+A kind that a module the routine uses names is taken for one of those.
 That routine is not PURE, since a PURE routine could hold no SAVE variable.
 It is not written inside another routine, since Fortran would allow no
 routines inside it, and the loop has no label that a branch could skip the
@@ -77,18 +79,22 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from textwrap import dedent, indent
 from typing import NamedTuple, NotRequired, TypedDict
 
+from fparser.two.Fortran2003 import Intrinsic_Type_Spec
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
 from compiler.frontend.syntax import (
     find_part,
     kind_of,
     list_children,
     read_assignment_target,
     read_designator,
+    read_intrinsic_type_spec,
     read_reference_name,
     read_result_name,
     walk_ancestors,
 )
+from compiler.ir import CompilationError, SourceLocation
 from compiler.ir.intrinsics import ARRAY_INQUIRIES
 from compiler.resident.editing import (
     Code,
@@ -571,6 +577,36 @@ def _check_only_reads(
                     f"the kind {word} of the field {read.field} has no name "
                     "here"
                 )
+
+        if not _is_bound_kind(read.type_spec, scope):
+            raise Unchanged(
+                f"the field {read.field} of {read.lists} is {read.type_spec}, "
+                "of a kind that an entry does not bind"
+            )
+
+
+def _is_bound_kind(type_spec: str, scope: Procedure) -> bool:
+    """
+    Tell whether an entry binds an array of a REAL or INTEGER type spec, of the
+    kind that the selected routine and its hosts give it: REAL of kind 4 or 8,
+    or INTEGER of the default kind.
+
+    A kind that they do not tell, such as one that a module they use names, is
+    taken for one that an entry binds.
+    """
+    kinds = KindScope()
+    for node in (*reversed(scope.hosts), scope.node):
+        kinds = KindScope(find_part(node, "Specification_Part"), kinds)
+
+    try:
+        bound = read_intrinsic_type_spec(
+            Intrinsic_Type_Spec(type_spec),
+            kinds,
+            SourceLocation(scope.qualified),
+        )
+    except CompilationError:
+        return True
+    return bound in NUMERIC_TYPES
 
 
 def _check_assigned(
