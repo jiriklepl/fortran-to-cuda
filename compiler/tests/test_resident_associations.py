@@ -293,23 +293,23 @@ contains
     hits = hits + 1
     get = hits
   end function
-  pure integer function scaled(i)
+  pure integer function times_factor(i)
     integer, intent(in) :: i
-    scaled = factor * i
+    times_factor = factor * i
   end function
   subroutine step(a, b)
     integer, intent(inout) :: a(2), b(2)
     integer :: i
-    do i = 1, 2
 """
-COUNTER_TAIL = """    end do
-  end subroutine
+COUNTER_TAIL = """  end subroutine
 end module
 """
-REPEATED_CALLS = """      associate (p => get(i))
+REPEATED_CALLS = """    do i = 1, 2
+      associate (p => get(i))
         a(i) = p
         b(i) = p
       end associate
+    end do
 """
 
 
@@ -321,17 +321,21 @@ REPEATED_CALLS = """      associate (p => get(i))
     [
         (REPEATED_CALLS, "get(i)"),
         (
-            """      associate (p => scaled(i))
+            """    do i = 1, 2
+      associate (p => times_factor(i))
         factor = 2
         a(i) = p
       end associate
+    end do
 """,
-            "scaled(i)",
+            "times_factor(i)",
         ),
         (
-            """      associate (p => b(get(i)))
+            """    do i = 1, 2
+      associate (p => b(get(i)))
         a(i) = p + p
       end associate
+    end do
 """,
             "b(get(i))",
         ),
@@ -376,9 +380,9 @@ def test_a_preparation_keeps_a_construct_whose_selector_calls_a_function(
     )
 
 
-def test_an_element_of_the_name_of_a_construct_around_the_loop_is_written_out():
-    # The outer construct stands outside the loop and stays: its name is the
-    # array it stands for.
+def test_an_element_of_an_outer_associate_name_is_written_out():
+    # The outer construct stands outside the loop and stays: its associate
+    # name is the array it stands for.
     text, records = write_out_associations("""    associate (list => points)
     do j = 1, n
       associate (k => list(j)%k)
