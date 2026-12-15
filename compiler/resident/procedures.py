@@ -266,15 +266,6 @@ def list_dummy_names(node: Base) -> tuple[str, ...]:
     )
 
 
-def read_routine_prefix(node: Base) -> str:
-    """
-    Read the prefix of a routine's header as fparser writes it.
-
-    ``PURE ELEMENTAL`` for ``pure elemental function f(x)``; empty without one.
-    """
-    return str(read_heading(node).items[0] or "")
-
-
 def collect_escaping_names(node: Base) -> set[str]:
     """
     Collect the lower-case names through which a procedure's values leave it.

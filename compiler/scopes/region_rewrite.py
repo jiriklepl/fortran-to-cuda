@@ -29,6 +29,7 @@ from compiler.frontend.syntax import (
     is_declared_pure,
     kind_of,
     list_children,
+    read_header_prefix,
     require_part,
 )
 from compiler.ir import CompilationError
@@ -490,7 +491,7 @@ class Rewriter:
             helper.scope.node, "Subroutine_Stmt"
         ) or require_part(helper.scope.node, "Function_Stmt")
         header = copy.copy(statement)
-        prefix = self.rewrite(statement.items[0], helper)
+        prefix = self.rewrite(read_header_prefix(statement), helper)
         if not is_declared_pure(helper.scope.node):
             # The analysis found it pure; the entry's own copy says so.
             prefix = F.Prefix(

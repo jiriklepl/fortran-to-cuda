@@ -396,6 +396,15 @@ def find_kind_selector(spec: Base) -> Base | None:
     return selector.items[1]
 
 
+def read_header_prefix(header: Base) -> Base | None:
+    """
+    Read the words that a routine's header has before FUNCTION or SUBROUTINE.
+
+    ``pure elemental`` of ``pure elemental function f(x)``; None without them.
+    """
+    return header.items[0]
+
+
 def is_declared_pure(routine: Base) -> bool:
     """
     Tell whether a routine's header says that it is PURE.
@@ -411,6 +420,7 @@ def is_declared_pure(routine: Base) -> bool:
         return False
 
     prefixes = {
-        str(prefix).lower() for prefix in list_children(header.items[0])
+        str(prefix).lower()
+        for prefix in list_children(read_header_prefix(header))
     }
     return "impure" not in prefixes and bool(prefixes & {"pure", "elemental"})

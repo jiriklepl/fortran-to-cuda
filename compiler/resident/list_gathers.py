@@ -110,6 +110,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     read_assignment_target,
+    read_header_prefix,
     read_intrinsic_type_spec,
     read_module_name,
     read_reference_name,
@@ -147,7 +148,6 @@ from compiler.resident.procedures import (
     read_declarations,
     read_heading,
     read_line_span,
-    read_routine_prefix,
 )
 from compiler.resident.reductions import write_switch
 from compiler.resident.storage import write_allocation_lines
@@ -810,7 +810,8 @@ def _returns_derived(function: Base) -> bool:
     Tell whether a function's result is of derived type, as its header or the
     declaration of its result says.
     """
-    if _DERIVED_TYPE_SPEC.search(read_routine_prefix(function)):
+    prefix = read_header_prefix(read_heading(function))
+    if _DERIVED_TYPE_SPEC.search(str(prefix or "")):
         return True
 
     declaration = read_declarations(function).get(

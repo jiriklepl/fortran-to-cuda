@@ -23,6 +23,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     parse_fortran,
+    read_header_prefix,
     read_item_span,
     walk_ancestors,
 )
@@ -143,7 +144,8 @@ def keep_automatic_arrays(
     for scope, execution in rewrite.list_procedures():
         heading = read_heading(scope.node)
         if kind_of(heading) == "Program_Stmt" or re.search(
-            r"(?i)\b(recursive|pure|elemental)\b", str(heading.items[0] or "")
+            r"(?i)\b(recursive|pure|elemental)\b",
+            str(read_header_prefix(heading) or ""),
         ):
             continue
 

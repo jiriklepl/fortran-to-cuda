@@ -21,7 +21,11 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.call_bindings import find_called_procedure
 from compiler.frontend.component_bindings import find_member
 from compiler.frontend.source_effects import Routine, SourceEffects
-from compiler.frontend.syntax import kind_of, list_children
+from compiler.frontend.syntax import (
+    kind_of,
+    list_children,
+    read_header_prefix,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_facts import CallSite, ExportFacts
@@ -362,5 +366,5 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
         if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"}
     )
     return not re.search(
-        r"(?i)\b(pure|elemental)\b", str(heading.items[0] or "")
+        r"(?i)\b(pure|elemental)\b", str(read_header_prefix(heading) or "")
     )
