@@ -164,6 +164,26 @@ def _find_domain_bindings(
     return bindings
 
 
+def _can_fuse_bounds(left: ParallelRegion, right: ParallelRegion) -> bool:
+    """
+    Tell whether the nest that fuses the regions may evaluate the bounds of the
+    first wherever the first nest stands.
+
+    The source evaluates them there where the first region keeps the order of
+    its nest. Otherwise it evaluates some of them only where the region's
+    sequential loops have an iteration. The second region makes up for that
+    where it keeps the order of its nest too and has the same bounds, which
+    the source evaluates wherever the second nest stands.
+    """
+    return not left.source_loops or (
+        not right.source_loops
+        and all(
+            a.lower == b.lower and a.upper == b.upper
+            for a, b in zip(left.loops, right.loops, strict=True)
+        )
+    )
+
+
 def _can_hoist(assignments: Sequence[Statement], crossed: Statement) -> bool:
     """
     Tell whether the statements can move to before the statement ``crossed``.
@@ -369,19 +389,7 @@ def optimize_function(
                 )
                 continue
 
-            # The fused nest evaluates the bounds of the first region's loops
-            # wherever the first nest stands.
-            # The source evaluates some of them only where loops that the first
-            # region runs inside its iterations have an iteration.
-            # That is made up for where the second region has the same bounds,
-            # which the source evaluates wherever the second nest stands.
-            if left.source_loops and (
-                right.source_loops
-                or any(
-                    (a.lower, a.upper) != (b.lower, b.upper)
-                    for a, b in zip(left.loops, right.loops, strict=True)
-                )
-            ):
+            if not _can_fuse_bounds(left, right):
                 reports.append(
                     f"{label}: skipped (first-region bounds reached only inside its sequential loops)"
                 )
