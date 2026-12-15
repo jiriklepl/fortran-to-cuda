@@ -47,6 +47,7 @@ from compiler.frontend.syntax import (
     list_children,
     read_assignment_target,
     read_reference_name,
+    read_result_name,
 )
 from compiler.frontend.uses import IEEE_MODULES, read_use_statement
 from compiler.resident.names import (
@@ -244,7 +245,7 @@ class ResultFunctions:
         ):
             return False
 
-        assignable = {_read_result_name(header)} | {
+        assignable = {read_result_name(header)} | {
             name
             for name, declaration in declared.items()
             if name not in dummies
@@ -322,7 +323,7 @@ class ResultFunctions:
             ):
                 name = read_reference_name(item)
                 located = names.locate(name)
-                if located is None or located[1].bounds is None:
+                if located is None or located.declaration.bounds is None:
                     calls.append((name, item))
         return calls
 
@@ -496,18 +497,6 @@ class ResultFunctions:
         return self._modules_redefining[key]
 
 
-def _read_result_name(header: Base) -> str:
-    """Read the name of a function's result: that of RESULT, or its own."""
-    suffix = header.items[3] if len(header.items) > 3 else None
-    if (
-        suffix is not None
-        and kind_of(suffix) == "Suffix"
-        and suffix.items[0] is not None
-    ):
-        return str(suffix.items[0]).lower()
-    return str(header.items[1]).lower()
-
-
 def _list_statements(node: Base) -> Iterable[Base]:
     """List the statements of a part of a scope, those of its constructs too."""
     return (item for item in walk(node) if kind_of(item).endswith("_Stmt"))
@@ -563,6 +552,6 @@ def _reaches_out(target: Base, names: Names) -> bool:
         return True
     for end in range(2, len(path) + 1):
         found = names.locate_component(path[:end])
-        if found is None or "pointer" in found[1].attributes:
+        if found is None or "pointer" in found.declaration.attributes:
             return True
     return False

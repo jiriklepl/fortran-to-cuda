@@ -116,9 +116,30 @@ _LASTING = re.compile(r"\b(allocatable|pointer|target|save)\b")
 # it, with the name of the type.
 _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
 
-# Where a name is declared: in a module, by its name, or in the procedure or its
-# hosts (None), and its declaration.
-Located = tuple[str | None, Declaration]
+
+class Located(NamedTuple):
+    """Where a name is declared, and its declaration."""
+
+    # The module that declares the name.
+    # None for a name of the routine or of its hosts.
+    module: str | None
+
+    declaration: Declaration
+
+
+class Entity(NamedTuple):
+    """
+    What a name stands for: the module that declares it and the name it has
+    there.
+
+    ``p`` stands for ``Entity("sizes", "nx")`` after
+    ``use sizes, only: p => nx``.
+    """
+
+    # None for a name that the routine or a host declares.
+    module: str | None
+
+    name: str
 
 
 class Import(NamedTuple):
@@ -399,7 +420,7 @@ class Modules:
 
     def find_origin(
         self, imports: Iterable[Import], name: str, seen: tuple[str, ...] = ()
-    ) -> tuple[str, str] | None:
+    ) -> Entity | None:
         """
         Find what USE statements bring as ``name``: the module of the sources
         that declares it, and the name it has there.
@@ -413,7 +434,7 @@ class Modules:
             if offer is None or module in seen or not self.shows(module, there):
                 continue
             if there in offer.variables or there in offer.types:
-                return module, there
+                return Entity(module, there)
             found = self.find_origin(offer.imports, there, (*seen, module))
             if found is not None:
                 return found
@@ -606,7 +627,7 @@ class Names:
         Find the declaration of ``name``; None when the sources do not say.
         """
         found = self.locate(name)
-        return None if found is None else found[1]
+        return None if found is None else found.declaration
 
     def locate(self, name: str) -> Located | None:
         """
@@ -615,7 +636,10 @@ class Names:
         The module is None for a name of the procedure or of its hosts. Returns
         None when the sources do not say.
         """
-        return self._find_in_scopes(name.lower(), lambda offer: offer.variables)
+        found = self._find_in_scopes(
+            name.lower(), lambda offer: offer.variables
+        )
+        return None if found is None else Located(*found)
 
     def _find_in_scopes[Offered: (Declaration, DerivedType)](
         self,
@@ -650,7 +674,7 @@ class Names:
                 return brought
         return None
 
-    def find_entity(self, name: str) -> tuple[str | None, str] | None:
+    def find_entity(self, name: str) -> Entity | None:
         """
         Find what ``name`` stands for, as ``locate`` finds it: the module that
         declares it and the name it has there, or None and ``name`` for what
@@ -662,7 +686,7 @@ class Names:
         name = name.lower()
         for scope in self.scopes:
             if name in scope.variables or name in scope.types:
-                return None, name
+                return Entity(None, name)
 
             found = self.modules.find_origin(scope.imports, name)
             if found is not None:
@@ -696,12 +720,12 @@ class Names:
         found = self.locate(path[0])
         for name in path[1:]:
             typed = (
-                _DERIVED.fullmatch(normalize(found[1].dtype))
+                _DERIVED.fullmatch(normalize(found.declaration.dtype))
                 if found is not None
                 else None
             )
             found = (
-                self._locate_type_component(found[0], typed[1], name)
+                self._locate_type_component(found.module, typed[1], name)
                 if found is not None and typed is not None
                 else None
             )
@@ -726,7 +750,7 @@ class Names:
 
             module, derived = defined
             if name in derived.components:
-                return module, derived.components[name]
+                return Located(module, derived.components[name])
 
             type_name = derived.parent
         return None

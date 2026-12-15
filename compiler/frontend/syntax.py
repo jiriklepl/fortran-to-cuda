@@ -235,6 +235,18 @@ def list_common_objects(statement: Base) -> list[Base]:
     return [objects for _block, objects in statement.items[0]]
 
 
+def read_result_name(header: Base) -> str:
+    """
+    Read the lower-case name of a function's result from its header.
+
+    ``r`` for ``function f(x) result(r)``; ``f`` for ``function f(x)``.
+    """
+    _prefix, name, _dummies, suffix = header.items
+    if suffix is not None and kind_of(suffix) == "Suffix":
+        name = suffix.items[0]
+    return str(name).lower()
+
+
 def read_item_span(node: Base) -> tuple[int, int]:
     """
     Read the first and last source line of a statement or comment.

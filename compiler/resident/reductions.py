@@ -127,7 +127,13 @@ from compiler.resident.editing import (
     rename_in_lines,
     split_comment,
 )
-from compiler.resident.names import ELEMENTAL, Modules, Names, list_subscripts
+from compiler.resident.names import (
+    ELEMENTAL,
+    Entity,
+    Modules,
+    Names,
+    list_subscripts,
+)
 from compiler.resident.procedures import (
     LOOP,
     NEST_STATEMENTS,
@@ -1948,7 +1954,7 @@ def _is_same_type_here(dtype: str, names: Names, module: str | None) -> bool:
         if (
             here is None
             or here != there
-            or "parameter" not in here[1].attributes
+            or "parameter" not in here.declaration.attributes
         ):
             return False
     return True
@@ -2023,7 +2029,9 @@ def _is_unaliased(names: Names, name: str) -> bool:
     optional.
     """
     located = names.locate(name)
-    return located is not None and not _NOT_PLAIN.search(located[1].attributes)
+    return located is not None and not _NOT_PLAIN.search(
+        located.declaration.attributes
+    )
 
 
 def _is_plain_element(names: Names, target: Base) -> bool:
@@ -2093,7 +2101,7 @@ def _names_written_once(nest: Base, names: Names) -> bool:
         for variable in [find_do_variable(item)]
         if variable is not None
     }
-    named: dict[tuple[str | None, str], set[str]] = {}
+    named: dict[Entity, set[str]] = {}
     for name in set(list_names_in(nest)):
         entity = names.find_entity(name)
         if entity is not None:
@@ -2132,7 +2140,7 @@ def _is_data_only(nest: Base, names: Names) -> bool:
             kind_of(node.parent) != "Data_Ref" or node.parent.items[0] is node
         ):
             located = names.locate(str(node.items[0]))
-            if located is None or located[1].bounds is None:
+            if located is None or located.declaration.bounds is None:
                 return False
     return True
 
@@ -2236,16 +2244,17 @@ def _find_scattered_sums(
         if (
             located is None
             or holder is None
-            or located[1].bounds is None
-            or "*" in located[1].bounds
-            or len(find_top_level_parts(located[1].bounds, ",")) != 1
+            or located.declaration.bounds is None
+            or "*" in located.declaration.bounds
+            or len(find_top_level_parts(located.declaration.bounds, ",")) != 1
             or _NOT_PLAIN.search(
-                f"{located[1].attributes} {holder[1].attributes}"
+                f"{located.declaration.attributes} "
+                f"{holder.declaration.attributes}"
             )
             or len(path) > 1
             and (
-                holder[1].bounds is not None
-                or "allocatable" in holder[1].attributes
+                holder.declaration.bounds is not None
+                or "allocatable" in holder.declaration.attributes
             )
         ):
             return None

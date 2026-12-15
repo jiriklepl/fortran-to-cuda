@@ -50,15 +50,15 @@ def test_a_name_means_what_the_innermost_scope_that_holds_it_says():
     assert names.locate("tick") is None
     weights = names.locate("weights")
     assert weights is not None
-    assert weights[0] == "counters"
-    assert "target" in weights[1].attributes
+    assert weights.module == "counters"
+    assert "target" in weights.declaration.attributes
 
     # A function written in the routine hides the host's variable.
     assert names.locate("level") is None
 
     # What no scope nearer holds is the host's, and the routine's own is its.
     assert names.locate("scale") is not None
-    assert names.locate("scale")[0] is None
+    assert names.locate("scale").module is None
     assert names.locate("x") is not None
 
 
@@ -156,13 +156,13 @@ def test_a_name_that_a_scope_holds_as_no_variable_hides_the_hosts():
     for name in ("level", "scale", "relayed"):
         located = names.locate(name)
         assert located is not None
-        assert located[0] is None
-        assert "target" in located[1].attributes
+        assert located.module is None
+        assert "target" in located.declaration.attributes
 
     # What the modules make public is the module's that declares it.
-    assert names.locate("shown")[0] == "hidden"
-    assert names.locate("opened")[0] == "closed"
-    assert names.locate("passed")[0] == "source"
+    assert names.locate("shown").module == "hidden"
+    assert names.locate("opened").module == "closed"
+    assert names.locate("passed").module == "source"
 
 
 # A module whose object is of a type that it keeps private, and one whose
@@ -213,10 +213,10 @@ def test_a_component_is_of_the_type_that_the_module_of_its_object_sees():
     assert names.locate("inner") is None
     assert names.locate("box") is None
 
-    assert names.locate_component(["thing", "v"])[0] == "objects"
-    assert names.locate_component(["thing", "v"])[1].bounds == "4"
-    assert names.locate_component(["crate", "w"])[0] == "shapes"
-    assert names.locate_component(["crate", "w"])[1].bounds == "3"
+    assert names.locate_component(["thing", "v"]).module == "objects"
+    assert names.locate_component(["thing", "v"]).declaration.bounds == "4"
+    assert names.locate_component(["crate", "w"]).module == "shapes"
+    assert names.locate_component(["crate", "w"]).declaration.bounds == "3"
 
 
 SHARED = """module host
@@ -248,4 +248,4 @@ def test_a_variable_in_a_common_block_is_one_its_declaration_does_not_tell():
 
     # A block's name names no variable: nx is the host's array.
     assert names.locate("nx") is not None
-    assert names.locate("nx")[1].bounds == "10"
+    assert names.locate("nx").declaration.bounds == "10"
