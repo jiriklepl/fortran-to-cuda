@@ -712,11 +712,12 @@ def _check_assigned(
 ) -> None:
     """
     Check that an assignment to ``target`` writes nothing of the lists that a
-    nest reads, ``reads``: neither the table of the lists, nor what the sources
-    do not declare, nor an element of a list under another name, such as
-    ``last(1)%coef`` after ``last => points(4)%ip``.
+    nest reads, ``reads``.
 
-    Raises ``Unchanged`` where it may write the lists.
+    It may write them where it assigns the table of the lists, what the
+    sources do not declare, or an element of a list under another name, such
+    as ``last(1)%coef`` after ``last => points(4)%ip``.
+    Raises ``Unchanged`` there.
     """
     path = read_path(target)
     if path is None or names.find_component(path) is None:
