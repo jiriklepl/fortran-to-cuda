@@ -212,14 +212,13 @@ def _walk_constructs(
     top: Base, scope: Procedure, modules: Modules, in_loops_only: bool
 ) -> Iterator[tuple[Base, str | None]]:
     """
-    Walk the ASSOCIATE constructs in ``top``, a part of the routine ``scope``,
-    the outer first.
+    Walk the ASSOCIATE constructs in ``top``, the outer first.
 
-    Each comes with the reason it stays, which is None where it may be
-    written out. A construct's selectors read the names of the routine it
-    stands in (see ``_find_routine``), which may come from ``modules``.
-    With ``in_loops_only``, only the constructs in the body of a loop below
-    ``top`` are given.
+    ``top`` is a part of the routine ``scope``. Each construct comes with the
+    reason it stays, which is None where it may be written out. Its selectors
+    read the names of the routine it stands in (see ``_find_routine``), which
+    may come from ``modules``. With ``in_loops_only``, only the constructs in
+    the body of a loop below ``top`` are given.
     """
     for construct in walk(top, Associate_Construct):
         if not in_loops_only or is_inside(construct, {LOOP}, top):
@@ -252,11 +251,11 @@ def write_out_association(
     top: Base, lines: Sequence[str], scope: Procedure, modules: Modules
 ) -> Edit | None:
     """
-    Make the edit that writes out the first ASSOCIATE construct in ``top``, a
-    part of the routine ``scope``, that may be written out.
+    Make the edit that writes out the first ASSOCIATE construct in ``top`` that
+    may be written out.
 
-    The names of the routine may come from ``modules``. Returns None where
-    ``top`` holds no such construct.
+    ``top`` is a part of the routine ``scope``, whose names may come from
+    ``modules``. Returns None where ``top`` holds no such construct.
     """
     construct = next(
         (
@@ -302,7 +301,8 @@ def _find_reason_to_keep(construct: Base, names: Names) -> str | None:
     """
     Find the reason a construct stays as it is.
 
-    Returns None where its names may be written out.
+    ``names`` are those of the routine the construct stands in. Returns None
+    where the construct's associate names may be written out.
     """
     subscripted: set[str] = set()
     bases: set[str] = set()
@@ -310,7 +310,7 @@ def _find_reason_to_keep(construct: Base, names: Names) -> str | None:
         if not _is_variable(selector):
             return f"the selector of {name} is no variable with scalar subscripts: {collapse_blanks(selector)}"
 
-        if not _calls_no_function(selector, construct, names):
+        if _may_call_function(selector, construct, names):
             return f"the selector of {name} may call a function: {collapse_blanks(selector)}"
 
         subscripted.update(
@@ -391,20 +391,19 @@ def _is_variable(selector: Base) -> bool:
     return False
 
 
-def _calls_no_function(selector: Base, construct: Base, names: Names) -> bool:
+def _may_call_function(selector: Base, construct: Base, names: Names) -> bool:
     """
-    Tell whether a variable that a construct selects, and what its subscripts
-    read, name arrays wherever they have subscripts.
+    Tell whether a construct's selector may call a function.
 
-    Elsewhere, a name with subscripts may be a function, and each use of the
-    associate name would call it again. In ``points(idx(j))%x(2)``,
-    ``points``, ``idx`` and the component ``x`` of the type of ``points``
-    are arrays (see ``_is_array``).
+    It may where it holds a node of ``_CALLING``, or a name with subscripts
+    that is no array. ``points(idx(j))%x(2)`` calls none where ``points``,
+    ``idx`` and the component ``x`` of the type of ``points`` are arrays
+    (see ``_is_array``).
     """
     for node in walk(selector):
         kind = kind_of(node)
         if kind in _CALLING:
-            return False
+            return True
 
         # The parts of a path of components are looked at with the path.
         if kind == "Data_Ref" or (
@@ -416,8 +415,8 @@ def _calls_no_function(selector: Base, construct: Base, names: Names) -> bool:
                 for place, part in enumerate(_list_parts(node))
                 if kind_of(part) == "Part_Ref"
             ):
-                return False
-    return True
+                return True
+    return False
 
 
 def _is_array(path: Sequence[str], construct: Base, names: Names) -> bool:
@@ -428,8 +427,7 @@ def _is_array(path: Sequence[str], construct: Base, names: Names) -> bool:
     The path is ``["points"]`` for ``points(j)`` and ``["points", "x"]`` for
     ``points(j)%x(2)``. Its first name is looked for among the associate
     names of the constructs around ``construct``, the inner first, and then
-    among the names of the routine (``names``): those that it, its hosts and
-    the modules they use declare.
+    among ``names``.
     """
     for outer in walk_ancestors(construct):
         associated = (
