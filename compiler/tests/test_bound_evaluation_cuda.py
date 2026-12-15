@@ -10,7 +10,6 @@ import shutil
 import subprocess
 from pathlib import Path
 from textwrap import dedent
-from typing import NamedTuple
 
 import pytest
 
@@ -68,7 +67,7 @@ SOURCE = dedent("""\
 
 # What each routine of `SOURCE` leaves in both elements of an array of zeros
 # where `n` is 2.
-LEFT_FOR_TWO = {"ascending": 3, "descending": 3, "twice": 6}
+EXPECTED_WHERE_N_IS_2 = {"ascending": 3, "descending": 3, "twice": 6}
 
 # A program that calls an entry on an array of two zeros and prints the array.
 # Its two arguments are the mode of the call, 0 for the host or 1 for the GPU,
@@ -162,28 +161,29 @@ def runtime(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
     directory = tmp_path_factory.mktemp("bounds") / "runtime"
     directory.mkdir()
-    for name, text in read_scoped_runtime()[0].items():
+    sources, _manifest = read_scoped_runtime()
+    for name, text in sources.items():
         (directory / name).write_text(text)
     _compile_cuda("scoped_runtime.cu", "runtime.o", directory, directory)
     _run(["gfortran", "-c", "fort_scoped_memory.f90"], directory)
     return directory
 
 
-class Program(NamedTuple):
-    """A program that calls one entry of `SOURCE`."""
+@pytest.fixture(scope="module", params=list(EXPECTED_WHERE_N_IS_2))
+def entry(request: pytest.FixtureRequest) -> str:
+    """Name a routine of `SOURCE`."""
+    return request.param
 
-    entry: str
-    path: Path
+
+@pytest.fixture(scope="module", params=[0, 1], ids=lambda level: f"opt{level}")
+def level(request: pytest.FixtureRequest) -> int:
+    """Give an optimization level to compile the routine at."""
+    return request.param
 
 
-@pytest.fixture(
-    scope="module",
-    params=[(entry, level) for entry in LEFT_FOR_TWO for level in (0, 1)],
-    ids=lambda item: f"{item[0]}-opt{item[1]}",
-)
-def program(request: pytest.FixtureRequest, runtime: Path) -> Program:
-    """Build a program that calls one entry of `SOURCE`, at one level."""
-    entry, level = request.param
+@pytest.fixture(scope="module")
+def program(entry: str, level: int, runtime: Path) -> Path:
+    """Build a program that calls the entry, compiled at the level."""
     directory = runtime.parent / f"{entry}-{level}"
     directory.mkdir()
     source = directory / "bounds.f90"
@@ -221,17 +221,17 @@ def program(request: pytest.FixtureRequest, runtime: Path) -> Program:
         ],
         directory,
     )
-    return Program(entry, directory / "driver")
+    return directory / "driver"
 
 
 @pytest.mark.cuda
 @pytest.mark.parametrize("n", [0, 2])
 @pytest.mark.parametrize("mode", [0, 1], ids=["host", "gpu"])
 def test_the_bound_of_an_inner_loop_is_evaluated_only_where_the_source_reaches_it(
-    program: Program, mode: int, n: int
+    entry: str, program: Path, mode: int, n: int
 ) -> None:
     result = subprocess.run(
-        [str(program.path), str(mode), str(n)],
+        [str(program), str(mode), str(n)],
         capture_output=True,
         text=True,
         timeout=60,
@@ -239,5 +239,5 @@ def test_the_bound_of_an_inner_loop_is_evaluated_only_where_the_source_reaches_i
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
-    left = LEFT_FOR_TWO[program.entry] if n == 2 else 0
-    assert result.stdout.split() == [str(left), str(left)]
+    expected = EXPECTED_WHERE_N_IS_2[entry] if n == 2 else 0
+    assert result.stdout.split() == [str(expected), str(expected)]
