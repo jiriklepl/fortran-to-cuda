@@ -451,7 +451,27 @@ end function
     r = p%dist * points(p%xi, p%yj, p%zk)
   end associate
 """,
-            "walls::weighted gives points a meaning of its own in a construct",
+            "walls::weighted rebinds points",
+        ),
+        (
+            "  r = p%dist * f(p%xi, p%yj, p%zk)\n",
+            """\
+  associate (points &
+             => f)
+    r = p%dist * points(p%xi, p%yj, p%zk)
+  end associate
+""",
+            "walls::weighted rebinds points",
+        ),
+        (
+            "  r = p%dist * f(p%xi, p%yj, p%zk)\n",
+            """\
+  r = 0
+  points: if (p%dist > 0) then
+    r = p%dist * f(p%xi, p%yj, p%zk)
+  end if points
+""",
+            "walls::weighted rebinds points",
         ),
         (
             "  r = p%dist * f(p%xi, p%yj, p%zk)\n",
@@ -462,7 +482,7 @@ end function
     r = points * f(p%xi, p%yj, p%zk)
   end block
 """,
-            "walls::weighted gives points a meaning of its own in a construct",
+            "a BLOCK of walls::weighted names points in its declarations",
         ),
         # And so the dummy's.
         (
@@ -475,7 +495,7 @@ end function
     r = 2 * p(1)
   end block
 """,
-            "walls::weighted gives p a meaning of its own in a construct",
+            "a BLOCK of walls::weighted names p in its declarations",
         ),
         # The name of the routine goes on over lines.
         (
@@ -546,6 +566,88 @@ end module
         "weighted_fort_"
         not in (tmp_path / "prepared/sources/walls.f90").read_text()
     )
+
+
+# Points of another module.
+SPARE = """\
+module spare
+implicit none
+type point
+  integer :: xi, yj, zk
+  real(8) :: dist
+end type
+type(point), allocatable :: points(:)
+end module
+"""
+
+# The distances of the points are 1, 2 and 3, those of the spare points 1000,
+# 2000 and 3000.
+SPARE_MAIN = """\
+program check
+use spare, only: point, spare_points => points
+use walls, only: points, u, w, sample
+implicit none
+integer :: n
+allocate(points(3), u(1, 1, 1), w(3))
+allocate(spare_points(3))
+u = 1
+do n = 1, 3
+  points(n) = point(1, 1, 1, real(n, 8))
+  spare_points(n) = point(1, 1, 1, real(1000 * n, 8))
+end do
+call sample()
+print '(3f8.1)', w
+end program
+"""
+
+
+@pytest.mark.parametrize(
+    ("use", "reason"),
+    [
+        (
+            "use spare, only: points",
+            "a BLOCK of walls::weighted names points in its declarations",
+        ),
+        ("use spare", "a BLOCK of walls::weighted uses a module without ONLY"),
+    ],
+)
+def test_a_routine_whose_block_may_bring_another_array_of_the_name_gets_no_version(
+    tmp_path, use, reason
+):
+    walls = f"""\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  block
+    {use}
+    r = p%dist * f(p%xi, p%yj, p%zk) + 0 * size(points)
+  end block
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u)
+  end do
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert [record.get("reason") for _source, record in records] == [reason]
+
+    printed = [
+        _run(tmp_path / "before", [*texts.values(), SPARE_MAIN]),
+        _run(tmp_path / "after", [*rewritten.values(), SPARE_MAIN]),
+    ]
+    assert [item.split() for item in printed] == [["1.0", "2.0", "3.0"]] * 2
 
 
 # A caller of the points' routine that has a routine of the same name.

@@ -44,8 +44,10 @@ the one the call names:
   routines written inside it;
 - the array is a variable of rank one of a module that the routine sees, by
   any name;
-- no construct of the routine gives the array's name, or the dummy's, a
-  meaning of its own.
+- no statement of the routine may rebind the array's name or the dummy's: an
+  association such as ``associate (points => f)``, a pointer assignment, a
+  construct named so, or a BLOCK that names it in its declarations or uses a
+  module without ONLY.
 
 A statement whose calls of one routine hand it different elements keeps them.
 A routine whose header gives it a C name, ``bind(c, name='weighted_c')``, gets
@@ -77,7 +79,12 @@ from compiler.resident.editing import (
     read_indent,
     rename_in_lines,
 )
-from compiler.resident.names import Names, Unchanged, list_subscripts
+from compiler.resident.names import (
+    Names,
+    Unchanged,
+    list_subscripts,
+    read_imports,
+)
 from compiler.resident.procedures import (
     Declaration,
     Procedure,
@@ -87,7 +94,6 @@ from compiler.resident.procedures import (
     map_actual_arguments,
     normalize,
     read_called_name,
-    read_declarations,
     read_heading,
     read_line_span,
     read_routine_name,
@@ -110,6 +116,10 @@ _KEYWORD = re.compile(r"\s*(\w+)\s*=(?!=)")
 # The start of an actual argument that is one element of an array: ``points(``
 # of ``points(i)``.
 _ELEMENT = re.compile(r"\s*(\w+)\s*\(")
+
+# What follows a name that a statement rebinds: ``=>`` of an association or of a
+# pointer assignment, or the ``:`` of a construct named so, ``points: do``.
+_REBINDING = r"\s*(?:=>|:(?!:))"
 
 
 class HandedElement(NamedTuple):
@@ -525,14 +535,12 @@ def write_element_version(
                 f"{callee.qualified} names the dummy as a keyword, or assigns it"
             )
 
-        bound = _find_construct_name(
-            execution, body, [*arrays, *arrays.values()]
-        )
-        if bound is not None:
-            raise Unchanged(
-                f"{callee.qualified} gives {bound} a meaning of its own in a "
-                "construct"
-            )
+        names = [*arrays, *arrays.values()]
+        rebound = _find_rebound_name(execution, lines, names)
+        if rebound is not None:
+            raise Unchanged(f"{callee.qualified} rebinds {rebound}")
+
+        _check_blocks(callee, execution, lines, names)
 
         rest = [
             *lines[covered : start - 1],
@@ -546,35 +554,70 @@ def write_element_version(
     return rename_in_copy([*output, *rest], node, name)
 
 
-def _find_construct_name(
+def _find_rebound_name(
     execution: Base, lines: Sequence[str], names: Iterable[str]
 ) -> str | None:
     """
-    Find one of ``names`` that a construct in a routine's statements gives a
-    meaning of its own: a BLOCK that declares it, or an association such as
-    ``associate (points => f)``.
+    Find one of ``names`` that a routine's statements rebind: an association
+    such as ``associate (points => f)``, a pointer assignment such as
+    ``points => spare``, or a construct named so, ``points: do``.
 
-    ``lines`` are the lines of the statements.
-    Returns None where no construct does.
+    ``lines`` are the lines of the routine's source.
+    Returns None where the statements rebind none of them.
     """
-    declared = {
-        name
-        for node in walk(execution)
-        if kind_of(node) == "Block_Construct"
-        for name in read_declarations(node)
-    }
+    start, stop = read_line_span(execution)
+    statements = _read_plain_code(Code(lines[start - 1 : stop]))
     return next(
         (
             name
             for name in names
-            if name in declared
-            or any(
-                compile_name_pattern(name, r"\s*=>").search(read_code(line))
-                for line in lines
-            )
+            if compile_name_pattern(name, _REBINDING).search(statements)
         ),
         None,
     )
+
+
+def _check_blocks(
+    callee: Procedure,
+    execution: Base,
+    lines: Sequence[str],
+    names: Sequence[str],
+) -> None:
+    """
+    Check that no BLOCK in the statements of ``callee`` may rebind ``names``.
+
+    ``lines`` are the lines of the routine's source.
+    Raises ``Unchanged`` where a BLOCK names one in its declarations, or uses
+    a module without ONLY, which may bring any name.
+    """
+    for block in walk(execution):
+        if kind_of(block) != "Block_Construct":
+            continue
+
+        part = find_part(block, "Specification_Part")
+        span = find_line_span(part) if part is not None else None
+        if span is None:
+            continue
+
+        first, last = span
+        declarations = _read_plain_code(Code(lines[first - 1 : last]))
+        named = next(
+            (
+                name
+                for name in names
+                if compile_name_pattern(name).search(declarations)
+            ),
+            None,
+        )
+        if named is not None:
+            raise Unchanged(
+                f"a BLOCK of {callee.qualified} names {named} in its "
+                "declarations"
+            )
+        if any(not item.only for item in read_imports(block)):
+            raise Unchanged(
+                f"a BLOCK of {callee.qualified} uses a module without ONLY"
+            )
 
 
 def _read_plain_code(code: Code) -> str:
