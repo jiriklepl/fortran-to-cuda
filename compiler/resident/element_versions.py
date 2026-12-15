@@ -68,6 +68,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     read_reference_name,
+    walk_ancestors,
 )
 from compiler.resident.editing import (
     Code,
@@ -208,7 +209,9 @@ class _Handing(NamedTuple):
     # elements: they stay.
     handed: list[HandedElement]
 
-    # How many calls of the routine the statement makes.
+    # How many of the statement's calls of the routine hand it these elements,
+    # but for those inside another of them: the writer must find as many in its
+    # text.
     count: int
 
 
@@ -275,9 +278,28 @@ def _list_handing(
                 }
             )
             calls[written.lower()] = _Handing(written, callee, [], 0)
-        else:
+        elif not _is_inside_call_of(call, written, statement):
+            # The writer rewrites the outer one of two nested calls: the inner
+            # one calls the version in the next round.
             calls[written.lower()] = before._replace(count=before.count + 1)
     return list(found.values())
+
+
+def _is_inside_call_of(call: Base, written: str, statement: Base) -> bool:
+    """
+    Tell whether a call stands inside another call of the routine it calls,
+    by the name ``written``, in ``statement``.
+
+    True for the second call of ``f(points(i), f(points(i), x))``.
+    """
+    for node in walk_ancestors(call):
+        if node is statement:
+            return False
+
+        called = read_called_name(node)
+        if called is not None and called.lower() == written.lower():
+            return True
+    return False
 
 
 def _make_record(
@@ -657,8 +679,8 @@ def _write_calls_of_version(
                         u) + weighted_fort_1(int(n + 1 - i), u)
 
     Raises ``Unchanged`` where a call hands another argument where an element
-    goes, and where the text of the statement shows fewer calls than it makes:
-    a name that goes on over lines, or a call inside another.
+    goes, and where the text of the statement shows fewer calls than
+    ``handing`` counts: a name that goes on over lines.
     """
     written = handing.written
     dummies = list_dummy_names(handing.callee.node)

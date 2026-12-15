@@ -290,6 +290,68 @@ def test_a_call_that_goes_on_over_lines_calls_the_version(
     assert prepared["selection"]["entries"] == 1
 
 
+# A routine that one statement calls inside another call of it.
+NESTED = """\
+module walls
+implicit none
+type point
+  real(8) :: dist
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: w(:)
+contains
+pure function scaled(p, x) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: x
+  real(8) :: r
+  r = p%dist * x
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = scaled(points(i), scaled(points(i), 1d0))
+  end do
+end subroutine
+end module
+"""
+
+# The distances of the points are 1, 2 and 3.
+NESTED_MAIN = """\
+program check
+use walls
+implicit none
+integer :: n
+allocate(points(3), w(3))
+do n = 1, 3
+  points(n) = point(real(n, 8))
+end do
+call sample()
+print '(3f8.1)', w
+end program
+"""
+
+
+def test_a_call_inside_another_call_of_its_routine_calls_the_version_too(
+    tmp_path,
+):
+    texts, records = prepare_helpers_across(
+        {"walls": NESTED}, ["walls::sample"]
+    )
+    assert [record.get("version") for _source, record in records] == [
+        "scaled_fort_1"
+    ]
+    assert (
+        "    w(i) = scaled_fort_1(i, scaled_fort_1(i, 1d0))\n" in texts["walls"]
+    )
+
+    printed = [
+        _run(tmp_path / "before", [NESTED, NESTED_MAIN]),
+        _run(tmp_path / "after", [texts["walls"], NESTED_MAIN]),
+    ]
+    assert [item.split() for item in printed] == [["1.0", "4.0", "9.0"]] * 2
+
+
 def test_a_version_in_another_source_hands_the_element_on_to_a_version_of_its_own(
     tmp_path,
 ):
