@@ -670,5 +670,6 @@ def _is_default_integer(index: str, caller_names: Names) -> bool:
     """Tell whether an index is a variable of the default INTEGER kind."""
     if not re.fullmatch(r"\w+", index):
         return False
+
     declared = caller_names.find(index)
     return declared is not None and normalize(declared.dtype) == "integer"

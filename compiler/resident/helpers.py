@@ -1601,9 +1601,8 @@ class _Versioning:
     ) -> None:
         """Add the version ``name`` of ``callee``."""
         self.versions[key] = name
-        self.edits.append(
-            Edit.insert_after(read_line_span(callee.node)[1], ["\n", *copy])
-        )
+        _first, last = read_line_span(callee.node)
+        self.edits.append(Edit.insert_after(last, ["\n", *copy]))
 
 
 class _Reference(NamedTuple):
@@ -2718,8 +2717,7 @@ def _version_elsewhere[Source: Hashable](
     modules call versions that take their indices (see ``element_versions``).
 
     ``scope`` is the routine, of ``source``.
-    A version stands right after its routine, in the routine's source, which
-    declares it PUBLIC.
+    A version goes in the routine's source, which declares it PUBLIC, and
     ``texts`` gets the new text of that source.
     A selected routine gets no version: the edits of a description name it.
     Nor does a routine of another module of the same source.
@@ -2733,6 +2731,7 @@ def _version_elsewhere[Source: Hashable](
         definition = elsewhere.find_definition(scope, name)
         if definition is None:
             return None
+
         defined[definition.procedure.qualified] = definition
         return definition.procedure
 
@@ -2926,8 +2925,8 @@ def prepare_helpers_across[Source: Hashable](
                         continue
 
                     # A statement that hands elements calls the version that
-                    # takes their indices; its optional arguments wait for the
-                    # next round.
+                    # takes their indices.
+                    # Its optional arguments wait for the next round.
                     if id(find_statement_of(call)) in handing.statements:
                         continue
 

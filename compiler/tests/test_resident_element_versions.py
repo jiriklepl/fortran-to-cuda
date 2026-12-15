@@ -12,7 +12,8 @@ from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_fortran
 
-# A helper reads fields of a point; the nest hands it each point in turn.
+# A helper reads fields of a point.
+# The nest hands it each point in turn.
 WALLS = """module walls
 implicit none
 type point
@@ -124,8 +125,8 @@ def test_a_call_that_hands_an_element_calls_a_version_that_takes_its_index(
         }
     ]
 
-    # The version reads the element where the routine reads the dummy; its
-    # fields are the element fields that the entry binds.
+    # The version reads the element where the routine reads the dummy.
+    # Its fields are the element fields that the entry binds.
     text = (tmp_path / "prepared/sources/walls.f90").read_text()
     version = text[
         text.index("function weighted_fort_1") : text.index(
@@ -837,6 +838,7 @@ end subroutine
 end module
 """,
     )
+
     # The element stays: the statement hands an object that is no element as
     # well.
     user = """\
