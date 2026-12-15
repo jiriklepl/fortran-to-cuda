@@ -462,7 +462,7 @@ def write_element_version(
     if renamed == header_text:
         raise Unchanged(f"the header of {callee.qualified} is not found")
     if _C_NAME.search(
-        Code(lines[header_first - 1 : header_last]).masked.replace("&", " ")
+        _read_plain_code(Code(lines[header_first - 1 : header_last]))
     ):
         raise Unchanged(
             f"the header of {callee.qualified} gives it a C name that a "
@@ -577,6 +577,17 @@ def _find_construct_name(
     )
 
 
+def _read_plain_code(code: Code) -> str:
+    """
+    Read the code of some lines as one text, with each character constant and
+    each ``&`` blanked.
+
+    Outside character constants, an ``&`` only says that a line goes on: as a
+    blank, a statement reads the same on one line as over several.
+    """
+    return code.masked.replace("&", " ")
+
+
 def _write_calls_of_version(
     lines: Sequence[str],
     handing: _Handing,
@@ -610,10 +621,7 @@ def _write_calls_of_version(
     dummies = list_dummy_names(handing.callee.node)
     arrays = {item.dummy: item.given for item in handing.handed}
     code = Code(lines)
-
-    # Outside character constants, an ``&`` only says that a line goes on: as
-    # a blank, a call reads the same on one line as over several.
-    plain = code.masked.replace("&", " ")
+    plain = _read_plain_code(code)
     cursor = 0
     rewritten = 0
     for found in compile_name_pattern(written, r"\s*\(").finditer(plain):
