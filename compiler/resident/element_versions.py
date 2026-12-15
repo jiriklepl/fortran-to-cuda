@@ -559,7 +559,7 @@ def write_element_version(
             )
 
         names = [*arrays, *arrays.values()]
-        rebound = _find_rebound_name(execution, lines, names)
+        rebound = _find_rebound_name(body, names)
         if rebound is not None:
             raise Unchanged(f"{callee.qualified} rebinds {rebound}")
 
@@ -577,19 +577,16 @@ def write_element_version(
     return rename_in_copy([*output, *rest], node, name)
 
 
-def _find_rebound_name(
-    execution: Base, lines: Sequence[str], names: Iterable[str]
-) -> str | None:
+def _find_rebound_name(body: Sequence[str], names: Iterable[str]) -> str | None:
     """
     Find one of ``names`` that a routine's statements rebind: an association
     such as ``associate (points => f)``, a pointer assignment such as
     ``points => spare``, or a construct named so, ``points: do``.
 
-    ``lines`` are the lines of the routine's source.
+    ``body`` are the lines of the statements.
     Returns None where the statements rebind none of them.
     """
-    start, stop = read_line_span(execution)
-    statements = _read_plain_code(Code(lines[start - 1 : stop]))
+    statements = _read_plain_code(Code(body))
     return next(
         (
             name
