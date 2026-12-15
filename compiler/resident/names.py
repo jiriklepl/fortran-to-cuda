@@ -437,7 +437,8 @@ class Modules:
         ``use sizes, only: p => nx`` beside ``nx``, find the same.
         Returns None where they bring nothing that the sources show.
         """
-        for module, original_name in list_brought_from(imports, name):
+        for brought in list_brought_from(imports, name):
+            module, original_name = brought.module, brought.original_name
             offer = self._read_module(module)
             if (
                 offer is None
@@ -517,8 +518,10 @@ class Modules:
         ``imports`` are the USE statements; the other arguments and the result
         are those of ``find_offered``.
         """
-        for module, original_name in list_brought_from(imports, name):
-            found = self.find_offered(module, original_name, table, seen)
+        for brought in list_brought_from(imports, name):
+            found = self.find_offered(
+                brought.module, brought.original_name, table, seen
+            )
             if found is not None:
                 return found
         return None
@@ -567,22 +570,35 @@ def _read_scope(node: Base) -> _Scope:
     )
 
 
+class Brought(NamedTuple):
+    """
+    A module that a USE statement may bring a name from, and the name that the
+    module gives it.
+    """
+
+    module: str
+    original_name: str
+
+    # Whether the statement lists the name: in its ONLY list, or renamed.
+    listed: bool
+
+
 def list_brought_from(
     imports: Iterable[Import], name: str
-) -> Iterator[tuple[str, str]]:
+) -> Iterator[Brought]:
     """
-    List the modules that USE statements may bring a name from, each with the
-    name there.
+    List the modules that USE statements may bring a name from.
 
     After ``use grid`` and ``use fields, only: u => velocity``, the name ``u``
-    may come from ``("grid", "u")`` and ``("fields", "velocity")``.
+    may come from ``Brought("grid", "u", False)`` and
+    ``Brought("fields", "velocity", True)``.
     """
     for module, only, names in imports:
         if name in names:
-            yield module, names[name]
+            yield Brought(module, names[name], listed=True)
         elif not only and name not in names.values():
             # Not on the list, or renamed away.
-            yield module, name
+            yield Brought(module, name, listed=False)
 
 
 def read_path(reference: Base) -> list[str] | None:

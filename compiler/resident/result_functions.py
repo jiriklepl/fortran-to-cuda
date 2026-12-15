@@ -53,6 +53,7 @@ from compiler.resident.names import (
     Import,
     Modules,
     Names,
+    list_brought_from,
     read_imports,
     read_path,
 )
@@ -390,9 +391,9 @@ class ResultFunctions:
         Returns None where none brings it.
         """
         found: dict[int, _Function] = {}
-        for module, listed, original_name in _list_offering(imports, name):
-            held = self._find_offered(module, original_name)
-            if held is None and not listed:
+        for brought in list_brought_from(imports, name):
+            held = self._find_offered(brought.module, brought.original_name)
+            if held is None and not brought.listed:
                 continue
             if held is None or held.function is None:
                 return _Held(None)
@@ -539,21 +540,6 @@ def _declares(node: Base, name: str) -> bool:
         for item in _list_statements(specification)
         if kind_of(item) not in _NOT_DECLARING
     )
-
-
-def _list_offering(
-    imports: Iterable[Import], name: str
-) -> Iterable[tuple[str, bool, str]]:
-    """
-    List the modules that USE statements may bring ``name`` from: each with
-    whether the statement's ONLY list names it, and the name there.
-    """
-    for module, only, names in imports:
-        if name in names:
-            yield module, True, names[name]
-        elif not only and name not in names.values():
-            # Not on the list, or renamed away.
-            yield module, False, name
 
 
 def _reaches_out(target: Base, names: Names) -> bool:
