@@ -283,40 +283,59 @@ end module
         ),
         # The routine cannot name an array of the caller's own.
         (
-            "  integer :: i\n  do i = 1, size(points)\n"
-            "    w(i) = weighted(points(i), u)\n",
-            "  integer :: i\n  type(point) :: near(2)\n"
-            "  do i = 1, size(points)\n"
-            "    w(i) = weighted(near(1 + mod(i, 2)), u)\n",
+            """\
+  integer :: i
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u)
+""",
+            """\
+  integer :: i
+  type(point) :: near(2)
+  do i = 1, size(points)
+    w(i) = weighted(near(1 + mod(i, 2)), u)
+""",
             "near is no variable of a module",
         ),
         # The routine has a variable of that name of its own.
         (
             "  real(8) :: r\n",
-            "  real(8) :: r\n  real(8) :: points\n",
+            """\
+  real(8) :: r
+  real(8) :: points
+""",
             "walls::weighted does not see walls::points",
         ),
         # A routine written inside it might name the dummy as its own.
         (
-            "  r = p%dist * f(p%xi, p%yj, p%zk)\nend function\n",
-            "  r = half(p%dist) * f(p%xi, p%yj, p%zk)\n"
-            "contains\n"
-            "  pure real(8) function half(x)\n"
-            "    real(8), intent(in) :: x\n"
-            "    half = x / 2\n"
-            "  end function\n"
-            "end function\n",
+            """\
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function
+""",
+            """\
+  r = half(p%dist) * f(p%xi, p%yj, p%zk)
+contains
+  pure real(8) function half(x)
+    real(8), intent(in) :: x
+    half = x / 2
+  end function
+end function
+""",
             "walls::weighted has routines written inside it",
         ),
         # The name of the dummy is also the keyword of another routine's.
         (
-            "  r = p%dist * f(p%xi, p%yj, p%zk)\nend function\n",
-            "  r = twice(p=p) * f(p%xi, p%yj, p%zk)\n"
-            "end function\n"
-            "pure real(8) function twice(p)\n"
-            "  type(point), intent(in) :: p\n"
-            "  twice = 2 * p%dist\n"
-            "end function\n",
+            """\
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function
+""",
+            """\
+  r = twice(p=p) * f(p%xi, p%yj, p%zk)
+end function
+pure real(8) function twice(p)
+  type(point), intent(in) :: p
+  twice = 2 * p%dist
+end function
+""",
             "walls::weighted names the dummy as a keyword",
         ),
         # The statement hands it an object that is no element as well.
@@ -411,9 +430,7 @@ def test_a_call_of_a_routine_of_another_module_of_the_same_source_stays(
     assert prepared["selection"]["entries"] == 0
 
 
-def test_a_statement_whose_element_stays_calls_a_version_without_optional_arguments(
-    tmp_path,
-):
+def test_optional_arguments_get_versions_where_an_element_stays(tmp_path):
     shapes = SHAPES.replace(
         "end module\n",
         """\
