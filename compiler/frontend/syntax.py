@@ -238,13 +238,13 @@ def list_declared_names(statement: Base) -> list[str]:
     List the lower-case names that a declaration declares.
 
     ``["hook"]`` for ``procedure(shape), pointer :: hook => null()``.
-    Reads a PROCEDURE or EXTERNAL statement, or a derived type's TYPE
-    statement.
+    Reads a PROCEDURE, EXTERNAL or INTRINSIC statement, or a derived type's
+    TYPE statement.
     """
     kind = kind_of(statement)
     if kind == "Derived_Type_Stmt":
         return [str(statement.items[1]).lower()]
-    if kind == "External_Stmt":
+    if kind in {"External_Stmt", "Intrinsic_Stmt"}:
         return [str(item).lower() for item in statement.items[1].items]
 
     # ``hook => null()`` declares ``hook``.
@@ -274,6 +274,35 @@ def list_common_objects(statement: Base) -> list[Base]:
     out.
     """
     return [objects for _block, objects in statement.items[0]]
+
+
+def read_array_specs(statement: Base) -> dict[str, Base | None]:
+    """
+    Read the lower-case names that a DIMENSION, ALLOCATABLE, TARGET, POINTER
+    or COMMON statement names, each with the array spec it gives, or None.
+
+    ``{"c": 4, "q": None}`` for ``common /work/ c(4), q``.
+    """
+    entities = (
+        [
+            entity
+            for objects in list_common_objects(statement)
+            for entity in list_children(objects)
+        ]
+        if kind_of(statement) == "Common_Stmt"
+        else list_children(statement.items[-1])
+    )
+    specs: dict[str, Base | None] = {}
+    for entity in entities:
+        # A name alone, or a name and its array spec: in a tuple for a
+        # DIMENSION statement, else in a node.
+        name, spec = (
+            (entity, None)
+            if kind_of(entity) == "Name"
+            else list_children(entity)[:2]
+        )
+        specs[str(name).lower()] = spec
+    return specs
 
 
 def read_result_name(header: Base) -> str:

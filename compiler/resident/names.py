@@ -27,6 +27,7 @@ from compiler.frontend.syntax import (
     list_declared_names,
     parse_fortran,
     read_access_spec,
+    read_array_specs,
     read_generic_name,
     read_module_name,
     read_reference_name,
@@ -37,6 +38,7 @@ from compiler.resident.procedures import (
     Declaration,
     Procedure,
     TypeDeclaration,
+    collect_escaping_names,
     list_dummy_names,
     list_written_in,
     normalize,
@@ -106,6 +108,9 @@ ELSEWHERE = frozenset(
     }
 )
 
+# The statements of ``ELSEWHERE`` that may give a name an array spec.
+_SHAPING = ELSEWHERE - {"Equivalence_Stmt"}
+
 # The line that opens a module, with the module's name.
 MODULE_LINE = re.compile(r"(?im)^[ \t]*module[ \t]+(\w+)[ \t]*(?:!.*)?$")
 
@@ -129,6 +134,21 @@ class Located(NamedTuple):
     module: str | None
 
     declaration: Declaration
+
+
+class Named(NamedTuple):
+    """
+    What the innermost scope that names a name makes it: where its type
+    declaration is, and whether it is an array.
+    """
+
+    # The type declaration, and the module that holds it (see ``Located``).
+    # None where no type declaration tells what the name is: a routine, a
+    # variable that another statement shapes or stores, or a name that a USE
+    # statement lists from a module that the sources do not show.
+    located: Located | None
+
+    is_array: bool
 
 
 class Entity(NamedTuple):
@@ -185,7 +205,7 @@ class Meaning[Offered: (Declaration, DerivedType)](NamedTuple):
 
 class _Scope(NamedTuple):
     """
-    What a module or a routine declares and brings.
+    What a module, a routine or a BLOCK construct declares and brings.
 
     A variable that a statement other than its type declaration shapes or
     stores is None: nothing is told of it.
@@ -198,8 +218,16 @@ class _Scope(NamedTuple):
     types: dict[str, DerivedType]
 
     # The name of the module, in lower case.
-    # None for a routine.
+    # None for a routine or a BLOCK construct.
     module: str | None
+
+    # The names it makes arrays: by a type declaration, or by another statement
+    # that gives an array spec, such as ``dimension w(8)``.
+    arrays: frozenset[str]
+
+    # The names of a routine's dummy arguments and, for a function, of its
+    # result, which need no type declaration.
+    escaping: frozenset[str]
 
 
 class Access(NamedTuple):
@@ -303,6 +331,21 @@ def _collect_shaped_elsewhere(node: Base) -> set[str]:
             if kind_of(name) == "Name"
         }
     return found
+
+
+def _collect_shaped_arrays(node: Base) -> set[str]:
+    """
+    Collect the lower-case names that a scope's statements other than its type
+    declarations give an array spec: ``w`` and ``c`` for ``dimension w(8)``
+    and ``allocatable :: c(:)``.
+    """
+    return {
+        name
+        for statement in list_children(find_part(node, "Specification_Part"))
+        if kind_of(statement) in _SHAPING
+        for name, spec in read_array_specs(statement).items()
+        if spec is not None
+    }
 
 
 def read_derived_types(node: Base) -> dict[str, DerivedType]:
@@ -409,7 +452,7 @@ class Modules:
                     return item
         return None
 
-    def _read_module(self, module: str) -> _Scope | None:
+    def read_module(self, module: str) -> _Scope | None:
         """
         Read what ``module`` declares and brings, and what it lets the scopes
         that use it see, the first time it is looked for.
@@ -428,7 +471,7 @@ class Modules:
         Tell whether ``module``, one that the sources hold, lets the scopes that
         use it see ``name``.
         """
-        if self._read_module(module) is None:
+        if self.read_module(module) is None:
             return False
 
         return self.access[module].shows(name)
@@ -453,7 +496,7 @@ class Modules:
         """
         for brought in list_brought_from(imports, name):
             module, original_name = brought.module, brought.original_name
-            offer = self._read_module(module)
+            offer = self.read_module(module)
             if (
                 offer is None
                 or module in seen
@@ -504,7 +547,7 @@ class Modules:
         are the modules that were asked on the way.
         Returns None if unknown.
         """
-        offer = self._read_module(module)
+        offer = self.read_module(module)
         if offer is None:
             return None
 
@@ -530,7 +573,7 @@ class Modules:
         bring, as ``Names.find_module_variable`` finds in a routine.
         Returns None where the sources do not say.
         """
-        offer = self._read_module(module)
+        offer = self.read_module(module)
         if offer is None:
             return None
 
@@ -567,7 +610,7 @@ def _collect_routines_named(node: Base) -> set[str]:
     Collect the lower-case names that a scope gives routines it does not write.
 
     They are the generic names and bodies of its interface blocks, and what its
-    PROCEDURE and EXTERNAL statements declare.
+    PROCEDURE, EXTERNAL and INTRINSIC statements declare.
     """
     found: set[str] = set()
     for statement in list_children(find_part(node, "Specification_Part")):
@@ -580,7 +623,11 @@ def _collect_routines_named(node: Base) -> set[str]:
                 for body in statement.content
                 if kind_of(body) in {"Subroutine_Body", "Function_Body"}
             }
-        elif kind in {"Procedure_Declaration_Stmt", "External_Stmt"}:
+        elif kind in {
+            "Procedure_Declaration_Stmt",
+            "External_Stmt",
+            "Intrinsic_Stmt",
+        }:
             found |= set(list_declared_names(statement))
     return found
 
@@ -650,14 +697,16 @@ def _collect_declared_otherwise(node: Base) -> set[str]:
 
 def _read_scope(node: Base) -> _Scope:
     """
-    Read what a module or a routine declares and brings.
+    Read what a module, a routine or a BLOCK construct declares and brings.
 
     The routines that the scope writes or names are among its variables as
     None, and so are the names that it declares otherwise.
     """
+    declared = read_declarations(node)
+    kind = kind_of(node)
     return _Scope(
         {
-            **read_declarations(node),
+            **declared,
             **dict.fromkeys(_collect_shaped_elsewhere(node)),
             **dict.fromkeys(
                 read_routine_name(item) for item in list_written_in(node)
@@ -667,7 +716,20 @@ def _read_scope(node: Base) -> _Scope:
         },
         read_imports(node),
         read_derived_types(node),
-        read_module_name(node) if kind_of(node) == "Module" else None,
+        read_module_name(node) if kind == "Module" else None,
+        frozenset(
+            {
+                name
+                for name, declaration in declared.items()
+                if declaration.bounds is not None
+            }
+            | _collect_shaped_arrays(node)
+        ),
+        frozenset(
+            collect_escaping_names(node)
+            if kind in {"Subroutine_Subprogram", "Function_Subprogram"}
+            else ()
+        ),
     )
 
 
@@ -881,6 +943,73 @@ class Names:
                 or self.modules.holds(scope.imports, name)
             ):
                 return brought
+        return None
+
+    def find_named(self, name: str) -> Named | None:
+        """
+        Find what the innermost scope that names ``name`` makes it: the
+        routine, a host, or a module that their USE statements bring it from.
+
+        A scope names what it declares, shapes or writes, the routines it
+        names, its dummy arguments and result, and what its USE statements
+        bring.
+        A USE statement that lists the name decides even where the sources do
+        not show what the name is there: then it is no known array.
+        Returns None where no scope names the name.
+        """
+        for scope in self.scopes:
+            found = self._find_named_in(scope, name, None, ())
+            if found is not None:
+                return found
+        return None
+
+    def find_named_in(self, block: Base, name: str) -> Named | None:
+        """
+        Find what a BLOCK construct makes ``name``, as ``find_named`` finds it
+        in a scope of the routine; None where the construct does not name it.
+        """
+        return self._find_named_in(_read_scope(block), name, None, ())
+
+    def _find_named_in(
+        self,
+        scope: _Scope,
+        name: str,
+        module: str | None,
+        seen: tuple[str, ...],
+    ) -> Named | None:
+        """
+        Find what ``scope`` makes ``name``: by what it names itself, or else by
+        what its USE statements bring (see ``find_named``).
+
+        ``scope`` is the module ``module``, or a scope of the routine where
+        None; ``seen`` are the modules asked on the way.
+        """
+        if (
+            name in scope.variables
+            or name in scope.types
+            or name in scope.arrays
+            or name in scope.escaping
+        ):
+            declared = scope.variables.get(name)
+            return Named(
+                None if declared is None else Located(module, declared),
+                name in scope.arrays,
+            )
+
+        for brought in list_brought_from(scope.imports, name):
+            used, there = brought.module, brought.original_name
+            offer = self.modules.read_module(used)
+            if (
+                offer is not None
+                and used not in seen
+                and self.modules.shows(used, there)
+            ):
+                found = self._find_named_in(offer, there, used, (*seen, used))
+                if found is not None:
+                    return found
+
+            if brought.listed:
+                return Named(None, is_array=False)
         return None
 
     def find_entity(self, name: str) -> Entity | None:
