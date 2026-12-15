@@ -2857,9 +2857,7 @@ end module
         entry.index(item) for item in order
     )
 
-    plan = json.loads(
-        (Path(result["entries"][0]) / "compiler-report.json").read_text()
-    )["execution_plan"]
+    (plan,) = read_execution_plans(result)
     assert (
         "region 0: 2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 0\n"
         in plan
