@@ -233,13 +233,13 @@ def _write_apart_check(
     element once, and that those it is only read through name no element that
     another iteration writes.
 
-    The mask holds the number of the iteration that writes each element. The
-    iterations of the loops around a tuple are counted from a start of those
-    loops' own, so that the read and the write of one iteration have one
-    number: a read of the element that its own iteration writes keeps to the
-    order of the iteration's statements, a read of one that another iteration
-    writes clears ``distinct``. A read in loops that no write stands in may
-    meet no write at all.
+    The mask holds the number of the iteration that writes each element.
+    The iterations of the loops around a tuple are counted from a start of those
+    loops' own, so that the read and the write of one iteration have one number.
+    A read of the element that its own iteration writes keeps to the order of
+    the iteration's statements; a read of one that another iteration writes
+    clears ``distinct``.
+    A read in loops that no write stands in may meet no write at all.
 
     For ``v(points(i)%xi) = v(points(i)%left)`` in ``DO i = 1, n``, each line
     after ten blanks:

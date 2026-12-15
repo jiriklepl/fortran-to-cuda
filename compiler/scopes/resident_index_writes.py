@@ -78,17 +78,19 @@ def list_indirect_writes(
     caller makes: each requirement names the array, the DO statements around
     one subscript tuple and its subscripts, all in original source text.
 
-    The caller checks all requirements of an array together: no two tuples
-    that write it, in any iterations of any of the nests, may address the
-    same element. Then the nests are also independent of each other. A tuple
-    that a nest only reads the array through is a requirement too, marked
-    ``read``: it may address no element that another iteration writes, as in
-    ``v(points(i)%xi) = v(points(i)%left)``. An array gets requirements only
-    when every nest that writes it is checkable: each of its subscript
-    tuples goes through index values, with no scalar the nest itself
-    computes. Where the nest's OpenMP directive promised its iterations
-    independent, the promise decides: an array that the nest also only reads
-    through a tuple gets no requirement, which the check could refuse.
+    The caller checks all requirements of an array together: no two tuples that
+    write it, in any iterations of any of the nests, may address the same
+    element.
+    Then the nests are also independent of each other.
+    A tuple that a nest only reads the array through is a requirement too,
+    marked ``read``: it may address no element that another iteration writes, as
+    in ``v(points(i)%xi) = v(points(i)%left)``.
+    An array gets requirements only when every nest that writes it is checkable:
+    each of its subscript tuples goes through index values, with no scalar the
+    nest itself computes.
+    Where the nest's OpenMP directive promised its iterations independent, the
+    promise decides: an array that the nest also only reads through a tuple gets
+    no requirement, which the check could refuse.
 
     Where every reference to the array stands under conditions on the fields
     of the element that the loop is at, as in a loop over points of which

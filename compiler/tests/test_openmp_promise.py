@@ -150,9 +150,10 @@ def test_no_promise_without_the_directive_or_with_a_construct_that_orders_iterat
         ),
         "solid::fill",
     )
-    # No promise is taken. The nest reads the free neighbours through the index
-    # values the cells give, which the call checks: no read may name a cell
-    # that another iteration writes.
+    # No promise is taken.
+    # The nest reads the free neighbours through the index values the cells
+    # give, which the call checks: no read may name a cell that another
+    # iteration writes.
     assert result["selection"]["entries"] == 1
     assert list_reasons(result) == []
     (plan,) = read_plans(result)
