@@ -91,6 +91,7 @@ def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
         tmp_path / "prepared",
         fortran=require_fortran(),
     )
+
     # The original nest, which runs only where the nest that reads the copies
     # does not compile, is no rejected nest.
     assert (
@@ -98,6 +99,7 @@ def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
         prepared["selection"]["nests"],
         prepared["selection"]["rejected"],
     ) == (1, 1, [])
+
     # The line is that of the source as the pass reads it.
     assert [
         {
@@ -428,7 +430,7 @@ VECTORS = {
                 "    do j = 1, points(i)%n\n": (
                     "    inner: do j = 1, points(i)%n\n"
                 ),
-                "    end do\n    w(i) = s\n": "    end do inner\n    w(i) = s\n",
+                "    end do\n": "    end do inner\n",
             },
             "the nest has a label or a construct name: inner",
         ),
@@ -498,7 +500,11 @@ def test_a_copy_is_declared_where_its_kind_is_that_of_its_field(
     types = TYPES.replace("real(wp) :: coef", declaration)
     using = (
         WALLS[: WALLS.index("type stencil_point")].replace(
-            "implicit none\n", "use types\nimplicit none\n"
+            "implicit none\n",
+            dedent("""\
+                use types
+                implicit none
+                """),
         )
         + WALLS[WALLS.index("type(point), allocatable") :]
     )
@@ -511,7 +517,10 @@ def test_a_copy_is_declared_where_its_kind_is_that_of_its_field(
     # Where the routine's module gives wp a constant of its own, that copy
     # would be single precision.
     shadowing = using.replace(
-        "use types\nimplicit none\n",
+        dedent("""\
+            use types
+            implicit none
+            """),
         dedent("""\
             use types, only: point, stencil_point
             implicit none
