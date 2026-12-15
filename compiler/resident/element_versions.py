@@ -421,8 +421,7 @@ def write_element_version(
     if find_part(node, "Internal_Subprogram_Part") is not None:
         raise Unchanged(f"{callee.qualified} has routines written inside it")
 
-    arrays = {item.dummy: item.array for item in handed}
-    dummies_pattern = compile_name_pattern(sorted(arrays))
+    # The header, which names the version.
     _routine_first, routine_last = read_line_span(node)
     header = read_heading(node)
     header_first, header_last = read_line_span(header)
@@ -436,9 +435,11 @@ def write_element_version(
     )
     if renamed == header_text:
         raise Unchanged(f"the header of {callee.qualified} is not found")
-    output = [renamed]
 
     # The declarations, with each dummy that takes an index declared as one.
+    arrays = {item.dummy: item.array for item in handed}
+    dummies_pattern = compile_name_pattern(sorted(arrays))
+    output = [renamed]
     covered = header_last
     for statement in list_children(find_part(node, "Specification_Part")):
         span = (
