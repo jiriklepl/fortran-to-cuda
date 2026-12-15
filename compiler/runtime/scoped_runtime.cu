@@ -804,7 +804,7 @@ AccessPreparation prepare_access(Buffer &b, const fort_scope_access *access, boo
 void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepared,
                                bool device, void **devices) {
     const size_t count=prepared.size();
-    const auto downloads=c.stats.download_bytes;
+    const auto downloaded=c.stats.download_bytes;
     try {
         for (auto &item : prepared)
             for (const auto &parts : item.copies) copy_region(c, *item.resource, parts, device);
@@ -813,7 +813,7 @@ void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepa
         // The downloads queued so far write into memory that the caller lends, and no completion follows them:
         // they finish before the failure is reported, as in eviction, so that no later host access overtakes
         // them. A wait that fails reports an execution failure instead, after which nothing replays.
-        if (c.stats.download_bytes!=downloads) wait(c);
+        if (c.stats.download_bytes!=downloaded) wait(c);
         throw;
     }
     if (!device && count) {
