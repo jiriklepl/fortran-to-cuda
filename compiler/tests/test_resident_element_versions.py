@@ -834,6 +834,50 @@ end module
     assert printed == [expected] * 2
 
 
+def test_a_routine_that_names_the_dummy_as_a_keyword_over_lines_gets_no_version(
+    tmp_path,
+):
+    # A version would write the element in place of the keyword.
+    walls = """\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = twice(p &
+            = p) * f(p%xi, p%yj, p%zk)
+end function
+
+pure real(8) function twice(p)
+  type(point), intent(in) :: p
+  twice = 2 * p%dist
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u)
+  end do
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert [record.get("reason") for _source, record in records] == [
+        "walls::weighted names the dummy as a keyword, or assigns it"
+    ]
+
+    printed = _print_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["2.0", "4.0", "6.0"]] * 2
+
+
 # Points that a pointer points at: the first ones, or the second ones.
 POINTED = """\
 module walls

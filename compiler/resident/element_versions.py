@@ -126,8 +126,7 @@ _KEYWORD = re.compile(r"\s*(\w+)\s*=(?!=)")
 # of ``points(i)``.
 _ELEMENT = re.compile(r"\s*(\w+)\s*\(")
 
-# What follows a name that a statement rebinds: ``=>`` of an association or of a
-# pointer assignment, or the ``:`` of a construct named so, ``points: do``.
+# What follows a name that a statement rebinds (see ``_find_rebound_name``).
 _REBINDING = r"\s*(?:=>|:(?!:))"
 
 # The constructs that give no name another meaning.
@@ -666,14 +665,18 @@ def write_element_version(
     if execution is not None:
         start, stop = read_line_span(execution)
         body = lines[start - 1 : stop]
-        keyword_pattern = compile_name_pattern(sorted(arrays), r"\s*=(?!=)")
-        if any(keyword_pattern.search(read_code(line)) for line in body):
+        statements = _read_plain_code(Code(body))
+
+        # A dummy before ``=``, but for ``==`` and ``=>``, is a keyword or is
+        # assigned.
+        keyword_pattern = compile_name_pattern(sorted(arrays), r"\s*=(?![=>])")
+        if keyword_pattern.search(statements):
             raise Unchanged(
                 f"{callee.qualified} names the dummy as a keyword, or assigns it"
             )
 
         names = [*arrays, *arrays.values()]
-        rebound = _find_rebound_name(body, names)
+        rebound = _find_rebound_name(statements, names)
         if rebound is not None:
             raise Unchanged(f"{callee.qualified} rebinds {rebound}")
 
@@ -691,16 +694,16 @@ def write_element_version(
     return rename_in_copy([*output, *rest], node, name)
 
 
-def _find_rebound_name(body: Sequence[str], names: Iterable[str]) -> str | None:
+def _find_rebound_name(statements: str, names: Iterable[str]) -> str | None:
     """
-    Find one of ``names`` that a routine's statements rebind: an association
-    such as ``associate (points => f)``, a pointer assignment such as
-    ``points => spare``, or a construct named so, ``points: do``.
+    Find one of ``names`` that a routine's statements rebind.
 
-    ``body`` are the lines of the statements.
-    Returns None where the statements rebind none of them.
+    A statement rebinds a name in an association such as
+    ``associate (points => f)``, in a pointer assignment such as
+    ``points => spare``, and as the name of a construct, ``points: do``.
+    ``statements`` is their code as one text (see ``_read_plain_code``).
+    Returns None where they rebind none of them.
     """
-    statements = _read_plain_code(Code(body))
     return next(
         (
             name
