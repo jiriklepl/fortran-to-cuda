@@ -14,7 +14,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: post the explanation with `gh issue comment <number> --body "..."`, then `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
 
-This repo is a fork of `jiriklepl/fortran-to-cuda`. Always file into `mntjams/ftc` (the `gh` default repo is pinned to it with `gh repo set-default`); never into the upstream.
+This repo is a fork of `jiriklepl/fortran-to-cuda`. Always operate on issues in `mntjams/ftc`, never upstream. Before the first issue operation in each checkout, run `gh repo set-default mntjams/ftc` and verify with `gh repo view --json nameWithOwner`; this setting is local to the checkout and is not inherited by fresh clones.
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 

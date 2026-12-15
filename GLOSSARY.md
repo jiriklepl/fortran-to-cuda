@@ -26,8 +26,13 @@ apart from a routine `scale` written directly in the module.
 Fortran allows only one such nesting level (e.g. `(flow, outer::scale)`).
 _Avoid_: routine name (the name alone, which two routines can share), routine ID
 
+**Header**:
+The first statement of a **Routine**, which gives its name and its **Dummy arguments**, such as
+`real(8) function f(i) bind(c)`. Fortran calls it the FUNCTION statement or the SUBROUTINE statement.
+_Avoid_: heading, declaration (in Fortran, it gives a variable its type)
+
 **Dummy argument**:
-A name in the header of a **Routine** that stands for what the caller passes, such as `arr` in
+A name in the **Header** of a **Routine** that stands for what the caller passes, such as `arr` in
 `subroutine scale(arr, val, n)`.
 _Avoid_: parameter (in Fortran, a constant), formal argument
 
