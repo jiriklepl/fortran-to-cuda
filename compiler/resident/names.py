@@ -1070,8 +1070,34 @@ class Names:
         one, ``("object", "a")`` for ``object%a``. A component is declared where
         its type, or a type that it extends, is defined.
         """
-        found = self.locate(path[0])
-        for name in path[1:]:
+        return self._locate_components(self.locate(path[0]), path[1:])
+
+    def find_component_of(
+        self, found: Named, components: Sequence[str]
+    ) -> Named | None:
+        """
+        Find what a path of components selects of what ``found`` names: ``x``
+        for what names ``one`` and ``["x"]`` in ``one%x``.
+
+        The components are those of the type that the name's declaration gives,
+        as the scope that declares it sees the type (see ``locate_component``).
+        Returns None where the types do not show the component.
+        """
+        located = self._locate_components(found.located, components)
+        return (
+            None
+            if located is None
+            else Named(located, located.declaration.bounds is not None)
+        )
+
+    def _locate_components(
+        self, found: Located | None, components: Sequence[str]
+    ) -> Located | None:
+        """
+        Locate what a path of components selects of the variable that
+        ``found`` locates, as ``locate_component`` does.
+        """
+        for name in components:
             typed = (
                 _DERIVED.fullmatch(normalize(found.declaration.dtype))
                 if found is not None

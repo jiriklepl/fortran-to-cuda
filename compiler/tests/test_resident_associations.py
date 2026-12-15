@@ -1087,6 +1087,75 @@ def test_a_use_of_an_intrinsic_module_hides_no_array(module):
     assert [record["names"] for record in records] == [["p"]]
 
 
+BOUND_X = """module bound
+  implicit none
+  type counted
+    integer :: k = 0
+  contains
+    procedure :: x => count_x
+  end type
+  type(counted) :: one
+contains
+  integer function count_x(self, i)
+    class(counted), intent(in) :: self
+    integer, intent(in) :: i
+    count_x = i
+  end function
+end module
+"""
+
+
+# The routine's USE statement brings a ``one`` whose ``x`` is a function bound
+# to its type, which hides the module's ``one``, whose ``x`` is an array.
+@pytest.mark.parametrize(
+    ("loop", "selector"),
+    [
+        (
+            """    do i = 1, 2
+      associate (p => one%x(i))
+        a(i) = p + p
+      end associate
+    end do
+""",
+            "one % x(i)",
+        ),
+        (
+            """    associate (o => one)
+    do i = 1, 2
+      associate (p => o%x(i))
+        a(i) = p + p
+      end associate
+    end do
+    end associate
+""",
+            "o % x(i)",
+        ),
+    ],
+)
+def test_a_component_is_looked_up_in_the_type_of_the_innermost_declaration(
+    loop, selector
+):
+    text = f"""module m
+  use holders
+  implicit none
+  type(holder) :: one
+contains
+  subroutine step(a)
+    use bound, only: one
+    integer, intent(inout) :: a(2)
+    integer :: i
+{loop}  end subroutine
+end module
+"""
+    written, records = expand_associations(
+        text, ["m::step"], [HOLDERS, BOUND_X]
+    )
+    assert written == text
+    assert [record["reason"] for record in records] == [
+        f"the selector of p may call a function: {selector}"
+    ]
+
+
 def test_a_function_named_like_an_intrinsic_one_is_called_by_its_name():
     # MAX is the intrinsic function, which gives the same value at each use.
     # The parser writes the name of an intrinsic function in upper case.

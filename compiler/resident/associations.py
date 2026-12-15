@@ -628,15 +628,9 @@ class _Scopes:
                 and self.is_array([*found.selected, *path[1:]], found.construct)
             )
 
-        if found is None or len(path) == 1:
-            return found is not None and found.is_array
-
-        located = (
-            self.names.locate_component(path)
-            if found.located is not None
-            else None
-        )
-        return located is not None and located.declaration.bounds is not None
+        if found is not None and len(path) > 1:
+            found = self.names.find_component_of(found, path[1:])
+        return found is not None and found.is_array
 
     def find(self, name: str, construct: Base) -> _Associated | Named | None:
         """
