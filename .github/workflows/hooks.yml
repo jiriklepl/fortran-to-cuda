@@ -1,0 +1,66 @@
+# Runs what the two git hooks check (scripts/pre-commit and scripts/pre-push), by
+# running the hooks themselves, on GitHub's side.
+#
+# The versions are pinned so that a run can be repeated: the runner image, Python,
+# pip, the actions (by commit) and the packages (pyproject.toml pins each).
+# There is no GPU and no nvcc on the runner, so the tests marked `cuda` skip.
+name: Hooks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hooks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pre-commit:
+    name: pre-commit (ruff)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.11"
+      - name: Make the virtual environment that the hooks use
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install "pip==26.3"
+          .venv/bin/python -m pip install --group dev
+      - name: Run the pre-commit hook
+        run: scripts/pre-commit
+
+  pre-push:
+    name: pre-push (tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.11"
+      - name: Make the virtual environment that the hooks use
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install "pip==26.3"
+          .venv/bin/python -m pip install --group dev
+      - name: Install the compilers that the tests use
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes gfortran-14 g++-14
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -s "$(command -v gfortran-14)" "$RUNNER_TEMP/bin/gfortran"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Run the pre-push hook
+        run: |
+          # Git hands the hook one line per pushed ref: here the checked-out commit.
+          commit=$(git rev-parse HEAD)
+          echo "refs/heads/ci $commit refs/heads/ci 0000000000000000000000000000000000000000" |
+            scripts/pre-push
