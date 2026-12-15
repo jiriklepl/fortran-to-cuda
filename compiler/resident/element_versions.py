@@ -45,6 +45,9 @@ the one the call names:
 - the array is a variable of a module that the routine sees, by any name;
 - no construct of the routine gives the array's name, or the dummy's, a
   meaning of its own.
+
+A routine whose header gives it a C name, ``bind(c, name='weighted_c')``, gets
+no version: the two would share the name.
 """
 
 from __future__ import annotations
@@ -94,6 +97,10 @@ from compiler.resident.procedures import (
 _NOT_READ_ONLY = re.compile(
     r"\b(pointer|allocatable|optional|target|value|volatile|asynchronous|save)\b"
 )
+
+# The C name that the header of a routine may give it: ``bind(c, name=`` of
+# ``bind(c, name='weighted_c')``.
+_C_NAME = re.compile(r"(?i)\bbind\s*\(\s*c\s*,\s*name\s*=")
 
 # The keyword that an actual argument may begin with: ``p=`` of ``p=q``.
 _KEYWORD = re.compile(r"\s*(\w+)\s*=(?!=)")
@@ -424,8 +431,8 @@ def write_element_version(
     of each element in ``handed`` in place of the element.
 
     ``lines`` are the lines of the routine's source.
-    Raises ``Unchanged`` where the version would not read what the routine reads
-    (see the module's description).
+    Raises ``Unchanged`` where the version would not read what the routine
+    reads, or would share its C name (see the module's description).
     """
     node = callee.node
     if find_part(node, "Internal_Subprogram_Part") is not None:
@@ -437,6 +444,14 @@ def write_element_version(
     header_first, header_last = read_line_span(header)
     original = read_routine_name(node)
     header_text = "".join(lines[header_first - 1 : header_last])
+    if _C_NAME.search(
+        Code(lines[header_first - 1 : header_last]).masked.replace("&", " ")
+    ):
+        raise Unchanged(
+            f"the header of {callee.qualified} gives it a C name that a "
+            "version would share"
+        )
+
     renamed = re.sub(
         r"(?is)(\b(?:subroutine|function)\s+)" + re.escape(original) + r"\b",
         lambda found: found.group(1) + name,

@@ -502,6 +502,47 @@ def test_a_call_whose_element_no_version_can_take_stays(
     assert prepared["selection"]["entries"] == 0
 
 
+def test_a_routine_with_a_c_name_gets_no_version(tmp_path):
+    # A version would have the same C name.
+    walls = """\
+module walls
+use iso_c_binding, only: c_double, c_int
+implicit none
+type, bind(c) :: point
+  integer(c_int) :: xi, yj, zk
+  real(c_double) :: dist
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+function weighted(p, f) result(r) bind(c, name='weighted_c')
+  type(point), intent(in) :: p
+  real(c_double), intent(in) :: f
+  real(c_double) :: r
+  r = p%dist * f
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u(1, 1, 1))
+  end do
+end subroutine
+end module
+"""
+    _prepared, records = _prepare(
+        tmp_path, {"walls.f90": walls}, "walls::sample"
+    )
+    assert [record["reason"] for record in records] == [
+        "the header of walls::weighted gives it a C name that a version "
+        "would share"
+    ]
+    assert (
+        "weighted_fort_"
+        not in (tmp_path / "prepared/sources/walls.f90").read_text()
+    )
+
+
 # A caller of the points' routine that has a routine of the same name.
 OWN_WEIGHTED = """\
 module user
