@@ -974,15 +974,14 @@ end program
     [
         # The statement hands the routine an object that is no element as well.
         (
-            "    w(i) = weighted(points(i), u) + weighted(q, u)\n",
+            "    w(i) = weighted(points(i), u) + weighted(q, u)",
             "a call of weighted hands p another argument",
         ),
         # The name of the routine goes on over lines.
         (
             """\
     w(i) = weigh&
-      &ted(points(i), u)
-""",
+      &ted(points(i), u)""",
             "a call of weighted is not found in the text of its statement",
         ),
     ],
@@ -1001,7 +1000,7 @@ subroutine sample()
   type(point) :: q
   q = points(1)
   do i = 1, size(points)
-{statement}\
+{statement}
   end do
 end subroutine
 end module
