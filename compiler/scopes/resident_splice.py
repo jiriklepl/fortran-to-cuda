@@ -48,6 +48,11 @@ _DISTINCT = GENERATED + "distinct"
 # The state in which the answer of ``_DISTINCT`` was found.
 _CHECKED = GENERATED + "checked"
 
+# Whether a mask could not be had, and the status of its allocation: the check
+# was not made, and the call runs on the host.
+_UNCHECKED = GENERATED + "unchecked"
+_MASK_STATUS = GENERATED + "mask_status"
+
 # The names of what a block declares for one dummy argument of the entry or
 # for one checked array, before the argument's name or the array's number.
 # This one is the handle of an array.
@@ -149,14 +154,40 @@ def _write_mask_allocation(seen: str, requirement: Mapping[str, Any]) -> str:
     """
     Write the ALLOCATE statement of a check's mask, with the bounds of the
     requirement's array, such as
-    ``allocate(fort_seen_1(lbound(q,1):ubound(q,1)))``.
+    ``allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=fort_mask_status)``.
     """
     array = requirement["array"]
     bounds = ",".join(
         f"lbound({array},{axis}):ubound({array},{axis})"
         for axis in range(1, len(requirement["indices"]) + 1)
     )
-    return f"allocate({seen}({bounds}))"
+    return f"allocate({seen}({bounds}), stat={_MASK_STATUS})"
+
+
+def _write_with_mask(
+    seen: str, requirement: Mapping[str, Any], lines: Sequence[str]
+) -> list[str]:
+    """
+    Write a check's ``lines`` for where its mask can be allocated.
+
+    Where it cannot, the ``unchecked`` flag says so instead, and the call runs
+    the original statements on the host:
+
+        allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=fort_mask_status)
+        if (fort_mask_status /= 0) then
+          fort_unchecked = .true.
+        else
+          <lines>
+        endif
+    """
+    return [
+        _write_mask_allocation(seen, requirement),
+        f"if ({_MASK_STATUS} /= 0) then",
+        f"  {_UNCHECKED} = .true.",
+        "else",
+        *("  " + line for line in lines),
+        "endif",
+    ]
 
 
 def _write_mask_element(seen: str, requirement: Mapping[str, Any]) -> str:
@@ -217,10 +248,12 @@ def _write_distinct_check(
     them name, in any nests, is found too. ``number`` tells the mask of this
     array from the masks of the others.
 
-    For the array ``q`` that a nest writes as ``q(cell(i))`` in the loop
-    ``DO i = 1, n``:
+    The mask has an element for each of the array's, and ``_write_with_mask``
+    guards its allocation.
 
-        allocate(fort_seen_1(lbound(q,1):ubound(q,1)))
+    For the array ``q`` that a nest writes as ``q(cell(i))`` in the loop
+    ``DO i = 1, n``, inside that guard:
+
         fort_seen_1 = .false.
         DO i = 1, n
         if (any([cell(i)] < lbound(q)) .or. any([cell(i)] > ubound(q))) then
@@ -234,7 +267,7 @@ def _write_distinct_check(
         deallocate(fort_seen_1)
     """
     seen = f"{_SEEN}{number}"
-    lines = [_write_mask_allocation(seen, requirements[0]), f"{seen} = .false."]
+    lines = [f"{seen} = .false."]
     for requirement in requirements:
         element = _write_mask_element(seen, requirement)
         lines += _write_tuple_check(
@@ -247,7 +280,7 @@ def _write_distinct_check(
                   {element} = .true.""").split("\n"),
         )
     lines.append(f"deallocate({seen})")
-    return lines
+    return _write_with_mask(seen, requirements[0], lines)
 
 
 class _SplitRequirements(NamedTuple):
@@ -292,10 +325,10 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     clears ``distinct``.
     A read in loops that no write stands in may meet no write at all.
     ``split`` has at least one read.
+    ``_write_with_mask`` guards the allocation of the mask.
 
-    For ``q(cell(i)) = q(left(i))`` in ``DO i = 1, n``:
+    For ``q(cell(i)) = q(left(i))`` in ``DO i = 1, n``, inside that guard:
 
-        allocate(fort_seen_1(lbound(q,1):ubound(q,1)))
         fort_seen_1 = 0
         fort_count = 0
         fort_starts_1(1) = fort_count
@@ -323,11 +356,7 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     """
     seen, starts = f"{_SEEN}{number}", f"{_STARTS}{number}"
     counting = [f"{_COUNT} = {_COUNT} + 1"]
-    lines = [
-        _write_mask_allocation(seen, split.reads[0]),
-        f"{seen} = 0",
-        f"{_COUNT} = 0",
-    ]
+    lines = [f"{seen} = 0", f"{_COUNT} = 0"]
 
     places: dict[tuple[str, ...], int] = {}
     for place, (loops, writes) in enumerate(split.writes.items(), 1):
@@ -361,7 +390,7 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
                   {_DISTINCT} = .false.""").split("\n"),
         )
     lines.append(f"deallocate({seen})")
-    return lines
+    return _write_with_mask(seen, split.reads[0], lines)
 
 
 class _StandIns(NamedTuple):
@@ -901,6 +930,8 @@ def _write_distinct_block(
             f"      integer :: {_STARTS}{number}({len(split.writes)})"
             for number, split in numbered.items()
         ),
+        f"      logical :: {_UNCHECKED}",
+        f"      integer :: {_MASK_STATUS}",
     ]
     since = (
         "resident%changed([" + ", ".join(indices) + "])"
@@ -923,7 +954,10 @@ def _write_distinct_block(
         code.append(
             "          call resident%observe([" + ", ".join(indices) + "])"
         )
-    code.append(f"          {_DISTINCT} = .true.")
+    code += [
+        f"          {_DISTINCT} = .true.",
+        f"          {_UNCHECKED} = .false.",
+    ]
     for number, group in enumerate(checked_arrays.values(), 1):
         lines = (
             _write_numbered_check(numbered[number], number)
@@ -932,8 +966,13 @@ def _write_distinct_block(
         )
         code += ["          " + line for line in lines]
 
+    # A check that was not made is no answer: the next call makes it again.
     code.append(f"""\
-          {_CHECKED} = [{check_key}]
+          if ({_UNCHECKED}) then
+            {_DISTINCT} = .false.
+          else
+            {_CHECKED} = [{check_key}]
+          endif
         endif
         {_RESIDENT} = {_DISTINCT}
       endif""")

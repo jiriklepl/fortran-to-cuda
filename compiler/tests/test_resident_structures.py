@@ -3,6 +3,7 @@ Fields of arrays of derived type as entry resources, and writes through index
 values.
 """
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,10 @@ from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
 )
-from compiler.scopes.resident_splice import write_entry_call_block
+from compiler.scopes.resident_splice import (
+    _write_distinct_block,
+    write_entry_call_block,
+)
 from compiler.tests.resident_application_support import require_fortran
 
 SOURCE = """module walls
@@ -718,7 +722,7 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
         check.index("DO m = 1, SIZE(points)")
         < check.index("if (((points(m) % component == 1))) then")
         < check.index("else if (fort_seen_1(points(m) % i)) then")
-        < check.index("endif\n          endif")
+        < check.index("endif\n            endif")
         < check.index("END DO")
     )
 
@@ -729,3 +733,81 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
         if item["procedure"] == "stresses::any_kind"
     )
     assert ["where" in item for item in plain["injective"]] == [False]
+
+
+# A host program around the check of one array that a nest writes through
+# index values, with the domain's stamps standing in.
+MASKED = """\
+program masked
+use iso_c_binding
+implicit none
+type :: stand_in
+  integer(c_int64_t) :: generation = 1, stamp = 1
+end type
+type(stand_in) :: resident
+real(c_double), target :: one(1)
+real(c_double), pointer :: q(:,:,:)
+integer :: cx(2) = [1, 2], cy(2) = 1, cz(2) = 1
+integer :: i, n = 2
+character(8) :: size_of_q
+logical :: fort_resident
+{declarations}
+call get_command_argument(1, size_of_q)
+! Only the bounds of q are read: its shape is all that it needs.
+if (size_of_q == 'huge') then
+  call c_f_pointer(c_loc(one), q, [2**20, 2**20, 2**10])
+else
+  call c_f_pointer(c_loc(one), q, [4, 1, 1])
+endif
+fort_resident = .true.
+{code}
+print '(l1,1x,i0)', fort_resident, fort_checked(1)
+end program
+"""
+
+
+# A nest that also reads ``q`` through its own tuples gets a mask of numbers
+# in place of the logical one.
+@pytest.mark.parametrize("read_too", [False, True], ids=["logical", "numbered"])
+def test_a_mask_that_cannot_be_had_leaves_the_call_on_the_host(
+    tmp_path, read_too
+):
+    fortran = require_fortran()
+    write = {
+        "resource": "m::q",
+        "array": "q",
+        "indices": ["cx(i)", "cy(i)", "cz(i)"],
+        "loops": ["DO i = 1, n"],
+        "index_resources": [],
+        "values": ["n"],
+    }
+    checks = [write, *([{**write, "read_only": True}] if read_too else [])]
+    block = _write_distinct_block(checks, {})
+    assert (
+        "integer, allocatable :: fort_seen_1" in block.declarations[2]
+    ) is read_too
+    source = tmp_path / "masked.f90"
+    source.write_text(
+        MASKED.format(
+            declarations="\n".join(block.declarations),
+            code="\n".join(block.code),
+        )
+    )
+    program = tmp_path / "masked"
+    subprocess.run(
+        [fortran, "-ffree-line-length-none", str(source), "-o", str(program)],
+        check=True,
+    )
+
+    # The two tuples name two elements: checked, and kept.
+    small = subprocess.run(
+        [str(program), "small"], capture_output=True, text=True, check=True
+    )
+    assert small.stdout.split() == ["T", "1"]
+
+    # A mask of 2**50 elements cannot be had: the call runs on the host, and
+    # the next call checks again.
+    huge = subprocess.run(
+        [str(program), "huge"], capture_output=True, text=True, check=True
+    )
+    assert huge.stdout.split() == ["F", "-1"]
