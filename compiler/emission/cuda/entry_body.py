@@ -302,13 +302,13 @@ class EntryBody:
         only where every loop before it has an iteration, as the source does.
         They also count the region's points, as ``fort_internal_total``.
         """
-        axes = {
+        suffixes = {
             loop.iterator: str(axis) for axis, loop in enumerate(region.loops)
         }
         result: list[str] = []
         evaluated: list[str] = []
         for position, loop in enumerate(region.list_loops_in_source_order()):
-            suffix = axes.get(loop.iterator, f"_outer{position}")
+            suffix = suffixes.get(loop.iterator, f"_outer{position}")
             active = " && ".join(f"{name_extent(s)} > 0" for s in evaluated)
             reads = self.write_prefetch(
                 _collect_expression_reads(loop.list_header_expressions())
