@@ -1199,10 +1199,7 @@ class _SelectedProcedure(_ProcedureScan):
                 ),
             }
             for requirement in list_indirect_writes(
-                self.analysis,
-                self.routine,
-                loops,
-                extract.public["written_resources"],
+                self.analysis, self.routine, loops
             )
         ]
         return {

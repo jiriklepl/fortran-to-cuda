@@ -32,12 +32,12 @@ end module
 """
 
 
-def prepare_source(tmp_path, source, routine):
-    """Prepare a source with ``routine`` selected, in ``tmp_path``."""
+def prepare_source(tmp_path, source, *routines):
+    """Prepare a source with ``routines`` selected, in ``tmp_path``."""
     path = tmp_path / "work.f90"
     path.write_text(source)
     return prepare(
-        ResidentProject((path,), Selection((routine,))),
+        ResidentProject((path,), Selection(routines)),
         tmp_path / "prepared",
         fortran=require_fortran(),
     )
@@ -416,29 +416,70 @@ def test_a_nest_that_changes_what_its_check_reads_stays_on_the_host(
 
 
 # The first nest moves each read 3 cells on, and the second reads.
-CHANGED_BEFORE = CHANGING.format(
-    body="""\
+CHANGED_BEFORE = """module walls
+implicit none
+type point
+  integer :: xi, left, flag
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:), w(:)
+contains
+subroutine fill()
+  integer :: i
+  do i = 1, size(points)
     points(i)%left = points(i)%left + 3
   end do
   do i = 1, size(points)
     v(points(i)%xi) = v(points(i)%left) + 1.0d0
+  end do
+end subroutine
+end module
 """
+
+# The same with the first nest in a routine of its own.
+CHANGED_ELSEWHERE = """module walls
+implicit none
+type point
+  integer :: xi, left, flag
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:), w(:)
+contains
+subroutine shift()
+  integer :: i
+  do i = 1, size(points)
+    points(i)%left = points(i)%left + 3
+  end do
+end subroutine
+subroutine fill()
+  integer :: i
+  do i = 1, size(points)
+    v(points(i)%xi) = v(points(i)%left) + 1.0d0
+  end do
+end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    ("source", "routines"),
+    [
+        (CHANGED_BEFORE, ("walls::fill",)),
+        (CHANGED_ELSEWHERE, ("walls::shift", "walls::fill")),
+    ],
+    ids=["in the routine", "in another routine"],
 )
-
-
-def test_a_nest_that_changes_the_next_ones_index_values_is_an_entry_apart(
-    tmp_path,
+def test_a_nest_that_moves_the_reads_of_another_keeps_it_on_the_host(
+    tmp_path, source, routines
 ):
-    # In one entry, the check would see the values from before both nests: each
-    # nest is an entry, and the reads are checked after the first one ran.
-    prepare_source(tmp_path, CHANGED_BEFORE, "walls::fill")
+    # The check keeps its answer while host code leaves the index values alone,
+    # so it would miss a nest that moves them on the device.
+    prepared = prepare_source(tmp_path, source, *routines)
     assert [
-        [
-            (requirement["indices"], requirement.get("read_only", False))
-            for requirement in entry["region"]["injective"]
-        ]
-        for entry in read_entries(tmp_path)
-    ] == [[], [(["points(i) % xi"], False), (["points(i) % left"], True)]]
+        entry["region"]["injective"] for entry in read_entries(tmp_path)
+    ] == [[]]
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
 
 
 # Each point loops over cells from its own, as many as its flag says.

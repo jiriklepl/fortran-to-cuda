@@ -21,7 +21,7 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.scopes.regions import read_promise
-from compiler.scopes.resident_records import IndexRequirement
+from compiler.scopes.resident_records import EntryRegion, IndexRequirement
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     collect_other_names,
@@ -71,10 +71,7 @@ class _IndexedTuple(NamedTuple):
 
 
 def list_indirect_writes(
-    analysis: SourceEffects,
-    routine: Routine,
-    loops: Sequence[Base],
-    written: Collection[str],
+    analysis: SourceEffects, routine: Routine, loops: Sequence[Base]
 ) -> list[IndexRequirement]:
     """
     List what a caller must check before it runs nests that write arrays through
@@ -96,9 +93,9 @@ def list_indirect_writes(
     An array that would need requirements of reads is refused where the check
     cannot answer for all of them: where a nest reads it through index values
     without writing it, which gives no requirement, or where the nests change a
-    value that the check reads before them, an index array or field, a field of
-    a ``where``, or a scalar of the DO statements or the subscripts.
-    ``written`` are the resources of the arrays and fields that the nests write.
+    scalar of the DO statements or the subscripts.
+    Where an **Entry** changes an array or field that such a check reads, the
+    caller refuses the array too (see ``refuse_stale_read_checks``).
     An array gets requirements only when every nest that writes it is checkable:
     each of its subscript tuples goes through index values, with no scalar the
     nest itself computes, and the nest assigns each tuple that it passes to a
@@ -348,11 +345,6 @@ def list_indirect_writes(
             root in unchecked
             or root in stale
             or any(
-                resource in written
-                for requirement in requirements
-                for resource in requirement["index_resources"]
-            )
-            or any(
                 name.lower() in around
                 for requirement in requirements
                 for name in requirement["values"]
@@ -365,6 +357,43 @@ def list_indirect_writes(
         if root not in refused
         for requirement in requirements
     ]
+
+
+def refuse_stale_read_checks(
+    regions: Iterable[EntryRegion], written: Collection[str]
+) -> None:
+    """
+    Refuse the requirements of the arrays that entries also read through index
+    values, where their check may keep an answer that no longer holds.
+
+    The check keeps its answer while host code leaves the arrays and fields
+    that it reads alone, and a write of an **Entry** on the device moves
+    nothing that it sees.
+    So an entry keeps the requirements of such an array only where no entry
+    writes what its check reads.
+    ``written`` are the resources that the entries write.
+    """
+    for region in regions:
+        requirements = region["injective"]
+        with_reads = {
+            requirement["resource"]
+            for requirement in requirements
+            if requirement.get("read_only")
+        }
+        refused = {
+            requirement["resource"]
+            for requirement in requirements
+            if requirement["resource"] in with_reads
+            and any(
+                resource in written
+                for resource in requirement["index_resources"]
+            )
+        }
+        region["injective"] = [
+            requirement
+            for requirement in requirements
+            if requirement["resource"] not in refused
+        ]
 
 
 def _list_reach_conditions(

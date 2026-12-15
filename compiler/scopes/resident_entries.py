@@ -46,6 +46,7 @@ from compiler.scopes.resident_followed import (
     find_reached_selection,
     find_stay_spans,
 )
+from compiler.scopes.resident_index_writes import refuse_stale_read_checks
 from compiler.scopes.resident_records import RetriedExport, Temporary
 from compiler.scopes.resident_temporaries import _list_temporaries
 
@@ -366,6 +367,16 @@ def export_resident_entries(
             analysis, analysis.routines[procedure], procedure
         )
 
+    # What the entries write, which no check of reads may read.
+    written = {
+        resource
+        for export in exports
+        for region in export.entries
+        for resource in region["written_resources"]
+    }
+    for export in exports:
+        refuse_stale_read_checks(export.entries, written)
+
     exports += [
         export_followed(setting, procedure)
         for procedure in followed
@@ -397,6 +408,7 @@ def export_resident_entries(
         entry of its own.
         """
         export = export_split(setting, procedure, {(first, last)})
+        refuse_stale_read_checks(export.entries, written)
         return {
             "source_inputs": analysis.sources,
             "entries": export.entries,

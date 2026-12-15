@@ -15,6 +15,7 @@ from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.test_resident_index_reads import (
+    CHANGED_BEFORE,
     CHANGES,
     CHANGING,
     FILL,
@@ -117,6 +118,30 @@ call fill()
 !$fort leave
 print '(a, f24.1)', 'sum of v: ', sum(v)
 print '(a, f24.1)', 'sum of w: ', sum(w)
+!$fort close
+end program
+"""
+
+
+# Point i writes cell 10i + 100.
+# Each call first moves every read 3 cells on: in the first call to 10i + 87,
+# which no point writes, and in the second to 10i + 90, the cell of point i - 1.
+TWICE = """program twice
+use walls
+implicit none
+integer :: i, n
+n = 1000000
+allocate(points(n), v(10 * n + 200), w(n))
+do i = 1, n
+  points(i) = point(10 * i + 100, 10 * i + 84, 0)
+end do
+v = [(dble(i), i = 1, 10 * n + 200)]
+w = 0
+!$fort enter
+call fill()
+call fill()
+!$fort leave
+print '(a, f24.1)', 'sum of v: ', sum(v)
 !$fort close
 end program
 """
@@ -244,3 +269,17 @@ def test_a_nest_that_changes_what_its_check_reads_keeps_the_native_values(
     # write of point 1: the nest runs on the host.
     launches = list_launches(device.trace)
     assert not launches, "\n".join(device.trace[-40:])
+
+
+def test_a_nest_whose_reads_another_moves_keeps_the_native_values(tmp_path):
+    device, native = build_and_run(
+        tmp_path, CHANGED_BEFORE, TWICE, "walls::fill"
+    )
+    assert device.output == native.output
+
+    # A check kept from the first call would pass the second, whose reads race
+    # the writes of other points.
+    # The nest that moves the reads runs on the device, the one that reads on
+    # the host.
+    launches = list_launches(device.trace)
+    assert len(launches) == 2, "\n".join(device.trace[-40:])
