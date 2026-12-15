@@ -135,6 +135,40 @@ CALLED = dedent("""\
     end function
     """)
 
+# A type whose sum with a number and whose assignment to one are routines of the
+# module, which a nest calls without naming them.
+VECTORS = {
+    "real(8), allocatable :: u(:), w(:)\n": dedent("""\
+        real(8), allocatable :: u(:), w(:)
+        type vec
+          real(8) :: x = 0
+        end type
+        type(vec) :: v
+        interface operator(+)
+          module procedure add
+        end interface
+        interface assignment(=)
+          module procedure set
+        end interface
+        """),
+    "end module": dedent("""\
+        real(8) function add(a, b)
+          type(vec), intent(in) :: a
+          real(8), intent(in) :: b
+          add = a%x + b
+        end function
+        subroutine set(r, a)
+          real(8), intent(out) :: r
+          type(vec), intent(in) :: a
+          r = a%x
+        end subroutine
+        pure type(vec) function make(x)
+          real(8), intent(in) :: x
+          make%x = x
+        end function
+        end module"""),
+}
+
 
 @pytest.mark.parametrize(
     ("edits", "reason"),
@@ -236,6 +270,20 @@ CALLED = dedent("""\
                 "w(i) = s": "w(i) = .twice. s",
             },
             "the nest calls a function through an operator: .TWICE. s",
+        ),
+        # So may an intrinsic operator or an assignment, for an object or a
+        # function result of derived type.
+        (
+            {**VECTORS, "w(i) = s": "w(i) = v + s"},
+            "the nest uses an object of derived type: v",
+        ),
+        (
+            {**VECTORS, "w(i) = s": "s = v"},
+            "the nest uses an object of derived type: v",
+        ),
+        (
+            {**VECTORS, "w(i) = s": "w(i) = make(s) + s"},
+            "the nest calls a function whose result is of derived type: make",
         ),
         # The list is named for its size.
         (

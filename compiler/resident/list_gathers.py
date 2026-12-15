@@ -51,7 +51,9 @@ That is exact where the nest only reads the lists while it runs:
   or that may be an element of a list under another name;
 - it allocates, frees and points nothing, and does no input or output;
 - it calls no subroutine, and no function but one of its source that says it
-  is PURE;
+  is PURE and whose result is not of derived type;
+- it uses an object of derived type only to read its fields or to ask its
+  bounds, since an operator or an assignment may call a routine for one;
 - it names a list only to read a field of one of its elements on one line,
   ``points(i)%ip(j)%coef``.
 
@@ -84,8 +86,10 @@ from compiler.frontend.syntax import (
     read_assignment_target,
     read_designator,
     read_reference_name,
+    read_result_name,
     walk_ancestors,
 )
+from compiler.ir.intrinsics import ARRAY_INQUIRIES
 from compiler.resident.editing import (
     Code,
     Edit,
@@ -107,7 +111,10 @@ from compiler.resident.procedures import (
     list_names_in,
     list_procedures,
     normalize,
+    read_declarations,
+    read_heading,
     read_line_span,
+    read_routine_prefix,
 )
 from compiler.resident.storage import write_allocation_lines
 
@@ -225,6 +232,14 @@ _GATHERED_TYPE_SPEC = re.compile(r"(?i)(real|integer|double\s*precision)\b")
 
 # The words of a type spec that are no names.
 _TYPE_WORDS = frozenset({"real", "integer", "double", "precision", "kind"})
+
+# The type spec of a derived type, as a declaration or a function's header
+# writes it.
+_DERIVED_TYPE_SPEC = re.compile(r"(?i)\b(?:type|class)\s*\(")
+
+# The references that a name is a part of without naming an object of its own,
+# such as ``points`` in ``points(i)%n`` and ``f`` in ``f(x)``.
+_REFERENCES = frozenset({"Data_Ref", "Part_Ref"})
 
 # The expressions of an operator that the source defines: a function that the
 # nest calls.
@@ -511,6 +526,11 @@ def _check_only_reads(
                 f"the nest names what the sources do not declare: {item}"
             )
 
+        # An operator or an assignment may call a routine for an object of
+        # derived type, and the end of such a value its final routine.
+        if _names_derived_object(item, names):
+            raise Unchanged(f"the nest uses an object of derived type: {item}")
+
         if kind in {"Function_Reference", "Structure_Constructor"} or (
             kind == "Part_Ref"
             and kind_of(item.parent) != "Data_Ref"
@@ -521,6 +541,12 @@ def _check_only_reads(
                 raise Unchanged(
                     "the nest calls a function that may change what the "
                     "lists hold: " + str(read_designator(item))
+                )
+
+            if _returns_derived(called.node):
+                raise Unchanged(
+                    "the nest calls a function whose result is of derived "
+                    f"type: {read_designator(item)}"
                 )
 
         # A list is named only to read a field of one of its elements.
@@ -555,7 +581,7 @@ def _check_assigned(
     nest reads, ``reads``.
 
     It assigns neither the array of the lists nor what the sources do not
-    declare, nor a value of derived type, which may call a routine.
+    declare.
     And no object that it names on the way to the target may be an element of a
     list under another name, such as ``last`` in ``last(1)%coef`` after
     ``last => points(4)%ip``.
@@ -574,12 +600,6 @@ def _check_assigned(
     if path[0] in {read.lists.array for read in reads.values()}:
         raise Unchanged(f"the nest assigns the array of the lists: {path[0]}")
 
-    if normalize(declared.dtype).startswith(("type(", "class(")):
-        raise Unchanged(
-            "the nest assigns a value of derived type, which may call a "
-            f"routine: {target}"
-        )
-
     # Each object on the way to the target, from the variable on.
     for end in range(1, len(path) + 1):
         for read in reads.values():
@@ -594,6 +614,64 @@ def _check_assigned(
                 raise Unchanged(
                     f"the nest may write the lists through another name: {target}"
                 )
+
+
+def _names_derived_object(item: Base, names: Names) -> bool:
+    """
+    Tell whether a node names an object of derived type as a whole, other than
+    for an inquiry about its bounds.
+
+    ``v`` in ``v + s`` does; ``points(i)`` in ``points(i)%n`` does not, nor
+    does ``points`` in ``size(points)``.
+    """
+    kind = kind_of(item)
+    if kind == "Data_Ref":
+        declaration = _find_designated(names, item)
+    elif kind == "Part_Ref" and kind_of(item.parent) != "Data_Ref":
+        declaration = names.find(read_reference_name(item))
+    elif kind == "Name" and kind_of(item.parent) not in _REFERENCES:
+        declaration = names.find(str(item))
+    else:
+        return False
+
+    return (
+        declaration is not None
+        and _is_derived(declaration)
+        and not _is_inquired(item)
+    )
+
+
+def _is_inquired(item: Base) -> bool:
+    """
+    Tell whether an object is an argument of an inquiry about bounds:
+    ``points`` in ``size(points)`` or in ``ubound(points, 1)``.
+    """
+    holder = item.parent
+    while kind_of(holder) in {"Actual_Arg_Spec", "Actual_Arg_Spec_List"}:
+        holder = holder.parent
+    return (
+        kind_of(holder) == "Intrinsic_Function_Reference"
+        and read_reference_name(holder) in ARRAY_INQUIRIES
+    )
+
+
+def _returns_derived(function: Base) -> bool:
+    """
+    Tell whether a function's result is of derived type, as its header or the
+    declaration of its result says.
+    """
+    if _DERIVED_TYPE_SPEC.search(read_routine_prefix(function)):
+        return True
+
+    declaration = read_declarations(function).get(
+        read_result_name(read_heading(function))
+    )
+    return declaration is not None and _is_derived(declaration)
+
+
+def _is_derived(declaration: Declaration) -> bool:
+    """Tell whether a declaration declares an object of derived type."""
+    return _DERIVED_TYPE_SPEC.match(normalize(declaration.dtype)) is not None
 
 
 def _name_copies(routine: str, reads: Collection[_Read]) -> _Gathering:
