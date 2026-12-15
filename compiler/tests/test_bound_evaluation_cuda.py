@@ -23,7 +23,7 @@ from compiler.offload.config import OffloadConfig
 # In each nest the loop over `i` cannot run in parallel and the one over `j`
 # can: the region runs `j` in parallel and `i` inside each of its iterations.
 # The source evaluates `4/n` only where the loop over `i` has an iteration.
-# At level 1 the two nests of `twice` are fused.
+# `twice` has two such nests of one domain, which fusion at level 1 could join.
 SOURCE = dedent("""\
     module bounds
     implicit none
@@ -109,6 +109,7 @@ DRIVER = dedent("""\
 
 
 def _run(command: list[str], directory: Path) -> None:
+    """Run a command in the directory, and check that it succeeds."""
     result = subprocess.run(
         command,
         cwd=directory,
