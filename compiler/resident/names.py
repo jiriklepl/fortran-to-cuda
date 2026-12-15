@@ -514,6 +514,24 @@ class Modules:
         found = self.find_within(module, name, lambda offer: offer.variables)
         return None if found is None else Located(found.module, found.value)
 
+    def find_variable_within(self, module: str, name: str) -> Entity | None:
+        """
+        Find the variable of a module that ``name`` means in ``module`` itself,
+        as ``Names.find_module_variable`` does in a routine: one that the module
+        declares, or one that its USE statements bring.
+
+        Returns None where the sources do not say.
+        """
+        offer = self._read_module(module)
+        if offer is None:
+            return None
+
+        if offer.variables.get(name) is not None:
+            return Entity(module, name)
+        if name in offer.variables or name in offer.types:
+            return None
+        return self.find_origin(offer.imports, name)
+
     def find_brought[Offered: (Declaration, DerivedType)](
         self,
         imports: Iterable[Import],

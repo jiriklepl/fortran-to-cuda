@@ -374,6 +374,53 @@ def test_a_nest_that_may_do_more_than_read_its_lists_reads_them_as_they_are(
     assert record["reason"].startswith(reason)
 
 
+# The types of WALLS in a module of their own, with a kind of its own.
+TYPES = dedent("""\
+    module types
+    implicit none
+    integer, parameter :: wp = 8
+    type stencil_point
+      integer :: xi
+      real(wp) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    end module
+    """)
+
+
+def test_a_copy_is_declared_where_its_kind_is_that_of_its_field():
+    # The copy is declared with the field's type spec, REAL(KIND = wp), in the
+    # routine.
+    using = (
+        WALLS[: WALLS.index("type stencil_point")].replace(
+            "implicit none\n", "use types\nimplicit none\n"
+        )
+        + WALLS[WALLS.index("type(point), allocatable") :]
+    )
+    changed, records = gather_lists(using, ["walls::interpolate"], [TYPES])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+
+    # Where the routine's module gives wp a constant of its own, that copy
+    # would be single precision.
+    shadowing = using.replace(
+        "use types\nimplicit none\n",
+        dedent("""\
+            use types, only: point, stencil_point
+            implicit none
+            integer, parameter :: wp = 4
+            """),
+    )
+    changed, records = gather_lists(shadowing, ["walls::interpolate"], [TYPES])
+    assert changed == shadowing
+    assert [record.get("reason") for record in records] == [
+        "the kind wp of the field coef is another constant in "
+        "walls::interpolate than in types"
+    ]
+
+
 def test_a_character_constant_holds_no_read():
     named = WALLS.replace(
         "real(8) :: s\n",

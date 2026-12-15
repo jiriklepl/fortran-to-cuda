@@ -85,6 +85,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
 from compiler.frontend.syntax import (
+    find_kind_selector,
     find_part,
     is_declared_pure,
     kind_of,
@@ -92,6 +93,7 @@ from compiler.frontend.syntax import (
     read_assignment_target,
     read_designator,
     read_intrinsic_type_spec,
+    read_module_name,
     read_reference_name,
     read_result_name,
     walk_ancestors,
@@ -176,6 +178,10 @@ class _Read(NamedTuple):
     lists: _Lists
     field: str
     declaration: Declaration
+
+    # The module that defines the type which declares the field.
+    # None for a type of the selected routine or of the module around it.
+    module: str | None
 
 
 class _FieldCopy(NamedTuple):
@@ -288,9 +294,6 @@ _INPUT_OUTPUT_STATEMENTS = frozenset(
 # The type specs of the fields that are gathered, of whichever kind (see
 # ``_is_bound_kind``).
 _GATHERED_TYPE_SPEC = re.compile(r"(?i)(real|integer|double\s*precision)\b")
-
-# The words of a type spec that are no names.
-_TYPE_WORDS = frozenset({"real", "integer", "double", "precision", "kind"})
 
 # The type spec of a derived type, as a declaration or a function's header
 # writes it.
@@ -436,7 +439,7 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         component = read_reference_name(list_reference)
         table_declaration = names.find(table)
         list_declaration = names.find_component([table, component])
-        field_declaration = names.find_component(
+        field_located = names.locate_component(
             [table, component, str(field).lower()]
         )
         if (
@@ -444,7 +447,7 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
             or "pointer" in table_declaration.attributes
             or "*" in (table_declaration.bounds or "")
             or list_declaration is None
-            or field_declaration is None
+            or field_located is None
             or "allocatable" not in list_declaration.attributes
             or list_declaration.bounds is None
             or "," in list_declaration.bounds
@@ -460,7 +463,8 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
                 "target" in table_declaration.attributes,
             ),
             str(field).lower(),
-            field_declaration,
+            field_located.declaration,
+            field_located.module,
         )
     return reads
 
@@ -578,13 +582,7 @@ def _check_only_reads(
                 "scalar"
             )
 
-        for word in re.findall(r"[a-z_]\w*", type_spec.lower()):
-            if word not in _TYPE_WORDS and names.find(word) is None:
-                raise Unchanged(
-                    f"the kind {word} of the field {read.field} has no name "
-                    "here"
-                )
-
+        _check_kind_names(read, scope, names)
         if not _is_bound_kind(type_spec, scope):
             raise Unchanged(
                 f"the field {read.field} of {read.lists} is {type_spec}, "
@@ -598,6 +596,38 @@ def _read_first_line(statement: Base) -> str:
     ``CALL touch(i)``.
     """
     return str(statement).split("\n", 1)[0].strip()
+
+
+def _check_kind_names(read: _Read, scope: Procedure, names: Names) -> None:
+    """
+    Check that the selected routine reads the names of a field's kind as the
+    module that defines the field's type does, so that a copy declared with the
+    field's type spec is of the field's kind.
+
+    Raises ``Unchanged`` where it may read one of them otherwise.
+    """
+    module = read.module or next(
+        (
+            read_module_name(host)
+            for host in scope.hosts
+            if kind_of(host) == "Module"
+        ),
+        None,
+    )
+    if module is None:
+        # The routine defines the type itself.
+        return
+
+    selector = find_kind_selector(Intrinsic_Type_Spec(read.declaration.dtype))
+    for name in list_names_in(selector):
+        variable = names.find_module_variable(name)
+        if variable is None or variable != names.modules.find_variable_within(
+            module, name
+        ):
+            raise Unchanged(
+                f"the kind {name} of the field {read.field} is another "
+                f"constant in {scope.qualified} than in {module}"
+            )
 
 
 def _is_bound_kind(type_spec: str, scope: Procedure) -> bool:
