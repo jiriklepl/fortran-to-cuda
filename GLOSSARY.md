@@ -59,7 +59,8 @@ inside the routine)
 
 **Specialization**:
 A second body that a **Routine** gets for the case that the conditions of an `[[assume]]` table hold, without the IF
-branches they decide. The routine tests the conditions at every call and runs the specialization where they hold.
+branches they decide. The routine tests the conditions at every call, and runs the specialization where they hold
+and its body as written otherwise.
 _Avoid_: version (a **Version** is a copy beside the routine)
 
 ## Fortran source
@@ -79,7 +80,8 @@ _Avoid_: compiler type
 
 **Element field**:
 A component of the elements of an array of derived type, taken as one array, such as `points%dist` for the `dist` of
-each `points(i)`. An **Entry** binds an array of derived type only as its element fields, each on its own.
+each `points(i)`. On the GPU, an **Entry** has an array of derived type only as its element fields, each an array
+of its own.
 _Avoid_: component array (an array component of one object, such as `flow%u`)
 
 ## Arrays of constant size
