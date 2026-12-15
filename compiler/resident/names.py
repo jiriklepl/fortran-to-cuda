@@ -789,13 +789,22 @@ def list_brought_from(
     After ``use grid`` and ``use fields, only: u => velocity``, the name ``u``
     may come from ``Brought("grid", "u", listed=False)`` and
     ``Brought("fields", "velocity", listed=True)``.
+    A statement without ONLY brings no name of its module that a statement of
+    the same module renames (Fortran 2018, 14.2.2): after
+    ``use grid, only: h => dx`` and ``use grid``, ``dx`` comes from no module.
     """
-    for module, only, names, _intrinsic in imports:
-        if name in names:
-            yield Brought(module, names[name], listed=True)
-        elif not only and name not in names.values():
-            # Not on the list, or renamed away.
-            yield Brought(module, name, listed=False)
+    imports = list(imports)
+    renamed = {
+        (statement.module, there)
+        for statement in imports
+        for local, there in statement.names.items()
+        if local != there
+    }
+    for statement in imports:
+        if name in statement.names:
+            yield Brought(statement.module, statement.names[name], listed=True)
+        elif not statement.only and (statement.module, name) not in renamed:
+            yield Brought(statement.module, name, listed=False)
 
 
 def read_path(reference: Base) -> list[str] | None:

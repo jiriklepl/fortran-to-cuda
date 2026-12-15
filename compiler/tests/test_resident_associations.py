@@ -1338,6 +1338,35 @@ def test_a_construct_whose_selector_a_nearer_scope_makes_a_call_stays(text):
     ]
 
 
+def test_an_array_that_a_use_statement_renames_hides_no_function():
+    # The routine's USE statements bring the array of ``arrays`` as ``w``
+    # alone, the one without a list too: ``v`` is the function of the module.
+    text = """module m
+  use functions
+  implicit none
+contains
+  subroutine step(a)
+    use arrays, only: w => v
+    use arrays
+    integer, intent(inout) :: a(2)
+    integer :: i
+    do i = 1, 2
+      associate (p => v(i))
+        a(i) = p + p
+      end associate
+    end do
+  end subroutine
+end module
+"""
+    written, records = expand_associations(
+        text, ["m::step"], [ARRAY_V, FUNCTION_V]
+    )
+    assert written == text
+    assert [record["reason"] for record in records] == [
+        "the selector of p may call a function: v(i)"
+    ]
+
+
 HOLDERS = """module holders
   implicit none
   type holder

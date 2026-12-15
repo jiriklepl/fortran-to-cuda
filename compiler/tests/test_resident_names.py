@@ -274,6 +274,33 @@ def test_a_component_is_of_the_type_that_the_module_of_its_object_sees():
     assert names.locate_component(["crate", "w"]).declaration.bounds == "3"
 
 
+RENAMED = """module sizes
+implicit none
+real(8) :: dx(10)
+end module
+module host
+implicit none
+real(8), target :: dx(10)
+contains
+subroutine s()
+use sizes, only: h => dx
+use sizes
+real(8) :: x
+x = h(1) + dx(1)
+end subroutine
+end module
+"""
+
+
+def test_a_name_that_a_use_statement_renames_comes_by_the_new_name_alone():
+    names = _read_names(RENAMED, "host::s", [])
+
+    # The statement without a list brings no dx either: dx is the host's.
+    assert names.locate("h").module == "sizes"
+    assert names.locate("dx").module is None
+    assert "target" in names.locate("dx").declaration.attributes
+
+
 SHARED = """module host
 implicit none
 real(8) :: nx(10)
