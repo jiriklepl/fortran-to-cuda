@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# The calls that list a directory, in the order its file system keeps.
+# The calls that list a directory.
 _LISTING_CALLS = {"glob", "rglob", "iterdir", "listdir", "scandir"}
 
 # The calls that keep the order of what they are given.
@@ -90,5 +90,5 @@ def test_no_test_takes_the_first_file_that_a_directory_lists():
         if isinstance(node, ast.expr) and _takes_the_first_listed(node)
     ]
 
-    # Each place, also where pytest shortens a list it compares.
+    # The message names every place, where pytest would shorten a long list.
     assert not found, "\n".join(found)

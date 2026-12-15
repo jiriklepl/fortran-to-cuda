@@ -76,7 +76,8 @@ def read_entry_source(directory: str | Path) -> str:
 
     `directory` is one that the preparation's result lists under `entries`.
     The source is the one that the entry's compiler report names, such as
-    `prepared/extracted/fort_inline_c4dac517a7f2.f90`.
+    `.../prepared/extracted/fort_inline_c4dac517a7f2.f90`.
+    Fails the test when the report names no source that exists.
     """
     # The directory of the source may hold others, and its file system decides
     # which of them it lists first.
