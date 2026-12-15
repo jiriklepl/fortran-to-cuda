@@ -284,6 +284,123 @@ def test_a_construct_whose_names_could_mean_other_variables_stays(body, reason):
     ]
 
 
+COUNTER = """module counter
+  implicit none
+  integer :: hits = 0
+contains
+  integer function get(i)
+    integer, intent(in) :: i
+    hits = hits + 1
+    get = hits
+  end function
+  subroutine step(a, b)
+    integer, intent(inout) :: a(2), b(2)
+    integer :: i
+    do i = 1, 2
+      associate (p => get(i))
+        a(i) = p
+        b(i) = p
+      end associate
+    end do
+  end subroutine
+end module
+"""
+
+
+def test_a_construct_whose_selector_calls_a_function_stays():
+    # Each use of the name would call the function again.
+    assert expand_associations(COUNTER, ["counter::step"]) == (
+        COUNTER,
+        [
+            {
+                "procedure": "counter::step",
+                "line": 14,
+                "reason": "the selector of p may call a function: get(i)",
+            }
+        ],
+    )
+
+
+def test_an_element_of_the_name_of_a_construct_around_the_loop_is_written_out():
+    # The outer construct stands outside the loop and stays: its name is the
+    # array it stands for.
+    text, records = write_out_associations("""    associate (list => points)
+    do j = 1, n
+      associate (k => list(j)%k)
+        k = 0
+      end associate
+    end do
+    end associate
+""")
+    assert "        list(j)%k = 0\n" in text
+    assert records == [{"procedure": "lists::step", "line": 16, "names": ["k"]}]
+
+
+TABLES = """module tables
+  implicit none
+  real(8) :: weights(8)
+end module
+"""
+
+SCALED = """module scaled
+  use tables
+  implicit none
+contains
+  subroutine step(a, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: a(n)
+    integer :: i
+    do i = 1, n
+      associate (w => weights(i))
+        a(i) = w * a(i)
+      end associate
+    end do
+  end subroutine
+end module
+"""
+
+
+def test_an_element_of_an_array_of_another_source_is_written_out():
+    text, records = expand_associations(SCALED, ["scaled::step"], [TABLES])
+    assert "        a(i) = weights(i) * a(i)\n" in text
+    assert records == [
+        {"procedure": "scaled::step", "line": 10, "names": ["w"]}
+    ]
+
+    # Without the source that declares it, the name may be a function's.
+    assert expand_associations(SCALED, ["scaled::step"]) == (
+        SCALED,
+        [
+            {
+                "procedure": "scaled::step",
+                "line": 10,
+                "reason": "the selector of w may call a function: weights(i)",
+            }
+        ],
+    )
+
+
+@pytest.mark.skipif(
+    find_fortran_compiler() is None,
+    reason="GNU Fortran is required for preprocessing",
+)
+def test_a_preparation_writes_out_an_element_of_an_array_of_another_source(
+    tmp_path: Path,
+):
+    tables, scaled = tmp_path / "tables.f90", tmp_path / "scaled.f90"
+    tables.write_text(TABLES)
+    scaled.write_text(SCALED)
+    result = prepare(
+        ResidentProject((tables, scaled), Selection(("scaled::step",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert [
+        (record["procedure"], record["names"])
+        for record in result["associations"]
+    ] == [("scaled::step", ["w"])]
+
+
 def test_a_construct_outside_every_loop_and_other_procedures_are_left_alone():
     body = """    associate(p => points(1))
       p%k = 0

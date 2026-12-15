@@ -1183,7 +1183,9 @@ def rewrite_sources(
     # An associate name in a loop is the variable it stands for, so that the
     # loop's nests can name it.
     associations = sources.rewrite_each(
-        lambda _original, text: expand_associations(text, selected)
+        lambda original, text: expand_associations(
+            text, selected, sources.list_others(original)
+        )
     )
 
     # An automatic array that a loop uses lives from call to call, so that an

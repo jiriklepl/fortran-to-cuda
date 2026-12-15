@@ -23,10 +23,16 @@ elements) and nothing in the construct changes which variable a selector
 designates: no name in its subscripts is changed, by its own name or by
 an associate name that stands for it, and its base is not allocated,
 deallocated or pointed elsewhere. The associate name then stands for the
-same variable wherever it is used. A construct with another selector (a
-section, an expression) stays as it is. The procedures that the selected
-ones call get the same rewrite of every construct, in a loop or not
-(``write_out_association``, see ``compiler.resident.helpers``).
+same variable wherever it is used. A name with subscripts in a selector is
+an element only where the name is an array: one that the routine, its hosts
+or the modules they use declare, in this source or in the project's others,
+or the associate name of a construct around it. Any other name may be a
+function, which each use of the associate name would call again. A
+construct with another selector (a section, an expression, a name that may
+be a function) stays as it is, and evaluates its selector once, where it
+begins. The procedures that the selected ones call get the same rewrite of
+every construct, in a loop or not (``write_out_association``, see
+``compiler.resident.helpers``).
 
 In the body of an inner construct with the same associate name, the name
 stands for the inner construct's variable and stays. A construct stays as it
@@ -67,6 +73,7 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.resident.editing import Edit, apply_edits, change_outside_literals
+from compiler.resident.names import Modules, Names
 from compiler.resident.procedures import (
     LOOP,
     Selected,
@@ -108,13 +115,15 @@ class AssociationRecord(TypedDict, total=False):
 
 
 def expand_associations(
-    text: str, procedures: Iterable[str]
+    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
 ) -> tuple[str, list[AssociationRecord]]:
     """
     Write out the ASSOCIATE constructs in the loops of the selected procedures
     of one source.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection.
+    ``sources`` are the texts of the project's other sources, which a
+    selector's names may come from through USE statements.
     Returns the new text and one record per construct looked at, with the
     line it stood at in the text as given. One construct is written out at a
     time, and the text parsed again: a construct inside another is looked at
@@ -129,6 +138,10 @@ def expand_associations(
     # The constructs that stay, each by its procedure and its first line.
     kept: set[tuple[str, int]] = set()
 
+    # Writing a construct out changes no declaration: the modules are read from
+    # the text as given.
+    modules = Modules(text, sources)
+
     # How many lines the text has lost to the edits so far.
     removed = 0
     while True:
@@ -136,7 +149,7 @@ def expand_associations(
         edit = None
         for scope in selected.select_from(parse_fortran(text)):
             for construct, reason in _walk_constructs(
-                scope.node, in_loops_only=True
+                scope.node, Names(scope, modules), in_loops_only=True
             ):
                 first = read_line_span(construct)[0]
                 if (scope.qualified, first) in kept:
@@ -187,31 +200,37 @@ def expand_associations(
 
 
 def _walk_constructs(
-    top: Base, in_loops_only: bool
+    top: Base, names: Names, in_loops_only: bool
 ) -> Iterator[tuple[Base, str | None]]:
     """
     Walk the ASSOCIATE constructs in ``top``, the outer first.
 
     Each comes with the reason it stays, which is None where it may be
-    written out. With ``in_loops_only``, only the constructs in the body of a
-    loop below ``top`` are given.
+    written out. ``names`` are those of the routine that ``top`` is part of.
+    With ``in_loops_only``, only the constructs in the body of a loop below
+    ``top`` are given.
     """
     for construct in walk(top, Associate_Construct):
         if not in_loops_only or is_inside(construct, {LOOP}, top):
-            yield construct, _find_reason_to_keep(construct)
+            yield construct, _find_reason_to_keep(construct, names)
 
 
-def write_out_association(top: Base, lines: Sequence[str]) -> Edit | None:
+def write_out_association(
+    top: Base, lines: Sequence[str], names: Names
+) -> Edit | None:
     """
     Make the edit that writes out the first ASSOCIATE construct in ``top`` that
     may be written out.
 
-    Returns None where ``top`` holds no such construct.
+    ``names`` are those of the routine that ``top`` is part of. Returns None
+    where ``top`` holds no such construct.
     """
     construct = next(
         (
             construct
-            for construct, reason in _walk_constructs(top, in_loops_only=False)
+            for construct, reason in _walk_constructs(
+                top, names, in_loops_only=False
+            )
             if reason is None
         ),
         None,
@@ -246,7 +265,7 @@ def _read_opening(construct: Base) -> Base:
     return require_part(construct, "Associate_Stmt")
 
 
-def _find_reason_to_keep(construct: Base) -> str | None:
+def _find_reason_to_keep(construct: Base, names: Names) -> str | None:
     """
     Find the reason a construct stays as it is.
 
@@ -257,6 +276,9 @@ def _find_reason_to_keep(construct: Base) -> str | None:
     for name, selector in _list_associations(construct):
         if not _is_variable(selector):
             return f"the selector of {name} is no variable with scalar subscripts: {collapse_blanks(selector)}"
+
+        if not _calls_no_function(selector, construct, names):
+            return f"the selector of {name} may call a function: {collapse_blanks(selector)}"
 
         subscripted.update(
             str(item).lower()
@@ -334,6 +356,92 @@ def _is_variable(selector: Base) -> bool:
     if kind == "Data_Ref":
         return all(_is_variable(part) for part in selector.items)
     return False
+
+
+def _calls_no_function(selector: Base, construct: Base, names: Names) -> bool:
+    """
+    Tell whether a variable that a construct selects names arrays wherever it
+    has subscripts.
+
+    Where it does not, a part with subscripts may be a function reference,
+    and each use of the associate name would call the function again.
+    For ``points(j)%x(2)``, ``points`` and the component ``x`` of its type
+    are arrays (see ``_is_array``).
+    """
+    path = _read_path(selector)
+    return path is not None and all(
+        _is_array(path[: place + 1], construct, names)
+        for place, part in enumerate(_list_parts(selector))
+        if kind_of(part) == "Part_Ref"
+    )
+
+
+def _is_array(path: Sequence[str], construct: Base, names: Names) -> bool:
+    """
+    Tell whether what a path of names selects in a construct's selector is an
+    array.
+
+    The path is ``["points"]`` for ``points(j)`` and ``["points", "x"]`` for
+    ``points(j)%x(2)``. Its first name is looked for among the associate
+    names of the constructs around ``construct``, the inner first, and then
+    among the names of the routine (``names``): those that it, its hosts and
+    the modules they use declare.
+    """
+    for outer in walk_ancestors(construct):
+        associated = (
+            {
+                str(name).lower(): selector
+                for name, selector in _list_associations(outer)
+            }
+            if kind_of(outer) == "Associate_Construct"
+            else {}
+        )
+        if path[0] not in associated:
+            continue
+
+        # An associate name is never a function: with subscripts, it is an
+        # element.
+        # Its components are those of what it stands for.
+        selected = _read_path(associated[path[0]])
+        return len(path) == 1 or (
+            selected is not None
+            and _is_array([*selected, *path[1:]], outer, names)
+        )
+
+    found = names.locate_component(path)
+    return found is not None and found[1].bounds is not None
+
+
+def _list_parts(designator: Base) -> tuple[Base, ...]:
+    """
+    List the parts of a designator: ``points(j)`` and ``x(2)`` for
+    ``points(j)%x(2)``.
+    """
+    return (
+        tuple(designator.items)
+        if kind_of(designator) == "Data_Ref"
+        else (designator,)
+    )
+
+
+def _read_path(designator: Base) -> list[str] | None:
+    """
+    Read the names that a designator selects by, in lower case.
+
+    They are ``["points", "x"]`` for ``points(j)%x(2)`` and ``["b"]`` for
+    ``b(:, j)``. Returns None for an expression, such as ``a + 1``.
+    """
+    parts = _list_parts(designator)
+    if not all(
+        kind_of(part) == "Name"
+        or (kind_of(part) == "Part_Ref" and kind_of(part.items[0]) == "Name")
+        for part in parts
+    ):
+        return None
+    return [
+        str(part.items[0] if kind_of(part) == "Part_Ref" else part).lower()
+        for part in parts
+    ]
 
 
 def _read_base(designator: Base) -> str:

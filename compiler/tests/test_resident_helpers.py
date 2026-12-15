@@ -1175,6 +1175,51 @@ end module
     )
 
 
+def test_an_associate_construct_whose_selector_calls_a_function_stays():
+    # Each use of the name would call the function again.
+    source = """module m
+integer :: hits = 0
+contains
+integer function get(i)
+integer, intent(in) :: i
+hits = hits + 1
+get = hits
+end function
+subroutine s(a, b)
+integer, intent(inout) :: a(2), b(2)
+associate (p => get(1))
+a(1) = p
+b(1) = p
+end associate
+end subroutine
+end module
+"""
+    assert prepare_helpers(source, ["m::s"]) == (source, [])
+
+
+def test_an_element_of_an_array_of_another_source_is_written_out():
+    tables = """module tables
+real(8) :: weights(8)
+end module
+"""
+    scaled = """module scaled
+use tables
+contains
+subroutine s(a)
+real(8), intent(inout) :: a(8)
+associate (w => weights(1))
+a(1) = w * a(1)
+end associate
+end subroutine
+end module
+"""
+    texts, records = prepare_helpers_across(
+        {"tables": tables, "scaled": scaled}, ["scaled::s"]
+    )
+    assert "a(1) = weights(1) * a(1)\n" in texts["scaled"]
+    assert records == [("scaled", {"procedure": "scaled::s", "associate": 6})]
+
+
 CHANGES_THROUGH_A_CALL = """module tally
 real(8) :: total(4)
 contains
