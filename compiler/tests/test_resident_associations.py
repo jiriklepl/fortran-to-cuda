@@ -384,6 +384,41 @@ def test_a_construct_whose_names_an_inner_scope_hides_stays(body, reason):
     assert [record["reason"] for record in records] == [reason]
 
 
+COUNTERS = """module counters
+  implicit none
+  integer :: m = 2
+end module
+"""
+
+
+# A USE statement without a list brings every public name of its module, and
+# one of a module that no source holds may bring any, the associate name too.
+@pytest.mark.parametrize(
+    ("module", "reason"),
+    [
+        ("counters", "the selector of p reads m, which an inner scope hides"),
+        ("extlib", "an inner scope hides p"),
+    ],
+)
+def test_a_construct_whose_names_an_inner_use_statement_may_hide_stays(
+    module, reason
+):
+    body = f"""    do j = 1, n
+      associate(p => a(m))
+        block
+          use {module}
+          flux(j) = p + m
+        end block
+      end associate
+    end do
+"""
+    text, records = expand_associations(
+        HEAD + body + TAIL, ["lists::step"], [COUNTERS]
+    )
+    assert text == HEAD + body + TAIL
+    assert [record["reason"] for record in records] == [reason]
+
+
 # In each, a statement of a construct's body shares a line with the construct's
 # ASSOCIATE or END ASSOCIATE statement.
 @pytest.mark.parametrize(

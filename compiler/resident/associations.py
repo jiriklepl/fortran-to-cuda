@@ -437,7 +437,7 @@ def _find_reason_to_keep(
     # Written where an inner scope gives names anew, a selector would read the
     # names that the scope hides.
     # A use of an associate name that it hides is a use of the inner one.
-    for inner in _list_inner_scopes(construct):
+    for inner in _list_inner_scopes(construct, scopes):
         used = set(list_names_in(inner.region))
         for name, selector in _list_associations(construct):
             hidden = inner.names & set(list_names_in(selector))
@@ -498,17 +498,28 @@ class _InnerScope(NamedTuple):
     region: Sequence[Base]
 
 
-def _list_inner_scopes(construct: Base) -> Iterator[_InnerScope]:
+def _list_inner_scopes(
+    construct: Base, scopes: _Scopes
+) -> Iterator[_InnerScope]:
     """
     List the scopes inside a construct's body that give names anew: the
     ASSOCIATE and SELECT TYPE constructs, which give associate names, the
-    BLOCK constructs, which declare names of their own or list them in USE
+    BLOCK constructs, which declare names of their own or bring them by USE
     statements, and each DO CONCURRENT, FORALL and implied DO of an array
     constructor, whose indices are variables of its own: ``k`` in
     ``[(a(k), k = 1, n)]``.
 
-    The names that a USE statement without a list brings are not looked up.
+    Of the names that a BLOCK construct gives, only the construct's associate
+    names and the names its selectors read are listed.
     """
+    asked = {
+        *_list_associate_names(construct),
+        *(
+            name
+            for _name, selector in _list_associations(construct)
+            for name in list_names_in(selector)
+        ),
+    }
     for node in walk(_list_body(construct)):
         kind = kind_of(node)
         if kind in _OPENINGS:
@@ -516,14 +527,10 @@ def _list_inner_scopes(construct: Base) -> Iterator[_InnerScope]:
                 node, set(_list_associate_names(node)), _list_body(node)
             )
         elif kind == "Block_Construct":
-            named = _read_named(node)
-            listed = {
-                name
-                for imported in read_imports(node)
-                for name in imported.names
-            }
             yield _InnerScope(
-                node, named.arrays | named.others | listed, [node]
+                node,
+                {name for name in asked if scopes.gives_anew(node, name)},
+                [node],
             )
         elif kind == "Forall_Header":
             # The indices are variables of the construct, or of the FORALL
@@ -678,6 +685,19 @@ class _Scopes:
             else None
         )
         return located is not None and located.declaration.bounds is not None
+
+    def gives_anew(self, block: Base, name: str) -> bool:
+        """
+        Tell whether a BLOCK construct gives ``name`` a meaning of its own: it
+        names it itself or brings it by a USE statement.
+
+        A module that no source holds may bring any name, an intrinsic one too.
+        """
+        modules = self.names.modules
+        return _find_in_scope(block, name, modules) is not None or any(
+            _find_module(brought.module, modules) is None
+            for brought in list_brought_from(read_imports(block), name)
+        )
 
     def find_meaning(self, name: str, construct: Base) -> bool | None:
         """
