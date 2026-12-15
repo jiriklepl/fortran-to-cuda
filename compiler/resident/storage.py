@@ -35,6 +35,8 @@ from compiler.resident.procedures import (
     Rewrite,
     TypeDeclaration,
     collect_escaping_names,
+    find_entity_bounds,
+    find_entity_initializer,
     find_line_span,
     list_dummy_names,
     list_procedures,
@@ -214,11 +216,10 @@ def keep_automatic_arrays(
             # of its dimensions as ``lower:upper``.
             moved: list[tuple[str, list[str]]] = []
             for entity in declaration.entities:
-                name = str(entity.items[0]).lower()
+                name = read_entity_name(entity)
+                own = find_entity_bounds(entity)
                 bounds = (
-                    [str(item) for item in entity.items[1].items]
-                    if entity.items[1] is not None
-                    else []
+                    [str(item) for item in own.items] if own is not None else []
                 )
 
                 # Bounds that name nothing but constants are known before the
@@ -231,7 +232,7 @@ def keep_automatic_arrays(
                 if (
                     not bounds
                     or fixed
-                    or entity.items[3] is not None
+                    or find_entity_initializer(entity) is not None
                     or name in dummies
                     or name in private
                     or name not in in_loops
