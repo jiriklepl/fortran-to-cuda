@@ -81,7 +81,6 @@ from compiler.resident.names import (
     Import,
     Modules,
     Names,
-    list_brought_from,
     read_imports,
 )
 from compiler.resident.procedures import (
@@ -636,16 +635,33 @@ def _find_brought(
     show what the name is there: then it is no known array.
     """
     for imported in imports:
-        for module, there in list_brought_from([imported], name):
-            node = _find_module(module, modules) if module not in seen else None
-            if node is not None and _is_public(node, there):
-                found = _find_in_scope(node, there, modules, (*seen, module))
-                if found is not None:
-                    return found
+        there = _read_name_there(imported, name)
+        if there is None:
+            continue
 
-            if name in imported.names:
-                return False
+        module = imported.module
+        node = _find_module(module, modules) if module not in seen else None
+        if node is not None and _is_public(node, there):
+            found = _find_in_scope(node, there, modules, (*seen, module))
+            if found is not None:
+                return found
+
+        if name in imported.names:
+            return False
     return None
+
+
+def _read_name_there(imported: Import, name: str) -> str | None:
+    """
+    Read the name that a USE statement brings ``name`` by from its module.
+
+    It is ``velocity`` for ``u`` after ``use fields, only: u => velocity``,
+    and ``u`` after ``use fields``. Returns None where the statement does not
+    bring the name: it lists others alone, or renames the name away.
+    """
+    if name in imported.names:
+        return imported.names[name]
+    return None if imported.only or name in imported.names.values() else name
 
 
 def _find_module(name: str, modules: Modules) -> Base | None:
