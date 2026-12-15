@@ -502,6 +502,43 @@ def test_escaping_or_carried_scalar_does_not_become_private(
         optimize_function(function, options=CompilerOptions())
 
 
+@pytest.mark.parametrize(
+    ("opt_level", "fusion"),
+    [(0, ("fusion: disabled (optimization level 0)",)), (1, ())],
+    ids=["opt0", "opt1"],
+)
+def test_both_levels_report_a_nest_whose_inner_loop_runs_outside(
+    tmp_path: Path, opt_level: int, fusion: tuple[str, ...]
+) -> None:
+    # The loop over j carries the values of the nest, and the one over i does
+    # not: the region runs i in parallel, and j inside each of its iterations.
+    source = tmp_path / "swap.f90"
+    source.write_text("""module swap
+contains
+subroutine entry(a, n, m)
+real(8), intent(inout) :: a(:,:)
+integer, intent(in) :: n, m
+integer :: i, j
+do j = 2, m
+  do i = 1, n
+    a(i,j) = a(i,j-1) + 1
+  end do
+end do
+end subroutine
+end module
+""")
+    _, plan = optimize_function(
+        lower_file(source, "entry"),
+        options=CompilerOptions(opt_level=opt_level),
+    )
+    (region,) = plan.regions
+    assert [loop.iterator.name for loop in region.loops] == ["i"]
+    assert plan.reports == (
+        f"interchange at {source}:7: applied; i outside j",
+        *fusion,
+    )
+
+
 def test_a_nest_whose_parallel_loop_moved_outward_fuses_like_any_other(
     tmp_path: Path,
 ) -> None:

@@ -301,6 +301,8 @@ def _plan(
                 else:
                     steps.append(region)
                     statements.append(statement)
+                    if region.source_loops:
+                        reports.append(_describe_interchange(region))
                 defined = validate_block(Block((statement,)), defined)
                 written = block_writes(Block((statement,)))
 
@@ -359,6 +361,29 @@ def _plan(
         function if body is function.body else replace(function, body=body)
     )
     return rewritten, replace(plan, reports=tuple(dict.fromkeys(reports)))
+
+
+def _describe_interchange(region: ParallelRegion) -> str:
+    """
+    Describe a region that runs loops of its nest outside loops that stand
+    before them in the source.
+
+    For `do j` around `do i`, where the region runs `i` in parallel and `j`
+    inside each of its iterations:
+
+    interchange at f.f90:7: applied; i outside j
+    """
+    mapped = {loop.iterator for loop in region.loops}
+    inside = ", ".join(
+        loop.iterator.name
+        for loop in region.source_loops
+        if loop.iterator not in mapped
+    )
+    outside = ", ".join(loop.iterator.name for loop in region.loops)
+    return (
+        f"interchange at {region.source_loops[0].location}: applied; "
+        f"{outside} outside {inside}"
+    )
 
 
 def format_plan(plan: ExecutionPlan) -> str:
