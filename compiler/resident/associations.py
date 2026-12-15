@@ -29,7 +29,9 @@ ones call get the same rewrite of every construct, in a loop or not
 (``write_out_association``, see ``compiler.resident.helpers``).
 
 In the body of an inner construct with the same associate name, the name
-stands for the inner construct's variable and stays.
+stands for the inner construct's variable and stays. A construct stays as it
+is where an inner construct hides a name that a selector reads, and the body
+of the inner construct uses that selector's associate name.
 """
 
 from __future__ import annotations
@@ -69,6 +71,7 @@ from compiler.resident.procedures import (
     LOOP,
     Selected,
     collapse_blanks,
+    list_names_in,
     read_line_span,
 )
 
@@ -269,9 +272,7 @@ def _find_reason_to_keep(construct: Base) -> str | None:
         str(name).lower(): _read_base(selector)
         for name, selector in _list_associations(construct)
     }
-    for statement in construct.content[
-        find_index_of(construct.content, _read_opening(construct)) + 1 : -1
-    ]:
+    for statement in _list_body(construct):
         changed = {
             _resolve_in_inner_constructs(name, item, construct)
             for item in walk(statement, _CHANGING)
@@ -299,6 +300,17 @@ def _find_reason_to_keep(construct: Base) -> str | None:
             return (
                 f"the construct gives {', '.join(sorted(moved))} other storage"
             )
+
+    # Written in the body of an inner construct, a selector would read what
+    # the inner associate names stand for.
+    # A name that the inner construct has too is the inner one's there.
+    for inner in walk(list(construct.content), Associate_Construct):
+        hiding = {str(name).lower() for name, _ in _list_associations(inner)}
+        used = {str(item).lower() for item in walk(_list_body(inner), Name)}
+        for name, selector in _list_associations(construct):
+            hidden = hiding & set(list_names_in(selector))
+            if hidden and str(name).lower() in used - hiding:
+                return f"the selector of {name} reads {', '.join(sorted(hidden))}, which an inner construct hides"
 
     return None
 
@@ -471,6 +483,16 @@ def _read_body_span(construct: Base) -> tuple[int, int]:
         read_line_span(_read_opening(construct))[1] + 1,
         read_line_span(construct.content[-1])[0] - 1,
     )
+
+
+def _list_body(construct: Base) -> list[Base]:
+    """
+    List the statements and constructs of a construct's body: those between
+    its ASSOCIATE and its END ASSOCIATE statement.
+    """
+    return construct.content[
+        find_index_of(construct.content, _read_opening(construct)) + 1 : -1
+    ]
 
 
 def _map_inner_names(construct: Base) -> dict[int, set[str]]:

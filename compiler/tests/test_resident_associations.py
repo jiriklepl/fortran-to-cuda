@@ -153,6 +153,36 @@ def test_a_construct_stays_where_an_inner_name_changes_what_its_selector_reads(
     ]
 
 
+def test_a_construct_whose_selector_reads_a_name_an_inner_one_hides_stays():
+    text, records = write_out_associations("""    do j = 1, n
+      associate(p => a(m))
+        associate(m => j)
+          p = p + m
+        end associate
+      end associate
+    end do
+""")
+    assert (
+        text
+        == HEAD
+        + """    do j = 1, n
+      associate(p => a(m))
+          p = p + j
+      end associate
+    end do
+"""
+        + TAIL
+    )
+    assert records == [
+        {
+            "procedure": "lists::step",
+            "line": 15,
+            "reason": "the selector of p reads m, which an inner construct hides",
+        },
+        {"procedure": "lists::step", "line": 16, "names": ["m"]},
+    ]
+
+
 def test_a_keyword_and_a_string_are_no_uses_of_a_name():
     text, _records = write_out_associations("""    do j = 1, n
       associate(p => a(j))
