@@ -211,10 +211,10 @@ _INPUT_OUTPUT = frozenset(
 )
 
 # The types of the fields that are gathered.
-_GATHERED = re.compile(r"(?i)(real|integer)\b")
+_GATHERED = re.compile(r"(?i)(real|integer|double\s*precision)\b")
 
 # The words of a type spec that are no names.
-_TYPE_WORDS = frozenset({"real", "integer", "kind"})
+_TYPE_WORDS = frozenset({"real", "integer", "double", "precision", "kind"})
 
 # The expressions of an operator that the source defines: a function that the
 # nest calls.

@@ -11,50 +11,16 @@ import pytest
 from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_cuda_toolchain
-from compiler.tests.test_resident_list_gathers import WALLS
+from compiler.tests.test_resident_list_gathers import INTERPOLATING, WALLS
 
 pytestmark = pytest.mark.cuda
-
-# Lists of several lengths, one of which starts at zero, with an element the
-# nest does not read; then the host changes a coefficient and gives a point a
-# longer list.
-MAIN = """program interpolating
-use walls
-implicit none
-integer :: i, j, first
-allocate(points(6), u(12), w(6))
-u = [(0.5d0 * i, i = 1, 12)]
-do i = 1, 6
-  first = merge(0, 1, i == 4)
-  points(i)%n = mod(i, 3) + 1
-  allocate(points(i)%ip(first:points(i)%n))
-  do j = first, points(i)%n
-    points(i)%ip(j) = stencil_point(1 + mod(i + 2 * j, 12), 0.25d0 * (i + j))
-  end do
-end do
-!$fort enter
-call interpolate()
-!$fort leave
-print '(6f10.4)', w
-points(2)%ip(1)%coef = 4
-deallocate(points(5)%ip)
-allocate(points(5)%ip(4))
-points(5)%n = 4
-points(5)%ip = [(stencil_point(j + 6, 0.125d0 * j), j = 1, 4)]
-!$fort enter
-call interpolate()
-!$fort leave
-print '(6f10.4)', w
-!$fort close
-end program
-"""
 
 
 def test_interpolations_from_gathered_lists_are_the_native_ones(tmp_path):
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, program = tmp_path / "walls.f90", tmp_path / "interpolating.f90"
     module.write_text(WALLS)
-    program.write_text(MAIN)
+    program.write_text(INTERPOLATING)
     prepared = prepare(
         ResidentProject((module, program), Selection(("walls::interpolate",))),
         tmp_path / "prepared",

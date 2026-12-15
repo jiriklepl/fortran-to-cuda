@@ -3,6 +3,7 @@ A nest that reads the lists of the elements of an array where it chooses the
 element reads gathered copies of them.
 """
 
+import subprocess
 from textwrap import dedent
 
 import pytest
@@ -38,6 +39,42 @@ subroutine interpolate()
 end subroutine
 end module
 """
+
+
+# Lists of several lengths, one of which starts at zero, with an element the
+# nest does not read; then the host changes a coefficient and gives a point a
+# longer list.
+INTERPOLATING = dedent("""\
+    program interpolating
+    use walls
+    implicit none
+    integer :: i, j, first
+    allocate(points(6), u(12), w(6))
+    u = [(0.5d0 * i, i = 1, 12)]
+    do i = 1, 6
+      first = merge(0, 1, i == 4)
+      points(i)%n = mod(i, 3) + 1
+      allocate(points(i)%ip(first:points(i)%n))
+      do j = first, points(i)%n
+        points(i)%ip(j) = stencil_point(1 + mod(i + 2 * j, 12), 0.25d0 * (i + j))
+      end do
+    end do
+    !$fort enter
+    call interpolate()
+    !$fort leave
+    print '(6f10.4)', w
+    points(2)%ip(1)%coef = 4
+    deallocate(points(5)%ip)
+    allocate(points(5)%ip(4))
+    points(5)%n = 4
+    points(5)%ip = [(stencil_point(j + 6, 0.125d0 * j), j = 1, 4)]
+    !$fort enter
+    call interpolate()
+    !$fort leave
+    print '(6f10.4)', w
+    !$fort close
+    end program
+    """)
 
 
 def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
@@ -258,3 +295,43 @@ def test_a_list_that_a_pointer_component_holds_is_left_alone():
         "type(stencil_point), pointer :: ip(:) => null()",
     )
     assert gather_lists(pointed, ["walls::interpolate"]) == (pointed, [])
+
+
+def test_a_gathering_nest_computes_what_the_original_did(tmp_path):
+    # A field is DOUBLE PRECISION.
+    original = WALLS.replace("real(8) :: coef", "double precision :: coef")
+    gathered, records = gather_lists(original, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+
+    fortran = require_fortran()
+    printed = []
+    for name, text in (("original", original), ("gathered", gathered)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "walls.f90").write_text(text)
+        (tmp_path / name / "interpolating.f90").write_text(INTERPOLATING)
+        subprocess.run(
+            [
+                fortran,
+                "-O0",
+                "-fcheck=all",
+                "walls.f90",
+                "interpolating.f90",
+                "-o",
+                "interpolating",
+            ],
+            cwd=tmp_path / name,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        result = subprocess.run(
+            ["./interpolating"],
+            cwd=tmp_path / name,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        printed.append(result.stdout)
+    assert printed[0] == printed[1]
+    assert len(printed[0].splitlines()) == 2
