@@ -319,6 +319,19 @@ def test_a_component_named_like_an_outer_associate_name_is_no_use_of_it():
 """,
             "the selector of p reads m, which an inner scope hides",
         ),
+        # Or its USE statement brings one.
+        (
+            """    do j = 1, n
+      associate(p => a(m))
+        block
+          use iso_fortran_env, only: m => int32
+          flux(j) = p + m
+        end block
+      end associate
+    end do
+""",
+            "the selector of p reads m, which an inner scope hides",
+        ),
         # A DO CONCURRENT counts with an index of a name the selector reads.
         (
             """    do j = 1, n

@@ -498,9 +498,12 @@ def _list_inner_scopes(construct: Base) -> Iterator[_InnerScope]:
     """
     List the scopes inside a construct's body that give names anew: the
     ASSOCIATE and SELECT TYPE constructs, which give associate names, the
-    BLOCK constructs, which declare names of their own, and each DO CONCURRENT,
-    FORALL and implied DO of an array constructor, whose indices are variables
-    of its own: ``k`` in ``[(a(k), k = 1, n)]``.
+    BLOCK constructs, which declare names of their own or list them in USE
+    statements, and each DO CONCURRENT, FORALL and implied DO of an array
+    constructor, whose indices are variables of its own: ``k`` in
+    ``[(a(k), k = 1, n)]``.
+
+    The names that a USE statement without a list brings are not looked up.
     """
     for node in walk(_list_body(construct)):
         kind = kind_of(node)
@@ -510,7 +513,14 @@ def _list_inner_scopes(construct: Base) -> Iterator[_InnerScope]:
             )
         elif kind == "Block_Construct":
             named = _read_named(node)
-            yield _InnerScope(node, named.arrays | named.others, [node])
+            listed = {
+                name
+                for imported in read_imports(node)
+                for name in imported.names
+            }
+            yield _InnerScope(
+                node, named.arrays | named.others | listed, [node]
+            )
         elif kind == "Forall_Header":
             # The indices are variables of the construct, or of the FORALL
             # statement, that the header begins.
