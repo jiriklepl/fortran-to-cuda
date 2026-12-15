@@ -42,8 +42,8 @@ end module
 
 
 # Lists of several lengths, one of which starts at zero, with an element the
-# nest does not read; then the host changes a coefficient and gives a point a
-# longer list.
+# nest does not read; then the host gives a point a longer list, and in the
+# same stay on the device changes a coefficient and an index.
 INTERPOLATING = dedent("""\
     program interpolating
     use walls
@@ -63,12 +63,16 @@ INTERPOLATING = dedent("""\
     call interpolate()
     !$fort leave
     print '(6f10.4)', w
-    points(2)%ip(1)%coef = 4
     deallocate(points(5)%ip)
     allocate(points(5)%ip(4))
     points(5)%n = 4
     points(5)%ip = [(stencil_point(j + 6, 0.125d0 * j), j = 1, 4)]
     !$fort enter
+    call interpolate()
+    !$fort observe(w)
+    print '(6f10.4)', w
+    points(2)%ip(1)%coef = 4
+    points(3)%ip(1)%xi = 12
     call interpolate()
     !$fort leave
     print '(6f10.4)', w
@@ -342,4 +346,4 @@ def test_a_gathering_nest_computes_what_the_original_did(tmp_path):
         assert result.returncode == 0, result.stdout + result.stderr
         printed.append(result.stdout)
     assert printed[0] == printed[1]
-    assert len(printed[0].splitlines()) == 2
+    assert len(printed[0].splitlines()) == 3

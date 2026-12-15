@@ -62,9 +62,9 @@ def test_interpolations_from_gathered_lists_are_the_native_ones(tmp_path):
 
     values, trace = run("interpolating", FORT_RUNTIME_TRACE="1")
     assert values == run("interpolating-native")[0]
-    assert len(values.splitlines()) == 2
+    assert len(values.splitlines()) == 3
 
-    # Both calls run on the device, each from the lists as they are then.
+    # The three calls run on the device, each from the lists as they are then.
     assert (
         sum(
             line.startswith(
@@ -72,5 +72,5 @@ def test_interpolations_from_gathered_lists_are_the_native_ones(tmp_path):
             )
             for line in trace
         )
-        == 2
+        == 3
     ), "\n".join(trace[-40:])
