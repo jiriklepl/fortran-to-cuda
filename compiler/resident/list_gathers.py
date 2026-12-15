@@ -153,17 +153,23 @@ class _Lists(NamedTuple):
     def __str__(self) -> str:
         return f"{self.table}%{self.component}"
 
+    def is_selected_by(self, path: Sequence[str]) -> bool:
+        """
+        Tell whether a path of names selects these lists or what they hold:
+        ``["points", "ip", "coef"]`` does for ``points%ip``.
+        """
+        return [*path[:2]] == [self.table, self.component]
+
 
 class _Read(NamedTuple):
     """
-    A field that a nest reads of the elements of lists, with its type spec.
+    A field that a nest reads of the elements of lists, with its declaration in
+    the lists' type.
     """
 
     lists: _Lists
     field: str
-
-    # Empty for a field that is an array.
-    type_spec: str
+    declaration: Declaration
 
 
 class _FieldCopy(NamedTuple):
@@ -417,7 +423,7 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
                 "target" in table_declaration.attributes,
             ),
             str(field).lower(),
-            field_declaration.dtype if field_declaration.bounds is None else "",
+            field_declaration,
         )
     return reads
 
@@ -515,7 +521,6 @@ def _check_only_reads(
                 "write its lists"
             )
 
-    lists = {str(read.lists) for read in reads.values()}
     for item in walk(nest):
         kind = kind_of(item)
         if kind in _CHANGING_STATEMENTS:
@@ -572,28 +577,30 @@ def _check_only_reads(
         path = _read_path(item) if kind == "Data_Ref" else None
         if (
             path is not None
-            and "%".join(path[:2]) in lists
+            and any(read.lists.is_selected_by(path) for read in reads.values())
             and normalize(item) not in reads
         ):
             raise Unchanged(f"the nest names a list in another way: {item}")
 
     for read in reads.values():
-        if not _GATHERED_TYPE_SPEC.match(read.type_spec):
+        type_spec = read.declaration.dtype
+        scalar = read.declaration.bounds is None
+        if not scalar or not _GATHERED_TYPE_SPEC.match(type_spec):
             raise Unchanged(
                 f"the field {read.field} of {read.lists} is no REAL or INTEGER "
                 "scalar"
             )
 
-        for word in re.findall(r"[a-z_]\w*", read.type_spec.lower()):
+        for word in re.findall(r"[a-z_]\w*", type_spec.lower()):
             if word not in _TYPE_WORDS and names.find(word) is None:
                 raise Unchanged(
                     f"the kind {word} of the field {read.field} has no name "
                     "here"
                 )
 
-        if not _is_bound_kind(read.type_spec, scope):
+        if not _is_bound_kind(type_spec, scope):
             raise Unchanged(
-                f"the field {read.field} of {read.lists} is {read.type_spec}, "
+                f"the field {read.field} of {read.lists} is {type_spec}, "
                 "of a kind that an entry does not bind"
             )
 
@@ -640,8 +647,7 @@ def _check_assigned(
     Raises ``Unchanged`` where it may write the lists.
     """
     path = _read_path(target)
-    target_declaration = _find_designated(names, target)
-    if path is None or target_declaration is None:
+    if path is None or _find_declaration(names, path) is None:
         raise Unchanged(
             f"the nest assigns what the sources do not declare: {target}"
         )
@@ -652,9 +658,7 @@ def _check_assigned(
     # Each object on the way to the target, from the variable on.
     for end in range(1, len(path) + 1):
         for read in reads.values():
-            if _find_declaration(
-                names, [read.lists.table, read.lists.component, read.field]
-            ) in (
+            if read.declaration in (
                 _find_declaration(names, [*path[:end], read.field]),
                 _find_declaration(
                     names, [*path[:end], read.lists.component, read.field]
@@ -744,7 +748,7 @@ def _name_copies(routine: str, reads: Collection[_Read]) -> _Gathering:
     for read in reads:
         copies[read.lists].fields.setdefault(
             read.field,
-            _FieldCopy(stems[read.lists] + read.field, read.type_spec),
+            _FieldCopy(stems[read.lists] + read.field, read.declaration.dtype),
         )
     return _Gathering(routine, copies)
 
@@ -879,28 +883,20 @@ def _write_allocations(lists: _Lists, list_copies: _Copies) -> str:
     Write the allocation of the copies of the lists where their shapes no
     longer fit (see ``storage.write_allocation_lines``).
     """
-    start = list_copies.start
-    shapes = [
-        (
-            start,
-            f"lbound({start}, 1) /= lbound({lists.table}, 1) .or. "
-            f"ubound({start}, 1) /= ubound({lists.table}, 1)",
-            f"lbound({lists.table}, 1):ubound({lists.table}, 1)",
-        ),
-        *(
-            (
-                copy,
-                f"size({copy}) /= max({list_copies.total}, 1)",
-                f"max({list_copies.total}, 1)",
-            )
-            for copy, _type_spec in list_copies.fields.values()
-        ),
-    ]
-    return "".join(
-        line + "\n"
-        for copy, stale, shape in shapes
-        for line in write_allocation_lines(copy, stale, shape)
+    start, table, total = list_copies.start, lists.table, list_copies.total
+    lines = write_allocation_lines(
+        start,
+        stale=f"lbound({start}, 1) /= lbound({table}, 1) .or. "
+        f"ubound({start}, 1) /= ubound({table}, 1)",
+        shape=f"lbound({table}, 1):ubound({table}, 1)",
     )
+    for field_copy in list_copies.fields.values():
+        lines += write_allocation_lines(
+            field_copy.copy,
+            stale=f"size({field_copy.copy}) /= max({total}, 1)",
+            shape=f"max({total}, 1)",
+        )
+    return "".join(line + "\n" for line in lines)
 
 
 def _guard(lists: _Lists, block: str) -> str:
