@@ -2272,7 +2272,7 @@ def _try_associate_rule(step: _Step) -> _Rewrite | None:
     """Try to write out an ASSOCIATE construct that only names variables."""
     found = (
         write_out_association(
-            step.execution, step.lines, Names(step.scope, step.modules)
+            step.execution, step.lines, step.scope, step.modules
         )
         if step.execution is not None
         else None

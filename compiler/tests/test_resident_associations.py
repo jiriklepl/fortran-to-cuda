@@ -368,6 +368,24 @@ def test_an_element_of_the_name_of_a_construct_around_the_loop_is_written_out():
     assert records == [{"procedure": "lists::step", "line": 16, "names": ["k"]}]
 
 
+def test_a_construct_of_an_internal_routine_reads_the_names_of_that_routine():
+    # The array is an argument of the internal routine alone.
+    text, records = write_out_associations("""    call scale(a)
+  contains
+  subroutine scale(list)
+    real(8), intent(inout) :: list(:)
+    integer :: i
+    do i = 1, size(list)
+      associate (w => list(i))
+        w = 2 * w
+      end associate
+    end do
+  end subroutine
+""")
+    assert "        list(i) = 2 * list(i)\n" in text
+    assert records == [{"procedure": "lists::step", "line": 20, "names": ["w"]}]
+
+
 TABLES = """module tables
   implicit none
   real(8) :: weights(8)

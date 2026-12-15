@@ -76,9 +76,11 @@ from compiler.resident.editing import Edit, apply_edits, change_outside_literals
 from compiler.resident.names import Modules, Names
 from compiler.resident.procedures import (
     LOOP,
+    Procedure,
     Selected,
     collapse_blanks,
     list_names_in,
+    read_heading,
     read_line_span,
 )
 
@@ -156,7 +158,7 @@ def expand_associations(
         edit = None
         for scope in selected.select_from(parse_fortran(text)):
             for construct, reason in _walk_constructs(
-                scope.node, Names(scope, modules), in_loops_only=True
+                scope.node, scope, modules, in_loops_only=True
             ):
                 first = read_line_span(construct)[0]
                 if (scope.qualified, first) in kept:
@@ -207,36 +209,59 @@ def expand_associations(
 
 
 def _walk_constructs(
-    top: Base, names: Names, in_loops_only: bool
+    top: Base, scope: Procedure, modules: Modules, in_loops_only: bool
 ) -> Iterator[tuple[Base, str | None]]:
     """
-    Walk the ASSOCIATE constructs in ``top``, the outer first.
+    Walk the ASSOCIATE constructs in ``top``, a part of the routine ``scope``,
+    the outer first.
 
     Each comes with the reason it stays, which is None where it may be
-    written out. ``names`` are those of the routine that ``top`` is part of.
+    written out. A construct's selectors read the names of the routine it
+    stands in (see ``_find_routine``), which may come from ``modules``.
     With ``in_loops_only``, only the constructs in the body of a loop below
     ``top`` are given.
     """
     for construct in walk(top, Associate_Construct):
         if not in_loops_only or is_inside(construct, {LOOP}, top):
+            names = Names(_find_routine(construct, scope), modules)
             yield construct, _find_reason_to_keep(construct, names)
 
 
+def _find_routine(construct: Base, scope: Procedure) -> Procedure:
+    """
+    Find the routine that a construct of the routine ``scope`` stands in.
+
+    It is ``scope`` itself, or an internal routine of ``scope`` that holds
+    the construct: there the names of the internal routine hide those of
+    ``scope``.
+    """
+    for above in walk_ancestors(construct):
+        if above is scope.node:
+            break
+
+        if kind_of(above) in {"Subroutine_Subprogram", "Function_Subprogram"}:
+            name = str(read_heading(above).items[1]).lower()
+            return Procedure(
+                f"{scope.qualified}::{name}", above, (scope.node, *scope.hosts)
+            )
+    return scope
+
+
 def write_out_association(
-    top: Base, lines: Sequence[str], names: Names
+    top: Base, lines: Sequence[str], scope: Procedure, modules: Modules
 ) -> Edit | None:
     """
-    Make the edit that writes out the first ASSOCIATE construct in ``top`` that
-    may be written out.
+    Make the edit that writes out the first ASSOCIATE construct in ``top``, a
+    part of the routine ``scope``, that may be written out.
 
-    ``names`` are those of the routine that ``top`` is part of. Returns None
-    where ``top`` holds no such construct.
+    The names of the routine may come from ``modules``. Returns None where
+    ``top`` holds no such construct.
     """
     construct = next(
         (
             construct
             for construct, reason in _walk_constructs(
-                top, names, in_loops_only=False
+                top, scope, modules, in_loops_only=False
             )
             if reason is None
         ),
