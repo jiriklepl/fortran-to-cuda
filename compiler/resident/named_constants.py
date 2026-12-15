@@ -240,16 +240,17 @@ class IntegerConstants:
         # A name that a rename gives another name comes by that name alone,
         # whichever USE statement of its module has the rename.
         renamed = {
-            (module, there)
-            for module, _only, names in imports
-            for local, there in names.items()
+            (statement.module, there)
+            for statement in imports
+            for local, there in statement.names.items()
             if local != there
         }
 
         brought: _Values = {}
         unknown = False
-        for module, only, names in imports:
-            offered = self._find_offered(module)
+        for module, only, names, intrinsic in imports:
+            # No source holds an intrinsic module.
+            offered = _UNKNOWN if intrinsic else self._find_offered(module)
             given = (
                 {}
                 if only

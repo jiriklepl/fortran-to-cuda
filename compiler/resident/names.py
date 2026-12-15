@@ -148,16 +148,17 @@ class Entity(NamedTuple):
 
 class Import(NamedTuple):
     """
-    A USE statement: its module, whether it has ONLY, and the names it brings,
-    each with its name there.
+    A USE statement: its module, whether it has ONLY, the names it brings, each
+    with its name there, and whether it has INTRINSIC.
 
-    For ``use fields, only: u => velocity, p``: ``fields``, True and
-    ``{"u": "velocity", "p": "p"}``.
+    For ``use fields, only: u => velocity, p``: ``fields``, True,
+    ``{"u": "velocity", "p": "p"}`` and False.
     """
 
     module: str
     only: bool
     names: dict[str, str]
+    intrinsic: bool
 
 
 class DerivedType(NamedTuple):
@@ -333,7 +334,7 @@ def read_imports(node: Base) -> list[Import]:
         if kind_of(statement) != "Use_Stmt":
             continue
 
-        _nature, _colons, module, only, listed = statement.items
+        nature, _colons, module, only, listed = statement.items
         names: dict[str, str] = {}
         for item in listed.items if listed is not None else ():
             # Operators and assignments are no names of variables.
@@ -347,7 +348,10 @@ def read_imports(node: Base) -> list[Import]:
 
         found.append(
             Import(
-                str(module).lower(), "ONLY" in str(only or "").upper(), names
+                str(module).lower(),
+                "ONLY" in str(only or "").upper(),
+                names,
+                str(nature or "").upper() == "INTRINSIC",
             )
         )
     return found
@@ -690,7 +694,7 @@ def list_brought_from(
     may come from ``Brought("grid", "u", listed=False)`` and
     ``Brought("fields", "velocity", listed=True)``.
     """
-    for module, only, names in imports:
+    for module, only, names, _intrinsic in imports:
         if name in names:
             yield Brought(module, names[name], listed=True)
         elif not only and name not in names.values():

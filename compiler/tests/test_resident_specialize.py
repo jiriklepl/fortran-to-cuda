@@ -200,6 +200,19 @@ end module
         fold_step(modules + config)
 
 
+def test_a_use_statement_with_intrinsic_uses_no_module_that_a_source_holds():
+    # The intrinsic module, not this one, may bring any name.
+    environment = """module iso_fortran_env
+  integer, parameter :: flag = 1
+end module
+"""
+    config = write_config(
+        "integer, parameter :: flag = 2", "use, intrinsic :: iso_fortran_env"
+    )
+    with pytest.raises(ValueError, match="decide no branch of config::step"):
+        fold_step(environment + config)
+
+
 @pytest.mark.parametrize(
     "statement",
     [
