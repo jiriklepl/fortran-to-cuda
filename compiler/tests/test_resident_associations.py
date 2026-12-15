@@ -186,6 +186,30 @@ def test_a_construct_whose_selector_reads_a_name_an_inner_one_hides_stays():
     ]
 
 
+def test_a_component_named_like_an_outer_associate_name_is_no_use_of_it():
+    # Only ``m%k`` stands where the inner construct hides ``m``.
+    text, records = write_out_associations("""    do j = 1, n
+      associate(k => a(m))
+        associate(m => points(j))
+          m%k = 1
+        end associate
+        k = 0
+      end associate
+    end do
+""")
+    assert (
+        text
+        == HEAD
+        + """    do j = 1, n
+          points(j)%k = 1
+        a(m) = 0
+    end do
+"""
+        + TAIL
+    )
+    assert [record["names"] for record in records] == [["k"], ["m"]]
+
+
 # In each, a scope inside the construct gives a name anew, where the
 # construct's associate name written out would read it.
 @pytest.mark.parametrize(

@@ -446,7 +446,7 @@ def _find_reason_to_keep(
     # names that the scope hides.
     # A use of an associate name that it hides is a use of the inner one.
     for inner in _list_inner_scopes(construct):
-        used = {str(item).lower() for item in walk(inner.region, Name)}
+        used = set(list_names_in(inner.region))
         for name, selector in _list_associations(construct):
             hidden = inner.names & set(list_names_in(selector))
             if hidden and str(name).lower() in used - inner.names:
