@@ -399,24 +399,12 @@ class Modules:
             return False
         return self.access[module].shows(name)
 
-    def holds(
-        self, imports: Iterable[Import], name: str, seen: tuple[str, ...] = ()
-    ) -> bool:
+    def holds(self, imports: Iterable[Import], name: str) -> bool:
         """
         Tell whether USE statements bring ``name`` from a module that the
         sources hold, as anything: a variable, a derived type or a routine.
         """
-        for module, there in list_brought_from(imports, name):
-            offer = self._read_module(module)
-            if offer is None or module in seen or not self.shows(module, there):
-                continue
-            if (
-                there in offer.variables
-                or there in offer.types
-                or self.holds(offer.imports, there, (*seen, module))
-            ):
-                return True
-        return False
+        return self.find_origin(imports, name) is not None
 
     def find_origin(
         self, imports: Iterable[Import], name: str, seen: tuple[str, ...] = ()
@@ -691,9 +679,7 @@ class Names:
             found = self.modules.find_origin(scope.imports, name)
             if found is not None:
                 return found
-            if any(
-                name in item.names for item in scope.imports
-            ) or self.modules.holds(scope.imports, name):
+            if any(name in item.names for item in scope.imports):
                 return None
         return None
 
@@ -776,6 +762,26 @@ class Names:
     def is_array(self, name: str) -> bool:
         found = self.find(name)
         return found is not None and found.bounds is not None
+
+    def is_call(self, node: Base) -> bool:
+        """
+        Tell whether a node is a reference with subscripts that calls a
+        function: ``f(x)`` or ``f(x)%a``, where ``f`` is no array that the
+        sources declare.
+
+        ``real :: f`` may declare the type of an external function, so ``f(x)``
+        is a call then too.
+        A part after ``%``, as ``f(x)`` of ``o%f(x)``, is none: what it selects
+        is a component (see ``locate_reference``).
+        """
+        return (
+            kind_of(node) == "Part_Ref"
+            and (
+                kind_of(node.parent) != "Data_Ref"
+                or list_children(node.parent)[0] is node
+            )
+            and not self.is_array(read_reference_name(node))
+        )
 
     def read_rank(self, name: str) -> int:
         """

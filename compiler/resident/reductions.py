@@ -1992,33 +1992,36 @@ def _loops_count_alike(
     )
 
 
-def _carries_scalars(
-    statements: Sequence[Base], exempt: Collection[str] = ()
-) -> bool:
+def _collect_computed_scalars(statements: Iterable[Base]) -> set[str]:
     """
-    Tell whether an assignment reads a scalar that the statements assign before
-    they assign it in the iteration: a value one iteration leaves for the next.
+    Collect the lower-case names of the scalars that assignments compute.
 
-    ``exempt`` are scalars that accumulate, which read their last value by
-    design.
+    ``t`` for ``t = abs(b(i))``; none for ``r(i) = t``.
     """
-    targets = {
+    return {
         str(read_assignment_target(item)).lower()
         for item in statements
-        if kind_of(item) == "Assignment_Stmt"
-        and kind_of(read_assignment_target(item)) == "Name"
-    } - set(exempt)
-    assigned: set[str] = set()
+        if kind_of(read_assignment_target(item)) == "Name"
+    }
+
+
+def _carries_scalars(
+    statements: Sequence[Base], scalars: Collection[str]
+) -> bool:
+    """
+    Tell whether one of the assignments ``statements`` reads one of ``scalars``
+    before they assign it in the iteration: a value that one iteration leaves
+    for the next.
+    """
+    unassigned = set(scalars)
     for item in statements:
-        if kind_of(item) != "Assignment_Stmt":
-            continue
         target = list_names_in(read_assignment_target(item))
         if (
             set(target[1:]) | set(list_names_in(read_assignment_value(item)))
-        ) & (targets - assigned):
+        ) & unassigned:
             return True
         if kind_of(read_assignment_target(item)) == "Name":
-            assigned.add(target[0])
+            unassigned.discard(target[0])
     return False
 
 
@@ -2133,15 +2136,10 @@ def _is_data_only(nest: Base, names: Names) -> bool:
         if kind in _CALLS:
             return False
 
-        if kind == "Data_Ref":
-            if names.locate_reference(node) is None:
-                return False
-        elif kind == "Part_Ref" and (
-            kind_of(node.parent) != "Data_Ref" or node.parent.items[0] is node
-        ):
-            located = names.locate(str(node.items[0]))
-            if located is None or located.declaration.bounds is None:
-                return False
+        if (
+            kind == "Data_Ref" and names.locate_reference(node) is None
+        ) or names.is_call(node):
+            return False
     return True
 
 
@@ -2546,11 +2544,7 @@ def _divide_scattered_additions(
         tuples.setdefault(normalize(read_assignment_target(item)), []).append(
             item
         )
-    computed = {
-        str(read_assignment_target(item)).lower()
-        for item in body
-        if kind_of(read_assignment_target(item)) == "Name"
-    }
+    computed = _collect_computed_scalars(body)
     if (
         len(tuples) < 2
         or not all(
@@ -2561,7 +2555,7 @@ def _divide_scattered_additions(
             )
         )
         or not _loops_count_alike(chain, body, calls)
-        or _carries_scalars(body)
+        or _carries_scalars(body, computed)
         or not _has_unaliased_names(nest, chain, computed, names)
     ):
         return None
@@ -4595,15 +4589,12 @@ def _divide_accumulations(
     others = [
         item for item in body if all(item is not s for s in accumulations)
     ]
-    computed = {
-        str(read_assignment_target(item)).lower()
-        for item in statements
-        if kind_of(read_assignment_target(item)) == "Name"
-    }
+    computed = _collect_computed_scalars(statements)
     if (
         all(kind_of(item) == "Comment" for item in others)
         or not _loops_count_alike(chain, statements, calls)
-        or _carries_scalars(statements, accumulating)
+        # An accumulation reads its last value by design.
+        or _carries_scalars(statements, computed - set(accumulating))
         or not _has_unaliased_names(nest, chain, computed, names)
     ):
         return None

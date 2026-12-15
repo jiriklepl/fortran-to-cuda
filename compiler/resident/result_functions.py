@@ -35,7 +35,7 @@ shows, nothing is taken for a result (see ``ResultFunctions._may_redefine``).
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
@@ -44,7 +44,6 @@ from compiler.frontend.kinds import INTRINSIC_KINDS
 from compiler.frontend.syntax import (
     find_part,
     kind_of,
-    list_children,
     read_assignment_target,
     read_reference_name,
     read_result_name,
@@ -198,18 +197,16 @@ class ResultFunctions:
             return False
 
         found = held.function
-        key = (
-            id(found.routine.node),
-            frozenset(hidden if found.inside else ()),
+        visible = hidden if found.inside else set()
+
+        # A recursive function is taken for one that does not compute only its
+        # result until its body says otherwise.
+        return _compute_once(
+            self._checked,
+            (id(found.routine.node), frozenset(visible)),
+            False,
+            lambda: self._check_body(found, visible, depth),
         )
-        if key not in self._checked:
-            # A recursive function is taken for one that does not compute only
-            # its result until its body says otherwise.
-            self._checked[key] = False
-            self._checked[key] = self._check_body(
-                found, hidden if found.inside else set(), depth
-            )
-        return self._checked[key]
 
     def _check_body(
         self, found: _Function, hidden: set[str], depth: int
@@ -291,8 +288,8 @@ class ResultFunctions:
         List the calls in a statement or an expression of ``caller``, each with
         the lower-case name of what it calls.
 
-        A reference with subscripts is a call where its name is no array of the
-        routine: ``real :: tick`` may declare an external function.
+        A reference with subscripts is a call where its name is no array (see
+        ``Names.is_call``).
         A reference that the parser takes for an intrinsic is a call where a
         scope of the caller holds its name.
         Returns None where a routine that no name shows may be called: by a
@@ -317,14 +314,8 @@ class ResultFunctions:
                 name = read_reference_name(item)
                 if self._find(name, caller) is not None:
                     calls.append((name, item))
-            elif kind == "Part_Ref" and (
-                kind_of(item.parent) != "Data_Ref"
-                or list_children(item.parent)[0] is item
-            ):
-                name = read_reference_name(item)
-                located = names.locate(name)
-                if located is None or located.declaration.bounds is None:
-                    calls.append((name, item))
+            elif names.is_call(item):
+                calls.append((read_reference_name(item), item))
         return calls
 
     def _find(self, name: str, caller: Procedure) -> _Held | None:
@@ -413,18 +404,18 @@ class ResultFunctions:
         if module in _INTRINSIC_MODULES:
             return None
 
-        key = (module, name)
-        if key not in self._offered:
-            # A module that uses itself, on the way, offers what cannot be told.
-            self._offered[key] = _Held(None)
+        def read_offer() -> _Held | None:
             node = self.modules.find_module(module)
-            if node is not None:
-                self._offered[key] = (
-                    self._find_held(name, (node,), f"{module}::{name}", False)
-                    if self.modules.shows(module, name)
-                    else None
-                )
-        return self._offered[key]
+            if node is None:
+                return _Held(None)
+            if not self.modules.shows(module, name):
+                return None
+            return self._find_held(name, (node,), f"{module}::{name}", False)
+
+        # A module that uses itself, on the way, offers what cannot be told.
+        return _compute_once(
+            self._offered, (module, name), _Held(None), read_offer
+        )
 
     def _may_redefine(self, chain: Sequence[Base]) -> bool:
         """
@@ -486,15 +477,33 @@ class ResultFunctions:
         if module in _INTRINSIC_MODULES:
             return False
 
-        key = (module, accessible)
-        if key not in self._modules_redefining:
-            # A module that uses itself, on the way, is taken to.
-            self._modules_redefining[key] = True
+        def read_redefines() -> bool:
             node = self.modules.find_module(module)
-            self._modules_redefining[key] = node is None or self._redefines(
-                node, accessible
-            )
-        return self._modules_redefining[key]
+            return node is None or self._redefines(node, accessible)
+
+        # A module that uses itself, on the way, is taken to.
+        return _compute_once(
+            self._modules_redefining, (module, accessible), True, read_redefines
+        )
+
+
+def _compute_once[Key, Value](
+    cache: dict[Key, Value],
+    key: Key,
+    provisional: Value,
+    compute: Callable[[], Value],
+) -> Value:
+    """
+    Compute the value of ``key`` once, and keep it in ``cache``.
+
+    While ``compute`` runs, ``key`` holds ``provisional``: what a computation
+    that comes back to the same key gets, through a recursive function or a
+    module that uses itself.
+    """
+    if key not in cache:
+        cache[key] = provisional
+        cache[key] = compute()
+    return cache[key]
 
 
 def _list_statements(node: Base) -> Iterable[Base]:
