@@ -6,6 +6,7 @@
 #include "scoped_graphs.hpp"
 #include "floating_environment.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -236,6 +237,10 @@ void touch_device(Context &c,Buffer &b) noexcept {
 }
 std::mutex registry_mutex;
 std::mutex trace_mutex;
+#ifdef FORT_SCOPE_CPU_TEST
+// The bytes of the reference backend's device copies, of all contexts.
+std::atomic<size_t> reference_bytes{0};
+#endif
 std::unordered_map<fort_scope_t, std::shared_ptr<Context>> contexts;
 uint64_t next_token = 1;
 uint64_t token() {
@@ -489,6 +494,7 @@ void allocate(Context &c, Buffer &b) {
     require(!std::getenv("FORT_SCOPE_TEST_FAIL_ALLOC"), FORT_SCOPE_RESOURCE, "injected device allocation failure");
     b.device = std::malloc(b.bytes);
     require(b.device, FORT_SCOPE_RESOURCE, "device reference allocation failed");
+    reference_bytes += b.bytes;
 #else
     DeviceGuard guard(c);
     if (c.pool) cuda_check(c, cudaMallocFromPoolAsync(&b.device, b.bytes, c.pool, c.stream), true);
@@ -1258,6 +1264,7 @@ void release(Context &c, Buffer &b) {
     if (!b.device) return;
 #ifdef FORT_SCOPE_CPU_TEST
     std::free(b.device);
+    reference_bytes -= b.bytes;
 #else
     DeviceGuard guard(c);
     if (c.pool) { cuda_check(c, cudaFreeAsync(b.device, c.stream)); mark_context_pending(c); }
@@ -1916,7 +1923,55 @@ extern "C" int fort_scope_wait(fort_scope_t h) {
 extern "C" int fort_scope_stats_get(fort_scope_t h, fort_scope_stats *out) {
     return with_failed(h, [&](Context &c) { require(out, FORT_SCOPE_ARGUMENT, "missing stats output"); *out = c.stats; });
 }
+extern "C" int fort_scope_dispose_v1(fort_scope_t h) {
+    bool settled = true;
+    const auto status = protect([&]() {
+        const auto c = lookup(h);
+        std::lock_guard<std::mutex> lock(c->mutex);
+        require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
+        // What is queued never ran, and never will.
+        c->commands.clear(); c->queued_work = 0;
+#ifndef FORT_SCOPE_CPU_TEST
+        if (c->ready) {
+            // Each step goes on where the one before failed: a failed context may refuse some.
+            try {
+                DeviceGuard guard(*c);
+                settled = cudaStreamSynchronize(c->stream) == cudaSuccess;
+                (void)c->graphs.clear(c->graph_stats);
+                for (auto &entry : c->buffers) {
+                    auto &b = *entry.second;
+                    if (!b.device) continue;
+                    (void)cudaFree(b.device);
+                    b.device = nullptr; c->stats.allocated_bytes -= b.bytes;
+                }
+                for (auto &event : c->completion_events) if (event) (void)cudaEventDestroy(event);
+                fort_scoped::cuda_resources::Resources resources{c->stream, c->pool};
+                (void)fort_scoped::cuda_resources::destroy(resources);
+                (void)cudaGetLastError();
+            } catch (...) { settled = false; }
+            c->completion_events.clear(); c->available_completion_events.clear();
+            c->stream = nullptr; c->pool = nullptr; c->ready = false;
+        }
+#else
+        for (auto &entry : c->buffers) release(*c, *entry.second);
+#endif
+        c->completions.clear(); c->unfenced_upload_buffers.clear();
+        c->buffers.clear(); c->identities.clear(); c->workspaces.clear(); c->workspace_bytes = 0;
+        c->closed = true;
+        trace(*c, "dispose");
+    });
+    if (status == FORT_SCOPE_OK) {
+        std::lock_guard<std::mutex> lock(registry_mutex); contexts.erase(h);
+    }
+    if (status != FORT_SCOPE_OK) return status;
+    if (!settled)
+        return fort_scope_report_error(FORT_SCOPE_EXECUTION,
+                                       "the device's use of borrowed host memory could not be seen to end");
+    return FORT_SCOPE_OK;
+}
 #ifdef FORT_SCOPE_CPU_TEST
+// For the tests of the reference backend: the bytes of all contexts' device copies.
+extern "C" size_t fort_scope_test_reference_bytes() { return reference_bytes.load(); }
 // For the tests of the reference backend: how many lists of sections the context keeps parsed, by hash.
 extern "C" int fort_scope_test_parsed_access_lists(fort_scope_t h, size_t *out) {
     return with_failed(h, [&](Context &c) { require(out, FORT_SCOPE_ARGUMENT, "missing output"); *out = c.parsed_accesses.size(); });

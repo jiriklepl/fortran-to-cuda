@@ -175,6 +175,10 @@ int main(int argc,char **argv) {
         unsetenv("FORT_SCOPE_TEST_FAIL_GRAPH_LAUNCH");
         assert(fort_scope_close(f.context)==FORT_SCOPE_EXECUTION);
         assert(f.submit(f.tasks,2)==FORT_SCOPE_EXECUTION);
+        // Disposed of, the failed context frees what it kept, and its handle is stale.
+        assert(fort_scope_dispose_v1(f.context)==FORT_SCOPE_OK);
+        assert(fort_scope_close(f.context)==FORT_SCOPE_STALE);
+        assert(fort_scope_dispose_v1(f.context)==FORT_SCOPE_STALE);
         return 0;
     }
     f.run(); // Second reach constructs; subsequent matching reach replays.

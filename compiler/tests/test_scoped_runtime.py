@@ -630,6 +630,48 @@ def test_completion_failure_poisoned_scope_cannot_continue(
 
 
 @pytest.mark.native
+def test_a_failed_context_is_disposed_of_without_publishing(runtime):
+    runtime.fort_scope_dispose_v1.argtypes = [TOKEN]
+    runtime.fort_scope_test_reference_bytes.argtypes = []
+    runtime.fort_scope_test_reference_bytes.restype = SIZE
+    runtime.fort_scope_execution_error.argtypes = [TOKEN, c.c_char_p]
+    runtime.fort_scope_domain_workspace_reserve_v1.argtypes = [
+        TOKEN,
+        SIZE,
+        c.POINTER(TOKEN),
+    ]
+    before = runtime.fort_scope_test_reference_bytes()
+
+    # Failed again and again, each with a device copy and a workspace lease.
+    for _ in range(3):
+        scope = Scope(runtime)
+        host = (c.c_double * 512)()
+        status, buffer = scope.register(host, [512])
+        scope.check(status)
+        gpu = scope.gpu_begin(buffer, make_access(flags=3))
+        gpu[0] = 100
+        scope.gpu_end(buffer)
+        lease = TOKEN()
+        scope.check(
+            runtime.fort_scope_domain_workspace_reserve_v1(
+                scope.handle, 64, c.byref(lease)
+            )
+        )
+        assert runtime.fort_scope_test_reference_bytes() - before == 4096
+
+        assert runtime.fort_scope_execution_error(scope.handle, b"failed") == 6
+        assert runtime.fort_scope_close(scope.handle) == 6
+        assert runtime.fort_scope_test_reference_bytes() - before == 4096
+
+        # The copy goes, and nothing of it reaches the host.
+        assert runtime.fort_scope_dispose_v1(scope.handle) == 0
+        assert runtime.fort_scope_test_reference_bytes() == before
+        assert host[0] == 0
+        assert runtime.fort_scope_dispose_v1(scope.handle) == 2
+        assert runtime.fort_scope_close(scope.handle) == 2
+
+
+@pytest.mark.native
 def test_independent_concurrent_contexts(runtime):
     from concurrent.futures import ThreadPoolExecutor
 
