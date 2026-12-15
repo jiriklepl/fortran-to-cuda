@@ -791,12 +791,16 @@ class _Scopes:
 
         Returns None where none of them names the name.
         """
+        below = at
         for outer in walk_ancestors(at):
             if outer is self.routine.node:
                 break
 
+            # A selector reads the names around its own construct.
             kind = kind_of(outer)
-            if kind == "Associate_Construct":
+            if kind == "Associate_Construct" and below is not _read_opening(
+                outer
+            ):
                 selectors = {
                     str(associate_name).lower(): selector
                     for associate_name, selector in _list_associations(outer)
@@ -809,6 +813,7 @@ class _Scopes:
                     # The types of what a BLOCK construct declares are not
                     # looked up.
                     return found._replace(located=None)
+            below = outer
         return None
 
     def gives_anew(self, block: Base, name: str) -> bool:

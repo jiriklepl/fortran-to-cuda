@@ -637,6 +637,32 @@ def test_a_construct_whose_statement_changes_what_its_subscript_reads_stays(
     ]
 
 
+def test_a_construct_whose_inner_selector_calls_a_function_it_hides_stays():
+    # The inner construct's selector calls the function ``take``, which its
+    # associate name hides only in its body.
+    body = """    do j = 1, n
+      associate(p => a(m))
+        associate(take => take(m))
+          flux(j) = take
+        end associate
+        flux(j) = flux(j) + p
+      end associate
+    end do
+  contains
+    integer function take(k)
+      integer, intent(inout) :: k
+      k = k - 1
+      take = 0
+    end function
+"""
+    text, records = write_out_associations(body)
+    assert text == HEAD + body + TAIL
+    assert [record["reason"] for record in records] == [
+        "the construct changes m, which a selector's subscripts read",
+        "the selector of take may call a function: take(m)",
+    ]
+
+
 SHARED = """module shared
   implicit none
   integer :: k = 2
