@@ -23,6 +23,7 @@ the names of ``faces::apply`` have the values ``{"inlet": 4, "wall": 2}``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import NamedTuple
 
@@ -53,6 +54,35 @@ _Values = dict[str, int | None]
 
 # The statements other than type declarations that declare names.
 _DECLARING = frozenset({"Parameter_Stmt", "Enum_Def", *ELSEWHERE})
+
+# The names of the IEEE modules, which all begin with ``ieee_``.
+_IEEE_NAMES = re.compile(r"ieee_\w+")
+
+# The names that a USE statement of an intrinsic module may bring: those that
+# the Fortran 2023 standard gives the module, and those that gfortran adds,
+# such as ``c_int128_t``.
+_INTRINSIC_NAMES = {
+    "iso_c_binding": re.compile(r"c_\w+|f_c_string"),
+    "iso_fortran_env": re.compile(
+        r"""(?x)
+        (u?int|real|logical)\d+
+        | (character|integer|logical|real)_kinds
+        | atomic_(int|logical)_kind
+        | (character|file|numeric)_storage_size
+        | (error|input|output)_unit
+        | (iostat|stat)_\w+
+        | (current|initial|parent)_team
+        | (event|lock|notify|team)_type
+        | compiler_(options|version)
+        """
+    ),
+    "ieee_arithmetic": _IEEE_NAMES,
+    "ieee_exceptions": _IEEE_NAMES,
+    "ieee_features": _IEEE_NAMES,
+}
+
+# The names that any other module that no source holds may bring.
+_ANY_NAME = re.compile(r"\w+")
 
 
 def _list_names_outside_type_declarations(node: Base) -> Iterator[str]:
@@ -139,6 +169,26 @@ class _Module(NamedTuple):
     listed: dict[str, bool]
 
 
+class _Brought(NamedTuple):
+    """
+    The names that USE statements bring, each with its value, and the modules
+    that may bring names besides.
+    """
+
+    values: _Values
+
+    # The modules that no source holds and that a USE statement without ONLY
+    # uses, itself or through modules that pass their names on.
+    unread: frozenset[str]
+
+    def may_bring(self, name: str) -> bool:
+        """Tell whether a module of ``unread`` may bring ``name``."""
+        return any(
+            _INTRINSIC_NAMES.get(module, _ANY_NAME).fullmatch(name)
+            for module in self.unread
+        )
+
+
 def _read_module(node: Base) -> _Module:
     """Read what a module declares, brings and lets other scopes use."""
     public = True
@@ -176,7 +226,7 @@ class IntegerConstants:
         self._modules = modules
 
         # What a USE statement of each module brings, once it was asked for.
-        self._offered: dict[str, _Values] = {}
+        self._offered: dict[str, _Brought] = {}
 
     def find_values(self, scope: Procedure) -> dict[str, int]:
         """
@@ -188,20 +238,26 @@ class IntegerConstants:
         it declares and those that its USE statements bring. A name whose value
         is not known stands for no constant, and hides the name of an outer
         scope all the same: a variable, a constant whose value is no literal,
-        or a name that two USE statements bring with different values.
+        a name that two USE statements bring with different values, or one that
+        a module which no source holds may bring.
 
-        A module that no source holds, such as an intrinsic one, is taken to
-        bring only the names that a USE statement lists, each of no known value.
+        Through a USE statement without ONLY, such a module may bring any name,
+        and an intrinsic one those of ``_INTRINSIC_NAMES``.
         """
         values: _Values = {}
         for node in (*reversed(scope.hosts), scope.node):
             brought = self._find_brought(read_imports(node))
-            values |= brought | _read_declared(node)
+            values = {
+                name: value
+                for name, value in values.items()
+                if not brought.may_bring(name)
+            }
+            values |= brought.values | _read_declared(node)
         return {
             name: value for name, value in values.items() if value is not None
         }
 
-    def _find_brought(self, imports: Sequence[Import]) -> _Values:
+    def _find_brought(self, imports: Sequence[Import]) -> _Brought:
         """
         Find the names that the USE statements of one scope bring, each with
         its value.
@@ -219,6 +275,7 @@ class IntegerConstants:
         }
 
         brought: _Values = {}
+        unread: set[str] = set()
         for module, only, names in imports:
             offered = self._find_offered(module)
             given = (
@@ -226,34 +283,47 @@ class IntegerConstants:
                 if only
                 else {
                     name: value
-                    for name, value in offered.items()
+                    for name, value in offered.values.items()
                     if (module, name) not in renamed
                 }
             )
             given |= {
-                local: offered.get(there) for local, there in names.items()
+                local: offered.values.get(there)
+                for local, there in names.items()
             }
             for name, value in given.items():
                 _merge_value(brought, name, value)
-        return brought
+            if not only:
+                unread |= offered.unread
+        return _Brought(brought, frozenset(unread))
 
-    def _find_offered(self, module: str) -> _Values:
+    def _find_offered(self, module: str) -> _Brought:
         """
         Find the names that a USE statement of ``module`` may bring: those
         that the module lets other scopes use, each with its value.
         """
+        # What a module that no source holds brings is not known.
+        if module not in self._modules:
+            return _Brought({}, frozenset({module}))
+
         if module not in self._offered:
             # A cycle of USE statements, which no valid source has, brings
             # nothing.
-            self._offered[module] = {}
+            self._offered[module] = _Brought({}, frozenset())
 
             offered: _Values = {}
-            for found in self._modules.get(module, ()):
-                names = self._find_brought(found.imports) | found.declared
-                for name, value in names.items():
+            unread: set[str] = set()
+            for found in self._modules[module]:
+                brought = self._find_brought(found.imports)
+                for name, value in (brought.values | found.declared).items():
                     if found.listed.get(name, found.public):
                         _merge_value(offered, name, value)
-            self._offered[module] = offered
+
+                # A module that is PRIVATE by default passes on only the names
+                # that it lists.
+                if found.public:
+                    unread |= brought.unread
+            self._offered[module] = _Brought(offered, frozenset(unread))
         return self._offered[module]
 
 

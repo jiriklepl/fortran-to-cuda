@@ -174,18 +174,25 @@ def test_a_constant_of_another_module_does_not_decide_a_branch(modules):
         "parameter (flag = 2)",
         "common /shared/ flag",
         "use computed",
+        # A module that no source holds may bring any name, also through a
+        # module that passes its names on.
+        "use outside",
+        "use passing",
     ],
 )
 def test_a_name_of_no_known_value_hides_the_constant_of_an_outer_scope(
     statement,
 ):
-    computed = """module computed
+    modules = """module computed
   integer, parameter :: flag = 1 + 1
+end module
+module passing
+  use outside
 end module
 """
     config = write_config("integer, parameter :: flag = 1", statement)
     with pytest.raises(ValueError, match="decide no branch of config::step"):
-        fold_step(computed + config)
+        fold_step(modules + config)
 
 
 def test_a_constant_brought_under_another_name_decides_with_its_value():
@@ -220,6 +227,10 @@ end module
 module private_attribute
   integer, parameter, private :: flag = 1
 end module
+module private_outside
+  use outside
+  private
+end module
 """
 
 
@@ -239,6 +250,9 @@ end module
         ("use private_default", "v = 2"),
         ("use private_statement", "v = 2"),
         ("use private_attribute", "v = 2"),
+        # A module that is PRIVATE by default passes on no name that a module
+        # no source holds may bring.
+        ("use private_outside", "v = 2"),
     ],
 )
 def test_a_routine_sees_the_constant_that_its_scopes_give_the_name(
@@ -248,6 +262,51 @@ def test_a_routine_sees_the_constant_that_its_scopes_give_the_name(
     assert fold_step(UNRELATED + ACCESS + config).endswith(
         f"then\n      {assigned}\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("statement", "name"),
+    [
+        ("use iso_fortran_env", "error_unit"),
+        ("use, intrinsic :: iso_c_binding", "c_int"),
+        ("use environment", "error_unit"),
+        # gfortran adds names to the intrinsic modules.
+        ("use iso_c_binding", "c_int128_t"),
+        ("use iso_fortran_env", "uint8"),
+    ],
+)
+def test_a_name_of_an_intrinsic_module_hides_the_constant_of_an_outer_scope(
+    statement, name
+):
+    environment = """module environment
+  use iso_fortran_env
+end module
+"""
+    config = write_config("integer, parameter :: flag = 1", statement)
+    with pytest.raises(ValueError, match="decide no branch of config::step"):
+        fold_step(environment + config.replace("flag", name))
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "use iso_fortran_env",
+        "use, intrinsic :: iso_c_binding",
+        "use ieee_exceptions",
+    ],
+)
+def test_an_intrinsic_module_leaves_the_other_constants_of_an_outer_scope(
+    statement,
+):
+    config = write_config("integer, parameter :: flag = 2", statement)
+    assert fold_step(config).endswith("then\n      v = 2\n")
+
+
+def test_without_constants_each_module_that_a_routine_uses_may_bring_any_name():
+    # The `flag` of `unrelated` hides that of `config`.
+    config = write_config("integer, parameter :: flag = 2", "use unrelated")
+    with pytest.raises(ValueError, match="decide no branch of config::step"):
+        specialize(UNRELATED + config, ["config::step"], ("mode == 1",))
 
 
 def test_decided_branches_are_folded_in_a_copy_of_the_body():

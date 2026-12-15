@@ -317,6 +317,39 @@ end module
 """)
 
 
+def test_a_constant_argument_decides_no_branch_on_a_name_its_host_may_use():
+    # The host of `step` uses a module that no source holds, which may bring
+    # another `flag`.
+    source = """module config
+  integer, parameter :: flag = 2
+contains
+  subroutine run(v)
+    use outside
+    integer, intent(inout) :: v(:)
+    call step(1, v)
+  contains
+    subroutine step(mode, w)
+      integer, intent(in) :: mode
+      integer, intent(inout) :: w(:)
+      if (mode == flag) then
+        w(1) = 1
+      else
+        w(1) = 2
+      end if
+    end subroutine
+  end subroutine
+end module
+"""
+    text, records = inline_calls(
+        source,
+        ["config::run"],
+        ["config::run::step"],
+        collect_integer_constants([source]),
+    )
+    assert records[0].get("inlined")
+    assert "    if (1 == flag) then\n" in text
+
+
 LINES = """module halos
   implicit none
   integer :: n
