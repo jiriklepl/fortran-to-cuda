@@ -128,7 +128,7 @@ from compiler.resident.editing import (
     split_comment,
 )
 from compiler.resident.names import (
-    DEFINED_OPERATIONS,
+    CALLING,
     ELEMENTAL,
     Entity,
     Modules,
@@ -2105,14 +2105,6 @@ def _has_one_name_per_written_variable(nest: Base, names: Names) -> bool:
     )
 
 
-# What calls a procedure in an expression besides a reference with subscripts:
-# one without arguments, which the parser takes for a structure constructor, and
-# defined operations.
-_CALLS = frozenset(
-    {"Function_Reference", "Structure_Constructor", *DEFINED_OPERATIONS}
-)
-
-
 def _is_data_only(nest: Base, names: Names) -> bool:
     """
     Tell whether ``nest`` calls no procedure but intrinsic ones, so that nothing
@@ -2124,7 +2116,7 @@ def _is_data_only(nest: Base, names: Names) -> bool:
     """
     for node in walk(nest):
         kind = kind_of(node)
-        if kind in _CALLS:
+        if kind in CALLING:
             return False
 
         if (

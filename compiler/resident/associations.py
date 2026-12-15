@@ -103,6 +103,7 @@ from compiler.resident.editing import (
     shares_lines,
 )
 from compiler.resident.names import (
+    CALLING,
     Modules,
     Named,
     Names,
@@ -189,13 +190,6 @@ _OBJECTS = {
 # or output.
 _CALLING_STATEMENTS = frozenset(
     {"Call_Stmt", "Read_Stmt", "Write_Stmt", "Print_Stmt"}
-)
-
-# The nodes by which an expression calls a function whatever its names are: a
-# reference that cannot be an element, such as ``f()``, ``f(x = 1)`` or
-# ``t%f()``, and an operator that the source defines, such as ``.cross.``.
-_CALLING = frozenset(
-    {"Structure_Constructor", "Function_Reference", "Expr", "Level_1_Expr"}
 )
 
 # The constructs that give associate names, each with the statement that gives
@@ -660,14 +654,14 @@ def _calls_function(node: Base, at: Base, scopes: _Scopes) -> bool:
     Tell whether a node may call a function, its names looked up from the
     scopes around ``at``.
 
-    It may where it is a node of ``_CALLING``, a reference with subscripts
+    It may where it is a node of ``CALLING``, a reference with subscripts
     whose name is no array, or the name of an intrinsic function that a scope
     gives a routine. ``points(idx(j))%x(2)`` calls none where ``points`` and
     the component ``x`` of its type are arrays (see ``_Scopes.is_array``), and
     ``idx(j)`` none where ``idx`` is.
     """
     kind = kind_of(node)
-    if kind in _CALLING:
+    if kind in CALLING:
         return True
 
     # The parser takes a reference for one to an intrinsic function by its name

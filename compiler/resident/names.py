@@ -99,6 +99,13 @@ ELEMENTAL = frozenset(
     }
 )
 
+# The nodes by which an expression calls a function whatever its names are: a
+# reference that cannot be an element, such as ``f()``, ``f(x = 1)`` or
+# ``t%f()``, and an operation that the source defines, such as ``.cross.``.
+CALLING = frozenset(
+    {"Structure_Constructor", "Function_Reference", "Expr", "Level_1_Expr"}
+)
+
 # Statements that give a name a shape or storage outside its type declaration.
 ELSEWHERE = frozenset(
     {
