@@ -266,3 +266,39 @@ def test_an_element_passed_to_a_helper_is_no_read(tmp_path, source, checked):
     ] == checked
     (rejected,) = prepared["selection"]["rejected"]
     assert "WAW possible loop-carried conflict" in rejected["reason"]
+
+
+# Each point writes its cell, and a helper that takes the whole array writes
+# another cell.
+SCATTER = """module walls
+implicit none
+type point
+  integer :: xi, yi
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:)
+contains
+pure subroutine scatter(f, k, value)
+  real(8), intent(inout) :: f(:)
+  integer, intent(in) :: k
+  real(8), intent(in) :: value
+  f(k) = value
+end subroutine
+subroutine fill()
+  integer :: i
+  do i = 1, size(points)
+    v(points(i)%xi) = 1.0d0
+    call scatter(v, points(i)%yi, dble(i))
+  end do
+end subroutine
+end module
+"""
+
+
+def test_a_tuple_that_only_a_helper_writes_through_stays_unchecked(tmp_path):
+    # The check covers the tuples of the nest's own statements: the nest stays
+    # on the host.
+    prepared = prepare_source(tmp_path, SCATTER, "walls::fill")
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "WAW possible loop-carried conflict" in rejected["reason"]

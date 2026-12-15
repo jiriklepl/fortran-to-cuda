@@ -1789,8 +1789,8 @@ def _collect_certified_tuples(
     iteration only, whatever the index values are.
 
     The check covers the tuples of the region's own statements, as the source
-    writes them: a tuple that is only read in the statements of an inlined
-    helper is not covered.
+    writes them: a tuple that only the statements of an inlined helper access is
+    not covered.
     Nor are the tuples that are only read where the caller checks no read: a
     region may join a nest that writes the array to one that only reads it.
 
@@ -1830,14 +1830,15 @@ def _collect_certified_tuples(
                     for entry in entries
                 )
             )
+            own = [
+                entry.subscripts
+                for entry in entries
+                if not events[entry.event].origin.location.call_stack
+            ]
             if (
                 len(read) < len(tuples)
                 and (not read or symbol.name.lower() in checked_reads)
-                and not any(
-                    tuples.index(entry.subscripts) in read
-                    and events[entry.event].origin.location.call_stack
-                    for entry in entries
-                )
+                and all(item in own for item in tuples)
             ):
                 certified[symbol] = _Certified(tuples, read)
     return certified
