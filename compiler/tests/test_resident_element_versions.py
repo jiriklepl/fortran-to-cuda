@@ -615,6 +615,52 @@ def test_a_version_made_before_stays_uncalled_where_the_calling_source_has_its_n
     ] * 2
 
 
+def test_a_version_made_before_is_public_for_a_caller_in_another_source(
+    tmp_path,
+):
+    # The module keeps to itself what it does not declare PUBLIC.
+    shapes = SHAPES.replace(
+        "implicit none\n",
+        """\
+implicit none
+private
+public :: point, points, weighted, report
+""",
+        1,
+    ).replace("end module\n", REPORT)
+    texts = {"shapes": shapes, "user": USER}
+    rewritten, records = prepare_helpers_across(
+        texts, ["user::sample", "shapes::report"]
+    )
+    assert ("shapes::weighted", "weighted_fort_1") in [
+        (record["callee"], record.get("version"))
+        for _source, record in records
+        if record.get("caller") == "user::sample"
+    ]
+
+    # The distances of the points are 1, 2 and 3.
+    main = """\
+program check
+use shapes, only: point, points
+use user, only: u, w, sample
+implicit none
+integer :: n
+allocate(points(3), u(1, 1, 1), w(3))
+u = 1
+do n = 1, 3
+  points(n) = point(1, 1, 1, real(n, 8))
+end do
+call sample()
+print '(3f8.1)', w
+end program
+"""
+    printed = [
+        _run(tmp_path / "before", [*texts.values(), main]),
+        _run(tmp_path / "after", [*rewritten.values(), main]),
+    ]
+    assert [item.split() for item in printed] == [["1.0", "2.0", "3.0"]] * 2
+
+
 def test_a_call_that_stays_leaves_no_version_in_another_source(tmp_path):
     # The statement hands the routine an object that is no element as well.
     user = """\

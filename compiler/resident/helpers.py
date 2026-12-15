@@ -2790,10 +2790,14 @@ def _version_elsewhere[Source: Hashable](
             [text for key, text in texts.items() if key != other],
         )
         version = versioning.ensure_element_version(fresh, handed)
-        if versioning.edits:
-            texts[other] = _publish_version(
-                "".join(apply_edits(theirs, versioning.edits)), fresh, version
-            )
+
+        # A version made before for the routine's own source may be PUBLIC
+        # only now.
+        published = _publish_version(
+            "".join(apply_edits(theirs, versioning.edits)), fresh, version
+        )
+        if published != texts[other]:
+            texts[other] = published
             result.made.append(_VersionElsewhere(other, f"{module}::{version}"))
 
         use = f"use {module}, only: {version}"
