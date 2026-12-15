@@ -346,8 +346,9 @@ def list_indirect_writes(
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
 
-    # The check of an array that is also read reads the loops' bounds as they
-    # are, so that what they read matters as the index values do.
+    # The check of an array that is also read runs the DO statements as the
+    # source writes them, so the arrays and fields that they read count as
+    # index values.
     for root in with_reads:
         for requirement in found[root]:
             requirement["index_resources"] = sorted(
