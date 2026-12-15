@@ -478,6 +478,249 @@ def test_a_preparation_writes_out_an_element_of_an_array_of_another_source(
     ] == [("scaled::step", ["w"])]
 
 
+# A statement besides the type declaration gives the array storage that only
+# a variable has.
+@pytest.mark.parametrize(
+    "body",
+    [
+        """    real(8) :: w(8)
+    target :: w
+    do j = 1, n
+      associate (p => w(j))
+        p = 0
+      end associate
+    end do
+""",
+        """    real(8) :: w(:)
+    allocatable :: w
+    allocate(w(n))
+    do j = 1, n
+      associate (p => w(j))
+        p = 0
+      end associate
+    end do
+""",
+    ],
+)
+def test_an_element_of_an_array_that_a_statement_shapes_is_written_out(body):
+    text, records = write_out_associations(body)
+    assert "        w(j) = 0\n" in text
+    assert [record["names"] for record in records] == [["p"]]
+
+
+def test_an_element_of_a_target_array_of_another_source_is_written_out():
+    targets = """module tables
+  implicit none
+  real(8) :: weights(8)
+  target :: weights
+end module
+"""
+    text, _records = expand_associations(SCALED, ["scaled::step"], [targets])
+    assert "        a(i) = weights(i) * a(i)\n" in text
+
+
+ARRAY_V = """module arrays
+  implicit none
+  integer :: v(2) = [10, 20]
+end module
+"""
+
+FUNCTION_V = """module functions
+  implicit none
+  integer :: hits = 0
+contains
+  integer function v(i)
+    integer, intent(in) :: i
+    hits = hits + 1
+    v = hits
+  end function
+end module
+"""
+
+PRIVATE_V = """module hidden
+  implicit none
+  private
+  integer :: v(2) = [10, 20]
+end module
+"""
+
+
+# In each, a scope nearer to the construct than the array ``v`` makes ``v`` a
+# function.
+@pytest.mark.parametrize(
+    "text",
+    [
+        # An internal function of the routine.
+        """module m
+  use arrays
+  implicit none
+contains
+  subroutine step(a)
+    integer, intent(inout) :: a(2)
+    integer :: i
+    do i = 1, 2
+      associate (p => v(i))
+        a(i) = p + p
+      end associate
+    end do
+  contains
+    integer function v(i)
+      use functions, only: hits
+      integer, intent(in) :: i
+      hits = hits + 1
+      v = hits
+    end function
+  end subroutine
+end module
+""",
+        # The routine's USE statement, against the module's own array.
+        """module m
+  implicit none
+  integer :: v(2)
+contains
+  subroutine step(a)
+    use functions, only: v
+    integer, intent(inout) :: a(2)
+    integer :: i
+    do i = 1, 2
+      associate (p => v(i))
+        a(i) = p + p
+      end associate
+    end do
+  end subroutine
+end module
+""",
+        # The routine's USE statement, against the array of the module's.
+        """module m
+  use arrays
+  implicit none
+contains
+  subroutine step(a)
+    use functions, only: v
+    integer, intent(inout) :: a(2)
+    integer :: i
+    do i = 1, 2
+      associate (p => v(i))
+        a(i) = p + p
+      end associate
+    end do
+  end subroutine
+end module
+""",
+        # A dummy argument that a PROCEDURE statement declares.
+        """module m
+  use arrays
+  implicit none
+  abstract interface
+    integer function counted(i)
+      integer, intent(in) :: i
+    end function
+  end interface
+contains
+  subroutine step(a, v)
+    integer, intent(inout) :: a(2)
+    procedure(counted) :: v
+    integer :: i
+    do i = 1, 2
+      associate (p => v(i))
+        a(i) = p + p
+      end associate
+    end do
+  end subroutine
+end module
+""",
+        # A dummy argument that an interface body declares.
+        """module m
+  use arrays
+  implicit none
+contains
+  subroutine step(a, v)
+    integer, intent(inout) :: a(2)
+    interface
+      integer function v(i)
+        integer, intent(in) :: i
+      end function
+    end interface
+    integer :: i
+    do i = 1, 2
+      associate (p => v(i))
+        a(i) = p + p
+      end associate
+    end do
+  end subroutine
+end module
+""",
+        # An EXTERNAL statement.
+        """module m
+  use arrays
+contains
+  subroutine step(a)
+    integer, intent(inout) :: a(2)
+    integer :: i
+    external v
+    do i = 1, 2
+      associate (p => v(i))
+        a(i) = p + p
+      end associate
+    end do
+  end subroutine
+end module
+""",
+        # A BLOCK construct around the construct.
+        """module m
+  use arrays
+  implicit none
+  abstract interface
+    integer function counted(i)
+      integer, intent(in) :: i
+    end function
+  end interface
+contains
+  subroutine step(a, f)
+    integer, intent(inout) :: a(2)
+    procedure(counted) :: f
+    integer :: i
+    do i = 1, 2
+      block
+        procedure(counted), pointer :: v
+        v => f
+        associate (p => v(i))
+          a(i) = p + p
+        end associate
+      end block
+    end do
+  end subroutine
+end module
+""",
+        # A module whose array is private beside one whose function is not.
+        """module m
+  implicit none
+contains
+  subroutine step(a)
+    use hidden
+    use functions
+    integer, intent(inout) :: a(2)
+    integer :: i
+    do i = 1, 2
+      associate (p => v(i))
+        a(i) = p + p
+      end associate
+    end do
+  end subroutine
+end module
+""",
+    ],
+)
+def test_a_construct_whose_selector_a_nearer_scope_makes_a_call_stays(text):
+    written, records = expand_associations(
+        text, ["m::step"], [ARRAY_V, FUNCTION_V, PRIVATE_V]
+    )
+    assert written == text
+    assert [record["reason"] for record in records] == [
+        "the selector of p may call a function: v(i)"
+    ]
+
+
 def test_a_construct_outside_every_loop_and_other_procedures_are_left_alone():
     body = """    associate(p => points(1))
       p%k = 0
