@@ -369,6 +369,24 @@ def optimize_function(
                 )
                 continue
 
+            # The fused nest evaluates the bounds of the first region's loops
+            # wherever the first nest stands.
+            # The source evaluates some of them only where loops that the first
+            # region runs inside its iterations have an iteration.
+            # That is made up for where the second region has the same bounds,
+            # which the source evaluates wherever the second nest stands.
+            if left.source_loops and (
+                right.source_loops
+                or any(
+                    (a.lower, a.upper) != (b.lower, b.upper)
+                    for a, b in zip(left.loops, right.loops, strict=True)
+                )
+            ):
+                reports.append(
+                    f"{label}: skipped (first-region bounds reached only inside its sequential loops)"
+                )
+                continue
+
             # Reusing the first nest's induction identities must not capture
             # a private scalar or retained serial induction in the second body.
             if {loop.iterator for loop in left.loops} & set(

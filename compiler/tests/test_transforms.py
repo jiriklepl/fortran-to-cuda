@@ -536,3 +536,41 @@ end module
         for report in plan.reports
         if report.startswith("fusion")
     ] == ["applied; moved 0 scalar setup assignment(s)"] * 2
+
+
+def test_nests_whose_bounds_the_source_reaches_only_inside_a_loop_stay_apart(
+    tmp_path: Path,
+) -> None:
+    # Each nest runs its loop over j in parallel outside the one over i that
+    # carries its values.
+    # The source evaluates 4/n only where the loop over i has an iteration: the
+    # fused nest would evaluate it wherever the first nest stands.
+    source = tmp_path / "reach.f90"
+    source.write_text("""module reach
+contains
+subroutine entry(a, b, n)
+integer, intent(inout) :: a(:), b(:)
+integer, intent(in) :: n
+integer :: i, j
+do i = 1, n
+  do j = 1, 4/n
+    a(j) = a(j) + i
+  end do
+end do
+do i = 1, n
+  do j = 1, 4/n
+    b(j) = b(j) + i
+  end do
+end do
+end subroutine
+end module
+""")
+    _, plan = optimize_function(lower_file(source, "entry"))
+    assert [
+        [loop.iterator.name for loop in region.source_loops]
+        for region in plan.regions
+    ] == [["i", "j"], ["i", "j"]]
+    assert any(
+        "reached only inside its sequential loops" in report
+        for report in plan.reports
+    )

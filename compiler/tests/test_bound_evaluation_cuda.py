@@ -10,6 +10,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
@@ -19,9 +20,10 @@ from compiler.emission.common.resources import read_scoped_runtime
 from compiler.emission.numerical_contract import list_cuda_compile_options
 from compiler.offload.config import OffloadConfig
 
-# In each routine the loop over `i` cannot run in parallel and the one over `j`
+# In each nest the loop over `i` cannot run in parallel and the one over `j`
 # can: the region runs `j` in parallel and `i` inside each of its iterations.
 # The source evaluates `4/n` only where the loop over `i` has an iteration.
+# At level 1 the two nests of `twice` are fused.
 SOURCE = dedent("""\
     module bounds
     implicit none
@@ -46,8 +48,27 @@ SOURCE = dedent("""\
         end do
       end do
     end subroutine
+    subroutine twice(a, n)
+      integer, intent(inout) :: a(:)
+      integer, intent(in) :: n
+      integer :: i, j
+      do i = 1, n
+        do j = 1, 4/n
+          a(j) = a(j) + i
+        end do
+      end do
+      do i = 1, n
+        do j = 1, 4/n
+          a(j) = a(j) + i
+        end do
+      end do
+    end subroutine
     end module
     """)
+
+# What each routine of `SOURCE` leaves in both elements of an array of zeros
+# where `n` is 2.
+LEFT_FOR_TWO = {"ascending": 3, "descending": 3, "twice": 6}
 
 # A program that calls an entry on an array of two zeros and prints the array.
 # Its two arguments are the mode of the call, 0 for the host or 1 for the GPU,
@@ -147,16 +168,19 @@ def runtime(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return directory
 
 
+class Program(NamedTuple):
+    """A program that calls one entry of `SOURCE`."""
+
+    entry: str
+    path: Path
+
+
 @pytest.fixture(
     scope="module",
-    params=[
-        (entry, level)
-        for entry in ("ascending", "descending")
-        for level in (0, 1)
-    ],
+    params=[(entry, level) for entry in LEFT_FOR_TWO for level in (0, 1)],
     ids=lambda item: f"{item[0]}-opt{item[1]}",
 )
-def program(request: pytest.FixtureRequest, runtime: Path) -> Path:
+def program(request: pytest.FixtureRequest, runtime: Path) -> Program:
     """Build a program that calls one entry of `SOURCE`, at one level."""
     entry, level = request.param
     directory = runtime.parent / f"{entry}-{level}"
@@ -196,21 +220,23 @@ def program(request: pytest.FixtureRequest, runtime: Path) -> Path:
         ],
         directory,
     )
-    return directory / "driver"
+    return Program(entry, directory / "driver")
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize(("n", "printed"), [(0, "  0  0"), (2, "  3  3")])
+@pytest.mark.parametrize("n", [0, 2])
 @pytest.mark.parametrize("mode", [0, 1], ids=["host", "gpu"])
 def test_the_bound_of_an_inner_loop_is_evaluated_only_where_the_source_reaches_it(
-    program: Path, mode: int, n: int, printed: str
+    program: Program, mode: int, n: int
 ) -> None:
     result = subprocess.run(
-        [str(program), str(mode), str(n)],
+        [str(program.path), str(mode), str(n)],
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.strip("\n") == printed
+
+    left = LEFT_FOR_TWO[program.entry] if n == 2 else 0
+    assert result.stdout.split() == [str(left), str(left)]
