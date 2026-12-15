@@ -75,12 +75,10 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_index_of,
-    find_part,
     is_inside,
     kind_of,
     list_children,
     parse_fortran,
-    read_module_name,
     read_reference_name,
     require_part,
     walk_ancestors,
@@ -92,9 +90,8 @@ from compiler.resident.editing import (
     shares_lines,
 )
 from compiler.resident.names import (
-    MODULE_LINE,
-    Import,
     Modules,
+    Named,
     Names,
     list_brought_from,
     read_imports,
@@ -105,10 +102,7 @@ from compiler.resident.procedures import (
     Procedure,
     Selected,
     collapse_blanks,
-    collect_escaping_names,
     list_names_in,
-    list_written_in,
-    read_declarations,
     read_line_span,
     read_routine_name,
 )
@@ -141,37 +135,6 @@ _REASSOCIATING = (
 _CALLING = frozenset(
     {"Structure_Constructor", "Function_Reference", "Expr", "Level_1_Expr"}
 )
-
-# The statements besides type declarations that may give a name an array spec,
-# which only a variable has.
-_SHAPING = frozenset(
-    {
-        "Dimension_Stmt",
-        "Allocatable_Stmt",
-        "Target_Stmt",
-        "Pointer_Stmt",
-        "Common_Stmt",
-    }
-)
-
-# The kinds of an array spec, such as ``(n, :)`` in ``dimension w(n, :)``.
-_ARRAY_SPECS = frozenset(
-    {
-        "Explicit_Shape_Spec_List",
-        "Assumed_Shape_Spec_List",
-        "Deferred_Shape_Spec_List",
-        "Assumed_Size_Spec",
-    }
-)
-
-# The statements that name routines, each with the part that lists the names:
-# ``procedure(shape), pointer :: hook``, ``external :: f`` and
-# ``intrinsic :: count``.
-_ROUTINE_LISTS = {
-    "Procedure_Declaration_Stmt": "Proc_Decl_List",
-    "External_Stmt": "External_Name_List",
-    "Intrinsic_Stmt": "Intrinsic_Procedure_Name_List",
-}
 
 # The constructs that give associate names, each with the statement that gives
 # them.
@@ -605,8 +568,8 @@ def _may_call_function(
         # name alone.
         # A scope that names it makes it a routine of its own, or an array.
         if kind == "Intrinsic_Function_Reference":
-            named = scopes.find_meaning(read_reference_name(node), construct)
-            if named is False:
+            found = scopes.find(read_reference_name(node), construct)
+            if isinstance(found, Named) and not found.is_array:
                 return True
 
         # The parts of a path of components are looked at with the path.
@@ -627,9 +590,9 @@ def _may_call_function(
 class _Scopes:
     """
     The scopes that the names in a construct's selectors come from, from the
-    construct outward: the ASSOCIATE and BLOCK constructs around it, the
-    routine it stands in and the routine's hosts, and the modules that these
-    use.
+    construct outward: the ASSOCIATE and BLOCK constructs around it, then the
+    routine it stands in, the routine's hosts and the modules that these use
+    (see ``Names.find_named``).
 
     The innermost scope that names a name decides what it is. In
 
@@ -645,8 +608,7 @@ class _Scopes:
     # The routine that the construct stands in (see ``_find_routine``).
     routine: Procedure
 
-    # What the routine's names stand for, which tells the components of a
-    # variable's type.
+    # What the names of the routine stand for.
     names: Names
 
     def is_array(self, path: Sequence[str], construct: Base) -> bool:
@@ -657,34 +619,52 @@ class _Scopes:
         The path is ``["points"]`` for ``points(j)`` and ``["points", "x"]``
         for ``points(j)%x(2)``.
         """
-        found = self._find_scope(path[0], construct)
-        if found is None:
-            return False
-
-        if kind_of(found.scope) == "Associate_Construct":
+        found = self.find(path[0], construct)
+        if isinstance(found, _Associated):
             # The components of an associate name are those of what it stands
             # for.
-            selected = read_path(
-                {
-                    str(name).lower(): selector
-                    for name, selector in _list_associations(found.scope)
-                }[path[0]]
-            )
             return len(path) == 1 or (
-                selected is not None
-                and self.is_array([*selected, *path[1:]], found.scope)
+                found.selected is not None
+                and self.is_array([*found.selected, *path[1:]], found.construct)
             )
 
-        if len(path) == 1:
-            return found.is_array
+        if found is None or len(path) == 1:
+            return found is not None and found.is_array
 
-        # The types of what a BLOCK construct declares are not looked up.
         located = (
             self.names.locate_component(path)
-            if kind_of(found.scope) != "Block_Construct"
+            if found.located is not None
             else None
         )
         return located is not None and located.declaration.bounds is not None
+
+    def find(self, name: str, construct: Base) -> _Associated | Named | None:
+        """
+        Find what the innermost scope that names ``name`` in a selector of
+        ``construct`` makes it: an associate name, or what a BLOCK construct
+        or the routine makes it.
+
+        Returns None where no scope names the name.
+        """
+        for outer in walk_ancestors(construct):
+            if outer is self.routine.node:
+                break
+
+            kind = kind_of(outer)
+            if kind == "Associate_Construct":
+                selectors = {
+                    str(associate_name).lower(): selector
+                    for associate_name, selector in _list_associations(outer)
+                }
+                if name in selectors:
+                    return _Associated(outer, read_path(selectors[name]))
+            elif kind == "Block_Construct":
+                found = self.names.find_named_in(outer, name)
+                if found is not None:
+                    # The types of what a BLOCK construct declares are not
+                    # looked up.
+                    return found._replace(located=None)
+        return self.names.find_named(name)
 
     def gives_anew(self, block: Base, name: str) -> bool:
         """
@@ -694,267 +674,23 @@ class _Scopes:
         A module that no source holds may bring any name, an intrinsic one too.
         """
         modules = self.names.modules
-        return _find_in_scope(block, name, modules) is not None or any(
-            _find_module(brought.module, modules) is None
+        return self.names.find_named_in(block, name) is not None or any(
+            modules.find_module(brought.module) is None
             for brought in list_brought_from(read_imports(block), name)
         )
 
-    def find_meaning(self, name: str, construct: Base) -> bool | None:
-        """
-        Tell whether ``name`` in a selector of ``construct`` is an array.
 
-        Returns True for an array, False for anything else that a scope
-        names, such as a routine or a scalar, and None where no scope names
-        it.
-        """
-        found = self._find_scope(name, construct)
-        return None if found is None else found.is_array
-
-    def _find_scope(self, name: str, construct: Base) -> _Found | None:
-        """
-        Find the innermost scope that names ``name`` in a selector of
-        ``construct``, and whether it makes the name an array.
-
-        An associate name is a variable: with subscripts, an element. Returns
-        None where no scope names the name.
-        """
-        for scope in self._list_scopes(construct):
-            if kind_of(scope) != "Associate_Construct":
-                found = _find_in_scope(scope, name, self.names.modules)
-            elif name in _list_associate_names(scope):
-                found = True
-            else:
-                found = None
-            if found is not None:
-                return _Found(scope, found)
-        return None
-
-    def _list_scopes(self, construct: Base) -> Iterator[Base]:
-        """
-        List the scopes around ``construct``, the innermost first, but for the
-        modules that they use.
-        """
-        for outer in walk_ancestors(construct):
-            if outer is self.routine.node:
-                break
-
-            if kind_of(outer) in {"Associate_Construct", "Block_Construct"}:
-                yield outer
-        yield self.routine.node
-        yield from self.routine.hosts
-
-
-class _Found(NamedTuple):
+class _Associated(NamedTuple):
     """
-    The innermost scope that names a name, and whether it makes the name an
-    array.
+    An associate name: the construct that gives it, and what its selector
+    selects.
     """
 
-    scope: Base
-    is_array: bool
+    construct: Base
 
-
-class _Named(NamedTuple):
-    """
-    What a module, a routine or a BLOCK construct names itself, without what
-    its USE statements bring: the names it makes arrays, and the others, such
-    as routines, scalars and dummy arguments without an array spec.
-    """
-
-    arrays: set[str]
-    others: set[str]
-
-
-def _find_in_scope(
-    scope: Base, name: str, modules: Modules, seen: tuple[str, ...] = ()
-) -> bool | None:
-    """
-    Tell whether a module, a routine or a BLOCK construct makes ``name`` an
-    array: by what it names itself, or else by what its USE statements bring.
-
-    Returns True for an array, False for any other name, and None where the
-    scope does not name it. ``seen`` are the modules asked on the way.
-    """
-    named = _read_named(scope)
-    if name in named.arrays or name in named.others:
-        return name in named.arrays
-    return _find_brought(read_imports(scope), name, modules, seen)
-
-
-def _find_brought(
-    imports: Iterable[Import],
-    name: str,
-    modules: Modules,
-    seen: tuple[str, ...],
-) -> bool | None:
-    """
-    Tell whether USE statements bring ``name`` as an array, as
-    ``_find_in_scope`` tells.
-
-    One that lists the name decides even where the project's sources do not
-    show what the name is there: then it is no known array.
-    """
-    for brought in list_brought_from(imports, name):
-        module, there = brought.module, brought.original_name
-        node = _find_module(module, modules) if module not in seen else None
-        if node is not None and _is_public(node, there):
-            found = _find_in_scope(node, there, modules, (*seen, module))
-            if found is not None:
-                return found
-
-        if brought.listed:
-            return False
-    return None
-
-
-def _find_module(name: str, modules: Modules) -> Base | None:
-    """
-    Find the module ``name`` in the project's sources: in the source that
-    ``modules`` were made for where it holds the module, else in the others.
-    """
-    for text in (modules.own, *modules.others):
-        if name in {found.lower() for found in MODULE_LINE.findall(text)}:
-            return next(
-                (
-                    item
-                    for item in parse_fortran(text).content
-                    if kind_of(item) == "Module"
-                    and read_module_name(item) == name
-                ),
-                None,
-            )
-    return None
-
-
-def _is_public(module: Base, name: str) -> bool:
-    """
-    Tell whether a module lets the scopes that use it see ``name``.
-
-    A PUBLIC or PRIVATE statement without names says it for every name that
-    nothing else says it for. In a module with ``private`` and
-    ``public :: step``, ``step`` is seen, and so is ``dt`` after
-    ``real, public :: dt``.
-    """
-    public = True
-    for statement in list_children(find_part(module, "Specification_Part")):
-        if kind_of(statement) != "Access_Stmt":
-            continue
-
-        says = str(statement).lower().startswith("public")
-        listed = find_part(statement, "Access_Id_List")
-        if listed is None:
-            public = says
-        elif name in {str(item).lower() for item in walk(listed, Name)}:
-            return says
-
-    declared = read_declarations(module).get(name)
-    attribute = (
-        re.search(r"\b(public|private)\b", declared.attributes)
-        if declared is not None
-        else None
-    )
-    return public if attribute is None else attribute[1] == "public"
-
-
-def _read_named(scope: Base) -> _Named:
-    """
-    Read what a module, a routine or a BLOCK construct names itself.
-
-    In
-
-        subroutine step(a, f)
-          real :: a(n), b
-          dimension b(4)
-          external :: f
-
-    ``a`` and ``b`` are arrays, and ``step`` and ``f`` others: a routine
-    and a dummy argument that may be one.
-    """
-    routines = {read_routine_name(item) for item in list_written_in(scope)}
-    for statement in list_children(find_part(scope, "Specification_Part")):
-        kind = kind_of(statement)
-        if kind == "Interface_Block":
-            routines |= {
-                read_routine_name(body)
-                for body in statement.content
-                if kind_of(body) in {"Function_Body", "Subroutine_Body"}
-            }
-            listed = [
-                item
-                for item in statement.content
-                if kind_of(item) in {"Interface_Stmt", "Procedure_Stmt"}
-            ]
-        elif kind in _ROUTINE_LISTS:
-            listed = [find_part(statement, _ROUTINE_LISTS[kind])]
-        else:
-            continue
-        routines |= {str(item).lower() for item in walk(listed, Name)}
-
-    declared = read_declarations(scope)
-    routines |= {
-        name
-        for name, declaration in declared.items()
-        if re.search(r"\b(external|intrinsic)\b", declaration.attributes)
-    }
-
-    # A name that is both is taken for the routine, which may be called.
-    arrays = (
-        {
-            name
-            for name, declaration in declared.items()
-            if declaration.bounds is not None
-        }
-        | _collect_shaped(scope)
-    ) - routines
-    return _Named(
-        arrays,
-        (routines | set(declared) | _collect_header_names(scope)) - arrays,
-    )
-
-
-def _collect_shaped(scope: Base) -> set[str]:
-    """
-    Collect the lower-case names that statements of a scope other than its
-    type declarations give an array spec: ``w`` and ``c`` for
-    ``dimension w(8)`` and ``allocatable :: c(:)``.
-    """
-    found: set[str] = set()
-    pending: list[object] = [
-        statement
-        for statement in list_children(find_part(scope, "Specification_Part"))
-        if kind_of(statement) in _SHAPING
-    ]
-    while pending:
-        node = pending.pop()
-
-        # A DIMENSION or COMMON statement holds a name and its array spec in a
-        # tuple, which ``walk`` does not enter.
-        items = list(list_children(node))
-        found |= {
-            str(item).lower()
-            for item, after in zip(items, items[1:], strict=False)
-            if kind_of(item) == "Name" and kind_of(after) in _ARRAY_SPECS
-        }
-        pending += [
-            item for item in items if isinstance(item, Base | tuple | list)
-        ]
-    return found
-
-
-def _collect_header_names(scope: Base) -> set[str]:
-    """
-    Collect the lower-case names that the header of a routine gives: the
-    routine's, its dummy arguments' and its result's.
-
-    A module and a BLOCK construct have none.
-    """
-    if kind_of(scope) not in {
-        "Subroutine_Subprogram",
-        "Function_Subprogram",
-        "Main_Program",
-    }:
-        return set()
-    return {read_routine_name(scope), *collect_escaping_names(scope)}
+    # The path of names that the selector selects, ``["points", "x"]`` for
+    # ``points(j)%x(2)``; None for one that is no such path.
+    selected: list[str] | None
 
 
 def _list_parts(designator: Base) -> tuple[Base, ...]:
