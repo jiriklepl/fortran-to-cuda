@@ -161,6 +161,7 @@ from compiler.resident.procedures import (
     read_line_span,
 )
 from compiler.resident.result_functions import ResultFunctions
+from compiler.resident.switches import write_switch, write_switch_test
 from compiler.scopes.segments import (
     ALONE,
     REDUCTION_LINE,
@@ -190,20 +191,6 @@ _ONE = "_one"
 # loop.
 _DO_LINE = re.compile(r"(?i)\s*do\b")
 _END_DO_LINE = re.compile(r"(?i)\s*end\s*do\b")
-
-
-def write_switch(tag: str, compiled: bool = True) -> str:
-    """
-    Write the declaration that says whether the nests of a rewrite run, or the
-    original nest beside them.
-
-    The rewrite is that of a reduction, or of a nest that reads gathered lists
-    (see ``compiler.resident.list_gathers``).
-    For the tag ``fort_red1_``, as the rewrite writes it:
-
-        logical, parameter :: fort_red1_compiled = .true.
-    """
-    return f"logical, parameter :: {tag}compiled = {'.true.' if compiled else '.false.'}"
 
 
 def write_original_marker(tag: str) -> str:
@@ -1282,7 +1269,7 @@ def _lower_nest(
             {tag}wide = -1
             {tag}now = .false.
             !$fort active({tag}now)
-            if ({tag}compiled) then
+            {write_switch_test(str(tag))}
               if ({tag}now) then
             """).splitlines(),
     )

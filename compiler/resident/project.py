@@ -20,9 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple, NotRequired, TypedDict
 
-from fparser.two.utils import walk
-
-from compiler.frontend.syntax import find_part, parse_fortran, require_part
+from compiler.frontend.syntax import parse_fortran
 from compiler.resident.array_statements import (
     lower_array_statements,
     lower_section_operations,
@@ -42,8 +40,6 @@ from compiler.resident.procedures import (
     Selected,
     collect_integer_variables,
     collect_unit_names,
-    normalize,
-    read_line_span,
 )
 from compiler.resident.reductions import (
     LOWERED_NESTS,
@@ -53,7 +49,6 @@ from compiler.resident.reductions import (
     lower_reductions,
     lower_scattered_sums,
     write_original_marker,
-    write_switch,
 )
 from compiler.resident.specialize import collect_integer_parameters, specialize
 from compiler.resident.storage import (
@@ -61,6 +56,7 @@ from compiler.resident.storage import (
     lend_storage,
     make_arrays_addressable,
 )
+from compiler.resident.switches import find_switch_branches, write_switch
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
@@ -988,27 +984,30 @@ def _settle_gathers(
     sources: _Sources,
 ) -> dict[str, Any]:
     """
-    Keep a nest that reads gathered copies of lists where all of it compiled,
-    and the original nest otherwise; return the package without what the other
-    of the two left.
+    Keep the nest that reads gathered copies of lists where all of it
+    compiled, else the original nest beside it.
 
     The two stand in the branches of a switch (see
-    ``compiler.resident.list_gathers``), so only one of them runs. Each record
-    of ``gathered`` is marked ``compiled``, or gets the ``reason`` it is not.
+    ``compiler.resident.switches``), so only one of them runs.
+    What the export found, also of the loops inside a nest, belongs to the
+    branch whose lines it stands in.
+    Returns the package without what it found of the branch that does not run.
+    Each record of ``gathered`` is marked ``compiled``, or gets the ``reason``
+    it is not.
     """
     for record in gathered:
-        procedure = record["procedure"]
-        rewritten, original = _find_switch_branches(
+        routine = record["procedure"]
+        branches = find_switch_branches(
             sources.texts[record["source"]], record["tag"]
         )
         failed = [
             item
             for key in ("rejected", "descended")
             for item in package.get(key, ())
-            if _stands_in(item, procedure, rewritten)
+            if _stands_in(item, routine, branches.rewritten)
         ]
         record["compiled"] = not failed and any(
-            _stands_in(item["region"], procedure, rewritten)
+            _stands_in(item["region"], routine, branches.rewritten)
             for item in package["entries"]
         )
         if not record["compiled"]:
@@ -1020,14 +1019,14 @@ def _settle_gathers(
                 )
             )
 
-        idle = original if record["compiled"] else rewritten
+        idle = branches.original if record["compiled"] else branches.rewritten
         package = {
             **package,
             **{
                 key: [
                     item
                     for item in package[key]
-                    if not _stands_in(item.get("region", item), procedure, idle)
+                    if not _stands_in(item.get("region", item), routine, idle)
                 ]
                 for key in (
                     "entries",
@@ -1041,38 +1040,18 @@ def _settle_gathers(
     return package
 
 
-def _find_switch_branches(
-    text: str, tag: str
-) -> tuple[tuple[int, int], tuple[int, int]]:
-    """
-    Find the first and last lines of the two branches of the switch whose
-    condition is named after ``tag``: the rewritten nest's, then the original
-    nest's.
-    """
-    for construct in walk(parse_fortran(text)):
-        heading = find_part(construct, "If_Then_Stmt")
-        if heading is not None and normalize(heading) == (
-            f"if({tag}compiled)then"
-        ):
-            first, middle, last = (
-                read_line_span(require_part(construct, kind))[0]
-                for kind in ("If_Then_Stmt", "Else_Stmt", "End_If_Stmt")
-            )
-            return (first + 1, middle - 1), (middle + 1, last - 1)
-    raise ValueError(f"Lost the switch {tag}compiled")
-
-
 def _stands_in(
-    item: Mapping[str, Any], procedure: str, lines: tuple[int, int]
+    item: Mapping[str, Any], routine: str, span: tuple[int, int]
 ) -> bool:
     """
-    Tell whether what the export found of ``procedure`` stands within the
-    first and last of ``lines``.
+    Tell whether what the export found of the routine ``routine`` stands
+    within the first and last lines of ``span``.
     """
+    first, last = span
     return (
-        item["procedure"] == procedure
-        and lines[0] <= item["first_line"]
-        and item["last_line"] <= lines[1]
+        item["procedure"] == routine
+        and first <= item["first_line"]
+        and item["last_line"] <= last
     )
 
 
@@ -1746,10 +1725,9 @@ def _build_final_texts(
     """
     Build the text of each source with the entry calls in place.
 
-    The texts take the spliced sources, lend the storage of the temporaries, run
-    the original nest of each rewrite with a switch that did not compile (a
-    reduction summed in parts, a nest that reads gathered lists), and get the
-    project's edit.
+    The texts take the spliced sources, lend the storage of the temporaries,
+    turn off the switch of each rewrite that did not compile (see
+    ``compiler.resident.switches``), and get the project's edit.
     """
     replaced = {
         item["original"]["path"]: Path(item["replacement"]["path"])

@@ -34,22 +34,22 @@ The original nest stays beside the one that reads the copies:
         ...  ! fort_gath1_start1, fort_gath1_1_coef and fort_gath1_1_xi
       end if
       call fort_gath1()
-      do i = 1, size(points)
-        s = 0
-        do j = 1, points(i)%n
-          s = s + fort_gath1_1_coef(fort_gath1_start1(i) + (j)) * &
-              u(fort_gath1_1_xi(fort_gath1_start1(i) + (j)))
-        end do
-        w(i) = s
+    do i = 1, size(points)
+      s = 0
+      do j = 1, points(i)%n
+        s = s + fort_gath1_1_coef(fort_gath1_start1(i) + (j)) * &
+            u(fort_gath1_1_xi(fort_gath1_start1(i) + (j)))
       end do
+      w(i) = s
+    end do
     else
-      do i = 1, size(points)
-        ...  ! as it was
-      end do
+    do i = 1, size(points)
+      ...  ! as it was
+    end do
     end if
 
 Where the nest that reads the copies does not compile into an entry, the
-preparation turns the switch off (``project._settle_gathers``), and the
+preparation turns the switch off (see ``compiler.resident.switches``), and the
 original nest runs as it was, without gathering.
 
 The copies are made anew whenever the nest runs, so they hold what the lists
@@ -154,8 +154,8 @@ from compiler.resident.procedures import (
     read_heading,
     read_line_span,
 )
-from compiler.resident.reductions import write_switch
 from compiler.resident.storage import write_allocation_lines
+from compiler.resident.switches import write_switch, write_switch_construct
 
 
 class GatherRecord(TypedDict):
@@ -170,8 +170,7 @@ class GatherRecord(TypedDict):
     lists: NotRequired[list[str]]
     reason: NotRequired[str]
 
-    # The prefix of the names of the gathering, ``fort_gath1_``, which the name
-    # of the switch between the two nests begins with too.
+    # The gathering's tag, ``fort_gath1_`` (see ``_Gathering.tag``).
     tag: NotRequired[str]
 
 
@@ -1077,22 +1076,23 @@ def _write_switch(
     rewritten: Sequence[str],
 ) -> Edit:
     """
-    Write the nest that reads the copies after what gathers them, in place of
-    the nest at lines ``first`` to ``last``, and the original nest beside them,
-    for where the former does not compile.
+    Write the switch between the nest that reads the copies and the original
+    one, in place of the nest at lines ``first`` to ``last``.
 
+    The nest that reads the copies runs after what gathers them.
     For the lists ``points%ip``:
 
         if (fort_gath1_compiled) then
           call fort_gath1_count(fort_gath1_n1)
           ...
-          do i = 1, size(points)  ! reads fort_gath1_1_coef
-            ...
-          end do
+          call fort_gath1()
+        do i = 1, size(points)  ! reads fort_gath1_1_coef
+          ...
+        end do
         else
-          do i = 1, size(points)  ! reads points(i)%ip(j)%coef
-            ...
-          end do
+        do i = 1, size(points)  ! reads points(i)%ip(j)%coef
+          ...
+        end do
         end if
 
     The directives that stand before the nest stand before each of the two.
@@ -1104,16 +1104,12 @@ def _write_switch(
     return Edit(
         start,
         last,
-        [
-            f"{margin}if ({gathering.tag}compiled) then\n",
-            *(line + "\n" for line in preparation.splitlines()),
-            *directives,
-            *rewritten,
-            f"{margin}else\n",
-            *directives,
-            *lines[first - 1 : last],
-            f"{margin}end if\n",
-        ],
+        write_switch_construct(
+            gathering.tag,
+            margin,
+            [f"{preparation}\n", *directives, *rewritten],
+            [*directives, *lines[first - 1 : last]],
+        ),
     )
 
 
