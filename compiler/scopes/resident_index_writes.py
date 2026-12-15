@@ -103,9 +103,10 @@ def list_indirect_writes(
     nest itself computes, and the nest assigns each tuple that it passes to a
     CALL statement, which may change the element by **Copy-back**.
     Where the nest's OpenMP directive promised its iterations independent, the
-    promise decides: an array that the nest also only reads through a tuple gets
-    no requirement, since the check of the read could refuse, at run time, a
-    nest that the promise lets run.
+    promise decides, whether or not the proof takes it: an array that the nest
+    also only reads through a tuple gets no requirement.
+    Where the proof does not take the promise, as for a directive that makes an
+    array of the nest PRIVATE, the nest stays on the host.
 
     Where every reference to the array stands under conditions on the fields
     of the element that the loop is at, as in a loop over points of which
