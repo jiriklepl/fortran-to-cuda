@@ -6,7 +6,7 @@ before the nests run.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from itertools import chain
 from typing import NamedTuple, TypedDict
 
@@ -120,6 +120,13 @@ def list_indirect_writes(
     found: dict[str, list[IndexRequirement]] = {}
     refused: set[str] = set()
 
+    # The arrays that a nest reads through a tuple of their requirements.
+    with_reads: set[str] = set()
+
+    # The arrays and fields that the DO statements of the requirements read
+    # index values from, by the statements' texts.
+    looped: dict[tuple[str, ...], set[str]] = {}
+
     # The arrays that a nest reads through index values without writing them.
     unchecked: set[str] = set()
 
@@ -195,7 +202,6 @@ def list_indirect_writes(
             for text, references in item["tuples"].items():
                 reference = references[0]
                 subscripts = list_children(reference.items[1])
-                indexed: dict[str, str] = {}
                 named = {
                     str(name).lower()
                     for part in subscripts
@@ -210,35 +216,18 @@ def list_indirect_writes(
                     for name in named
                 )
 
-                for part in (
-                    *subscripts,
-                    *(
-                        forwarded[name].items[2]
-                        for name in named
-                        if name in forwarded
+                indexed = _collect_index_resources(
+                    analysis,
+                    routine,
+                    (
+                        *subscripts,
+                        *(
+                            forwarded[name].items[2]
+                            for name in named
+                            if name in forwarded
+                        ),
                     ),
-                ):
-                    indexed.update(
-                        (root_, access.binding.name)
-                        for root_, access in collect_structure_fields(
-                            analysis, routine.scope, part
-                        ).items()
-                    )
-                    for inner in walk(part, Part_Ref):
-                        index = analysis._find_binding(
-                            routine.scope, inner.items[0]
-                        )
-                        if (
-                            index is not None
-                            and index.rank
-                            and not str(index.dtype).lower().startswith("type")
-                            and not (
-                                kind_of(inner.parent) == "Data_Ref"
-                                and inner.parent.items[0] is inner
-                            )
-                        ):
-                            indexed[index.root] = index.name
-
+                )
                 by_tuple.append(_IndexedTuple(text, references, indexed))
 
             if (
@@ -311,12 +300,19 @@ def list_indirect_writes(
                 } & computed:
                     stale.add(root)
 
+                loops_text = [
+                    write_text_of(statement) for statement in enclosing
+                ]
+                looped[tuple(loops_text)] = set(
+                    _collect_index_resources(analysis, routine, enclosing)
+                )
+                if read_only:
+                    with_reads.add(root)
+
                 requirement: IndexRequirement = {
                     "resource": root,
                     "array": item["name"],
-                    "loops": [
-                        write_text_of(statement) for statement in enclosing
-                    ],
+                    "loops": loops_text,
                     "indices": [
                         _substitute_forwarded(write_text_of(part), forwarded)
                         for part in subscripts
@@ -333,10 +329,21 @@ def list_indirect_writes(
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
 
+    # The check of an array that is also read reads the loops' bounds as they
+    # are, so that what they read matters as the index values do.
+    for root in with_reads:
+        for requirement in found[root]:
+            requirement["index_resources"] = sorted(
+                {
+                    *requirement["index_resources"],
+                    *looped[tuple(requirement["loops"])],
+                }
+            )
+
     refused |= {
         root
         for root, requirements in found.items()
-        if any(requirement.get("read_only") for requirement in requirements)
+        if root in with_reads
         and (
             root in unchecked
             or root in stale
@@ -494,6 +501,39 @@ def _write_where_condition(
         if text not in alternatives:
             alternatives.append(text)
     return " .or. ".join(f"({text})" for text in alternatives), fields
+
+
+def _collect_index_resources(
+    analysis: SourceEffects, routine: Routine, parts: Iterable[Base]
+) -> dict[str, str]:
+    """
+    Collect the arrays and fields that expressions read index values from: the
+    name of each, by its resource.
+
+    For ``points(i) % left + idx(j)`` they are the field ``left`` of ``points``
+    and the array ``idx``.
+    """
+    found: dict[str, str] = {}
+    for part in parts:
+        found.update(
+            (resource, access.binding.name)
+            for resource, access in collect_structure_fields(
+                analysis, routine.scope, part
+            ).items()
+        )
+        for reference in walk(part, Part_Ref):
+            binding = analysis._find_binding(routine.scope, reference.items[0])
+            if (
+                binding is not None
+                and binding.rank
+                and not str(binding.dtype).lower().startswith("type")
+                and not (
+                    kind_of(reference.parent) == "Data_Ref"
+                    and reference.parent.items[0] is reference
+                )
+            ):
+                found[binding.root] = binding.name
+    return found
 
 
 def _write_tuple_text(reference: Base) -> str:

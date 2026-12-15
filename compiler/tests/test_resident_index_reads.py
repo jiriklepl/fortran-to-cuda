@@ -370,6 +370,12 @@ CHANGES = {
     end if
     v(points(i)%xi) = 1.0d0
 """,
+    "the field of the read's loop": """\
+    points(i)%flag = points(i)%flag + 1
+    do j = 1, points(i)%flag
+      v(points(i)%xi) = v(points(i)%left + 3 * j) + 1.0d0
+    end do
+""",
 }
 
 # What else the nest may change before it reads.
