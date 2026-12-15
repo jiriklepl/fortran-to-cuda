@@ -153,7 +153,7 @@ def list_indirect_writes(
             if kind_of(statement.items[0]) == "Name"
         }
         forwarded = _find_forwarded_scalars(analysis, routine, loop, computed)
-        set_otherwise = _list_scalars_set_otherwise(loop)
+        set_otherwise = _list_names_set_otherwise(loop)
 
         accesses: dict[str, _Accesses] = {}
         for reference in walk(loop, Part_Ref):
@@ -295,12 +295,12 @@ def list_indirect_writes(
                 # The nest may set the scalars only by the assignment of a
                 # forwarded scalar, which the check writes out in the
                 # subscripts but not in the DO statements.
-                bounds = _list_integer_scalars(
+                bound_scalars = _list_integer_scalars(
                     analysis, routine, enclosing, enclosing
                 )
-                if {name.lower() for name in scalars} & set_otherwise or {
-                    name.lower() for name in bounds
-                } & computed:
+                set_scalars = {name.lower() for name in scalars} & set_otherwise
+                set_bounds = {name.lower() for name in bound_scalars} & computed
+                if set_scalars or set_bounds:
                     stale.add(root)
 
                 loops_text = [
@@ -597,7 +597,7 @@ def _is_passed_to_call(reference: Base) -> bool:
     )
 
 
-def _list_scalars_set_otherwise(loop: Base) -> set[str]:
+def _list_names_set_otherwise(loop: Base) -> set[str]:
     """
     List the names, in lower case, that a nest may set other than by an
     assignment: the variables of its DO loops, and the variables that its CALL

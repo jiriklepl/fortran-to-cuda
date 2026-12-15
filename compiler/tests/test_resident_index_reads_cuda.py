@@ -182,6 +182,15 @@ class Run(NamedTuple):
     trace: list[str]
 
 
+class Runs(NamedTuple):
+    """The runs of a program and of its native twin."""
+
+    # With the trace of the runtime.
+    device: Run
+
+    native: Run
+
+
 def run_program(binary: Path, **variables) -> Run:
     """Run a binary in its own directory, with the variables set."""
     environment = {
@@ -208,8 +217,7 @@ def build_and_run(tmp_path, module_text, program_text, routine):
     Build the program, with ``routine`` selected, and its native twin, and run
     both.
 
-    Returns the two runs: the program's, with the trace of its runtime, and its
-    twin's.
+    Returns the runs of both.
     """
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, program = tmp_path / "module.f90", tmp_path / "program.f90"
@@ -231,7 +239,7 @@ def build_and_run(tmp_path, module_text, program_text, routine):
         architecture=architecture,
         jobs=min(8, os.cpu_count() or 2),
     )
-    return (
+    return Runs(
         run_program(binaries["program"], FORT_RUNTIME_TRACE="1"),
         run_program(binaries["program-native"]),
     )
