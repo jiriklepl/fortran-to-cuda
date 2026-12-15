@@ -302,3 +302,39 @@ def test_a_tuple_that_only_a_helper_writes_through_stays_unchecked(tmp_path):
     assert prepared["selection"]["entries"] == 0
     (rejected,) = prepared["selection"]["rejected"]
     assert "WAW possible loop-carried conflict" in rejected["reason"]
+
+
+# A point without a neighbour on the left, which has 0 there, reads no cell.
+GUARDED = """module walls
+implicit none
+type point
+  integer :: xi, left
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:)
+contains
+subroutine fill()
+  integer :: i
+  do i = 1, size(points)
+    if (points(i)%left > 0) then
+      v(points(i)%xi) = v(points(i)%left)
+    else
+      v(points(i)%xi) = 0
+    end if
+  end do
+end subroutine
+end module
+"""
+
+
+def test_a_read_is_checked_in_the_iterations_that_reach_it(tmp_path):
+    # A point that reads no cell may name none.
+    prepare_source(tmp_path, GUARDED, "walls::fill")
+    package = json.loads((tmp_path / "prepared/packages.json").read_text())
+    (entry,) = package[0]["entries"]
+    (read,) = [
+        requirement
+        for requirement in entry["region"]["injective"]
+        if requirement.get("read")
+    ]
+    assert read["where"] == "((points(i) % left > 0))"

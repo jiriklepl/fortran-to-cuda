@@ -16,6 +16,7 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.test_resident_index_reads import (
     FILL,
+    GUARDED,
     PASSES,
     READ_PASS,
     WRITE_PASS,
@@ -66,6 +67,30 @@ b = 0
 call twopass()
 !$fort leave
 print '(a, f24.1)', 'sum of b: ', sum(b)
+!$fort close
+end program
+"""
+
+
+# Odd points have no neighbour on the left, 0; no left names the cell of
+# another point.
+GUARDING = """program guarding
+use walls
+implicit none
+integer :: i
+allocate(points(8), v(20))
+v = [(0.5d0 * i, i = 1, 20)]
+do i = 1, 8
+  if (mod(i, 2) == 1) then
+    points(i) = point(2 * i, 0)
+  else
+    points(i) = point(2 * i, 2 * i - 1)
+  end if
+end do
+!$fort enter
+call fill()
+!$fort leave
+print '(20f8.3)', v
 !$fort close
 end program
 """
@@ -168,3 +193,16 @@ def test_a_nest_that_only_reads_the_array_runs_after_the_one_that_writes_it(
     # Each nest runs on the device, in a launch of its own.
     launches = list_launches(device.trace)
     assert len(launches) == 2, "\n".join(device.trace[-40:])
+
+
+def test_a_read_that_its_iteration_skips_keeps_the_nest_on_the_device(
+    tmp_path,
+):
+    binaries = build_program(tmp_path, GUARDED, GUARDING, "walls::fill")
+    device = run_program(binaries["program"], FORT_RUNTIME_TRACE="1")
+    native = run_program(binaries["program-native"])
+    assert device.output == native.output
+
+    # A point whose left is 0 does not check it: the nest runs on the device.
+    launches = list_launches(device.trace)
+    assert len(launches) == 1, "\n".join(device.trace[-40:])

@@ -105,6 +105,7 @@ def list_indirect_writes(
     each changes the array of its own ``component``, the requirement says so
     (``where``): only the iterations that reach a reference have to address
     different elements, and the caller checks those.
+    The requirement of a read has the conditions of its own references.
     """
     found: dict[str, list[IndexRequirement]] = {}
     refused: set[str] = set()
@@ -249,6 +250,21 @@ def list_indirect_writes(
                 analysis, routine, item["references"], loop
             )
             for text, reference, indexed in by_tuple:
+                reach, reach_fields = where, fields
+                if text not in item["written"]:
+                    # A read is checked only where the nest reaches it: in the
+                    # other iterations its index values may name no element.
+                    reach, reach_fields = _write_where_condition(
+                        analysis,
+                        routine,
+                        [
+                            other
+                            for other in item["references"]
+                            if write_text_of(other.items[1]).lower() == text
+                        ],
+                        loop,
+                    )
+
                 enclosing = [
                     read_do_statement(node)
                     for node in chain((reference,), walk_ancestors(reference))
@@ -279,7 +295,7 @@ def list_indirect_writes(
                         for part in subscripts
                     ],
                     "index_resources": sorted(
-                        {*indexed, *fields} if where else indexed
+                        {*indexed, *reach_fields} if reach else indexed
                     ),
                     "values": [
                         name
@@ -288,7 +304,7 @@ def list_indirect_writes(
                         )
                         if name.lower() not in forwarded
                     ],
-                    **({"where": where} if where else {}),
+                    **({"where": reach} if reach else {}),
                     **({"read": True} if text not in item["written"] else {}),
                 }
                 if requirement not in found.setdefault(root, []):
