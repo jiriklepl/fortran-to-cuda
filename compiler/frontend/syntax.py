@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Collection, Iterator, Sequence
 from functools import cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fparser.common.readfortran import FortranStringReader
 from fparser.two.Fortran2003 import Program
@@ -148,6 +148,46 @@ def read_reference_name(reference: Base) -> str:
     ``f`` for ``f(x)`` and for ``call f(x)``; ``a`` for ``a(i)``.
     """
     return str(reference.items[0]).lower()
+
+
+def read_designator(reference: Base) -> Base:
+    """
+    Read what a reference with arguments begins with.
+
+    ``f`` for ``f(x)`` and for ``call f(x)``; ``o%f`` for ``call o%f(x)``.
+    """
+    return reference.items[0]
+
+
+def list_actual_arguments(reference: Base) -> list[Base]:
+    """
+    List the actual arguments of a reference with arguments.
+
+    ``[a, n=3]`` for ``call scale(a, n=3)``; ``[]`` for ``call step``.
+    """
+    return list(getattr(reference.items[1], "items", ()))
+
+
+class KeywordArgument(NamedTuple):
+    """An actual argument given by keyword: ``n=3``."""
+
+    # The keyword, in lower case: ``n``.
+    name: str
+
+    value: Base
+
+
+def read_keyword_argument(argument: Base) -> KeywordArgument | None:
+    """
+    Read an actual argument given by keyword.
+
+    ``KeywordArgument("n", 3)`` for ``n=3``; None for one given by position.
+    """
+    # fparser reads ``f(n=3)`` as a structure constructor where it does not
+    # know ``f``.
+    if kind_of(argument) not in {"Actual_Arg_Spec", "Component_Spec"}:
+        return None
+    return KeywordArgument(str(argument.items[0]).lower(), argument.items[1])
 
 
 def read_module_name(module: Base) -> str:

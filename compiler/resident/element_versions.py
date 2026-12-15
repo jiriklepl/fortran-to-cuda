@@ -46,7 +46,14 @@ from typing import NamedTuple
 
 from fparser.two.utils import Base
 
-from compiler.frontend.syntax import find_part, kind_of, list_children
+from compiler.frontend.syntax import (
+    find_part,
+    kind_of,
+    list_actual_arguments,
+    list_children,
+    read_keyword_argument,
+    read_reference_name,
+)
 from compiler.resident.editing import (
     compile_name_pattern,
     find_closing_parenthesis,
@@ -66,6 +73,7 @@ from compiler.resident.procedures import (
     normalize,
     read_heading,
     read_line_span,
+    read_routine_name,
 )
 
 # The attributes that keep a dummy argument from standing for an element: the
@@ -150,17 +158,13 @@ def _map_actuals(call: Base, dummies: Sequence[str]) -> dict[str, Base] | None:
     keyword after one with a keyword, more arguments than dummies, or a
     keyword that is no dummy.
     """
-    arguments = (
-        list(getattr(call.items[1], "items", ()))
-        if call.items[1] is not None
-        else []
-    )
     actuals: dict[str, Base] = {}
     keywords = False
-    for position, argument in enumerate(arguments):
-        if kind_of(argument) in {"Actual_Arg_Spec", "Component_Spec"}:
+    for position, argument in enumerate(list_actual_arguments(call)):
+        keyword = read_keyword_argument(argument)
+        if keyword is not None:
             keywords = True
-            actuals[str(argument.items[0]).lower()] = argument.items[1]
+            actuals[keyword.name] = keyword.value
         elif keywords or position >= len(dummies):
             return None
         else:
@@ -184,7 +188,7 @@ def _read_element_array(
     if len(subscripts) != 1 or kind_of(subscripts[0]) == "Subscript_Triplet":
         return None
 
-    name = str(actual.items[0]).lower()
+    name = read_reference_name(actual)
     declared = caller.find(name)
     if (
         declared is None
@@ -219,7 +223,7 @@ def write_element_version(
     _first, last = read_line_span(node)
     heading = read_heading(node)
     head_first, head_last = read_line_span(heading)
-    original = str(heading.items[1])
+    original = read_routine_name(node)
     header = "".join(lines[head_first - 1 : head_last])
     renamed = re.sub(
         r"(?is)(\b(?:subroutine|function)\s+)" + re.escape(original) + r"\b",

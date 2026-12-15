@@ -702,7 +702,7 @@ class Names:
             if name in scope.variables or name in scope.types:
                 if kind_of(node) != "Module":
                     return None
-                return str(require_part(node, "Module_Stmt").items[1]).lower()
+                return read_module_name(node)
         return None
 
     def _find_in_scopes[Offered: (Declaration, DerivedType)](

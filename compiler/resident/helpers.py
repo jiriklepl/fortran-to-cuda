@@ -106,6 +106,7 @@ from compiler.frontend.syntax import (
     list_children,
     parse_fortran,
     parse_fortran_once,
+    read_designator,
     read_item_span,
     walk_ancestors,
 )
@@ -1851,13 +1852,12 @@ def _list_handing(
     execution = find_part(scope.node, "Execution_Part")
     found: dict[int, tuple[Base, dict[str, _Handing]]] = {}
     for call in walk(execution) if execution is not None else ():
-        if kind_of(call) not in _CALLING or kind_of(call.items[0]) not in {
-            "Name",
-            "Type_Name",
-        }:
+        if kind_of(call) not in _CALLING or kind_of(
+            read_designator(call)
+        ) not in {"Name", "Type_Name"}:
             continue
 
-        written = str(call.items[0])
+        written = str(read_designator(call))
         callee = find(written.lower())
         if callee is None:
             continue
