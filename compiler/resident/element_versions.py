@@ -539,7 +539,8 @@ def _list_handed_elements(
         if variable is None:
             raise Unchanged(f"{array.name} is no variable of a module")
 
-        # A version reads the element where the pointer points then.
+        # A version reads the element that the pointer points at when it reads
+        # it, which need not be the one the call handed.
         if re.search(r"\bpointer\b", array.declared.attributes):
             raise Unchanged(
                 f"{array.name} is a pointer, which may point elsewhere while "

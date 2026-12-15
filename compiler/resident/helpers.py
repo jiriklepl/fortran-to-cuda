@@ -1583,9 +1583,11 @@ class _Versioning:
 
     def write_published(self, callee: Procedure, version: str) -> str:
         """
-        Write the source with the versions made, and with ``version`` declared
-        PUBLIC by the module of ``callee``, whether it is new or was made
-        before for a caller of the source (see ``_publish_version``).
+        Write the source with the versions made and ``version`` PUBLIC.
+
+        The module of ``callee`` declares ``version`` PUBLIC whether it is new
+        or was made before for a caller of the source (see
+        ``_publish_version``).
         """
         return _publish_version(
             "".join(apply_edits(self.lines, self.edits)), callee, version
@@ -1645,8 +1647,9 @@ def _make_optional_versions(
 
     The calls are those in the procedures that ``selected`` and ``also``
     reach (see ``_find_reached``). ``versions`` holds the versions the text
-    has already, and gets the new ones. ``others`` are the other sources of
-    the project. Returns the new text and one record per call.
+    has already, and gets the new ones.
+    ``others`` are the other sources of the project.
+    Returns the new text and one record per call.
     """
     lines = text.splitlines(keepends=True)
     scopes, reached = _find_reached(text, selected, also)
@@ -2785,6 +2788,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
         }[callee.qualified]
         versioning = _make_versioning_of(texts, versions, other)
         version = versioning.ensure_element_version(fresh, handed)
+
         published = versioning.write_published(fresh, version)
         if published != texts[other]:
             texts[other] = published
@@ -2847,7 +2851,9 @@ def _find_reason_for_no_version[Source: Hashable](
 ) -> str | None:
     """
     Find why a routine of another module gets no version for a caller of
-    ``source``; None where it may get one.
+    ``source``.
+
+    Returns None where it may get one.
     """
     if definition.source == source:
         return "the routine is of another module of the same source"
@@ -2876,10 +2882,10 @@ def _add_use(
     used: list[str], scope: Procedure, module: str, version: str
 ) -> None:
     """
-    Add the USE statement that brings a version of a routine of ``module``,
-    ``use walls, only: weighted_fort_1``, to ``used``: the USE statements that
-    ``scope`` needs.
+    Add to ``used`` the USE statement that brings ``version`` from ``module``.
 
+    ``used`` holds the USE statements that ``scope`` needs, such as
+    ``use walls, only: weighted_fort_1``.
     A scope whose own USE statements bring the version needs none.
     """
     use = f"use {module}, only: {version}"
