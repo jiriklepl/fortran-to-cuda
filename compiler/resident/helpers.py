@@ -2437,6 +2437,14 @@ class _CallKey(NamedTuple):
     version: str | int
 
 
+def _make_record_key(record: Mapping[str, object]) -> str:
+    """
+    Make the key of a record: all it says but the line, which may move as the
+    text is rewritten.
+    """
+    return repr({key: record[key] for key in sorted(record) if key != "line"})
+
+
 def prepare_helpers(
     text: str,
     procedures: Iterable[str],
@@ -2480,27 +2488,13 @@ def prepare_helpers(
         text, handing = _make_element_versions(
             text, selected, versions, also, others
         )
-
-        # A call that stays is seen again in every round, at a line that may
-        # have moved.
-        by_element.update(
-            (
-                repr(
-                    sorted(
-                        (key, str(value))
-                        for key, value in record.items()
-                        if key != "line"
-                    )
-                ),
-                record,
-            )
-            for record in handing
-        )
-
         text, found = _make_optional_versions(text, selected, versions, also)
 
         # A call that stays is seen again in every round, at a line that may
         # have moved.
+        by_element.update(
+            (_make_record_key(record), record) for record in handing
+        )
         by_call.update(
             (
                 _CallKey(
@@ -2864,16 +2858,7 @@ def prepare_helpers_across[Source: Hashable](
         # A source is rewritten again when another reaches more of it: what
         # stays is found again, on a line that may have moved.
         for record in found:
-            records[source].setdefault(
-                repr(
-                    sorted(
-                        (key, value)
-                        for key, value in record.items()
-                        if key != "line"
-                    )
-                ),
-                record,
-            )
+            records[source].setdefault(_make_record_key(record), record)
 
     pending = set(texts)
     for _round in range(_ROUNDS):
