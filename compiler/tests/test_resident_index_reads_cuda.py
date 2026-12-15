@@ -20,6 +20,8 @@ from compiler.tests.test_resident_index_reads import (
     CHANGING,
     FILL,
     GUARDED,
+    MOVED,
+    MOVED_THROUGH,
     OFFSET,
     PASSES,
     PRIVATE_INDEX,
@@ -152,6 +154,32 @@ end program
 """
 
 
+# Point i writes cell 10i + 100, and its left starts at 10i + 84.
+# Each round of calls moves every left 3 cells on before it reads: in the first
+# round to 10i + 87, which no point writes, and in the second to 10i + 90, the
+# cell of point i - 1.
+MOVING = """program moving
+use walls
+implicit none
+integer :: i, n
+n = 1000000
+allocate(points(n), xis(n), lefts(n), v(10 * n + 200))
+do i = 1, n
+  points(i) = point(10 * i + 100, 10 * i + 84, 0)
+end do
+xis = points%xi
+lefts = points%left
+v = [(dble(i), i = 1, 10 * n + 200)]
+!$fort enter
+{calls}
+{calls}
+!$fort leave
+print '(a, f24.1)', 'sum of v: ', sum(v)
+!$fort close
+end program
+"""
+
+
 # Point i writes cell 2i + 2 and reads cell 2i + 3 + the offset.
 # In the first call no point reads a cell that another writes; in the second,
 # point i reads the cell of point i + 1.
@@ -241,9 +269,9 @@ def run_program(binary: Path, **variables) -> Run:
     return Run(result.stdout, result.stderr.splitlines())
 
 
-def build_and_run(tmp_path, module_text, program_text, routine):
+def build_and_run(tmp_path, module_text, program_text, *routines):
     """
-    Build the program, with ``routine`` selected, and its native twin, and run
+    Build the program, with ``routines`` selected, and its native twin, and run
     both.
 
     Returns the runs of both.
@@ -253,7 +281,7 @@ def build_and_run(tmp_path, module_text, program_text, routine):
     module.write_text(module_text)
     program.write_text(program_text)
     prepared = prepare(
-        ResidentProject((module, program), Selection((routine,))),
+        ResidentProject((module, program), Selection(routines)),
         tmp_path / "prepared",
         fortran=fortran,
     )
@@ -348,6 +376,39 @@ def test_a_nest_whose_reads_another_moves_keeps_the_native_values(tmp_path):
     # the writes of other points.
     # The nest that moves the reads runs on the device, the one that reads on
     # the host.
+    launches = list_launches(device.trace)
+    assert len(launches) == 2, "\n".join(device.trace[-40:])
+
+
+# The reader's host code would read the fields without what the mover's entry
+# wrote through its dummy argument, as on main: that case is checked at
+# preparation only.
+MOVED_AT_RUN_TIME = {
+    name: moved
+    for name, moved in MOVED_THROUGH.items()
+    if name != "through a field of the mover's dummy argument"
+}
+
+
+@pytest.mark.parametrize(
+    "moved", MOVED_AT_RUN_TIME.values(), ids=list(MOVED_AT_RUN_TIME)
+)
+def test_reads_that_another_routine_moves_keep_the_native_values(
+    tmp_path, moved
+):
+    device, native = build_and_run(
+        tmp_path,
+        MOVED.format(routines=moved.routines),
+        MOVING.format(calls=moved.calls),
+        "walls::shift",
+        "walls::fill",
+    )
+    assert device.output == native.output
+
+    # A check kept from the first round would pass the second, whose reads race
+    # the writes of other points.
+    # The routine that moves the reads runs on the device, the one that reads
+    # on the host.
     launches = list_launches(device.trace)
     assert len(launches) == 2, "\n".join(device.trace[-40:])
 

@@ -660,13 +660,128 @@ end module
 """
 
 
+# The first routine moves each read 3 cells on and the second reads, one of them
+# through a dummy argument.
+MOVED = """module walls
+implicit none
+type point
+  integer :: xi, left, flag
+end type
+type(point), allocatable :: points(:)
+integer, allocatable :: xis(:), lefts(:)
+real(8), allocatable :: v(:)
+contains
+{routines}end module
+"""
+
+
+class Moved(NamedTuple):
+    """The two routines, and the statements that call each of them once."""
+
+    routines: str
+    calls: str
+
+
+# By what the dummy argument stands for.
+MOVED_THROUGH = {
+    "through the mover's dummy argument": Moved(
+        dedent("""\
+            subroutine shift(moved)
+              integer, intent(inout) :: moved(:)
+              integer :: i
+              do i = 1, size(moved)
+                moved(i) = moved(i) + 3
+              end do
+            end subroutine
+            subroutine fill()
+              integer :: i
+              do i = 1, size(xis)
+                v(xis(i)) = v(lefts(i)) + 1.0d0
+              end do
+            end subroutine
+            """),
+        dedent("""\
+            call shift(lefts)
+            call fill()"""),
+    ),
+    "through the reader's dummy arguments": Moved(
+        dedent("""\
+            subroutine shift()
+              integer :: i
+              do i = 1, size(lefts)
+                lefts(i) = lefts(i) + 3
+              end do
+            end subroutine
+            subroutine fill(cells, sources)
+              integer, intent(in) :: cells(:), sources(:)
+              integer :: i
+              do i = 1, size(cells)
+                v(cells(i)) = v(sources(i)) + 1.0d0
+              end do
+            end subroutine
+            """),
+        dedent("""\
+            call shift()
+            call fill(xis, lefts)"""),
+    ),
+    "through a field of the mover's dummy argument": Moved(
+        dedent("""\
+            subroutine shift(moved)
+              type(point), intent(inout) :: moved(:)
+              integer :: i
+              do i = 1, size(moved)
+                moved(i)%left = moved(i)%left + 3
+              end do
+            end subroutine
+            subroutine fill()
+              integer :: i
+              do i = 1, size(points)
+                v(points(i)%xi) = v(points(i)%left) + 1.0d0
+              end do
+            end subroutine
+            """),
+        dedent("""\
+            call shift(points)
+            call fill()"""),
+    ),
+    "through fields of both routines' dummy arguments": Moved(
+        dedent("""\
+            subroutine shift(moved)
+              type(point), intent(inout) :: moved(:)
+              integer :: i
+              do i = 1, size(moved)
+                moved(i)%left = moved(i)%left + 3
+              end do
+            end subroutine
+            subroutine fill(ends)
+              type(point), intent(in) :: ends(:)
+              integer :: i
+              do i = 1, size(ends)
+                v(ends(i)%xi) = v(ends(i)%left) + 1.0d0
+              end do
+            end subroutine
+            """),
+        dedent("""\
+            call shift(points)
+            call fill(points)"""),
+    ),
+}
+
+
 @pytest.mark.parametrize(
     ("source", "routines"),
     [
         (CHANGED_BEFORE, ("walls::fill",)),
         (CHANGED_ELSEWHERE, ("walls::shift", "walls::fill")),
+        *(
+            (
+                MOVED.format(routines=item.routines),
+                ("walls::shift", "walls::fill"),
+            )
+            for item in MOVED_THROUGH.values()
+        ),
     ],
-    ids=["in the routine", "in another routine"],
+    ids=["in the routine", "in another routine", *MOVED_THROUGH],
 )
 def test_a_nest_that_moves_the_reads_of_another_keeps_it_on_the_host(
     tmp_path, source, routines
@@ -679,6 +794,22 @@ def test_a_nest_that_moves_the_reads_of_another_keeps_it_on_the_host(
     ] == [[]]
     (rejected,) = prepared["selection"]["rejected"]
     assert "possible loop-carried conflict" in rejected["reason"]
+
+
+@pytest.mark.parametrize(
+    "moved", MOVED_THROUGH.values(), ids=list(MOVED_THROUGH)
+)
+def test_a_nest_whose_reads_no_entry_moves_keeps_them(tmp_path, moved):
+    # The routine that moves the reads is host code, whose change the check
+    # notices.
+    prepare_source(
+        tmp_path, MOVED.format(routines=moved.routines), "walls::fill"
+    )
+    (entry,) = read_entries(tmp_path)
+    assert any(
+        requirement.get("read_only")
+        for requirement in entry["region"]["injective"]
+    )
 
 
 # Each point loops over cells from its own, as many as its flag says.

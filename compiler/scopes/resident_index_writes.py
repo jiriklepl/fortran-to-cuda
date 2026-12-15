@@ -23,7 +23,11 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.scopes.regions import read_promise
-from compiler.scopes.resident_records import EntryRegion, IndexRequirement
+from compiler.scopes.resident_records import (
+    EntryRegion,
+    IndexRequirement,
+    ResourceRecord,
+)
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     collect_inquired_arguments,
@@ -375,42 +379,153 @@ def list_indirect_writes(
 
 
 def refuse_stale_read_checks(
-    regions: Iterable[EntryRegion], written: Collection[str]
+    regions: Iterable[EntryRegion], writers: Iterable[EntryRegion]
 ) -> None:
     """
     Refuse the requirements of the arrays that entries also read through index
     values, where their check may keep an answer that no longer holds.
 
     The check keeps its answer until host code changes what it reads, and it
-    notices that only of the arrays and fields that the entry binds. So an
+    notices changes only to the arrays and fields that the entry binds. So an
     entry keeps such an array's requirements only where it binds all that the
-    check reads, and no entry writes any of it. ``written`` are the resources
-    that the entries write.
+    check reads, and none of it may be what an entry of ``writers`` writes
+    (see ``_may_share_storage``).
     """
+    written = [
+        _read_storage(resource, writer["resources"])
+        for writer in writers
+        for resource in writer["written_resources"]
+    ]
     for region in regions:
         requirements = region["injective"]
+
+        # The arrays and fields that the entry binds.
         bound = {
             dummy["resource"] for dummy in region["parameters"] if dummy["rank"]
         }
+
         with_reads = {
             requirement["resource"]
             for requirement in requirements
             if requirement.get("read_only")
         }
+
         refused = {
             requirement["resource"]
             for requirement in requirements
             if requirement["resource"] in with_reads
             and any(
-                resource in written or resource not in bound
+                resource not in bound
+                or any(
+                    _may_share_storage(
+                        _read_storage(resource, region["resources"]), other
+                    )
+                    for other in written
+                )
                 for resource in requirement["index_resources"]
             )
         }
+
         region["injective"] = [
             requirement
             for requirement in requirements
             if requirement["resource"] not in refused
         ]
+
+
+class _Storage(NamedTuple):
+    """
+    What tells an array that an entry binds from others: the resources it is
+    known by, and its kind where its name does not tell its storage.
+    """
+
+    # Its own resource, and those of the arrays that it may be or is a part of.
+    resources: frozenset[str]
+
+    # Whether it is known by a dummy argument's or a pointer's name, which any
+    # array of its kind may be associated with.
+    associated: bool
+
+    # Its type, such as "integer" or "type(point)", and its kind.
+    # None where they are not known.
+    dtype: str | None
+    kind: int | None
+
+    # For a field of the elements of an array of derived type, ``type%field``.
+    field: str | None
+
+
+def _read_storage(resource: str, records: Iterable[ResourceRecord]) -> _Storage:
+    """
+    Read what tells the array ``resource`` from others, from the records of
+    what its entry binds.
+
+    An array without a record may be any.
+    """
+    record = next(
+        (item for item in records if item["resource"] == resource), None
+    )
+    if record is None:
+        return _Storage(frozenset({resource}), True, None, None, None)
+
+    parts = [record["part"]["resource"]] if "part" in record else []
+    return _Storage(
+        frozenset({resource, *record.get("may_be", ()), *parts}),
+        resource.startswith("argument::") or "pointer" in record["attributes"],
+        record["type"],
+        record["kind"],
+        record.get("of"),
+    )
+
+
+def _may_share_storage(first: _Storage, second: _Storage) -> bool:
+    """
+    Tell whether two arrays that entries bind may be one storage.
+
+    Arrays of modules and procedures are told apart by their resources, an
+    array and its fields alike. A dummy argument or a pointer is known by its
+    name only (see ``may_be_kept``): it may be any array of its type and kind,
+    and a field of one the same field of any array. One that is no field may
+    also be a field of its type and kind.
+    """
+    if any(
+        one == other
+        or one.startswith(other + "%")
+        or other.startswith(one + "%")
+        for one in first.resources
+        for other in second.resources
+    ):
+        return True
+
+    if not (first.associated or second.associated) or _differ_in_type(
+        first, second
+    ):
+        return False
+
+    if first.field is not None and second.field is not None:
+        return first.field == second.field
+
+    # A field is the storage of an array that is no field only where that array
+    # is a dummy argument's or a pointer's.
+    return any(
+        item.field is None and item.associated for item in (first, second)
+    )
+
+
+def _differ_in_type(first: _Storage, second: _Storage) -> bool:
+    """
+    Tell whether two arrays have elements of different intrinsic types or kinds.
+    """
+    if any(
+        item.dtype is None or item.dtype.lower().startswith(("type", "class"))
+        for item in (first, second)
+    ):
+        return False
+    return first.dtype != second.dtype or (
+        first.kind is not None
+        and second.kind is not None
+        and first.kind != second.kind
+    )
 
 
 def _list_reach_conditions(

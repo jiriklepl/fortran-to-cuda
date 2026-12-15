@@ -367,15 +367,10 @@ def export_resident_entries(
             analysis, analysis.routines[procedure], procedure
         )
 
-    # What the entries write, which no check of reads may read.
-    written = {
-        resource
-        for export in exports
-        for region in export.entries
-        for resource in region["written_resources"]
-    }
+    # The entries, whose writes no check of reads may read.
+    writers = [region for export in exports for region in export.entries]
     for export in exports:
-        refuse_stale_read_checks(export.entries, written)
+        refuse_stale_read_checks(export.entries, writers=writers)
 
     exports += [
         export_followed(setting, procedure)
@@ -408,7 +403,7 @@ def export_resident_entries(
         entry of its own.
         """
         export = export_split(setting, procedure, {(first, last)})
-        refuse_stale_read_checks(export.entries, written)
+        refuse_stale_read_checks(export.entries, writers=writers)
         return {
             "source_inputs": analysis.sources,
             "entries": export.entries,
