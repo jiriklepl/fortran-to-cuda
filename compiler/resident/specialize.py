@@ -41,7 +41,7 @@ from compiler.resident.editing import (
     read_indent,
     shares_lines,
 )
-from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
+from compiler.resident.named_constants import IntegerConstants
 from compiler.resident.procedures import (
     LOOP,
     collapse_blanks,
@@ -578,7 +578,7 @@ def specialize(
     text: str,
     procedures: Iterable[str],
     conditions: Sequence[str],
-    constants: IntegerConstants = NO_CONSTANTS,
+    constants: IntegerConstants,
 ) -> str:
     """
     Give each of ``procedures`` a specialization, a second body for the case

@@ -9,7 +9,10 @@ from textwrap import dedent
 import pytest
 
 from compiler.frontend.syntax import parse_fortran
-from compiler.resident.named_constants import collect_integer_constants
+from compiler.resident.named_constants import (
+    NO_CONSTANTS,
+    collect_integer_constants,
+)
 from compiler.resident.procedures import list_procedures
 from compiler.resident.project import (
     Assumption,
@@ -323,7 +326,9 @@ def test_without_constants_each_module_that_a_routine_uses_may_bring_any_name():
     # The `flag` of `unrelated` hides that of `config`.
     config = write_config("integer, parameter :: flag = 2", "use unrelated")
     with pytest.raises(ValueError, match="decide no branch of config::step"):
-        specialize(UNRELATED + config, ["config::step"], ("mode == 1",))
+        specialize(
+            UNRELATED + config, ["config::step"], ("mode == 1",), NO_CONSTANTS
+        )
 
 
 def test_decided_branches_are_folded_in_a_copy_of_the_body():
@@ -581,7 +586,7 @@ contains
   end subroutine
 end module
 """
-    text = specialize(source, ["walls::visc"], ("viscosity > 0",))
+    text = specialize(source, ["walls::visc"], ("viscosity > 0",), NO_CONSTANTS)
     folded = text[
         text.index("if ((viscosity > 0)) then") : text.index(
             "    else\n    do i"
@@ -628,7 +633,7 @@ contains
   end subroutine
 end module
 """
-    text = specialize(source, ["flags::step"], (".not. buoyant",))
+    text = specialize(source, ["flags::step"], (".not. buoyant",), NO_CONSTANTS)
     folded = text[
         text.index("if ((.not. buoyant)) then") : text.index(
             "    else\n    do i"

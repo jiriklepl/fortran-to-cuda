@@ -48,7 +48,10 @@ from compiler.resident.helpers import (
     _rewrite_select_case,
 )
 from compiler.resident.inlining import inline_calls
-from compiler.resident.named_constants import collect_integer_constants
+from compiler.resident.named_constants import (
+    NO_CONSTANTS,
+    collect_integer_constants,
+)
 from compiler.resident.procedures import list_procedures, read_declarations
 from compiler.resident.reductions import lower_reductions
 from compiler.resident.specialize import specialize
@@ -503,7 +506,7 @@ contains
   end subroutine
 end module
 """
-    out = specialize(src, ["m::s"], ("flag == 1",))
+    out = specialize(src, ["m::s"], ("flag == 1",), NO_CONSTANTS)
     then_part = out[out.index("if ((flag == 1)) then") : out.index("else\n")]
     assert then_part.count("x = x + 1.0") == 1
     assert then_part.count("x = x + 2.0; x = x + 3.0") == 1
@@ -851,7 +854,7 @@ contains
   end subroutine
 end module
 """
-    out = specialize(src, ["m::s"], ("flag == 1",))
+    out = specialize(src, ["m::s"], ("flag == 1",), NO_CONSTANTS)
     version = out[
         out.index("if ((flag == 1)) then") : out.index("\n    else\n")
     ]
@@ -871,6 +874,7 @@ end module
             ),
             ["m::s"],
             ("flag == 1",),
+            NO_CONSTANTS,
         )
 
 
