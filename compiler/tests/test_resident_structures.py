@@ -325,7 +325,7 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
     # It covers a tuple that the array is only read through where the caller
     # checks the reads too: none names an element another iteration writes.
     shifted = by_procedure["shifted"]
-    for directory, checked in (
+    for name, arguments in (
         ("shifted-unchecked", {}),
         ("shifted-writes", {"injective": ["a"]}),
     ):
@@ -333,8 +333,8 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
             compile_resident_entry(
                 shifted["input_path"],
                 shifted["entry"],
-                tmp_path / directory,
-                **checked,
+                tmp_path / name,
+                **arguments,
             )
     report = compile_resident_entry(
         shifted["input_path"],
