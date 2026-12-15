@@ -125,6 +125,7 @@ from compiler.resident.editing import (
     read_indent,
 )
 from compiler.resident.names import (
+    DEFINED_OPERATIONS,
     Modules,
     Names,
     Unchanged,
@@ -330,10 +331,6 @@ _DERIVED_TYPE_SPEC = re.compile(r"(?i)\b(?:type|class)\s*\(")
 # The references that a name is a part of without naming an object of its own,
 # such as ``points`` in ``points(i)%n`` and ``f`` in ``f(x)``.
 _REFERENCES = frozenset({"Data_Ref", "Part_Ref"})
-
-# The expressions of an operator that the source defines: a function that the
-# nest calls.
-_DEFINED_OPERATIONS = frozenset({"Expr", "Level_1_Expr"})
 
 # A line of directives that stands before a loop and goes with it.
 _DIRECTIVE = re.compile(r"(?i)^\s*!\$(fort|omp)\b")
@@ -552,7 +549,7 @@ def _check_only_reads(
         if kind == "Assignment_Stmt":
             _check_assigned(read_assignment_target(item), reads, names)
 
-        if kind in _DEFINED_OPERATIONS:
+        if kind in DEFINED_OPERATIONS:
             raise Unchanged(
                 f"the nest calls a function through an operator: {item}"
             )
@@ -569,11 +566,10 @@ def _check_only_reads(
         if _names_derived_object(item, names):
             raise Unchanged(f"the nest uses an object of derived type: {item}")
 
-        if kind in {"Function_Reference", "Structure_Constructor"} or (
-            kind == "Part_Ref"
-            and kind_of(item.parent) != "Data_Ref"
-            and not names.is_array(read_reference_name(item))
-        ):
+        if kind in {
+            "Function_Reference",
+            "Structure_Constructor",
+        } or names.is_call(item):
             called = find_called(scope, read_reference_name(item), scopes)
             if called is None or not is_declared_pure(called.node):
                 raise Unchanged(

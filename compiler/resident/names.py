@@ -116,6 +116,10 @@ _LASTING = re.compile(r"\b(allocatable|pointer|target|save)\b")
 # it, with the name of the type.
 _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
 
+# The expressions of operations that the sources define, such as ``.twice. x``:
+# they call routines that no name in them shows.
+DEFINED_OPERATIONS = frozenset({"Expr", "Level_1_Expr"})
+
 
 class Located(NamedTuple):
     """Where a name is declared, and its declaration."""
