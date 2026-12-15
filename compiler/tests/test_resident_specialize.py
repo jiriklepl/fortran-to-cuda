@@ -114,17 +114,17 @@ end module
     assert find_constant_values("modes::solve", modes) == {"a": 1, "b": -4}
 
 
-# Two modules give the name `flag` a value; the module of `step` gives it one
-# that is no literal.
-UNRELATED = """module unrelated
-  integer, parameter :: flag = 1
-end module
-"""
-
-CONFIG = """module config
-  integer, parameter :: flag = 1 + 1
+def write_config(declaration, statement=""):
+    """
+    Write the module `config`, which gives the name `flag` its meaning by
+    `declaration`, and whose routine `step` has `statement` first among its
+    declarations.
+    """
+    return f"""module config
+  {declaration}
 contains
   subroutine step(mode, v)
+    {statement}
     integer, intent(in) :: mode
     integer, intent(out) :: v
     if (mode == flag) then
@@ -137,16 +137,33 @@ end module
 """
 
 
+def fold_step(source):
+    """Write the body of `config::step` that `specialize` folds for mode 1."""
+    text = specialize(
+        source,
+        ["config::step"],
+        ("mode == 1",),
+        collect_integer_constants([source]),
+    )
+    return text[
+        text.index("if ((mode == 1)) then\n") : text.index("    else\n")
+    ]
+
+
+# Two modules give the name `flag` a value; the module of `step` gives it one
+# that is no literal.
+UNRELATED = """module unrelated
+  integer, parameter :: flag = 1
+end module
+"""
+
+CONFIG = write_config("integer, parameter :: flag = 1 + 1")
+
+
 @pytest.mark.parametrize("modules", [(UNRELATED, CONFIG), (CONFIG, UNRELATED)])
 def test_a_constant_of_another_module_does_not_decide_a_branch(modules):
-    source = "".join(modules)
     with pytest.raises(ValueError, match="decide no branch of config::step"):
-        specialize(
-            source,
-            ["config::step"],
-            ("mode == 1",),
-            collect_integer_constants([source]),
-        )
+        fold_step("".join(modules))
 
 
 @pytest.mark.parametrize(
@@ -166,31 +183,9 @@ def test_a_name_of_no_known_value_hides_the_constant_of_an_outer_scope(
   integer, parameter :: flag = 1 + 1
 end module
 """
-    config = CONFIG.replace("flag = 1 + 1", "flag = 1").replace(
-        "    integer, intent(in) :: mode\n",
-        f"    {statement}\n    integer, intent(in) :: mode\n",
-    )
-    source = computed + config
+    config = write_config("integer, parameter :: flag = 1", statement)
     with pytest.raises(ValueError, match="decide no branch of config::step"):
-        specialize(
-            source,
-            ["config::step"],
-            ("mode == 1",),
-            collect_integer_constants([source]),
-        )
-
-
-def fold_step(source):
-    """Write the body of `config::step` that `specialize` folds for mode 1."""
-    text = specialize(
-        source,
-        ["config::step"],
-        ("mode == 1",),
-        collect_integer_constants([source]),
-    )
-    return text[
-        text.index("if ((mode == 1)) then\n") : text.index("    else\n")
-    ]
+        fold_step(computed + config)
 
 
 def test_a_constant_brought_under_another_name_decides_with_its_value():
@@ -198,15 +193,10 @@ def test_a_constant_brought_under_another_name_decides_with_its_value():
   integer, parameter :: two = 2
 end module
 """
-    source = (
-        UNRELATED
-        + settings
-        + CONFIG.replace(
-            "  integer, parameter :: flag = 1 + 1\n",
-            "  use settings, only: flag => two\n",
-        )
+    config = write_config("use settings, only: flag => two")
+    assert fold_step(UNRELATED + settings + config).endswith(
+        "then\n      v = 2\n"
     )
-    assert fold_step(source).endswith("then\n      v = 2\n")
 
 
 # Modules that pass on the `flag` of `unrelated`, or keep a `flag` to
@@ -244,7 +234,7 @@ end module
         # USE statement of its module has no list.
         ("use unrelated, only: one => flag", "v = 2"),
         ("use unrelated, one => flag", "v = 2"),
-        ("use unrelated, only: one => flag\n    use unrelated", "v = 2"),
+        ("use unrelated, only: one => flag; use unrelated", "v = 2"),
         # A private constant stays in its module.
         ("use private_default", "v = 2"),
         ("use private_statement", "v = 2"),
@@ -254,12 +244,10 @@ end module
 def test_a_routine_sees_the_constant_that_its_scopes_give_the_name(
     statement, assigned
 ):
-    config = CONFIG.replace("flag = 1 + 1", "flag = 2").replace(
-        "    integer, intent(in) :: mode\n",
-        f"    {statement}\n    integer, intent(in) :: mode\n",
+    config = write_config("integer, parameter :: flag = 2", statement)
+    assert fold_step(UNRELATED + ACCESS + config).endswith(
+        f"then\n      {assigned}\n"
     )
-    source = UNRELATED + ACCESS + config
-    assert fold_step(source).endswith(f"then\n      {assigned}\n")
 
 
 def test_decided_branches_are_folded_in_a_copy_of_the_body():
