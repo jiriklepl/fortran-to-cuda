@@ -624,7 +624,7 @@ contains
     character(*), optional, intent(in) :: origin
     integer(c_int64_t) :: handle
     handle=0
-    if (bindable(size(values)==0,is_contiguous(values),tolerant)) &
+    if (bindable(size(values,kind=c_size_t)==0,is_contiguous(values),tolerant)) &
       handle=self%register_storage(c_loc(values),shape(values,kind=c_size_t),int(lower,c_int64_t), &
                                    element_type,element_bytes,initialized,chosen(persistent),origin, &
                                    merge(binding_tolerant,binding_strict,chosen(tolerant)))
@@ -666,7 +666,7 @@ contains
     integer(c_int64_t), allocatable :: handles(:)
     allocate(handles(0))
     if (.not. self%active) return
-    if (size(values)==0) return
+    if (size(values,kind=c_size_t)==0) return
     if (.not. is_contiguous(values)) then
       ! Where its elements stand cannot be told from its first: it may be of anything.
       handles=self%handles
@@ -1035,7 +1035,7 @@ contains
     class(resident_domain), intent(inout) :: self
     type(*), target, intent(in) :: values(..)
     if (.not. self%active) return
-    if (size(values)==0) return
+    if (size(values,kind=c_size_t)==0) return
     call retire_storage(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t))
   end subroutine
 
@@ -1086,7 +1086,7 @@ contains
     integer :: slot
     slot=0
     if (associated(values)) then
-      if (size(values)>0) slot=lent_slot(self,c_loc(values),shape(values))
+      if (size(values,kind=c_size_t)>0) slot=lent_slot(self,c_loc(values),shape(values))
     endif
     if (slot>0) then
       self%work_slots(slot)%borrowed=.false.
@@ -1116,7 +1116,7 @@ contains
     integer :: slot
     slot=0
     if (associated(values)) then
-      if (size(values)>0) slot=lent_slot(self,c_loc(values),shape(values))
+      if (size(values,kind=c_size_t)>0) slot=lent_slot(self,c_loc(values),shape(values))
     endif
     if (slot>0) then
       self%work_slots(slot)%borrowed=.false.
@@ -1146,7 +1146,7 @@ contains
     integer :: slot
     slot=0
     if (associated(values)) then
-      if (size(values)>0) slot=lent_slot(self,c_loc(values),shape(values))
+      if (size(values,kind=c_size_t)>0) slot=lent_slot(self,c_loc(values),shape(values))
     endif
     if (slot>0) then
       self%work_slots(slot)%borrowed=.false.
@@ -1166,7 +1166,7 @@ contains
     integer(c_size_t), intent(in) :: element_bytes
     type(c_ptr) :: storage
     type(work_slot) :: slot
-    integer(c_size_t) :: extents(work_rank)
+    integer(c_size_t) :: extents(work_rank), bytes
     integer :: i
     if (.not.self%active.or.site==0) error stop 'workspace outside a checked epoch'
     if (any(upper<lower)) error stop 'empty workspace must be skipped by its reached caller'
@@ -1184,9 +1184,14 @@ contains
       storage=c_loc(self%work_slots(i)%words)
       return
     enddo
-    extents=int(upper-lower+1,c_size_t)
+    extents=int(upper,c_size_t)-int(lower,c_size_t)+1
+    bytes=element_bytes
+    do i=1,work_rank
+      if (extents(i) > (huge(bytes)-word_bytes)/bytes) error stop 'workspace size overflows'
+      bytes=bytes*extents(i)
+    enddo
     slot%site=site; slot%element_type=element_type; slot%lower=lower; slot%upper=upper
-    allocate(slot%words((product(extents)*element_bytes+word_bytes-1)/word_bytes))
+    allocate(slot%words((bytes+word_bytes-1)/word_bytes))
     storage=c_loc(slot%words)
     slot%handle=self%register_storage(storage,extents,int(lower,c_int64_t),element_type,element_bytes,.false.,.true.)
     slot%borrowed=.true.

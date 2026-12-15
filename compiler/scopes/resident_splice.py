@@ -740,13 +740,13 @@ class _Bound:
                 self.declared_stand_ins.append(f"      logical :: {some}")
                 there = f"""\
         {some} = allocated({name})
-        if ({some}) {some} = size({name}) > 0
+        if ({some}) {some} = size({name}, kind=c_int64_t) > 0
         if ({some}) then"""
             else:
                 there = (
                     f"        if (allocated({name})) then"
                     if unallocated
-                    else f"        if (size({name}) > 0) then"
+                    else f"        if (size({name}, kind=c_int64_t) > 0) then"
                 )
             self.registration += [
                 there,
