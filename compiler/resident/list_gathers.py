@@ -558,7 +558,7 @@ def _write_preparation(
     """
     lines = [
         f"call {routine}_count("
-        + ", ".join(_count_of(named) for named in copies.values())
+        + ", ".join(_name_count(named) for named in copies.values())
         + ")\n"
     ]
     for item, named in copies.items():
@@ -572,8 +572,8 @@ def _write_preparation(
             *(
                 _Allocation(
                     copy,
-                    f"size({copy}) /= max({_count_of(named)}, 1)",
-                    f"max({_count_of(named)}, 1)",
+                    f"size({copy}) /= max({_name_count(named)}, 1)",
+                    f"max({_name_count(named)}, 1)",
                 )
                 for copy, _dtype in named.fields.values()
             ),
@@ -600,7 +600,7 @@ def _write_preparation(
     return [*lines, f"call {routine}()\n"]
 
 
-def _count_of(named: _Copies) -> str:
+def _name_count(named: _Copies) -> str:
     """Name the count of the elements of one list's lists."""
     return named.start.removesuffix("start") + "n"
 
@@ -620,7 +620,7 @@ def _write_gatherers(
     for routine, copies in made:
         for named in copies.values():
             declarations += [
-                f"integer :: {_count_of(named)}\n",
+                f"integer :: {_name_count(named)}\n",
                 f"integer, allocatable, save :: {named.start}(:)\n",
                 *(
                     f"{dtype}, allocatable, save :: {copy}(:)\n"
