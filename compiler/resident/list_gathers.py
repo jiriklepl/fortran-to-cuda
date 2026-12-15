@@ -109,6 +109,7 @@ from compiler.resident.procedures import (
     read_heading,
     read_line_span,
 )
+from compiler.resident.storage import write_allocation_lines
 
 
 class GatherRecord(TypedDict):
@@ -734,14 +735,9 @@ def _write_preparation(
             ),
         ]
         allocations = [
-            line
+            line + "\n"
             for copy, differs, extent in fits
-            for line in (
-                f"if (allocated({copy})) then\n",
-                f"  if ({differs}) deallocate({copy})\n",
-                "end if\n",
-                f"if (.not. allocated({copy})) allocate({copy}({extent}))\n",
-            )
+            for line in write_allocation_lines(copy, differs, extent)
         ]
         lines += (
             [
