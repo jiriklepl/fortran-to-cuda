@@ -70,17 +70,17 @@ def require_fortran():
     return fortran
 
 
-def read_entry_source(entry: str | Path) -> str:
+def read_entry_source(directory: str | Path) -> str:
     """
     Read the source that an **Entry** of a preparation was compiled from.
 
-    `entry` is a folder that the preparation's result lists under `entries`.
+    `directory` is one that the preparation's result lists under `entries`.
     The source is the one that the entry's compiler report names, such as
     `prepared/extracted/fort_inline_c4dac517a7f2.f90`.
     """
-    # The folder of the source may hold others, and its file system decides
+    # The directory of the source may hold others, and its file system decides
     # which of them it lists first.
-    report = Path(entry) / "compiler-report.json"
+    report = Path(directory) / "compiler-report.json"
     source = json.loads(report.read_text()).get("scoped", {}).get("source")
     if source is None or not Path(source).is_file():
         pytest.fail(f"{report} names no source that exists: {source!r}")
