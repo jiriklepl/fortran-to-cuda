@@ -438,6 +438,15 @@ end function
 """,
             "a call of weighted hands p another argument",
         ),
+        # The name of the routine goes on over lines.
+        (
+            "    w(i) = weighted(points(i), u)\n",
+            """\
+    w(i) = weigh&
+      &ted(points(i), u)
+""",
+            "a call of weighted is not found in the text of its statement",
+        ),
     ],
 )
 def test_a_call_whose_element_no_version_can_take_stays(
@@ -661,9 +670,28 @@ end program
     assert [item.split() for item in printed] == [["1.0", "2.0", "3.0"]] * 2
 
 
-def test_a_call_that_stays_leaves_no_version_in_another_source(tmp_path):
-    # The statement hands the routine an object that is no element as well.
-    user = """\
+@pytest.mark.parametrize(
+    ("statement", "reason"),
+    [
+        # The statement hands the routine an object that is no element as well.
+        (
+            "    w(i) = weighted(points(i), u) + weighted(q, u)\n",
+            "a call of weighted hands p another argument",
+        ),
+        # The name of the routine goes on over lines.
+        (
+            """\
+    w(i) = weigh&
+      &ted(points(i), u)
+""",
+            "a call of weighted is not found in the text of its statement",
+        ),
+    ],
+)
+def test_a_call_that_stays_leaves_no_version_in_another_source(
+    tmp_path, statement, reason
+):
+    user = f"""\
 module user
 use shapes, only: point, points, weighted
 implicit none
@@ -674,7 +702,7 @@ subroutine sample()
   type(point) :: q
   q = points(1)
   do i = 1, size(points)
-    w(i) = weighted(points(i), u) + weighted(q, u)
+{statement}\
   end do
 end subroutine
 end module
@@ -683,7 +711,7 @@ end module
         tmp_path, {"shapes.f90": SHAPES, "user.f90": user}, "user::sample"
     )
     (record,) = records
-    assert record["reason"] == "a call of weighted hands p another argument"
+    assert record["reason"] == reason
     assert "version" not in record
     for name in ("shapes.f90", "user.f90"):
         assert (

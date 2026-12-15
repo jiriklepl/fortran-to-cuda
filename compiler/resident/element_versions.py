@@ -187,6 +187,9 @@ class _Handing(NamedTuple):
     # elements: they stay.
     handed: list[HandedElement]
 
+    # How many calls of the routine the statement makes.
+    count: int
+
 
 class _HandingStatement(NamedTuple):
     """A statement whose calls hand elements."""
@@ -242,7 +245,7 @@ def _list_handing(
             id(statement), _HandingStatement(statement, {})
         ).calls
         before = calls.setdefault(
-            written.lower(), _Handing(written, callee, handed)
+            written.lower(), _Handing(written, callee, handed, 0)
         )
         if before.handed != handed:
             records.append(
@@ -252,7 +255,9 @@ def _list_handing(
                     "reason": "one statement hands it different elements",
                 }
             )
-            calls[written.lower()] = _Handing(written, callee, [])
+            calls[written.lower()] = _Handing(written, callee, [], 0)
+        else:
+            calls[written.lower()] = before._replace(count=before.count + 1)
     return found
 
 
@@ -277,30 +282,29 @@ def _version_handing(
     """
     first, last = read_line_span(statement)
     changed = list(lines[first - 1 : last])
-    for written, callee, handed in calls:
-        if not handed:
+    for handing in calls:
+        if not handing.handed:
             continue
 
         record: ElementVersionRecord = {
             "caller": caller.qualified,
-            "callee": callee.qualified,
+            "callee": handing.callee.qualified,
             "line": first,
-            "handed": {item.dummy: item.written for item in handed},
+            "handed": {item.dummy: item.written for item in handing.handed},
         }
-        dummies = list_dummy_names(callee.node)
         try:
             # The calls are written once before the version is made: a call
             # that cannot be written leaves no version behind.
             _write_calls_of_version(
-                changed, written, dummies, written, handed, caller_names
+                changed, handing, handing.written, caller_names
             )
-            version = ensure(callee, handed)
+            version = ensure(handing.callee, handing.handed)
         except Unchanged as error:
             records.append({**record, "reason": str(error)})
             continue
 
         changed = _write_calls_of_version(
-            changed, written, dummies, version, handed, caller_names
+            changed, handing, version, caller_names
         )
         records.append({**record, "version": version})
     return (
@@ -509,36 +513,38 @@ def write_element_version(
 
 def _write_calls_of_version(
     lines: Sequence[str],
-    written: str,
-    dummies: Sequence[str],
+    handing: _Handing,
     version: str,
-    handed: Sequence[HandedElement],
     caller_names: Names,
 ) -> list[str]:
     """
     Write the lines of a statement with each of its calls of a routine
-    calling ``version``, and handing the index of each element of ``handed``
-    in place of the element.
+    calling ``version``, and handing the index of each element in place of
+    the element.
 
-    ``written`` is the name the statement calls the routine by, ``dummies``
-    are those of the routine, in order, and ``caller_names`` the names of the
-    routine that holds the statement.
+    ``handing`` holds the calls, and ``caller_names`` the names of the routine
+    that holds the statement.
     An index that is no default INTEGER variable goes as ``int(...)``, the kind
     the version takes.
     Raises ``Unchanged`` where a call hands another argument where an element
-    goes.
+    goes, and where the text of the statement shows fewer calls than it makes:
+    a name that goes on over lines, or a call inside another.
     """
-    arrays = {item.dummy: item.written for item in handed}
+    written = handing.written
+    dummies = list_dummy_names(handing.callee.node)
+    arrays = {item.dummy: item.written for item in handing.handed}
     code = Code(lines)
 
     # Outside character constants, an ``&`` only says that a line goes on: as
     # a blank, a call reads the same on one line as over several.
     plain = code.masked.replace("&", " ")
     cursor = 0
+    rewritten = 0
     for found in compile_name_pattern(written, r"\s*\(").finditer(plain):
         if found.start() < cursor:
             continue
 
+        rewritten += 1
         opening = found.end() - 1
         closing = find_closing_parenthesis(plain, opening)
         if closing is None:
@@ -594,6 +600,11 @@ def _write_calls_of_version(
                 code.text[element.end(1) : element.end() - 1] + index,
             )
         cursor = closing + 1
+
+    if rewritten < handing.count:
+        raise Unchanged(
+            f"a call of {written} is not found in the text of its statement"
+        )
     return code.write_lines()
 
 
