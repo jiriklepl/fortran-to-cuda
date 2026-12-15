@@ -577,8 +577,9 @@ def _check_only_reads(
                 "scalar"
             )
 
-        _check_kind_names(read, scope, names)
-        if not _is_entry_kind(type_spec, scope):
+        spec = Intrinsic_Type_Spec(type_spec)
+        _check_kind_names(read, spec, scope, names)
+        if not _is_entry_kind(spec, scope):
             raise Unchanged(
                 f"the field {read.field} of {read.lists} is {type_spec}, "
                 "of a kind that an entry does not bind"
@@ -616,11 +617,13 @@ def _read_first_line(statement: Base) -> str:
     return str(statement).split("\n", 1)[0].strip()
 
 
-def _check_kind_names(read: _Read, scope: Procedure, names: Names) -> None:
+def _check_kind_names(
+    read: _Read, spec: Base, scope: Procedure, names: Names
+) -> None:
     """
     Check that the selected routine reads the names of a field's kind as the
     module that defines the field's type does, so that a copy declared with the
-    field's type spec is of the field's kind.
+    field's type spec ``spec`` is of the field's kind.
 
     Raises ``Unchanged`` where it may read one of them otherwise.
     """
@@ -642,8 +645,7 @@ def _check_kind_names(read: _Read, scope: Procedure, names: Names) -> None:
             find_part(names.modules.find_module(module), "Specification_Part")
         ),
     )
-    selector = find_kind_selector(Intrinsic_Type_Spec(read.declaration.dtype))
-    for name in list_names_in(selector):
+    for name in list_names_in(find_kind_selector(spec)):
         variable = names.find_module_variable(name)
         defined = names.modules.find_variable_within(module, name)
         if variable is None and defined is None:
@@ -682,7 +684,7 @@ def _evaluate_kind(name: str, scope: Procedure, kinds: KindScope) -> int | None:
         return None
 
 
-def _is_entry_kind(type_spec: str, scope: Procedure) -> bool:
+def _is_entry_kind(spec: Base, scope: Procedure) -> bool:
     """
     Tell whether an entry binds an array of a REAL or INTEGER type spec, of the
     kind that the selected routine and its hosts give it: REAL of kind 4 or 8,
@@ -693,9 +695,7 @@ def _is_entry_kind(type_spec: str, scope: Procedure) -> bool:
     """
     try:
         type_and_kind = read_intrinsic_type_spec(
-            Intrinsic_Type_Spec(type_spec),
-            _read_kinds(scope),
-            SourceLocation(scope.qualified),
+            spec, _read_kinds(scope), SourceLocation(scope.qualified)
         )
     except CompilationError:
         return True
