@@ -907,20 +907,21 @@ def _resolve_in_inner_constructs(name: str, node: Base, construct: Base) -> str:
     ``c`` at the assignment resolves to ``m``. A name that no inner construct
     has resolves to itself.
     """
+    resolved = name
     for above in walk_ancestors(node):
         if above is construct:
             break
 
         if kind_of(above) == "Associate_Construct":
-            name = next(
+            resolved = next(
                 (
                     _read_base(selector)
-                    for inner, selector in _list_associations(above)
-                    if str(inner).lower() == name
+                    for associate_name, selector in _list_associations(above)
+                    if str(associate_name).lower() == resolved
                 ),
-                name,
+                resolved,
             )
-    return name
+    return resolved
 
 
 def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
@@ -967,7 +968,7 @@ def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
         re.IGNORECASE,
     )
 
-    def replace_name(match: re.Match[str], inner: Collection[str]) -> str:
+    def replace_name(match: re.Match[str], hiding: Collection[str]) -> str:
         name = match.group(2).lower()
 
         # The keyword of an argument (``f(x, p = 1)``) is no use of the name.
@@ -982,12 +983,12 @@ def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
         )
         return (
             match.group(0)
-            if match.group(1) or keyword or name in inner
+            if match.group(1) or keyword or name in hiding
             else replacements[name]
         )
 
     def write_line(number: int) -> str:
-        replace = partial(replace_name, inner=inner_names.get(number, set()))
+        replace = partial(replace_name, hiding=inner_names.get(number, set()))
         return change_outside_literals(
             lines[number - 1], lambda code: pattern.sub(replace, code)
         )
