@@ -2545,6 +2545,7 @@ def _divide_scattered_additions(
         tuples.setdefault(normalize(read_assignment_target(item)), []).append(
             item
         )
+    names = result_functions.names
     computed = _collect_computed_scalars(body)
     if (
         len(tuples) < 2
@@ -2557,9 +2558,7 @@ def _divide_scattered_additions(
         )
         or not _loops_count_alike(chain, body, result_functions)
         or _carries_scalars(body, computed)
-        or not _has_unaliased_names(
-            nest, chain, computed, result_functions.names
-        )
+        or not _has_unaliased_names(nest, chain, computed, names)
     ):
         return None
 
@@ -2575,7 +2574,7 @@ def _divide_scattered_additions(
     # A function that reads a scalar that the nest computes would read, in the
     # first iteration of a later nest, what the earlier nest left.
     if not all(
-        _is_plain_element(result_functions.names, read_assignment_target(item))
+        _is_plain_element(names, read_assignment_target(item))
         for item in additions
     ) or not all(
         result_functions.calls_only_results(item, arrays, computed)
@@ -4595,15 +4594,14 @@ def _divide_accumulations(
     others = [
         item for item in body if all(item is not s for s in accumulations)
     ]
+    names = result_functions.names
     computed = _collect_computed_scalars(statements)
     if (
         all(kind_of(item) == "Comment" for item in others)
         or not _loops_count_alike(chain, statements, result_functions)
         # An accumulation reads its last value by design.
         or _carries_scalars(statements, computed - set(accumulating))
-        or not _has_unaliased_names(
-            nest, chain, computed, result_functions.names
-        )
+        or not _has_unaliased_names(nest, chain, computed, names)
     ):
         return None
 
@@ -4651,10 +4649,7 @@ def _divide_accumulations(
             for statement in taken
             for name in list_names_in(read_assignment_value(statement))
         )
-        or not all(
-            _is_plain_element(result_functions.names, target)
-            for target in elements
-        )
+        or not all(_is_plain_element(names, target) for target in elements)
         or not all(
             result_functions.calls_only_results(statement, written, computed)
             for statement in taken

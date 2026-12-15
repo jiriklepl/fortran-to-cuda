@@ -207,15 +207,15 @@ class ResultFunctions:
             return False
 
         found = held.function
-        visible = hidden if found.inside else set()
+        hidden_in_reach = hidden if found.inside else set()
 
         # A recursive function is taken for one that does not compute only its
         # result until its body says otherwise.
         return _compute_once(
             self._checked,
-            (id(found.routine.node), frozenset(visible)),
-            False,
-            lambda: self._check_body(found, visible, depth),
+            (id(found.routine.node), frozenset(hidden_in_reach)),
+            provisional=False,
+            compute=lambda: self._check_body(found, hidden_in_reach, depth),
         )
 
     def _check_body(
@@ -425,11 +425,16 @@ class ResultFunctions:
             if not self.modules.shows(module, name):
                 return None
 
-            return self._find_held(name, (node,), f"{module}::{name}", False)
+            return self._find_held(
+                name, (node,), f"{module}::{name}", inside=False
+            )
 
         # A module that uses itself, on the way, offers what cannot be told.
         return _compute_once(
-            self._offered, (module, name), _Held(None), read_offer
+            self._offered,
+            (module, name),
+            provisional=_Held(None),
+            compute=read_offer,
         )
 
     def _may_redefine(self, chain: Sequence[Base]) -> bool:
@@ -449,7 +454,7 @@ class ResultFunctions:
         key = id(chain[0])
         if key not in self._redefining:
             self._redefining[key] = any(
-                self._redefines(node, True) for node in chain
+                self._redefines(node, accessible=True) for node in chain
             )
         return self._redefining[key]
 
@@ -498,13 +503,17 @@ class ResultFunctions:
 
         # A module that uses itself, on the way, is taken to.
         return _compute_once(
-            self._modules_redefining, (module, accessible), True, read_redefines
+            self._modules_redefining,
+            (module, accessible),
+            provisional=True,
+            compute=read_redefines,
         )
 
 
 def _compute_once[Key, Value](
     cache: dict[Key, Value],
     key: Key,
+    *,
     provisional: Value,
     compute: Callable[[], Value],
 ) -> Value:

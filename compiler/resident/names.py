@@ -239,13 +239,13 @@ def read_access(node: Base) -> Access:
             attributes = declaration.attributes
             declared = [read_entity_name(item) for item in declaration.entities]
         elif kind in {"Procedure_Declaration_Stmt", "Derived_Type_Def"}:
-            declaring = (
+            declaring_statement = (
                 statement
                 if kind == "Procedure_Declaration_Stmt"
                 else require_part(statement, "Derived_Type_Stmt")
             )
-            attributes = list_attributes(declaring)
-            declared = list_declared_names(declaring)
+            attributes = list_attributes(declaring_statement)
+            declared = list_declared_names(declaring_statement)
         else:
             continue
         for attribute in attributes:
@@ -594,8 +594,8 @@ def list_brought_from(
     List the modules that USE statements may bring a name from.
 
     After ``use grid`` and ``use fields, only: u => velocity``, the name ``u``
-    may come from ``Brought("grid", "u", False)`` and
-    ``Brought("fields", "velocity", True)``.
+    may come from ``Brought("grid", "u", listed=False)`` and
+    ``Brought("fields", "velocity", listed=True)``.
     """
     for module, only, names in imports:
         if name in names:
