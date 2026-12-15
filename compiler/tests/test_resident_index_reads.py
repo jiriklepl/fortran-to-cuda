@@ -212,3 +212,57 @@ def test_nests_whose_reads_are_not_all_checked_are_entries_of_their_own(
         len(report["scoped"]["region_execution"]) == 1
         for report in read_reports(prepared)
     )
+
+
+# Each point writes its cell, and a helper writes another cell by Copy-back.
+PUT = """module walls
+implicit none
+type point
+  integer :: xi, yi
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:)
+contains
+pure subroutine put(x, value)
+  real(8), intent(out) :: x
+  real(8), intent(in) :: value
+  x = value
+end subroutine
+subroutine fill()
+  integer :: i
+  do i = 1, size(points)
+    v(points(i)%xi) = 1.0d0
+    call put(v(points(i)%yi), dble(i))
+  end do
+end subroutine
+end module
+"""
+
+
+# The same, in a nest of its own.
+PUT_AFTER = PUT.replace(
+    "    v(points(i)%xi) = 1.0d0\n",
+    """\
+    v(points(i)%xi) = 1.0d0
+  end do
+  do i = 1, size(points)
+""",
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "checked"),
+    [(PUT, []), (PUT_AFTER, [[["points(i) % xi"]]])],
+    ids=["beside the write", "in a nest of its own"],
+)
+def test_an_element_passed_to_a_helper_is_no_read(tmp_path, source, checked):
+    # No check would find two points that pass one cell: the nest that passes
+    # it stays on the host.
+    prepared = prepare_source(tmp_path, source, "walls::fill")
+    package = json.loads((tmp_path / "prepared/packages.json").read_text())
+    assert [
+        [requirement["indices"] for requirement in entry["region"]["injective"]]
+        for entry in package[0]["entries"]
+    ] == checked
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "WAW possible loop-carried conflict" in rejected["reason"]

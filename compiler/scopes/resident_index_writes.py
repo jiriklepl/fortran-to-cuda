@@ -35,7 +35,7 @@ from compiler.scopes.segments import INDEPENDENT_MARKER, list_loop_body
 class _Accesses(TypedDict):
     """
     How a nest addresses one array: its name, its references by subscript tuple,
-    and the tuples it assigns.
+    the tuples it assigns and those it passes to a routine.
     """
 
     name: str
@@ -46,6 +46,10 @@ class _Accesses(TypedDict):
 
     # The texts of the subscript tuples that the nest assigns.
     written: set[str]
+
+    # The texts of the subscript tuples of the elements that a CALL statement
+    # passes as they are: the routine may change them by **Copy-back**.
+    passed: set[str]
 
     # Every reference to the array.
     references: list[Base]
@@ -90,7 +94,8 @@ def list_indirect_writes(
     would need requirements of reads is then refused.
     An array gets requirements only when every nest that writes it is checkable:
     each of its subscript tuples goes through index values, with no scalar the
-    nest itself computes.
+    nest itself computes, and the nest assigns each tuple that it passes to a
+    CALL statement, which may change the element by **Copy-back**.
     Where the nest's OpenMP directive promised its iterations independent, the
     promise decides: an array that the nest also only reads through a tuple gets
     no requirement, which the check could refuse.
@@ -142,13 +147,15 @@ def list_indirect_writes(
                     "name": binding.name,
                     "tuples": {},
                     "written": set(),
+                    "passed": set(),
                     "references": [],
                 },
             )
-            item["tuples"].setdefault(
-                write_text_of(reference.items[1]).lower(), reference
-            )
+            text = write_text_of(reference.items[1]).lower()
+            item["tuples"].setdefault(text, reference)
             item["references"].append(reference)
+            if _is_passed_to_call(reference):
+                item["passed"].add(text)
 
         for statement in walk(loop, Assignment_Stmt):
             target = statement.items[0]
@@ -219,6 +226,10 @@ def list_indirect_writes(
             ):
                 # Subscripts of loop variables only: the ordinary dependence
                 # proof decides.
+                continue
+
+            if item["passed"] - item["written"]:
+                refused.add(root)
                 continue
 
             if not item["written"]:
@@ -430,6 +441,22 @@ def _write_where_condition(
         if text not in alternatives:
             alternatives.append(text)
     return " .or. ".join(f"({text})" for text in alternatives), fields
+
+
+def _is_passed_to_call(reference: Base) -> bool:
+    """
+    Tell whether a CALL statement passes the element that a reference names as
+    it is, as ``call put(v(k))`` and ``call put(x=v(k))`` do.
+
+    ``call put(v(k) + 1)`` passes a value instead.
+    """
+    argument = reference.parent
+    if kind_of(argument) == "Actual_Arg_Spec":
+        argument = argument.parent
+    return (
+        kind_of(argument) == "Actual_Arg_Spec_List"
+        and kind_of(argument.parent) == "Call_Stmt"
+    )
 
 
 def _is_inside(node: Base, loop: Base) -> bool:
