@@ -68,7 +68,7 @@ class CompilerOptions:
             for name in (*self.injective_arrays, *self.checked_reads)
         ):
             raise CompilationError(
-                "injective arrays are named by their entry arguments"
+                "checked arrays are named by their entry arguments"
             )
 
         if any(

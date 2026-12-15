@@ -107,8 +107,8 @@ class _Job(NamedTuple):
     # written at distinct elements, by name.
     injective: tuple[str, ...]
 
-    # Those of them that the caller also checks to be read through their other
-    # subscript tuples only where no other iteration writes.
+    # Those of them whose reads the caller checks too, as ``CompilerOptions``
+    # says.
     checked_reads: tuple[str, ...]
 
     # The loops whose OpenMP directive promised their iterations independent.
@@ -268,8 +268,8 @@ def _make_job(
     from compiler.driver.options import IndependentLoop
 
     requirements = region.get("injective", ())
-    checked = {requirement["resource"] for requirement in requirements}
-    read = {
+    injective = {requirement["resource"] for requirement in requirements}
+    checked_reads = {
         requirement["resource"]
         for requirement in requirements
         if requirement.get("read_only")
@@ -288,9 +288,9 @@ def _make_job(
         region["entry"],
         directory / region["source_identity"][:ID_LENGTH],
         host_threads,
-        name_dummies(checked),
-        name_dummies(read),
-        tuple(
+        injective=name_dummies(injective),
+        checked_reads=name_dummies(checked_reads),
+        independent=tuple(
             IndependentLoop(
                 item["first_line"],
                 item["last_line"],

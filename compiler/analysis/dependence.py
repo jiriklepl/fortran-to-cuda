@@ -1772,6 +1772,7 @@ class _CertifiedTuples(NamedTuple):
 def _collect_certified_tuples(
     accesses: Sequence[_Access],
     events: Sequence[_Event],
+    *,
     injective: AbstractSet[str],
     checked_reads: AbstractSet[str],
 ) -> dict[Symbol, _CertifiedTuples]:
@@ -1794,8 +1795,8 @@ def _collect_certified_tuples(
     caller checks its reads too: a region may join a nest that writes the array
     to one that only reads it.
 
-    ``injective`` are the names of the arrays that the caller checks, in lower
-    case, and ``checked_reads`` those of them whose reads it checks too.
+    ``injective`` and ``checked_reads`` are as ``prove_region`` says, in lower
+    case.
     """
     by_symbol: dict[Symbol, list[_Access]] = {}
     for access in accesses:
@@ -2096,7 +2097,10 @@ def _region_model(
     space = _Space.make(model.parameters, model.events)
     squares = _find_injective_squares(accesses, space)
     certified = _collect_certified_tuples(
-        accesses, model.events, injective, checked_reads
+        accesses,
+        model.events,
+        injective=injective,
+        checked_reads=checked_reads,
     )
     known = _collect_known_values(accesses, model.events, set(certified))
 
@@ -2597,7 +2601,11 @@ def distribute_loop(
         """
         if id(nest) not in models:
             models[id(nest)] = _build_model_and_places(
-                nest, environment, defined, injective, checked_reads
+                nest,
+                environment,
+                defined,
+                injective=injective,
+                checked_reads=checked_reads,
             )
         return models[id(nest)]
 
@@ -2631,6 +2639,7 @@ def _build_model_and_places(
     loop: Loop,
     environment: Mapping[Symbol, Affine],
     defined: AbstractSet[Symbol],
+    *,
     injective: AbstractSet[str],
     checked_reads: AbstractSet[str],
 ) -> _Places | None:
