@@ -80,6 +80,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     parse_fortran,
+    read_reference_name,
     require_part,
     walk_ancestors,
 )
@@ -594,7 +595,7 @@ def _may_call_function(
         # name alone.
         # A scope that names it makes it a routine of its own, or an array.
         if kind == "Intrinsic_Function_Reference":
-            named = scopes.find_meaning(_read_reference_name(node), construct)
+            named = scopes.find_meaning(read_reference_name(node), construct)
             if named is False:
                 return True
 
@@ -980,14 +981,6 @@ def _read_path(designator: Base) -> list[str] | None:
     if not all(kind_of(part) in {"Name", "Part_Ref"} for part in parts):
         return None
     return [_read_base(part) for part in parts]
-
-
-def _read_reference_name(reference: Base) -> str:
-    """
-    Read the lower-case name that a reference with arguments begins with:
-    ``count`` for ``count(i)``.
-    """
-    return str(reference.items[0]).lower()
 
 
 def _read_base(designator: Base) -> str:
