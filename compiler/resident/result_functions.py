@@ -107,8 +107,8 @@ _DEFINED_OPERATIONS = frozenset({"Expr", "Level_1_Expr"})
 # routine of its own.
 _REDEFINING = re.compile(r"(?i)\b(?:operator|assignment)\s*\(")
 
-# The modules of the processor: they bring none of the names of the project's
-# sources, and redefine no operation.
+# The intrinsic modules: they bring none of the names of the project's sources,
+# and redefine no operation.
 _INTRINSIC_MODULES = frozenset(
     {*INTRINSIC_KINDS, *IEEE_MODULES, "ieee_features"}
 )
@@ -407,8 +407,8 @@ class ResultFunctions:
         Find what ``module`` offers under ``name``: what it holds under the name
         where it lets the scopes that use it see it.
 
-        A module of the processor offers none of the project's names, and one
-        that the sources do not hold may offer any.
+        An intrinsic module offers none of the project's names, and one that the
+        sources do not hold may offer any.
         Returns None where the module offers nothing under the name.
         """
         if module in _INTRINSIC_MODULES:

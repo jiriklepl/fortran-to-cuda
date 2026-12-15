@@ -2707,8 +2707,10 @@ def lower_scattered_sums(
     ``procedures`` and ``unordered`` are ``module::name`` values or globs, as
     in a selection; ``sources`` the texts of the project's other sources, for
     what the names of a module stand for.
-    Where a module that a routine uses, but for the processor's, is in none of
-    them nor in ``text``, no nest of the routine is split.
+    No nest of a routine is split where the routine or its hosts use a module
+    that neither ``text`` nor ``sources`` holds, directly or through the
+    modules they use.
+    Intrinsic modules, such as ``iso_fortran_env``, do not count.
     Returns the new text and a record per nest.
     """
     rewrite, unordered = (
@@ -4831,8 +4833,10 @@ def lower_reductions(
     the second nest accumulates (``split``).
     ``sources`` are the texts of the project's other sources, which the split
     reads.
-    Where a module that a routine uses, but for the processor's, is in none of
-    them nor in ``text``, no nest of the routine is split.
+    No nest of a routine is split where the routine or its hosts use a module
+    that neither ``text`` nor ``sources`` holds, directly or through the
+    modules they use.
+    Intrinsic modules, such as ``iso_fortran_env``, do not count.
     """
     procedures = Selected.make(procedures)
     text, split = _split_accumulations(text, procedures, sources)
