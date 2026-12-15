@@ -115,6 +115,7 @@ from compiler.frontend.syntax import (
     read_assignment_target,
     read_header_prefix,
     read_intrinsic_type_spec,
+    read_keyword_argument,
     read_literal_kind,
     read_module_name,
     read_reference_name,
@@ -759,11 +760,16 @@ def _list_kind_names(selector: Base) -> list[str]:
     List the lower-case names that a kind selector reads.
 
     ``wp`` for ``wp``, and for ``kind(0.0_wp)``, whose literal constant gives
-    its kind by that name.
+    its kind by that name; none for ``selected_real_kind(p=15)``, whose ``p``
+    names an argument.
     """
     literal_kind = read_literal_kind(selector)
     if literal_kind is not None:
         return [] if literal_kind.isdigit() else [literal_kind.lower()]
+
+    keyword = read_keyword_argument(selector)
+    if keyword is not None:
+        return _list_kind_names(keyword.value)
 
     if kind_of(selector) in {"Name", "Data_Ref"}:
         return list_names_in(selector)

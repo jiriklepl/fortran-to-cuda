@@ -531,6 +531,7 @@ def test_a_copy_is_declared_where_its_kind_is_that_of_its_field(
     [
         ("", "real(8) :: coef", "real(kind(1.0d0)) :: coef"),
         ("", "real(8) :: coef", "real(kind=selected_real_kind(15)) :: coef"),
+        ("", "real(8) :: coef", "real(selected_real_kind(p=15)) :: coef"),
         (
             "use iso_fortran_env, only: real64\n",
             "real(8) :: coef",
