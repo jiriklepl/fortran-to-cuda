@@ -40,8 +40,9 @@ the one the call names:
 
 - the dummy is a scalar of the element's type, whose type declaration says
   INTENT(IN) and no other attribute;
-- the routine names it in its statements only, never as a keyword, and has no
-  routines written inside it;
+- the routine names it in its statements only, never as a keyword;
+- the routine has no routines written inside it and no ENTRY statement, and
+  keeps no values between calls, which its version would keep apart;
 - the array is a variable of rank one of a module that the routine sees, by
   any name, and no pointer, which the routine might point elsewhere;
 - no statement of the routine may rebind the array's name or the dummy's: an
@@ -111,6 +112,7 @@ from compiler.resident.procedures import (
     map_actual_arguments,
     normalize,
     read_called_name,
+    read_declarations,
     read_heading,
     read_line_span,
     read_routine_name,
@@ -646,6 +648,13 @@ def write_element_version(
     node = callee.node
     if find_part(node, "Internal_Subprogram_Part") is not None:
         raise Unchanged(f"{callee.qualified} has routines written inside it")
+    if any(kind_of(item) == "Entry_Stmt" for item in walk(node)):
+        raise Unchanged(f"{callee.qualified} has an ENTRY statement")
+
+    # A version has variables of its own: what the routine keeps between
+    # calls, the two would keep apart.
+    if _keeps_values(node):
+        raise Unchanged(f"{callee.qualified} keeps values between calls")
 
     routine_first, routine_last = read_line_span(node)
     if _may_split_a_token(Code(lines[routine_first - 1 : routine_last])):
@@ -753,6 +762,23 @@ def write_element_version(
         ]
 
     return rename_in_copy([*output, *rest], node, name)
+
+
+def _keeps_values(node: Base) -> bool:
+    """
+    Tell whether a routine keeps values of its own between calls.
+
+    It does where a variable of its has SAVE, or a declaration that gives it a
+    value, or where it holds a SAVE or a DATA statement.
+    """
+    if any(kind_of(item) in {"Save_Stmt", "Data_Stmt"} for item in walk(node)):
+        return True
+
+    return any(
+        re.search(r"\bsave\b", declared.attributes)
+        or (declared.initialized and "parameter" not in declared.attributes)
+        for declared in read_declarations(node).values()
+    )
 
 
 def _find_rebound_name(statements: str, names: Iterable[str]) -> str | None:

@@ -1175,6 +1175,76 @@ end module
     assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
 
 
+@pytest.mark.parametrize(
+    ("declaration", "body", "reason", "expected"),
+    [
+        # Another way into the routine, whose dummy is the same.
+        (
+            "  real(8) :: negative",
+            """\
+  r = p%dist * f(p%xi, p%yj, p%zk)
+  return
+entry negative(p, f)
+  negative = -p%dist""",
+            "walls::weighted has an ENTRY statement",
+            ["2.0", "3.0", "4.0"],
+        ),
+        # A count of the calls, which a version would keep apart.
+        (
+            "  integer, save :: calls = 0",
+            """\
+  calls = calls + 1
+  r = p%dist * f(p%xi, p%yj, p%zk) * calls""",
+            "walls::weighted keeps values between calls",
+            ["3.0", "10.0", "21.0"],
+        ),
+    ],
+)
+def test_a_routine_that_a_version_could_not_copy_whole_gets_no_version(
+    tmp_path, declaration, body, reason, expected
+):
+    # The routine is called with an element, and with an object that is no
+    # element.
+    walls = f"""\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+{declaration}
+{body}
+end function
+
+subroutine sample()
+  integer :: i
+  type(point) :: q
+  q = points(1)
+  do i = 1, 3
+    w(i) = weighted(points(i), u)
+    w(i) = w(i) + weighted(q, u)
+  end do
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert [
+        record.get("reason")
+        for _source, record in records
+        if "handed" in record
+    ] == [reason]
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [expected] * 2
+
+
 # A caller of the points' routine that has a routine of the same name.
 OWN_WEIGHTED = """\
 module user
