@@ -80,8 +80,9 @@ polymorphic one, as an element version asks of its array too
 The field is a scalar of a type that an entry binds: REAL of kind 4 or 8, or
 INTEGER of the default kind.
 A kind that a module the routine uses names is taken for one of those.
-Its copy is declared with its type spec, so the selected routine reads each
-name of its kind as the module that defines the field's type does.
+Its copy is declared with its type spec, so the selected routine must read
+each name of its kind as the module that defines the field's type does,
+``wp`` of ``kind(0.0_wp)`` too.
 That routine is not PURE, since a PURE routine could hold no SAVE variable.
 It is not written inside another routine, since Fortran would allow no
 routines inside it.
@@ -112,6 +113,7 @@ from compiler.frontend.syntax import (
     read_assignment_target,
     read_header_prefix,
     read_intrinsic_type_spec,
+    read_literal_kind,
     read_module_name,
     read_reference_name,
     read_result_name,
@@ -643,8 +645,10 @@ def _check_kind_names(
         ),
         None,
     )
-    if module is None:
-        # The routine defines the type itself.
+    selector = find_kind_selector(spec)
+    if module is None or selector is None:
+        # The routine defines the type itself, or the field is of the default
+        # kind.
         return
 
     kinds = (
@@ -653,7 +657,7 @@ def _check_kind_names(
             find_part(names.modules.find_module(module), "Specification_Part")
         ),
     )
-    for name in list_names_in(find_kind_selector(spec)):
+    for name in _list_kind_names(selector):
         variable = names.find_module_variable(name)
         defined = names.modules.find_variable_within(module, name)
         if variable is None and defined is None:
@@ -669,6 +673,28 @@ def _check_kind_names(
                 f"the kind {name} of the field {read.field} is another "
                 f"constant in {scope.qualified} than in {module}"
             )
+
+
+def _list_kind_names(selector: Base) -> list[str]:
+    """
+    List the lower-case names that a kind selector reads.
+
+    ``wp`` for ``wp``, and for ``kind(0.0_wp)``, whose literal constant gives
+    its kind by that name.
+    """
+    literal_kind = read_literal_kind(selector)
+    if literal_kind is not None:
+        return [] if literal_kind.isdigit() else [literal_kind.lower()]
+
+    if kind_of(selector) in {"Name", "Data_Ref"}:
+        return list_names_in(selector)
+
+    return [
+        name
+        for child in list_children(selector)
+        if isinstance(child, Base)
+        for name in _list_kind_names(child)
+    ]
 
 
 def _read_kinds(scope: Procedure) -> KindScope:

@@ -465,17 +465,30 @@ TYPES = dedent("""\
     """)
 
 
-def test_a_copy_is_declared_where_its_kind_is_that_of_its_field():
-    # The copy is declared with the field's type spec, REAL(KIND = wp), in the
-    # routine.
+@pytest.mark.parametrize(
+    ("declaration", "type_spec"),
+    [
+        ("real(wp) :: coef", "REAL(KIND = wp)"),
+        # A literal constant of the kind names it too.
+        ("real(kind(0.0_wp)) :: coef", "REAL(KIND = KIND(0.0_wp))"),
+    ],
+)
+def test_a_copy_is_declared_where_its_kind_is_that_of_its_field(
+    declaration, type_spec
+):
+    # The copy is declared with the field's type spec in the routine.
+    types = TYPES.replace("real(wp) :: coef", declaration)
     using = (
         WALLS[: WALLS.index("type stencil_point")].replace(
             "implicit none\n", "use types\nimplicit none\n"
         )
         + WALLS[WALLS.index("type(point), allocatable") :]
     )
-    changed, records = gather_lists(using, ["walls::interpolate"], [TYPES])
+    changed, records = gather_lists(using, ["walls::interpolate"], [types])
     assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert (
+        f"{type_spec}, allocatable, save :: fort_gath1_1_coef(:)\n" in changed
+    )
 
     # Where the routine's module gives wp a constant of its own, that copy
     # would be single precision.
@@ -487,7 +500,7 @@ def test_a_copy_is_declared_where_its_kind_is_that_of_its_field():
             integer, parameter :: wp = 4
             """),
     )
-    changed, records = gather_lists(shadowing, ["walls::interpolate"], [TYPES])
+    changed, records = gather_lists(shadowing, ["walls::interpolate"], [types])
     assert changed == shadowing
     assert [record.get("reason") for record in records] == [
         "the kind wp of the field coef is another constant in "

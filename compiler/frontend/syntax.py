@@ -424,3 +424,29 @@ def is_declared_pure(routine: Base) -> bool:
         for prefix in list_children(read_header_prefix(header))
     }
     return "impure" not in prefixes and bool(prefixes & {"pure", "elemental"})
+
+
+# The literal constants that may give their kind: ``1_ik``, ``0.0_wp``,
+# ``.true._lk`` and ``ck_'a'``.
+_KINDED_LITERALS = frozenset(
+    {
+        "Int_Literal_Constant",
+        "Signed_Int_Literal_Constant",
+        "Real_Literal_Constant",
+        "Signed_Real_Literal_Constant",
+        "Logical_Literal_Constant",
+        "Char_Literal_Constant",
+    }
+)
+
+
+def read_literal_kind(node: Base) -> str | None:
+    """
+    Read the kind that a literal constant gives itself, as written.
+
+    ``wp`` of ``0.0_wp`` and ``8`` of ``1_8``; None for ``1.0d0``, and for a
+    node that is no literal constant with a kind.
+    """
+    if kind_of(node) not in _KINDED_LITERALS:
+        return None
+    return node.items[1]
