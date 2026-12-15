@@ -39,8 +39,7 @@ the one the call names:
   attribute;
 - the routine names it in its statements only, never as a keyword, and has no
   routines written inside it;
-- the array is a variable of a module that the routine sees by the name the
-  caller gives it.
+- the array is a variable of a module that the routine sees, by any name.
 """
 
 from __future__ import annotations
@@ -104,8 +103,12 @@ class HandedElement(NamedTuple):
     # The dummy argument, in lower case.
     dummy: str
 
-    # The array, by the name the caller gives it, in lower case.
+    # The array, by the name the routine sees it by, in lower case: the
+    # version names it so.
     array: str
+
+    # The array, by the name the call gives it, in lower case.
+    written: str
 
 
 class _ElementArray(NamedTuple):
@@ -157,17 +160,17 @@ def list_handed_elements(
                 "INTENT(IN), or has another attribute"
             )
 
-        holder = caller.find_holder(array.name)
-        if holder is None:
+        variable = caller.find_module_variable(array.name)
+        if variable is None:
             raise Unchanged(f"{array.name} is no variable of a module")
-        if (
-            called.find_holder(array.name) != holder
-            or called.find(array.name) != array.declared
-        ):
+
+        seen = called.find_name_of(variable)
+        if seen is None:
             raise Unchanged(
-                f"{callee.qualified} does not see {array.name} by that name"
+                f"{callee.qualified} does not see "
+                f"{variable.module}::{variable.name}"
             )
-        handed.append(HandedElement(dummy, array.name))
+        handed.append(HandedElement(dummy, seen, array.name))
     return handed
 
 
@@ -357,7 +360,7 @@ def write_calls_of_version(
     Raises ``Unchanged`` where a call hands another argument where an element
     goes.
     """
-    arrays = {item.dummy: item.array for item in handed}
+    arrays = {item.dummy: item.written for item in handed}
     code = Code(lines)
 
     # Outside character constants, an ``&`` only says that a line goes on: as

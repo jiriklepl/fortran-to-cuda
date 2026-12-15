@@ -233,6 +233,45 @@ def test_a_version_in_another_source_hands_the_element_on_to_a_version_of_its_ow
     assert "    w(i) = weighted_fort_1(i, u)\n" in user
 
 
+def test_a_version_names_the_array_by_the_name_the_routine_sees_it_by(
+    tmp_path,
+):
+    # The caller names the array, and the routine, by names of its own.
+    user = """\
+module user
+implicit none
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+subroutine sample()
+  use shapes, only: pts => points, interp => weighted
+  integer :: i
+  do i = 1, size(pts)
+    w(i) = interp(pts(i), u)
+  end do
+end subroutine
+end module
+"""
+    prepared, records = _prepare(
+        tmp_path, {"shapes.f90": SHAPES, "user.f90": user}, "user::sample"
+    )
+    assert prepared["selection"]["entries"] == 1
+    assert {
+        "caller": "user::sample",
+        "callee": "shapes::weighted",
+        "handed": {"p": "pts"},
+        "version": "weighted_fort_1",
+    } in [
+        {key: value for key, value in record.items() if key != "line"}
+        for record in records
+    ]
+    shapes = (tmp_path / "prepared/sources/shapes.f90").read_text()
+    assert "  r = points(p)%dist * sampled_fort_1(p, f)\n" in shapes
+    assert (
+        "    w(i) = weighted_fort_1(i, u)\n"
+        in (tmp_path / "prepared/sources/user.f90").read_text()
+    )
+
+
 @pytest.mark.parametrize(
     ("old", "new", "reason"),
     [
@@ -255,7 +294,7 @@ def test_a_version_in_another_source_hands_the_element_on_to_a_version_of_its_ow
         (
             "  real(8) :: r\n",
             "  real(8) :: r\n  real(8) :: points\n",
-            "walls::weighted does not see points by that name",
+            "walls::weighted does not see walls::points",
         ),
         # A routine written inside it might name the dummy as its own.
         (

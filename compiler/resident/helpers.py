@@ -1897,7 +1897,7 @@ def _list_handing(
             records.append(
                 {
                     **record,
-                    "handed": {item.dummy: item.array for item in handed},
+                    "handed": {item.dummy: item.written for item in handed},
                     "reason": "one statement hands it different elements",
                 }
             )
@@ -1929,7 +1929,7 @@ def _version_handing(
             "caller": caller.qualified,
             "callee": callee.qualified,
             "line": first,
-            "handed": {item.dummy: item.array for item in handed},
+            "handed": {item.dummy: item.written for item in handed},
         }
         if not handed:
             continue

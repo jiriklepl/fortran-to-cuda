@@ -683,27 +683,60 @@ class Names:
         )
         return None if found is None else Located(found.module, found.value)
 
-    def find_holder(self, name: str) -> str | None:
+    def find_module_variable(self, name: str) -> Entity | None:
         """
-        Find the module that holds the variable ``name``: the module that the
-        routine is written in, or one that its USE statements bring the
-        variable from.
+        Find the variable of a module that ``name`` means: the module that
+        holds it and the name it has there.
 
+        After ``use fields, only: u => velocity``, ``u`` means
+        ``Entity("fields", "velocity")``.
+        A variable of the module that the routine is written in goes by its
+        own name.
         Returns None for a variable of the routine or of a host routine, and
         where the sources do not say.
         """
         name = name.lower()
-        found = self._find_in_scopes(name, lambda offer: offer.variables)
-        if found is None or found.module is not None:
-            return None if found is None else found.module
+        if self.find(name) is None:
+            return None
 
-        # The scope that declares the variable: a module, or a procedure.
+        entity = self.find_entity(name)
+        if entity is None or entity.module is not None:
+            return entity
+
+        # The scope that declares the variable: a module, or a routine.
         for node, scope in zip(self.nodes, self.scopes, strict=True):
             if name in scope.variables or name in scope.types:
                 if kind_of(node) != "Module":
                     return None
-                return read_module_name(node)
+                return Entity(read_module_name(node), name)
         return None
+
+    def find_name_of(self, variable: Entity) -> str | None:
+        """
+        Find a name that the routine sees a variable of a module by (see
+        ``find_module_variable``).
+
+        The variable's own name comes first, then the names that USE statements
+        give.
+        Returns None where the routine sees the variable by no name.
+        """
+        names = [
+            variable.name,
+            *(
+                local
+                for scope in self.scopes
+                for item in scope.imports
+                for local in item.names
+            ),
+        ]
+        return next(
+            (
+                name
+                for name in names
+                if self.find_module_variable(name) == variable
+            ),
+            None,
+        )
 
     def _find_in_scopes[Offered: (Declaration, DerivedType)](
         self,
