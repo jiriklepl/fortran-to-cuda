@@ -32,11 +32,11 @@ end module
 """
 
 
-def prepare_source(tmp_path, source, procedure):
+def prepare_source(tmp_path, source, routine):
     path = tmp_path / "work.f90"
     path.write_text(source)
     return prepare(
-        ResidentProject((path,), Selection((procedure,))),
+        ResidentProject((path,), Selection((routine,))),
         tmp_path / "prepared",
         fortran=require_fortran(),
     )

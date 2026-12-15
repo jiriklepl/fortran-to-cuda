@@ -129,10 +129,9 @@ class Run(NamedTuple):
     trace: list[str]
 
 
-def build_program(tmp_path, module_text, program_text, procedure):
+def build_program(tmp_path, module_text, program_text, routine):
     """
-    Build the program, with the module's procedure as an entry, and its native
-    twin.
+    Build the program, with ``routine`` selected, and its native twin.
 
     Returns the paths of the binaries by name: the program's own name, and that
     name with ``-native``.
@@ -142,7 +141,7 @@ def build_program(tmp_path, module_text, program_text, procedure):
     module.write_text(module_text)
     program.write_text(program_text)
     prepared = prepare(
-        ResidentProject((module, program), Selection((procedure,))),
+        ResidentProject((module, program), Selection((routine,))),
         tmp_path / "prepared",
         fortran=fortran,
     )

@@ -48,7 +48,7 @@ class _Accesses(TypedDict):
     written: set[str]
 
     # The texts of the subscript tuples of the elements that a CALL statement
-    # passes as they are: the routine may change them by **Copy-back**.
+    # passes as they are: the **Helper** may change them by **Copy-back**.
     passed: set[str]
 
     # Every reference to the array.
@@ -101,7 +101,7 @@ def list_indirect_writes(
     An array gets requirements only when every nest that writes it is checkable:
     each of its subscript tuples goes through index values, with no scalar the
     nest itself computes, and the nest assigns each tuple that it passes to a
-    CALL statement, which may change the element by **Copy-back**.
+    CALL statement: the **Helper** may change the element by **Copy-back**.
     Where the nest's OpenMP directive promised its iterations independent, the
     promise decides, whether or not the proof takes it: an array that the nest
     also only reads through a tuple gets no requirement.
