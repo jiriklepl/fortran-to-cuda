@@ -43,7 +43,7 @@ the one the call names:
 - the routine names it in its statements only, never as a keyword, and has no
   routines written inside it;
 - the array is a variable of rank one of a module that the routine sees, by
-  any name;
+  any name, and no pointer, which the routine might point elsewhere;
 - no statement of the routine may rebind the array's name or the dummy's: an
   association such as ``associate (points => f)``, a pointer assignment, a
   construct named so, or a BLOCK that names it in its specification part or
@@ -530,6 +530,13 @@ def _list_handed_elements(
         variable = caller_names.find_module_variable(array.name)
         if variable is None:
             raise Unchanged(f"{array.name} is no variable of a module")
+
+        # A version reads the element where the pointer points then.
+        if re.search(r"\bpointer\b", array.declared.attributes):
+            raise Unchanged(
+                f"{array.name} is a pointer, which may point elsewhere while "
+                "the routine runs"
+            )
 
         seen = callee_names.find_name_of(variable)
         if seen is None:

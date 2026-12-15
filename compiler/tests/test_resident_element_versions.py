@@ -834,6 +834,87 @@ end module
     assert printed == [expected] * 2
 
 
+# Points that a pointer points at: the first ones, or the second ones.
+POINTED = """\
+module walls
+implicit none
+type point
+  integer :: xi, yj, zk
+  real(8) :: dist
+end type
+type(point), pointer :: points(:) => null()
+type(point), allocatable, target :: first(:), second(:)
+real(8), allocatable :: w(:)
+end module
+"""
+
+# The distances of the first points are 1, 2 and 3, those of the second ones
+# 1000, 2000 and 3000.
+POINTED_MAIN = """\
+program check
+use walls
+use geometry, only: sample
+implicit none
+integer :: n
+allocate(first(3), second(3), w(3))
+do n = 1, 3
+  first(n) = point(1, 1, 1, real(n, 8))
+  second(n) = point(1, 1, 1, real(1000 * n, 8))
+end do
+call sample()
+print '(3f8.1)', w
+end program
+"""
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        # The routine points the pointer elsewhere by another name.
+        "  pts => second",
+        # A routine that it calls does.
+        "  call swap()",
+    ],
+)
+def test_a_call_that_hands_an_element_of_a_pointer_stays(tmp_path, statement):
+    geometry = f"""\
+module geometry
+use walls, only: point, points, pts => points, first, second, w
+implicit none
+contains
+subroutine swap()
+  points => second
+end subroutine
+
+subroutine show(p, r)
+  type(point), intent(in) :: p
+  real(8), intent(out) :: r
+{statement}
+  r = p%dist
+end subroutine
+
+subroutine sample()
+  integer :: i
+  do i = 1, 3
+    points => first
+    call show(points(i), w(i))
+  end do
+end subroutine
+end module
+"""
+    texts = {"walls": POINTED, "geometry": geometry}
+    rewritten, records = prepare_helpers_across(texts, ["geometry::sample"])
+    assert [record.get("reason") for _source, record in records] == [
+        "points is a pointer, which may point elsewhere while the routine runs"
+    ]
+
+    # The routine reads the element it was handed.
+    printed = _print_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), POINTED_MAIN
+    )
+    assert printed == [["1.0", "2.0", "3.0"]] * 2
+
+
 # A caller of the points' routine that has a routine of the same name.
 OWN_WEIGHTED = """\
 module user
