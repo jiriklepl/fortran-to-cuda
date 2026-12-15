@@ -581,7 +581,7 @@ def test_a_construct_whose_names_could_mean_other_variables_stays(body, reason):
         "m => j",
     ],
 )
-def test_a_construct_whose_statement_changes_a_subscript_by_a_specifier_stays(
+def test_a_construct_whose_specifier_or_allocation_changes_a_subscript_stays(
     change,
 ):
     body = f"""    integer, pointer :: m

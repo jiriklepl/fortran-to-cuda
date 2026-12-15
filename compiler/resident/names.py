@@ -157,8 +157,8 @@ class Named(NamedTuple):
 
     # The type declaration, and the module that holds it (see ``Located``).
     # None where no type declaration tells what the name is: a routine, a
-    # variable that another statement shapes or stores, or a name that a USE
-    # statement lists from a module that the sources do not show.
+    # variable that another statement shapes or stores, a dummy argument
+    # without one, or a name that a module the sources do not show may bring.
     located: Located | None
 
     is_array: bool
