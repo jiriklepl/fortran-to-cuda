@@ -53,7 +53,22 @@ from compiler.resident.procedures import (
 _Values = dict[str, int | None]
 
 # The statements other than type declarations that declare names.
-_DECLARING = frozenset({"Parameter_Stmt", "Enum_Def", *ELSEWHERE})
+# One that gives a name an attribute, such as SAVE, declares a variable of a
+# name that nothing else declares.
+_DECLARING = frozenset(
+    {
+        "Parameter_Stmt",
+        "Enum_Def",
+        "Asynchronous_Stmt",
+        "Bind_Stmt",
+        "Data_Stmt",
+        "Namelist_Stmt",
+        "Protected_Stmt",
+        "Save_Stmt",
+        "Volatile_Stmt",
+        *ELSEWHERE,
+    }
+)
 
 # The names of the IEEE modules, which all begin with ``ieee_``.
 _IEEE_NAMES = re.compile(r"ieee_\w+")
@@ -315,7 +330,11 @@ class IntegerConstants:
             unread: set[str] = set()
             for found in self._modules[module]:
                 brought = self._find_brought(found.imports)
-                for name, value in (brought.values | found.declared).items():
+
+                # A name that only a PUBLIC or PRIVATE statement lists is a
+                # variable of the module.
+                names = dict.fromkeys(found.listed) | brought.values
+                for name, value in (names | found.declared).items():
                     if found.listed.get(name, found.public):
                         _merge_value(offered, name, value)
 

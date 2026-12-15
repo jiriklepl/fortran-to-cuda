@@ -173,6 +173,7 @@ def test_a_constant_of_another_module_does_not_decide_a_branch(modules):
         "integer, parameter :: flag = 1 + 1",
         "parameter (flag = 2)",
         "common /shared/ flag",
+        "save :: flag",
         "use computed",
         # A module that no source holds may bring any name, also through a
         # module that passes its names on.
@@ -193,6 +194,32 @@ end module
     config = write_config("integer, parameter :: flag = 1", statement)
     with pytest.raises(ValueError, match="decide no branch of config::step"):
         fold_step(modules + config)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "asynchronous :: flag",
+        "bind(c) :: flag",
+        "data flag /5/",
+        "namelist /names/ flag",
+        "protected :: flag",
+        "public :: flag",
+        "save :: flag",
+        "volatile :: flag",
+    ],
+)
+def test_a_variable_that_a_used_module_gives_no_type_hides_an_outer_constant(
+    statement,
+):
+    # Without IMPLICIT NONE, each of these statements makes `flag` a variable.
+    variables = f"""module variables
+  {statement}
+end module
+"""
+    config = write_config("integer, parameter :: flag = 1", "use variables")
+    with pytest.raises(ValueError, match="decide no branch of config::step"):
+        fold_step(variables + config)
 
 
 def test_a_constant_brought_under_another_name_decides_with_its_value():
