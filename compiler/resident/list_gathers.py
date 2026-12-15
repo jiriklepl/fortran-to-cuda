@@ -234,6 +234,17 @@ class _Copies(NamedTuple):
     # The copy of each field, by the field's name.
     fields: dict[str, _FieldCopy]
 
+    def write_read(self, field: str, reference: _Reference) -> str:
+        """
+        Write the read of a field's copy that stands for a read of the field:
+        ``fort_gath1_1_coef(fort_gath1_start1(i) + (j))`` for
+        ``points(i)%ip(j)%coef``.
+        """
+        start = f"{self.start}({reference.element_subscript})"
+        return (
+            f"{self.fields[field].copy}({start} + ({reference.list_subscript}))"
+        )
+
 
 class _Gathering(NamedTuple):
     """A routine that gathers lists, and the copies it gathers them into."""
@@ -891,11 +902,10 @@ def _write_reads(
                 f"a read of a list stands in a subscript of another: {written}"
             )
 
-        list_copies = copies[read.lists]
         code.change(
             match.start(),
             reference.end,
-            f"{list_copies.fields[read.field].copy}({list_copies.start}({reference.element_subscript}) + ({reference.list_subscript}))",
+            copies[read.lists].write_read(read.field, reference),
         )
         cursor = reference.end
         count += 1
