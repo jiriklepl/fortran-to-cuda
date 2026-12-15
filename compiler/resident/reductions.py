@@ -2059,7 +2059,7 @@ _CONSTRUCT_SCOPES = frozenset(
 
 
 def _has_unaliased_names(
-    nest: Base, chain: Sequence[Loop], assigned: Collection[str], names: Names
+    nest: Base, chain: Sequence[Loop], computed: Collection[str], names: Names
 ) -> bool:
     """
     Tell whether the names of a nest that a split would divide are the only
@@ -2068,10 +2068,10 @@ def _has_unaliased_names(
     The split follows names: a write through one name that another name reads,
     or that a loop's bound reads, would escape it.
     So:
-    - every variable that the nest assigns, ``assigned``, and every variable of
+    - every scalar that the nest computes, ``computed``, and every variable of
       its loops is unaliased (``_is_unaliased``);
     - no variable that the nest writes has a second name in it
-      (``_names_written_once``);
+      (``_has_one_name_per_written_variable``);
     - the nest lies in no construct that declares or associates names.
     """
     return (
@@ -2080,13 +2080,13 @@ def _has_unaliased_names(
         )
         and all(
             _is_unaliased(names, name)
-            for name in (*assigned, *(str(loop.variable) for loop in chain))
+            for name in (*computed, *(str(loop.variable) for loop in chain))
         )
-        and _names_written_once(nest, names)
+        and _has_one_name_per_written_variable(nest, names)
     )
 
 
-def _names_written_once(nest: Base, names: Names) -> bool:
+def _has_one_name_per_written_variable(nest: Base, names: Names) -> bool:
     """
     Tell whether each variable that a nest writes, by an assignment or as the
     variable of a loop, has one name in the nest.

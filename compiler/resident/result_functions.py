@@ -90,7 +90,7 @@ _STATEMENTS = frozenset(
 
 # The statements its specification part may hold: none gives a local storage
 # that lasts from call to call or that another name shares.
-_DECLARATIONS = frozenset(
+_SPECIFICATIONS = frozenset(
     {"Use_Stmt", "Implicit_Stmt", "Type_Declaration_Stmt", "Parameter_Stmt"}
 )
 
@@ -226,7 +226,7 @@ class ResultFunctions:
         # local storage that lasts or that another name shares.
         specification = find_part(node, "Specification_Part")
         if specification is not None and any(
-            kind_of(item) not in _DECLARATIONS
+            kind_of(item) not in _SPECIFICATIONS
             for item in _list_statements(specification)
         ):
             return False
@@ -382,8 +382,8 @@ class ResultFunctions:
         Returns None where none brings it.
         """
         found: dict[int, _Function] = {}
-        for module, listed, there in _list_offering(imports, name):
-            held = self._find_offered(module, there)
+        for module, listed, original_name in _list_offering(imports, name):
+            held = self._find_offered(module, original_name)
             if held is None and not listed:
                 continue
             if held is None or held.function is None:

@@ -206,12 +206,12 @@ def read_access(node: Base) -> Access:
     for statement in list_children(find_part(node, "Specification_Part")):
         kind = kind_of(statement)
         if kind == "Access_Stmt":
-            says = read_access_spec(statement) == "public"
+            is_public = read_access_spec(statement) == "public"
             listed = list_access_names(statement)
             if listed is None:
-                public = says
+                public = is_public
             else:
-                named |= dict.fromkeys(listed, says)
+                named |= dict.fromkeys(listed, is_public)
             continue
 
         if kind == "Type_Declaration_Stmt":
@@ -417,13 +417,19 @@ class Modules:
         ``use sizes, only: p => nx`` beside ``nx``, find the same.
         Returns None where they bring nothing that the sources show.
         """
-        for module, there in list_brought_from(imports, name):
+        for module, original_name in list_brought_from(imports, name):
             offer = self._read_module(module)
-            if offer is None or module in seen or not self.shows(module, there):
+            if (
+                offer is None
+                or module in seen
+                or not self.shows(module, original_name)
+            ):
                 continue
-            if there in offer.variables or there in offer.types:
-                return Entity(module, there)
-            found = self.find_origin(offer.imports, there, (*seen, module))
+            if original_name in offer.variables or original_name in offer.types:
+                return Entity(module, original_name)
+            found = self.find_origin(
+                offer.imports, original_name, (*seen, module)
+            )
             if found is not None:
                 return found
         return None
@@ -484,8 +490,8 @@ class Modules:
         ``imports`` are the USE statements; the other arguments and the result
         are those of ``find_offered``.
         """
-        for module, there in list_brought_from(imports, name):
-            found = self.find_offered(module, there, table, seen)
+        for module, original_name in list_brought_from(imports, name):
+            found = self.find_offered(module, original_name, table, seen)
             if found is not None:
                 return found
         return None
