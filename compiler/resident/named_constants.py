@@ -53,7 +53,7 @@ _Values = dict[str, int | None]
 _DECLARING = frozenset({"Parameter_Stmt", "Enum_Def", *ELSEWHERE})
 
 
-def _list_other_names(node: Base) -> Iterator[str]:
+def _list_names_outside_type_declarations(node: Base) -> Iterator[str]:
     """
     List the lower-case names that a module or a routine declares otherwise
     than by a type declaration.
@@ -86,7 +86,7 @@ def _read_declared(node: Base) -> _Values:
     ``east`` None, as is each name that is no integer named constant, such as
     a variable or a dummy argument.
     """
-    values: _Values = dict.fromkeys(_list_other_names(node))
+    values: _Values = dict.fromkeys(_list_names_outside_type_declarations(node))
     for declaration in list_type_declarations(node):
         attributes = [item.lower() for item in declaration.attributes]
         constant = (
@@ -194,14 +194,15 @@ class IntegerConstants:
         """
         values: _Values = {}
         for node in (*reversed(scope.hosts), scope.node):
-            values |= self._bring(read_imports(node)) | _read_declared(node)
+            brought = self._find_brought(read_imports(node))
+            values |= brought | _read_declared(node)
         return {
             name: value for name, value in values.items() if value is not None
         }
 
-    def _bring(self, imports: Sequence[Import]) -> _Values:
+    def _find_brought(self, imports: Sequence[Import]) -> _Values:
         """
-        Bring the names that the USE statements of one scope bring, each with
+        Find the names that the USE statements of one scope bring, each with
         its value.
 
         A statement without ONLY brings every name that the module offers. A
@@ -218,7 +219,7 @@ class IntegerConstants:
 
         brought: _Values = {}
         for module, only, names in imports:
-            offered = self._offer(module)
+            offered = self._find_offered(module)
             given = (
                 {}
                 if only
@@ -235,7 +236,7 @@ class IntegerConstants:
                 _merge_value(brought, name, value)
         return brought
 
-    def _offer(self, module: str) -> _Values:
+    def _find_offered(self, module: str) -> _Values:
         """
         Find the names that a USE statement of ``module`` may bring: those
         that the module lets other scopes use, each with its value.
@@ -247,7 +248,7 @@ class IntegerConstants:
 
             offered: _Values = {}
             for found in self._modules.get(module, ()):
-                names = self._bring(found.imports) | found.declared
+                names = self._find_brought(found.imports) | found.declared
                 for name, value in names.items():
                     if found.listed.get(name, found.public):
                         _merge_value(offered, name, value)
