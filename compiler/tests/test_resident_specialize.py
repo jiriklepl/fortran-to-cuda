@@ -268,8 +268,8 @@ end module
         ("use unrelated", "v = 1"),
         ("use forwarding", "v = 1"),
         ("use public_listed", "v = 1"),
-        # A renamed constant comes by the new name alone, also where another
-        # USE statement of its module has no list.
+        # A renamed constant comes by the new name alone, also where another USE
+        # statement of its module has no list.
         ("use unrelated, only: one => flag", "v = 2"),
         ("use unrelated, one => flag", "v = 2"),
         ("use unrelated, only: one => flag; use unrelated", "v = 2"),
@@ -277,8 +277,8 @@ end module
         ("use private_default", "v = 2"),
         ("use private_statement", "v = 2"),
         ("use private_attribute", "v = 2"),
-        # A module that is PRIVATE by default passes on no name that a module
-        # no source holds may bring.
+        # A module that is PRIVATE by default passes on no name that a module no
+        # source holds may bring.
         ("use private_outside", "v = 2"),
     ],
 )

@@ -72,8 +72,8 @@ _DECLARING = frozenset(
 _IEEE_NAMES = re.compile(r"ieee_\w+")
 
 # The names that a USE statement of an intrinsic module may bring: those that
-# the Fortran 2023 standard gives the module, and those that gfortran adds,
-# such as ``c_int128_t``.
+# the Fortran 2023 standard gives the module, and those that gfortran adds, such
+# as ``c_int128_t``.
 _INTRINSIC_NAMES = {
     "iso_c_binding": re.compile(r"c_\w+|f_c_string"),
     "iso_fortran_env": re.compile(
@@ -100,8 +100,8 @@ _ANY_NAME = re.compile(r"\w+")
 
 def _list_names_outside_type_declarations(node: Base) -> Iterator[str]:
     """
-    List the lower-case names that a module or a routine declares otherwise
-    than by a type declaration.
+    List the lower-case names that a module or a routine declares otherwise than
+    by a type declaration.
 
     They are a routine's dummy arguments and result, and the names in the
     statements of ``_DECLARING``. Such a statement may also name what it only
@@ -128,8 +128,8 @@ def _read_declared(node: Base) -> _Values:
     value.
 
     For ``integer, parameter :: west = 1, east = west + 1``: ``west`` is 1 and
-    ``east`` None, as is each name that is no integer named constant, such as
-    a variable or a dummy argument.
+    ``east`` None, as is each name that is no integer named constant, such as a
+    variable or a dummy argument.
     """
     values: _Values = dict.fromkeys(_list_names_outside_type_declarations(node))
     for declaration in list_type_declarations(node):
@@ -139,8 +139,8 @@ def _read_declared(node: Base) -> _Values:
             and "parameter" in attributes
         )
 
-        # An array, by a DIMENSION attribute or by bounds of its own, has no
-        # one value.
+        # An array, by a DIMENSION attribute or by bounds of its own, has no one
+        # value.
         shaped = any(item.startswith("dimension") for item in attributes)
         for entity in declaration.entities:
             initializer = find_entity_initializer(entity)
@@ -177,8 +177,8 @@ class _Module(NamedTuple):
     # public.
     public: bool
 
-    # Whether each name that a PUBLIC or PRIVATE statement or attribute lists
-    # is public.
+    # Whether each name that a PUBLIC or PRIVATE statement or attribute lists is
+    # public.
     listed: dict[str, bool]
 
 
@@ -248,9 +248,9 @@ class IntegerConstants:
         routine that it is written in, or its module. A scope has the names that
         it declares and those that its USE statements bring. A name whose value
         is not known stands for no constant, and hides the name of an outer
-        scope all the same: a variable, a constant whose value is no literal,
-        a name that two USE statements bring with different values, or one that
-        a module which no source holds may bring.
+        scope all the same: a variable, a constant whose value is no literal, a
+        name that two USE statements bring with different values, or one that a
+        module which no source holds may bring.
 
         Through a USE statement without ONLY, such a module may bring any name,
         and an intrinsic one those of ``_INTRINSIC_NAMES``.
@@ -270,8 +270,8 @@ class IntegerConstants:
 
     def _find_brought(self, imports: Sequence[Import]) -> _Brought:
         """
-        Find the names that the USE statements of one scope bring, each with
-        its value.
+        Find the names that the USE statements of one scope bring, each with its
+        value.
 
         A statement without ONLY brings every name that the module offers. A
         name that two statements bring with different values has none.
@@ -310,8 +310,8 @@ class IntegerConstants:
 
     def _find_offered(self, module: str) -> _Brought:
         """
-        Find the names that a USE statement of ``module`` may bring: those
-        that the module lets other scopes use, each with its value.
+        Find the names that a USE statement of ``module`` may bring: those that
+        the module lets other scopes use, each with its value.
         """
         # What a module that no source holds brings is not known.
         if module not in self._modules:

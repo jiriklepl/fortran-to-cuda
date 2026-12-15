@@ -538,9 +538,9 @@ def _converts_nothing(
     It does when ``value`` is integer literals and scalars of the local's own
     type under + - * / and parentheses: substituted for the local, it then has
     the local's value. A name is the callee's or its hosts', else one of the
-    module variables ``integers`` (see ``collect_integer_variables``), else
-    one of the named constants that the callee sees, ``constants``, for a
-    default integer. A real, a call, an element or another kind would lose the
+    module variables ``integers`` (see ``collect_integer_variables``), else one
+    of the named constants that the callee sees, ``constants``, for a default
+    integer. A real, a call, an element or another kind would lose the
     conversion of the assignment.
     """
     wanted = normalize(dtype)

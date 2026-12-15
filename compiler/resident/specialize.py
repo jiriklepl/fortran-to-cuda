@@ -590,11 +590,10 @@ def specialize(
     their negations, that the procedures can evaluate; ``constants`` are the
     integer named constants of the sources (see
     ``named_constants.collect_integer_constants``), of which a procedure reads
-    those that it sees. An IF branch is folded when the conditions decide it.
-    A procedure tests the conditions once at entry and runs the original body
-    when they do not hold, so nothing it calls may change what they test: that
-    is not checked where a callee reaches a tested variable as a module
-    variable.
+    those that it sees. An IF branch is folded when the conditions decide it. A
+    procedure tests the conditions once at entry and runs the original body when
+    they do not hold, so nothing it calls may change what they test: that is not
+    checked where a callee reaches a tested variable as a module variable.
 
     Raises ValueError when the conditions decide no branch of a procedure,
     when a procedure itself assigns to a variable they name or passes one to
