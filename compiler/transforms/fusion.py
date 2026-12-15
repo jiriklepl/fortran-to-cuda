@@ -486,6 +486,8 @@ def optimize_function(
             break
 
         if not changed:
+            # The reports keep the order of the passes: planning's, then
+            # fusion's.
             return function, replace(
-                plan, reports=tuple(dict.fromkeys((*plan.reports, *reports)))
+                plan, reports=tuple(dict.fromkeys((*reports, *plan.reports)))
             )

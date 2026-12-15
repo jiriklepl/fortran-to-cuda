@@ -345,14 +345,17 @@ def _plan(
         if loops is None:
             return None
 
+        # The split goes in the reports before what its loops report.
+        place = len(reports)
         try:
             plan, block = build(Block(loops), environment, defined, later)
         except ParallelizationError:
             return None
 
         count = len(block.statements)
-        reports.append(
-            f"distribution at {loop.location}: applied; {count} loop{'s' if count != 1 else ''}"
+        reports.insert(
+            place,
+            f"distribution at {loop.location}: applied; {count} loop{'s' if count != 1 else ''}",
         )
         return plan, block
 

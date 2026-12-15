@@ -78,6 +78,18 @@ def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
     )
 
 
+@pytest.mark.parametrize("opt_level", [0, 1])
+def test_the_report_names_a_split_before_the_order_of_its_loops(
+    tmp_path: Path, opt_level: int
+) -> None:
+    _function, plan = optimize_body(tmp_path, ATAX, opt_level=opt_level)
+    source = tmp_path / "distribution.f90"
+    assert plan.reports[:2] == (
+        f"distribution at {source}:9: applied; 3 loops",
+        f"interchange at {source}:9: applied; j outside i",
+    )
+
+
 def test_the_statements_of_an_inner_loop_are_split_first(
     tmp_path: Path,
 ) -> None:
