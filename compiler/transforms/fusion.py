@@ -364,6 +364,7 @@ def optimize_function(
             reports=(*plan.reports, "fusion: disabled (optimization level 0)"),
         )
 
+    # Planning's reports come first, then fusion's.
     # Only parallel-proof failures are optimization skip reasons.
     reports: list[str] = list(plan.reports)
     while True:
@@ -486,8 +487,10 @@ def optimize_function(
             break
 
         if not changed:
-            # The reports keep the order of the passes: planning's, then
-            # fusion's.
+            # The last plan's own reports add only those that planning did not
+            # make.
+            # Fusion tries a skipped pair again after each fusion: its report is
+            # kept once.
             return function, replace(
                 plan, reports=tuple(dict.fromkeys((*reports, *plan.reports)))
             )
