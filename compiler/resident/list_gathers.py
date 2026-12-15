@@ -133,6 +133,13 @@ class _Read(NamedTuple):
     dtype: str
 
 
+class _FieldCopy(NamedTuple):
+    """The copy of one field of a list, and the field's type."""
+
+    copy: str
+    dtype: str
+
+
 class _Copies(NamedTuple):
     """
     The copies of one list: where each element's list starts, and each field,
@@ -140,7 +147,26 @@ class _Copies(NamedTuple):
     """
 
     start: str
-    fields: dict[str, tuple[str, str]]
+    fields: dict[str, _FieldCopy]
+
+
+class _Gathering(NamedTuple):
+    """A routine that gathers lists, and the copies it gathers them into."""
+
+    routine: str
+    copies: dict[_List, _Copies]
+
+
+class _Allocation(NamedTuple):
+    """A copy, and when and how a nest's preparation allocates it."""
+
+    copy: str
+
+    # The test that the copy's shape no longer fits: ``size(c) /= max(n, 1)``.
+    differs: str
+
+    # The extent the copy is allocated with.
+    extent: str
 
 
 # The statements that may change what an array or its lists hold, besides an
@@ -194,7 +220,7 @@ def gather_lists(
             continue
 
         names = Names(scope, modules)
-        made: list[tuple[str, dict[_List, _Copies]]] = []
+        made: list[_Gathering] = []
         for nest in _list_outer_loops(scope.node):
             reads = _find_list_reads(nest, names)
             if not reads:
@@ -225,7 +251,7 @@ def gather_lists(
                 ),
                 Edit(first, last, changed),
             ]
-            made.append((routine, copies))
+            made.append(_Gathering(routine, copies))
             records.append(
                 {
                     **record,
@@ -406,7 +432,9 @@ def _name_copies(routine: str, reads: Iterable[_Read]) -> dict[_List, _Copies]:
         named = copies[read.list]
         named.fields.setdefault(
             read.field,
-            (named.start.removesuffix("start") + read.field, read.dtype),
+            _FieldCopy(
+                named.start.removesuffix("start") + read.field, read.dtype
+            ),
         )
     return copies
 
@@ -494,7 +522,7 @@ def _write_line_reads(
         index = code[inner + 1 : inner_closing].strip()
         written += [
             code[cursor : match.start()],
-            f"{named.fields[key[2]][0]}({named.start}({element}) + ({index}))",
+            f"{named.fields[fields[key].field].copy}({named.start}({element}) + ({index}))",
         ]
         cursor = inner_closing + 1 + field.end()
         made += 1
@@ -527,14 +555,14 @@ def _write_preparation(
     ]
     for item, named in copies.items():
         fits = [
-            (
+            _Allocation(
                 named.start,
                 f"lbound({named.start}, 1) /= lbound({item.array}, 1) .or. "
                 f"ubound({named.start}, 1) /= ubound({item.array}, 1)",
                 f"lbound({item.array}, 1):ubound({item.array}, 1)",
             ),
             *(
-                (
+                _Allocation(
                     copy,
                     f"size({copy}) /= max({_count_of(named)}, 1)",
                     f"max({_count_of(named)}, 1)",
@@ -572,7 +600,7 @@ def _count_of(named: _Copies) -> str:
 def _write_gatherers(
     scope: Procedure,
     lines: Sequence[str],
-    made: Sequence[tuple[str, Mapping[_List, _Copies]]],
+    made: Sequence[_Gathering],
 ) -> list[Edit]:
     """
     Write the copies that a selected routine gathers its lists into, as SAVE
