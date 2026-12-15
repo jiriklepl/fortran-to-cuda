@@ -1522,7 +1522,8 @@ class _Versioning:
     A new version stands right after its routine, under the routine's name with
     a number: ``flat_stress_fort_1`` for ``flat_stress``.
     The number gives a name that neither the source nor ``others``, the texts
-    of other sources that may call the version, have yet.
+    of the project's other sources, have yet: a routine that uses a module
+    without ONLY sees the module's versions beside those of its own.
     ``versions`` holds the name of each version made so far, by its
     ``VersionKey``.
     """
@@ -1531,7 +1532,7 @@ class _Versioning:
         self,
         lines: list[str],
         versions: dict[VersionKey, str],
-        others: Sequence[str] = (),
+        others: Sequence[str],
     ) -> None:
         self.lines, self.versions, self.others = lines, versions, others
         self.edits: list[Edit] = []
@@ -1625,7 +1626,8 @@ def _make_optional_versions(
     text: str,
     selected: Selected,
     versions: dict[VersionKey, str],
-    also: Collection[str] = (),
+    also: Collection[str],
+    others: Sequence[str],
 ) -> tuple[str, list[VersionRecord]]:
     """
     Make one round of versions for the calls that leave out optional
@@ -1633,12 +1635,12 @@ def _make_optional_versions(
 
     The calls are those in the procedures that ``selected`` and ``also``
     reach (see ``_find_reached``). ``versions`` holds the versions the text
-    has already, and gets the new ones. Returns the new text and one record
-    per call.
+    has already, and gets the new ones. ``others`` are the other sources of
+    the project. Returns the new text and one record per call.
     """
     lines = text.splitlines(keepends=True)
     scopes, reached = _find_reached(text, selected, also)
-    versioning = _Versioning(lines, versions)
+    versioning = _Versioning(lines, versions, others)
     edits = versioning.edits
     records: list[VersionRecord] = []
     for qualified in sorted(reached):
@@ -1804,7 +1806,7 @@ def _make_element_versions(
     """
     lines = text.splitlines(keepends=True)
     scopes, reached = _find_reached(text, selected, also)
-    versioning = _Versioning(lines, versions)
+    versioning = _Versioning(lines, versions, others)
     modules = Modules(text, others)
     known: dict[int, Names] = {}
 
@@ -2467,8 +2469,8 @@ def prepare_helpers(
     the selected routines of the text call.
     ``versions`` holds the versions the text has already (see
     ``_Versioning``), and gets those made here.
-    ``others`` are the other sources of the project, where the modules that the
-    routines use are found.
+    ``others`` are the other sources of the project: the modules that the
+    routines use are found there, and no version takes a name they have.
 
     Returns the new text and one record per rewrite, each with a ``reason``
     instead where the rewrite cannot be made:
@@ -2493,7 +2495,9 @@ def prepare_helpers(
         text, handing = _make_element_versions(
             text, selected, versions, also, others
         )
-        text, found = _make_optional_versions(text, selected, versions, also)
+        text, found = _make_optional_versions(
+            text, selected, versions, also, others
+        )
 
         # A call that stays is seen again in every round, at a line that may
         # have moved.

@@ -575,7 +575,35 @@ end subroutine
 end module
 """
 
-# Another module with a routine of the same name, and a caller of both.
+# A caller that sees all of the points' module from inside its routine, where a
+# version of that module would hide one of the caller's module.
+SEEING_ALL = """\
+module user
+implicit none
+type item
+  real(8) :: v
+end type
+type(item), allocatable :: items(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted(q, f) result(r)
+  type(item), intent(in) :: q
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = q%v + 0 * f(1, 1, 1)
+end function
+
+subroutine sample()
+  use shapes, sw => weighted
+  integer :: i
+  do i = 1, size(points)
+    w(i) = sw(points(i), u) + weighted(items(i), u)
+  end do
+end subroutine
+end module
+"""
+
+# Another module with a routine of the same name.
 OTHERS = """\
 module others
 implicit none
@@ -592,6 +620,7 @@ end function
 end module
 """
 
+# A caller of the routines of both modules.
 OTHER_WEIGHTED = """\
 module user
 use shapes, only: points, sw => weighted
@@ -628,39 +657,30 @@ end program
 """
 
 
-@pytest.mark.parametrize(
-    "texts",
-    [
-        {"shapes": SHAPES, "user": OWN_WEIGHTED},
-        {"shapes": SHAPES, "others": OTHERS, "user": OTHER_WEIGHTED},
-    ],
-)
-def test_a_version_has_a_name_that_the_calling_source_does_not_have(
-    tmp_path, texts
-):
-    rewritten, records = prepare_helpers_across(texts, ["user::sample"])
-    assert (
-        len(
-            {
-                record["version"]
-                for _source, record in records
-                if record.get("caller") == "user::sample"
-            }
-        )
-        == 2
-    )
+# The routines of the points, and a selected routine that hands one point to the
+# first: it makes a version of it before any caller in another source does.
+REPORTING = """\
+module shapes
+implicit none
+type point
+  integer :: xi, yj, zk
+  real(8) :: dist
+end type
+type(point), allocatable :: points(:)
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * sampled(p, f)
+end function
 
-    printed = [
-        _run(tmp_path / "before", [*texts.values(), WEIGHTED_MAIN]),
-        _run(tmp_path / "after", [*rewritten.values(), WEIGHTED_MAIN]),
-    ]
-    assert [item.split() for item in printed] == [
-        ["101.0", "202.0", "303.0"]
-    ] * 2
-
-
-# A routine of the points' module that hands one of them to its own routine.
-REPORT = """\
+pure function sampled(q, f)
+  type(point), intent(in) :: q
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: sampled
+  sampled = f(q%xi, q%yj, q%zk)
+end function
 
 subroutine report(f, first)
   real(8), intent(in) :: f(:,:,:)
@@ -670,30 +690,62 @@ end subroutine
 end module
 """
 
+# The items' routine, and a selected routine that hands it one item.
+TALLYING = """\
+module others
+implicit none
+type item
+  real(8) :: v
+end type
+type(item), allocatable :: items(:)
+contains
+pure function weighted(q) result(r)
+  type(item), intent(in) :: q
+  real(8) :: r
+  r = q%v
+end function
 
-def test_a_version_made_before_stays_uncalled_where_the_calling_source_has_its_name(
-    tmp_path,
-):
-    # A selected routine of the points' module makes the version first.
-    texts = {
-        "shapes": SHAPES.replace("end module\n", REPORT),
-        "user": OWN_WEIGHTED,
-    }
-    rewritten, records = prepare_helpers_across(
-        texts, ["user::sample", "shapes::report"]
-    )
-    assert sorted(
-        (record["callee"], record.get("version"), record.get("reason"))
+subroutine tally(total)
+  real(8), intent(out) :: total
+  total = weighted(items(1))
+end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    ("texts", "selected"),
+    [
+        ({"shapes": SHAPES, "user": OWN_WEIGHTED}, ["user::sample"]),
+        (
+            {"shapes": SHAPES, "others": OTHERS, "user": OTHER_WEIGHTED},
+            ["user::sample"],
+        ),
+        # The points' module makes its version first, for a routine of its own.
+        (
+            {"shapes": REPORTING, "user": OWN_WEIGHTED},
+            ["user::sample", "shapes::report"],
+        ),
+        (
+            {"shapes": REPORTING, "user": SEEING_ALL},
+            ["user::sample", "shapes::report"],
+        ),
+        # Each of the two modules makes its version first.
+        (
+            {"shapes": REPORTING, "others": TALLYING, "user": OTHER_WEIGHTED},
+            ["user::sample", "shapes::report", "others::tally"],
+        ),
+    ],
+)
+def test_a_version_takes_a_name_that_no_source_has(tmp_path, texts, selected):
+    rewritten, records = prepare_helpers_across(texts, selected)
+    called = {
+        record["callee"]: record.get("version")
         for _source, record in records
         if record.get("caller") == "user::sample"
-    ) == [
-        (
-            "shapes::weighted",
-            None,
-            "the calling source has a weighted_fort_1 of its own",
-        ),
-        ("user::weighted", "weighted_fort_1", None),
-    ]
+    }
+    assert None not in called.values()
+    assert len(set(called.values())) == 2
 
     printed = [
         _run(tmp_path / "before", [*texts.values(), WEIGHTED_MAIN]),
@@ -708,15 +760,14 @@ def test_a_version_made_before_is_public_for_a_caller_in_another_source(
     tmp_path,
 ):
     # The module keeps to itself what it does not declare PUBLIC.
-    shapes = SHAPES.replace(
+    shapes = REPORTING.replace(
         "implicit none\n",
         """\
 implicit none
 private
 public :: point, points, weighted, report
 """,
-        1,
-    ).replace("end module\n", REPORT)
+    )
     texts = {"shapes": shapes, "user": USER}
     rewritten, records = prepare_helpers_across(
         texts, ["user::sample", "shapes::report"]
