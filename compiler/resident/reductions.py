@@ -2708,8 +2708,10 @@ def lower_scattered_sums(
     split into one nest for each tuple (see ``_split_scattered_additions``).
     ``procedures`` and ``unordered`` are ``module::name`` values or globs, as
     in a selection; ``sources`` the texts of the project's other sources, for
-    what the names of a module stand for. Returns the new text and a record
-    per nest.
+    what the names of a module stand for.
+    Where a module that a routine uses, but for the processor's, is in none of
+    them nor in ``text``, no nest of the routine is split.
+    Returns the new text and a record per nest.
     """
     rewrite, unordered = (
         Rewrite.begin(text, procedures),
@@ -4828,8 +4830,11 @@ def lower_reductions(
 
     A nest that accumulates beside other assignments is split in two first
     (see ``_split_accumulations``), with a record of its own that names what
-    the second nest accumulates (``split``); ``sources`` are the texts of the
-    project's other sources, which the split reads.
+    the second nest accumulates (``split``).
+    ``sources`` are the texts of the project's other sources, which the split
+    reads.
+    Where a module that a routine uses, but for the processor's, is in none of
+    them nor in ``text``, no nest of the routine is split.
     """
     procedures = Selected.make(procedures)
     text, split = _split_accumulations(text, procedures, sources)

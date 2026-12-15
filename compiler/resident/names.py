@@ -196,10 +196,18 @@ class Access(NamedTuple):
 
 def read_access(node: Base) -> Access:
     """
-    Read what a module lets the scopes that use it see.
+    Read which names a module lets the scopes that use it see.
 
-    Its PUBLIC and PRIVATE statements say so, and so do the PUBLIC and PRIVATE
-    attributes of its declarations.
+    A PUBLIC or PRIVATE statement without names sets the default.
+    One with names, and a PUBLIC or PRIVATE attribute, set it for those names.
+    In a module that declares::
+
+        private
+        public :: step
+        real, public :: dt
+        real :: dx
+
+    the scopes that use it see ``step`` and ``dt``, but not ``dx``.
     """
     public = True
     named: dict[str, bool] = {}
