@@ -2392,9 +2392,17 @@ def _prove_fewer_loops(
         return None
 
     try:
-        return build_model(nest, len(free)).require_unconditional()
+        region = build_model(nest, len(free)).require_unconditional()
     except ParallelizationError:
         return None
+
+    # The source evaluates the bounds of a loop only where the loops around it
+    # have an iteration, and some of those run inside the region's iterations.
+    return (
+        region
+        if nest is loop
+        else replace(region, source_loops=loops[: free[-1] + 1])
+    )
 
 
 def _prove_promised_loops(

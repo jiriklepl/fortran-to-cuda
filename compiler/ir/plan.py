@@ -88,6 +88,15 @@ class ParallelRegion:
     # They hold whenever the region runs: whoever starts it checks them first.
     assumptions: tuple[Expr, ...] = ()
 
+    # The loops of the source's nest down to the last of the region's own, in
+    # the source's order.
+    # Besides the region's own they are those that it runs inside its
+    # iterations but that enclose some of its own in the source.
+    # The source evaluates the bounds of each only where every loop before it
+    # has an iteration.
+    # Empty where they are the region's own loops, in their order.
+    source_loops: tuple[Loop, ...] = ()
+
 
 @dataclass(frozen=True)
 class ConditionalRegion:

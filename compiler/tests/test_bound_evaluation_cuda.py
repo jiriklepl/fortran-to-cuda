@@ -1,0 +1,216 @@
+"""
+An entry evaluates the bounds of a loop only where the source does, also where
+its region runs the loops of a nest in another order.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from textwrap import dedent
+
+import pytest
+
+from compiler.driver.kernel_entry import emit_entry
+from compiler.driver.options import CompilerOptions
+from compiler.emission.common.resources import read_scoped_runtime
+from compiler.emission.numerical_contract import list_cuda_compile_options
+from compiler.offload.config import OffloadConfig
+
+# In each routine the loop over `i` cannot run in parallel and the one over `j`
+# can: the region runs `j` in parallel and `i` inside each of its iterations.
+# The source evaluates `4/n` only where the loop over `i` has an iteration.
+SOURCE = dedent("""\
+    module bounds
+    implicit none
+    contains
+    subroutine ascending(a, n)
+      integer, intent(inout) :: a(:)
+      integer, intent(in) :: n
+      integer :: i, j
+      do i = 1, n
+        do j = 1, 4/n
+          a(j) = a(j) + i
+        end do
+      end do
+    end subroutine
+    subroutine descending(a, n)
+      integer, intent(inout) :: a(:)
+      integer, intent(in) :: n
+      integer :: i, j
+      do i = n, 1, -1
+        do j = 1, 4/n
+          a(j) = a(j) + i
+        end do
+      end do
+    end subroutine
+    end module
+    """)
+
+# A program that calls an entry on an array of two zeros and prints the array.
+# Its two arguments are the mode of the call, 0 for the host or 1 for the GPU,
+# and `n`.
+DRIVER = dedent("""\
+    program driver
+      use iso_c_binding
+      use fort_scoped_memory
+      use {module}, only: run
+      implicit none
+      integer(c_int), target :: a(2) = 0
+      integer(c_size_t), target :: extents(1) = 2
+      integer(c_int64_t), target :: lower_bounds(1) = 1
+      integer(c_int64_t) :: context, handle
+      integer(c_int) :: mode, n
+      character(8) :: argument
+      call get_command_argument(1, argument)
+      read(argument, *) mode
+      call get_command_argument(2, argument)
+      read(argument, *) n
+      call check(fort_scope_create(0_c_int, context))
+      call check(fort_scope_register(context, 1_c_int64_t, 1_c_int64_t, &
+        fort_scope_layout(rank=1, element_type=FORT_SCOPE_INTEGER32, &
+          element_bytes=4_c_size_t, host=c_loc(a), extents=c_loc(extents), &
+          lower_bounds=c_loc(lower_bounds), generation=1_c_int64_t), &
+        1_c_int, handle))
+      call check(run(context, mode, handle, n))
+      call check(fort_scope_wait(context))
+      call check(fort_scope_close(context))
+      print '(2i3)', a
+    contains
+      subroutine check(status)
+        integer(c_int), intent(in) :: status
+        if (status /= FORT_SCOPE_OK) error stop 'runtime status'
+      end subroutine
+    end program
+    """)
+
+
+def _run(command: list[str], directory: Path) -> None:
+    result = subprocess.run(
+        command,
+        cwd=directory,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def _compile_cuda(
+    source: str, target: str, directory: Path, runtime: Path
+) -> None:
+    """
+    Compile a CUDA source of the directory against the runtime's headers, with
+    every undefined behaviour of its host code fatal.
+    """
+    _run(
+        [
+            str(shutil.which("nvcc")),
+            "-ccbin",
+            str(shutil.which("g++-14")),
+            "-std=c++17",
+            "-arch=" + os.environ.get("FORT_TEST_CUDA_ARCH", "native"),
+            *list_cuda_compile_options(),
+            "-Xcompiler=-fopenmp,-fsanitize=undefined",
+            "-Xcompiler=-fno-sanitize-recover=all",
+            "-I",
+            str(runtime),
+            "-c",
+            source,
+            "-o",
+            target,
+        ],
+        directory,
+    )
+
+
+@pytest.fixture(scope="module")
+def runtime(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """
+    Build the scoped runtime that every entry calls.
+
+    Returns its directory, which holds its sources, its objects and the module
+    of its Fortran interface.
+    """
+    if not all(map(shutil.which, ("nvcc", "g++-14", "gfortran"))):
+        pytest.skip("nvcc, g++-14 and gfortran are required")
+
+    directory = tmp_path_factory.mktemp("bounds") / "runtime"
+    directory.mkdir()
+    for name, text in read_scoped_runtime()[0].items():
+        (directory / name).write_text(text)
+    _compile_cuda("scoped_runtime.cu", "runtime.o", directory, directory)
+    _run(["gfortran", "-c", "fort_scoped_memory.f90"], directory)
+    return directory
+
+
+@pytest.fixture(
+    scope="module",
+    params=[
+        (entry, level)
+        for entry in ("ascending", "descending")
+        for level in (0, 1)
+    ],
+    ids=lambda item: f"{item[0]}-opt{item[1]}",
+)
+def program(request: pytest.FixtureRequest, runtime: Path) -> Path:
+    """Build a program that calls one entry of `SOURCE`, at one level."""
+    entry, level = request.param
+    directory = runtime.parent / f"{entry}-{level}"
+    directory.mkdir()
+    source = directory / "bounds.f90"
+    source.write_text(SOURCE)
+    report = emit_entry(
+        source,
+        entry,
+        directory,
+        options=CompilerOptions(opt_level=level),
+        offload_config=OffloadConfig(),
+        common_header="common_functions.cuh",
+        runtime=False,
+    )
+    (directory / "driver.f90").write_text(
+        DRIVER.format(module=report["scoped"]["fortran_module"])
+    )
+
+    _compile_cuda("shared_entry.cu", "entry.o", directory, runtime)
+    _run(["gfortran", "-c", "shared_interface.f90"], directory)
+    _run(["gfortran", "-I", str(runtime), "-c", "driver.f90"], directory)
+    _run(
+        [
+            str(shutil.which("nvcc")),
+            "-ccbin",
+            str(shutil.which("g++-14")),
+            "-Xcompiler=-fopenmp,-fsanitize=undefined",
+            "driver.o",
+            "shared_interface.o",
+            "entry.o",
+            str(runtime / "fort_scoped_memory.o"),
+            str(runtime / "runtime.o"),
+            "-lgfortran",
+            "-o",
+            "driver",
+        ],
+        directory,
+    )
+    return directory / "driver"
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(("n", "printed"), [(0, "  0  0"), (2, "  3  3")])
+@pytest.mark.parametrize("mode", [0, 1], ids=["host", "gpu"])
+def test_the_bound_of_an_inner_loop_is_evaluated_only_where_the_source_reaches_it(
+    program: Path, mode: int, n: int, printed: str
+) -> None:
+    result = subprocess.run(
+        [str(program), str(mode), str(n)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip("\n") == printed
