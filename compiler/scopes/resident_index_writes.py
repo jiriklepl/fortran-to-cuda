@@ -138,7 +138,7 @@ def list_indirect_writes(
 
     # The arrays and fields that the DO statements of the requirements read
     # index values from, by the statements' texts.
-    looped: dict[tuple[str, ...], set[str]] = {}
+    loop_resources: dict[tuple[str, ...], set[str]] = {}
 
     # The arrays that a nest reads through index values without writing them.
     unchecked: set[str] = set()
@@ -154,7 +154,7 @@ def list_indirect_writes(
 
     # The scalars that the loops the host runs around the nests may set: a check
     # that reads one would run again at each of their iterations.
-    around = collect_assigned_scalars(
+    set_by_outer_loops = collect_assigned_scalars(
         [
             node
             for loop in loops
@@ -319,9 +319,10 @@ def list_indirect_writes(
                 loops_text = [
                     write_text_of(statement) for statement in enclosing
                 ]
-                looped[tuple(loops_text)] = _collect_index_resources(
+                loop_resources[tuple(loops_text)] = _collect_index_resources(
                     analysis, routine, enclosing
                 )
+
                 if read_only:
                     with_reads.add(root)
 
@@ -352,7 +353,7 @@ def list_indirect_writes(
             requirement["index_resources"] = sorted(
                 {
                     *requirement["index_resources"],
-                    *looped[tuple(requirement["loops"])],
+                    *loop_resources[tuple(requirement["loops"])],
                 }
             )
 
@@ -366,7 +367,7 @@ def list_indirect_writes(
             or root in untracked
             or not _keys_bounds(root, requirements, inquired.get(root, ()))
             or any(
-                name.lower() in around
+                name.lower() in set_by_outer_loops
                 for requirement in requirements
                 for name in requirement["values"]
             )
