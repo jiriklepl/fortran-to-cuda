@@ -38,14 +38,16 @@ The version reads the element where the routine reads the dummy.
 That is what the routine does where it only reads the dummy and the array is
 the one the call names:
 
-- the dummy is a scalar of the element's type, INTENT(IN), with no other
-  attribute;
+- the dummy is a scalar of the element's type, whose type declaration says
+  INTENT(IN) and no other attribute;
 - the routine names it in its statements only, never as a keyword, and has no
   routines written inside it;
-- the array is a variable of a module that the routine sees, by any name;
+- the array is a variable of rank one of a module that the routine sees, by
+  any name;
 - no construct of the routine gives the array's name, or the dummy's, a
   meaning of its own.
 
+A statement whose calls of one routine hand it different elements keeps them.
 A routine whose header gives it a C name, ``bind(c, name='weighted_c')``, gets
 no version: the two would share the name.
 """
@@ -381,8 +383,8 @@ def _list_handed_elements(
             " ", ""
         ) or _NOT_READ_ONLY.search(declared.attributes):
             raise Unchanged(
-                f"{dummy} of {callee.qualified} is not only read: it is not "
-                "INTENT(IN), or has another attribute"
+                f"{dummy} of {callee.qualified} is not only read: its type "
+                "declaration does not say INTENT(IN), or says another attribute"
             )
 
         variable = caller_names.find_module_variable(array.name)
