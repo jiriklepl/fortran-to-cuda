@@ -245,7 +245,7 @@ def write_element_version(
 
     arrays = {item.dummy: item.array for item in handed}
     dummies = compile_name_pattern(sorted(arrays))
-    _first, last = read_line_span(node)
+    _routine_first, routine_last = read_line_span(node)
     header = read_heading(node)
     header_first, header_last = read_line_span(header)
     original = read_routine_name(node)
@@ -271,8 +271,9 @@ def write_element_version(
         if span is None:
             continue
 
-        output += lines[covered : span[0] - 1]
-        covered = span[1]
+        first, last = span
+        output += lines[covered : first - 1]
+        covered = last
         declaration = (
             TypeDeclaration.read(statement)
             if kind_of(statement) == "Type_Declaration_Stmt"
@@ -284,15 +285,15 @@ def write_element_version(
         if not indices:
             if any(
                 dummies.search(read_code(line))
-                for line in lines[span[0] - 1 : span[1]]
+                for line in lines[first - 1 : last]
             ):
                 raise Unchanged(
                     f"{callee.qualified} names the dummy in its declarations"
                 )
-            output += lines[span[0] - 1 : span[1]]
+            output += lines[first - 1 : last]
             continue
 
-        indent = read_indent(lines[span[0] - 1])
+        indent = read_indent(lines[first - 1])
         if kept:
             output.append(declaration.write_line(indent, kept))
         output += [
@@ -301,7 +302,7 @@ def write_element_version(
 
     # The statements, which name the element where the routine names the dummy.
     execution = find_part(node, "Execution_Part")
-    rest = list(lines[covered:last])
+    rest = list(lines[covered:routine_last])
     if execution is not None:
         start, stop = read_line_span(execution)
         body = lines[start - 1 : stop]
@@ -317,7 +318,7 @@ def write_element_version(
                 body,
                 {dummy: f"{array}({dummy})" for dummy, array in arrays.items()},
             ),
-            *lines[stop:last],
+            *lines[stop:routine_last],
         ]
 
     rest[-1] = re.sub(

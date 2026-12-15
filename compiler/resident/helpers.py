@@ -1871,10 +1871,11 @@ def _list_handing(
             continue
 
         statement = find_statement_of(call)
+        first, _last = read_line_span(statement)
         record: ElementVersionRecord = {
             "caller": scope.qualified,
             "callee": callee.qualified,
-            "line": read_line_span(statement)[0],
+            "line": first,
             "handed": {},
         }
         try:
@@ -2865,6 +2866,15 @@ class _Elsewhere[Source: Hashable]:
         return next(iter(found.values())) if len(found) == 1 else None
 
 
+class _VersionElsewhere[Source: Hashable](NamedTuple):
+    """A version made in another source."""
+
+    source: Source
+
+    # The version's qualified name: ``module::version``.
+    version: str
+
+
 class _ElementsElsewhere[Source: Hashable](NamedTuple):
     """
     What the calls of one routine that hand elements to routines of other
@@ -2880,9 +2890,7 @@ class _ElementsElsewhere[Source: Hashable](NamedTuple):
     # The ``id`` of each statement that the edits cover.
     statements: set[int]
 
-    # The versions made, as ``module::version``, each with its source.
-    made: list[tuple[Source, str]]
-
+    made: list[_VersionElsewhere[Source]]
     records: list[ElementVersionRecord]
 
 
@@ -2955,7 +2963,7 @@ def _version_elsewhere[Source: Hashable](
             texts[other] = _publish_version(
                 "".join(apply_edits(theirs, versioning.edits)), fresh, version
             )
-            result.made.append((other, f"{module}::{version}"))
+            result.made.append(_VersionElsewhere(other, f"{module}::{version}"))
 
         use = f"use {module}, only: {version}"
         if use not in result.used and not any(
@@ -3093,9 +3101,9 @@ def prepare_helpers_across[Source: Hashable](
                 keep(source, handing.records)
                 edits += handing.edits
                 used: list[str] = list(handing.used)
-                for other, version in handing.made:
-                    also[other].add(version)
-                    pending.add(other)
+                for made in handing.made:
+                    also[made.source].add(made.version)
+                    pending.add(made.source)
 
                 for call in walk(execution) if execution is not None else ():
                     if kind_of(call) not in {
