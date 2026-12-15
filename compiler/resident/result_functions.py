@@ -141,8 +141,9 @@ class ResultFunctions:
     reach only compute their results.
     """
 
-    def __init__(self, scope: Procedure, names: Names, modules: Modules):
-        self.scope, self.names, self.modules = scope, names, modules
+    def __init__(self, scope: Procedure, modules: Modules):
+        self.scope, self.modules = scope, modules
+        self.names = Names(scope, modules)
         self._checked: dict[tuple[int, frozenset[str]], bool] = {}
         self._found: dict[tuple[int, str], _Held | None] = {}
         self._offered: dict[tuple[str, str], _Held | None] = {}
@@ -153,7 +154,7 @@ class ResultFunctions:
         self,
         statement: Base,
         hidden: Collection[str],
-        unseen: Collection[str] = (),
+        unseen: Collection[str],
     ) -> bool:
         """
         Tell whether every function that a statement calls only computes its

@@ -1966,7 +1966,9 @@ _NOT_PLAIN = re.compile(r"\b(pointer|target|volatile|asynchronous|optional)\b")
 
 
 def _loops_count_alike(
-    chain: Sequence[Loop], statements: Sequence[Base], calls: ResultFunctions
+    chain: Sequence[Loop],
+    statements: Sequence[Base],
+    result_functions: ResultFunctions,
 ) -> bool:
     """
     Tell whether copies of a nest's loops count as its loops do.
@@ -1986,7 +1988,7 @@ def _loops_count_alike(
     variables = [str(loop.variable) for loop in chain]
     return all(
         not (assigned | set(variables[index:])) & set(list_names_in(limit))
-        and calls.calls_only_results(limit, assigned, variables)
+        and result_functions.calls_only_results(limit, assigned, variables)
         for index, loop in enumerate(chain)
         for limit in loop.limits
     )
@@ -2497,7 +2499,7 @@ class _Addition(NamedTuple):
 
 
 def _divide_scattered_additions(
-    nest: Base, names: Names, calls: ResultFunctions
+    nest: Base, result_functions: ResultFunctions
 ) -> list[_Addition] | None:
     """
     Divide a nest that adds to array elements through several subscript
@@ -2554,9 +2556,11 @@ def _divide_scattered_additions(
                 for item in additions
             )
         )
-        or not _loops_count_alike(chain, body, calls)
+        or not _loops_count_alike(chain, body, result_functions)
         or _carries_scalars(body, computed)
-        or not _has_unaliased_names(nest, chain, computed, names)
+        or not _has_unaliased_names(
+            nest, chain, computed, result_functions.names
+        )
     ):
         return None
 
@@ -2572,10 +2576,11 @@ def _divide_scattered_additions(
     # A function that reads a scalar that the nest assigns would read, in the
     # first iteration of a later nest, what the earlier nest left.
     if not all(
-        _is_plain_element(names, read_assignment_target(item))
+        _is_plain_element(result_functions.names, read_assignment_target(item))
         for item in additions
     ) or not all(
-        calls.calls_only_results(item, arrays, computed) for item in body
+        result_functions.calls_only_results(item, arrays, computed)
+        for item in body
     ):
         return None
 
@@ -2722,8 +2727,7 @@ def lower_scattered_sums(
     for scope, execution in rewrite.list_procedures():
         declarations: list[str] = []
         free = scope.qualified in unordered
-        names = Names(scope, modules)
-        calls = ResultFunctions(scope, names, modules)
+        result_functions = ResultFunctions(scope, modules)
         for nest in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
             first, last = read_line_span(nest)
             stated = find_marker_before(lines, first)
@@ -2755,7 +2759,7 @@ def lower_scattered_sums(
                 else None
             )
             if found is None or written is None:
-                parts = _divide_scattered_additions(nest, names, calls)
+                parts = _divide_scattered_additions(nest, result_functions)
                 if parts is None or not all(
                     free or operators.get(part.array) == "+" for part in parts
                 ):
@@ -4525,8 +4529,7 @@ class _Division(NamedTuple):
 def _divide_accumulations(
     nest: Base,
     operators: Mapping[str, str],
-    names: Names,
-    calls: ResultFunctions,
+    result_functions: ResultFunctions,
 ) -> _Division | None:
     """
     Divide the statements of a nest between the accumulations of the scalars
@@ -4592,10 +4595,12 @@ def _divide_accumulations(
     computed = _collect_computed_scalars(statements)
     if (
         all(kind_of(item) == "Comment" for item in others)
-        or not _loops_count_alike(chain, statements, calls)
+        or not _loops_count_alike(chain, statements, result_functions)
         # An accumulation reads its last value by design.
         or _carries_scalars(statements, computed - set(accumulating))
-        or not _has_unaliased_names(nest, chain, computed, names)
+        or not _has_unaliased_names(
+            nest, chain, computed, result_functions.names
+        )
     ):
         return None
 
@@ -4643,13 +4648,18 @@ def _divide_accumulations(
             for statement in taken
             for name in list_names_in(read_assignment_value(statement))
         )
-        or not all(_is_plain_element(names, target) for target in elements)
         or not all(
-            calls.calls_only_results(statement, written, computed)
+            _is_plain_element(result_functions.names, target)
+            for target in elements
+        )
+        or not all(
+            result_functions.calls_only_results(statement, written, computed)
             for statement in taken
         )
         or not all(
-            calls.calls_only_results(statement, set(accumulating), computed)
+            result_functions.calls_only_results(
+                statement, set(accumulating), computed
+            )
             for statement in others
             if kind_of(statement) != "Comment"
         )
@@ -4758,8 +4768,7 @@ def _split_accumulations(
     lines, records = rewrite.lines, []
     modules = Modules(text, sources)
     for scope, execution in rewrite.list_procedures():
-        names = Names(scope, modules)
-        calls = ResultFunctions(scope, names, modules)
+        result_functions = ResultFunctions(scope, modules)
         for run, _ in _find_runs(execution):
             for nest in run:
                 first, last = read_line_span(nest)
@@ -4768,7 +4777,9 @@ def _split_accumulations(
                     continue
 
                 operators, private = parse_license(stated.match.group(0))
-                division = _divide_accumulations(nest, operators, names, calls)
+                division = _divide_accumulations(
+                    nest, operators, result_functions
+                )
                 if division is None:
                     continue
 
