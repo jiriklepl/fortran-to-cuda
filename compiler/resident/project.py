@@ -188,7 +188,7 @@ class Assumption:
 
     ``conditions`` are comparisons ``<expression> <relation> <integer
     constant>``, or LOGICAL variables and their negations. Each of the
-    ``procedures`` (exact names) gets a second version of its body with the
+    ``procedures`` (exact names) gets a specialization, a second body with the
     branches they decide folded away, used while they hold, so that loop nests
     the branches kept apart can share an entry and a launch (see
     ``compiler.resident.specialize``). The procedures are selected with the
@@ -741,7 +741,8 @@ def _specialize_procedures(
     sources: _Sources, assumption: Assumption, constants: Mapping[str, int]
 ) -> None:
     """
-    Give the procedures of an assumption their versions for its conditions.
+    Give the procedures of an assumption their specializations for its
+    conditions.
 
     Raises ``ValueError`` for a name that does not name exactly one procedure.
     """

@@ -1,6 +1,6 @@
 """
-A second version of a procedure's body for the case that declared conditions
-hold.
+The specialization of a routine: a second body for the case that declared
+conditions hold.
 
 Branches on run-time configuration keep loop nests apart that one launch could
 run together: each branch is its own entry, and the host decides between them
@@ -650,8 +650,8 @@ def specialize(
     constants: Mapping[str, int],
 ) -> str:
     """
-    Give each of ``procedures`` a version of its body for the case that
-    ``conditions`` hold.
+    Give each of ``procedures`` a specialization, a second body for the case
+    that ``conditions`` hold.
 
     ``procedures`` are ``module::name`` names of procedures of ``text`` (see
     ``procedures.collect_unit_names``). ``conditions`` are Fortran comparisons
@@ -700,7 +700,7 @@ def _specialize_procedure(
     known: Conditions,
 ) -> Edit:
     """
-    Give one procedure its version for the case that ``known`` holds.
+    Give one procedure its specialization for the case that ``known`` holds.
 
     Returns the edit that writes the body twice, as the module shows:
     ``conditions`` are the texts that the IF tests, and ``known`` is what
