@@ -306,6 +306,11 @@ COUNTER_TAIL = """    end do
   end subroutine
 end module
 """
+REPEATED_CALLS = """      associate (p => get(i))
+        a(i) = p
+        b(i) = p
+      end associate
+"""
 
 
 # Each use of the name would call the function again: one that counts its
@@ -314,14 +319,7 @@ end module
 @pytest.mark.parametrize(
     ("body", "selector"),
     [
-        (
-            """      associate (p => get(i))
-        a(i) = p
-        b(i) = p
-      end associate
-""",
-            "get(i)",
-        ),
+        (REPEATED_CALLS, "get(i)"),
         (
             """      associate (p => scaled(i))
         factor = 2
@@ -350,6 +348,31 @@ def test_a_construct_whose_selector_calls_a_function_stays(body, selector):
                 "reason": f"the selector of p may call a function: {selector}",
             }
         ],
+    )
+
+
+@pytest.mark.skipif(
+    find_fortran_compiler() is None,
+    reason="GNU Fortran is required for preprocessing",
+)
+def test_a_preparation_keeps_a_construct_whose_selector_calls_a_function(
+    tmp_path: Path,
+):
+    # Neither this pass nor the rewrites of helpers, which rewrite the selected
+    # routines too, write it out.
+    source = tmp_path / "counter.f90"
+    source.write_text(COUNTER + REPEATED_CALLS + COUNTER_TAIL)
+    result = prepare(
+        ResidentProject((source,), Selection(("counter::step",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert [record["reason"] for record in result["associations"]] == [
+        "the selector of p may call a function: get(i)"
+    ]
+    assert (
+        "    associate (p => get(i))\n"
+        in Path(result["sources"][0]["resident"]).read_text()
     )
 
 
