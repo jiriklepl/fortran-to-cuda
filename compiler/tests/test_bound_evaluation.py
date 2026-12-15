@@ -13,7 +13,7 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.driver.kernel_entry import emit_entry
+from compiler.driver.kernel_entry import compile_entry, emit_entry
 from compiler.driver.options import CompilerOptions
 from compiler.emission.common.resources import read_scoped_runtime
 from compiler.emission.numerical_contract import list_cuda_compile_options
@@ -241,3 +241,28 @@ def test_the_bound_of_an_inner_loop_is_evaluated_only_where_the_source_reaches_i
 
     expected = EXPECTED_WHERE_N_IS_2[entry] if n == 2 else 0
     assert result.stdout.split() == [str(expected), str(expected)]
+
+
+def test_an_entry_guards_the_bound_of_an_inner_loop_by_the_extent_of_the_outer(
+    entry: str, level: int, tmp_path: Path
+) -> None:
+    source = tmp_path / "bounds.f90"
+    source.write_text(SOURCE)
+    compiled = compile_entry(
+        source,
+        entry,
+        options=CompilerOptions(opt_level=level),
+        offload_config=OffloadConfig(),
+    )
+
+    # Every evaluation of `4/n` is that of the upper bound of the region's axis
+    # 0, the loop over `j`, where the first loop of the source's nest has an
+    # iteration.
+    assert {
+        line.strip()
+        for line in compiled.sources.artifacts["shared_entry.cu"].splitlines()
+        if "4 / fort_v1_n" in line
+    } == {
+        "const int fort_internal_upper0 = "
+        "(fort_internal_extent_outer0 > 0) ? ((4 / fort_v1_n)) : 0;"
+    }
