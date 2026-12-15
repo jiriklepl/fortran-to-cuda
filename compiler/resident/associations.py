@@ -246,19 +246,19 @@ def expand_associations(
     while True:
         lines = text.splitlines(keepends=True)
         written = None
-        for scope in selected.select_from(parse_fortran(text)):
+        for routine in selected.select_from(parse_fortran(text)):
             for construct, reason in _walk_constructs(
-                scope.node, lines, scope, modules, in_loops_only=True
+                routine.node, lines, routine, modules, in_loops_only=True
             ):
                 line = given[read_line_span(construct)[0] - 1]
-                if (scope.qualified, line) in kept:
+                if (routine.qualified, line) in kept:
                     continue
 
                 if reason is not None:
-                    kept.add((scope.qualified, line))
+                    kept.add((routine.qualified, line))
                     records.append(
                         {
-                            "procedure": scope.qualified,
+                            "procedure": routine.qualified,
                             "line": line,
                             "reason": reason,
                         }
@@ -268,7 +268,7 @@ def expand_associations(
                 written = construct
                 records.append(
                     {
-                        "procedure": scope.qualified,
+                        "procedure": routine.qualified,
                         "line": line,
                         "names": _list_associate_names(construct),
                     }
@@ -298,63 +298,71 @@ def expand_associations(
 def _walk_constructs(
     top: Base,
     lines: Sequence[str],
-    scope: Procedure,
+    routine: Procedure,
     modules: Modules,
     in_loops_only: bool,
 ) -> Iterator[tuple[Base, str | None]]:
     """
     Walk the ASSOCIATE constructs in ``top``, the outer first.
 
-    ``top`` is a part of the routine ``scope``, whose source has ``lines``.
+    ``top`` is a part of ``routine``, whose source has ``lines``.
     Each construct comes with the reason it stays, which is None where it may
-    be written out. Its selectors read the names of the routine it stands in
+    be written out. Its selectors read the names of the routine that holds it
     (see ``_find_routine``), which may come from ``modules``. With
     ``in_loops_only``, only the constructs in the body of a loop below
     ``top`` are given.
     """
+    # The scopes of each routine that holds a construct, by its node.
+    scopes: dict[int, _Scopes] = {}
     for construct in walk(top, Associate_Construct):
         if not in_loops_only or is_inside(construct, {LOOP}, top):
-            routine = _find_routine(construct, scope)
-            scopes = _Scopes(routine, Names(routine, modules))
-            yield construct, _find_reason_to_keep(construct, scopes, lines)
+            holder = _find_routine(construct, routine)
+            if id(holder.node) not in scopes:
+                scopes[id(holder.node)] = _Scopes(
+                    holder, Names(holder, modules)
+                )
+            yield (
+                construct,
+                _find_reason_to_keep(construct, scopes[id(holder.node)], lines),
+            )
 
 
-def _find_routine(construct: Base, scope: Procedure) -> Procedure:
+def _find_routine(construct: Base, routine: Procedure) -> Procedure:
     """
-    Find the routine that a construct of the routine ``scope`` stands in.
+    Find the routine that holds a construct of ``routine``.
 
-    It is ``scope`` itself, or an internal routine of ``scope`` that holds
-    the construct: there the names of the internal routine hide those of
-    ``scope``.
+    It is ``routine`` itself, or an internal routine of it that holds the
+    construct: there the names of the internal routine hide those of
+    ``routine``.
     """
     for above in walk_ancestors(construct):
-        if above is scope.node:
+        if above is routine.node:
             break
 
         if kind_of(above) in {"Subroutine_Subprogram", "Function_Subprogram"}:
             return Procedure(
-                f"{scope.qualified}::{read_routine_name(above)}",
+                f"{routine.qualified}::{read_routine_name(above)}",
                 above,
-                (scope.node, *scope.hosts),
+                (routine.node, *routine.hosts),
             )
-    return scope
+    return routine
 
 
 def write_out_association(
-    top: Base, lines: Sequence[str], scope: Procedure, modules: Modules
+    top: Base, lines: Sequence[str], routine: Procedure, modules: Modules
 ) -> Edit | None:
     """
     Make the edit that writes out the first ASSOCIATE construct in ``top`` that
     may be written out.
 
-    ``top`` is a part of the routine ``scope``, whose names may come from
-    ``modules``. Returns None where ``top`` holds no such construct.
+    ``top`` is a part of ``routine``, whose names may come from ``modules``.
+    Returns None where ``top`` holds no such construct.
     """
     construct = next(
         (
             construct
             for construct, reason in _walk_constructs(
-                top, lines, scope, modules, in_loops_only=False
+                top, lines, routine, modules, in_loops_only=False
             )
             if reason is None
         ),
@@ -410,7 +418,7 @@ def _find_reason_to_keep(
     """
     Find the reason a construct stays as it is.
 
-    ``scopes`` are those of the routine the construct stands in, and
+    ``scopes`` are those of the routine that holds the construct, and
     ``lines`` those of its source. Returns None where the construct's
     associate names may be written out.
     """
@@ -689,7 +697,7 @@ class _Scopes:
     """
     The scopes that the names in a construct's selectors come from, from the
     construct outward: the ASSOCIATE and BLOCK constructs around it, then the
-    routine it stands in, the routine's hosts and the modules that these use
+    routine that holds it, the routine's hosts and the modules that these use
     (see ``Names.find_named``).
 
     The innermost scope that names a name decides what it is. In
@@ -703,7 +711,7 @@ class _Scopes:
     ``v`` in ``step`` is what ``counters`` offers, not the array of ``grid``.
     """
 
-    # The routine that the construct stands in (see ``_find_routine``).
+    # The routine that holds the construct (see ``_find_routine``).
     routine: Procedure
 
     # What the names of the routine stand for.
