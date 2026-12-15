@@ -118,6 +118,41 @@ def test_an_inner_selector_that_names_the_outer_associate_name_reads_the_outer_o
     )
 
 
+@pytest.mark.parametrize("inner", ["p", "c"])
+def test_a_construct_stays_where_an_inner_name_changes_what_its_selector_reads(
+    inner,
+):
+    text, records = write_out_associations(f"""    do j = 1, n
+      associate(p => a(m))
+        associate({inner} => m)
+          {inner} = {inner} + 1
+        end associate
+        p = 0
+      end associate
+    end do
+""")
+    assert (
+        text
+        == HEAD
+        + """    do j = 1, n
+      associate(p => a(m))
+          m = m + 1
+        p = 0
+      end associate
+    end do
+"""
+        + TAIL
+    )
+    assert records == [
+        {
+            "procedure": "lists::step",
+            "line": 15,
+            "reason": "the construct changes m, which a selector's subscripts read",
+        },
+        {"procedure": "lists::step", "line": 16, "names": [inner]},
+    ]
+
+
 def test_a_keyword_and_a_string_are_no_uses_of_a_name():
     text, _records = write_out_associations("""    do j = 1, n
       associate(p => a(j))

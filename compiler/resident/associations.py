@@ -62,6 +62,7 @@ from compiler.frontend.syntax import (
     list_children,
     parse_fortran,
     require_part,
+    walk_ancestors,
 )
 from compiler.resident.editing import Edit, apply_edits, change_outside_literals
 from compiler.resident.procedures import (
@@ -263,6 +264,7 @@ def _find_reason_to_keep(construct: Base) -> str | None:
 
     # What a statement changes through an associate name, it changes in the
     # variable the selector starts from.
+    # An associate name of an inner construct stands for that one's variable.
     selected_bases = {
         str(name).lower(): _read_base(selector)
         for name, selector in _list_associations(construct)
@@ -271,7 +273,7 @@ def _find_reason_to_keep(construct: Base) -> str | None:
         find_index_of(construct.content, _read_opening(construct)) + 1 : -1
     ]:
         changed = {
-            name
+            _resolve_in_inner_constructs(name, item, construct)
             for item in walk(statement, _CHANGING)
             for name in _collect_changed_names(item)
         }
@@ -355,6 +357,37 @@ def _collect_changed_names(statement: Base) -> set[str]:
         )
         return {str(counted[0]).lower()} if counted else set()
     return {str(item).lower() for item in walk(statement, Name)}
+
+
+def _resolve_in_inner_constructs(name: str, node: Base, construct: Base) -> str:
+    """
+    Resolve a name at ``node`` through the constructs inside ``construct``
+    that hold ``node``, innermost first.
+
+    Where one of them has ``name`` as an associate name, the name stands for
+    the variable that construct's selector starts from. In
+
+        associate(p => a(m))
+          associate(c => m)
+            c = c + 1
+
+    ``c`` at the assignment resolves to ``m``. A name that no inner construct
+    has resolves to itself.
+    """
+    for above in walk_ancestors(node):
+        if above is construct:
+            break
+
+        if kind_of(above) == "Associate_Construct":
+            name = next(
+                (
+                    _read_base(selector)
+                    for inner, selector in _list_associations(above)
+                    if str(inner).lower() == name
+                ),
+                name,
+            )
+    return name
 
 
 def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
