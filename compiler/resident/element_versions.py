@@ -49,7 +49,8 @@ the one the call names:
   construct named so, or a BLOCK that names it in its declarations or uses a
   module without ONLY.
 
-A statement whose calls of one routine hand it different elements keeps them.
+A statement whose calls of one routine hand it different elements keeps
+those calls as they are.
 A routine whose header gives it a C name, ``bind(c, name='weighted_c')``, gets
 no version: the two would share the name.
 """
