@@ -748,7 +748,8 @@ def _write_reads(
 
     ``points(i)%ip(j)%coef`` becomes
     ``fort_gath1_1_coef(fort_gath1_1_start(i) + (j))``.
-    Raises ``Unchanged`` where such a read does not stand on one line.
+    Raises ``Unchanged`` where such a read does not stand on one line, or
+    stands in a subscript of another.
     """
     code = Code(lines)
     pattern = compile_name_pattern(
@@ -756,17 +757,20 @@ def _write_reads(
     )
     count = cursor = 0
     for match in pattern.finditer(code.masked):
-        # A read inside one that is written already stays in its subscript.
-        if match.start() < cursor:
-            continue
-
         reference = _find_reference(code, match.end() - 1)
         if reference is None:
             continue
 
-        read = reads.get(normalize(code.text[match.start() : reference.end]))
+        written = code.text[match.start() : reference.end]
+        read = reads.get(normalize(written))
         if read is None:
             continue
+
+        # A read in a subscript of one that is written already stays as it is.
+        if match.start() < cursor:
+            raise Unchanged(
+                f"a read of a list stands in a subscript of another: {written}"
+            )
 
         list_copies = copies[read.lists]
         code.change(

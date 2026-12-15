@@ -307,6 +307,16 @@ VECTORS = {
             },
             "a read of a list does not stand on one line",
         ),
+        # A read in the subscript of another would be written as it stands.
+        (
+            {
+                "s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)": (
+                    "s = s + points(points(i)%ip(1)%xi)%ip(j)%coef"
+                )
+            },
+            "a read of a list stands in a subscript of another: "
+            "points(i)%ip(1)%xi",
+        ),
         # An entry binds INTEGER only of the default kind, by number or by a
         # name that the module gives the number.
         (
