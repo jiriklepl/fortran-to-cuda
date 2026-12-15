@@ -107,7 +107,6 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     read_assignment_target,
-    read_designator,
     read_intrinsic_type_spec,
     read_module_name,
     read_reference_name,
@@ -566,22 +565,18 @@ def _check_only_reads(
         if _names_derived_object(item, names):
             raise Unchanged(f"the nest uses an object of derived type: {item}")
 
-        if kind in {
-            "Function_Reference",
-            "Structure_Constructor",
-        } or names.is_call(item):
-            called = find_called(scope, read_reference_name(item), scopes)
-            if called is None or not is_declared_pure(called.node):
-                raise Unchanged(
-                    "the nest calls a function that may change what the "
-                    "lists hold: " + str(read_designator(item))
-                )
-
-            if _returns_derived(called.node):
-                raise Unchanged(
-                    "the nest calls a function whose result is of derived "
-                    f"type: {read_designator(item)}"
-                )
+        # The parser takes a function of the source that has the name of an
+        # intrinsic one for that one.
+        if (
+            kind in {"Function_Reference", "Structure_Constructor"}
+            or names.is_call(item)
+            or (
+                kind == "Intrinsic_Function_Reference"
+                and find_called(scope, read_reference_name(item), scopes)
+                is not None
+            )
+        ):
+            _check_called(read_reference_name(item), scope, scopes)
 
         # A list is named only to read a field of one of its elements.
         path = read_path(item) if kind == "Data_Ref" else None
@@ -607,6 +602,29 @@ def _check_only_reads(
                 f"the field {read.field} of {read.lists} is {type_spec}, "
                 "of a kind that an entry does not bind"
             )
+
+
+def _check_called(
+    name: str, scope: Procedure, scopes: Mapping[str, Procedure]
+) -> None:
+    """
+    Check that a function that a nest calls by ``name`` changes nothing: it is
+    one of the source that says it is PURE, whose result is not of derived
+    type.
+
+    Raises ``Unchanged`` where it may change something.
+    """
+    called = find_called(scope, name, scopes)
+    if called is None or not is_declared_pure(called.node):
+        raise Unchanged(
+            "the nest calls a function that may change what the lists hold: "
+            + name
+        )
+
+    if _returns_derived(called.node):
+        raise Unchanged(
+            f"the nest calls a function whose result is of derived type: {name}"
+        )
 
 
 def _read_first_line(statement: Base) -> str:

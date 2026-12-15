@@ -285,6 +285,20 @@ VECTORS = {
             {"w(i) = s": "w(i) = f(s)"},
             "the nest calls a function that may change what the lists hold: f",
         ),
+        # So may one that has the name of an intrinsic function.
+        (
+            {
+                "w(i) = s": "w(i) = fraction(s)",
+                "end module": dedent("""\
+                    real(8) function fraction(x)
+                      real(8), intent(in) :: x
+                      fraction = x
+                    end function
+                    end module"""),
+            },
+            "the nest calls a function that may change what the lists hold: "
+            "fraction",
+        ),
         # So may one that a type binds or an operator stands for.
         (
             {
