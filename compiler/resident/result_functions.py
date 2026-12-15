@@ -22,7 +22,7 @@ A function does more where it:
 - calls a function that does more.
 
 A function written inside the routine must not name the arrays that the other
-nests write, nor the scalars that the nest assigns.
+nests write, nor the scalars that the nest computes.
 A function written elsewhere cannot see them where they are the routine's own
 dummy arguments or locals and no call is handed the arrays.
 

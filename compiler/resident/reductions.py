@@ -2519,7 +2519,7 @@ def _divide_scattered_additions(
     - writes or counts with a variable that another name may reach, or lies in
       a construct with names of its own (``_has_unaliased_names``);
     - calls a function that does more than compute its result, or that may see
-      the arrays or the scalars the nest assigns (``ResultFunctions``).
+      the arrays or the scalars the nest computes (``ResultFunctions``).
     """
     loop = Loop.match(nest)
     if loop is None:
@@ -2571,7 +2571,7 @@ def _divide_scattered_additions(
         elif not _adds_to(item, target[0]) or read & arrays - {target[0]}:
             return None
 
-    # A function that reads a scalar that the nest assigns would read, in the
+    # A function that reads a scalar that the nest computes would read, in the
     # first iteration of a later nest, what the earlier nest left.
     if not all(
         _is_plain_element(result_functions.names, read_assignment_target(item))
@@ -4550,7 +4550,7 @@ def _divide_accumulations(
       a construct with names of its own (``_has_unaliased_names``);
     - would have its second nest read an array that the first one writes;
     - calls a function that does more than compute its result, or that may see
-      what the other nest writes or a scalar the nest assigns
+      what the other nest writes or a scalar the nest computes
       (``ResultFunctions``).
     """
     loop = Loop.match(nest)
@@ -4641,9 +4641,9 @@ def _divide_accumulations(
         and kind_of(read_assignment_target(item)) != "Name"
     ]
     written = {list_names_in(target)[0] for target in elements}
-    # A function that reads a scalar that the nest assigns would read one that
-    # the second nest does not compute, or, in its first iteration, what the
-    # first nest left.
+    # A function that reads a scalar that the nest computes would read one
+    # that the second nest does not compute, or, in its first iteration, what
+    # the first nest left.
     if (
         any(
             name in written
