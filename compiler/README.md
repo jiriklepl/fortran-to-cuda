@@ -172,7 +172,9 @@ lazily and use one non-default stream and private pool where supported. Host
 access waits for conflicting device work and pending DMA that reads a region
 before a host write. Independent CPU work does not force a device wait. All-native and empty accesses initialize no CUDA resources.
 Execution failures poison the context, preventing unsafe replay; a failed
-context still accepts workspace releases and statistics queries, and nothing else.
+context still accepts workspace releases and statistics queries, and
+`fort_scope_dispose_v1`, which frees it without publishing anything, and
+nothing else.
 
 The command queue holds launches back so that several go to the device as one
 CUDA graph, which costs the host less per launch. What is held back is work the
