@@ -534,7 +534,7 @@ end module
     (region,) = plan.regions
     assert [loop.iterator.name for loop in region.loops] == ["i"]
     assert plan.reports == (
-        f"interchange at {source}:7: applied; i outside j",
+        f"interchange at {source}:9: applied; i outside j",
         *fusion,
     )
 

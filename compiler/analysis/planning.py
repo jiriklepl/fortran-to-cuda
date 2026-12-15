@@ -371,10 +371,14 @@ def _describe_interchange(region: ParallelRegion) -> str:
     Describe a region that runs loops of its nest outside loops that stand
     before them in the source.
 
-    For `do j` around `do i`, where the region runs `i` in parallel and `j`
+    For this nest of `f.f90`, where the region runs `i` in parallel and `j`
     inside each of its iterations:
 
-    interchange at f.f90:7: applied; i outside j
+    7   do j = 2, m
+    8     do i = 1, n
+    9       a(i, j) = a(i, j - 1) + 1
+
+    interchange at f.f90:9: applied; i outside j
     """
     mapped = {loop.iterator for loop in region.loops}
     inside = ", ".join(
@@ -383,8 +387,11 @@ def _describe_interchange(region: ParallelRegion) -> str:
         if loop.iterator not in mapped
     )
     outside = ", ".join(loop.iterator.name for loop in region.loops)
+
+    # The loops that a split makes of one nest all stand at the nest's line.
+    # The region's first assignment tells them apart.
     return (
-        f"interchange at {region.source_loops[0].location}: applied; "
+        f"interchange at {region.assignments[0].location}: applied; "
         f"{outside} outside {inside}"
     )
 

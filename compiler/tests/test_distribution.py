@@ -86,7 +86,53 @@ def test_the_report_names_a_split_before_the_order_of_its_loops(
     source = tmp_path / "distribution.f90"
     assert plan.reports[:2] == (
         f"distribution at {source}:9: applied; 3 loops",
-        f"interchange at {source}:9: applied; j outside i",
+        f"interchange at {source}:15: applied; j outside i",
+    )
+
+
+@pytest.mark.parametrize(
+    ("opt_level", "fusion_reports"),
+    [
+        (0, ("fusion: disabled (optimization level 0)",)),
+        (
+            1,
+            (
+                "fusion at {source}:9 and {source}:9: skipped (first-region "
+                "bounds reached only inside its sequential loops)",
+            ),
+        ),
+    ],
+)
+def test_the_report_names_each_part_of_a_split_whose_loops_are_interchanged(
+    tmp_path: Path, opt_level: int, fusion_reports: tuple[str, ...]
+) -> None:
+    # Each part runs i in parallel, and j inside each of its iterations.
+    _function, plan = optimize_body(
+        tmp_path,
+        """\
+    do j = 2, m
+      do i = 2, n
+        a(i, j) = a(i, j - 1) + 1
+        y(i) = y(i) + a(i - 1, j)
+      end do
+    end do
+""",
+        opt_level=opt_level,
+    )
+    assert [
+        (
+            [loop.iterator.name for loop in region.loops],
+            [loop.iterator.name for loop in region.source_loops],
+        )
+        for region in plan.regions
+    ] == [(["i"], ["j", "i"])] * 2
+
+    source = tmp_path / "distribution.f90"
+    assert plan.reports == (
+        f"distribution at {source}:9: applied; 2 loops",
+        f"interchange at {source}:11: applied; i outside j",
+        f"interchange at {source}:12: applied; i outside j",
+        *(report.format(source=source) for report in fusion_reports),
     )
 
 
