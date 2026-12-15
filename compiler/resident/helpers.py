@@ -1581,6 +1581,16 @@ class _Versioning:
             )
         return self.versions[key]
 
+    def write_published(self, callee: Procedure, version: str) -> str:
+        """
+        Write the source with the versions made, and with ``version`` declared
+        PUBLIC by the module of ``callee``, whether it is new or was made
+        before for a caller of the source (see ``_publish_version``).
+        """
+        return _publish_version(
+            "".join(apply_edits(self.lines, self.edits)), callee, version
+        )
+
     def _find_free_name(self, callee: Procedure) -> str:
         """Find a name for a new version of ``callee``."""
         base = callee.qualified.rsplit("::", 1)[-1][:_BASE_LENGTH]
@@ -2749,57 +2759,35 @@ def _make_element_versions_elsewhere[Source: Hashable](
             definition = defined.get(routine.qualified)
             home = definition.source if definition is not None else source
             known[id(routine.node)] = Names(
-                routine,
-                Modules(
-                    texts[home],
-                    [text for key, text in texts.items() if key != home],
-                ),
+                routine, Modules(texts[home], _list_other_texts(texts, home))
             )
         return known[id(routine.node)]
 
     result: _ElementsElsewhere[Source] = _ElementsElsewhere()
 
     def ensure(callee: Procedure, handed: Sequence[HandedElement]) -> str:
-        other, _routine, module = defined[callee.qualified]
-        if other == source:
-            raise Unchanged(
-                "the routine is of another module of the same source"
-            )
-        if callee.qualified in selected:
-            raise Unchanged(
-                "the routine is selected, in another source: the edits of a "
-                "description name it there"
-            )
+        definition = defined[callee.qualified]
+        reason = _find_reason_for_no_version(definition, source, selected)
+        if reason is not None:
+            raise Unchanged(reason)
 
         # The routine as its source stands now: versions made in this round
         # may have moved its lines.
-        theirs = texts[other].splitlines(keepends=True)
+        other = definition.source
         fresh = {
             item.qualified: item
             for item in list_procedures(parse_fortran(texts[other]))
         }[callee.qualified]
-        versioning = _Versioning(
-            theirs,
-            versions[other],
-            [text for key, text in texts.items() if key != other],
-        )
+        versioning = _make_versioning_of(texts, versions, other)
         version = versioning.ensure_element_version(fresh, handed)
-
-        # A version made before for the routine's own source may be PUBLIC
-        # only now.
-        published = _publish_version(
-            "".join(apply_edits(theirs, versioning.edits)), fresh, version
-        )
+        published = versioning.write_published(fresh, version)
         if published != texts[other]:
             texts[other] = published
-            result.made.append(_VersionElsewhere(other, f"{module}::{version}"))
+            result.made.append(
+                _VersionElsewhere(other, f"{definition.module}::{version}")
+            )
 
-        use = f"use {module}, only: {version}"
-        if use not in result.used and not any(
-            item.module == module and version in item.names
-            for item in read_imports(scope.node)
-        ):
-            result.used.append(use)
+        _add_use(result.used, scope, definition.module, version)
         return version
 
     edits = version_element_calls(
@@ -2840,6 +2828,61 @@ def _publish_version(text: str, callee: Procedure, version: str) -> str:
             ],
         )
     )
+
+
+def _list_other_texts[Source: Hashable](
+    texts: Mapping[Source, str], source: Source
+) -> list[str]:
+    """List the texts of the sources other than ``source``."""
+    return [text for key, text in texts.items() if key != source]
+
+
+def _find_reason_for_no_version[Source: Hashable](
+    definition: _Definition[Source], source: Source, selected: Selected
+) -> str | None:
+    """
+    Find why a routine of another module gets no version for a caller of
+    ``source``; None where it may get one.
+    """
+    if definition.source == source:
+        return "the routine is of another module of the same source"
+    if definition.procedure.qualified in selected:
+        return (
+            "the routine is selected, in another source: the edits of a "
+            "description name it there"
+        )
+    return None
+
+
+def _make_versioning_of[Source: Hashable](
+    texts: Mapping[Source, str],
+    versions: Mapping[Source, dict[VersionKey, str]],
+    source: Source,
+) -> _Versioning:
+    """Make the ``_Versioning`` of one source of a project, as it stands."""
+    return _Versioning(
+        texts[source].splitlines(keepends=True),
+        versions[source],
+        _list_other_texts(texts, source),
+    )
+
+
+def _add_use(
+    used: list[str], scope: Procedure, module: str, version: str
+) -> None:
+    """
+    Add the USE statement that brings a version of a routine of ``module``,
+    ``use walls, only: weighted_fort_1``, to ``used``: the USE statements that
+    ``scope`` needs.
+
+    A scope whose own USE statements bring the version needs none.
+    """
+    use = f"use {module}, only: {version}"
+    if use not in used and not any(
+        item.module == module and version in item.names
+        for item in read_imports(scope.node)
+    ):
+        used.append(use)
 
 
 def prepare_helpers_across[Source: Hashable](
@@ -2884,7 +2927,7 @@ def prepare_helpers_across[Source: Hashable](
                 selected,
                 also[source],
                 versions[source],
-                [text for other, text in texts.items() if other != source],
+                _list_other_texts(texts, source),
             )
             keep(source, found)
 
@@ -2972,37 +3015,14 @@ def prepare_helpers_across[Source: Hashable](
                         )
                         continue
 
-                    if other == source:
-                        keep(
-                            source,
-                            [
-                                {
-                                    **record,
-                                    "reason": "the routine is of another module of the same source",
-                                }
-                            ],
-                        )
-                        continue
-
-                    if callee.qualified in selected:
-                        keep(
-                            source,
-                            [
-                                {
-                                    **record,
-                                    "reason": "the routine is selected, in another source: "
-                                    "the edits of a description name it there",
-                                }
-                            ],
-                        )
-                        continue
-
-                    theirs = texts[other].splitlines(keepends=True)
-                    versioning = _Versioning(
-                        theirs,
-                        versions[other],
-                        [text for key, text in texts.items() if key != other],
+                    reason = _find_reason_for_no_version(
+                        defined, source, selected
                     )
+                    if reason is not None:
+                        keep(source, [{**record, "reason": reason}])
+                        continue
+
+                    versioning = _make_versioning_of(texts, versions, other)
                     try:
                         version = versioning.ensure_version(
                             callee, absent, optional
@@ -3011,13 +3031,9 @@ def prepare_helpers_across[Source: Hashable](
                         keep(source, [{**record, "reason": str(error)}])
                         continue
 
-                    changed = _publish_version(
-                        "".join(apply_edits(theirs, versioning.edits)),
-                        callee,
-                        version,
-                    )
-                    if changed != texts[other]:
-                        texts[other] = changed
+                    published = versioning.write_published(callee, version)
+                    if published != texts[other]:
+                        texts[other] = published
                         also[other].add(f"{module}::{version}")
                         pending.add(other)
 
@@ -3040,12 +3056,7 @@ def prepare_helpers_across[Source: Hashable](
                         )
                     )
 
-                    if f"use {module}, only: {version}" not in used and not any(
-                        item.module == module and version in item.names
-                        for item in read_imports(scope.node)
-                    ):
-                        used.append(f"use {module}, only: {version}")
-
+                    _add_use(used, scope, module, version)
                     keep(source, [{**record, "version": version}])
 
                 if used:
