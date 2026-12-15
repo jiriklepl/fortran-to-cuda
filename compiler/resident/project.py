@@ -1074,7 +1074,7 @@ def rewrite_sources(
 
     Returns their records, and the selection with the procedures the passes
     added to it: the versions of selected procedures for calls that leave
-    out optional arguments.
+    out optional arguments or hand elements.
     """
     selected = selection.selected
     constants = collect_integer_parameters(sources.texts.values())
@@ -1147,8 +1147,8 @@ def rewrite_sources(
         sources.update(original, text)
     helpers = [{**record, "source": original} for original, record in found]
 
-    # A call that leaves out optional arguments now calls a version of its
-    # procedure without them.
+    # A call that leaves out optional arguments, or hands an element, now calls
+    # a version of its routine.
     # The version of a selected procedure is selected with it: its nests are
     # those of the procedure, and become entries too.
     selection = replace(

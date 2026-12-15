@@ -80,6 +80,7 @@ _Avoid_: compiler type
 **Element field**:
 A component of the elements of an array of derived type, taken as one array, such as `points%dist` for the `dist` of
 each `points(i)`. An **Entry** binds an array of derived type only as its element fields, each on its own.
+_Avoid_: component array (an array component of one object, such as `flow%u`)
 
 ## Arrays of constant size
 

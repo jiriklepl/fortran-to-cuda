@@ -72,14 +72,16 @@ procedure of the caller, of its hosts or of its module.
 well, where a name reaches the caller from the module that defines the
 procedure, through a USE statement of the caller, of its hosts or of its
 module, with a rename or without.
-A CALL statement that leaves out optional arguments of such a procedure calls
+A CALL statement that leaves out optional arguments of such a routine calls
 its version too, and so does a call that hands it an element: the module
 declares the version PUBLIC and the caller names it in a USE statement of its
-own. A reference to such a function is followed, and keeps the arguments it
-has; a name that a module passes on from another, and a generic name, are not
-followed. A procedure that is selected itself gets no version for a caller of
-another source: its loop nests are entries under its own name, which is the
-one name that the edits of a description know it by.
+own.
+A reference to such a function is followed, and keeps the arguments it has.
+A name that a module passes on from another, and a generic name, are not
+followed.
+A routine that is selected itself gets no version for a caller of another
+source: its loop nests are entries under its own name, which is the one name
+that the edits of a description know it by.
 """
 
 from __future__ import annotations
@@ -1509,8 +1511,7 @@ def _make_element_version_key(
 
 class _Versioning:
     """
-    The versions of routines for calls that leave out optional arguments or
-    hand elements of arrays of derived type, and the edits that add them.
+    The **Versions** of the routines of a source, and the edits that add them.
 
     A new version stands right after its routine, under the routine's name with
     a number: ``flat_stress_fort_1`` for ``flat_stress``.
@@ -2861,13 +2862,10 @@ def prepare_helpers_across[Source: Hashable](
 
     A procedure that the selected procedures of another source reach by calls
     is rewritten like one they reach in their own.
-    A CALL statement that leaves out optional arguments of a routine of another
-    module calls the version without them, and a call that hands an element
-    of an array of derived type to one calls the version that takes the
-    element's index (see ``element_versions``).
-    The module declares such a version PUBLIC and the calling routine names it
-    in a USE statement of its own, unless the routine called is selected
-    itself (see the module's description for the names that are followed).
+    A call of a routine of another module calls its version where one serves
+    the call, which the module declares PUBLIC and the calling routine names in
+    a USE statement of its own (see the module's description for the calls and
+    names that are followed).
     """
     selected = Selected.make(procedures)
     texts = dict(texts)
@@ -2911,7 +2909,7 @@ def prepare_helpers_across[Source: Hashable](
                 scope = scopes[qualified]
                 execution = find_part(scope.node, "Execution_Part")
 
-                # The calls that hand elements to routines of other sources.
+                # The calls that hand elements to routines of other modules.
                 handing = _version_elsewhere(
                     scope, source, texts, elsewhere, versions, selected
                 )
