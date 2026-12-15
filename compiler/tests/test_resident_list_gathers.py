@@ -363,11 +363,11 @@ VECTORS = {
         # entry would read as one list for all the calls.
         (
             {"w(i) = s": "w(i) = s + first_coef(i)"},
-            "the nest calls a function that reads a list: first_coef",
+            "the nest calls a function that may read a list: first_coef",
         ),
         (
             {"w(i) = s": "w(i) = s + twice_first_coef(i)"},
-            "the nest calls a function that reads a list: twice_first_coef",
+            "the nest calls a function that may read a list: twice_first_coef",
         ),
         # The list is named for its size.
         (

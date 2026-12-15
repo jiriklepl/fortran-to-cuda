@@ -634,7 +634,9 @@ def _check_called(
         )
 
     if _may_read_lists(called, scopes, names.modules):
-        raise Unchanged(f"the nest calls a function that reads a list: {name}")
+        raise Unchanged(
+            f"the nest calls a function that may read a list: {name}"
+        )
 
 
 def _may_read_lists(
