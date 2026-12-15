@@ -215,7 +215,9 @@ def read_heading(node: Base) -> Base:
 
 
 def read_routine_name(node: Base) -> str:
-    """Read the lower-case name of a routine: ``step`` for ``subroutine step(a)``."""
+    """
+    Read the lower-case name of a routine: ``step`` for ``subroutine step(a)``.
+    """
     return str(read_heading(node).items[1]).lower()
 
 

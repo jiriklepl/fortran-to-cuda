@@ -952,8 +952,9 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
                 "    end function\n",
             ),
         ],
-        # A type-bound function, which counts its calls, called through an object:
-        # the assignment of t, which both nests hold, would call it twice.
+        # A type-bound function, which counts its calls, called through an
+        # object: the assignment of t, which both nests hold, would call it
+        # twice.
         [
             (
                 "  integer :: nx, ny, nz, calls = 0\n",

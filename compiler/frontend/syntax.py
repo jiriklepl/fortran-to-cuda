@@ -135,7 +135,9 @@ def read_assignment_target(statement: Base) -> Base:
 
 
 def read_assignment_value(statement: Base) -> Base:
-    """Read the expression an assignment statement assigns: ``b`` in ``a = b``."""
+    """
+    Read the expression an assignment statement assigns: ``b`` in ``a = b``.
+    """
     return statement.items[2]
 
 
