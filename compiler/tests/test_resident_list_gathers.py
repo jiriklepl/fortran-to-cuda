@@ -62,7 +62,7 @@ def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
         for record in prepared["gathered_lists"]
     ] == [{"procedure": "walls::interpolate", "lists": ["points%ip"]}]
 
-    # The nest reads the copies, which the procedure allocates and the routines
+    # The nest reads the copies, which the routine allocates and the routines
     # written inside it count and fill right before.
     text = (tmp_path / "prepared/sources/walls.f90").read_text()
     assert (

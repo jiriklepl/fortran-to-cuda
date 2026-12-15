@@ -3,9 +3,10 @@ Gather the lists that the elements of an array hold, for a nest that goes from
 element to element.
 
 An element of an array of derived type may hold a list: an allocatable or
-pointer component that is an array of derived type, allocated for that
-element alone. A nest of a selected routine that reads a list where its own
-loop chooses the element,
+pointer component that is an array of derived type, allocated for that element
+alone.
+A nest of a selected routine that reads a list where its own loop chooses the
+element,
 
     do i = 1, size(points)
       s = 0
@@ -16,16 +17,18 @@ loop chooses the element,
     end do
 
 reads another allocation in every iteration, which no binding of an entry
-covers. It reads gathered copies instead. Right before the nest, routines
-written inside the selected one count the elements of the lists, and copy
-each field that the nest reads of the lists of all the elements into an
-array, one list after the other, and where each element's list starts, less
-its lower bound, into another. The selected routine allocates the copies in
-between, where their shapes no longer fit, as an entry asks of its arrays:
+covers.
+It reads gathered copies instead.
+Right before the nest, routines written inside the selected one count the
+elements of the lists, and copy each field that the nest reads of the lists of
+all the elements into an array, one list after the other, and where each
+element's list starts, less its lower bound, into another.
+The selected routine allocates the copies in between, where their shapes no
+longer fit, as an entry asks of its arrays:
 
     call fort_gath1_count(fort_gath1_1_n)
     if (allocated(points)) then
-      ...                  ! fort_gath1_1_start, fort_gath1_1_coef and fort_gath1_1_xi
+      ...  ! fort_gath1_1_start, fort_gath1_1_coef and fort_gath1_1_xi
     end if
     call fort_gath1()
     do i = 1, size(points)
@@ -38,18 +41,23 @@ between, where their shapes no longer fit, as an entry asks of its arrays:
     end do
 
 The copies are made anew whenever the nest runs, so they hold what the lists
-hold then, on the host as on the device. They are SAVE allocatable variables
-of the selected routine, which an entry binds like any array of its own.
+hold then, on the host as on the device.
+They are SAVE allocatable variables of the selected routine, which an entry
+binds like any array of its own.
 
-That is exact where the nest only reads the lists while it runs: it assigns
-nothing of the array, allocates, frees and points nothing, calls no
-subroutine and no function but a PURE or ELEMENTAL one of its source, and
-names a list only to read a field of one of its elements on one line,
-``points(i)%ip(j)%coef``. The array is a rank-one array of derived type; the
-list a rank-one allocatable or pointer component of derived type; the field
-a REAL or INTEGER scalar whose kind has a name in the selected routine; and
-that routine is not PURE, which could hold no SAVE variable. A list whose
-element the nest does not choose itself is bound as it is
+That is exact where the nest only reads the lists while it runs:
+
+- it assigns nothing of the array, and allocates, frees and points nothing;
+- it calls no subroutine, and no function but a PURE or ELEMENTAL one of its
+  source;
+- it names a list only to read a field of one of its elements on one line,
+  ``points(i)%ip(j)%coef``.
+
+The array is a rank-one array of derived type, the list a rank-one allocatable
+or pointer component of derived type, and the field a REAL or INTEGER scalar
+whose kind has a name in the selected routine.
+That routine is not PURE: a PURE routine could hold no SAVE variable.
+A list whose element the nest does not choose itself is bound as it is
 (``component_bindings._bind_list``), and is left alone here.
 """
 
@@ -195,14 +203,14 @@ def gather_lists(
     text: str, procedures: Iterable[str], others: Sequence[str] = ()
 ) -> tuple[str, list[GatherRecord]]:
     """
-    Make the nests of the selected procedures of a text that read lists where
+    Make the nests of the selected routines of a text that read lists where
     they choose the element read gathered copies of them (see the module's
     description).
 
     ``procedures`` are the selected ``module::name`` patterns, ``others`` the
-    other sources of the project, where the modules that the procedures use
-    are found. Returns the new text and one record per nest that reads such
-    lists.
+    other sources of the project, where the modules that the routines use are
+    found.
+    Returns the new text and one record per nest that reads such lists.
     """
     selected = Selected.make(procedures)
     if not selected.may_hold(text):
@@ -267,7 +275,7 @@ def gather_lists(
 
 
 def _list_outer_loops(node: Base) -> Iterator[Base]:
-    """List the loops of a procedure's statements that no loop stands in."""
+    """List the loops of a routine's statements that no loop stands in."""
     execution = find_part(node, "Execution_Part")
     for item in walk(execution) if execution is not None else ():
         if kind_of(item) == LOOP and not any(
