@@ -438,6 +438,40 @@ end function
 """,
             "a call of weighted hands p another argument",
         ),
+        # A construct gives the array's name another meaning.
+        (
+            "  r = p%dist * f(p%xi, p%yj, p%zk)\n",
+            """\
+  associate (points => f)
+    r = p%dist * points(p%xi, p%yj, p%zk)
+  end associate
+""",
+            "walls::weighted gives points a meaning of its own in a construct",
+        ),
+        (
+            "  r = p%dist * f(p%xi, p%yj, p%zk)\n",
+            """\
+  block
+    real(8) :: points
+    points = p%dist
+    r = points * f(p%xi, p%yj, p%zk)
+  end block
+""",
+            "walls::weighted gives points a meaning of its own in a construct",
+        ),
+        # And so the dummy's.
+        (
+            "  r = p%dist * f(p%xi, p%yj, p%zk)\n",
+            """\
+  r = p%dist * f(p%xi, p%yj, p%zk)
+  block
+    real(8) :: p(1)
+    p(1) = r
+    r = 2 * p(1)
+  end block
+""",
+            "walls::weighted gives p a meaning of its own in a construct",
+        ),
         # The name of the routine goes on over lines.
         (
             "    w(i) = weighted(points(i), u)\n",

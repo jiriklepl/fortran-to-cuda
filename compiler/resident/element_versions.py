@@ -42,7 +42,9 @@ the one the call names:
   attribute;
 - the routine names it in its statements only, never as a keyword, and has no
   routines written inside it;
-- the array is a variable of a module that the routine sees, by any name.
+- the array is a variable of a module that the routine sees, by any name;
+- no construct of the routine gives the array's name, or the dummy's, a
+  meaning of its own.
 """
 
 from __future__ import annotations
@@ -80,6 +82,7 @@ from compiler.resident.procedures import (
     map_actual_arguments,
     normalize,
     read_called_name,
+    read_declarations,
     read_heading,
     read_line_span,
     read_routine_name,
@@ -499,6 +502,15 @@ def write_element_version(
                 f"{callee.qualified} names the dummy as a keyword, or assigns it"
             )
 
+        bound = _find_construct_name(
+            execution, body, [*arrays, *arrays.values()]
+        )
+        if bound is not None:
+            raise Unchanged(
+                f"{callee.qualified} gives {bound} a meaning of its own in a "
+                "construct"
+            )
+
         rest = [
             *lines[covered : start - 1],
             *rename_in_lines(
@@ -509,6 +521,37 @@ def write_element_version(
         ]
 
     return rename_in_copy([*output, *rest], header, original, name)
+
+
+def _find_construct_name(
+    execution: Base, lines: Sequence[str], names: Iterable[str]
+) -> str | None:
+    """
+    Find one of ``names`` that a construct in a routine's statements gives a
+    meaning of its own: a BLOCK that declares it, or an association such as
+    ``associate (points => f)``.
+
+    ``lines`` are the lines of the statements.
+    Returns None where no construct does.
+    """
+    declared = {
+        name
+        for node in walk(execution)
+        if kind_of(node) == "Block_Construct"
+        for name in read_declarations(node)
+    }
+    return next(
+        (
+            name
+            for name in names
+            if name in declared
+            or any(
+                compile_name_pattern(name, r"\s*=>").search(read_code(line))
+                for line in lines
+            )
+        ),
+        None,
+    )
 
 
 def _write_calls_of_version(
