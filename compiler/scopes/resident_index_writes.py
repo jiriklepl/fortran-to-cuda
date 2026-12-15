@@ -402,30 +402,29 @@ def refuse_stale_read_checks(
     ]
     for region in regions:
         requirements = region["injective"]
-
-        # The arrays and fields that the entry binds.
-        bound = {
-            dummy["resource"] for dummy in region["parameters"] if dummy["rank"]
-        }
-
         with_reads = {
             requirement["resource"]
             for requirement in requirements
             if requirement.get("read_only")
         }
 
+        # The arrays and fields that the entry binds, and those of them that an
+        # entry may write.
+        bound = {
+            dummy["resource"] for dummy in region["parameters"] if dummy["rank"]
+        }
+        overwritten: set[str] = set()
+        for resource in bound:
+            storage = _read_storage(resource, region["resources"])
+            if any(_may_share_storage(storage, other) for other in written):
+                overwritten.add(resource)
+
         refused = {
             requirement["resource"]
             for requirement in requirements
             if requirement["resource"] in with_reads
             and any(
-                resource not in bound
-                or any(
-                    _may_share_storage(
-                        _read_storage(resource, region["resources"]), other
-                    )
-                    for other in written
-                )
+                resource not in bound or resource in overwritten
                 for resource in requirement["index_resources"]
             )
         }
