@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Mapping, Sequence
 from itertools import chain
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 from fparser.two.Fortran2003 import Assignment_Stmt, Name, Part_Ref
 from fparser.two.utils import Base, walk
@@ -49,6 +49,20 @@ class _Accesses(TypedDict):
 
     # Every reference to the array.
     references: list[Base]
+
+
+class _IndexedTuple(NamedTuple):
+    """A subscript tuple of an array, and the index values it reads."""
+
+    # The text of the tuple in lower case, as ``_Accesses.tuples`` keys it.
+    text: str
+
+    # The first reference with the tuple.
+    reference: Base
+
+    # What the subscripts read index values from: the name of each array or
+    # field, by its root.
+    indexed: dict[str, str]
 
 
 def list_indirect_writes(
@@ -145,8 +159,8 @@ def list_indirect_writes(
                 continue
 
             uses_computed = False
-            by_tuple: list[tuple[str, Base, dict[str, str]]] = []
-            for key, reference in item["tuples"].items():
+            by_tuple: list[_IndexedTuple] = []
+            for text, reference in item["tuples"].items():
                 subscripts = list_children(reference.items[1])
                 indexed: dict[str, str] = {}
                 named = {
@@ -192,10 +206,10 @@ def list_indirect_writes(
                         ):
                             indexed[index.root] = index.name
 
-                by_tuple.append((key, reference, indexed))
+                by_tuple.append(_IndexedTuple(text, reference, indexed))
 
             if (
-                not any(indexed for _, _, indexed in by_tuple)
+                not any(entry.indexed for entry in by_tuple)
                 and not uses_computed
             ):
                 # Subscripts of loop variables only: the ordinary dependence
@@ -204,7 +218,7 @@ def list_indirect_writes(
 
             if (
                 uses_computed
-                or not all(indexed for _, _, indexed in by_tuple)
+                or not all(entry.indexed for entry in by_tuple)
                 or promised
                 and set(item["tuples"]) != item["written"]
             ):
@@ -214,7 +228,7 @@ def list_indirect_writes(
             where, fields = _write_where_condition(
                 analysis, routine, item["references"], loop
             )
-            for key, reference, indexed in by_tuple:
+            for text, reference, indexed in by_tuple:
                 enclosing = [
                     read_do_statement(node)
                     for node in chain((reference,), walk_ancestors(reference))
@@ -255,7 +269,7 @@ def list_indirect_writes(
                         if name.lower() not in forwarded
                     ],
                     **({"where": where} if where else {}),
-                    **({"read": True} if key not in item["written"] else {}),
+                    **({"read": True} if text not in item["written"] else {}),
                 }
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
