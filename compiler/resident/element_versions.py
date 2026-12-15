@@ -46,21 +46,24 @@ the one the call names:
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
-from typing import NamedTuple
+from collections.abc import Callable, Iterable, Sequence
+from typing import NamedTuple, NotRequired, TypedDict
 
-from fparser.two.utils import Base
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
+    find_statement_of,
     kind_of,
     list_actual_arguments,
     list_children,
+    read_designator,
     read_keyword_argument,
     read_reference_name,
 )
 from compiler.resident.editing import (
     Code,
+    Edit,
     compile_name_pattern,
     find_closing_parenthesis,
     find_top_level_parts,
@@ -112,6 +115,203 @@ class HandedElement(NamedTuple):
     written: str
 
 
+class ElementVersionRecord(TypedDict):
+    """
+    A call that hands elements of arrays of derived type: the ``version`` it
+    calls now, or the ``reason`` it stays.
+    """
+
+    caller: str
+    callee: str
+    line: int
+
+    # The array whose element each dummy argument takes: ``{"p": "points"}``.
+    handed: dict[str, str]
+
+    reason: NotRequired[str]
+    version: NotRequired[str]
+
+
+def version_element_calls(
+    scope: Procedure,
+    lines: Sequence[str],
+    find: Callable[[str], Procedure | None],
+    read_names: Callable[[Procedure], Names],
+    ensure: Callable[[Procedure, Sequence[HandedElement]], str],
+    records: list[ElementVersionRecord],
+) -> dict[int, Edit]:
+    """
+    Make the calls of a routine that hand elements of arrays of derived type
+    call the versions that take their indices.
+
+    ``lines`` are the lines of the routine's source, ``find`` finds a routine
+    by the lower-case name a call calls it by, ``read_names`` reads the names
+    of a routine, and ``ensure`` finds or makes the version of a routine for
+    elements.
+    Returns the edits of the statements, by the ``id`` of each statement.
+    Each call gets a record in ``records``.
+    """
+    edits: dict[int, Edit] = {}
+    for statement, calls in _list_handing(
+        scope, find, read_names, records
+    ).values():
+        edit = _version_handing(
+            statement,
+            calls.values(),
+            lines,
+            scope,
+            read_names(scope),
+            ensure,
+            records,
+        )
+        if edit is not None:
+            edits[id(statement)] = edit
+    return edits
+
+
+# The nodes that call a routine: a CALL statement, and the references that may
+# be function references.
+_CALLING = frozenset(
+    {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"}
+)
+
+
+class _Handing(NamedTuple):
+    """The calls of one routine in one statement that hand it elements."""
+
+    # The name the statement calls the routine by, as written.
+    written: str
+
+    callee: Procedure
+    handed: list[HandedElement]
+
+
+class _HandingStatement(NamedTuple):
+    """A statement whose calls hand elements."""
+
+    statement: Base
+
+    # The calls, by the lower-case name the statement calls each routine by.
+    calls: dict[str, _Handing]
+
+
+def _list_handing(
+    scope: Procedure,
+    find: Callable[[str], Procedure | None],
+    read_names: Callable[[Procedure], Names],
+    records: list[ElementVersionRecord],
+) -> dict[int, _HandingStatement]:
+    """
+    List the statements of a routine whose calls hand elements of arrays of
+    derived type to the routines that ``find`` finds by name, by their ``id``.
+
+    ``read_names`` reads the names of a routine.
+    A call that hands an element to a dummy that no version can take, and a
+    statement whose calls of one routine hand different elements, get a record
+    with the reason in ``records`` (see the module's description).
+    """
+    execution = find_part(scope.node, "Execution_Part")
+    found: dict[int, _HandingStatement] = {}
+    for call in walk(execution) if execution is not None else ():
+        if kind_of(call) not in _CALLING or kind_of(
+            read_designator(call)
+        ) not in {"Name", "Type_Name"}:
+            continue
+
+        written = str(read_designator(call))
+        callee = find(written.lower())
+        if callee is None:
+            continue
+
+        statement = find_statement_of(call)
+        first, _last = read_line_span(statement)
+        record: ElementVersionRecord = {
+            "caller": scope.qualified,
+            "callee": callee.qualified,
+            "line": first,
+            "handed": {},
+        }
+        try:
+            handed = _list_handed_elements(
+                call, callee, read_names(scope), read_names(callee)
+            )
+        except Unchanged as error:
+            records.append({**record, "reason": str(error)})
+            continue
+        if not handed:
+            continue
+
+        calls = found.setdefault(
+            id(statement), _HandingStatement(statement, {})
+        ).calls
+        before = calls.setdefault(
+            written.lower(), _Handing(written, callee, handed)
+        )
+        if before.handed != handed:
+            records.append(
+                {
+                    **record,
+                    "handed": {item.dummy: item.written for item in handed},
+                    "reason": "one statement hands it different elements",
+                }
+            )
+            calls[written.lower()] = _Handing(written, callee, [])
+    return found
+
+
+def _version_handing(
+    statement: Base,
+    calls: Iterable[_Handing],
+    lines: Sequence[str],
+    caller: Procedure,
+    names: Names,
+    ensure: Callable[[Procedure, Sequence[HandedElement]], str],
+    records: list[ElementVersionRecord],
+) -> Edit | None:
+    """
+    Write the lines of a statement with its calls that hand elements calling
+    the versions that take their indices.
+
+    ``caller`` is the routine that holds the statement, and ``names`` its names.
+    ``ensure`` finds or makes the version of a routine for its elements.
+    Each call gets a record in ``records``.
+    Returns None where the lines stay as they are.
+    """
+    first, last = read_line_span(statement)
+    changed = list(lines[first - 1 : last])
+    for written, callee, handed in calls:
+        record: ElementVersionRecord = {
+            "caller": caller.qualified,
+            "callee": callee.qualified,
+            "line": first,
+            "handed": {item.dummy: item.written for item in handed},
+        }
+        if not handed:
+            continue
+
+        dummies = list_dummy_names(callee.node)
+        try:
+            # The calls are written once before the version is made: a call
+            # that cannot be written leaves no version behind.
+            _write_calls_of_version(
+                changed, written, dummies, written, handed, names
+            )
+            version = ensure(callee, handed)
+        except Unchanged as error:
+            records.append({**record, "reason": str(error)})
+            continue
+
+        changed = _write_calls_of_version(
+            changed, written, dummies, version, handed, names
+        )
+        records.append({**record, "version": version})
+    return (
+        Edit(first, last, changed)
+        if changed != lines[first - 1 : last]
+        else None
+    )
+
+
 class _ElementArray(NamedTuple):
     """An array of derived type that an actual argument is one element of."""
 
@@ -121,7 +321,7 @@ class _ElementArray(NamedTuple):
     declared: Declaration
 
 
-def list_handed_elements(
+def _list_handed_elements(
     call: Base, callee: Procedure, caller: Names, called: Names
 ) -> list[HandedElement]:
     """
@@ -342,7 +542,7 @@ def write_element_version(
     return output
 
 
-def write_calls_of_version(
+def _write_calls_of_version(
     lines: Sequence[str],
     callee: str,
     dummies: Sequence[str],
