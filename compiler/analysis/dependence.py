@@ -1788,11 +1788,11 @@ def _collect_certified_tuples(
     the same tuple in the same iteration, and a read meets a write of its own
     iteration only, whatever the index values are.
 
-    The check covers the tuples of the region's own statements, as the source
-    writes them: a tuple that only the statements of an inlined helper access is
-    not covered.
-    Nor are the tuples that are only read where the caller checks no read: a
-    region may join a nest that writes the array to one that only reads it.
+    The check covers the region's own statements, as the source writes them: an
+    array that the statements of an inlined helper access is not certified.
+    Nor is one that the region also only reads through a tuple, unless the
+    caller checks its reads too: a region may join a nest that writes the array
+    to one that only reads it.
 
     ``injective`` are the names of the arrays that the caller checks, in lower
     case, and ``checked_reads`` those of them whose reads it checks too.
@@ -1808,7 +1808,8 @@ def _collect_certified_tuples(
             symbol.name.lower() in injective
             and coordinates
             and all(
-                any(value is None for value in access.values)
+                not events[access.event].origin.location.call_stack
+                and any(value is None for value in access.values)
                 and any(
                     isinstance(node, ArrayAccess)
                     for expression in access.subscripts
@@ -1829,15 +1830,8 @@ def _collect_certified_tuples(
                 if access.kind == "write"
             }
             read_only = frozenset(tuples) - written
-            own = {
-                access.subscripts
-                for access in symbol_accesses
-                if not events[access.event].origin.location.call_stack
-            }
-            if (
-                written
-                and (not read_only or symbol.name.lower() in checked_reads)
-                and own.issuperset(tuples)
+            if written and (
+                not read_only or symbol.name.lower() in checked_reads
             ):
                 certified[symbol] = _CertifiedTuples(tuples, read_only)
     return certified
