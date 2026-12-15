@@ -118,7 +118,7 @@ end module
 """
 
 
-def test_a_bound_names_a_constant_only_where_the_procedure_sees_one():
+def test_a_bound_names_a_constant_only_where_the_routine_sees_one():
     source = SIZES + write_columns()
     text, records = keep_automatic_arrays(
         source, ["columns::diffuse"], collect_integer_constants([source])
