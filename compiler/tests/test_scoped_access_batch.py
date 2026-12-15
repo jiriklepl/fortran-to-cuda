@@ -198,6 +198,38 @@ def test_entry_downloads_all_resources_before_one_host_wait(acquisition):
 
 
 @pytest.mark.native
+def test_a_batch_that_fails_waits_for_the_downloads_it_queued(
+    acquisition, monkeypatch
+):
+    scope = Scope(acquisition)
+    arrays = [register(scope, identity) for identity in (1, 2)]
+    for _, handle in arrays:
+        pointer = scope.gpu_begin(handle, make_access(flags=3))
+        pointer[0] += 100
+        scope.gpu_end(handle)
+
+    # The second download cannot be planned: the first writes into the host's
+    # memory still, and a later host access must not overtake it.
+    before = scope.stats()
+    monkeypatch.setenv(
+        "FORT_SCOPE_TEST_FAIL_COPY_AFTER",
+        str(before.uploads + before.downloads + 1),
+    )
+    bindings = pack(*[(handle, make_access(flags=1)) for _, handle in arrays])
+    assert begin(scope, bindings) == 4
+    after = scope.stats()
+    assert after.downloads - before.downloads == 1
+    assert after.waits - before.waits == 1
+
+    # The context goes on, and the values come back.
+    monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER")
+    handles = (TOKEN * 2)(*(handle.value for _, handle in arrays))
+    scope.check(acquisition.entry_read(scope.handle, handles, 2))
+    assert [values[0] for values, _ in arrays] == [110, 120]
+    scope.close()
+
+
+@pytest.mark.native
 @pytest.mark.parametrize("device", [False, True])
 @pytest.mark.parametrize(
     "failure", ["stale", "effects", "undefined", "duplicate"]

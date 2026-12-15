@@ -560,6 +560,11 @@ void statistics_trace(const Context &c) noexcept {
             {"dirty_download_bytes",r.dirty_download_bytes}, {"pressure_flushes",r.pressure_flushes}});
 }
 void copy(Context &c, Buffer &b, const Box &box, bool upload) {
+#ifdef FORT_SCOPE_TEST_FAULTS
+    // A copy that cannot be planned, once as many copies as the variable says are made.
+    if (const char *after = std::getenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER"))
+        if (c.stats.uploads + c.stats.downloads >= std::strtoull(after, nullptr, 10)) throw std::bad_alloc();
+#endif
     const fort_physical::CopyPlan plan(b.element_bytes, b.extents, box.lo, box.hi);
     require(plan.valid, FORT_SCOPE_ARGUMENT, "invalid physical transfer layout");
     if (!plan.bytes) return;
@@ -786,9 +791,18 @@ AccessPreparation prepare_access(Buffer &b, const fort_scope_access *access, boo
 void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepared,
                                bool device, void **devices) {
     const size_t count=prepared.size();
-    for (auto &item : prepared)
-        for (const auto &parts : item.copies) copy_region(c, *item.resource, parts, device);
-    seal_uploads(c);
+    const auto downloads=c.stats.download_bytes;
+    try {
+        for (auto &item : prepared)
+            for (const auto &parts : item.copies) copy_region(c, *item.resource, parts, device);
+        seal_uploads(c);
+    } catch (...) {
+        // The downloads queued so far write into memory that the caller lends, and no completion follows them:
+        // they finish before the failure is reported, as in eviction, so that no later host access overtakes
+        // them. A wait that fails reports an execution failure instead, after which nothing replays.
+        if (c.stats.download_bytes!=downloads) wait(c);
+        throw;
+    }
     if (!device && count) {
         const bool downloads = std::any_of(prepared.begin(),prepared.end(),[](const auto &item) {
             return !item.copies.empty();
