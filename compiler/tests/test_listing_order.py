@@ -9,14 +9,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 # The calls that list a directory, in the order its file system keeps.
-_LISTINGS = {"glob", "rglob", "iterdir", "listdir", "scandir"}
+_LISTING_CALLS = {"glob", "rglob", "iterdir", "listdir", "scandir"}
 
 # The calls that keep the order of what they are given.
-_KEEPING_ORDER = {"list", "tuple", "iter"}
+_ORDER_KEEPING_CALLS = {"list", "tuple", "iter"}
 
 
-def _name_called(call: ast.Call) -> str | None:
-    """Name the function that a call calls: `glob` for `path.glob("*.f90")`."""
+def _read_called_name(call: ast.Call) -> str | None:
+    """
+    Read the name of the function that a call calls: `glob` for
+    `path.glob("*.f90")`.
+    """
     function = call.func
     if isinstance(function, ast.Attribute):
         return function.attr
@@ -36,9 +39,9 @@ def _lists_a_directory(node: ast.expr) -> bool:
     `(p.name for p in path.iterdir())`.
     """
     if isinstance(node, ast.Call):
-        name = _name_called(node)
-        return name in _LISTINGS or (
-            name in _KEEPING_ORDER
+        name = _read_called_name(node)
+        return name in _LISTING_CALLS or (
+            name in _ORDER_KEEPING_CALLS
             and len(node.args) == 1
             and _lists_a_directory(node.args[0])
         )
@@ -59,7 +62,7 @@ def _takes_the_first_listed(node: ast.expr) -> bool:
 
     Such as `next(path.glob("*.f90"))` or `os.listdir(path)[0]`.
     """
-    if isinstance(node, ast.Call) and _name_called(node) == "next":
+    if isinstance(node, ast.Call) and _read_called_name(node) == "next":
         return bool(node.args) and _lists_a_directory(node.args[0])
 
     return (
