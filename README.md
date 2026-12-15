@@ -28,8 +28,7 @@ git push --no-verify
 ```
 The pre-push hook tests the files in your working folder, and warns you when they may differ from the commits you push.
 (e.g. when pushing to branch b1 while on branch b2)
-GitHub runs both hooks again for every pull request and every push to `main` (`.github/workflows/hooks.yml`), with the
-versions of Python, pip, the actions and the packages pinned, on a runner without CUDA and with GCC 14.
+GitHub runs both hooks again for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
 
 To invoke the linter and formatter manually use
 ```bash
