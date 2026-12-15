@@ -109,11 +109,11 @@ def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
     # written inside it count and fill right before.
     text = (tmp_path / "prepared/sources/walls.f90").read_text()
     assert (
-        "      s = s + fort_gath1_1_coef(fort_gath1_1_start(i) + (j)) * "
-        "u(fort_gath1_1_xi(fort_gath1_1_start(i) + (j)))\n"
+        "      s = s + fort_gath1_1_coef(fort_gath1_start1(i) + (j)) * "
+        "u(fort_gath1_1_xi(fort_gath1_start1(i) + (j)))\n"
     ) in text
-    assert text.index("call fort_gath1_count(fort_gath1_1_n)") < text.index(
-        "allocate(fort_gath1_1_coef(max(fort_gath1_1_n, 1)))"
+    assert text.index("call fort_gath1_count(fort_gath1_n1)") < text.index(
+        "allocate(fort_gath1_1_coef(max(fort_gath1_n1, 1)))"
     )
     assert text.index("call fort_gath1()") < text.index(
         "do i = 1, size(points)"
@@ -500,11 +500,17 @@ def test_an_array_of_assumed_size_is_left_alone():
 
 
 def test_a_gathering_nest_computes_what_the_original_did(tmp_path):
-    # The array has the name of a variable that the routines which gather could
-    # declare, and a field is DOUBLE PRECISION.
-    original = WALLS.replace("points", "e").replace(
-        "real(8) :: coef", "double precision :: coef"
-    )
+    # The table has the name of a variable that the routines which gather could
+    # declare, the fields have the names of the variables that say where each
+    # list stands in the copies, and one field is DOUBLE PRECISION.
+    names = {"points": "e", "xi": "n", "coef": "start"}
+    original, program = WALLS, INTERPOLATING
+    for old, new in names.items():
+        original, program = (
+            original.replace(old, new),
+            program.replace(old, new),
+        )
+    original = original.replace("real(8) :: start", "double precision :: start")
     gathered, records = gather_lists(original, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["e%ip"]]
 
@@ -513,9 +519,7 @@ def test_a_gathering_nest_computes_what_the_original_did(tmp_path):
     for name, text in (("original", original), ("gathered", gathered)):
         (tmp_path / name).mkdir()
         (tmp_path / name / "walls.f90").write_text(text)
-        (tmp_path / name / "interpolating.f90").write_text(
-            INTERPOLATING.replace("points", "e")
-        )
+        (tmp_path / name / "interpolating.f90").write_text(program)
         subprocess.run(
             [
                 fortran,

@@ -27,16 +27,16 @@ Another routine copies each field that the nest reads into an array of its
 own, the lists of all the elements one after the other, and where each
 element's list starts, less its lower bound, into one more array:
 
-    call fort_gath1_count(fort_gath1_1_n)
+    call fort_gath1_count(fort_gath1_n1)
     if (allocated(points)) then
-      ...  ! fort_gath1_1_start, fort_gath1_1_coef and fort_gath1_1_xi
+      ...  ! fort_gath1_start1, fort_gath1_1_coef and fort_gath1_1_xi
     end if
     call fort_gath1()
     do i = 1, size(points)
       s = 0
       do j = 1, points(i)%n
-        s = s + fort_gath1_1_coef(fort_gath1_1_start(i) + (j)) * &
-            u(fort_gath1_1_xi(fort_gath1_1_start(i) + (j)))
+        s = s + fort_gath1_1_coef(fort_gath1_start1(i) + (j)) * &
+            u(fort_gath1_1_xi(fort_gath1_start1(i) + (j)))
       end do
       w(i) = s
     end do
@@ -203,11 +203,11 @@ class _Copies(NamedTuple):
     """
 
     # The variable that holds how many elements the lists have together:
-    # ``fort_gath1_1_n``.
+    # ``fort_gath1_n1``.
     total: str
 
     # The array that holds where the list of each element of the table starts
-    # in the copies, less the list's lower bound: ``fort_gath1_1_start``.
+    # in the copies, less the list's lower bound: ``fort_gath1_start1``.
     start: str
 
     # The copy of each field, by the field's name.
@@ -235,7 +235,7 @@ class _Gathering(NamedTuple):
     def totals(self) -> str:
         """
         The totals of the elements of all the lists, in the order in which the
-        routine that counts them takes them: ``fort_gath1_1_n, fort_gath1_2_n``.
+        routine that counts them takes them: ``fort_gath1_n1, fort_gath1_n2``.
         """
         return ", ".join(
             list_copies.total for list_copies in self.copies.values()
@@ -785,24 +785,28 @@ def _name_copies(routine: str, reads: Collection[_Read]) -> _Gathering:
     """
     Name the copies that the gathering routine ``routine`` makes.
 
-    For the first lists of ``fort_gath1``: ``fort_gath1_1_n`` for the count of
-    their elements, ``fort_gath1_1_start`` and, for the field ``coef``,
-    ``fort_gath1_1_coef``.
+    For the first lists of ``fort_gath1``: ``fort_gath1_n1`` for the count of
+    their elements, ``fort_gath1_start1`` and, for the field ``coef``,
+    ``fort_gath1_1_coef``, so that no field's copy has the name of a count or
+    a start.
     """
-    stems = {
-        lists: f"{routine}_{place}_"
+    places = {
+        lists: place
         for place, lists in enumerate(
             dict.fromkeys(read.lists for read in reads), 1
         )
     }
     copies = {
-        lists: _Copies(stem + "n", stem + "start", {})
-        for lists, stem in stems.items()
+        lists: _Copies(f"{routine}_n{place}", f"{routine}_start{place}", {})
+        for lists, place in places.items()
     }
     for read in reads:
         copies[read.lists].fields.setdefault(
             read.field,
-            _FieldCopy(stems[read.lists] + read.field, read.declaration.dtype),
+            _FieldCopy(
+                f"{routine}_{places[read.lists]}_{read.field}",
+                read.declaration.dtype,
+            ),
         )
     return _Gathering(routine, copies)
 
@@ -818,7 +822,7 @@ def _write_reads(
     list reading its copy.
 
     ``points(i)%ip(j)%coef`` becomes
-    ``fort_gath1_1_coef(fort_gath1_1_start(i) + (j))``.
+    ``fort_gath1_1_coef(fort_gath1_start1(i) + (j))``.
     Raises ``Unchanged`` where such a read does not stand on one line, or
     stands in a subscript of another.
     """
@@ -913,7 +917,7 @@ def _write_preparation(gathering: _Gathering) -> str:
 
     For the lists ``points%ip``:
 
-        call fort_gath1_count(fort_gath1_1_n)
+        call fort_gath1_count(fort_gath1_n1)
         if (allocated(points)) then
           ...
         end if
@@ -976,8 +980,8 @@ def _write_copy_declarations(gatherings: Iterable[_Gathering]) -> list[str]:
 
     For the lists ``points%ip`` and their field ``coef``:
 
-        integer :: fort_gath1_1_n
-        integer, allocatable, save :: fort_gath1_1_start(:)
+        integer :: fort_gath1_n1
+        integer, allocatable, save :: fort_gath1_start1(:)
         REAL(KIND = 8), allocatable, save :: fort_gath1_1_coef(:)
     """
     return [
@@ -1024,7 +1028,7 @@ def _write_counter(gathering: _Gathering) -> str:
     each table.
 
     For the lists ``points%ip``, with ``e`` and ``t`` short for ``fort_gath1_e``
-    and ``fort_gath1_1_n``:
+    and ``fort_gath1_n1``:
 
         subroutine fort_gath1_count(t)
           integer, intent(out) :: t
@@ -1078,13 +1082,13 @@ def _write_gatherer(gathering: _Gathering) -> str:
             n = 0
             do e = lbound(points, 1), ubound(points, 1)
               if (allocated(points(e)%ip)) then
-                fort_gath1_1_start(e) = n + 1 - lbound(points(e)%ip, 1)
+                fort_gath1_start1(e) = n + 1 - lbound(points(e)%ip, 1)
                 do k = lbound(points(e)%ip, 1), ubound(points(e)%ip, 1)
                   n = n + 1
                   fort_gath1_1_coef(n) = points(e)%ip(k)%coef
                 end do
               else
-                fort_gath1_1_start(e) = 0
+                fort_gath1_start1(e) = 0
               end if
             end do
           end if
