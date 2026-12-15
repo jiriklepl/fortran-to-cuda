@@ -230,8 +230,8 @@ def test_a_component_named_like_an_outer_associate_name_is_no_use_of_it():
     assert [record["names"] for record in records] == [["k"], ["m"]]
 
 
-# In each, a scope inside the construct gives a name anew, where the
-# construct's associate name written out would read it.
+# In each, a scope inside the construct gives anew the associate name, or a
+# name that its selector reads.
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
@@ -344,18 +344,6 @@ def test_a_component_named_like_an_outer_associate_name_is_no_use_of_it():
 """,
             "the selector of p reads m, which an inner scope hides",
         ),
-        # A DO CONCURRENT counts with an index of the associate name.
-        (
-            """    do j = 1, n
-      associate(p => points(j)%k)
-        do concurrent (p = 1:n)
-          flux(p) = 0
-        end do
-      end associate
-    end do
-""",
-            "an inner scope hides p",
-        ),
         # So does a FORALL statement.
         (
             """    do j = 1, n
@@ -376,6 +364,18 @@ def test_a_component_named_like_an_outer_associate_name_is_no_use_of_it():
 """,
             "the selector of p reads m, which an inner scope hides",
         ),
+        # A DO CONCURRENT counts with an index of the associate name.
+        (
+            """    do j = 1, n
+      associate(p => points(j)%k)
+        do concurrent (p = 1:n)
+          flux(p) = 0
+        end do
+      end associate
+    end do
+""",
+            "an inner scope hides p",
+        ),
     ],
 )
 def test_a_construct_whose_names_an_inner_scope_hides_stays(body, reason):
@@ -384,8 +384,8 @@ def test_a_construct_whose_names_an_inner_scope_hides_stays(body, reason):
     assert [record["reason"] for record in records] == [reason]
 
 
-# Each statement after a semicolon belongs to the body of the construct whose
-# ASSOCIATE or END ASSOCIATE statement it follows or comes before.
+# In each, a statement of a construct's body shares a line with the construct's
+# ASSOCIATE or END ASSOCIATE statement.
 @pytest.mark.parametrize(
     "body",
     [
