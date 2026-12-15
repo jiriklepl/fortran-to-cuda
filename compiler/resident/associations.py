@@ -37,9 +37,9 @@ every construct, in a loop or not (``write_out_association``, see
 In the body of an inner ASSOCIATE construct, its associate names hide the
 outer ones of the same name: such a name there stands for the inner
 construct's variable and stays. A construct stays as it is where an inner
-SELECT TYPE construct hides one of its associate names. It stays too where an
-inner scope hides a name that a selector reads, and uses that selector's
-associate name.
+SELECT TYPE or BLOCK construct hides one of its associate names. It stays too
+where an inner scope hides a name that a selector reads, and uses that
+selector's associate name.
 """
 
 from __future__ import annotations
@@ -444,26 +444,32 @@ class _InnerScope(NamedTuple):
     names of the routine and of the construct there.
     """
 
-    # An ASSOCIATE or SELECT TYPE construct.
+    # An ASSOCIATE, SELECT TYPE or BLOCK construct.
     node: Base
 
     # The names it gives, in lower case.
     names: set[str]
 
-    # Where they hide the outer ones: the body of ``node``.
+    # Where they hide the outer ones: the body of an ASSOCIATE or SELECT TYPE
+    # construct, all of a BLOCK construct.
     region: Sequence[Base]
 
 
 def _list_inner_scopes(construct: Base) -> Iterator[_InnerScope]:
     """
     List the scopes inside a construct's body that give names anew: the
-    ASSOCIATE and SELECT TYPE constructs, which give associate names.
+    ASSOCIATE and SELECT TYPE constructs, which give associate names, and the
+    BLOCK constructs, which declare names of their own.
     """
     for node in walk(_list_body(construct)):
-        if kind_of(node) in _OPENINGS:
+        kind = kind_of(node)
+        if kind in _OPENINGS:
             yield _InnerScope(
                 node, set(_list_associate_names(node)), _list_body(node)
             )
+        elif kind == "Block_Construct":
+            named = _read_named(node)
+            yield _InnerScope(node, named.arrays | named.others, [node])
 
 
 def _is_variable(selector: Base) -> bool:

@@ -248,6 +248,33 @@ def test_a_construct_whose_selector_reads_a_name_an_inner_one_hides_stays():
 """,
             "the construct changes here, which a selector's subscripts read",
         ),
+        # A BLOCK construct declares a variable of the associate name.
+        (
+            """    do j = 1, n
+      associate(p => a(j))
+        block
+          real(8) :: p
+          p = 3
+          flux(j) = a(1) + p
+        end block
+      end associate
+    end do
+""",
+            "an inner scope hides p",
+        ),
+        # A BLOCK construct declares a constant of a name the selector reads.
+        (
+            """    do j = 1, n
+      associate(p => a(m))
+        block
+          integer, parameter :: m = 3
+          flux(j) = p + m
+        end block
+      end associate
+    end do
+""",
+            "the selector of p reads m, which an inner scope hides",
+        ),
     ],
 )
 def test_a_construct_whose_names_an_inner_scope_hides_stays(body, reason):
