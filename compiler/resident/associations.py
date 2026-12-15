@@ -34,10 +34,11 @@ begins. The routines that the selected ones call get the same rewrite of
 every construct, in a loop or not (``write_out_association``, see
 ``compiler.resident.helpers``).
 
-In the body of an inner construct with the same associate name, the name
-stands for the inner construct's variable and stays. A construct stays as it
-is where an inner construct hides a name that a selector reads, and the body
-of the inner construct uses that selector's associate name.
+In the body of an inner construct, its associate names hide the outer ones of
+the same name: such a name there stands for the inner construct's variable
+and stays. A construct stays as it is where an inner construct hides a name
+that a selector reads, and the body of the inner construct uses that
+selector's associate name.
 """
 
 from __future__ import annotations
@@ -371,7 +372,6 @@ def _find_reason_to_keep(construct: Base, scopes: _Scopes) -> str | None:
 
     # What a statement changes through an associate name, it changes in the
     # variable the selector starts from.
-    # An associate name of an inner construct stands for that one's variable.
     selected_bases = {
         str(name).lower(): _read_base(selector)
         for name, selector in _list_associations(construct)
@@ -405,9 +405,9 @@ def _find_reason_to_keep(construct: Base, scopes: _Scopes) -> str | None:
                 f"the construct gives {', '.join(sorted(moved))} other storage"
             )
 
-    # Written in the body of an inner construct, a selector would read what
-    # the inner associate names stand for.
-    # A name that the inner construct has too is the inner one's there.
+    # Written in the body of an inner construct, a selector would read the
+    # names that the inner construct hides.
+    # A use of an associate name that it hides is a use of the inner one.
     for inner in walk(_list_body(construct), Associate_Construct):
         hiding = set(_list_associate_names(inner))
         used = {str(item).lower() for item in walk(_list_body(inner), Name)}
@@ -930,8 +930,7 @@ def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
     its selector.
 
     The lines of the ASSOCIATE and the END ASSOCIATE statement are left out.
-    In the body of an inner construct, the inner associate names stand for
-    the inner variables and stay, while the inner selectors are written out:
+    The selectors of an inner construct are written out too:
 
         associate(p => points(j))
           associate(p => p%x(m))
@@ -1009,8 +1008,8 @@ def _read_body_span(construct: Base) -> tuple[int, int]:
 
 def _list_body(construct: Base) -> list[Base]:
     """
-    List the statements and constructs of a construct's body: those between
-    its ASSOCIATE and its END ASSOCIATE statement.
+    List the statements, constructs and comments of a construct's body: those
+    between its ASSOCIATE and its END ASSOCIATE statement.
     """
     return construct.content[
         find_index_of(construct.content, _read_opening(construct)) + 1 : -1

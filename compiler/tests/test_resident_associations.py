@@ -81,7 +81,7 @@ def test_an_inner_construct_is_written_out_with_the_names_of_the_outer_one():
     ]
 
 
-def test_a_name_an_inner_construct_binds_again_stands_for_its_variable_there():
+def test_a_name_that_an_inner_construct_hides_stands_for_the_inner_variable():
     text, _records = write_out_associations("""    do j = 1, n
       associate(p => a(j))
         associate(p => flux(j))
