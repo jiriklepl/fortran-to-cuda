@@ -133,8 +133,8 @@ def build_program(tmp_path, module_text, program_text, routine):
     """
     Build the program, with ``routine`` selected, and its native twin.
 
-    Returns the paths of the binaries by name: the program's own name, and that
-    name with ``-native``.
+    Returns the paths of the binaries by name: ``program`` and
+    ``program-native``.
     """
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, program = tmp_path / "module.f90", tmp_path / "program.f90"

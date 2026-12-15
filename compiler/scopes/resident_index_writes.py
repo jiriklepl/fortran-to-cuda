@@ -113,7 +113,8 @@ def list_indirect_writes(
     each changes the array of its own ``component``, the requirement says so
     (``where``): only the iterations that reach a reference have to address
     different elements, and the caller checks those.
-    The requirement of a read has the conditions of its own references.
+    The requirement of a read has the conditions of its own references: in the
+    iterations that do not reach it, its index values may name no element.
     """
     found: dict[str, list[IndexRequirement]] = {}
     refused: set[str] = set()
@@ -260,8 +261,6 @@ def list_indirect_writes(
             for text, references, indexed in by_tuple:
                 reach, reach_fields = where, fields
                 if text not in item["written"]:
-                    # A read is checked only where the nest reaches it: in the
-                    # other iterations its index values may name no element.
                     reach, reach_fields = _write_where_condition(
                         analysis, routine, references, loop
                     )
@@ -290,10 +289,9 @@ def list_indirect_writes(
                     analysis, routine, read, enclosing
                 )
 
-                # The check reads the scalars as they were before the nest.
-                # The nest may set them only by the assignment of a forwarded
-                # scalar, which the check writes out in the subscripts but not
-                # in the DO statements.
+                # The nest may set the scalars only by the assignment of a
+                # forwarded scalar, which the check writes out in the
+                # subscripts but not in the DO statements.
                 bounds = _list_integer_scalars(
                     analysis, routine, enclosing, enclosing
                 )
