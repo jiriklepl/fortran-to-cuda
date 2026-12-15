@@ -203,8 +203,36 @@ class _Copies(NamedTuple):
 class _Gathering(NamedTuple):
     """A routine that gathers lists, and the copies it gathers them into."""
 
+    # The name of the routine, ``fort_gath1``, which the names of the copies and
+    # of the variables of the routines that count and gather begin with.
     routine: str
+
     copies: dict[_Lists, _Copies]
+
+    @property
+    def element(self) -> str:
+        """
+        The variable of the loops of the routines that count and gather, which
+        goes through the elements of a table: ``fort_gath1_e``.
+        """
+        return f"{self.routine}_e"
+
+    @property
+    def totals(self) -> str:
+        """
+        The totals of the elements of all the lists, in the order in which the
+        routine that counts them takes them: ``fort_gath1_1_n, fort_gath1_2_n``.
+        """
+        return ", ".join(
+            list_copies.total for list_copies in self.copies.values()
+        )
+
+    def write_list(self, lists: _Lists) -> str:
+        """
+        Write the list of the element that the loops of the routines that count
+        and gather are at: ``points(fort_gath1_e)%ip``.
+        """
+        return f"{lists.table}({self.element})%{lists.component}"
 
 
 class _Reference(NamedTuple):
@@ -322,13 +350,13 @@ def gather_lists(
                 continue
 
             numbers.take()
-            margin = read_indent(lines[first - 1])
+            preparation = indent(
+                _write_preparation(gathering), read_indent(lines[first - 1])
+            )
             rewrite.edits += [
                 Edit.insert_before(
                     _find_directives_start(lines, first),
-                    indent(_write_preparation(gathering), margin).splitlines(
-                        keepends=True
-                    ),
+                    [line + "\n" for line in preparation.splitlines()],
                 ),
                 Edit(first, last, rewritten),
             ]
@@ -865,16 +893,17 @@ def _write_preparation(gathering: _Gathering) -> str:
         end if
         call fort_gath1()
     """
-    routine, copies = gathering
-    totals = ", ".join(list_copies.total for list_copies in copies.values())
-    allocations = "".join(
+    allocations = "\n".join(
         _guard(lists, _write_allocations(lists, list_copies))
-        for lists, list_copies in copies.items()
+        for lists, list_copies in gathering.copies.items()
     )
-    return (
-        f"call {routine}_count({totals})\n"
-        + allocations
-        + f"call {routine}()\n"
+    return dedent("""\
+        call {routine}_count({totals})
+        {allocations}
+        call {routine}()""").format(
+        routine=gathering.routine,
+        totals=gathering.totals,
+        allocations=allocations,
     )
 
 
@@ -896,7 +925,7 @@ def _write_allocations(lists: _Lists, list_copies: _Copies) -> str:
             stale=f"size({field_copy.copy}) /= max({total}, 1)",
             shape=f"max({total}, 1)",
         )
-    return "".join(line + "\n" for line in lines)
+    return "\n".join(lines)
 
 
 def _guard(lists: _Lists, block: str) -> str:
@@ -907,7 +936,10 @@ def _guard(lists: _Lists, block: str) -> str:
     if not lists.allocatable:
         return block
 
-    return f"if (allocated({lists.table})) then\n{indent(block, '  ')}end if\n"
+    return dedent("""\
+        if (allocated({table})) then
+        {block}
+        end if""").format(table=lists.table, block=indent(block, "  "))
 
 
 def _write_copy_declarations(gatherings: Iterable[_Gathering]) -> list[str]:
@@ -945,13 +977,19 @@ def _write_gatherers(
     selected routine, before its END statement.
     """
     _first, last = read_line_span(scope.node)
-    routines = "".join(
-        _write_counter(gathering) + _write_gatherer(gathering)
+    routines = [
+        routine
         for gathering in gatherings
-    )
+        for routine in (_write_counter(gathering), _write_gatherer(gathering))
+    ]
+
+    # They are the first routines that the selected routine holds.
     if find_part(scope.node, "Internal_Subprogram_Part") is None:
-        routines = "contains\n" + routines
-    return Edit.insert_before(last, routines.splitlines(keepends=True))
+        routines.insert(0, "contains")
+    return Edit.insert_before(
+        last,
+        [line + "\n" for routine in routines for line in routine.splitlines()],
+    )
 
 
 def _write_counter(gathering: _Gathering) -> str:
@@ -973,28 +1011,30 @@ def _write_counter(gathering: _Gathering) -> str:
           end if
         end subroutine fort_gath1_count
     """
-    routine, copies = gathering
-    totals = ", ".join(list_copies.total for list_copies in copies.values())
-    element = f"{routine}_e"
-    body = ""
-    for lists, list_copies in copies.items():
-        each = f"{lists.table}({element})%{lists.component}"
-        body += f"{list_copies.total} = 0\n" + _guard(
-            lists,
-            dedent(f"""\
-                do {element} = lbound({lists.table}, 1), ubound({lists.table}, 1)
-                  if (allocated({each})) {list_copies.total} = {list_copies.total} + size({each})
-                end do
-                """),
+    counts: list[str] = []
+    for lists, list_copies in gathering.copies.items():
+        each, total = gathering.write_list(lists), list_copies.total
+        counting = f"if (allocated({each})) {total} = {total} + size({each})"
+        counts.append(
+            dedent("""\
+                {total} = 0
+                {loop}""").format(
+                total=total,
+                loop=_guard(
+                    lists, _write_element_loop(gathering, lists, counting)
+                ),
+            )
         )
-    return (
-        dedent(f"""\
-            subroutine {routine}_count({totals})
-              integer, intent(out) :: {totals}
-              integer :: {element}
-            """)
-        + indent(body, "  ")
-        + f"end subroutine {routine}_count\n"
+    return dedent("""\
+        subroutine {routine}_count({totals})
+          integer, intent(out) :: {totals}
+          integer :: {element}
+        {counts}
+        end subroutine {routine}_count""").format(
+        routine=gathering.routine,
+        totals=gathering.totals,
+        element=gathering.element,
+        counts=indent("\n".join(counts), "  "),
     )
 
 
@@ -1024,41 +1064,71 @@ def _write_gatherer(gathering: _Gathering) -> str:
           end if
         end subroutine fort_gath1
     """
-    routine, copies = gathering
-    element = f"{routine}_e"
-    index = f"{routine}_k"
-    place = f"{routine}_n"
-    body = ""
-    for lists, list_copies in copies.items():
-        each = f"{lists.table}({element})%{lists.component}"
-        fields = "".join(
-            f"{copy}({place}) = {each}({index})%{field}\n"
-            for field, (copy, _type_spec) in list_copies.fields.items()
+    element = gathering.element
+    index = f"{gathering.routine}_k"
+    place = f"{gathering.routine}_n"
+    gathered: list[str] = []
+    for lists, list_copies in gathering.copies.items():
+        each = gathering.write_list(lists)
+        fields = "\n".join(
+            f"{field_copy.copy}({place}) = {each}({index})%{field}"
+            for field, field_copy in list_copies.fields.items()
         )
-        body += _guard(
-            lists,
-            dedent(f"""\
-                {place} = 0
-                do {element} = lbound({lists.table}, 1), ubound({lists.table}, 1)
-                  if (allocated({each})) then
-                    {list_copies.start}({element}) = {place} + 1 - lbound({each}, 1)
-                    do {index} = lbound({each}, 1), ubound({each}, 1)
-                      {place} = {place} + 1
-                """)
-            + indent(fields, "      ")
-            + dedent(f"""\
-                    end do
-                  else
-                    {list_copies.start}({element}) = 0
-                  end if
-                end do
-                """),
+        copying = dedent("""\
+            if (allocated({each})) then
+              {start}({element}) = {place} + 1 - lbound({each}, 1)
+              do {index} = lbound({each}, 1), ubound({each}, 1)
+                {place} = {place} + 1
+            {fields}
+              end do
+            else
+              {start}({element}) = 0
+            end if""").format(
+            each=each,
+            start=list_copies.start,
+            element=element,
+            index=index,
+            place=place,
+            fields=indent(fields, "    "),
         )
-    return (
-        dedent(f"""\
-            subroutine {routine}()
-              integer :: {element}, {index}, {place}
-            """)
-        + indent(body, "  ")
-        + f"end subroutine {routine}\n"
+        gathered.append(
+            _guard(
+                lists,
+                dedent("""\
+                    {place} = 0
+                    {loop}""").format(
+                    place=place,
+                    loop=_write_element_loop(gathering, lists, copying),
+                ),
+            )
+        )
+    return dedent("""\
+        subroutine {routine}()
+          integer :: {element}, {index}, {place}
+        {gathered}
+        end subroutine {routine}""").format(
+        routine=gathering.routine,
+        element=element,
+        index=index,
+        place=place,
+        gathered=indent("\n".join(gathered), "  "),
+    )
+
+
+def _write_element_loop(gathering: _Gathering, lists: _Lists, body: str) -> str:
+    """
+    Write a loop of the routines that count and gather, which goes through the
+    elements of the lists' table, around ``body``.
+
+    For the lists ``points%ip``, with ``e`` short for ``fort_gath1_e``:
+
+        do e = lbound(points, 1), ubound(points, 1)
+          ...
+        end do
+    """
+    return dedent("""\
+        do {element} = lbound({table}, 1), ubound({table}, 1)
+        {body}
+        end do""").format(
+        element=gathering.element, table=lists.table, body=indent(body, "  ")
     )
