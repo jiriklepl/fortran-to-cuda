@@ -129,35 +129,6 @@ class Run(NamedTuple):
     trace: list[str]
 
 
-def build_program(tmp_path, module_text, program_text, routine):
-    """
-    Build the program, with ``routine`` selected, and its native twin.
-
-    Returns the paths of the binaries by name: ``program`` and
-    ``program-native``.
-    """
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
-    module, program = tmp_path / "module.f90", tmp_path / "program.f90"
-    module.write_text(module_text)
-    program.write_text(program_text)
-    prepared = prepare(
-        ResidentProject((module, program), Selection((routine,))),
-        tmp_path / "prepared",
-        fortran=fortran,
-    )
-    return build(
-        prepared,
-        tmp_path / "built",
-        name="program",
-        programs={"program": program},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
-    )
-
-
 def run_program(binary: Path, **variables) -> Run:
     """Run a binary in its own directory, with the variables set."""
     environment = {
@@ -179,6 +150,40 @@ def run_program(binary: Path, **variables) -> Run:
     return Run(result.stdout, result.stderr.splitlines())
 
 
+def build_and_run(tmp_path, module_text, program_text, routine):
+    """
+    Build the program, with ``routine`` selected, and its native twin, and run
+    both.
+
+    Returns the two runs: the program's, with the trace of its runtime, and its
+    twin's.
+    """
+    nvcc, host, fortran, architecture = require_cuda_toolchain()
+    module, program = tmp_path / "module.f90", tmp_path / "program.f90"
+    module.write_text(module_text)
+    program.write_text(program_text)
+    prepared = prepare(
+        ResidentProject((module, program), Selection((routine,))),
+        tmp_path / "prepared",
+        fortran=fortran,
+    )
+    binaries = build(
+        prepared,
+        tmp_path / "built",
+        name="program",
+        programs={"program": program},
+        fortran=fortran,
+        cxx=host,
+        nvcc=nvcc,
+        architecture=architecture,
+        jobs=min(8, os.cpu_count() or 2),
+    )
+    return (
+        run_program(binaries["program"], FORT_RUNTIME_TRACE="1"),
+        run_program(binaries["program-native"]),
+    )
+
+
 def list_launches(trace: list[str]) -> list[str]:
     """List the lines of a trace that launch a kernel."""
     return [
@@ -189,9 +194,7 @@ def list_launches(trace: list[str]) -> list[str]:
 
 
 def test_reads_beside_index_writes_are_the_native_ones(tmp_path):
-    binaries = build_program(tmp_path, FILL, MAIN, "walls::fill")
-    device = run_program(binaries["program"], FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["program-native"])
+    device, native = build_and_run(tmp_path, FILL, MAIN, "walls::fill")
     assert device.output == native.output
     assert len(device.output.splitlines()) == 2
 
@@ -204,14 +207,12 @@ def test_reads_beside_index_writes_are_the_native_ones(tmp_path):
 def test_a_nest_that_only_reads_the_array_runs_after_the_one_that_writes_it(
     tmp_path,
 ):
-    binaries = build_program(
+    device, native = build_and_run(
         tmp_path,
         PASSES.format(nests=WRITE_PASS + READ_PASS),
         PASSING,
         "passes::twopass",
     )
-    device = run_program(binaries["program"], FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["program-native"])
     assert device.output == native.output
 
     # Each nest runs on the device, in a launch of its own.
@@ -222,9 +223,7 @@ def test_a_nest_that_only_reads_the_array_runs_after_the_one_that_writes_it(
 def test_a_read_that_its_iteration_skips_keeps_the_nest_on_the_device(
     tmp_path,
 ):
-    binaries = build_program(tmp_path, GUARDED, GUARDING, "walls::fill")
-    device = run_program(binaries["program"], FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["program-native"])
+    device, native = build_and_run(tmp_path, GUARDED, GUARDING, "walls::fill")
     assert device.output == native.output
 
     # A point whose left is 0 does not check it: the nest runs on the device.
@@ -236,11 +235,9 @@ def test_a_read_that_its_iteration_skips_keeps_the_nest_on_the_device(
 def test_a_nest_that_changes_what_its_check_reads_keeps_the_native_values(
     tmp_path, body
 ):
-    binaries = build_program(
+    device, native = build_and_run(
         tmp_path, CHANGING.format(body=body), SHIFTING, "walls::fill"
     )
-    device = run_program(binaries["program"], FORT_RUNTIME_TRACE="1")
-    native = run_program(binaries["program-native"])
     assert device.output == native.output
 
     # A check before the nest would pass, and the reads of cell 4 race the

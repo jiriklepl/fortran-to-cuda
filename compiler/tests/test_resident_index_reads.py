@@ -33,6 +33,7 @@ end module
 
 
 def prepare_source(tmp_path, source, routine):
+    """Prepare a source with ``routine`` selected, in ``tmp_path``."""
     path = tmp_path / "work.f90"
     path.write_text(source)
     return prepare(
@@ -42,7 +43,14 @@ def prepare_source(tmp_path, source, routine):
     )
 
 
+def read_entries(tmp_path):
+    """Read the records of the entries that ``prepare_source`` made."""
+    package = json.loads((tmp_path / "prepared/packages.json").read_text())
+    return package[0]["entries"]
+
+
 def read_reports(prepared):
+    """Read the compiler's reports of the prepared entries."""
     return [
         json.loads((Path(entry) / "compiler-report.json").read_text())
         for entry in prepared["entries"]
@@ -57,8 +65,7 @@ def test_a_nest_that_reads_beside_its_index_writes_checks_the_reads_too(
     assert (selection["entries"], selection["nests"]) == (1, 1)
 
     # The tuples that the nest only reads are requirements marked so.
-    package = json.loads((tmp_path / "prepared/packages.json").read_text())
-    (entry,) = package[0]["entries"]
+    (entry,) = read_entries(tmp_path)
     assert [
         (requirement["indices"], requirement.get("read_only", False))
         for requirement in entry["region"]["injective"]
@@ -140,8 +147,7 @@ def test_a_nest_that_only_reads_the_array_is_not_joined_to_one_that_writes_it(
 
     # A nest that does not write the array has no requirement: the check covers
     # only the tuple that writes.
-    package = json.loads((tmp_path / "prepared/packages.json").read_text())
-    (entry,) = package[0]["entries"]
+    (entry,) = read_entries(tmp_path)
     assert [
         requirement["indices"] for requirement in entry["region"]["injective"]
     ] == [["cell(i)"]]
@@ -181,7 +187,6 @@ def test_nests_whose_reads_are_not_all_checked_are_entries_of_their_own(
     # A check of the first nest's reads would leave out the second's: each nest
     # is an entry, and only the first one's reads are checked.
     prepared = prepare_source(tmp_path, FILL_AND_READ, "walls::fill")
-    package = json.loads((tmp_path / "prepared/packages.json").read_text())
     assert [
         (
             len(entry["region"]["source_loop_spans"]),
@@ -190,7 +195,7 @@ def test_nests_whose_reads_are_not_all_checked_are_entries_of_their_own(
                 for requirement in entry["region"]["injective"]
             ],
         )
-        for entry in package[0]["entries"]
+        for entry in read_entries(tmp_path)
     ] == [
         (1, [(["points(i) % xi"], False), (["points(i) % left"], True)]),
         (1, []),
@@ -246,10 +251,9 @@ def test_an_element_passed_to_a_helper_is_no_read(tmp_path, source, checked):
     # No check would find two points that pass one cell: the nest that passes
     # it stays on the host.
     prepared = prepare_source(tmp_path, source, "walls::fill")
-    package = json.loads((tmp_path / "prepared/packages.json").read_text())
     assert [
         [requirement["indices"] for requirement in entry["region"]["injective"]]
-        for entry in package[0]["entries"]
+        for entry in read_entries(tmp_path)
     ] == checked
     (rejected,) = prepared["selection"]["rejected"]
     assert "WAW possible loop-carried conflict" in rejected["reason"]
@@ -317,8 +321,7 @@ end module
 def test_a_read_is_checked_in_the_iterations_that_reach_it(tmp_path):
     # A point that reads no cell may name none.
     prepare_source(tmp_path, GUARDED, "walls::fill")
-    package = json.loads((tmp_path / "prepared/packages.json").read_text())
-    (entry,) = package[0]["entries"]
+    (entry,) = read_entries(tmp_path)
     (read,) = [
         requirement
         for requirement in entry["region"]["injective"]
@@ -423,13 +426,12 @@ def test_a_nest_that_changes_the_next_ones_index_values_is_an_entry_apart(
     # In one entry, the check would see the values from before both nests: each
     # nest is an entry, and the reads are checked after the first one ran.
     prepare_source(tmp_path, CHANGED_BEFORE, "walls::fill")
-    package = json.loads((tmp_path / "prepared/packages.json").read_text())
     assert [
         [
             (requirement["indices"], requirement.get("read_only", False))
             for requirement in entry["region"]["injective"]
         ]
-        for entry in package[0]["entries"]
+        for entry in read_entries(tmp_path)
     ] == [[], [(["points(i) % xi"], False), (["points(i) % left"], True)]]
 
 
@@ -451,8 +453,7 @@ def test_a_bound_that_the_nest_sets_leaves_its_inner_loop_to_the_entry(
     # it: the inner loop is the entry, and its check reads the bound as the
     # host set it.
     prepare_source(tmp_path, INNER_BOUND, "walls::fill")
-    package = json.loads((tmp_path / "prepared/packages.json").read_text())
-    (entry,) = package[0]["entries"]
+    (entry,) = read_entries(tmp_path)
     assert [
         (requirement["loops"], requirement["values"])
         for requirement in entry["region"]["injective"]
