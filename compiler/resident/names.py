@@ -33,6 +33,7 @@ from compiler.frontend.syntax import (
     read_reference_name,
     require_part,
 )
+from compiler.frontend.uses import INTRINSIC_MODULES
 from compiler.resident.editing import find_top_level_parts
 from compiler.resident.procedures import (
     Declaration,
@@ -955,6 +956,12 @@ class Names:
         bring.
         A USE statement that lists the name decides even where the sources do
         not show what the name is there: then it is no known array.
+        Unlike ``locate``, a USE statement of a module that no source holds
+        decides for every name it may bring, so a function of that module
+        hides an array of an outer scope.
+        An intrinsic module is the exception: the standard fixes its names,
+        its arrays are constants and its functions pure, so a name that it may
+        bring is looked for further out.
         Returns None where no scope names the name.
         """
         for scope in self.scopes:
@@ -1008,7 +1015,9 @@ class Names:
                 if found is not None:
                     return found
 
-            if brought.listed:
+            if brought.listed or (
+                offer is None and used not in INTRINSIC_MODULES
+            ):
                 return Named(None, is_array=False)
         return None
 

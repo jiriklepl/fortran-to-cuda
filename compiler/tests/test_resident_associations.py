@@ -1020,6 +1020,73 @@ def test_a_construct_whose_selector_a_nearer_scope_makes_a_call_stays(text):
     ]
 
 
+HOLDERS = """module holders
+  implicit none
+  type holder
+    integer :: x(2) = [10, 20]
+  end type
+end module
+"""
+
+
+def write_step_using(module, selector):
+    return f"""module m
+  use arrays
+  use holders
+  implicit none
+  type(holder) :: one
+contains
+  subroutine step(a)
+    use {module}
+    integer, intent(inout) :: a(2)
+    integer :: i
+    do i = 1, 2
+      associate (p => {selector})
+        a(i) = p + p
+      end associate
+    end do
+  end subroutine
+end module
+"""
+
+
+# ``extlib`` is no source of the project: it may bring a function of any name,
+# which hides the array ``v``, the variable ``one`` or the intrinsic ``count``.
+@pytest.mark.parametrize(
+    ("selector", "reason"),
+    [
+        ("v(i)", "v(i)"),
+        ("one%x(i)", "one % x(i)"),
+        ("v(count(i))", "v(COUNT(i))"),
+    ],
+)
+def test_a_selector_stays_where_a_module_outside_the_sources_may_hide_its_names(
+    selector, reason
+):
+    text = write_step_using("extlib", selector)
+    written, records = expand_associations(
+        text, ["m::step"], [ARRAY_V, HOLDERS]
+    )
+    assert written == text
+    assert [record["reason"] for record in records] == [
+        f"the selector of p may call a function: {reason}"
+    ]
+
+
+# The standard fixes the names of an intrinsic module, and none of them is a
+# function that a selector could call by mistake.
+@pytest.mark.parametrize(
+    "module", ["iso_fortran_env", "iso_c_binding", "ieee_arithmetic"]
+)
+def test_a_use_of_an_intrinsic_module_hides_no_array(module):
+    text = write_step_using(module, "v(i)")
+    written, records = expand_associations(
+        text, ["m::step"], [ARRAY_V, HOLDERS]
+    )
+    assert "        a(i) = v(i) + v(i)\n" in written
+    assert [record["names"] for record in records] == [["p"]]
+
+
 def test_a_function_named_like_an_intrinsic_one_is_called_by_its_name():
     # MAX is the intrinsic function, which gives the same value at each use.
     # The parser writes the name of an intrinsic function in upper case.
