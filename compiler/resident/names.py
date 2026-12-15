@@ -136,7 +136,7 @@ class Entity(NamedTuple):
     ``use sizes, only: p => nx``.
     """
 
-    # None for a name that the routine or a host declares.
+    # None for a name of the routine or of its hosts.
     module: str | None
 
     name: str
@@ -670,8 +670,7 @@ class Names:
         """
         Find the declaration of ``name`` and the module that declares it.
 
-        The module is None for a name of the procedure or of its hosts. Returns
-        None when the sources do not say.
+        Returns None when the sources do not say.
         """
         found = self._find_in_scopes(
             name.lower(), lambda offer: offer.variables
@@ -712,9 +711,7 @@ class Names:
 
     def find_entity(self, name: str) -> Entity | None:
         """
-        Find what ``name`` stands for, as ``locate`` finds it: the module that
-        declares it and the name it has there, or None and ``name`` for what
-        the routine or a host declares.
+        Find the ``Entity`` that ``name`` stands for, as ``locate`` finds it.
 
         Two names of one variable find the same (see ``Modules.find_origin``).
         Returns None where the sources do not show what the name is.
