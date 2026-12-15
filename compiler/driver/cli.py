@@ -70,8 +70,9 @@ def _parse_args() -> argparse.Namespace:
         type=int,
         choices=(0, 1),
         default=1,
-        help="Optimization level: 0 fuses no loops; 1 enables checked scalar motion, fusion, "
-        "and addressing (default).",
+        help="Optimization level: 0 turns fusion and scalar motion off, and still applies distribution "
+        "or interchange to a nest where that lets more of it run in parallel; 1 enables checked "
+        "scalar motion, fusion, addressing and the auto schedule (default).",
     )
     parser.add_argument(
         "--schedule",
