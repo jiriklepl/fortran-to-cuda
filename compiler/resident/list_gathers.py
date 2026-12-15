@@ -565,17 +565,7 @@ def _check_only_reads(
         if _refers_to_object(item):
             _check_object(item, reads, names)
 
-        # The parser takes a function of the source that has the name of an
-        # intrinsic one for that one.
-        if (
-            kind in {"Function_Reference", "Structure_Constructor"}
-            or names.is_call(item)
-            or (
-                kind == "Intrinsic_Function_Reference"
-                and find_called(scope, read_reference_name(item), scopes)
-                is not None
-            )
-        ):
+        if _is_call(item, scope, scopes, names):
             _check_called(read_reference_name(item), scope, scopes)
 
     for read in reads.values():
@@ -594,6 +584,25 @@ def _check_only_reads(
                 f"the field {read.field} of {read.lists} is {type_spec}, "
                 "of a kind that an entry does not bind"
             )
+
+
+def _is_call(
+    item: Base, scope: Procedure, scopes: Mapping[str, Procedure], names: Names
+) -> bool:
+    """
+    Tell whether a node of the routine ``scope`` calls a function.
+
+    ``f(x)`` does where ``f`` is no array (see ``Names.is_call``), as does what
+    the parser takes for a function reference or a structure constructor.
+    What it takes for a reference to an intrinsic function does where a scope
+    of the routine holds a function of that name.
+    """
+    kind = kind_of(item)
+    if kind == "Intrinsic_Function_Reference":
+        return find_called(scope, read_reference_name(item), scopes) is not None
+    return kind in {"Function_Reference", "Structure_Constructor"} or (
+        names.is_call(item)
+    )
 
 
 def _check_called(
