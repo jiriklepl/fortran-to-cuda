@@ -9,7 +9,7 @@ readings of a loop, a reference or a list of statements that they share.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from hashlib import sha256
 
 from fparser.two.Fortran2003 import (
@@ -284,17 +284,19 @@ def collect_allocation_shapes(node: Base) -> set[int]:
     return found
 
 
-def collect_inquired_arguments(node: Base) -> set[int]:
+def collect_inquired_arguments(
+    node: Base, inquiries: Collection[str] = INQUIRIES
+) -> set[int]:
     """
     Collect the ids of the first arguments of the inquiry functions in
-    ``node``.
+    ``node``, of those named in ``inquiries``.
 
     They are asked about, not read: ``a`` in ``size(a, 1)``.
     """
     return {
         id(reference.items[1].items[0])
         for reference in walk(node, Intrinsic_Function_Reference)
-        if str(reference.items[0]).lower() in INQUIRIES
+        if str(reference.items[0]).lower() in inquiries
         and reference.items[1] is not None
         and reference.items[1].items
     }

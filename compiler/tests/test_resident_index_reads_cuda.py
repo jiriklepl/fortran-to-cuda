@@ -20,10 +20,13 @@ from compiler.tests.test_resident_index_reads import (
     CHANGING,
     FILL,
     GUARDED,
-    PASSED_OFFSET,
+    OFFSET,
     PASSES,
     PRIVATE_INDEX,
+    REACH,
     READ_PASS,
+    UNKEYED_OFFSETS,
+    UNKEYED_REACHES,
     WRITE_PASS,
 )
 
@@ -149,7 +152,7 @@ end program
 """
 
 
-# Point i writes cell 2i + 2 and reads cell 2i + 3 + offsets(1).
+# Point i writes cell 2i + 2 and reads cell 2i + 3 + the offset.
 # In the first call no point reads a cell that another writes; in the second,
 # point i reads the cell of point i + 1.
 OFFSETTING = """program offsetting
@@ -157,16 +160,42 @@ use walls
 implicit none
 integer :: i, n
 n = 1000000
-allocate(points(n), v(2 * n + 8), w(n))
+allocate(points(n), v(2 * n + 8), w(n), offs(n))
 do i = 1, n
   points(i) = point(2 * i + 2, 2 * i + 3, 0)
 end do
-offsets = 0
 v = [(dble(i), i = 1, 2 * n + 8)]
 w = 0
+{before}
 !$fort enter
 call fill()
-offsets(1) = 1
+{between}
+call fill()
+!$fort leave
+print '(a, f24.1)', 'sum of v: ', sum(v)
+!$fort close
+end program
+"""
+
+
+# Point i writes the cells from 10i + 1 and reads those from 10i - 7, as many
+# as the bound says.
+# In the first call no point reads a cell that another writes; in the second,
+# point i reads cells 10i - 7 and 10i - 6, which point i - 1 writes.
+REACHING = """program reaching
+use walls
+implicit none
+integer :: i, n
+n = 200000
+allocate(points(n), v(10 * n + 20), reaches(n))
+do i = 1, n
+  points(i) = point(10 * i, 10 * i - 8, 0)
+end do
+v = [(dble(i), i = 1, 10 * n + 20)]
+{before}
+!$fort enter
+call fill()
+{between}
 call fill()
 !$fort leave
 print '(a, f24.1)', 'sum of v: ', sum(v)
@@ -323,11 +352,22 @@ def test_a_nest_whose_reads_another_moves_keeps_the_native_values(tmp_path):
     assert len(launches) == 2, "\n".join(device.trace[-40:])
 
 
-def test_a_read_through_an_element_the_host_changes_keeps_the_native_values(
-    tmp_path,
+@pytest.mark.parametrize(
+    ("module", "program", "unkeyed"),
+    [
+        *((OFFSET, OFFSETTING, item) for item in UNKEYED_OFFSETS.values()),
+        *((REACH, REACHING, item) for item in UNKEYED_REACHES.values()),
+    ],
+    ids=[*UNKEYED_OFFSETS, *UNKEYED_REACHES],
+)
+def test_a_read_through_what_the_host_changes_unkeyed_keeps_the_native_values(
+    tmp_path, module, program, unkeyed
 ):
     device, native = build_and_run(
-        tmp_path, PASSED_OFFSET, OFFSETTING, "walls::fill"
+        tmp_path,
+        module.format(declaration=unkeyed.declaration, value=unkeyed.value),
+        program.format(before=unkeyed.before, between=unkeyed.between),
+        "walls::fill",
     )
     assert device.output == native.output
 

@@ -7,6 +7,7 @@ iteration.
 import json
 from pathlib import Path
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
@@ -344,6 +345,10 @@ pure subroutine shift(k)
   integer, intent(inout) :: k
   k = k + 3
 end subroutine
+pure integer function flag_of(i)
+  integer, intent(in) :: i
+  flag_of = points(i)%flag
+end function
 subroutine fill()
   integer :: i, j, k
   do i = 1, size(points)
@@ -375,6 +380,10 @@ CHANGES = {
     do j = 1, points(i)%flag
       v(points(i)%xi) = v(points(i)%left + 3 * j) + 1.0d0
     end do
+""",
+    "the field that a function of the read reads": """\
+    points(i)%flag = points(i)%flag + 3
+    v(points(i)%xi) = v(points(i)%left + flag_of(i)) + 1.0d0
 """,
 }
 
@@ -437,41 +446,172 @@ end subroutine
 end module
 """
 
-# Each point reads its left moved by an element that the call passes as a
-# value.
-PASSED_OFFSET = """module walls
+
+def test_a_read_through_a_private_array_stays_on_the_host(tmp_path):
+    # The check would read the host's copy of the array, which the nest does
+    # not set.
+    prepared = prepare_source(tmp_path, PRIVATE_INDEX, "walls::fill")
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
+# Each point reads its left moved by an offset.
+OFFSET = """module walls
+implicit none
+type point
+  integer :: xi, left, flag
+end type
+type config
+  integer :: off
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:), w(:)
+integer, allocatable :: offs(:)
+{declaration}
+contains
+pure integer function offset_of(i)
+  integer, intent(in) :: i
+  offset_of = offs(i)
+end function
+subroutine fill()
+  integer :: i
+  do i = 1, size(points)
+    v(points(i)%xi) = v(points(i)%left + {value}) + 1.0d0
+  end do
+end subroutine
+end module
+"""
+
+# Each point writes as many cells after its own as a bound says, and reads as
+# many after its left.
+REACH = """module walls
 implicit none
 type point
   integer :: xi, left, flag
 end type
 type(point), allocatable :: points(:)
-integer :: offsets(2)
-real(8), allocatable :: v(:), w(:)
+real(8), allocatable :: v(:)
+integer, allocatable :: steps(:), reaches(:)
+{declaration}
 contains
+pure integer function reach_of(i)
+  integer, intent(in) :: i
+  reach_of = reaches(i)
+end function
 subroutine fill()
-  integer :: i
+  integer :: i, j
   do i = 1, size(points)
-    v(points(i)%xi) = v(points(i)%left + offsets(1)) + 1.0d0
+    do j = 1, {value}
+      v(points(i)%xi + j) = v(points(i)%left + j) + 1.0d0
+    end do
   end do
 end subroutine
 end module
 """
 
 
+class Unkeyed(NamedTuple):
+    """
+    A value that a check reads but whose change it does not notice, and how a
+    program changes it between two calls.
+    """
+
+    # The declaration of what the value reads, where the module has none.
+    declaration: str
+
+    # As the nest writes it.
+    value: str
+
+    # The statements that set what it reads before the first call and between
+    # the calls.
+    before: str
+    between: str
+
+
+# Offsets that the program makes 0, then 1.
+UNKEYED_OFFSETS = {
+    "an element passed as a value": Unkeyed(
+        "integer :: offsets(2)", "offsets(1)", "offsets = 0", "offsets(1) = 1"
+    ),
+    "a real scalar": Unkeyed(
+        "real(8) :: moved", "nint(moved)", "moved = 0", "moved = 1"
+    ),
+    "a logical scalar": Unkeyed(
+        "logical :: moved",
+        "merge(1, 0, moved)",
+        "moved = .false.",
+        "moved = .true.",
+    ),
+    "a component of a structure": Unkeyed(
+        "type(config) :: cfg", "cfg%off", "cfg%off = 0", "cfg%off = 1"
+    ),
+    "a function in the subscript": Unkeyed(
+        "", "offset_of(i)", "offs = 0", "offs = 1"
+    ),
+}
+
+# Bounds that the program makes 1, then 4.
+UNKEYED_REACHES = {
+    "the size of another array": Unkeyed(
+        "", "size(steps)", "steps = [1]", "steps = [1, 2, 3, 4]"
+    ),
+    "a real bound": Unkeyed(
+        "real(8) :: reach", "nint(reach)", "reach = 1", "reach = 4"
+    ),
+    "a function in the bound": Unkeyed(
+        "", "reach_of(i)", "reaches = 1", "reaches = 4"
+    ),
+}
+
+
 @pytest.mark.parametrize(
     "source",
-    [PRIVATE_INDEX, PASSED_OFFSET],
-    ids=["a private array", "an element passed as a value"],
+    [
+        *(
+            OFFSET.format(declaration=item.declaration, value=item.value)
+            for item in UNKEYED_OFFSETS.values()
+        ),
+        *(
+            REACH.format(declaration=item.declaration, value=item.value)
+            for item in UNKEYED_REACHES.values()
+        ),
+    ],
+    ids=[*UNKEYED_OFFSETS, *UNKEYED_REACHES],
 )
-def test_a_read_through_values_the_entry_does_not_bind_stays_on_the_host(
+def test_a_read_through_what_the_check_does_not_key_stays_on_the_host(
     tmp_path, source
 ):
-    # The check reads such values on the host: they may not be the ones that
-    # the nest reads, and a change to them does not reach the check.
+    # The check reads the value on the host and keeps its answer while the
+    # value changes.
     prepared = prepare_source(tmp_path, source, "walls::fill")
     assert prepared["selection"]["entries"] == 0
     (rejected,) = prepared["selection"]["rejected"]
     assert "possible loop-carried conflict" in rejected["reason"]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "value"),
+    [
+        ("integer :: off", "off"),
+        ("real(8), parameter :: half = 0.5d0", "nint(half) - 1"),
+        ("", "abs(points(i)%flag)"),
+    ],
+    ids=["an integer scalar", "a real constant", "an intrinsic of a field"],
+)
+def test_a_read_through_what_the_check_keys_is_checked(
+    tmp_path, declaration, value
+):
+    prepare_source(
+        tmp_path,
+        OFFSET.format(declaration=declaration, value=value),
+        "walls::fill",
+    )
+    (entry,) = read_entries(tmp_path)
+    assert any(
+        requirement.get("read_only")
+        for requirement in entry["region"]["injective"]
+    )
 
 
 # The first nest moves each read 3 cells on, and the second reads.

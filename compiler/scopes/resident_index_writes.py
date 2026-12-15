@@ -26,6 +26,7 @@ from compiler.scopes.regions import read_promise
 from compiler.scopes.resident_records import EntryRegion, IndexRequirement
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
+    collect_inquired_arguments,
     collect_other_names,
     list_subscripts_of,
     read_counted_loop,
@@ -34,6 +35,9 @@ from compiler.scopes.resident_syntax import (
 )
 from compiler.scopes.resident_uses import collect_structure_fields
 from compiler.scopes.segments import list_loop_body
+
+# The inquiry functions that ask for the bounds of an array.
+_BOUND_INQUIRIES = frozenset({"size", "lbound", "ubound"})
 
 
 class _Accesses(TypedDict):
@@ -103,6 +107,9 @@ def list_indirect_writes(
     - a nest reads it through index values without writing it;
     - the nests set a scalar that the check reads, other than one that a
       subscript stands for (see ``_find_forwarded_scalars``);
+    - the check reads what its answer is not kept by: anything but integer
+      scalars, constants, index values and the bounds of the array and of the
+      arrays it reads index values from (see ``_find_inquired_arrays``);
     - the check reads the variable of a loop around the nests, so that it would
       run again at each iteration of that loop;
     - the nest's OpenMP directive promised its iterations independent: the
@@ -135,6 +142,12 @@ def list_indirect_writes(
 
     # The arrays whose check reads a scalar that a nest sets.
     stale: set[str] = set()
+
+    # The arrays whose check reads what its answer is not kept by.
+    untracked: set[str] = set()
+
+    # The arrays whose bounds the checks ask for, by the array checked.
+    inquired: dict[str, set[str]] = {}
 
     # The variables of the loops that the host runs around the nests: a check
     # that reads one runs again at each of their iterations.
@@ -291,6 +304,12 @@ def list_indirect_writes(
                 if set_scalars or set_bounds:
                     stale.add(root)
 
+                asked = _find_inquired_arrays(analysis, routine, read)
+                if asked is None:
+                    untracked.add(root)
+                else:
+                    inquired.setdefault(root, set()).update(asked)
+
                 loops_text = [
                     write_text_of(statement) for statement in enclosing
                 ]
@@ -338,6 +357,8 @@ def list_indirect_writes(
         and (
             root in unchecked
             or root in stale
+            or root in untracked
+            or not _keys_bounds(root, requirements, inquired.get(root, ()))
             or any(
                 name.lower() in around
                 for requirement in requirements
@@ -569,6 +590,96 @@ def _find_numeric_array(
     ):
         return None
     return binding
+
+
+def _find_inquired_arrays(
+    analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
+) -> set[str] | None:
+    """
+    Find the arrays whose bounds a check asks for, where it reads nothing else
+    but integer scalars, constants and index values.
+
+    ``nodes`` are what the check evaluates: its DO statements, the subscripts
+    and the values of forwarded scalars. Its answer is kept by the integer
+    scalars, and by the index values where the caller has the entry bind
+    them: elements of numeric arrays and fields of elements. Returns the
+    resources of the arrays that ``SIZE``, ``LBOUND`` and ``UBOUND`` ask
+    about, and None where ``nodes`` read anything else, such as a REAL
+    scalar, a component of a scalar structure, an array named whole or a
+    function that is no intrinsic one.
+
+    For ``DO i = 1, SIZE(points)`` and ``points(i)%left + k``, with ``k`` an
+    integer, it is ``points``; with ``nint(moved)`` for ``k``, ``moved`` a REAL
+    scalar, it is None.
+    """
+    found: set[str] = set()
+    for node in nodes:
+        others = collect_other_names(node)
+        asked = collect_inquired_arguments(node, _BOUND_INQUIRIES)
+
+        # The names of the arrays whose elements, or fields of elements, the
+        # node reads.
+        indexed = {
+            id(reference.items[0])
+            for reference in walk(node, Part_Ref)
+            if _find_numeric_array(analysis, routine, reference) is not None
+            or _is_field_element(analysis, routine, reference)
+        }
+        for name in walk(node, Name):
+            if id(name) in others or id(name) in indexed:
+                continue
+
+            binding = analysis._find_binding(routine.scope, name)
+            if binding is None:
+                return None
+
+            if id(name) in asked and binding.rank:
+                found.add(binding.root)
+            elif "parameter" not in binding.attributes and (
+                binding.rank or binding.dtype != "integer"
+            ):
+                return None
+    return found
+
+
+def _is_field_element(
+    analysis: SourceEffects, routine: Routine, reference: Base
+) -> bool:
+    """
+    Tell whether a ``Part_Ref`` is the element of an array of derived type whose
+    field a ``%`` reads, as ``points(i)`` in ``points(i)%left``.
+    """
+    return (
+        kind_of(reference.parent) == "Data_Ref"
+        and reference.parent.items[0] is reference
+        and bool(
+            collect_structure_fields(analysis, routine.scope, reference.parent)
+        )
+    )
+
+
+def _keys_bounds(
+    root: str, requirements: Iterable[IndexRequirement], arrays: Iterable[str]
+) -> bool:
+    """
+    Tell whether the check of the array ``root`` keeps its answer by the bounds
+    of ``arrays``.
+
+    It keeps it by those of the array, and by those of the arrays whose
+    elements, or fields of elements, it reads index values from.
+    """
+    keyed = {
+        root,
+        *(
+            resource
+            for requirement in requirements
+            for resource in requirement["index_resources"]
+        ),
+    }
+    return all(
+        any(item == array or item.startswith(array + "%") for item in keyed)
+        for array in arrays
+    )
 
 
 def _write_tuple_text(reference: Base) -> str:
