@@ -1,4 +1,4 @@
-"""Check fusion legality rather than particular emitted string formatting."""
+"""Check fusion legality, and that the report of each level matches its plan."""
 
 from pathlib import Path
 from textwrap import dedent
@@ -503,12 +503,12 @@ def test_escaping_or_carried_scalar_does_not_become_private(
 
 
 @pytest.mark.parametrize(
-    ("opt_level", "fusion"),
+    ("opt_level", "fusion_reports"),
     [(0, ("fusion: disabled (optimization level 0)",)), (1, ())],
     ids=["opt0", "opt1"],
 )
 def test_both_levels_report_a_nest_whose_inner_loop_runs_outside(
-    tmp_path: Path, opt_level: int, fusion: tuple[str, ...]
+    tmp_path: Path, opt_level: int, fusion_reports: tuple[str, ...]
 ) -> None:
     # The loop over j carries the values of the nest, and the one over i does
     # not: the region runs i in parallel, and j inside each of its iterations.
@@ -535,7 +535,7 @@ end module
     assert [loop.iterator.name for loop in region.loops] == ["i"]
     assert plan.reports == (
         f"interchange at {source}:9: applied; i outside j",
-        *fusion,
+        *fusion_reports,
     )
 
 
