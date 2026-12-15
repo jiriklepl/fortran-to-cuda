@@ -111,10 +111,15 @@ def test_an_array_that_is_not_one_calls_own_storage_of_real_values_stays(
     )
 
 
+# Another module's `n` is a constant; that of `diffuse` is its dummy argument.
+SIZES = """module sizes
+integer, parameter :: n = 8
+end module
+"""
+
+
 def test_a_bound_names_a_constant_only_where_the_procedure_sees_one():
-    # Another module's `n` is a constant; that of `diffuse` is its argument.
-    source = "module sizes\ninteger, parameter :: n = 8\nend module\n"
-    source += write_columns()
+    source = SIZES + write_columns()
     text, records = keep_automatic_arrays(
         source, ["columns::diffuse"], collect_integer_constants([source])
     )
