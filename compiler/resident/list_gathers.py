@@ -68,7 +68,7 @@ A list whose element the nest does not choose itself is bound as it is
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
@@ -77,21 +77,18 @@ from compiler.frontend.syntax import (
     find_part,
     kind_of,
     list_children,
-    parse_fortran,
     read_assignment_target,
     read_designator,
     read_reference_name,
     walk_ancestors,
 )
 from compiler.resident.editing import (
+    Code,
     Edit,
     Numbered,
     Prefix,
-    apply_edits,
     compile_name_pattern,
-    find_closing_parenthesis,
     read_code,
-    read_comment,
     read_indent,
 )
 from compiler.resident.names import Modules, Names, Unchanged, list_subscripts
@@ -99,14 +96,13 @@ from compiler.resident.procedures import (
     LOOP,
     Declaration,
     Procedure,
-    Selected,
+    Rewrite,
     find_called,
     find_do_variable,
     is_declared_pure,
     list_names_in,
     list_procedures,
     normalize,
-    read_heading,
     read_line_span,
 )
 from compiler.resident.storage import write_allocation_lines
@@ -135,6 +131,9 @@ class _Lists(NamedTuple):
     # Whether the array is allocatable.
     allocatable: bool
 
+    def __str__(self) -> str:
+        return f"{self.array}%{self.component}"
+
 
 class _Read(NamedTuple):
     """
@@ -155,10 +154,12 @@ class _FieldCopy(NamedTuple):
 
 class _Copies(NamedTuple):
     """
-    The copies of the lists of an array: where each element's list starts, and
-    each field, by name, with its copy and its type spec.
+    The copies of the lists of an array: the count of their elements, where
+    each element's list starts, and each field, by name, with its copy and its
+    type spec.
     """
 
+    count: str
     start: str
     fields: dict[str, _FieldCopy]
 
@@ -170,16 +171,15 @@ class _Gathering(NamedTuple):
     copies: dict[_Lists, _Copies]
 
 
-class _Allocation(NamedTuple):
-    """A copy, and when and how a nest's preparation allocates it."""
+class _Reference(NamedTuple):
+    """
+    A read of a field of an element of a list as the code writes it: where it
+    ends, and the subscripts of the element and of the list.
+    """
 
-    copy: str
-
-    # The test that the copy's shape no longer fits: ``size(c) /= max(n, 1)``.
-    differs: str
-
-    # The extent the copy is allocated with.
-    extent: str
+    end: int
+    element: str
+    index: str
 
 
 # The statements that may change what an array or its lists hold, besides an
@@ -243,37 +243,33 @@ def gather_lists(
     found.
     Returns the new text and one record per nest that reads such lists.
     """
-    selected = Selected.make(routines)
-    if not selected.may_hold(text):
+    rewrite = Rewrite.begin(text, routines)
+    if rewrite is None:
         return text, []
 
-    tree = parse_fortran(text)
-    scopes = {scope.qualified: scope for scope in list_procedures(tree)}
+    lines = rewrite.lines
+    scopes = {scope.qualified: scope for scope in list_procedures(rewrite.tree)}
     modules = Modules(text, others)
-    lines = text.splitlines(keepends=True)
     numbers = Numbered(Prefix.GATHER)
-    edits: list[Edit] = []
     records: list[GatherRecord] = []
-    for qualified, scope in scopes.items():
-        if qualified not in selected:
-            continue
-
+    for scope, execution in rewrite.list_procedures():
         names = Names(scope, modules)
         made: list[_Gathering] = []
-        for nest in _list_outer_loops(scope.node):
+        for nest in _list_outer_loops(execution):
             reads = _find_list_reads(nest, names)
             if not reads:
                 continue
 
             first, last = read_line_span(nest)
-            record: GatherRecord = {"procedure": qualified, "line": first}
+            record: GatherRecord = {"procedure": scope.qualified, "line": first}
             try:
                 _check_place(scope, lines[first - 1])
                 _check_only_reads(nest, reads, scope, scopes, names)
-                routine = f"{Prefix.GATHER}{numbers.next}"
-                copies = _name_copies(routine, reads.values())
+                gathering = _name_copies(
+                    f"{Prefix.GATHER}{numbers.next}", reads.values()
+                )
                 changed = _write_reads(
-                    lines[first - 1 : last], nest, reads, copies
+                    lines[first - 1 : last], nest, reads, gathering.copies
                 )
             except Unchanged as error:
                 records.append({**record, "reason": str(error)})
@@ -281,35 +277,27 @@ def gather_lists(
 
             numbers.take()
             indent = read_indent(lines[first - 1])
-            edits += [
+            rewrite.edits += [
                 Edit.insert_before(
                     _find_directives_start(lines, first),
-                    [
-                        indent + line
-                        for line in _write_preparation(routine, copies)
-                    ],
+                    [indent + line for line in _write_preparation(gathering)],
                 ),
                 Edit(first, last, changed),
             ]
-            made.append(_Gathering(routine, copies))
+            made.append(gathering)
             records.append(
-                {
-                    **record,
-                    "lists": sorted(
-                        f"{item.array}%{item.component}" for item in copies
-                    ),
-                }
+                {**record, "lists": sorted(map(str, gathering.copies))}
             )
 
         if made:
-            edits += _write_gatherers(scope, lines, made)
-    return "".join(apply_edits(lines, edits)), records
+            rewrite.declare(scope.node, _declare_copies(made))
+            rewrite.edits.append(_write_gatherers(scope, lines, made))
+    return rewrite.write_result(), records
 
 
-def _list_outer_loops(node: Base) -> Iterator[Base]:
+def _list_outer_loops(execution: Base) -> Iterator[Base]:
     """List the loops of a routine's statements that no loop stands in."""
-    execution = find_part(node, "Execution_Part")
-    for item in walk(execution) if execution is not None else ():
+    for item in walk(execution):
         if kind_of(item) == LOOP and not any(
             kind_of(outer) == LOOP for outer in walk_ancestors(item)
         ):
@@ -526,8 +514,8 @@ def _check_only_reads(
     for read in reads.values():
         if not _GATHERED.match(read.type_spec):
             raise Unchanged(
-                f"the field {read.field} of {read.lists.array}%"
-                f"{read.lists.component} is no REAL or INTEGER scalar"
+                f"the field {read.field} of {read.lists} is no REAL or INTEGER "
+                "scalar"
             )
         for word in re.findall(r"[a-z_]\w*", read.type_spec.lower()):
             if word not in _TYPE_WORDS and names.find(word) is None:
@@ -586,26 +574,27 @@ def _check_assigned(
                 )
 
 
-def _name_copies(routine: str, reads: Iterable[_Read]) -> dict[_Lists, _Copies]:
+def _name_copies(routine: str, reads: Collection[_Read]) -> _Gathering:
     """
     Name the copies that the gathering routine ``routine`` makes: for the
     ``n``-th lists, ``fort_gath1_n_start`` and ``fort_gath1_n_`` and each field.
     """
-    copies: dict[_Lists, _Copies] = {}
-    for read in reads:
-        if read.lists not in copies:
-            copies[read.lists] = _Copies(
-                f"{routine}_{len(copies) + 1}_start", {}
-            )
-        named = copies[read.lists]
-        named.fields.setdefault(
-            read.field,
-            _FieldCopy(
-                named.start.removesuffix("start") + read.field,
-                read.type_spec,
-            ),
+    stems = {
+        lists: f"{routine}_{place}_"
+        for place, lists in enumerate(
+            dict.fromkeys(read.lists for read in reads), 1
         )
-    return copies
+    }
+    copies = {
+        lists: _Copies(stem + "n", stem + "start", {})
+        for lists, stem in stems.items()
+    }
+    for read in reads:
+        copies[read.lists].fields.setdefault(
+            read.field,
+            _FieldCopy(stems[read.lists] + read.field, read.type_spec),
+        )
+    return _Gathering(routine, copies)
 
 
 def _write_reads(
@@ -625,77 +614,64 @@ def _write_reads(
         for item in walk(nest)
         if kind_of(item) == "Data_Ref" and normalize(item) in reads
     )
-    fields = {
-        (read.lists.array, read.lists.component, read.field): read
-        for read in reads.values()
-    }
-    changed: list[str] = []
-    written = 0
-    for line in lines:
-        code, made = _write_line_reads(read_code(line), fields, copies)
-        changed.append(code + read_comment(line) + "\n")
-        written += made
+    code = Code(lines)
+    pattern = compile_name_pattern(
+        sorted({read.lists.array for read in reads.values()}), r"\s*\("
+    )
+    written = cursor = 0
+    for match in pattern.finditer(code.masked):
+        reference = (
+            _find_reference(code, match.end() - 1)
+            if match.start() >= cursor
+            else None
+        )
+        read = (
+            reads.get(normalize(code.text[match.start() : reference.end]))
+            if reference is not None
+            else None
+        )
+        if read is None:
+            continue
+
+        named = copies[read.lists]
+        code.change(
+            match.start(),
+            reference.end,
+            f"{named.fields[read.field].copy}({named.start}({reference.element}) + ({reference.index}))",
+        )
+        cursor = reference.end
+        written += 1
     if written != expected:
         raise Unchanged("a read of a list does not stand on one line")
-    return changed
+    return code.write_lines()
 
 
-def _write_line_reads(
-    code: str,
-    fields: Mapping[tuple[str, str, str], _Read],
-    copies: Mapping[_Lists, _Copies],
-) -> tuple[str, int]:
+def _find_reference(code: Code, opening: int) -> _Reference | None:
     """
-    Write one line's reads of fields of elements of lists, and count them.
+    Find the read of a field of an element of a list whose first subscript
+    opens at ``opening``: ``(i)%ip(j)%coef`` of ``points(i)%ip(j)%coef``.
 
-    ``fields`` are the reads by array, component and field.
+    None where no component with a subscript and a field follow, or where the
+    read goes on in the next line.
     """
-    arrays = sorted({array for array, _component, _field in fields})
-    pattern = compile_name_pattern(arrays, r"\s*\(")
-    written: list[str] = []
-    cursor = made = 0
-    for match in pattern.finditer(code):
-        if match.start() < cursor:
-            continue
+    closing = code.find_closing(opening)
+    member = re.match(r"\s*%\s*\w+\s*\(", code.masked[closing + 1 :])
+    if member is None:
+        return None
 
-        opening = match.end() - 1
-        closing = find_closing_parenthesis(code, opening)
-        member = (
-            re.match(r"\s*%\s*(\w+)\s*\(", code[closing + 1 :])
-            if closing is not None
-            else None
-        )
-        inner = closing + member.end() if member is not None else None
-        inner_closing = (
-            find_closing_parenthesis(code, inner) if inner is not None else None
-        )
-        field = (
-            re.match(r"\s*%\s*(\w+)\b(?!\s*[(%])", code[inner_closing + 1 :])
-            if inner_closing is not None
-            else None
-        )
-        key = (
-            (
-                match.group(0).split("(", 1)[0].strip().lower(),
-                member.group(1).lower(),
-                field.group(1).lower(),
-            )
-            if field is not None and member is not None
-            else None
-        )
-        if key not in fields:
-            continue
+    inner = closing + member.end()
+    inner_closing = code.find_closing(inner)
+    field = re.match(
+        r"\s*%\s*\w+\b(?!\s*[(%])", code.masked[inner_closing + 1 :]
+    )
+    if field is None or "\n" in code.masked[opening : inner_closing + 1]:
+        return None
 
-        named = copies[fields[key].lists]
-        element = code[opening + 1 : closing].strip()
-        index = code[inner + 1 : inner_closing].strip()
-        written += [
-            code[cursor : match.start()],
-            f"{named.fields[fields[key].field].copy}({named.start}({element}) + ({index}))",
-        ]
-        cursor = inner_closing + 1 + field.end()
-        made += 1
-    return "".join(written) + code[cursor:], made
+    return _Reference(
+        inner_closing + 1 + field.end(),
+        code.text[opening + 1 : closing].strip(),
+        code.text[inner + 1 : inner_closing].strip(),
+    )
 
 
 def _find_directives_start(lines: Sequence[str], first: int) -> int:
@@ -709,106 +685,109 @@ def _find_directives_start(lines: Sequence[str], first: int) -> int:
     return start
 
 
-def _write_preparation(
-    routine: str, copies: Mapping[_Lists, _Copies]
-) -> list[str]:
+def _write_preparation(gathering: _Gathering) -> list[str]:
     """
     Write what stands before a nest: the count of the elements of the lists,
     the allocation of the copies where their shapes no longer fit, so that an
     entry keeps finding them where they were, and the gathering.
     """
+    routine, copies = gathering
     lines = [
         f"call {routine}_count("
-        + ", ".join(_name_count(named) for named in copies.values())
+        + ", ".join(named.count for named in copies.values())
         + ")\n"
     ]
-    for item, named in copies.items():
-        fits = [
-            _Allocation(
-                named.start,
-                f"lbound({named.start}, 1) /= lbound({item.array}, 1) .or. "
-                f"ubound({named.start}, 1) /= ubound({item.array}, 1)",
-                f"lbound({item.array}, 1):ubound({item.array}, 1)",
-            ),
-            *(
-                _Allocation(
-                    copy,
-                    f"size({copy}) /= max({_name_count(named)}, 1)",
-                    f"max({_name_count(named)}, 1)",
-                )
-                for copy, _type_spec in named.fields.values()
-            ),
-        ]
-        allocations = [
-            line + "\n"
-            for copy, differs, extent in fits
-            for line in write_allocation_lines(copy, differs, extent)
-        ]
-        lines += (
+    for lists, named in copies.items():
+        lines += _guard(
+            lists,
             [
-                f"if (allocated({item.array})) then\n",
-                *("  " + line for line in allocations),
-                "end if\n",
-            ]
-            if item.allocatable
-            else allocations
+                line + "\n"
+                for copy, differs, extent in (
+                    (
+                        named.start,
+                        f"lbound({named.start}, 1) /= lbound({lists.array}, 1) .or. "
+                        f"ubound({named.start}, 1) /= ubound({lists.array}, 1)",
+                        f"lbound({lists.array}, 1):ubound({lists.array}, 1)",
+                    ),
+                    *(
+                        (
+                            copy,
+                            f"size({copy}) /= max({named.count}, 1)",
+                            f"max({named.count}, 1)",
+                        )
+                        for copy, _type_spec in named.fields.values()
+                    ),
+                )
+                for line in write_allocation_lines(copy, differs, extent)
+            ],
         )
     return [*lines, f"call {routine}()\n"]
 
 
-def _name_count(named: _Copies) -> str:
-    """Name the count of the elements that the lists of an array hold."""
-    return named.start.removesuffix("start") + "n"
-
-
-def _write_gatherers(
-    scope: Procedure,
-    lines: Sequence[str],
-    made: Sequence[_Gathering],
-) -> list[Edit]:
+def _guard(lists: _Lists, lines: list[str]) -> list[str]:
     """
-    Write the copies that a selected routine gathers its lists into, as SAVE
-    allocatable variables of its own with the counts of their elements, and
-    the routines that count and gather, as routines written inside it.
+    Guard ``lines`` that go through the elements of the lists' array, so that
+    they run only where an allocatable array is allocated.
     """
-    declarations: list[str] = []
-    routines: list[str] = []
-    for routine, copies in made:
-        for named in copies.values():
-            declarations += [
-                f"integer :: {_name_count(named)}\n",
-                f"integer, allocatable, save :: {named.start}(:)\n",
-                *(
-                    f"{type_spec}, allocatable, save :: {copy}(:)\n"
-                    for copy, type_spec in named.fields.values()
-                ),
-            ]
-        routines += _write_counter(routine, copies)
-        routines += _write_gatherer(routine, copies)
+    if not lists.allocatable:
+        return lines
 
-    node = scope.node
-    specification = find_part(node, "Specification_Part")
-    after = read_line_span(
-        specification if specification is not None else read_heading(node)
-    )[1]
-    indent = read_indent(lines[after - 1])
     return [
-        Edit.insert_after(after, [indent + line for line in declarations]),
-        Edit.insert_before(
-            read_line_span(node)[1],
-            [
-                *(
-                    []
-                    if find_part(node, "Internal_Subprogram_Part") is not None
-                    else ["contains\n"]
-                ),
-                *routines,
-            ],
-        ),
+        f"if (allocated({lists.array})) then\n",
+        *("  " + line for line in lines),
+        "end if\n",
     ]
 
 
-def _write_counter(routine: str, copies: Mapping[_Lists, _Copies]) -> list[str]:
+def _declare_copies(made: Iterable[_Gathering]) -> list[str]:
+    """
+    Declare the copies that a selected routine gathers its lists into, as SAVE
+    allocatable variables of its own with the counts of their elements.
+    """
+    return [
+        declaration
+        for gathering in made
+        for named in gathering.copies.values()
+        for declaration in (
+            f"integer :: {named.count}",
+            f"integer, allocatable, save :: {named.start}(:)",
+            *(
+                f"{type_spec}, allocatable, save :: {copy}(:)"
+                for copy, type_spec in named.fields.values()
+            ),
+        )
+    ]
+
+
+def _write_gatherers(
+    scope: Procedure, lines: Sequence[str], made: Sequence[_Gathering]
+) -> Edit:
+    """
+    Write the routines that count and gather, as routines written inside the
+    selected routine, before its END statement.
+    """
+    _first, last = read_line_span(scope.node)
+    return Edit.insert_before(
+        last,
+        [
+            *(
+                []
+                if find_part(scope.node, "Internal_Subprogram_Part") is not None
+                else ["contains\n"]
+            ),
+            *(
+                line
+                for gathering in made
+                for line in (
+                    *_write_counter(gathering),
+                    *_write_gatherer(gathering),
+                )
+            ),
+        ],
+    )
+
+
+def _write_counter(gathering: _Gathering) -> list[str]:
     """
     Write the routine that counts the elements of the lists of the elements of
     each array.
@@ -827,38 +806,34 @@ def _write_counter(routine: str, copies: Mapping[_Lists, _Copies]) -> list[str]:
           end if
         end subroutine fort_gath1_count
     """
-    counts = [_name_count(named) for named in copies.values()]
+    routine, copies = gathering
+    counts = ", ".join(named.count for named in copies.values())
     element = f"{routine}_e"
     body = [
-        f"subroutine {routine}_count({', '.join(counts)})\n",
-        f"  integer, intent(out) :: {', '.join(counts)}\n",
+        f"subroutine {routine}_count({counts})\n",
+        f"  integer, intent(out) :: {counts}\n",
         f"  integer :: {element}\n",
     ]
-    for count, item in zip(counts, copies, strict=True):
-        each = f"{item.array}({element})%{item.component}"
-        loop = [
-            f"do {element} = lbound({item.array}, 1), ubound({item.array}, 1)\n",
-            f"  if (allocated({each})) {count} = {count} + size({each})\n",
-            "end do\n",
-        ]
+    for lists, named in copies.items():
+        each = f"{lists.array}({element})%{lists.component}"
         body += [
-            f"  {count} = 0\n",
+            f"  {named.count} = 0\n",
             *(
-                [
-                    f"  if (allocated({item.array})) then\n",
-                    *(f"    {line}" for line in loop),
-                    "  end if\n",
-                ]
-                if item.allocatable
-                else [f"  {line}" for line in loop]
+                "  " + line
+                for line in _guard(
+                    lists,
+                    [
+                        f"do {element} = lbound({lists.array}, 1), ubound({lists.array}, 1)\n",
+                        f"  if (allocated({each})) {named.count} = {named.count} + size({each})\n",
+                        "end do\n",
+                    ],
+                )
             ),
         ]
     return [*body, f"end subroutine {routine}_count\n"]
 
 
-def _write_gatherer(
-    routine: str, copies: Mapping[_Lists, _Copies]
-) -> list[str]:
+def _write_gatherer(gathering: _Gathering) -> list[str]:
     """
     Write the routine that gathers the fields of the lists of the elements of
     arrays into their copies, which the selected routine has allocated.
@@ -884,37 +859,35 @@ def _write_gatherer(
           end if
         end subroutine fort_gath1
     """
+    routine, copies = gathering
     element, index, place = (f"{routine}_{name}" for name in "ekn")
     body = [
         f"subroutine {routine}()\n",
         f"  integer :: {element}, {index}, {place}\n",
     ]
-    for item, named in copies.items():
-        each = f"{item.array}({element})%{item.component}"
-        lines = [
-            f"{place} = 0\n",
-            f"do {element} = lbound({item.array}, 1), ubound({item.array}, 1)\n",
-            f"  if (allocated({each})) then\n",
-            f"    {named.start}({element}) = {place} + 1 - lbound({each}, 1)\n",
-            f"    do {index} = lbound({each}, 1), ubound({each}, 1)\n",
-            f"      {place} = {place} + 1\n",
-            *(
-                f"      {copy}({place}) = {each}({index})%{field}\n"
-                for field, (copy, _type_spec) in named.fields.items()
-            ),
-            "    end do\n",
-            "  else\n",
-            f"    {named.start}({element}) = 0\n",
-            "  end if\n",
-            "end do\n",
+    for lists, named in copies.items():
+        each = f"{lists.array}({element})%{lists.component}"
+        body += [
+            "  " + line
+            for line in _guard(
+                lists,
+                [
+                    f"{place} = 0\n",
+                    f"do {element} = lbound({lists.array}, 1), ubound({lists.array}, 1)\n",
+                    f"  if (allocated({each})) then\n",
+                    f"    {named.start}({element}) = {place} + 1 - lbound({each}, 1)\n",
+                    f"    do {index} = lbound({each}, 1), ubound({each}, 1)\n",
+                    f"      {place} = {place} + 1\n",
+                    *(
+                        f"      {copy}({place}) = {each}({index})%{field}\n"
+                        for field, (copy, _type_spec) in named.fields.items()
+                    ),
+                    "    end do\n",
+                    "  else\n",
+                    f"    {named.start}({element}) = 0\n",
+                    "  end if\n",
+                    "end do\n",
+                ],
+            )
         ]
-        body += (
-            [
-                f"  if (allocated({item.array})) then\n",
-                *(f"    {line}" for line in lines),
-                "  end if\n",
-            ]
-            if item.allocatable
-            else [f"  {line}" for line in lines]
-        )
     return [*body, f"end subroutine {routine}\n"]
