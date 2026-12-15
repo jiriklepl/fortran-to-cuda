@@ -347,6 +347,7 @@ def _plan(
 
         # The split goes in the reports before what its loops report.
         place = len(reports)
+
         try:
             plan, block = build(Block(loops), environment, defined, later)
         except ParallelizationError:
