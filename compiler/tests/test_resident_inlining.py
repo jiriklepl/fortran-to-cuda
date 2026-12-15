@@ -8,8 +8,8 @@ from textwrap import dedent
 import pytest
 
 from compiler.resident.inlining import inline_calls
+from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.resident.specialize import collect_integer_parameters
 from compiler.tests.resident_application_support import find_fortran_compiler
 
 SOURCE = """module halos
@@ -274,6 +274,49 @@ def test_a_call_that_an_if_statement_guards_stays_a_call():
     assert "if (n > 0) call edge(u, 1)" in text
 
 
+def test_a_constant_argument_decides_no_branch_on_a_constant_of_another_module():
+    # The callee's module gives `flag` a value that is no literal.
+    source = """module unrelated
+  integer, parameter :: flag = 1
+end module
+module config
+  integer, parameter :: flag = 1 + 1
+contains
+  subroutine step(mode, v)
+    integer, intent(in) :: mode
+    integer, intent(inout) :: v(:)
+    if (mode == flag) then
+      v(1) = 1
+    else
+      v(1) = 2
+    end if
+  end subroutine
+  subroutine run(v)
+    integer, intent(inout) :: v(:)
+    call step(1, v)
+  end subroutine
+end module
+"""
+    text, records = inline_calls(
+        source,
+        ["config::run"],
+        ["config::step"],
+        collect_integer_constants([source]),
+    )
+    assert records[0].get("inlined")
+    assert text.endswith("""\
+  subroutine run(v)
+    integer, intent(inout) :: v(:)
+    if (1 == flag) then
+      v(1) = 1
+    else
+      v(1) = 2
+    end if
+  end subroutine
+end module
+""")
+
+
 LINES = """module halos
   implicit none
   integer :: n
@@ -467,7 +510,7 @@ def inline_unasked_calls(source):
     Only a call that keeps its nest on the host may then be replaced.
     """
     return inline_calls(
-        source, ["rows::sweep"], [], collect_integer_parameters([source])
+        source, ["rows::sweep"], [], collect_integer_constants([source])
     )
 
 

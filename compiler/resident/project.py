@@ -1173,7 +1173,7 @@ def rewrite_sources(
             sources.texts[original],
             selected.patterns,
             selection.inline,
-            constants,
+            named_constants,
             integers,
         )
         sources.update(original, text)

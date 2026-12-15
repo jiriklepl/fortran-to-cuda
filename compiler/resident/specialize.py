@@ -44,7 +44,6 @@ from compiler.resident.editing import (
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.procedures import (
     LOOP,
-    Declaration,
     TypeDeclaration,
     collapse_blanks,
     list_procedures,
@@ -623,24 +622,6 @@ class Folder:
         # its END IF with them.
         self.covered = max(self.covered, last)
         return output
-
-
-def select_visible_constants(
-    constants: Mapping[str, int], declared: Mapping[str, Declaration]
-) -> dict[str, int]:
-    """
-    Select the named constants that no variable among ``declared`` hides.
-
-    A name that ``declared`` gives a variable is not a constant there.
-    """
-    shadowed = {
-        name
-        for name, found in declared.items()
-        if "parameter" not in found.attributes
-    }
-    return {
-        name: value for name, value in constants.items() if name not in shadowed
-    }
 
 
 def specialize(
