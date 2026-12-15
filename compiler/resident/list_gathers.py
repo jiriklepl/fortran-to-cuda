@@ -565,12 +565,13 @@ def _check_only_reads(
                 f"the nest calls a function through an operator: {item}"
             )
 
-        if _refers_to_object(item):
+        if _is_whole_reference(item):
             _check_object(item, reads, names)
 
         if _is_call(item, scope, scopes, names):
             _check_called(read_reference_name(item), scope, scopes, names)
 
+    kinds = _read_kinds(scope)
     for read in reads.values():
         type_spec = read.declaration.dtype
         scalar = read.declaration.bounds is None
@@ -581,8 +582,8 @@ def _check_only_reads(
             )
 
         spec = Intrinsic_Type_Spec(type_spec)
-        _check_kind_names(read, spec, scope, names)
-        if not _is_entry_kind(spec, scope):
+        _check_kind_names(read, spec, scope, names, kinds)
+        if not _is_entry_kind(spec, scope, kinds):
             raise Unchanged(
                 f"the field {read.field} of {read.lists} is {type_spec}, "
                 "of a kind that an entry does not bind"
@@ -708,14 +709,19 @@ def _read_first_line(statement: Base) -> str:
 
 
 def _check_kind_names(
-    read: _Read, spec: Base, scope: Procedure, names: Names
+    read: _Read,
+    spec: Base,
+    scope: Procedure,
+    names: Names,
+    routine_kinds: KindScope,
 ) -> None:
     """
     Check that the selected routine reads the names of a field's kind as the
-    module that defines the field's type does, so that a copy declared with the
-    field's type spec ``spec`` is of the field's kind.
+    module that defines the field's type does (see the module's description).
 
-    Raises ``Unchanged`` where it may read one of them otherwise.
+    ``spec`` is the field's type spec, and ``routine_kinds`` are the constants
+    that the routine and its hosts give names.
+    Raises ``Unchanged`` where the routine may read one of them otherwise.
     """
     module = read.module or next(
         (
@@ -731,22 +737,22 @@ def _check_kind_names(
         # kind.
         return
 
-    kinds = (
-        _read_kinds(scope),
-        KindScope(
-            find_part(names.modules.find_module(module), "Specification_Part")
-        ),
+    module_kinds = KindScope(
+        find_part(names.modules.find_module(module), "Specification_Part")
     )
     for name in _list_kind_names(selector):
-        variable = names.find_module_variable(name)
-        defined = names.modules.find_variable_within(module, name)
-        if variable is None and defined is None:
+        routine_variable = names.find_module_variable(name)
+        module_variable = names.modules.find_variable_within(module, name)
+        if routine_variable is None and module_variable is None:
             # A name that the sources do not declare, such as a kind of an
             # intrinsic module, is read alike where both give it one value.
-            values = {_evaluate_kind(name, scope, known) for known in kinds}
+            values = {
+                _evaluate_kind(name, scope, kinds)
+                for kinds in (routine_kinds, module_kinds)
+            }
             alike = None not in values and len(values) == 1
         else:
-            alike = variable == defined
+            alike = routine_variable == module_variable
 
         if not alike:
             raise Unchanged(
@@ -803,15 +809,15 @@ def _evaluate_kind(name: str, scope: Procedure, kinds: KindScope) -> int | None:
         return None
 
 
-def _is_entry_kind(spec: Base, scope: Procedure) -> bool:
+def _is_entry_kind(spec: Base, scope: Procedure, kinds: KindScope) -> bool:
     """
     Tell whether an entry binds an array of a REAL or INTEGER type spec, as the
-    selected routine and its hosts give its kind (see the module's
+    constants ``kinds`` of the selected routine give its kind (see the module's
     description).
     """
     try:
         type_and_kind = read_intrinsic_type_spec(
-            spec, _read_kinds(scope), SourceLocation(scope.qualified)
+            spec, kinds, SourceLocation(scope.qualified)
         )
     except CompilationError:
         return True
@@ -856,13 +862,13 @@ def _check_assigned(
                 )
 
 
-def _refers_to_object(item: Base) -> bool:
+def _is_whole_reference(item: Base) -> bool:
     """
-    Tell whether a node refers to a variable, or to a component of one, as a
-    whole.
+    Tell whether a node is a whole reference: one that no other reference
+    holds.
 
-    ``points(i)%n``, ``i`` and ``v`` do; ``points(i)`` and ``n`` in
-    ``points(i)%n`` do not.
+    ``points(i)%n``, ``i``, ``v`` and the call ``f(t)`` are; ``points(i)`` and
+    ``n`` in ``points(i)%n`` are not.
     """
     kind = kind_of(item)
     return (
@@ -927,13 +933,11 @@ def _returns_derived(function: Base) -> bool:
     Tell whether a function's result is of derived type, as its header or the
     declaration of its result says.
     """
-    prefix = read_header_prefix(read_heading(function))
-    if _DERIVED_TYPE_SPEC.search(str(prefix or "")):
+    header = read_heading(function)
+    if _DERIVED_TYPE_SPEC.search(str(read_header_prefix(header) or "")):
         return True
 
-    declaration = read_declarations(function).get(
-        read_result_name(read_heading(function))
-    )
+    declaration = read_declarations(function).get(read_result_name(header))
     return declaration is not None and _is_derived(declaration)
 
 
