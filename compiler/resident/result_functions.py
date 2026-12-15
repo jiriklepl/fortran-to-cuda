@@ -378,6 +378,7 @@ class ResultFunctions:
                 if len(written) == 1
                 else None
             )
+
         return self._find_brought(read_imports(node), name)
 
     def _find_brought(
@@ -397,9 +398,12 @@ class ResultFunctions:
                 continue
             if held is None or held.function is None:
                 return _Held(None)
+
             found[id(held.function.routine.node)] = held.function
+
         if not found:
             return None
+
         return _Held(next(iter(found.values())) if len(found) == 1 else None)
 
     def _find_offered(self, module: str, name: str) -> _Held | None:
@@ -420,6 +424,7 @@ class ResultFunctions:
                 return _Held(None)
             if not self.modules.shows(module, name):
                 return None
+
             return self._find_held(name, (node,), f"{module}::{name}", False)
 
         # A module that uses itself, on the way, offers what cannot be told.
@@ -554,6 +559,7 @@ def _reaches_out(target: Base, names: Names) -> bool:
     path = read_path(target)
     if path is None:
         return True
+
     for end in range(2, len(path) + 1):
         found = names.locate_component(path[:end])
         if found is None or "pointer" in found.declaration.attributes:

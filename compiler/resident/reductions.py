@@ -2020,6 +2020,7 @@ def _carries_scalars(
             set(target[1:]) | set(list_names_in(read_assignment_value(item)))
         ) & unassigned:
             return True
+
         if kind_of(read_assignment_target(item)) == "Name":
             unassigned.discard(target[0])
     return False

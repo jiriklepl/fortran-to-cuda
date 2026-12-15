@@ -417,6 +417,7 @@ class Modules:
         """
         if self._read_module(module) is None:
             return False
+
         return self.access[module].shows(name)
 
     def holds(self, imports: Iterable[Import], name: str) -> bool:
@@ -448,6 +449,7 @@ class Modules:
                 continue
             if original_name in offer.variables or original_name in offer.types:
                 return Entity(module, original_name)
+
             found = self.find_origin(
                 offer.imports, original_name, (*seen, module)
             )
@@ -471,6 +473,7 @@ class Modules:
         """
         if module in seen or not self.shows(module, name):
             return None
+
         return self.find_within(module, name, table, seen)
 
     def find_within[Offered: (Declaration, DerivedType)](
@@ -495,6 +498,7 @@ class Modules:
         if name in table(offer):
             found = table(offer)[name]
             return None if found is None else Meaning(module, found)
+
         return self.find_brought(offer.imports, name, table, (*seen, module))
 
     def locate_within(self, module: str, name: str) -> Located | None:
@@ -611,6 +615,7 @@ def read_path(reference: Base) -> list[str] | None:
     parts = list_children(reference)
     if any(kind_of(part) not in {"Name", "Part_Ref"} for part in parts):
         return None
+
     return [
         read_reference_name(part)
         if kind_of(part) == "Part_Ref"
@@ -801,6 +806,7 @@ class Names:
             return self.modules.find_within(
                 module, name, lambda offer: offer.types
             )
+
         return self._find_in_scopes(name, lambda offer: offer.types)
 
     def is_array(self, name: str) -> bool:

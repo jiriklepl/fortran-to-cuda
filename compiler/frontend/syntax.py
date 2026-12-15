@@ -171,6 +171,7 @@ def list_access_names(statement: Base) -> list[str] | None:
     named = statement.items[1]
     if named is None:
         return None
+
     return [
         str(item).lower() for item in walk(named) if kind_of(item) == "Name"
     ]
