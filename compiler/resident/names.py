@@ -520,10 +520,10 @@ class Modules:
 
     def find_variable_within(self, module: str, name: str) -> Entity | None:
         """
-        Find the variable of a module that ``name`` means in ``module`` itself,
-        as ``Names.find_module_variable`` does in a routine: one that the module
-        declares, or one that its USE statements bring.
+        Find the variable of a module that ``name`` means in ``module`` itself.
 
+        It is one that the module declares, or one that its USE statements
+        bring, as ``Names.find_module_variable`` finds in a routine.
         Returns None where the sources do not say.
         """
         offer = self._read_module(module)

@@ -76,9 +76,9 @@ The copies are exact where the nest only reads the lists while it runs:
 The table is of rank one, and not of assumed size.
 It is neither a pointer nor a TARGET, whose lists a pointer or a dummy argument
 could write under another name.
-The list is a rank-one allocatable component of derived type, and not a
-polymorphic one, as an element version asks of its array too
-(``is_derived_array_of_rank_one``).
+The list is a rank-one allocatable component of derived type
+(``is_derived_array_of_rank_one``); gathering a polymorphic one is not tried
+yet.
 The field is a scalar of a type that an entry binds: REAL of kind 4 or 8, or
 INTEGER of the default kind.
 A kind that a module the routine uses names is taken for one of those.
@@ -362,6 +362,9 @@ def gather_lists(
     Make the nests that choose an element read gathered copies of its lists
     (see the module's description).
 
+    ``text`` is configured (see ``configure.configure_sources``): statements
+    that shared a line stand on lines of their own, and the selected routines'
+    OpenMP directives are blanked.
     ``routines`` are the selected ``module::name`` patterns, ``others`` the
     other sources of the project, where the modules that the routines use are
     found.
@@ -1186,10 +1189,9 @@ def _guard(lists: _Lists, block: str) -> str:
 
 def _write_copy_declarations(gatherings: Iterable[_Gathering]) -> list[str]:
     """
-    Write the declarations of the switches between the nests, of the copies
-    that a selected routine gathers its lists into, SAVE allocatable variables
-    of its own, and of the totals of the lists' elements.
+    Write the declarations of a selected routine's switches, copies and totals.
 
+    The copies are SAVE allocatable variables of the routine.
     For the lists ``points%ip`` and their field ``coef``:
 
         logical, parameter :: fort_gath1_compiled = .true.
