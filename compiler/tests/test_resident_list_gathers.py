@@ -3,6 +3,8 @@ A nest that reads the lists of the elements of an array where it chooses the
 element reads gathered copies of them.
 """
 
+from textwrap import dedent
+
 import pytest
 
 from compiler.resident.list_gathers import gather_lists
@@ -78,45 +80,161 @@ def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
     assert "fort_gath1_1_coef(n) = points(e)%ip(k)%coef" in text
 
 
+# Routines that the nests of the cases below call.
+CALLED = dedent("""\
+    subroutine touch(i)
+      integer :: i
+    end subroutine
+    impure elemental real(8) function f(x)
+      real(8), intent(in) :: x
+      f = x
+    end function
+    """)
+
+
 @pytest.mark.parametrize(
-    ("old", "new", "reason"),
+    ("edits", "reason"),
     [
         # The nest changes an element: the copies would not see it.
         (
-            "    w(i) = s\n",
-            "    w(i) = s\n    points(i)%n = 0\n",
+            {
+                "w(i) = s\n": dedent("""\
+                    w(i) = s
+                    points(i)%n = 0
+                    """)
+            },
             "the nest assigns the array of the lists: points",
+        ),
+        # A pointer to the elements of a list writes one of them.
+        (
+            {
+                "real(8), allocatable :: u(:), w(:)\n": dedent("""\
+                    real(8), allocatable :: u(:), w(:)
+                    type(stencil_point), pointer :: last(:)
+                    """),
+                "w(i) = s\n": dedent("""\
+                    w(i) = s
+                    last(1)%coef = s
+                    """),
+            },
+            "the nest may write the lists through another name: last(1)",
+        ),
+        # A READ statement writes what it names.
+        (
+            {
+                "s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)": (
+                    "read(*, *) points(i)%ip(j)%coef"
+                )
+            },
+            "the nest does input or output",
         ),
         # A routine may change the lists.
         (
-            "    w(i) = s\n",
-            "    w(i) = s\n    call touch(i)\n",
+            {
+                "w(i) = s\n": dedent("""\
+                    w(i) = s
+                    call touch(i)
+                    """)
+            },
             "the nest may change what the lists hold: CALL touch(i)",
+        ),
+        # An ELEMENTAL function that says it is IMPURE may too.
+        (
+            {"w(i) = s": "w(i) = f(s)"},
+            "the nest calls a function that may change what the lists hold: f",
+        ),
+        # So may one that a type binds or an operator stands for.
+        (
+            {
+                "real(8), allocatable :: u(:), w(:)\n": dedent("""\
+                    real(8), allocatable :: u(:), w(:)
+                    type counter
+                      integer :: k = 0
+                    contains
+                      procedure :: next
+                    end type
+                    type(counter) :: tally
+                    """),
+                "w(i) = s": "w(i) = s + tally%next(i)",
+                "end module": dedent("""\
+                    integer function next(self, i)
+                      class(counter), intent(inout) :: self
+                      integer, intent(in) :: i
+                      self%k = self%k + i
+                      next = self%k
+                    end function
+                    end module"""),
+            },
+            "the nest names what the sources do not declare: tally % next(i)",
+        ),
+        (
+            {
+                "real(8), allocatable :: u(:), w(:)\n": dedent("""\
+                    real(8), allocatable :: u(:), w(:)
+                    interface operator(.twice.)
+                      module procedure f
+                    end interface
+                    """),
+                "w(i) = s": "w(i) = .twice. s",
+            },
+            "the nest calls a function through an operator: .TWICE. s",
         ),
         # The list is named for its size.
         (
-            "do j = 1, points(i)%n",
-            "do j = 1, size(points(i)%ip)",
+            {"do j = 1, points(i)%n": "do j = 1, size(points(i)%ip)"},
+            "the nest names a list in another way",
+        ),
+        # A section of a list is no element of it.
+        (
+            {"w(i) = s": "w(i) = s + sum(points(i)%ip(:)%coef)"},
             "the nest names a list in another way",
         ),
         # The read goes on over two lines.
         (
-            "      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)\n",
-            "      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j) &\n"
-            "                                       %xi)\n",
+            {
+                "s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)\n": (
+                    dedent("""\
+                        s = s + points(i)%ip(j)%coef * u(points(i)%ip(j) &
+                                                         %xi)
+                        """)
+                )
+            },
             "a read of a list does not stand on one line",
+        ),
+        # A branch to the loop's label would skip what gathers the lists.
+        (
+            {"  do i = 1, size(points)": "10 do i = 1, size(points)"},
+            "the loop has a label",
+        ),
+        # Fortran allows no routines inside a routine written inside another.
+        (
+            {
+                "subroutine interpolate()\n": dedent("""\
+                    subroutine outer()
+                      call interpolate()
+                    contains
+                    subroutine interpolate()
+                    """),
+                "end subroutine\n": dedent("""\
+                    end subroutine
+                    end subroutine
+                    """),
+            },
+            "walls::outer::interpolate is written inside another routine",
         ),
     ],
 )
 def test_a_nest_that_may_do_more_than_read_its_lists_reads_them_as_they_are(
-    old, new, reason
+    edits, reason
 ):
-    assert WALLS.count(old) == 1
-    text = WALLS.replace(old, new).replace(
-        "end module",
-        "subroutine touch(i)\n  integer :: i\nend subroutine\nend module",
+    text = WALLS
+    for old, new in edits.items():
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    text = text.replace("end module", CALLED + "end module")
+    changed, records = gather_lists(
+        text, ["walls::interpolate", "walls::outer::interpolate"]
     )
-    changed, records = gather_lists(text, ["walls::interpolate"])
     assert changed == text
     (record,) = records
     assert record["reason"].startswith(reason)
@@ -130,3 +248,13 @@ def test_a_list_whose_element_the_nest_does_not_choose_is_left_alone():
         "  integer :: i, j\n",
     ).replace("points(i)%ip(j)", "points(m)%ip(j)")
     assert gather_lists(fixed, ["walls::interpolate"]) == (fixed, [])
+
+
+def test_a_list_that_a_pointer_component_holds_is_left_alone():
+    # Gathering asks every element whether its list is there, and a pointer
+    # whose target went has no answer.
+    pointed = WALLS.replace(
+        "type(stencil_point), allocatable :: ip(:)",
+        "type(stencil_point), pointer :: ip(:) => null()",
+    )
+    assert gather_lists(pointed, ["walls::interpolate"]) == (pointed, [])

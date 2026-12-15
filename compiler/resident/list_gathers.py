@@ -2,9 +2,8 @@
 Gather the lists that the elements of an array hold, for a nest that goes from
 element to element.
 
-An element of an array of derived type may hold a list: an allocatable or
-pointer component that is an array of derived type, allocated for that element
-alone.
+An element of an array of derived type may hold a list: an allocatable
+component that is an array of derived type, allocated for that element alone.
 A nest of a selected routine that reads a list where its own loop chooses the
 element,
 
@@ -47,16 +46,21 @@ binds like any array of its own.
 
 That is exact where the nest only reads the lists while it runs:
 
-- it assigns nothing of the array, and allocates, frees and points nothing;
-- it calls no subroutine, and no function but a PURE or ELEMENTAL one of its
-  source;
+- it assigns nothing of the array, and nothing that the sources do not declare
+  or that may be an element of a list under another name;
+- it allocates, frees and points nothing, and does no input or output;
+- it calls no subroutine, and no function but one of its source that says it
+  is PURE;
 - it names a list only to read a field of one of its elements on one line,
   ``points(i)%ip(j)%coef``.
 
 The array is a rank-one array of derived type, the list a rank-one allocatable
-or pointer component of derived type, and the field a REAL or INTEGER scalar
-whose kind has a name in the selected routine.
-That routine is not PURE: a PURE routine could hold no SAVE variable.
+component of derived type, and the field a REAL or INTEGER scalar whose kind
+has a name in the selected routine.
+That routine is not PURE, since a PURE routine could hold no SAVE variable.
+It is not written inside another routine, since Fortran would allow no
+routines inside it, and the loop has no label that a branch could skip the
+gathering to.
 A list whose element the nest does not choose itself is bound as it is
 (``component_bindings._bind_list``), and is left alone here.
 """
@@ -93,16 +97,17 @@ from compiler.resident.editing import (
 from compiler.resident.names import Modules, Names, Unchanged, list_subscripts
 from compiler.resident.procedures import (
     LOOP,
+    Declaration,
     Procedure,
     Selected,
     find_called,
     find_do_variable,
+    is_declared_pure,
     list_names_in,
     list_procedures,
     normalize,
     read_heading,
     read_line_span,
-    read_routine_prefix,
 )
 
 
@@ -125,9 +130,6 @@ class _List(NamedTuple):
     # The array and the component, in lower case.
     array: str
     component: str
-
-    # Whether the component is a pointer rather than allocatable.
-    pointer: bool
 
     # Whether the array is allocatable.
     allocatable: bool
@@ -189,11 +191,37 @@ _CHANGING = frozenset(
     }
 )
 
+# The statements of input and output.
+# They may write what they name, such as the items of a READ, and an entry
+# takes none of them.
+_INPUT_OUTPUT = frozenset(
+    {
+        "Read_Stmt",
+        "Write_Stmt",
+        "Print_Stmt",
+        "Open_Stmt",
+        "Close_Stmt",
+        "Inquire_Stmt",
+        "Backspace_Stmt",
+        "Endfile_Stmt",
+        "Rewind_Stmt",
+        "Flush_Stmt",
+        "Wait_Stmt",
+    }
+)
+
 # The types of the fields that are gathered.
 _GATHERED = re.compile(r"(?i)(real|integer)\b")
 
 # The words of a type spec that are no names.
 _TYPE_WORDS = frozenset({"real", "integer", "kind"})
+
+# The expressions of an operator that the source defines: a function that the
+# nest calls.
+_DEFINED_OPERATIONS = frozenset({"Expr", "Level_1_Expr"})
+
+# A line that begins with a statement label.
+_LABELED = re.compile(r"\s*\d")
 
 # A line of directives that stands before a loop and goes with it.
 _DIRECTIVE = re.compile(r"(?i)^\s*!\$(fort|omp)\b")
@@ -237,6 +265,7 @@ def gather_lists(
             first, last = read_line_span(nest)
             record: GatherRecord = {"procedure": qualified, "line": first}
             try:
+                _check_place(scope, lines[first - 1])
                 _check_only_reads(nest, reads, scope, scopes, names)
                 routine = f"{Prefix.GATHER}{numbers.next}"
                 copies = _name_copies(routine, reads.values())
@@ -322,30 +351,102 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         array = read_reference_name(element)
         component = read_reference_name(member)
         whole = names.find(array)
-        declared = names.locate_component([array, component])
-        typed = names.locate_component([array, component, str(field).lower()])
+        declared = _find_declaration(names, [array, component])
+        typed = _find_declaration(names, [array, component, str(field).lower()])
+
+        # A section of a list is no element of it.
+        index, *more = list_subscripts(member)
         if (
-            whole is None
+            more
+            or kind_of(index) == "Subscript_Triplet"
+            or whole is None
             or "pointer" in whole.attributes
             or declared is None
             or typed is None
-            or declared[1].bounds is None
-            or "," in declared[1].bounds
-            or not normalize(declared[1].dtype).startswith("type(")
+            or "allocatable" not in declared.attributes
+            or declared.bounds is None
+            or "," in declared.bounds
+            or not normalize(declared.dtype).startswith("type(")
         ):
             continue
 
         reads[normalize(item)] = _Read(
-            _List(
-                array,
-                component,
-                "pointer" in declared[1].attributes,
-                "allocatable" in whole.attributes,
-            ),
+            _List(array, component, "allocatable" in whole.attributes),
             str(field).lower(),
-            typed[1].dtype if typed[1].bounds is None else "",
+            typed.dtype if typed.bounds is None else "",
         )
     return reads
+
+
+def _find_declaration(names: Names, path: Sequence[str]) -> Declaration | None:
+    """
+    Find the declaration of what a path of names selects, ``["last", "coef"]``
+    for ``last(1)%coef`` (see ``Names.locate_component``).
+
+    None where the sources do not say.
+    """
+    located = names.locate_component(path)
+    if located is None:
+        return None
+
+    _module, declaration = located
+    return declaration
+
+
+def _find_designated(names: Names, designator: Base) -> Declaration | None:
+    """
+    Find the declaration of the variable or the component that a designator
+    selects: that of ``coef`` for ``last(1)%coef``.
+
+    None where the sources do not say.
+    """
+    path = _read_path(designator)
+    return _find_declaration(names, path) if path is not None else None
+
+
+def _read_path(designator: Base) -> list[str] | None:
+    """
+    Read the lower-case names of a variable and of the components that a
+    designator selects of it: ``["last", "coef"]`` for ``last(1)%coef``.
+
+    None for a designator of any other form, such as a substring.
+    """
+    path: list[str] = []
+    for part in (
+        list_children(designator)
+        if kind_of(designator) == "Data_Ref"
+        else [designator]
+    ):
+        if kind_of(part) == "Name":
+            path.append(str(part).lower())
+        elif kind_of(part) == "Part_Ref":
+            path.append(read_reference_name(part))
+        else:
+            return None
+    return path
+
+
+def _check_place(scope: Procedure, line: str) -> None:
+    """
+    Check that the gathering can be written for the loop that begins at
+    ``line``: in a routine that can hold SAVE variables and routines of its
+    own, and before a loop that no branch could go to past it.
+
+    Raises ``Unchanged`` with the reason where it cannot.
+    """
+    if is_declared_pure(scope.node):
+        raise Unchanged(f"{scope.qualified} is PURE: it can keep no copies")
+
+    if scope.hosts and kind_of(scope.hosts[0]) != "Module":
+        raise Unchanged(
+            f"{scope.qualified} is written inside another routine: it can "
+            "hold no routines that gather"
+        )
+
+    if _LABELED.match(read_code(line)):
+        raise Unchanged(
+            "the loop has a label: a branch to it would skip the gathering"
+        )
 
 
 def _check_only_reads(
@@ -356,16 +457,11 @@ def _check_only_reads(
     names: Names,
 ) -> None:
     """
-    Check that a nest only reads the lists while it runs, reads them only as
-    fields of their elements, and that the selected routine can hold the
-    copies.
+    Check that a nest only reads the lists while it runs, and reads them only
+    as fields of their elements of a type that is gathered.
 
-    Raises ``Unchanged`` with the reason where it cannot.
+    Raises ``Unchanged`` with the reason where it may do more.
     """
-    if re.search(r"(?i)\b(pure|elemental)\b", read_routine_prefix(scope.node)):
-        raise Unchanged(f"{scope.qualified} is PURE: it can keep no copies")
-
-    arrays = {read.list.array for read in reads.values()}
     lists = {(read.list.array, read.list.component) for read in reads.values()}
     for item in walk(nest):
         kind = kind_of(item)
@@ -375,12 +471,25 @@ def _check_only_reads(
                 + str(item).split("\n", 1)[0].strip()
             )
 
-        if kind == "Assignment_Stmt" and (
-            list_names_in(read_assignment_target(item))[0] in arrays
-        ):
+        if kind in _INPUT_OUTPUT:
             raise Unchanged(
-                "the nest assigns the array of the lists: "
-                + list_names_in(read_assignment_target(item))[0]
+                "the nest does input or output: "
+                + str(item).split("\n", 1)[0].strip()
+            )
+
+        if kind == "Assignment_Stmt":
+            _check_assigned(read_assignment_target(item), reads, names)
+
+        if kind in _DEFINED_OPERATIONS:
+            raise Unchanged(
+                f"the nest calls a function through an operator: {item}"
+            )
+
+        # A component that the sources do not declare is a function that a type
+        # binds.
+        if kind == "Data_Ref" and _find_designated(names, item) is None:
+            raise Unchanged(
+                f"the nest names what the sources do not declare: {item}"
             )
 
         if kind in {"Function_Reference", "Structure_Constructor"} or (
@@ -389,10 +498,7 @@ def _check_only_reads(
             and not names.is_array(read_reference_name(item))
         ):
             called = find_called(scope, read_reference_name(item), scopes)
-            prefix = (
-                read_routine_prefix(called.node) if called is not None else ""
-            )
-            if not re.search(r"(?i)\b(pure|elemental)\b", prefix):
+            if called is None or not is_declared_pure(called.node):
                 raise Unchanged(
                     "the nest calls a function that may change what the "
                     "lists hold: " + str(read_designator(item))
@@ -423,6 +529,55 @@ def _check_only_reads(
                 raise Unchanged(
                     f"the kind {word} of the field {read.field} has no name "
                     "here"
+                )
+
+
+def _check_assigned(
+    target: Base, reads: Mapping[str, _Read], names: Names
+) -> None:
+    """
+    Check that an assignment to ``target`` writes nothing of the lists that a
+    nest reads, ``reads``.
+
+    It assigns neither the array of the lists nor what the sources do not
+    declare, nor a value of derived type, which may call a routine.
+    And no object that it names on the way to the target may be an element of a
+    list under another name, such as ``last`` in ``last(1)%coef`` after
+    ``last => points(4)%ip``.
+    Such an object is of a type that declares a field that the nest reads as
+    the list's type declares it, or the list as the array's type declares it.
+
+    Raises ``Unchanged`` where it may write the lists.
+    """
+    path = _read_path(target)
+    declared = _find_designated(names, target)
+    if path is None or declared is None:
+        raise Unchanged(
+            f"the nest assigns what the sources do not declare: {target}"
+        )
+
+    if path[0] in {read.list.array for read in reads.values()}:
+        raise Unchanged(f"the nest assigns the array of the lists: {path[0]}")
+
+    if normalize(declared.dtype).startswith(("type(", "class(")):
+        raise Unchanged(
+            "the nest assigns a value of derived type, which may call a "
+            f"routine: {target}"
+        )
+
+    # Each object on the way to the target, from the variable on.
+    for end in range(1, len(path) + 1):
+        for read in reads.values():
+            if _find_declaration(
+                names, [read.list.array, read.list.component, read.field]
+            ) in (
+                _find_declaration(names, [*path[:end], read.field]),
+                _find_declaration(
+                    names, [*path[:end], read.list.component, read.field]
+                ),
+            ):
+                raise Unchanged(
+                    f"the nest may write the lists through another name: {target}"
                 )
 
 
@@ -677,11 +832,10 @@ def _write_counter(routine: str, copies: Mapping[_List, _Copies]) -> list[str]:
         "  integer :: e\n",
     ]
     for count, item in zip(counts, copies, strict=True):
-        has = "associated" if item.pointer else "allocated"
         each = f"{item.array}(e)%{item.component}"
         loop = [
             f"do e = lbound({item.array}, 1), ubound({item.array}, 1)\n",
-            f"  if ({has}({each})) {count} = {count} + size({each})\n",
+            f"  if (allocated({each})) {count} = {count} + size({each})\n",
             "end do\n",
         ]
         body += [
@@ -726,12 +880,11 @@ def _write_gatherer(routine: str, copies: Mapping[_List, _Copies]) -> list[str]:
     """
     body = [f"subroutine {routine}()\n", "  integer :: e, k, n\n"]
     for item, named in copies.items():
-        has = "associated" if item.pointer else "allocated"
         each = f"{item.array}(e)%{item.component}"
         lines = [
             "n = 0\n",
             f"do e = lbound({item.array}, 1), ubound({item.array}, 1)\n",
-            f"  if ({has}({each})) then\n",
+            f"  if (allocated({each})) then\n",
             f"    {named.start}(e) = n + 1 - lbound({each}, 1)\n",
             f"    do k = lbound({each}, 1), ubound({each}, 1)\n",
             "      n = n + 1\n",

@@ -252,6 +252,18 @@ def read_routine_prefix(node: Base) -> str:
     return str(read_heading(node).items[0] or "")
 
 
+def is_declared_pure(node: Base) -> bool:
+    """
+    Tell whether a routine says that it is PURE.
+
+    It says so in that word, or as an ELEMENTAL routine that is not IMPURE.
+    """
+    prefix = read_routine_prefix(node).lower().split()
+    return "impure" not in prefix and (
+        "pure" in prefix or "elemental" in prefix
+    )
+
+
 def collect_escaping_names(node: Base) -> set[str]:
     """
     Collect the lower-case names through which a procedure's values leave it.
