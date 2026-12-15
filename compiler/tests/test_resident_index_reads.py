@@ -6,6 +6,7 @@ iteration.
 
 import json
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -31,23 +32,29 @@ end module
 """
 
 
-def test_a_nest_that_reads_beside_its_index_writes_checks_the_reads_too(
-    tmp_path,
-):
-    source = tmp_path / "walls.f90"
-    source.write_text(FILL)
-    prepared = prepare(
-        ResidentProject((source,), Selection(("walls::fill",))),
+def prepare_source(tmp_path, source, procedure):
+    path = tmp_path / "work.f90"
+    path.write_text(source)
+    return prepare(
+        ResidentProject((path,), Selection((procedure,))),
         tmp_path / "prepared",
         fortran=require_fortran(),
     )
-    assert (
-        prepared["selection"]["entries"],
-        prepared["selection"]["nests"],
-    ) == (
-        1,
-        1,
-    )
+
+
+def read_reports(prepared):
+    return [
+        json.loads((Path(entry) / "compiler-report.json").read_text())
+        for entry in prepared["entries"]
+    ]
+
+
+def test_a_nest_that_reads_beside_its_index_writes_checks_the_reads_too(
+    tmp_path,
+):
+    prepared = prepare_source(tmp_path, FILL, "walls::fill")
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["nests"]) == (1, 1)
 
     # The tuples that the nest only reads are requirements marked so.
     package = json.loads((tmp_path / "prepared/packages.json").read_text())
@@ -63,7 +70,7 @@ def test_a_nest_that_reads_beside_its_index_writes_checks_the_reads_too(
 
     # The check numbers the iterations: a read may name only the element of a
     # write of its own iteration.
-    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    text = (tmp_path / "prepared/sources/work.f90").read_text()
     assert (
         "else if (fort_seen_1(points(i) % left) /= 0 .and. "
         "fort_seen_1(points(i) % left) /= fort_count) then"
@@ -74,27 +81,22 @@ def test_a_nest_that_reads_beside_its_index_writes_checks_the_reads_too(
 def test_a_tuple_read_in_a_helper_stays_unchecked(tmp_path):
     # The check covers the nest's own statements: a read in a helper keeps the
     # nest on the host.
-    helped = FILL.replace(
-        "    v(points(i)%xi) = 0.5d0 * (v(points(i)%left) + v(points(i)%right))",
-        "    v(points(i)%xi) = 0.5d0 * (near(v, points(i)%left) + v(points(i)%right))",
+    with_helper = FILL.replace(
+        "(v(points(i)%left) + ", "(near(v, points(i)%left) + "
     ).replace(
-        "end subroutine\nend module",
-        "end subroutine\n"
-        "pure real(8) function near(f, k)\n"
-        "  real(8), intent(in) :: f(:)\n"
-        "  integer, intent(in) :: k\n"
-        "  near = f(k)\n"
-        "end function\n"
         "end module",
+        dedent("""\
+            pure real(8) function near(f, k)
+              real(8), intent(in) :: f(:)
+              integer, intent(in) :: k
+              near = f(k)
+            end function
+            end module"""),
     )
-    source = tmp_path / "walls.f90"
-    source.write_text(helped)
-    prepared = prepare(
-        ResidentProject((source,), Selection(("walls::fill",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    prepared = prepare_source(tmp_path, with_helper, "walls::fill")
     assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "RAW possible loop-carried conflict" in rejected["reason"]
 
 
 # One nest writes the array through index values; the other only reads it,
@@ -119,23 +121,6 @@ subroutine twopass()
 {nests}end subroutine
 end module
 """
-
-
-def prepare_source(tmp_path, source, procedure):
-    path = tmp_path / "work.f90"
-    path.write_text(source)
-    return prepare(
-        ResidentProject((path,), Selection((procedure,))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
-
-
-def read_reports(prepared):
-    return [
-        json.loads((Path(entry) / "compiler-report.json").read_text())
-        for entry in prepared["entries"]
-    ]
 
 
 @pytest.mark.parametrize(
