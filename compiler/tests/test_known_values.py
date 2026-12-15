@@ -2,16 +2,20 @@
 A nest that writes the elements where an integer mask says one thing and reads
 those where it says another is independent: an element it writes is never one
 it reads, whatever the mask holds.
-Assignments whose values nothing reads go first, with the arrays they read.
+Assignments whose values nothing reads go first, with the arrays they read,
+once the function is checked as written.
 """
 
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
-from compiler.analysis import ParallelizationError
+from compiler.analysis import ParallelizationError, build_execution_plan
+from compiler.driver.options import CompilerOptions
+from compiler.driver.pipeline import prepare_function
 from compiler.frontend import lower_file
-from compiler.ir import format_ir
+from compiler.ir import CompilationError, format_ir
 from compiler.transforms import optimize_function
 from compiler.transforms.dead import drop_dead_assignments
 
@@ -135,6 +139,43 @@ def test_what_does_not_tell_the_elements_apart_leaves_the_nest_dependent(
 ) -> None:
     with pytest.raises(ParallelizationError, match="Cannot parallelize"):
         optimize_function(lower_source(tmp_path, source))
+
+
+def write_dead_assignment_source(value: str) -> str:
+    """
+    Write a module whose entry fills an array and gives `value` to a scalar
+    `t` that nothing reads.
+
+    The scalar `k` is never given a value.
+    """
+    return dedent(f"""\
+        module unused
+        implicit none
+        contains
+        subroutine entry(a)
+          integer, intent(inout) :: a(:)
+          integer :: i, k, t
+          do i = 1, 4
+            a(i) = i
+            t = {value}
+          end do
+        end subroutine
+        end module
+        """)
+
+
+@pytest.mark.parametrize("opt_level", [0, 1])
+def test_a_dead_assignment_that_reads_an_undefined_scalar_is_an_error(
+    tmp_path: Path, opt_level: int
+) -> None:
+    # Nothing reads `t`, so preparing drops its assignment: the read of `k` is
+    # still an error, as it is to planning.
+    function = lower_source(tmp_path, write_dead_assignment_source("k"))
+    message = "Scalar 'k' is read before its per-iteration definition"
+    with pytest.raises(CompilationError, match=message):
+        build_execution_plan(function)
+    with pytest.raises(CompilationError, match=message):
+        prepare_function(function, options=CompilerOptions(opt_level=opt_level))
 
 
 MODULE = """module cells

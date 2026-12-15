@@ -21,6 +21,7 @@ from compiler.analysis import (
 )
 from compiler.analysis.dependence import convert_to_free_affine
 from compiler.analysis.planning import ProofCache
+from compiler.analysis.semantics import validate_function
 from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions
 from compiler.ir import (
     ArrayAccess,
@@ -323,8 +324,14 @@ def optimize_function(
     Dead assignments are dropped, and the nests that are no region are split.
     At optimization level 1, two regions of equal domains that follow each
     other are then fused where the fused nest is proved independent.
+
+    Raises a CompilationError where the function as written is not valid, its
+    dead assignments included, as ``build_execution_plan`` does.
     """
     proofs = ProofCache()
+
+    # Planning checks only what is left once the dead assignments go.
+    validate_function(function)
     function = drop_dead_assignments(function)
 
     # The nests that are no region as they stand are split first: the passes
