@@ -637,6 +637,185 @@ def test_a_construct_whose_statement_changes_what_its_subscript_reads_stays(
     ]
 
 
+SHARED = """module shared
+  implicit none
+  integer :: k = 2
+  integer, target :: kept = 2
+  integer, pointer :: kept_alias => null()
+  integer, parameter :: two = 2
+  integer :: v(0:3) = [0, 10, 20, 30]
+contains
+  subroutine bump()
+    k = k - 1
+  end subroutine
+  integer function lower()
+    k = k - 1
+    lower = 0
+  end function
+end module
+"""
+
+SHARED_HEAD = """module m
+  use shared
+  implicit none
+contains
+  subroutine step(a, b, n)
+    integer, intent(inout) :: a(2), b(2)
+    integer, intent(in) :: n
+    integer :: i, m
+"""
+
+SHARED_TAIL = """  end subroutine
+end module
+"""
+
+
+# In each, something that the construct does not name changes the variable that
+# the subscript reads: a call, a function, a pointer or an internal routine.
+@pytest.mark.parametrize(
+    ("body", "reached"),
+    [
+        (
+            """    do i = 1, 2
+      associate (p => v(k))
+        a(i) = p
+        call bump()
+        b(i) = p
+      end associate
+    end do
+""",
+            "k",
+        ),
+        (
+            """    do i = 1, 2
+      associate (p => v(k))
+        a(i) = p + lower()
+        b(i) = p
+      end associate
+    end do
+""",
+            "k",
+        ),
+        (
+            """    kept_alias => kept
+    do i = 1, 2
+      associate (p => v(kept))
+        a(i) = p
+        kept_alias = 1
+        b(i) = p
+      end associate
+    end do
+""",
+            "kept",
+        ),
+        (
+            """    m = 2
+    do i = 1, 2
+      associate (p => v(m))
+        a(i) = p
+        call lower_m()
+        b(i) = p
+      end associate
+    end do
+  contains
+    subroutine lower_m()
+      m = m - 1
+    end subroutine
+""",
+            "m",
+        ),
+    ],
+)
+def test_a_construct_whose_subscript_something_else_may_change_stays(
+    body, reached
+):
+    text, records = expand_associations(
+        SHARED_HEAD + body + SHARED_TAIL, ["m::step"], [SHARED]
+    )
+    assert text == SHARED_HEAD + body + SHARED_TAIL
+    assert [record["reason"] for record in records] == [
+        f"a call or another name may change {reached}, which a selector's subscripts read"
+    ]
+
+
+# No call changes a named constant, the variable of a loop around the
+# construct, a dummy argument or a variable of the routine's own.
+@pytest.mark.parametrize("subscript", ["two", "i", "n", "m"])
+def test_an_element_that_no_call_may_move_is_written_out(subscript):
+    body = f"""    m = 2
+    do i = 1, 2
+      associate (p => v({subscript}))
+        a(i) = p
+        call bump()
+        b(i) = p
+      end associate
+    end do
+"""
+    text, records = expand_associations(
+        SHARED_HEAD + body + SHARED_TAIL, ["m::step"], [SHARED]
+    )
+    assert f"        b(i) = v({subscript})\n" in text
+    assert [record["names"] for record in records] == [["p"]]
+
+
+def test_an_element_that_only_a_call_may_move_is_written_out_where_none_runs():
+    body = """    do i = 1, 2
+      associate (p => v(k))
+        a(i) = p
+        b(i) = p + 1
+      end associate
+    end do
+"""
+    text, records = expand_associations(
+        SHARED_HEAD + body + SHARED_TAIL, ["m::step"], [SHARED]
+    )
+    assert "        b(i) = v(k) + 1\n" in text
+    assert [record["names"] for record in records] == [["p"]]
+
+
+ASSIGNED = """module assigned
+  use shared
+  implicit none
+  type counted
+    integer :: n = 0
+  contains
+    procedure :: assign_counted
+    generic :: assignment(=) => assign_counted
+  end type
+contains
+  subroutine assign_counted(left, right)
+    class(counted), intent(out) :: left
+    class(counted), intent(in) :: right
+    left%n = right%n
+    k = k - 1
+  end subroutine
+end module
+"""
+
+
+def test_a_construct_whose_assignment_may_call_a_routine_stays():
+    # The assignment of ``d`` to ``c`` calls ``assign_counted``.
+    body = """    type(counted) :: c, d
+    do i = 1, 2
+      associate (p => v(k))
+        a(i) = p
+        c = d
+        b(i) = p
+      end associate
+    end do
+"""
+    text = (
+        SHARED_HEAD.replace("use shared", "use assigned") + body + SHARED_TAIL
+    )
+    written, records = expand_associations(
+        text, ["m::step"], [SHARED, ASSIGNED]
+    )
+    assert written == text
+    assert [record["reason"] for record in records] == [
+        "a call or another name may change k, which a selector's subscripts read"
+    ]
+
+
 COUNTER = """module counter
   implicit none
   integer :: hits = 0, factor = 1

@@ -20,8 +20,9 @@ means, and a loop nest of that form can become an entry. A construct in the
 body of a loop is written so when each of its selectors is a variable whose
 subscripts are scalars (a name, an element, or a path of components through
 elements) and nothing in the construct changes which variable a selector
-designates: no name in its subscripts is changed, by its own name or by
-an associate name that stands for it, and its base is not allocated,
+designates: no name in its subscripts is changed, by its own name, by an
+associate name that stands for it, or by a call or another name that may
+reach it (see ``_Scopes.find_reach``), and its base is not allocated,
 deallocated or pointed elsewhere. The associate name then stands for the
 same variable wherever it is used. A name with subscripts in a selector is
 an element only where the innermost scope that names it, in this source or
@@ -86,6 +87,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_index_of,
+    find_part,
     is_inside,
     kind_of,
     list_children,
@@ -104,6 +106,7 @@ from compiler.resident.names import (
     Modules,
     Named,
     Names,
+    Reach,
     list_brought_from,
     read_imports,
     read_path,
@@ -117,6 +120,7 @@ from compiler.resident.procedures import (
     read_line_span,
     read_routine_name,
 )
+from compiler.resident.result_functions import ResultFunctions
 
 # The statements by which the body of a construct may give a variable other
 # storage.
@@ -179,6 +183,13 @@ _OBJECTS = {
     "Deallocate_Stmt": "Allocate_Object_List",
     "Nullify_Stmt": "Pointer_Object_List",
 }
+
+# The statements that may call a routine: a CALL statement, and an input or
+# output statement, which may call one that a derived type gives for its input
+# or output.
+_CALLING_STATEMENTS = frozenset(
+    {"Call_Stmt", "Read_Stmt", "Write_Stmt", "Print_Stmt"}
+)
 
 # The nodes by which an expression calls a function whatever its names are: a
 # reference that cannot be an element, such as ``f()``, ``f(x = 1)`` or
@@ -419,9 +430,9 @@ def _find_reason_to_keep(
             return f"the selector of {name} may call a function: {collapse_blanks(selector)}"
 
         subscripted.update(
-            str(item).lower()
+            read
             for subscripts in walk(selector, Section_Subscript_List)
-            for item in walk(subscripts, Name)
+            for read in list_names_in(subscripts)
         )
         bases.add(_read_base(selector))
 
@@ -451,6 +462,18 @@ def _find_reason_to_keep(
             return (
                 f"the construct gives {', '.join(sorted(moved))} other storage"
             )
+
+    # Something besides the construct's statements may change a name that a
+    # subscript reads (see ``_Scopes.find_reach``).
+    reach = {name: scopes.find_reach(name, construct) for name in subscripted}
+    calls = Reach.CALLS in reach.values() and scopes.may_call(construct)
+    reached = sorted(
+        name
+        for name, found in reach.items()
+        if found is Reach.ANYTHING or (found is Reach.CALLS and calls)
+    )
+    if reached:
+        return f"a call or another name may change {', '.join(reached)}, which a selector's subscripts read"
 
     # Written where an inner scope gives names anew, a selector would read the
     # names that the scope hides.
@@ -570,6 +593,24 @@ def _list_inner_scopes(
         elif kind == "Ac_Implied_Do":
             control = require_part(node, "Ac_Implied_Do_Control")
             yield _InnerScope(node, {_read_counted_name(control)}, [node])
+
+
+def _list_loop_variables(construct: Base, routine: Base) -> set[str]:
+    """
+    List the variables that the DO loops around a construct in ``routine``
+    count with, which nothing may change while the loops run.
+    """
+    found: set[str] = set()
+    for outer in walk_ancestors(construct):
+        if outer is routine:
+            break
+
+        opening = find_part(outer, "Nonlabel_Do_Stmt") or find_part(
+            outer, "Label_Do_Stmt"
+        )
+        if kind_of(outer).endswith("Do_Construct") and opening is not None:
+            found |= _collect_changed_names(opening)
+    return found
 
 
 def _read_counted_name(control: Base) -> str:
@@ -704,6 +745,50 @@ class _Scopes:
 
         Returns None where no scope names the name.
         """
+        found = self._find_around(name, at)
+        return found if found is not None else self.names.find_named(name)
+
+    def find_reach(self, name: str, construct: Base) -> Reach:
+        """
+        Find what besides the statements of ``construct`` may change ``name``
+        while it runs.
+
+        Nothing may change the variable of a loop around the construct while
+        the loop runs. An associate name or a name of a BLOCK construct around
+        it is taken for one that anything may change. Any other name is the
+        routine's (see ``Names.find_reach``).
+        """
+        if name in _list_loop_variables(construct, self.routine.node):
+            return Reach.NOTHING
+
+        if self._find_around(name, construct) is not None:
+            return Reach.ANYTHING
+        return self.names.find_reach(name)
+
+    def may_call(self, construct: Base) -> bool:
+        """
+        Tell whether the body of ``construct`` may call a routine: by a
+        statement of ``_CALLING_STATEMENTS`` or a reference that may call a
+        function (see ``_calls_function``), or else where an operator, an
+        assignment or a finalization may call one (see
+        ``ResultFunctions.may_redefine``).
+        """
+        routine = self.routine
+        return any(
+            kind_of(node) in _CALLING_STATEMENTS
+            or _calls_function(node, node, self)
+            for node in walk(_list_body(construct))
+        ) or ResultFunctions(routine, self.names.modules).may_redefine(
+            (routine.node, *routine.hosts)
+        )
+
+    def _find_around(self, name: str, at: Base) -> _Associated | Named | None:
+        """
+        Find what the innermost ASSOCIATE or BLOCK construct around ``at`` that
+        names ``name`` makes it, as ``find`` finds it.
+
+        Returns None where none of them names the name.
+        """
         for outer in walk_ancestors(at):
             if outer is self.routine.node:
                 break
@@ -722,7 +807,7 @@ class _Scopes:
                     # The types of what a BLOCK construct declares are not
                     # looked up.
                     return found._replace(located=None)
-        return self.names.find_named(name)
+        return None
 
     def gives_anew(self, block: Base, name: str) -> bool:
         """

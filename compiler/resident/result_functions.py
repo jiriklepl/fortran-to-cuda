@@ -29,7 +29,7 @@ dummy arguments or locals and no call is handed the arrays.
 A name means what Fortran's host and use association make it.
 A module that the sources do not hold may bring any name.
 Where an operator, an assignment or a return may call a routine that no name
-shows, nothing is taken for a result (see ``ResultFunctions._may_redefine``).
+shows, nothing is taken for a result (see ``ResultFunctions.may_redefine``).
 """
 
 from __future__ import annotations
@@ -164,7 +164,7 @@ class ResultFunctions:
         A call may be handed an unseen one, whose value it reads at the call,
         but not a hidden one.
         """
-        if self._may_redefine((self.scope.node, *self.scope.hosts)):
+        if self.may_redefine((self.scope.node, *self.scope.hosts)):
             return False
 
         calls = self._list_calls(statement, self.names, self.scope)
@@ -218,7 +218,7 @@ class ResultFunctions:
         if (
             kind_of(header) != "Function_Stmt"
             or hidden & set(list_names_in(node))
-            or self._may_redefine((node, *found.routine.hosts))
+            or self.may_redefine((node, *found.routine.hosts))
         ):
             return False
 
@@ -428,7 +428,7 @@ class ResultFunctions:
             compute=read_offer,
         )
 
-    def _may_redefine(self, chain: Sequence[Base]) -> bool:
+    def may_redefine(self, chain: Sequence[Base]) -> bool:
         """
         Tell whether a routine that no name shows may be called in the scope
         ``chain[0]``, in the scopes ``chain[1:]``.

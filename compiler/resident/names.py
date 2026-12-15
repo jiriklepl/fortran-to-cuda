@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from enum import Enum
 from functools import cached_property
 from typing import NamedTuple
 
@@ -41,6 +42,7 @@ from compiler.resident.procedures import (
     TypeDeclaration,
     collect_escaping_names,
     list_dummy_names,
+    list_names_in,
     list_written_in,
     normalize,
     read_declarations,
@@ -118,6 +120,9 @@ MODULE_LINE = re.compile(r"(?im)^[ \t]*module[ \t]+(\w+)[ \t]*(?:!.*)?$")
 # What makes a variable more than storage of one call of its procedure.
 _LASTING = re.compile(r"\b(allocatable|pointer|target|save)\b")
 
+# What lets a pointer reach a variable.
+_POINTED = re.compile(r"\b(pointer|target)\b")
+
 # The type of an object of a derived type, as a normalized declaration writes
 # it, with the name of the type.
 _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
@@ -150,6 +155,27 @@ class Named(NamedTuple):
     located: Located | None
 
     is_array: bool
+
+
+class Reach(Enum):
+    """
+    What besides a routine's own statements may change a variable while the
+    routine runs.
+    """
+
+    # Nothing: a named constant, or a dummy argument or a variable of the
+    # routine that lives for one call, which no other name shares and no
+    # internal routine names.
+    NOTHING = "nothing"
+
+    # A call that does not name it: a variable of a module or a host, a saved
+    # one, which a call of the routine itself reaches, or one that an internal
+    # routine names.
+    CALLS = "calls"
+
+    # A call, or another name of its storage: a pointer, a target, a variable
+    # in COMMON or EQUIVALENCE, or one that no type declaration shows.
+    ANYTHING = "anything"
 
 
 class Entity(NamedTuple):
@@ -829,6 +855,17 @@ class Names:
         # A main program has no arguments.
         self.dummies = set(list_dummy_names(scope.node))
 
+        self.node = scope.node
+
+        # Whether a SAVE statement may keep any variable of the routine from
+        # one call to the next.
+        self.saving = any(
+            kind_of(statement) == "Save_Stmt"
+            for statement in list_children(
+                find_part(scope.node, "Specification_Part")
+            )
+        )
+
     def find(self, name: str) -> Declaration | None:
         """
         Find the declaration of ``name``; None when the sources do not say.
@@ -1231,6 +1268,48 @@ class Names:
         nest that assigns it could not become an entry while they read it.
         """
         return self._find_one_call_variable(name.lower()) is not None
+
+    def find_reach(self, name: str) -> Reach:
+        """
+        Find what besides the routine's own statements may change the
+        lower-case ``name`` while the routine runs (see ``Reach``).
+        """
+        found = self.find_named(name)
+        declared = (
+            found.located.declaration
+            if found is not None and found.located is not None
+            else None
+        )
+
+        # A variable that a statement besides its type declaration stores, in
+        # COMMON, by EQUIVALENCE or as a TARGET or a POINTER, has none here.
+        if declared is None or _POINTED.search(declared.attributes):
+            return Reach.ANYTHING
+        if "parameter" in declared.attributes:
+            return Reach.NOTHING
+
+        # A saved variable keeps its value from one call to the next.
+        saved = name not in self.dummies and (
+            self.program
+            or self.saving
+            or declared.initialized
+            or "save" in declared.attributes
+        )
+        if name in self.own and not saved and name not in self._named_inside:
+            return Reach.NOTHING
+        return Reach.CALLS
+
+    @cached_property
+    def _named_inside(self) -> set[str]:
+        """
+        The names that the routine's internal routines name without declaring
+        them: those of the routine, or of its hosts, that they may change.
+        """
+        found: set[str] = set()
+        for inner in list_written_in(self.node):
+            own = {*read_declarations(inner), *collect_escaping_names(inner)}
+            found |= set(list_names_in(inner)) - own
+        return found
 
     def is_own_scalar(self, name: str) -> bool:
         """
