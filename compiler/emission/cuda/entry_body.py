@@ -307,7 +307,7 @@ class EntryBody:
         }
         result: list[str] = []
         evaluated: list[str] = []
-        for position, loop in enumerate(region.source_loops or region.loops):
+        for position, loop in enumerate(region.list_loops_in_source_order()):
             suffix = axes.get(loop.iterator, f"_outer{position}")
             active = " && ".join(f"{name_extent(s)} > 0" for s in evaluated)
             reads = self.write_prefetch(

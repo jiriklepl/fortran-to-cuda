@@ -100,7 +100,7 @@ def is_graph_group_eligible(
         return False
     return not any(
         isinstance(node, ArrayAccess)
-        for loop in region.source_loops or region.loops
+        for loop in region.list_loops_in_source_order()
         for expression in loop.list_header_expressions()
         for node in walk_expr(expression)
     )

@@ -97,6 +97,10 @@ class ParallelRegion:
     # Empty where they are the region's own loops, in their order.
     source_loops: tuple[Loop, ...] = ()
 
+    def list_loops_in_source_order(self) -> tuple[Loop, ...]:
+        """List ``source_loops``, also where they are the region's own loops."""
+        return self.source_loops or self.loops
+
 
 @dataclass(frozen=True)
 class ConditionalRegion:

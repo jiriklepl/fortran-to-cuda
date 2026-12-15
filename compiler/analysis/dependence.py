@@ -2385,11 +2385,11 @@ def _prove_fewer_loops(
     # Loops that are each independent with the others inside are independent
     # together: no two iterations that depend on each other differ in any of
     # them.
-    nest = (
-        loop
-        if free == list(range(len(free)))
-        else _interchange(loops, body, free)
-    )
+    if free == list(range(len(free))):
+        nest, source_loops = loop, ()
+    else:
+        nest = _interchange(loops, body, free)
+        source_loops = loops[: free[-1] + 1]
     if nest is None:
         return None
 
@@ -2398,13 +2398,7 @@ def _prove_fewer_loops(
     except ParallelizationError:
         return None
 
-    # The source evaluates the bounds of a loop only where the loops around it
-    # have an iteration, and some of those run inside the region's iterations.
-    return (
-        region
-        if nest is loop
-        else replace(region, source_loops=loops[: free[-1] + 1])
-    )
+    return replace(region, source_loops=source_loops)
 
 
 def _prove_promised_loops(
