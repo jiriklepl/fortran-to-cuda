@@ -89,7 +89,7 @@ end module
 
 
 def lower_source(tmp_path: Path, source: str):
-    path = tmp_path / "fill.f90"
+    path = tmp_path / "source.f90"
     path.write_text(source)
     return lower_file(path, "entry")
 
@@ -181,7 +181,7 @@ def test_a_dead_assignment_that_reads_an_undefined_scalar_is_an_error(
     assert str(preparing.value) == str(planning.value)
 
 
-def test_a_dead_assignment_of_defined_values_goes_before_the_nest_is_proved(
+def test_a_valid_dead_assignment_is_dropped_before_the_nest_is_proved(
     tmp_path: Path,
 ) -> None:
     # Each iteration reads the element that the next one writes: as written,
