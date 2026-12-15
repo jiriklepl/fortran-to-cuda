@@ -96,6 +96,15 @@ class HandedElement(NamedTuple):
     array: str
 
 
+class _ElementArray(NamedTuple):
+    """An array of derived type that an actual argument is one element of."""
+
+    # The array's name, in lower case.
+    name: str
+
+    declared: Declaration
+
+
 def list_handed_elements(
     call: Base, callee: Procedure, caller: Names, called: Names
 ) -> list[HandedElement]:
@@ -122,10 +131,10 @@ def list_handed_elements(
         if (
             declared is None
             or declared.bounds is not None
-            or normalize(declared.dtype) != normalize(array[1].dtype)
+            or normalize(declared.dtype) != normalize(array.declared.dtype)
         ):
             raise Unchanged(
-                f"{dummy} of {callee.qualified} is not a scalar of the type of {array[0]}"
+                f"{dummy} of {callee.qualified} is not a scalar of the type of {array.name}"
             )
         if "intent(in)" not in declared.attributes.replace(
             " ", ""
@@ -135,17 +144,17 @@ def list_handed_elements(
                 "INTENT(IN), or has another attribute"
             )
 
-        holder = caller.find_holder(array[0])
+        holder = caller.find_holder(array.name)
         if holder is None:
-            raise Unchanged(f"{array[0]} is no variable of a module")
+            raise Unchanged(f"{array.name} is no variable of a module")
         if (
-            called.find_holder(array[0]) != holder
-            or called.find(array[0]) != array[1]
+            called.find_holder(array.name) != holder
+            or called.find(array.name) != array.declared
         ):
             raise Unchanged(
-                f"{callee.qualified} does not see {array[0]} by that name"
+                f"{callee.qualified} does not see {array.name} by that name"
             )
-        handed.append(HandedElement(dummy, array[0]))
+        handed.append(HandedElement(dummy, array.name))
     return handed
 
 
@@ -172,14 +181,12 @@ def _map_actuals(call: Base, dummies: Sequence[str]) -> dict[str, Base] | None:
     return actuals if set(actuals) <= set(dummies) else None
 
 
-def _read_element_array(
-    actual: Base, caller: Names
-) -> tuple[str, Declaration] | None:
+def _read_element_array(actual: Base, caller: Names) -> _ElementArray | None:
     """
     Read the array of derived type that an actual argument is one element of.
 
-    Returns the array's name, in lower case, and its declaration; None for an
-    actual argument that is no element of a rank-one array of derived type.
+    None for an actual argument that is no element of a rank-one array of
+    derived type.
     """
     if kind_of(actual) != "Part_Ref":
         return None
@@ -197,7 +204,7 @@ def _read_element_array(
         or "," in declared.bounds
     ):
         return None
-    return name, declared
+    return _ElementArray(name, declared)
 
 
 def write_element_version(

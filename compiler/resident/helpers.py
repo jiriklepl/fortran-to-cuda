@@ -1833,24 +1833,32 @@ class _Handing(NamedTuple):
     handed: list[HandedElement]
 
 
+class _HandingStatement(NamedTuple):
+    """A statement whose calls hand elements."""
+
+    statement: Base
+
+    # The calls, by the lower-case name the statement calls each routine by.
+    calls: dict[str, _Handing]
+
+
 def _list_handing(
     scope: Procedure,
     find: Callable[[str], Procedure | None],
-    names: Callable[[Procedure], Names],
+    read_names: Callable[[Procedure], Names],
     records: list[ElementVersionRecord],
-) -> dict[int, tuple[Base, dict[str, _Handing]]]:
+) -> dict[int, _HandingStatement]:
     """
-    List the calls of a routine's statements that hand elements of arrays of
-    derived type to the routines that ``find`` finds by name, by statement
-    and by the name each statement calls a routine by.
+    List the statements of a routine whose calls hand elements of arrays of
+    derived type to the routines that ``find`` finds by name, by their ``id``.
 
-    ``names`` gives the names of a routine. A call that hands an element to a
+    ``read_names`` reads the names of a routine. A call that hands an element to a
     dummy that no version can take, and a statement whose calls of one
     routine hand different elements, get a record with the reason in
     ``records`` (see ``element_versions``).
     """
     execution = find_part(scope.node, "Execution_Part")
-    found: dict[int, tuple[Base, dict[str, _Handing]]] = {}
+    found: dict[int, _HandingStatement] = {}
     for call in walk(execution) if execution is not None else ():
         if kind_of(call) not in _CALLING or kind_of(
             read_designator(call)
@@ -1871,7 +1879,7 @@ def _list_handing(
         }
         try:
             handed = list_handed_elements(
-                call, callee, names(scope), names(callee)
+                call, callee, read_names(scope), read_names(callee)
             )
         except Unchanged as error:
             records.append({**record, "reason": str(error)})
@@ -1879,7 +1887,9 @@ def _list_handing(
         if not handed:
             continue
 
-        calls = found.setdefault(id(statement), (statement, {}))[1]
+        calls = found.setdefault(
+            id(statement), _HandingStatement(statement, {})
+        ).calls
         before = calls.setdefault(
             written.lower(), _Handing(written, callee, handed)
         )
@@ -1899,7 +1909,8 @@ def _version_handing(
     statement: Base,
     calls: Iterable[_Handing],
     lines: Sequence[str],
-    caller: tuple[Procedure, Names],
+    caller: Procedure,
+    names: Names,
     ensure: Callable[[Procedure, Sequence[HandedElement]], str],
     records: list[ElementVersionRecord],
 ) -> list[str]:
@@ -1907,15 +1918,15 @@ def _version_handing(
     Write the lines of a statement with its calls that hand elements calling
     the versions that take their indices.
 
-    ``ensure`` finds or makes the version of a routine for its elements, and
-    ``caller`` is the routine that holds the statement, with its names. Each
-    call gets a record in ``records``.
+    ``caller`` is the routine that holds the statement, and ``names`` its names.
+    ``ensure`` finds or makes the version of a routine for its elements.
+    Each call gets a record in ``records``.
     """
     first, last = read_line_span(statement)
     changed = list(lines[first - 1 : last])
     for written, callee, handed in calls:
         record: ElementVersionRecord = {
-            "caller": caller[0].qualified,
+            "caller": caller.qualified,
             "callee": callee.qualified,
             "line": first,
             "handed": {item.dummy: item.array for item in handed},
@@ -1931,7 +1942,7 @@ def _version_handing(
                 list_dummy_names(callee.node),
                 version,
                 handed,
-                caller[1],
+                names,
             )
         except Unchanged as error:
             records.append({**record, "reason": str(error)})
@@ -1963,7 +1974,7 @@ def _make_element_versions(
     modules = Modules(text, others)
     known: dict[str, Names] = {}
 
-    def names(scope: Procedure) -> Names:
+    def read_names(scope: Procedure) -> Names:
         if scope.qualified not in known:
             known[scope.qualified] = Names(scope, modules)
         return known[scope.qualified]
@@ -1975,7 +1986,7 @@ def _make_element_versions(
         found = _list_handing(
             scope,
             lambda name, scope=scope: find_called(scope, name, scopes),
-            names,
+            read_names,
             records,
         )
         for statement, calls in found.values():
@@ -1984,7 +1995,8 @@ def _make_element_versions(
                 statement,
                 calls.values(),
                 lines,
-                (scope, names(scope)),
+                scope,
+                read_names(scope),
                 versioning.ensure_element_version,
                 records,
             )
@@ -2892,7 +2904,7 @@ def _version_elsewhere[Source: Hashable](
 
     known: dict[int, Names] = {}
 
-    def names(procedure: Procedure) -> Names:
+    def read_names(procedure: Procedure) -> Names:
         if id(procedure.node) not in known:
             home = defined.get(procedure.qualified)
             own = texts[home.source if home is not None else source]
@@ -2903,7 +2915,7 @@ def _version_elsewhere[Source: Hashable](
         return known[id(procedure.node)]
 
     result: _ElementsElsewhere[Source] = _ElementsElsewhere(
-        [], [], set(), [], []
+        edits=[], used=[], statements=set(), made=[], records=[]
     )
 
     def ensure(callee: Procedure, handed: Sequence[HandedElement]) -> str:
@@ -2939,7 +2951,7 @@ def _version_elsewhere[Source: Hashable](
         return version
 
     for statement, calls in _list_handing(
-        scope, find, names, result.records
+        scope, find, read_names, result.records
     ).values():
         first, last = read_line_span(statement)
         result.statements.add(id(statement))
@@ -2947,7 +2959,8 @@ def _version_elsewhere[Source: Hashable](
             statement,
             calls.values(),
             lines,
-            (scope, names(scope)),
+            scope,
+            read_names(scope),
             ensure,
             result.records,
         )
