@@ -223,10 +223,7 @@ def expand_associations(
                     {
                         "procedure": scope.qualified,
                         "line": line,
-                        "names": [
-                            str(name).lower()
-                            for name, _ in _list_associations(construct)
-                        ],
+                        "names": _list_associate_names(construct),
                     }
                 )
                 break
@@ -331,6 +328,14 @@ def _list_associations(construct: Base) -> list[tuple[Base, Base]]:
     ]
 
 
+def _list_associate_names(construct: Base) -> list[str]:
+    """
+    List the lower-case associate names of a construct: ``p`` and ``w`` for
+    ``associate(p => points(j), w => a(j))``.
+    """
+    return [str(name).lower() for name, _ in _list_associations(construct)]
+
+
 def _read_opening(construct: Base) -> Base:
     """
     Read the ASSOCIATE statement of a construct.
@@ -403,8 +408,8 @@ def _find_reason_to_keep(construct: Base, scopes: _Scopes) -> str | None:
     # Written in the body of an inner construct, a selector would read what
     # the inner associate names stand for.
     # A name that the inner construct has too is the inner one's there.
-    for inner in walk(list(construct.content), Associate_Construct):
-        hiding = {str(name).lower() for name, _ in _list_associations(inner)}
+    for inner in walk(_list_body(construct), Associate_Construct):
+        hiding = set(_list_associate_names(inner))
         used = {str(item).lower() for item in walk(_list_body(inner), Name)}
         for name, selector in _list_associations(construct):
             hidden = hiding & set(list_names_in(selector))
@@ -559,9 +564,7 @@ class _Scopes:
         for scope in self._list_scopes(construct):
             if kind_of(scope) != "Associate_Construct":
                 found = _find_in_scope(scope, name, self.names.modules)
-            elif name in {
-                str(item).lower() for item, _ in _list_associations(scope)
-            }:
+            elif name in _list_associate_names(scope):
                 found = True
             else:
                 found = None
@@ -1030,10 +1033,9 @@ def _map_inner_names(construct: Base) -> dict[int, set[str]]:
     ASSOCIATE statement to nothing: its selectors read the outer ``p``.
     """
     names: dict[int, set[str]] = {}
-    for inner in walk(list(construct.content), Associate_Construct):
+    for inner in walk(_list_body(construct), Associate_Construct):
         first, last = _read_body_span(inner)
+        hiding = _list_associate_names(inner)
         for line in range(first, last + 1):
-            names.setdefault(line, set()).update(
-                str(name).lower() for name, _ in _list_associations(inner)
-            )
+            names.setdefault(line, set()).update(hiding)
     return names
