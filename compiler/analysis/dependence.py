@@ -1804,6 +1804,9 @@ def _collect_certified_tuples(
 
     certified: dict[Symbol, _CertifiedTuples] = {}
     for symbol, symbol_accesses in by_symbol.items():
+        # Each access stands in the region's own statements, not a helper's,
+        # has a subscript that the model cannot decide, which reads index
+        # values, and stands at the loop depth of the first one.
         coordinates = events[symbol_accesses[0].event].frame.coordinates
         if (
             symbol.name.lower() in injective
