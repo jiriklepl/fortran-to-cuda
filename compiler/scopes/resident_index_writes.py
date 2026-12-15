@@ -30,6 +30,7 @@ from compiler.scopes.resident_records import (
 )
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
+    collect_assigned_scalars,
     collect_inquired_arguments,
     collect_other_names,
     list_subscripts_of,
@@ -114,8 +115,8 @@ def list_indirect_writes(
     - the check reads what its answer is not kept by: anything but integer
       scalars, constants, index values and the bounds of the array and of the
       arrays it reads index values from (see ``_find_inquired_arrays``);
-    - the check reads the variable of a loop around the nests, so that it would
-      run again at each iteration of that loop;
+    - the check reads a scalar that a loop around the nests may set, so that it
+      would run again at each iteration of that loop;
     - the nest's OpenMP directive promised its iterations independent: the
       promise decides, whether or not the proof takes it.
 
@@ -153,14 +154,17 @@ def list_indirect_writes(
     # The arrays whose bounds the checks ask for, by the array checked.
     inquired: dict[str, set[str]] = {}
 
-    # The variables of the loops that the host runs around the nests: a check
-    # that reads one runs again at each of their iterations.
-    around = {
-        read_counted_loop(node)[0]
-        for loop in loops
-        for node in walk_ancestors(loop)
-        if kind_of(node) == DO_CONSTRUCT
-    }
+    # The scalars that the loops the host runs around the nests may set: a check
+    # that reads one would run again at each of their iterations.
+    around = collect_assigned_scalars(
+        [
+            node
+            for loop in loops
+            for node in walk_ancestors(loop)
+            if kind_of(node) == DO_CONSTRUCT
+        ],
+        passed=True,
+    )
 
     for loop in loops:
         promised = read_promise(loop) is not None

@@ -823,10 +823,37 @@ INNER_BOUND = CHANGING.format(
 )
 
 
-def test_a_bound_that_the_nest_sets_keeps_the_nest_on_the_host(tmp_path):
-    # A check before the nest would run the inner loop to the bound from before
-    # it.
-    # The inner loop alone would be an entry whose check runs again at every
+# Each point reads and writes the cells of the point that its count names, and
+# clears its count.
+PICKED = """module walls
+implicit none
+integer, allocatable :: cells(:), lefts(:), counts(:)
+real(8), allocatable :: v(:)
+contains
+subroutine fill()
+  integer :: i, j, k
+  do i = 1, size(counts)
+    k = counts(i)
+    counts(i) = 0
+    do j = 1, 2
+      v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
+    end do
+  end do
+end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    "source",
+    [INNER_BOUND, PICKED],
+    ids=["a bound that the nest sets", "a scalar that the outer loop sets"],
+)
+def test_a_check_that_would_run_at_every_point_stays_on_the_host(
+    tmp_path, source
+):
+    # The nest that the points loop over cannot be checked before it runs.
+    # Its inner loop alone would be an entry whose check runs again at every
     # point.
-    prepared = prepare_source(tmp_path, INNER_BOUND, "walls::fill")
+    prepared = prepare_source(tmp_path, source, "walls::fill")
     assert prepared["selection"]["entries"] == 0
