@@ -461,7 +461,7 @@ class _ProcedureScan:
         """
         Build the record of an array that called host procedures reach.
 
-        The record gives the name the array has in this procedure.
+        The record gives the name the array has in this routine.
         A component of an object of a module, or a field of the elements of an
         array of one, goes by the name the object or the array has here.
         """

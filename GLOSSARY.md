@@ -50,6 +50,14 @@ The calls through which **Inlining** reached a statement, such as `CDU at cdu.f9
 the statement names it after "inlined through".
 _Avoid_: provenance (the runtime trace records of generated code), stack trace (that is recorded while a program runs)
 
+**Version**:
+A copy of a **Routine** that the compiler writes beside it under the routine's name with a number, such as
+`weighted_fort_1` for `weighted`, for calls that the routine as written cannot serve. A call that leaves out optional
+**Dummy arguments** calls a version without them; one that hands an element of an array of derived type calls a
+version that takes the element's index.
+_Avoid_: variant (a build of a description, such as `sp`), specialization (a second body of a routine for declared
+conditions)
+
 ## Fortran source
 
 **Type spec**:
@@ -64,6 +72,10 @@ A single value, not an array: a variable such as `integer :: x`, one element of 
 The type the compiler gives a variable or a value after it reads the source.
 An array has a scalar type too: the type of one element.
 _Avoid_: compiler type
+
+**Element field**:
+A component of the elements of an array of derived type, taken as one array, such as `points%dist` for the `dist` of
+each `points(i)`. An **Entry** binds an array of derived type only as its element fields, each on its own.
 
 ## Arrays of constant size
 

@@ -2,10 +2,11 @@
 Versions of routines for calls that hand an element of an array of derived
 type.
 
-An **Entry** binds an array of derived type only as its element fields: the
-field ``dist`` of all the elements of ``points`` is one array.
-A **Helper** whose **Dummy argument** is an object of the type has nothing to
-stand for where the **Actual argument** is an element, ``points(i)``.
+An **Entry** binds an array of derived type only as its **Element fields**:
+the field ``dist`` of all the elements of ``points`` is one array.
+A **Routine** whose **Dummy argument** is an object of the type has nothing to
+stand for in an entry where the **Actual argument** is an element,
+``points(i)``.
 Such a call gets a version of the routine that takes the element's index and
 names the element wherever the routine names the dummy:
 
@@ -245,22 +246,22 @@ def write_element_version(
     arrays = {item.dummy: item.array for item in handed}
     dummies = compile_name_pattern(sorted(arrays))
     _first, last = read_line_span(node)
-    heading = read_heading(node)
-    head_first, head_last = read_line_span(heading)
+    header = read_heading(node)
+    header_first, header_last = read_line_span(header)
     original = read_routine_name(node)
-    header = "".join(lines[head_first - 1 : head_last])
+    header_text = "".join(lines[header_first - 1 : header_last])
     renamed = re.sub(
         r"(?is)(\b(?:subroutine|function)\s+)" + re.escape(original) + r"\b",
         lambda found: found.group(1) + name,
-        header,
+        header_text,
         count=1,
     )
-    if renamed == header:
-        raise Unchanged(f"the heading of {callee.qualified} is not found")
+    if renamed == header_text:
+        raise Unchanged(f"the header of {callee.qualified} is not found")
     output = [renamed]
 
     # The declarations, with each dummy that takes an index declared as one.
-    covered = head_last
+    covered = header_last
     for statement in list_children(find_part(node, "Specification_Part")):
         span = (
             find_line_span(statement)
@@ -328,7 +329,7 @@ def write_element_version(
     )
     output += rest
 
-    if kind_of(heading) == "Function_Stmt" and not re.search(
+    if kind_of(header) == "Function_Stmt" and not re.search(
         r"(?i)\bresult\s*\(", renamed
     ):
         # The result goes by the function's name: in the version, by its own.

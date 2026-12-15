@@ -2915,15 +2915,15 @@ def _version_elsewhere[Source: Hashable](
 
     known: dict[int, Names] = {}
 
-    def read_names(procedure: Procedure) -> Names:
-        if id(procedure.node) not in known:
-            home = defined.get(procedure.qualified)
+    def read_names(routine: Procedure) -> Names:
+        if id(routine.node) not in known:
+            home = defined.get(routine.qualified)
             own = texts[home.source if home is not None else source]
-            known[id(procedure.node)] = Names(
-                procedure,
+            known[id(routine.node)] = Names(
+                routine,
                 Modules(own, [text for text in texts.values() if text != own]),
             )
-        return known[id(procedure.node)]
+        return known[id(routine.node)]
 
     result: _ElementsElsewhere[Source] = _ElementsElsewhere(
         edits=[], used=[], statements=set(), made=[], records=[]
@@ -2937,8 +2937,8 @@ def _version_elsewhere[Source: Hashable](
             )
         if callee.qualified in selected:
             raise Unchanged(
-                "the procedure is selected, in another source: the edits of "
-                "a description name it there"
+                "the routine is selected, in another source: the edits of a "
+                "description name it there"
             )
 
         # The routine as its source stands now: versions made in this round
