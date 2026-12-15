@@ -20,13 +20,15 @@ names the element wherever the routine names the dummy:
 has the version
 
     pure function weighted_fort_1(p, f) result(r)
-      integer, intent(in) :: p
+      integer, value, intent(in) :: p
       real(8), intent(in) :: f(:,:,:)
       real(8) :: r
       r = points(p)%dist * f(points(p)%xi, points(p)%yj, points(p)%zk)
     end function
 
 and ``w(i) = weighted(points(i), u)`` becomes ``w(i) = weighted_fort_1(i, u)``.
+The index goes by VALUE: the version reads the element of the call, as the
+routine does, even where the routine changes the variable of the index.
 The fields that the version reads are then element fields, as in a nest that
 names ``points(i)%dist`` itself.
 A call in the version that hands the dummy on to another routine hands the
@@ -477,7 +479,8 @@ def write_element_version(
         if kept:
             output.append(declaration.write_line(indent, kept))
         output += [
-            f"{indent}integer, intent(in) :: {entity}\n" for entity in indices
+            f"{indent}integer, value, intent(in) :: {entity}\n"
+            for entity in indices
         ]
 
     # The statements, which name the element where the routine names the dummy.

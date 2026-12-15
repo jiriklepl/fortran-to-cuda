@@ -4,9 +4,11 @@ version of the routine that takes the element's index.
 """
 
 import json
+import subprocess
 
 import pytest
 
+from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_fortran
 
@@ -130,7 +132,7 @@ def test_a_call_that_hands_an_element_calls_a_version_that_takes_its_index(
             "end function", text.index("function weighted_fort_1")
         )
     ]
-    assert "  integer, intent(in) :: p\n" in version
+    assert "  integer, value, intent(in) :: p\n" in version
     assert (
         "  r = points(p)%dist * f(points(p)%xi, points(p)%yj, points(p)%zk)\n"
         in version
@@ -157,6 +159,86 @@ def test_an_index_that_is_no_default_integer_variable_goes_as_one(tmp_path):
         in (tmp_path / "prepared/sources/walls.f90").read_text()
     )
     assert prepared["selection"]["entries"] == 1
+
+
+# A routine that moves the index on while it reads the element it was handed.
+STEPPED = """\
+module walls
+implicit none
+type point
+  integer :: xi, yj, zk
+  real(8) :: dist
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: w(:)
+integer, allocatable :: idx(:)
+contains
+pure subroutine step(p, n, r)
+  type(point), intent(in) :: p
+  integer, intent(inout) :: n
+  real(8), intent(out) :: r
+  n = n + 1
+  r = p%dist
+end subroutine
+
+subroutine sample()
+  integer :: i, k
+  do i = 1, size(w)
+    k = idx(i)
+    call step(points(k), k, w(i))
+  end do
+end subroutine
+end module
+"""
+
+# The distances of the points are 1, 10, 100 and 1000.
+STEPPED_MAIN = """\
+program check
+use walls
+implicit none
+integer :: n
+allocate(points(4), w(3), idx(3))
+do n = 1, 4
+  points(n) = point(n, n, n, 10.0d0 ** (n - 1))
+end do
+idx = [1, 2, 3]
+call sample()
+print '(3f8.1)', w
+end program
+"""
+
+
+def _run(directory, texts):
+    """Build the texts as one program, run it, and return what it prints."""
+    directory.mkdir()
+    (directory / "all.f90").write_text("".join(texts))
+    subprocess.run(
+        [require_fortran(), "all.f90", "-o", "run"],
+        cwd=directory,
+        check=True,
+        capture_output=True,
+    )
+    return subprocess.run(
+        ["./run"], cwd=directory, check=True, capture_output=True, text=True
+    ).stdout
+
+
+def test_a_version_reads_the_element_of_the_call_where_the_routine_moves_the_index(
+    tmp_path,
+):
+    texts, records = prepare_helpers_across(
+        {"walls": STEPPED}, ["walls::sample"]
+    )
+    assert [record.get("version") for _source, record in records] == [
+        "step_fort_1"
+    ]
+
+    # Each call reads the point that idx names, before the routine moves k on.
+    printed = [
+        _run(tmp_path / "before", [STEPPED, STEPPED_MAIN]),
+        _run(tmp_path / "after", [texts["walls"], STEPPED_MAIN]),
+    ]
+    assert [item.split() for item in printed] == [["1.0", "10.0", "100.0"]] * 2
 
 
 @pytest.mark.parametrize(
