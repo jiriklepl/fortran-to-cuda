@@ -686,10 +686,10 @@ def _check_assigned(
     if path[0] in {read.lists.table for read in reads.values()}:
         raise Unchanged(f"the nest assigns the table of the lists: {path[0]}")
 
-    # An object on the way to the target, from the variable on, may be an
+    # An object on the way to the target, from the variable on, may stand for an
     # element of a list where it is of the list's type, which declares the
-    # field that the nest reads, or of the table's type, which declares the
-    # list.
+    # same field, or for an element of the table where it is of the table's
+    # type, which declares the same list.
     for end in range(1, len(path) + 1):
         for read in reads.values():
             if read.declaration in (
