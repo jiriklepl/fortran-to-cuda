@@ -421,6 +421,30 @@ def test_a_copy_is_declared_where_its_kind_is_that_of_its_field():
     ]
 
 
+@pytest.mark.parametrize(
+    ("brought", "field", "declared"),
+    [
+        ("", "real(8) :: coef", "real(kind(1.0d0)) :: coef"),
+        ("", "real(8) :: coef", "real(kind=selected_real_kind(15)) :: coef"),
+        (
+            "use iso_fortran_env, only: real64\n",
+            "real(8) :: coef",
+            "real(real64) :: coef",
+        ),
+        ("use iso_c_binding\n", "real(8) :: coef", "real(c_double) :: coef"),
+        ("use iso_fortran_env\n", "integer :: xi", "integer(int32) :: xi"),
+    ],
+)
+def test_a_field_of_a_kind_that_no_name_of_the_sources_gives_is_gathered(
+    brought, field, declared
+):
+    # An intrinsic function or module gives the kind.
+    text = WALLS.replace("implicit none\n", brought + "implicit none\n")
+    text = text.replace(field, declared)
+    changed, records = gather_lists(text, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+
+
 def test_a_character_constant_holds_no_read():
     named = WALLS.replace(
         "real(8) :: s\n",

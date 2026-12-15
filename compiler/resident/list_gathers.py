@@ -63,8 +63,10 @@ It is neither a pointer nor a TARGET, whose lists a pointer or a dummy argument
 could write under another name.
 The list is a rank-one allocatable component of derived type.
 The field is a scalar of a type that an entry binds: REAL of kind 4 or 8, or
-INTEGER of the default kind, whose kind has a name in the selected routine.
+INTEGER of the default kind.
 A kind that a module the routine uses names is taken for one of those.
+Its copy is declared with its type spec, so the selected routine reads each
+name of its kind as the module that defines the field's type does.
 That routine is not PURE, since a PURE routine could hold no SAVE variable.
 It is not written inside another routine, since Fortran would allow no
 routines inside it.
@@ -618,16 +620,50 @@ def _check_kind_names(read: _Read, scope: Procedure, names: Names) -> None:
         # The routine defines the type itself.
         return
 
+    kinds = (
+        _read_kinds(scope),
+        KindScope(
+            find_part(names.modules.find_module(module), "Specification_Part")
+        ),
+    )
     selector = find_kind_selector(Intrinsic_Type_Spec(read.declaration.dtype))
     for name in list_names_in(selector):
         variable = names.find_module_variable(name)
-        if variable is None or variable != names.modules.find_variable_within(
-            module, name
-        ):
+        defined = names.modules.find_variable_within(module, name)
+        if variable is None and defined is None:
+            # A name that the sources do not declare, such as a kind of an
+            # intrinsic module, is read alike where both give it one value.
+            values = {_evaluate_kind(name, scope, each) for each in kinds}
+            alike = None not in values and len(values) == 1
+        else:
+            alike = variable == defined
+
+        if not alike:
             raise Unchanged(
                 f"the kind {name} of the field {read.field} is another "
                 f"constant in {scope.qualified} than in {module}"
             )
+
+
+def _read_kinds(scope: Procedure) -> KindScope:
+    """
+    Read the INTEGER constants that a routine and its hosts give the names of
+    kinds.
+    """
+    kinds = KindScope()
+    for node in (*reversed(scope.hosts), scope.node):
+        kinds = KindScope(find_part(node, "Specification_Part"), kinds)
+    return kinds
+
+
+def _evaluate_kind(name: str, scope: Procedure, kinds: KindScope) -> int | None:
+    """
+    Evaluate the name of a kind as ``kinds`` give it; None where they do not.
+    """
+    try:
+        return kinds.evaluate_constant(name, SourceLocation(scope.qualified))
+    except CompilationError:
+        return None
 
 
 def _is_bound_kind(type_spec: str, scope: Procedure) -> bool:
@@ -639,14 +675,10 @@ def _is_bound_kind(type_spec: str, scope: Procedure) -> bool:
     A kind that they do not tell, such as one that a module they use names, is
     taken for one that an entry binds.
     """
-    kinds = KindScope()
-    for node in (*reversed(scope.hosts), scope.node):
-        kinds = KindScope(find_part(node, "Specification_Part"), kinds)
-
     try:
         bound = read_intrinsic_type_spec(
             Intrinsic_Type_Spec(type_spec),
-            kinds,
+            _read_kinds(scope),
             SourceLocation(scope.qualified),
         )
     except CompilationError:
