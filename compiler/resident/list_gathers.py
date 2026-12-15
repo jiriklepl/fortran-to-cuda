@@ -69,6 +69,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from textwrap import dedent, indent
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
@@ -278,11 +279,13 @@ def gather_lists(
                 continue
 
             numbers.take()
-            indent = read_indent(lines[first - 1])
+            margin = read_indent(lines[first - 1])
             rewrite.edits += [
                 Edit.insert_before(
                     _find_directives_start(lines, first),
-                    [indent + line for line in _write_preparation(gathering)],
+                    indent(_write_preparation(gathering), margin).splitlines(
+                        keepends=True
+                    ),
                 ),
                 Edit(first, last, changed),
             ]
@@ -293,7 +296,7 @@ def gather_lists(
 
         if made:
             rewrite.declare(scope.node, _declare_copies(made))
-            rewrite.edits.append(_write_gatherers(scope, lines, made))
+            rewrite.edits.append(_write_gatherers(scope, made))
     return rewrite.write_result(), records
 
 
@@ -683,58 +686,63 @@ def _find_directives_start(lines: Sequence[str], first: int) -> int:
     return start
 
 
-def _write_preparation(gathering: _Gathering) -> list[str]:
+def _write_preparation(gathering: _Gathering) -> str:
     """
     Write what stands before a nest: the count of the elements of the lists,
     the allocation of the copies where their shapes no longer fit, so that an
     entry keeps finding them where they were, and the gathering.
     """
     routine, copies = gathering
-    lines = [
-        f"call {routine}_count("
-        + ", ".join(named.count for named in copies.values())
-        + ")\n"
-    ]
-    for lists, named in copies.items():
-        lines += _guard(
-            lists,
-            [
-                line + "\n"
-                for copy, differs, extent in (
-                    (
-                        named.start,
-                        f"lbound({named.start}, 1) /= lbound({lists.array}, 1) .or. "
-                        f"ubound({named.start}, 1) /= ubound({lists.array}, 1)",
-                        f"lbound({lists.array}, 1):ubound({lists.array}, 1)",
-                    ),
-                    *(
-                        (
-                            copy,
-                            f"size({copy}) /= max({named.count}, 1)",
-                            f"max({named.count}, 1)",
-                        )
-                        for copy, _type_spec in named.fields.values()
-                    ),
-                )
-                for line in write_allocation_lines(copy, differs, extent)
-            ],
-        )
-    return [*lines, f"call {routine}()\n"]
+    counts = ", ".join(named.count for named in copies.values())
+    allocations = "".join(
+        _guard(lists, _write_allocations(lists, named))
+        for lists, named in copies.items()
+    )
+    return (
+        f"call {routine}_count({counts})\n"
+        + allocations
+        + f"call {routine}()\n"
+    )
 
 
-def _guard(lists: _Lists, lines: list[str]) -> list[str]:
+def _write_allocations(lists: _Lists, copies: _Copies) -> str:
     """
-    Guard ``lines`` that go through the elements of the lists' array, so that
-    they run only where an allocatable array is allocated.
+    Write the allocation of the copies of the lists where their shapes no
+    longer fit (see ``storage.write_allocation_lines``).
+    """
+    start = copies.start
+    shapes = [
+        (
+            start,
+            f"lbound({start}, 1) /= lbound({lists.array}, 1) .or. "
+            f"ubound({start}, 1) /= ubound({lists.array}, 1)",
+            f"lbound({lists.array}, 1):ubound({lists.array}, 1)",
+        ),
+        *(
+            (
+                copy,
+                f"size({copy}) /= max({copies.count}, 1)",
+                f"max({copies.count}, 1)",
+            )
+            for copy, _type_spec in copies.fields.values()
+        ),
+    ]
+    return "".join(
+        line + "\n"
+        for copy, stale, shape in shapes
+        for line in write_allocation_lines(copy, stale, shape)
+    )
+
+
+def _guard(lists: _Lists, block: str) -> str:
+    """
+    Guard a block that goes through the elements of the lists' array, so that
+    it runs only where an allocatable array is allocated.
     """
     if not lists.allocatable:
-        return lines
+        return block
 
-    return [
-        f"if (allocated({lists.array})) then\n",
-        *("  " + line for line in lines),
-        "end if\n",
-    ]
+    return f"if (allocated({lists.array})) then\n{indent(block, '  ')}end if\n"
 
 
 def _declare_copies(made: Iterable[_Gathering]) -> list[str]:
@@ -757,35 +765,22 @@ def _declare_copies(made: Iterable[_Gathering]) -> list[str]:
     ]
 
 
-def _write_gatherers(
-    scope: Procedure, lines: Sequence[str], made: Sequence[_Gathering]
-) -> Edit:
+def _write_gatherers(scope: Procedure, made: Sequence[_Gathering]) -> Edit:
     """
     Write the routines that count and gather, as routines written inside the
     selected routine, before its END statement.
     """
     _first, last = read_line_span(scope.node)
-    return Edit.insert_before(
-        last,
-        [
-            *(
-                []
-                if find_part(scope.node, "Internal_Subprogram_Part") is not None
-                else ["contains\n"]
-            ),
-            *(
-                line
-                for gathering in made
-                for line in (
-                    *_write_counter(gathering),
-                    *_write_gatherer(gathering),
-                )
-            ),
-        ],
+    routines = "".join(
+        _write_counter(gathering) + _write_gatherer(gathering)
+        for gathering in made
     )
+    if find_part(scope.node, "Internal_Subprogram_Part") is None:
+        routines = "contains\n" + routines
+    return Edit.insert_before(last, routines.splitlines(keepends=True))
 
 
-def _write_counter(gathering: _Gathering) -> list[str]:
+def _write_counter(gathering: _Gathering) -> str:
     """
     Write the routine that counts the elements of the lists of the elements of
     each array.
@@ -807,31 +802,29 @@ def _write_counter(gathering: _Gathering) -> list[str]:
     routine, copies = gathering
     counts = ", ".join(named.count for named in copies.values())
     element = f"{routine}_e"
-    body = [
-        f"subroutine {routine}_count({counts})\n",
-        f"  integer, intent(out) :: {counts}\n",
-        f"  integer :: {element}\n",
-    ]
+    body = ""
     for lists, named in copies.items():
         each = f"{lists.array}({element})%{lists.component}"
-        body += [
-            f"  {named.count} = 0\n",
-            *(
-                "  " + line
-                for line in _guard(
-                    lists,
-                    [
-                        f"do {element} = lbound({lists.array}, 1), ubound({lists.array}, 1)\n",
-                        f"  if (allocated({each})) {named.count} = {named.count} + size({each})\n",
-                        "end do\n",
-                    ],
-                )
-            ),
-        ]
-    return [*body, f"end subroutine {routine}_count\n"]
+        body += f"{named.count} = 0\n" + _guard(
+            lists,
+            dedent(f"""\
+                do {element} = lbound({lists.array}, 1), ubound({lists.array}, 1)
+                  if (allocated({each})) {named.count} = {named.count} + size({each})
+                end do
+                """),
+        )
+    return (
+        dedent(f"""\
+            subroutine {routine}_count({counts})
+              integer, intent(out) :: {counts}
+              integer :: {element}
+            """)
+        + indent(body, "  ")
+        + f"end subroutine {routine}_count\n"
+    )
 
 
-def _write_gatherer(gathering: _Gathering) -> list[str]:
+def _write_gatherer(gathering: _Gathering) -> str:
     """
     Write the routine that gathers the fields of the lists of the elements of
     arrays into their copies, which the selected routine has allocated.
@@ -859,33 +852,37 @@ def _write_gatherer(gathering: _Gathering) -> list[str]:
     """
     routine, copies = gathering
     element, index, place = (f"{routine}_{name}" for name in "ekn")
-    body = [
-        f"subroutine {routine}()\n",
-        f"  integer :: {element}, {index}, {place}\n",
-    ]
+    body = ""
     for lists, named in copies.items():
         each = f"{lists.array}({element})%{lists.component}"
-        body += [
-            "  " + line
-            for line in _guard(
-                lists,
-                [
-                    f"{place} = 0\n",
-                    f"do {element} = lbound({lists.array}, 1), ubound({lists.array}, 1)\n",
-                    f"  if (allocated({each})) then\n",
-                    f"    {named.start}({element}) = {place} + 1 - lbound({each}, 1)\n",
-                    f"    do {index} = lbound({each}, 1), ubound({each}, 1)\n",
-                    f"      {place} = {place} + 1\n",
-                    *(
-                        f"      {copy}({place}) = {each}({index})%{field}\n"
-                        for field, (copy, _type_spec) in named.fields.items()
-                    ),
-                    "    end do\n",
-                    "  else\n",
-                    f"    {named.start}({element}) = 0\n",
-                    "  end if\n",
-                    "end do\n",
-                ],
-            )
-        ]
-    return [*body, f"end subroutine {routine}\n"]
+        fields = "".join(
+            f"{copy}({place}) = {each}({index})%{field}\n"
+            for field, (copy, _type_spec) in named.fields.items()
+        )
+        body += _guard(
+            lists,
+            dedent(f"""\
+                {place} = 0
+                do {element} = lbound({lists.array}, 1), ubound({lists.array}, 1)
+                  if (allocated({each})) then
+                    {named.start}({element}) = {place} + 1 - lbound({each}, 1)
+                    do {index} = lbound({each}, 1), ubound({each}, 1)
+                      {place} = {place} + 1
+                """)
+            + indent(fields, "      ")
+            + dedent(f"""\
+                    end do
+                  else
+                    {named.start}({element}) = 0
+                  end if
+                end do
+                """),
+        )
+    return (
+        dedent(f"""\
+            subroutine {routine}()
+              integer :: {element}, {index}, {place}
+            """)
+        + indent(body, "  ")
+        + f"end subroutine {routine}\n"
+    )

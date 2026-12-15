@@ -286,21 +286,31 @@ def test_a_nest_that_may_do_more_than_read_its_lists_reads_them_as_they_are(
 
 def test_a_character_constant_holds_no_read():
     named = WALLS.replace(
-        "  real(8) :: s\n", "  real(8) :: s\n  character(32) :: note\n"
+        "real(8) :: s\n",
+        dedent("""\
+            real(8) :: s
+            character(32) :: note
+            """),
     ).replace(
-        "    w(i) = s\n", "    w(i) = s\n    note = 'points(i)%ip(j)%coef'\n"
+        "w(i) = s\n",
+        dedent("""\
+            w(i) = s
+            note = 'points(i)%ip(j)%coef'
+            """),
     )
     changed, records = gather_lists(named, ["walls::interpolate"])
     assert [record.get("lists") for record in records] == [["points%ip"]]
-    assert "    note = 'points(i)%ip(j)%coef'\n" in changed
+    assert "note = 'points(i)%ip(j)%coef'\n" in changed
 
 
 def test_a_list_whose_element_the_nest_does_not_choose_is_left_alone():
     # The element is the same in every iteration: it is bound as it is.
     fixed = WALLS.replace(
-        "subroutine interpolate()\n  integer :: i, j\n",
-        "subroutine interpolate(m)\n  integer, intent(in) :: m\n"
-        "  integer :: i, j\n",
+        "subroutine interpolate()\n",
+        dedent("""\
+            subroutine interpolate(m)
+              integer, intent(in) :: m
+            """),
     ).replace("points(i)%ip(j)", "points(m)%ip(j)")
     assert gather_lists(fixed, ["walls::interpolate"]) == (fixed, [])
 
