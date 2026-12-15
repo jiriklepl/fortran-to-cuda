@@ -84,6 +84,12 @@ each `points(i)`. On the GPU, an **Entry** has an array of derived type only as 
 of its own.
 _Avoid_: component array (an array component of one object, such as `flow%u`)
 
+**List**:
+An allocatable array component of derived type that an element of an array of derived type holds, such as `ip` in
+`points(i)%ip(j)%coef`. Each element's list is an allocation of its own. The lists of the array, `points%ip`, are
+those of all its elements.
+_Avoid_: sublist
+
 ## Arrays of constant size
 
 **Private array**:

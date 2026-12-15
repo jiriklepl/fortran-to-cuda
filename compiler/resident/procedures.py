@@ -245,7 +245,7 @@ def list_dummy_names(node: Base) -> tuple[str, ...]:
 
 def read_routine_prefix(node: Base) -> str:
     """
-    Read the prefix of a routine's heading as fparser writes it.
+    Read the prefix of a routine's header as fparser writes it.
 
     ``PURE ELEMENTAL`` for ``pure elemental function f(x)``; empty without one.
     """

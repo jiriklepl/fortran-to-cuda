@@ -125,8 +125,8 @@ class GatherRecord(TypedDict):
     reason: NotRequired[str]
 
 
-class _List(NamedTuple):
-    """A list of the elements of an array: ``points%ip``."""
+class _Lists(NamedTuple):
+    """The lists of the elements of an array: ``points%ip``."""
 
     # The array and the component, in lower case.
     array: str
@@ -137,24 +137,26 @@ class _List(NamedTuple):
 
 
 class _Read(NamedTuple):
-    """A field that a nest reads of the elements of a list, with its type."""
+    """
+    A field that a nest reads of the elements of lists, with its type spec.
+    """
 
-    list: _List
+    lists: _Lists
     field: str
-    dtype: str
+    type_spec: str
 
 
 class _FieldCopy(NamedTuple):
-    """The copy of one field of a list, and the field's type."""
+    """The copy of one field of lists, and the field's type spec."""
 
     copy: str
-    dtype: str
+    type_spec: str
 
 
 class _Copies(NamedTuple):
     """
-    The copies of one list: where each element's list starts, and each field,
-    by name, with its copy and its type.
+    The copies of the lists of an array: where each element's list starts, and
+    each field, by name, with its copy and its type spec.
     """
 
     start: str
@@ -165,7 +167,7 @@ class _Gathering(NamedTuple):
     """A routine that gathers lists, and the copies it gathers them into."""
 
     routine: str
-    copies: dict[_List, _Copies]
+    copies: dict[_Lists, _Copies]
 
 
 class _Allocation(NamedTuple):
@@ -229,19 +231,19 @@ _DIRECTIVE = re.compile(r"(?i)^\s*!\$(fort|omp)\b")
 
 
 def gather_lists(
-    text: str, procedures: Iterable[str], others: Sequence[str] = ()
+    text: str, routines: Iterable[str], others: Sequence[str] = ()
 ) -> tuple[str, list[GatherRecord]]:
     """
     Make the nests of the selected routines of a text that read lists where
     they choose the element read gathered copies of them (see the module's
     description).
 
-    ``procedures`` are the selected ``module::name`` patterns, ``others`` the
+    ``routines`` are the selected ``module::name`` patterns, ``others`` the
     other sources of the project, where the modules that the routines use are
     found.
     Returns the new text and one record per nest that reads such lists.
     """
-    selected = Selected.make(procedures)
+    selected = Selected.make(routines)
     if not selected.may_hold(text):
         return text, []
 
@@ -372,7 +374,7 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
             continue
 
         reads[normalize(item)] = _Read(
-            _List(array, component, "allocatable" in whole.attributes),
+            _Lists(array, component, "allocatable" in whole.attributes),
             str(field).lower(),
             typed.dtype if typed.bounds is None else "",
         )
@@ -463,7 +465,9 @@ def _check_only_reads(
 
     Raises ``Unchanged`` with the reason where it may do more.
     """
-    lists = {(read.list.array, read.list.component) for read in reads.values()}
+    lists = {
+        (read.lists.array, read.lists.component) for read in reads.values()
+    }
     for item in walk(nest):
         kind = kind_of(item)
         if kind in _CHANGING:
@@ -520,12 +524,12 @@ def _check_only_reads(
             raise Unchanged(f"the nest names a list in another way: {item}")
 
     for read in reads.values():
-        if not _GATHERED.match(read.dtype):
+        if not _GATHERED.match(read.type_spec):
             raise Unchanged(
-                f"the field {read.field} of {read.list.array}%"
-                f"{read.list.component} is no REAL or INTEGER scalar"
+                f"the field {read.field} of {read.lists.array}%"
+                f"{read.lists.component} is no REAL or INTEGER scalar"
             )
-        for word in re.findall(r"[a-z_]\w*", read.dtype.lower()):
+        for word in re.findall(r"[a-z_]\w*", read.type_spec.lower()):
             if word not in _TYPE_WORDS and names.find(word) is None:
                 raise Unchanged(
                     f"the kind {word} of the field {read.field} has no name "
@@ -557,7 +561,7 @@ def _check_assigned(
             f"the nest assigns what the sources do not declare: {target}"
         )
 
-    if path[0] in {read.list.array for read in reads.values()}:
+    if path[0] in {read.lists.array for read in reads.values()}:
         raise Unchanged(f"the nest assigns the array of the lists: {path[0]}")
 
     if normalize(declared.dtype).startswith(("type(", "class(")):
@@ -570,11 +574,11 @@ def _check_assigned(
     for end in range(1, len(path) + 1):
         for read in reads.values():
             if _find_declaration(
-                names, [read.list.array, read.list.component, read.field]
+                names, [read.lists.array, read.lists.component, read.field]
             ) in (
                 _find_declaration(names, [*path[:end], read.field]),
                 _find_declaration(
-                    names, [*path[:end], read.list.component, read.field]
+                    names, [*path[:end], read.lists.component, read.field]
                 ),
             ):
                 raise Unchanged(
@@ -582,22 +586,23 @@ def _check_assigned(
                 )
 
 
-def _name_copies(routine: str, reads: Iterable[_Read]) -> dict[_List, _Copies]:
+def _name_copies(routine: str, reads: Iterable[_Read]) -> dict[_Lists, _Copies]:
     """
     Name the copies that the gathering routine ``routine`` makes: for the
-    ``n``-th list, ``fort_gath1_n_start`` and ``fort_gath1_n_`` and each field.
+    ``n``-th lists, ``fort_gath1_n_start`` and ``fort_gath1_n_`` and each field.
     """
-    copies: dict[_List, _Copies] = {}
+    copies: dict[_Lists, _Copies] = {}
     for read in reads:
-        if read.list not in copies:
-            copies[read.list] = _Copies(
+        if read.lists not in copies:
+            copies[read.lists] = _Copies(
                 f"{routine}_{len(copies) + 1}_start", {}
             )
-        named = copies[read.list]
+        named = copies[read.lists]
         named.fields.setdefault(
             read.field,
             _FieldCopy(
-                named.start.removesuffix("start") + read.field, read.dtype
+                named.start.removesuffix("start") + read.field,
+                read.type_spec,
             ),
         )
     return copies
@@ -607,7 +612,7 @@ def _write_reads(
     lines: Sequence[str],
     nest: Base,
     reads: Mapping[str, _Read],
-    copies: Mapping[_List, _Copies],
+    copies: Mapping[_Lists, _Copies],
 ) -> list[str]:
     """
     Write the lines of a nest with each read of a field of an element of a
@@ -621,7 +626,7 @@ def _write_reads(
         if kind_of(item) == "Data_Ref" and normalize(item) in reads
     )
     fields = {
-        (read.list.array, read.list.component, read.field): read
+        (read.lists.array, read.lists.component, read.field): read
         for read in reads.values()
     }
     changed: list[str] = []
@@ -638,14 +643,14 @@ def _write_reads(
 def _write_line_reads(
     code: str,
     fields: Mapping[tuple[str, str, str], _Read],
-    copies: Mapping[_List, _Copies],
+    copies: Mapping[_Lists, _Copies],
 ) -> tuple[str, int]:
     """
     Write one line's reads of fields of elements of lists, and count them.
 
-    ``fields`` are the reads by array, list and field.
+    ``fields`` are the reads by array, component and field.
     """
-    arrays = sorted({array for array, _list, _field in fields})
+    arrays = sorted({array for array, _component, _field in fields})
     pattern = compile_name_pattern(arrays, r"\s*\(")
     written: list[str] = []
     cursor = made = 0
@@ -681,7 +686,7 @@ def _write_line_reads(
         if key not in fields:
             continue
 
-        named = copies[fields[key].list]
+        named = copies[fields[key].lists]
         element = code[opening + 1 : closing].strip()
         index = code[inner + 1 : inner_closing].strip()
         written += [
@@ -705,7 +710,7 @@ def _find_directives_start(lines: Sequence[str], first: int) -> int:
 
 
 def _write_preparation(
-    routine: str, copies: Mapping[_List, _Copies]
+    routine: str, copies: Mapping[_Lists, _Copies]
 ) -> list[str]:
     """
     Write what stands before a nest: the count of the elements of the lists,
@@ -731,7 +736,7 @@ def _write_preparation(
                     f"size({copy}) /= max({_name_count(named)}, 1)",
                     f"max({_name_count(named)}, 1)",
                 )
-                for copy, _dtype in named.fields.values()
+                for copy, _type_spec in named.fields.values()
             ),
         ]
         allocations = [
@@ -752,7 +757,7 @@ def _write_preparation(
 
 
 def _name_count(named: _Copies) -> str:
-    """Name the count of the elements of one list's lists."""
+    """Name the count of the elements that the lists of an array hold."""
     return named.start.removesuffix("start") + "n"
 
 
@@ -774,8 +779,8 @@ def _write_gatherers(
                 f"integer :: {_name_count(named)}\n",
                 f"integer, allocatable, save :: {named.start}(:)\n",
                 *(
-                    f"{dtype}, allocatable, save :: {copy}(:)\n"
-                    for copy, dtype in named.fields.values()
+                    f"{type_spec}, allocatable, save :: {copy}(:)\n"
+                    for copy, type_spec in named.fields.values()
                 ),
             ]
         routines += _write_counter(routine, copies)
@@ -803,12 +808,12 @@ def _write_gatherers(
     ]
 
 
-def _write_counter(routine: str, copies: Mapping[_List, _Copies]) -> list[str]:
+def _write_counter(routine: str, copies: Mapping[_Lists, _Copies]) -> list[str]:
     """
     Write the routine that counts the elements of the lists of the elements of
     each array.
 
-    For the list ``points%ip``, with ``e`` and ``n`` short for ``fort_gath1_e``
+    For the lists ``points%ip``, with ``e`` and ``n`` short for ``fort_gath1_e``
     and ``fort_gath1_1_n``:
 
         subroutine fort_gath1_count(n)
@@ -851,12 +856,14 @@ def _write_counter(routine: str, copies: Mapping[_List, _Copies]) -> list[str]:
     return [*body, f"end subroutine {routine}_count\n"]
 
 
-def _write_gatherer(routine: str, copies: Mapping[_List, _Copies]) -> list[str]:
+def _write_gatherer(
+    routine: str, copies: Mapping[_Lists, _Copies]
+) -> list[str]:
     """
     Write the routine that gathers the fields of the lists of the elements of
     arrays into their copies, which the selected routine has allocated.
 
-    For the list ``points%ip`` and its field ``coef``, with ``e``, ``k`` and
+    For the lists ``points%ip`` and their field ``coef``, with ``e``, ``k`` and
     ``n`` short for ``fort_gath1_e``, ``fort_gath1_k`` and ``fort_gath1_n``:
 
         subroutine fort_gath1()
@@ -893,7 +900,7 @@ def _write_gatherer(routine: str, copies: Mapping[_List, _Copies]) -> list[str]:
             f"      {place} = {place} + 1\n",
             *(
                 f"      {copy}({place}) = {each}({index})%{field}\n"
-                for field, (copy, _dtype) in named.fields.items()
+                for field, (copy, _type_spec) in named.fields.items()
             ),
             "    end do\n",
             "  else\n",
