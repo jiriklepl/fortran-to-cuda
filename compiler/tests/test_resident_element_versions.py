@@ -216,12 +216,15 @@ end program
 """
 
 
-def _run(directory, texts):
-    """Build the texts as one program, run it, and return what it prints."""
+def _run(directory, texts, flags=()):
+    """
+    Build the texts as one program, with the compiler's ``flags``, run it, and
+    return what it prints.
+    """
     directory.mkdir()
     (directory / "all.f90").write_text("".join(texts))
     built = subprocess.run(
-        [require_fortran(), "all.f90", "-o", "run"],
+        [require_fortran(), *flags, "all.f90", "-o", "run"],
         cwd=directory,
         check=False,
         capture_output=True,
@@ -233,14 +236,16 @@ def _run(directory, texts):
     ).stdout
 
 
-def _run_before_and_after(directory, original, rewritten, main):
+def _run_before_and_after(directory, original, rewritten, main, flags=()):
     """
     Build the sources before and after the pass, each with ``main`` as one
     program, run them, and return the words that each prints.
+
+    ``flags`` go to the compiler.
     """
     return [
-        _run(directory / "before", [*original, main]).split(),
-        _run(directory / "after", [*rewritten, main]).split(),
+        _run(directory / "before", [*original, main], flags).split(),
+        _run(directory / "after", [*rewritten, main], flags).split(),
     ]
 
 
@@ -1173,6 +1178,50 @@ end module
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
     )
     assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
+
+
+def test_a_call_whose_array_a_directive_may_copy_stays(tmp_path):
+    # Each thread doubles the distances of a copy of the points of its own,
+    # whose elements the calls hand on: a version would read the points.
+    walls = """\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function
+
+subroutine sample()
+  integer :: i
+  !$omp parallel do firstprivate(points)
+  do i = 1, 3
+    points(i)%dist = 2 * points(i)%dist
+    w(i) = weighted(points(i), u)
+  end do
+  !$omp end parallel do
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert [record.get("reason") for _source, record in records] == [
+        "a directive of walls::sample names points"
+    ]
+
+    printed = _run_before_and_after(
+        tmp_path,
+        texts.values(),
+        rewritten.values(),
+        SPARE_MAIN,
+        flags=["-fopenmp"],
+    )
+    assert printed == [["2.0", "4.0", "6.0"]] * 2
 
 
 @pytest.mark.parametrize(

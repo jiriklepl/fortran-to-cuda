@@ -49,6 +49,9 @@ the one the call names:
   association such as ``associate (points => f)``, a pointer assignment, a
   construct named so, or a BLOCK that names it in its specification part or
   uses a module without ONLY;
+- no directive of the routine that holds the call, OpenMP's say, may give the
+  array a copy for each thread: none names it, nor makes variables private by
+  default;
 - the routine that holds the call, and a routine that holds that one, give the
   routine's name no meaning of their own: no dummy argument, interface or
   declaration of the name, nor a USE statement that brings it where the
@@ -141,6 +144,13 @@ _ELEMENT = re.compile(r"\s*(\w+)\s*\(")
 # that holds code goes on with ``&`` right before one.
 # A line that ends with the ``%`` before a component parts the two as well.
 _SPLIT = re.compile(r"\S&[ \t]*\n(?:[ \t]*\n)*[ \t]*&\S|%[ \t]*&")
+
+# A directive of OpenMP or OpenACC, or what a serialized OpenMP directive
+# leaves, ``!$fort private(t)``: one may give a variable a copy for each thread.
+_DIRECTIVE = re.compile(r"(?i)\s*!\$(?:omp|acc|fort)\b")
+
+# The clause that makes the variables of a construct private by default.
+_PRIVATE_DEFAULT = re.compile(r"(?i)\bdefault\s*\(\s*(?:first)?private\b")
 
 # What follows a name that a statement rebinds (see ``_find_rebound_name``).
 _REBINDING = r"\s*(?:=>|:(?!:))"
@@ -305,10 +315,17 @@ def _list_handing(
 
         # The name of the routine must mean it where the call stands, and each
         # other name of the call what it means to the routine that holds it.
-        around = _find_reason_in_caller(
-            scope, written.lower(), callee, read_names(scope).modules
-        ) or _find_reason_around(
-            statement, sorted({str(name).lower() for name in walk(call, Name)})
+        around = (
+            _find_reason_in_caller(
+                scope, written.lower(), callee, read_names(scope).modules
+            )
+            or _find_reason_in_directives(
+                scope, [item.given for item in handed]
+            )
+            or _find_reason_around(
+                statement,
+                sorted({str(name).lower() for name in walk(call, Name)}),
+            )
         )
         if around is not None:
             records.append(
@@ -374,6 +391,38 @@ def _find_reason_in_caller(
         )
         if name in named or name in list_dummy_names(node) or (own and brought):
             return f"{scope.qualified} gives {name} a meaning of its own"
+    return None
+
+
+def _find_reason_in_directives(
+    scope: Procedure, arrays: Sequence[str]
+) -> str | None:
+    """
+    Find why a directive of the routine ``scope`` may give one of ``arrays`` a
+    copy for each thread, whose elements its calls then hand.
+
+    One may where it names one, as ``firstprivate(points)`` does, or makes
+    variables private by default.
+    A version would read the array itself.
+    Returns None where none may.
+    """
+    named = compile_name_pattern(arrays)
+    for comment in walk(scope.node):
+        if kind_of(comment) != "Comment" or not _DIRECTIVE.match(str(comment)):
+            continue
+
+        text = str(comment)
+        found = named.search(text)
+        if found is not None:
+            return (
+                f"a directive of {scope.qualified} names "
+                f"{found.group(0).lower()}"
+            )
+        if _PRIVATE_DEFAULT.search(text):
+            return (
+                f"a directive of {scope.qualified} makes variables private by "
+                "default"
+            )
     return None
 
 
