@@ -1,5 +1,5 @@
 """
-A nest that reads the lists of the elements of an array, at run time: the
+A nest that reads the lists of the elements of a table, at run time: the
 values are the native program's, also after the host changes a list.
 """
 

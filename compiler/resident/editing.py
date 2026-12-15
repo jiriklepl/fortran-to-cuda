@@ -91,7 +91,7 @@ class Prefix:
     # The array of one element that keeps an accumulated value on the device.
     KEPT_VALUE = "fort_kept"
 
-    # The routine that gathers the lists of the elements of an array for a nest,
+    # The routine that gathers the lists of the elements of a table for a nest,
     # and the copies it gathers them into.
     GATHER = "fort_gath"
 

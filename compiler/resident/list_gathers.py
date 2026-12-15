@@ -1,9 +1,10 @@
 """
-Gather the lists that the elements of an array hold, for a nest that goes from
+Gather the lists that the elements of a table hold, for a nest that goes from
 element to element.
 
-An element of an array of derived type may hold a list: an allocatable
-component that is an array of derived type, allocated for that element alone.
+An element of a table, an array of derived type, may hold a list: an
+allocatable component that is an array of derived type, allocated for that
+element alone.
 A nest of a selected routine that reads a list where its own loop chooses the
 element,
 
@@ -47,7 +48,7 @@ binds like any array of its own.
 
 That is exact where the nest only reads the lists while it runs:
 
-- it assigns nothing of the array, and nothing that the sources do not declare
+- it assigns nothing of the table, and nothing that the sources do not declare
   or that may be an element of a list under another name;
 - it allocates, frees and points nothing, and does no input or output;
 - it calls no subroutine, and no function but one of its source that says it
@@ -57,7 +58,7 @@ That is exact where the nest only reads the lists while it runs:
 - it names a list only to read a field of one of its elements on one line,
   ``points(i)%ip(j)%coef``.
 
-The array is a rank-one array of derived type that is not of assumed size.
+The table is of rank one, and not of assumed size.
 It is neither a pointer nor a TARGET, whose lists a pointer or a dummy argument
 could write under another name.
 The list is a rank-one allocatable component of derived type.
@@ -127,7 +128,7 @@ from compiler.resident.storage import write_allocation_lines
 
 class GatherRecord(TypedDict):
     """
-    A nest that reads lists of the elements of an array where it chooses the
+    A nest that reads lists of the elements of a table where it chooses the
     element: the ``lists`` it reads gathered copies of now, or the ``reason``
     it reads them as it did.
     """
@@ -139,18 +140,18 @@ class GatherRecord(TypedDict):
 
 
 class _Lists(NamedTuple):
-    """The lists of the elements of an array: ``points%ip``."""
+    """The lists of the elements of a table: ``points%ip``."""
 
-    # The array and the component, in lower case.
-    array: str
+    # The table and the component, in lower case.
+    table: str
     component: str
 
-    # Whether the array is allocatable, and whether it is a TARGET.
+    # Whether the table is allocatable, and whether it is a TARGET.
     allocatable: bool
     target: bool
 
     def __str__(self) -> str:
-        return f"{self.array}%{self.component}"
+        return f"{self.table}%{self.component}"
 
 
 class _Read(NamedTuple):
@@ -174,7 +175,7 @@ class _FieldCopy(NamedTuple):
 
 class _Copies(NamedTuple):
     """
-    The copies of the lists of an array: the count of their elements, where
+    The copies of the lists of a table: the count of their elements, where
     each element's list starts, and each field, by name, with its copy and its
     type spec.
     """
@@ -202,7 +203,7 @@ class _Reference(NamedTuple):
     index: str
 
 
-# The statements that may change what an array or its lists hold, besides an
+# The statements that may change what a table or its lists hold, besides an
 # assignment: a nest with one of them reads the lists as they are.
 _CHANGING_STATEMENTS = frozenset(
     {
@@ -366,17 +367,17 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         ):
             continue
 
-        # The element is one of a rank-one array that the nest chooses.
+        # The element is one of a rank-one table that the nest chooses.
         subscript, *more = list_subscripts(element)
         if more or not set(list_names_in(subscript)) & varying:
             continue
 
-        array = read_reference_name(element)
+        table = read_reference_name(element)
         component = read_reference_name(member)
-        array_declaration = names.find(array)
-        list_declaration = _find_declaration(names, [array, component])
+        table_declaration = names.find(table)
+        list_declaration = _find_declaration(names, [table, component])
         field_declaration = _find_declaration(
-            names, [array, component, str(field).lower()]
+            names, [table, component, str(field).lower()]
         )
 
         # A section of a list is no element of it.
@@ -384,9 +385,9 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         if (
             more
             or kind_of(index) == "Subscript_Triplet"
-            or array_declaration is None
-            or "pointer" in array_declaration.attributes
-            or "*" in (array_declaration.bounds or "")
+            or table_declaration is None
+            or "pointer" in table_declaration.attributes
+            or "*" in (table_declaration.bounds or "")
             or list_declaration is None
             or field_declaration is None
             or "allocatable" not in list_declaration.attributes
@@ -398,10 +399,10 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
 
         reads[normalize(item)] = _Read(
             _Lists(
-                array,
+                table,
                 component,
-                "allocatable" in array_declaration.attributes,
-                "target" in array_declaration.attributes,
+                "allocatable" in table_declaration.attributes,
+                "target" in table_declaration.attributes,
             ),
             str(field).lower(),
             field_declaration.dtype if field_declaration.bounds is None else "",
@@ -498,7 +499,7 @@ def _check_only_reads(
     for read in reads.values():
         if read.lists.target:
             raise Unchanged(
-                f"the array {read.lists.array} is a TARGET: another name may "
+                f"the table {read.lists.table} is a TARGET: another name may "
                 "write its lists"
             )
 
@@ -616,13 +617,13 @@ def _check_assigned(
     Check that an assignment to ``target`` writes nothing of the lists that a
     nest reads, ``reads``.
 
-    It assigns neither the array of the lists nor what the sources do not
+    It assigns neither the table of the lists nor what the sources do not
     declare.
     And no object that it names on the way to the target may be an element of a
     list under another name, such as ``last`` in ``last(1)%coef`` after
     ``last => points(4)%ip``.
     Such an object is of a type that declares a field that the nest reads as
-    the list's type declares it, or the list as the array's type declares it.
+    the list's type declares it, or the list as the table's type declares it.
 
     Raises ``Unchanged`` where it may write the lists.
     """
@@ -633,14 +634,14 @@ def _check_assigned(
             f"the nest assigns what the sources do not declare: {target}"
         )
 
-    if path[0] in {read.lists.array for read in reads.values()}:
-        raise Unchanged(f"the nest assigns the array of the lists: {path[0]}")
+    if path[0] in {read.lists.table for read in reads.values()}:
+        raise Unchanged(f"the nest assigns the table of the lists: {path[0]}")
 
     # Each object on the way to the target, from the variable on.
     for end in range(1, len(path) + 1):
         for read in reads.values():
             if _find_declaration(
-                names, [read.lists.array, read.lists.component, read.field]
+                names, [read.lists.table, read.lists.component, read.field]
             ) in (
                 _find_declaration(names, [*path[:end], read.field]),
                 _find_declaration(
@@ -753,7 +754,7 @@ def _write_reads(
     """
     code = Code(lines)
     pattern = compile_name_pattern(
-        sorted({read.lists.array for read in reads.values()}), r"\s*\("
+        sorted({read.lists.table for read in reads.values()}), r"\s*\("
     )
     count = cursor = 0
     for match in pattern.finditer(code.masked):
@@ -870,9 +871,9 @@ def _write_allocations(lists: _Lists, copies: _Copies) -> str:
     shapes = [
         (
             start,
-            f"lbound({start}, 1) /= lbound({lists.array}, 1) .or. "
-            f"ubound({start}, 1) /= ubound({lists.array}, 1)",
-            f"lbound({lists.array}, 1):ubound({lists.array}, 1)",
+            f"lbound({start}, 1) /= lbound({lists.table}, 1) .or. "
+            f"ubound({start}, 1) /= ubound({lists.table}, 1)",
+            f"lbound({lists.table}, 1):ubound({lists.table}, 1)",
         ),
         *(
             (
@@ -892,13 +893,13 @@ def _write_allocations(lists: _Lists, copies: _Copies) -> str:
 
 def _guard(lists: _Lists, block: str) -> str:
     """
-    Guard a block that goes through the elements of the lists' array, so that
-    it runs only where an allocatable array is allocated.
+    Guard a block that goes through the elements of the lists' table, so that
+    it runs only where an allocatable table is allocated.
     """
     if not lists.allocatable:
         return block
 
-    return f"if (allocated({lists.array})) then\n{indent(block, '  ')}end if\n"
+    return f"if (allocated({lists.table})) then\n{indent(block, '  ')}end if\n"
 
 
 def _declare_copies(gatherings: Iterable[_Gathering]) -> list[str]:
@@ -947,7 +948,7 @@ def _write_gatherers(
 def _write_counter(gathering: _Gathering) -> str:
     """
     Write the routine that counts the elements of the lists of the elements of
-    each array.
+    each table.
 
     For the lists ``points%ip``, with ``e`` and ``n`` short for ``fort_gath1_e``
     and ``fort_gath1_1_n``:
@@ -968,11 +969,11 @@ def _write_counter(gathering: _Gathering) -> str:
     element = f"{routine}_e"
     body = ""
     for lists, list_copies in copies.items():
-        each = f"{lists.array}({element})%{lists.component}"
+        each = f"{lists.table}({element})%{lists.component}"
         body += f"{list_copies.count} = 0\n" + _guard(
             lists,
             dedent(f"""\
-                do {element} = lbound({lists.array}, 1), ubound({lists.array}, 1)
+                do {element} = lbound({lists.table}, 1), ubound({lists.table}, 1)
                   if (allocated({each})) {list_copies.count} = {list_copies.count} + size({each})
                 end do
                 """),
@@ -991,7 +992,7 @@ def _write_counter(gathering: _Gathering) -> str:
 def _write_gatherer(gathering: _Gathering) -> str:
     """
     Write the routine that gathers the fields of the lists of the elements of
-    arrays into their copies, which the selected routine has allocated.
+    tables into their copies, which the selected routine has allocated.
 
     For the lists ``points%ip`` and their field ``coef``, with ``e``, ``k`` and
     ``n`` short for ``fort_gath1_e``, ``fort_gath1_k`` and ``fort_gath1_n``:
@@ -1018,7 +1019,7 @@ def _write_gatherer(gathering: _Gathering) -> str:
     element, index, place = (f"{routine}_{name}" for name in "ekn")
     body = ""
     for lists, list_copies in copies.items():
-        each = f"{lists.array}({element})%{lists.component}"
+        each = f"{lists.table}({element})%{lists.component}"
         fields = "".join(
             f"{copy}({place}) = {each}({index})%{field}\n"
             for field, (copy, _type_spec) in list_copies.fields.items()
@@ -1027,7 +1028,7 @@ def _write_gatherer(gathering: _Gathering) -> str:
             lists,
             dedent(f"""\
                 {place} = 0
-                do {element} = lbound({lists.array}, 1), ubound({lists.array}, 1)
+                do {element} = lbound({lists.table}, 1), ubound({lists.table}, 1)
                   if (allocated({each})) then
                     {list_copies.start}({element}) = {place} + 1 - lbound({each}, 1)
                     do {index} = lbound({each}, 1), ubound({each}, 1)

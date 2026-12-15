@@ -1,5 +1,5 @@
 """
-A nest that reads the lists of the elements of an array where it chooses the
+A nest that reads the lists of the elements of a table where it chooses the
 element reads gathered copies of them.
 """
 
@@ -181,7 +181,7 @@ VECTORS = {
                     points(i)%n = 0
                     """)
             },
-            "the nest assigns the array of the lists: points",
+            "the nest assigns the table of the lists: points",
         ),
         # A pointer to the elements of a list writes one of them.
         (
@@ -209,7 +209,7 @@ VECTORS = {
                     coef = s
                     """),
             },
-            "the array points is a TARGET",
+            "the table points is a TARGET",
         ),
         # A READ statement writes what it names.
         (

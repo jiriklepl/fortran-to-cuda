@@ -1337,8 +1337,8 @@ def prepare(
       ``compiler.resident.private_arrays``), ``forwarded`` to where it is read
       (see ``compiler.resident.cache_forms``) or with the ``reason`` it stays as
       it is;
-    - ``gathered_lists``: the nests that read the lists of the elements of an
-      array where they choose the element, each with the ``lists`` it reads
+    - ``gathered_lists``: the nests that read the lists of the elements of a
+      table where they choose the element, each with the ``lists`` it reads
       gathered copies of or with the ``reason`` it reads them as they are
       (see ``compiler.resident.list_gathers``);
     - ``constant_arrays``: the arrays that every assignment gives one constant,
