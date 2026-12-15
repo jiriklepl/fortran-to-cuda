@@ -175,11 +175,10 @@ def find_lines_taking_the_first_listed(source: str) -> list[int]:
 
 
 def test_no_test_takes_the_first_file_that_a_directory_lists():
-    # Which file a directory lists first is up to its file system, so it
-    # differs from one host to another.
+    # Which file a directory lists first is up to its file system, so it differs
+    # from one host to another.
     # ext4 orders the names by a hash seeded once per file system.
-    # A tmpfs lists the newest file first: to try that order, give pytest a
-    # `--basetemp` under /dev/shm.
+    # The README says how to run the tests in another order.
     #
     # Read the file that a report names, unpack the only match with
     # `(path,) = directory.glob(...)`, or sort the listing.
