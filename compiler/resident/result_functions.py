@@ -180,6 +180,7 @@ class ResultFunctions:
             for name in invisible
         ):
             return False
+
         return all(
             not set(list_names_in(call)) & set(hidden)
             and self._check(name, self.scope, invisible, _DEPTH)
@@ -250,6 +251,7 @@ class ResultFunctions:
             and "save" not in declaration.attributes
             and not declaration.initialized
         }
+
         execution = find_part(node, "Execution_Part")
         statements = list(_list_statements(execution)) if execution else []
         if any(kind_of(item) not in _STATEMENTS for item in statements):
