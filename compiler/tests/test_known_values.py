@@ -178,6 +178,19 @@ def test_a_dead_assignment_that_reads_an_undefined_scalar_is_an_error(
         prepare_function(function, options=CompilerOptions(opt_level=opt_level))
 
 
+def test_a_dead_assignment_of_defined_values_goes_before_the_nest_is_proved(
+    tmp_path: Path,
+) -> None:
+    # Each iteration reads the element that the next one writes: as written,
+    # the nest is no region.
+    function = lower_source(tmp_path, write_dead_assignment_source("a(i + 1)"))
+    with pytest.raises(ParallelizationError, match="WAR"):
+        build_execution_plan(function)
+
+    _function, plan = prepare_function(function)
+    assert len(plan.regions) == 1
+
+
 MODULE = """module cells
 implicit none
 real(8), allocatable :: a(:,:,:)
