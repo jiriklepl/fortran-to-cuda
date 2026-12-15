@@ -31,8 +31,11 @@ from compiler.resident.editing import (
     INTEGER_LITERAL,
     Edit,
     apply_edits,
+    compile_name_pattern,
     find_closing_parenthesis,
     make_margin,
+    read_code,
+    read_comment,
     wrap_statement,
 )
 
@@ -927,6 +930,42 @@ class Rewrite:
         return "".join(
             apply_edits(self.lines, self.edits, ties_by_text=ties_by_text)
         )
+
+
+def rename_in_copy(
+    output: Sequence[str], header: Base, original: str, name: str
+) -> list[str]:
+    """
+    Write the lines of a copy of a routine with the copy's name ``name``
+    where the routine names itself.
+
+    ``output`` holds the copy's header, which names the copy already, then its
+    other lines.
+    ``header`` is the routine's own header, and ``original`` its name.
+    An END statement that names the routine names the copy, and the result of
+    a function that goes by the function's name goes by the copy's.
+    """
+    ending = re.sub(
+        r"(?i)(\bend\s*(?:subroutine|function)\s+)"
+        + re.escape(original)
+        + r"\b",
+        lambda found: found.group(1) + name,
+        output[-1],
+    )
+    renamed = [*output[:-1], ending]
+    if kind_of(header) != "Function_Stmt" or re.search(
+        r"(?i)\bresult\s*\(", output[0]
+    ):
+        return renamed
+
+    own = compile_name_pattern(original)
+    return [
+        renamed[0],
+        *(
+            own.sub(name, read_code(line)) + read_comment(line) + "\n"
+            for line in renamed[1:]
+        ),
+    ]
 
 
 # The nodes that may call a routine: a CALL statement, and the references with

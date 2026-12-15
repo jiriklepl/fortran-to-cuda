@@ -144,6 +144,7 @@ from compiler.resident.procedures import (
     read_entity_name,
     read_heading,
     read_line_span,
+    rename_in_copy,
 )
 
 from .associations import write_out_association
@@ -409,25 +410,7 @@ def _copy(
         )
         rest = [*lines[covered : start - 1], *folded, *lines[stop:last]]
 
-    ending = rest[-1]
-    rest[-1] = re.sub(
-        r"(?i)(\bend\s*(?:subroutine|function)\s+)"
-        + re.escape(original)
-        + r"\b",
-        lambda found: found.group(1) + name,
-        ending,
-    )
-    output += rest
-
-    if kind_of(heading) == "Function_Stmt" and not re.search(
-        r"(?i)\bresult\s*\(", header
-    ):
-        # The result goes by the function's name: in the copy, by the copy's.
-        own = compile_name_pattern(original)
-        output[1:] = [
-            own.sub(name, read_code(line)) + read_comment(line) + "\n"
-            for line in output[1:]
-        ]
+    output = rename_in_copy([*output, *rest], heading, original, name)
 
     used = compile_name_pattern(sorted(absent))
     if any(used.search(read_code(line)) for line in output[1:]):

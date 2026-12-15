@@ -65,7 +65,6 @@ from compiler.resident.editing import (
     find_closing_parenthesis,
     find_top_level_parts,
     read_code,
-    read_comment,
     read_indent,
     rename_in_lines,
 )
@@ -82,6 +81,7 @@ from compiler.resident.procedures import (
     read_heading,
     read_line_span,
     read_routine_name,
+    rename_in_copy,
 )
 
 # The attributes that keep a dummy argument from standing for an element: the
@@ -500,25 +500,7 @@ def write_element_version(
             *lines[stop:routine_last],
         ]
 
-    rest[-1] = re.sub(
-        r"(?i)(\bend\s*(?:subroutine|function)\s+)"
-        + re.escape(original)
-        + r"\b",
-        lambda found: found.group(1) + name,
-        rest[-1],
-    )
-    output += rest
-
-    if kind_of(header) == "Function_Stmt" and not re.search(
-        r"(?i)\bresult\s*\(", renamed
-    ):
-        # The result goes by the function's name: in the version, by its own.
-        own = compile_name_pattern(original)
-        output[1:] = [
-            own.sub(name, read_code(line)) + read_comment(line) + "\n"
-            for line in output[1:]
-        ]
-    return output
+    return rename_in_copy([*output, *rest], header, original, name)
 
 
 def _write_calls_of_version(
