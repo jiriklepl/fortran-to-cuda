@@ -1496,9 +1496,15 @@ def _find_reached(
     return scopes, reached
 
 
+# What ``versions`` keeps a version by: its routine, and either the dummy
+# arguments it is without or, for one that takes the indices of elements,
+# ``dummy->array`` for each element.
+VersionKey = tuple[str, frozenset[str]]
+
+
 def _make_element_version_key(
     callee: Procedure, handed: Sequence[HandedElement]
-) -> tuple[str, frozenset[str]]:
+) -> VersionKey:
     """
     Make the key of the version of ``callee`` that takes the indices of the
     elements ``handed``: ``("walls::weighted", frozenset({"p->points"}))``.
@@ -1517,16 +1523,14 @@ class _Versioning:
     a number: ``flat_stress_fort_1`` for ``flat_stress``.
     The number gives a name that neither the source nor ``others``, the texts
     of other sources that may call the version, have yet.
-    ``versions`` holds the name of each version made so far, by its routine and
-    the dummies it is without, or, for a version that takes indices of
-    elements, by its routine and ``dummy->array`` for each element (see
-    ``element_versions``).
+    ``versions`` holds the name of each version made so far, by its
+    ``VersionKey``.
     """
 
     def __init__(
         self,
         lines: list[str],
-        versions: dict[tuple[str, frozenset[str]], str],
+        versions: dict[VersionKey, str],
         others: Sequence[str] = (),
     ) -> None:
         self.lines, self.versions, self.others = lines, versions, others
@@ -1594,7 +1598,7 @@ class _Versioning:
 
     def _add(
         self,
-        key: tuple[str, frozenset[str]],
+        key: VersionKey,
         callee: Procedure,
         name: str,
         copy: Sequence[str],
@@ -1620,7 +1624,7 @@ class _Reference(NamedTuple):
 def _make_optional_versions(
     text: str,
     selected: Selected,
-    versions: dict[tuple[str, frozenset[str]], str],
+    versions: dict[VersionKey, str],
     also: Collection[str] = (),
 ) -> tuple[str, list[VersionRecord]]:
     """
@@ -1783,7 +1787,7 @@ def _make_optional_versions(
 def _make_element_versions(
     text: str,
     selected: Selected,
-    versions: dict[tuple[str, frozenset[str]], str],
+    versions: dict[VersionKey, str],
     also: Collection[str],
     others: Sequence[str],
 ) -> tuple[str, list[ElementVersionRecord]]:
@@ -2450,7 +2454,7 @@ def prepare_helpers(
     text: str,
     procedures: Iterable[str],
     also: Collection[str] = (),
-    versions: dict[tuple[str, frozenset[str]], str] | None = None,
+    versions: dict[VersionKey, str] | None = None,
     others: Sequence[str] = (),
 ) -> tuple[str, list[HelperRecord]]:
     """
@@ -2709,7 +2713,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
     source: Source,
     texts: dict[Source, str],
     elsewhere: _Elsewhere[Source],
-    versions: dict[Source, dict[tuple[str, frozenset[str]], str]],
+    versions: dict[Source, dict[VersionKey, str]],
     selected: Selected,
 ) -> _ElementsElsewhere[Source]:
     """
@@ -2869,7 +2873,7 @@ def prepare_helpers_across[Source: Hashable](
     selected = Selected.make(procedures)
     texts = dict(texts)
     also: dict[Source, set[str]] = {source: set() for source in texts}
-    versions: dict[Source, dict[tuple[str, frozenset[str]], str]] = {
+    versions: dict[Source, dict[VersionKey, str]] = {
         source: {} for source in texts
     }
     records: dict[Source, dict[str, HelperRecord]] = {
