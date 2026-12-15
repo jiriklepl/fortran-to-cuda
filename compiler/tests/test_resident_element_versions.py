@@ -454,3 +454,83 @@ end module
         "    call scale_fort_1(w(i), weighted(points(i), u) + weighted(q, u))\n"
         in (tmp_path / "prepared/sources/user.f90").read_text()
     )
+
+
+# A gas of its own module, whose fraction a function reads of one gas.
+GASES = """\
+module gases
+implicit none
+type gas
+  real(8) :: eps
+end type
+type(gas), allocatable :: species(:)
+logical :: enabled = .false.
+contains
+elemental function fraction(sc, rho)
+  type(gas), intent(in) :: sc
+  real(8), intent(in) :: rho
+  real(8) :: fraction
+  fraction = rho * sc%eps
+end function
+end module
+"""
+
+# The routines of the loop see the gases, through a USE statement of their
+# own, where the routine that holds them does not.
+FORCES = """\
+module forces
+implicit none
+real(8), allocatable :: w(:), scalar(:)
+contains
+subroutine buoyancy()
+  use gases, only: enabled
+  if (enabled) then
+    call apply(1)
+    call apply(2)
+  end if
+contains
+  subroutine apply(start)
+    integer, intent(in) :: start
+    integer :: i
+    do i = start, size(w), 2
+      w(i) = w(i) + theta(i)
+    end do
+  end subroutine
+
+  real(8) function theta(i)
+    use gases
+    integer, intent(in) :: i
+    integer :: n
+    theta = 0
+    do n = 1, size(species)
+      theta = theta + species(n)%eps * fraction(species(n), scalar(i))
+    end do
+  end function
+end subroutine
+end module
+"""
+
+
+def test_host_code_names_an_element_field_of_another_module_through_its_array(
+    tmp_path,
+):
+    sources = []
+    for name, text in (("gases.f90", GASES), ("forces.f90", FORCES)):
+        sources.append(tmp_path / name)
+        sources[-1].write_text(text)
+    prepared = prepare(
+        ResidentProject(
+            tuple(sources),
+            Selection(("forces::buoyancy", "forces::buoyancy::apply")),
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["selection"]["entries"] == 1
+
+    # The loop runs on the host where the entry does not: before it, the
+    # field of the gases comes back, named through the array.
+    text = (tmp_path / "prepared/sources/forces.f90").read_text()
+    host = text[text.index("      else\n") :]
+    assert "use gases, only: fort_gases_species => species\n" in host
+    assert "resident%held(fort_gases_species%eps)" in host
