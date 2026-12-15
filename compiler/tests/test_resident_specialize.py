@@ -117,17 +117,18 @@ end module
     assert find_constant_values("modes::solve", modes) == {"a": 1, "b": -4}
 
 
-def write_config(declaration, statement=""):
+def write_config(module_line, routine_line=""):
     """
-    Write the module `config`, which gives the name `flag` its meaning by
-    `declaration`, and whose routine `step` has `statement` first among its
-    declarations.
+    Write the module `config`, whose routine `step` tests `flag`.
+
+    `module_line` comes first in the specification part of `config`, and
+    `routine_line` in that of `step`.
     """
     return f"""module config
-  {declaration}
+  {module_line}
 contains
   subroutine step(mode, v)
-    {statement}
+    {routine_line}
     integer, intent(in) :: mode
     integer, intent(out) :: v
     if (mode == flag) then

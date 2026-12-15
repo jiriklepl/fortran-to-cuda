@@ -317,7 +317,7 @@ end module
 """)
 
 
-def test_a_constant_argument_decides_no_branch_on_a_name_its_host_may_use():
+def test_a_constant_argument_decides_no_branch_on_a_name_its_host_may_bring():
     # The host of `step` uses a module that no source holds, which may bring
     # another `flag`.
     source = """module config
