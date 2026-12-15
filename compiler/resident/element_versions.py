@@ -24,7 +24,7 @@ has the version
       real(8), intent(in) :: f(:,:,:)
       real(8) :: r
       r = points(p)%dist * f(points(p)%xi, points(p)%yj, points(p)%zk)
-    end function weighted_fort_1
+    end function
 
 and ``w(i) = weighted(points(i), u)`` becomes ``w(i) = weighted_fort_1(i, u)``.
 The fields that the version reads are then element fields, as in a nest that
@@ -149,6 +149,10 @@ def version_element_calls(
     elements.
     Returns the edits of the statements, by the ``id`` of each statement.
     Each call gets a record in ``records``.
+
+    Where ``weighted`` takes an object of the type of ``points``,
+    ``w(i) = weighted(points(i), u)`` becomes ``w(i) = weighted_fort_1(i, u)``,
+    and ``ensure`` makes ``weighted_fort_1`` (see the module's description).
     """
     edits: dict[int, Edit] = {}
     for statement, calls in _list_handing(
@@ -175,6 +179,9 @@ class _Handing(NamedTuple):
     written: str
 
     callee: Procedure
+
+    # Empty where the statement's calls of the routine hand it different
+    # elements: they stay.
     handed: list[HandedElement]
 
 
@@ -256,26 +263,27 @@ def _version_handing(
     records: list[ElementVersionRecord],
 ) -> Edit | None:
     """
-    Write the lines of a statement with its calls that hand elements calling
-    the versions that take their indices.
+    Make the calls of one statement that hand elements call the versions that
+    take their indices.
 
     ``caller`` is the routine that holds the statement, with its names.
     ``ensure`` finds or makes the version of a routine for its elements.
     Each call gets a record in ``records``.
-    Returns None where the lines stay as they are.
+    Returns the edit of the statement's lines, None where they stay as they
+    are.
     """
     first, last = read_line_span(statement)
     changed = list(lines[first - 1 : last])
     for written, callee, handed in calls:
+        if not handed:
+            continue
+
         record: ElementVersionRecord = {
             "caller": caller.qualified,
             "callee": callee.qualified,
             "line": first,
             "handed": {item.dummy: item.written for item in handed},
         }
-        if not handed:
-            continue
-
         dummies = list_dummy_names(callee.node)
         try:
             # The calls are written once before the version is made: a call
@@ -320,6 +328,8 @@ def _list_handed_elements(
 
     ``caller_names`` and ``callee_names`` are the names of the calling
     routine and of ``callee``.
+    ``[HandedElement("p", "points", "points")]`` for
+    ``weighted(points(i), u)``, where ``weighted`` takes ``p`` and ``f``.
     Raises ``Unchanged`` where an element goes to a dummy that a version cannot
     take its index for (see the module's description).
     """

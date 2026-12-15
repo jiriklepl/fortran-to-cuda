@@ -467,8 +467,6 @@ class _ProcedureScan:
         """
         entity = root.rsplit("::", 1)[-1]
         module = root.split("::", 1)[0]
-        # A component, or the field of the elements of an array, is named
-        # through its object or its array.
         variable, separator, component = entity.partition("%")
         here = self.analysis._find_binding(self.routine.scope, variable)
         item: ArrayItem = {

@@ -7,6 +7,9 @@ statements can be inlined into it: the same statements, in a form the device
 code is made from. These things in such a procedure are rewritten, in the
 prepared source and only there:
 
+* A call that hands an element of an array of derived type, ``points(i)``,
+  where the routine takes an object, calls a version of the routine that
+  takes the element's index (see ``element_versions``).
 * A call that leaves out optional arguments gets a copy of the procedure of
   its own, without the absent dummies. ``present`` of each dummy is the
   constant it is at that call, and the branches those constants decide are
@@ -70,8 +73,9 @@ well, where a name reaches the caller from the module that defines the
 procedure, through a USE statement of the caller, of its hosts or of its
 module, with a rename or without.
 A CALL statement that leaves out optional arguments of such a
-procedure calls its version too: the module declares the version PUBLIC and
-the caller names it in a USE statement of its own. A reference to such a
+procedure calls its version too, and so does a call that hands it an element:
+the module declares the version PUBLIC and the caller names it in a USE
+statement of its own. A reference to such a
 function is followed, and keeps the arguments it has; a name that a module
 passes on from another, and a generic name, are not followed. A procedure
 that is selected itself gets no version for a caller of another source: its
@@ -268,7 +272,8 @@ def _find_given_dummies(call: Base, dummies: Sequence[str]) -> set[str] | None:
     Find the dummy arguments that a call gives an actual argument to, as
     ``map_actual_arguments`` maps them.
 
-    For ``call s(x, c=z)`` and the dummies ``a``, ``b`` and ``c``: ``{"a", "c"}``.
+    For ``call s(x, c=z)`` and the dummies ``a``, ``b`` and ``c``:
+    ``{"a", "c"}``.
     """
     actuals = map_actual_arguments(call, dummies)
     return None if actuals is None else set(actuals)
@@ -1512,6 +1517,8 @@ class _Versioning:
     The versions of routines for calls that leave out optional arguments or
     hand elements of arrays of derived type, and the edits that add them.
 
+    A new version stands right after its routine, under the routine's name with
+    a number: ``flat_stress_fort_1`` for ``flat_stress``.
     ``versions`` holds the name of each version made so far, by its routine and
     the dummies it is without, or, for a version that takes indices of
     elements, by its routine and ``dummy->array`` for each element (see
@@ -1534,10 +1541,7 @@ class _Versioning:
         Find the name of the version of ``callee`` without ``absent``, and make
         the version if it is not there yet.
 
-        A new version is added right after the procedure, under the
-        procedure's name with a number: ``flat_stress_fort_1`` for
-        ``flat_stress``. ``optional`` are all the optional dummy arguments of
-        ``callee``.
+        ``optional`` are all the optional dummy arguments of ``callee``.
 
         Raises ``Unchanged`` where the statements name an absent dummy, and
         ValueError where what the absent dummies decide cannot be folded away
@@ -1578,10 +1582,7 @@ class _Versioning:
         return self.versions[key]
 
     def _find_free_name(self, callee: Procedure) -> str:
-        """
-        Find a name for a new version: the routine's name with a number,
-        ``flat_stress_fort_1`` for ``flat_stress``.
-        """
+        """Find a name for a new version of ``callee``."""
         base = callee.qualified.rsplit("::", 1)[-1][:_BASE_LENGTH]
         taken = {item.rsplit("::", 1)[-1] for item in self.scopes} | set(
             self.versions.values()
@@ -1598,7 +1599,7 @@ class _Versioning:
         name: str,
         copy: Sequence[str],
     ) -> None:
-        """Add the version ``name`` right after its routine."""
+        """Add the version ``name`` of ``callee``."""
         self.versions[key] = name
         self.edits.append(
             Edit.insert_after(read_line_span(callee.node)[1], ["\n", *copy])
@@ -1792,9 +1793,10 @@ def _make_element_versions(
     derived type to routines of the text (see ``element_versions``).
 
     The calls are those in the routines that ``selected`` and ``also`` reach.
-    ``versions`` holds the versions the text has already, and gets the new ones;
-    ``others`` are the other sources of the project, where the modules that the
-    routines use are found.
+    ``versions`` holds the versions the text has already, and gets the new
+    ones.
+    ``others`` are the other sources of the project, where the modules that
+    the routines use are found.
     Returns the new text and one record per call.
     """
     lines = text.splitlines(keepends=True)
@@ -2460,8 +2462,8 @@ def prepare_helpers(
     ``also`` are the qualified names of routines of the text that are called
     from other sources by what is selected there: they are rewritten like those
     the selected routines of the text call.
-    ``versions`` holds the versions the text has already, by routine and absent
-    dummies, and gets those made here.
+    ``versions`` holds the versions the text has already (see
+    ``_Versioning``), and gets those made here.
     ``others`` are the other sources of the project, where the modules that the
     routines use are found.
 
@@ -2712,13 +2714,15 @@ def _version_elsewhere[Source: Hashable](
     selected: Selected,
 ) -> _ElementsElsewhere[Source]:
     """
-    Make the calls of a routine of ``source`` that hand elements of arrays of
-    derived type to routines of other sources call versions there that take
-    their indices (see ``element_versions``).
+    Make the calls of a routine that hand elements to routines of other
+    modules call versions that take their indices (see ``element_versions``).
 
-    A version stands right after its routine in the routine's source, which
-    declares it PUBLIC; ``texts`` gets the new text of that source.
+    ``scope`` is the routine, of ``source``.
+    A version stands right after its routine, in the routine's source, which
+    declares it PUBLIC.
+    ``texts`` gets the new text of that source.
     A selected routine gets no version: the edits of a description name it.
+    Nor does a routine of another module of the same source.
     """
     lines = texts[source].splitlines(keepends=True)
     defined: dict[str, _Definition[Source]] = {}
@@ -2837,12 +2841,14 @@ def prepare_helpers_across[Source: Hashable](
     records, each with its source.
 
     A procedure that the selected procedures of another source reach by calls
-    is rewritten like one they reach in their own; a CALL statement that
-    leaves out optional arguments of a procedure of another module calls the
-    version without them, which the module declares PUBLIC and the calling
-    procedure names in a USE statement of its own, unless that procedure is
-    selected itself (see the module's description for the names that are
-    followed).
+    is rewritten like one they reach in their own.
+    A CALL statement that leaves out optional arguments of a routine of another
+    module calls the version without them, and a call that hands an element
+    of an array of derived type to one calls the version that takes the
+    element's index (see ``element_versions``).
+    The module declares such a version PUBLIC and the calling routine names it
+    in a USE statement of its own, unless the routine called is selected
+    itself (see the module's description for the names that are followed).
     """
     selected = Selected.make(procedures)
     texts = dict(texts)
