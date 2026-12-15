@@ -25,6 +25,7 @@ from compiler.frontend.syntax import (
     parse_fortran,
     read_designator,
     read_keyword_argument,
+    read_module_name,
     require_part,
 )
 from compiler.resident.editing import (
@@ -446,7 +447,7 @@ def list_procedures(tree: Base) -> Iterator[Procedure]:
         )
 
     for module in (node for node in tree.content if kind_of(node) == "Module"):
-        name = str(require_part(module, "Module_Stmt").items[1]).lower()
+        name = read_module_name(module)
         container = find_part(module, "Module_Subprogram_Part")
         yield from list_subprograms(
             container.content if container is not None else (), name, (module,)
@@ -689,6 +690,27 @@ def read_entity_name(entity: Base) -> str:
     return str(entity.items[0]).lower()
 
 
+def find_entity_bounds(entity: Base) -> Base | None:
+    """
+    Find the array bounds that an entity of a type declaration has of its own.
+
+    For ``w`` of ``real, dimension(2) :: v, w(3)`` they are ``3``. Returns None
+    for an entity without, such as ``v``.
+    """
+    return entity.items[1]
+
+
+def find_entity_initializer(entity: Base) -> Base | None:
+    """
+    Find the value that an entity of a type declaration starts with.
+
+    For ``east`` of ``integer, parameter :: east = west + 1`` it is
+    ``west + 1``. Returns None for an entity without one.
+    """
+    initialization = entity.items[3]
+    return None if initialization is None else initialization.items[1]
+
+
 class TypeDeclaration(NamedTuple):
     """
     A type declaration statement: its type, its attributes and its entities, as
@@ -806,12 +828,13 @@ def read_declarations(node: Base) -> dict[str, Declaration]:
             ", ".join(declaration.attributes).lower()
         )
         for entity in declaration.entities:
-            bounds = entity.items[1] if entity.items[1] is not None else shared
+            own = find_entity_bounds(entity)
+            bounds = own if own is not None else shared
             found[read_entity_name(entity)] = Declaration(
                 declaration.dtype,
                 stripped,
                 None if bounds is None else normalize(bounds),
-                entity.items[3] is not None,
+                find_entity_initializer(entity) is not None,
             )
     return found
 

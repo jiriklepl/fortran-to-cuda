@@ -33,13 +33,15 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     parse_fortran,
-    require_part,
+    read_module_name,
 )
 from compiler.resident.editing import INTEGER_LITERAL
 from compiler.resident.names import ELSEWHERE, MODULE_LINE, Import, read_imports
 from compiler.resident.procedures import (
     Procedure,
     collect_escaping_names,
+    find_entity_bounds,
+    find_entity_initializer,
     list_names_in,
     list_type_declarations,
     read_entity_name,
@@ -98,12 +100,11 @@ def _read_declared(node: Base) -> _Values:
         # one value.
         shaped = any(item.startswith("dimension") for item in attributes)
         for entity in declaration.entities:
+            initializer = find_entity_initializer(entity)
             value = (
-                ""
-                if entity.items[3] is None
-                else str(entity.items[3].items[1]).replace(" ", "")
+                "" if initializer is None else str(initializer).replace(" ", "")
             )
-            scalar = not shaped and entity.items[1] is None
+            scalar = not shaped and find_entity_bounds(entity) is None
             values[read_entity_name(entity)] = (
                 int(value)
                 if constant and scalar and INTEGER_LITERAL.match(value)
@@ -273,7 +274,7 @@ def collect_integer_constants(texts: Iterable[str]) -> IntegerConstants:
 
         for node in parse_fortran(text).content:
             if kind_of(node) == "Module":
-                modules.setdefault(
-                    str(require_part(node, "Module_Stmt").items[1]).lower(), []
-                ).append(_read_module(node))
+                modules.setdefault(read_module_name(node), []).append(
+                    _read_module(node)
+                )
     return IntegerConstants(modules)
