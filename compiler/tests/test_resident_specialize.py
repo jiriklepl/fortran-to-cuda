@@ -297,6 +297,9 @@ end module
         # A module that is PRIVATE by default passes on no name that a module no
         # source holds may bring.
         ("use private_outside", "v = 2"),
+        # A constant that a DATA statement reads stays one.
+        ("integer :: k; data k /flag/", "v = 2"),
+        ("real :: a(2); data (a(i), i = 1, flag) /flag*0.0/", "v = 2"),
     ],
 )
 def test_a_routine_sees_the_constant_that_its_scopes_give_the_name(

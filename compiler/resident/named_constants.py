@@ -58,7 +58,6 @@ _DECLARING = frozenset(
         "Enum_Def",
         "Asynchronous_Stmt",
         "Bind_Stmt",
-        "Data_Stmt",
         "Namelist_Stmt",
         "Protected_Stmt",
         "Save_Stmt",
@@ -68,15 +67,37 @@ _DECLARING = frozenset(
 )
 
 
+def _list_initialized_names(statement: Base) -> Iterator[str]:
+    """
+    List the lower-case names of the variables that a DATA statement gives
+    values.
+
+    For ``data k /n/, (b(i), i = 1, n) /n*1.0/`` they are ``k`` and ``b``.
+    """
+    objects = [
+        item
+        for data_set in statement.items
+        for item in data_set.data_stmt_object_list.items
+    ]
+    while objects:
+        item = objects.pop()
+        if kind_of(item) == "Data_Implied_Do":
+            objects.extend(item.data_i_do_object_list.items)
+        else:
+            # An element or a component begins with the name of its variable.
+            yield list_names_in(item)[0]
+
+
 def _list_names_outside_type_declarations(node: Base) -> Iterator[str]:
     """
     List the lower-case names that a module or a routine declares otherwise than
     by a type declaration.
 
-    They are a routine's dummy arguments and result, and the names in the
-    statements of ``_DECLARING``. Such a statement may also name what it only
-    reads, such as ``n`` in ``dimension a(n)``: that name then has no known
-    value in the scope, which costs a fold and never gives a wrong value.
+    They are a routine's dummy arguments and result, the variables that DATA
+    statements give values, and the names in the statements of ``_DECLARING``.
+    Such a statement may also name what it only reads, such as ``n`` in
+    ``dimension a(n)``: that name then has no known value in the scope, which
+    costs a fold and never gives a wrong value.
     """
     if kind_of(node) != "Module":
         yield from collect_escaping_names(node)
@@ -88,7 +109,9 @@ def _list_names_outside_type_declarations(node: Base) -> Iterator[str]:
             if kind_of(statement) == "Implicit_Part"
             else (statement,)
         ):
-            if kind_of(item) in _DECLARING:
+            if kind_of(item) == "Data_Stmt":
+                yield from _list_initialized_names(item)
+            elif kind_of(item) in _DECLARING:
                 yield from list_names_in(item)
 
 
