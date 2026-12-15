@@ -133,6 +133,8 @@ from compiler.resident.procedures import (
     find_line_span,
     list_procedures,
     list_type_declarations,
+    map_actual_arguments,
+    read_called_name,
     read_constant_bounds,
     read_declarations,
     read_entity_name,
@@ -263,31 +265,13 @@ def _list_optional_dummies(scope: Procedure) -> tuple[list[str], set[str]]:
 
 def _find_given_dummies(call: Base, dummies: Sequence[str]) -> set[str] | None:
     """
-    Find the dummy arguments that a call gives an actual argument to.
+    Find the dummy arguments that a call gives an actual argument to, as
+    ``map_actual_arguments`` maps them.
 
-    ``dummies`` are those of the procedure called, in order. For
-    ``call s(x, c=z)`` and the dummies ``a``, ``b`` and ``c``: ``{"a", "c"}``.
-
-    Returns None for an association that is not plain: an argument without a
-    keyword after one with a keyword, more arguments than dummies, or a
-    keyword that is no dummy.
+    For ``call s(x, c=z)`` and the dummies ``a``, ``b`` and ``c``: ``{"a", "c"}``.
     """
-    arguments = (
-        list(getattr(call.items[1], "items", ()))
-        if call.items[1] is not None
-        else []
-    )
-    given: set[str] = set()
-    keywords = False
-    for position, argument in enumerate(arguments):
-        if kind_of(argument) in {"Actual_Arg_Spec", "Component_Spec"}:
-            keywords = True
-            given.add(str(argument.items[0]).lower())
-        elif keywords or position >= len(dummies):
-            return None
-        else:
-            given.add(dummies[position])
-    return given if given <= set(dummies) else None
+    actuals = map_actual_arguments(call, dummies)
+    return None if actuals is None else set(actuals)
 
 
 def _copy(
@@ -1512,15 +1496,14 @@ def _find_reached(
         execution = find_part(scope.node, "Execution_Part")
         for call in walk(execution) if execution is not None else ():
             # Calls, and references to functions of the source.
-            if kind_of(call) in {
-                "Call_Stmt",
-                "Part_Ref",
-                "Function_Reference",
-                "Structure_Constructor",
-            } and kind_of(call.items[0]) in {"Name", "Type_Name"}:
-                callee = find_called(scope, str(call.items[0]).lower(), scopes)
-                if callee is not None:
-                    pending.append(callee)
+            name = read_called_name(call)
+            callee = (
+                find_called(scope, name.lower(), scopes)
+                if name is not None
+                else None
+            )
+            if callee is not None:
+                pending.append(callee)
     return scopes, reached
 
 
@@ -2930,12 +2913,8 @@ def prepare_helpers_across[Source: Hashable](
                     pending.add(made.source)
 
                 for call in walk(execution) if execution is not None else ():
-                    if kind_of(call) not in {
-                        "Call_Stmt",
-                        "Part_Ref",
-                        "Function_Reference",
-                        "Structure_Constructor",
-                    } or kind_of(call.items[0]) not in {"Name", "Type_Name"}:
+                    written = read_called_name(call)
+                    if written is None:
                         continue
 
                     # A statement that hands elements calls the version that
@@ -2944,7 +2923,7 @@ def prepare_helpers_across[Source: Hashable](
                     if id(find_statement_of(call)) in handing.statements:
                         continue
 
-                    name = str(call.items[0]).lower()
+                    name = written.lower()
                     if find_called(scope, name, scopes) is not None:
                         continue
 
@@ -2977,7 +2956,6 @@ def prepare_helpers_across[Source: Hashable](
                         "absent": sorted(absent),
                     }
 
-                    written = str(call.items[0])
                     if not re.match(
                         r"(?i)\s*call\s+" + re.escape(written) + r"\b",
                         lines[first - 1],

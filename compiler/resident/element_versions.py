@@ -55,10 +55,7 @@ from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
     kind_of,
-    list_actual_arguments,
     list_children,
-    read_designator,
-    read_keyword_argument,
     read_reference_name,
 )
 from compiler.resident.editing import (
@@ -79,7 +76,9 @@ from compiler.resident.procedures import (
     TypeDeclaration,
     find_line_span,
     list_dummy_names,
+    map_actual_arguments,
     normalize,
+    read_called_name,
     read_heading,
     read_line_span,
     read_routine_name,
@@ -169,13 +168,6 @@ def version_element_calls(
     return edits
 
 
-# The nodes that call a routine: a CALL statement, and the references that may
-# be function references.
-_CALLING = frozenset(
-    {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"}
-)
-
-
 class _Handing(NamedTuple):
     """The calls of one routine in one statement that hand it elements."""
 
@@ -213,13 +205,8 @@ def _list_handing(
     execution = find_part(scope.node, "Execution_Part")
     found: dict[int, _HandingStatement] = {}
     for call in walk(execution) if execution is not None else ():
-        if kind_of(call) not in _CALLING or kind_of(
-            read_designator(call)
-        ) not in {"Name", "Type_Name"}:
-            continue
-
-        written = str(read_designator(call))
-        callee = find(written.lower())
+        written = read_called_name(call)
+        callee = find(written.lower()) if written is not None else None
         if callee is None:
             continue
 
@@ -334,7 +321,7 @@ def _list_handed_elements(
     take its index for (see the module's description).
     """
     dummies = list_dummy_names(callee.node)
-    actuals = _map_actuals(call, dummies)
+    actuals = map_actual_arguments(call, dummies)
     if actuals is None:
         return []
 
@@ -373,30 +360,6 @@ def _list_handed_elements(
             )
         handed.append(HandedElement(dummy, seen, array.name))
     return handed
-
-
-def _map_actuals(call: Base, dummies: Sequence[str]) -> dict[str, Base] | None:
-    """
-    Map each dummy argument to the actual argument a call gives it, if any.
-
-    ``{"a": x, "c": z}`` for ``call s(x, c=z)`` and the dummies ``a``, ``b``
-    and ``c``.
-    None for an association that is not plain: an argument without a keyword
-    after one with a keyword, more arguments than dummies, or a keyword that is
-    no dummy.
-    """
-    actuals: dict[str, Base] = {}
-    keywords = False
-    for position, argument in enumerate(list_actual_arguments(call)):
-        keyword = read_keyword_argument(argument)
-        if keyword is not None:
-            keywords = True
-            actuals[keyword.name] = keyword.value
-        elif keywords or position >= len(dummies):
-            return None
-        else:
-            actuals[dummies[position]] = argument
-    return actuals if set(actuals) <= set(dummies) else None
 
 
 def _read_element_array(actual: Base, caller: Names) -> _ElementArray | None:

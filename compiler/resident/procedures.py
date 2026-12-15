@@ -20,8 +20,11 @@ from fparser.two.utils import Base
 from compiler.frontend.syntax import (
     find_part,
     kind_of,
+    list_actual_arguments,
     list_children,
     parse_fortran,
+    read_designator,
+    read_keyword_argument,
     require_part,
 )
 from compiler.resident.editing import (
@@ -924,6 +927,57 @@ class Rewrite:
         return "".join(
             apply_edits(self.lines, self.edits, ties_by_text=ties_by_text)
         )
+
+
+# The nodes that may call a routine: a CALL statement, and the references with
+# arguments that may be function references.
+_CALLING = frozenset(
+    {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"}
+)
+
+
+def read_called_name(node: Base) -> str | None:
+    """
+    Read the name that a node may call a routine by, as written.
+
+    ``Step`` for ``call Step(x)`` and for ``Step(x)``; None for
+    ``call o%step(x)`` and for a node that calls nothing.
+    A reference with arguments may name an array too: ``find_called`` tells.
+    """
+    if kind_of(node) not in _CALLING:
+        return None
+
+    designator = read_designator(node)
+    if kind_of(designator) not in {"Name", "Type_Name"}:
+        return None
+    return str(designator)
+
+
+def map_actual_arguments(
+    call: Base, dummies: Sequence[str]
+) -> dict[str, Base] | None:
+    """
+    Map each dummy argument to the actual argument a call gives it, if any.
+
+    ``dummies`` are those of the routine called, in order.
+    ``{"a": x, "c": z}`` for ``call s(x, c=z)`` and the dummies ``a``, ``b``
+    and ``c``.
+    None for an association that is not plain: an argument without a keyword
+    after one with a keyword, more arguments than dummies, or a keyword that is
+    no dummy.
+    """
+    actuals: dict[str, Base] = {}
+    keywords = False
+    for position, argument in enumerate(list_actual_arguments(call)):
+        keyword = read_keyword_argument(argument)
+        if keyword is not None:
+            keywords = True
+            actuals[keyword.name] = keyword.value
+        elif keywords or position >= len(dummies):
+            return None
+        else:
+            actuals[dummies[position]] = argument
+    return actuals if set(actuals) <= set(dummies) else None
 
 
 def find_called[Known](
