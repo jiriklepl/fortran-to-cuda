@@ -13,7 +13,7 @@ from typing import NamedTuple, TypedDict
 from fparser.two.Fortran2003 import Assignment_Stmt, Call_Stmt, Name, Part_Ref
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.source_effects import Routine, SourceEffects
+from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_index_of,
     kind_of,
@@ -69,9 +69,9 @@ class _IndexedTuple(NamedTuple):
     # subscripts and loops.
     references: list[Base]
 
-    # What the subscripts read index values from: the name of each array or
-    # field, by its root.
-    indexed: dict[str, str]
+    # The resources of the arrays and fields that the subscripts read index
+    # values from.
+    indexed: set[str]
 
 
 def list_indirect_writes(
@@ -157,20 +157,8 @@ def list_indirect_writes(
 
         accesses: dict[str, _Accesses] = {}
         for reference in walk(loop, Part_Ref):
-            if (
-                kind_of(reference.parent) == "Data_Ref"
-                and reference.parent.items[0] is reference
-            ):
-                # Objects(i)%field: the element, not an access to a numeric
-                # array.
-                continue
-
-            binding = analysis._find_binding(routine.scope, reference.items[0])
-            if (
-                binding is None
-                or not binding.rank
-                or str(binding.dtype).lower().startswith("type")
-            ):
+            binding = _find_numeric_array(analysis, routine, reference)
+            if binding is None:
                 continue
 
             item = accesses.setdefault(
@@ -306,8 +294,8 @@ def list_indirect_writes(
                 loops_text = [
                     write_text_of(statement) for statement in enclosing
                 ]
-                looped[tuple(loops_text)] = set(
-                    _collect_index_resources(analysis, routine, enclosing)
+                looped[tuple(loops_text)] = _collect_index_resources(
+                    analysis, routine, enclosing
                 )
                 if read_only:
                     with_reads.add(root)
@@ -542,35 +530,45 @@ def _write_where_condition(
 
 def _collect_index_resources(
     analysis: SourceEffects, routine: Routine, parts: Iterable[Base]
-) -> dict[str, str]:
+) -> set[str]:
     """
-    Collect the arrays and fields that expressions read index values from: the
-    name of each, by its resource.
+    Collect the resources of the arrays and fields that expressions read index
+    values from.
 
     For ``points(i) % left + idx(j)`` they are the field ``left`` of ``points``
     and the array ``idx``.
     """
-    found: dict[str, str] = {}
+    found: set[str] = set()
     for part in parts:
-        found.update(
-            (resource, access.binding.name)
-            for resource, access in collect_structure_fields(
-                analysis, routine.scope, part
-            ).items()
-        )
+        found.update(collect_structure_fields(analysis, routine.scope, part))
         for reference in walk(part, Part_Ref):
-            binding = analysis._find_binding(routine.scope, reference.items[0])
-            if (
-                binding is not None
-                and binding.rank
-                and not str(binding.dtype).lower().startswith("type")
-                and not (
-                    kind_of(reference.parent) == "Data_Ref"
-                    and reference.parent.items[0] is reference
-                )
-            ):
-                found[binding.root] = binding.name
+            binding = _find_numeric_array(analysis, routine, reference)
+            if binding is not None:
+                found.add(binding.root)
     return found
+
+
+def _find_numeric_array(
+    analysis: SourceEffects, routine: Routine, reference: Base
+) -> Binding | None:
+    """
+    Find the numeric array whose element or section a ``Part_Ref`` names.
+
+    Returns None for an array of derived type, for the element before a ``%``,
+    as ``points(i)`` in ``points(i)%left``, and for a name of no array.
+    """
+    binding = analysis._find_binding(routine.scope, reference.items[0])
+    if (
+        binding is None
+        or not binding.rank
+        or str(binding.dtype).lower().startswith("type")
+        or (
+            kind_of(reference.parent) == "Data_Ref"
+            and reference.parent.items[0] is reference
+        )
+    ):
+        return None
+    return binding
 
 
 def _write_tuple_text(reference: Base) -> str:
