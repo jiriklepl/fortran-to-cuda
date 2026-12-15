@@ -111,6 +111,8 @@ READ_PASS = """\
     b(i) = a(cell(i) + 1)
   end do
 """
+
+# The module around the two nests, in either order.
 PASSES = """module passes
 implicit none
 integer, allocatable :: cell(:)
