@@ -135,6 +135,13 @@ class _Held(NamedTuple):
     function: _Function | None
 
 
+class _Call(NamedTuple):
+    """A call: the lower-case name of what it calls, and its node."""
+
+    name: str
+    node: Base
+
+
 class ResultFunctions:
     """
     The calls of the statements of one routine, and whether the functions they
@@ -182,9 +189,9 @@ class ResultFunctions:
             return False
 
         return all(
-            not set(list_names_in(call)) & set(hidden)
-            and self._check(name, self.scope, invisible, _DEPTH)
-            for name, call in calls
+            not set(list_names_in(call.node)) & set(hidden)
+            and self._check(call.name, self.scope, invisible, _DEPTH)
+            for call in calls
         )
 
     def _check(
@@ -278,18 +285,17 @@ class ResultFunctions:
         for statement in statements:
             calls = self._list_calls(statement, names, found.routine)
             if calls is None or not all(
-                self._check(name, found.routine, hidden, depth - 1)
-                for name, _call in calls
+                self._check(call.name, found.routine, hidden, depth - 1)
+                for call in calls
             ):
                 return False
         return True
 
     def _list_calls(
         self, node: Base, names: Names, caller: Procedure
-    ) -> list[tuple[str, Base]] | None:
+    ) -> list[_Call] | None:
         """
-        List the calls in a statement or an expression of ``caller``, each with
-        the lower-case name of what it calls.
+        List the calls in a statement or an expression of ``caller``.
 
         A reference with subscripts is a call where its name is no array (see
         ``Names.is_call``).
@@ -299,7 +305,7 @@ class ResultFunctions:
         defined operation, or through a component, as ``object%next(1)`` is
         where ``next`` is bound to the type.
         """
-        calls: list[tuple[str, Base]] = []
+        calls: list[_Call] = []
         for item in walk(node):
             kind = kind_of(item)
             if kind in _DEFINED_OPERATIONS or (
@@ -312,13 +318,13 @@ class ResultFunctions:
                 "Structure_Constructor",
                 "Call_Stmt",
             }:
-                calls.append((read_reference_name(item), item))
+                calls.append(_Call(read_reference_name(item), item))
             elif kind == "Intrinsic_Function_Reference":
                 name = read_reference_name(item)
                 if self._find(name, caller) is not None:
-                    calls.append((name, item))
+                    calls.append(_Call(name, item))
             elif names.is_call(item):
-                calls.append((read_reference_name(item), item))
+                calls.append(_Call(read_reference_name(item), item))
         return calls
 
     def _find(self, name: str, caller: Procedure) -> _Held | None:

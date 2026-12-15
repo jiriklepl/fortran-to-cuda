@@ -1947,9 +1947,7 @@ def _is_same_type_here(dtype: str, names: Names, module: str | None) -> bool:
         there = (
             here
             if module is None
-            else names.modules.find_within(
-                module, word, lambda entry: entry.variables
-            )
+            else names.modules.locate_within(module, word)
         )
         if (
             here is None

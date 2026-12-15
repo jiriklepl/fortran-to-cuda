@@ -166,6 +166,18 @@ class DerivedType(NamedTuple):
     parent: str | None
 
 
+class Meaning[Offered: (Declaration, DerivedType)](NamedTuple):
+    """
+    What a scope means by a name, a declaration or a derived type, and the
+    module that holds it.
+    """
+
+    # None for a name of the routine or of its hosts.
+    module: str | None
+
+    value: Offered
+
+
 class _Scope(NamedTuple):
     """
     What a module or a routine declares and brings.
@@ -448,7 +460,7 @@ class Modules:
         name: str,
         table: Callable[[_Scope], Mapping[str, Offered | None]],
         seen: tuple[str, ...] = (),
-    ) -> tuple[str, Offered] | None:
+    ) -> Meaning[Offered] | None:
         """
         Find what ``module`` offers as ``name`` in ``table``: what the module
         means by the name (see ``find_within``), where it lets the scopes that
@@ -466,12 +478,11 @@ class Modules:
         name: str,
         table: Callable[[_Scope], Mapping[str, Offered | None]],
         seen: tuple[str, ...] = (),
-    ) -> tuple[str, Offered] | None:
+    ) -> Meaning[Offered] | None:
         """
         Find what ``module`` itself means by ``name`` in ``table``, public or
         not: what it declares, or what its USE statements bring.
 
-        It comes with the name of the module that holds it.
         ``table`` gives the variables or the derived types of a module; ``seen``
         are the modules that were asked on the way.
         Returns None if unknown.
@@ -482,8 +493,16 @@ class Modules:
 
         if name in table(offer):
             found = table(offer)[name]
-            return None if found is None else (module, found)
+            return None if found is None else Meaning(module, found)
         return self.find_brought(offer.imports, name, table, (*seen, module))
+
+    def locate_within(self, module: str, name: str) -> Located | None:
+        """
+        Locate the variable ``name`` as ``module`` itself sees it, as
+        ``Names.locate`` does in a routine (see ``find_within``).
+        """
+        found = self.find_within(module, name, lambda offer: offer.variables)
+        return None if found is None else Located(found.module, found.value)
 
     def find_brought[Offered: (Declaration, DerivedType)](
         self,
@@ -491,7 +510,7 @@ class Modules:
         name: str,
         table: Callable[[_Scope], Mapping[str, Offered | None]],
         seen: tuple[str, ...] = (),
-    ) -> tuple[str, Offered] | None:
+    ) -> Meaning[Offered] | None:
         """
         Find what ``name`` is in the modules that USE statements bring it from.
 
@@ -641,16 +660,15 @@ class Names:
         found = self._find_in_scopes(
             name.lower(), lambda offer: offer.variables
         )
-        return None if found is None else Located(*found)
+        return None if found is None else Located(found.module, found.value)
 
     def _find_in_scopes[Offered: (Declaration, DerivedType)](
         self,
         name: str,
         table: Callable[[_Scope], Mapping[str, Offered | None]],
-    ) -> tuple[str | None, Offered] | None:
+    ) -> Meaning[Offered] | None:
         """
-        Find what the routine means by ``name`` in ``table``, with the module
-        that holds it: None for a scope of the routine's own.
+        Find what the routine means by ``name`` in ``table``.
 
         The innermost scope that declares the name as anything, or brings it by
         a USE statement, decides.
@@ -663,7 +681,7 @@ class Names:
         for scope in self.scopes:
             if name in table(scope):
                 found = table(scope)[name]
-                return None if found is None else (None, found)
+                return None if found is None else Meaning(None, found)
             if name in scope.variables or name in scope.types:
                 return None
 
@@ -737,9 +755,10 @@ class Names:
         """
         Locate the component ``name`` of a derived type, as ``locate`` does.
 
-        The type is ``type_name`` as ``module`` offers it or, where ``module``
-        is None, as the procedure sees it. A component that the type does not
-        define is looked for in the type it extends.
+        The type is ``type_name`` as ``module`` sees it or, where ``module`` is
+        None, as the routine sees it.
+        A component that the type does not define is looked for in the type it
+        extends.
         """
         seen: set[tuple[str | None, str]] = set()
         while type_name is not None and (module, type_name) not in seen:
@@ -748,7 +767,7 @@ class Names:
             if defined is None:
                 return None
 
-            module, derived = defined
+            module, derived = defined.module, defined.value
             if name in derived.components:
                 return Located(module, derived.components[name])
 
@@ -757,15 +776,13 @@ class Names:
 
     def _find_derived_type(
         self, module: str | None, name: str
-    ) -> tuple[str | None, DerivedType] | None:
+    ) -> Meaning[DerivedType] | None:
         """
         Find the derived type ``name`` and the module that defines it.
 
         The type is looked for as ``module``, which declares what is of the
         type, sees it or, where ``module`` is None, as the routine and its hosts
         see it.
-        The module that defines it is None for a type of the routine or of its
-        hosts.
         """
         if module is not None:
             return self.modules.find_within(
