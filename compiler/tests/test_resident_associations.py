@@ -186,6 +186,26 @@ def test_a_construct_whose_selector_reads_a_name_an_inner_one_hides_stays():
     ]
 
 
+def test_an_associate_name_changes_only_the_variable_it_stands_for():
+    # The selector reads the routine's ``m``, which ``m = 9`` leaves as it is.
+    text, records = write_out_associations("""    do j = 1, n
+      associate(m => a(m))
+        m = 9
+      end associate
+    end do
+""")
+    assert (
+        text
+        == HEAD
+        + """    do j = 1, n
+        a(m) = 9
+    end do
+"""
+        + TAIL
+    )
+    assert records == [{"procedure": "lists::step", "line": 15, "names": ["m"]}]
+
+
 def test_a_component_named_like_an_outer_associate_name_is_no_use_of_it():
     # Only ``m%k`` stands where the inner construct hides ``m``.
     text, records = write_out_associations("""    do j = 1, n

@@ -409,24 +409,12 @@ def _find_reason_to_keep(
 
     # What a statement changes through an associate name, it changes in the
     # variable the selector starts from.
-    selected_bases = {
-        str(name).lower(): _read_base(selector)
-        for name, selector in _list_associations(construct)
-    }
     for statement in _list_body(construct):
         changed = {
-            _resolve_in_inner_constructs(name, item, construct)
+            _resolve_name(name, item, construct)
             for item in walk(statement, _CHANGING)
             for name in _collect_changed_names(item)
-        }
-        changed = (
-            changed
-            | {
-                selected_bases[name]
-                for name in changed
-                if name in selected_bases
-            }
-        ) & subscripted
+        } & subscripted
         if changed:
             return f"the construct changes {', '.join(sorted(changed))}, which a selector's subscripts read"
 
@@ -1030,10 +1018,10 @@ def _collect_changed_names(statement: Base) -> set[str]:
     return {str(item).lower() for item in walk(statement, Name)}
 
 
-def _resolve_in_inner_constructs(name: str, node: Base, construct: Base) -> str:
+def _resolve_name(name: str, node: Base, construct: Base) -> str:
     """
     Resolve a name at ``node`` through the ASSOCIATE and SELECT TYPE
-    constructs inside ``construct`` that hold ``node``, innermost first.
+    constructs that hold ``node``, from the innermost out to ``construct``.
 
     Where one of them has ``name`` as an associate name, the name stands for
     the variable that construct's selector starts from. In
@@ -1042,14 +1030,11 @@ def _resolve_in_inner_constructs(name: str, node: Base, construct: Base) -> str:
           associate(c => m)
             c = c + 1
 
-    ``c`` at the assignment resolves to ``m``. A name that no inner construct
-    has resolves to itself.
+    ``c`` at the assignment resolves to ``m``, and ``p`` would resolve to
+    ``a``. A name that none of them has resolves to itself.
     """
     resolved = name
     for above in walk_ancestors(node):
-        if above is construct:
-            break
-
         if kind_of(above) in _OPENINGS:
             resolved = next(
                 (
@@ -1059,6 +1044,9 @@ def _resolve_in_inner_constructs(name: str, node: Base, construct: Base) -> str:
                 ),
                 resolved,
             )
+
+        if above is construct:
+            break
     return resolved
 
 
