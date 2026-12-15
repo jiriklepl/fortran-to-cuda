@@ -3,7 +3,8 @@ The integer named constants of a project's sources, and the value that a name
 has in one routine.
 
 Two modules may each declare a constant of one name, with a value of its own.
-With
+
+For example, with
 
     module kinds
       integer, parameter :: wall = 1, inlet = 4
@@ -332,10 +333,14 @@ class IntegerConstants:
             for found in self._modules[module]:
                 brought = self._find_brought(found.imports)
 
-                # A name that only a PUBLIC or PRIVATE statement lists is a
-                # variable of the module.
-                names = dict.fromkeys(found.listed) | brought.values
-                for name, value in (names | found.declared).items():
+                # A name that only a PUBLIC or PRIVATE statement lists is no
+                # constant of the module.
+                names = (
+                    dict.fromkeys(found.listed)
+                    | brought.values
+                    | found.declared
+                )
+                for name, value in names.items():
                     if found.listed.get(name, found.public):
                         _merge_value(offered, name, value)
 

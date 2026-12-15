@@ -695,7 +695,7 @@ def find_entity_bounds(entity: Base) -> Base | None:
     Find the array bounds that an entity of a type declaration has of its own.
 
     For ``w`` of ``real, dimension(2) :: v, w(3)`` they are ``3``. Returns None
-    for an entity without, such as ``v``.
+    for an entity without bounds of its own, such as ``v``.
     """
     return entity.items[1]
 

@@ -136,7 +136,7 @@ def keep_automatic_arrays(
     private.
     ``constants`` are the integer named constants of the sources (see
     ``named_constants.collect_integer_constants``): an array whose bounds name
-    nothing but constants that its procedure sees is no automatic array. A
+    nothing but constants that its routine sees is no automatic array. A
     RECURSIVE, PURE or ELEMENTAL procedure keeps its arrays as they are, since
     each of its calls needs its own. Returns the new text and a record per
     array.
