@@ -123,7 +123,7 @@ class HandedElement(NamedTuple):
     array: str
 
     # The array, by the name the call gives it, in lower case.
-    written: str
+    given: str
 
 
 class ElementVersionRecord(TypedDict):
@@ -261,7 +261,7 @@ def _list_handing(
             records.append(
                 {
                     **record,
-                    "handed": {item.dummy: item.written for item in handed},
+                    "handed": {item.dummy: item.given for item in handed},
                     "reason": "one statement hands it different elements",
                 }
             )
@@ -300,7 +300,7 @@ def _version_handing(
             "caller": caller.qualified,
             "callee": handing.callee.qualified,
             "line": first,
-            "handed": {item.dummy: item.written for item in handing.handed},
+            "handed": {item.dummy: item.given for item in handing.handed},
         }
         try:
             # The calls are written once before the version is made: a call
@@ -535,7 +535,7 @@ def write_element_version(
             *lines[stop:routine_last],
         ]
 
-    return rename_in_copy([*output, *rest], header, original, name)
+    return rename_in_copy([*output, *rest], node, name)
 
 
 def _find_construct_name(
@@ -590,7 +590,7 @@ def _write_calls_of_version(
     """
     written = handing.written
     dummies = list_dummy_names(handing.callee.node)
-    arrays = {item.dummy: item.written for item in handing.handed}
+    arrays = {item.dummy: item.given for item in handing.handed}
     code = Code(lines)
 
     # Outside character constants, an ``&`` only says that a line goes on: as

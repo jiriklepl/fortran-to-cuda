@@ -932,29 +932,41 @@ class Rewrite:
         )
 
 
-def rename_in_copy(
-    output: Sequence[str], header: Base, original: str, name: str
-) -> list[str]:
+def rename_in_copy(copy: Sequence[str], routine: Base, name: str) -> list[str]:
     """
     Write the lines of a copy of a routine with the copy's name ``name``
     where the routine names itself.
 
-    ``output`` holds the copy's header, which names the copy already, then its
+    ``copy`` holds the copy's header, which names the copy already, then its
     other lines.
-    ``header`` is the routine's own header, and ``original`` its name.
     An END statement that names the routine names the copy, and the result of
-    a function that goes by the function's name goes by the copy's.
+    a function that goes by the function's name goes by the copy's:
+
+        function f_fort_1(x)
+          real(8), intent(in) :: x
+          real(8) :: f
+          f = 2 * x
+        end function f
+
+    becomes, for the function ``f``,
+
+        function f_fort_1(x)
+          real(8), intent(in) :: x
+          real(8) :: f_fort_1
+          f_fort_1 = 2 * x
+        end function f_fort_1
     """
+    original = read_routine_name(routine)
     ending = re.sub(
         r"(?i)(\bend\s*(?:subroutine|function)\s+)"
         + re.escape(original)
         + r"\b",
         lambda found: found.group(1) + name,
-        output[-1],
+        copy[-1],
     )
-    renamed = [*output[:-1], ending]
-    if kind_of(header) != "Function_Stmt" or re.search(
-        r"(?i)\bresult\s*\(", output[0]
+    renamed = [*copy[:-1], ending]
+    if kind_of(read_heading(routine)) != "Function_Stmt" or re.search(
+        r"(?i)\bresult\s*\(", copy[0]
     ):
         return renamed
 

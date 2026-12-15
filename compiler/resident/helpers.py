@@ -411,7 +411,7 @@ def _copy(
         )
         rest = [*lines[covered : start - 1], *folded, *lines[stop:last]]
 
-    output = rename_in_copy([*output, *rest], heading, original, name)
+    output = rename_in_copy([*output, *rest], scope.node, name)
 
     used = compile_name_pattern(sorted(absent))
     if any(used.search(read_code(line)) for line in output[1:]):
@@ -2681,8 +2681,8 @@ class _VersionElsewhere[Source: Hashable](NamedTuple):
 
     source: Source
 
-    # The version's qualified name: ``module::version``.
-    version: str
+    # The version's qualified name: ``walls::weighted_fort_1``.
+    qualified: str
 
 
 class _ElementsElsewhere[Source: Hashable](NamedTuple):
@@ -2704,7 +2704,7 @@ class _ElementsElsewhere[Source: Hashable](NamedTuple):
     records: list[ElementVersionRecord]
 
 
-def _version_elsewhere[Source: Hashable](
+def _make_element_versions_elsewhere[Source: Hashable](
     scope: Procedure,
     source: Source,
     texts: dict[Source, str],
@@ -2739,13 +2739,13 @@ def _version_elsewhere[Source: Hashable](
 
     def read_names(routine: Procedure) -> Names:
         if id(routine.node) not in known:
-            home = defined.get(routine.qualified)
-            own = home.source if home is not None else source
+            definition = defined.get(routine.qualified)
+            home = definition.source if definition is not None else source
             known[id(routine.node)] = Names(
                 routine,
                 Modules(
-                    texts[own],
-                    [text for key, text in texts.items() if key != own],
+                    texts[home],
+                    [text for key, text in texts.items() if key != home],
                 ),
             )
         return known[id(routine.node)]
@@ -2755,7 +2755,7 @@ def _version_elsewhere[Source: Hashable](
     )
 
     def ensure(callee: Procedure, handed: Sequence[HandedElement]) -> str:
-        other, _defined, module = defined[callee.qualified]
+        other, _routine, module = defined[callee.qualified]
         if other == source:
             raise Unchanged(
                 "the routine is of another module of the same source"
@@ -2909,14 +2909,14 @@ def prepare_helpers_across[Source: Hashable](
                 execution = find_part(scope.node, "Execution_Part")
 
                 # The calls that hand elements to routines of other modules.
-                handing = _version_elsewhere(
+                handing = _make_element_versions_elsewhere(
                     scope, source, texts, elsewhere, versions, selected
                 )
                 keep(source, handing.records)
                 edits += handing.edits
                 used: list[str] = list(handing.used)
                 for made in handing.made:
-                    also[made.source].add(made.version)
+                    also[made.source].add(made.qualified)
                     pending.add(made.source)
 
                 for call in walk(execution) if execution is not None else ():
