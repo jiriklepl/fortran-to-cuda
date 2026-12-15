@@ -179,6 +179,10 @@ def test_a_constant_of_another_module_does_not_decide_a_branch(modules):
         # module that passes its names on.
         "use outside",
         "use passing",
+        # So may an intrinsic module: the compiler may find another module of
+        # its name outside the sources.
+        "use iso_fortran_env",
+        "use ieee_exceptions",
     ],
 )
 def test_a_name_of_no_known_value_hides_the_constant_of_an_outer_scope(
@@ -289,44 +293,6 @@ def test_a_routine_sees_the_constant_that_its_scopes_give_the_name(
     assert fold_step(UNRELATED + ACCESS + config).endswith(
         f"then\n      {assigned}\n"
     )
-
-
-@pytest.mark.parametrize(
-    ("statement", "name"),
-    [
-        ("use iso_fortran_env", "error_unit"),
-        ("use, intrinsic :: iso_c_binding", "c_int"),
-        ("use environment", "error_unit"),
-        # gfortran adds names to the intrinsic modules.
-        ("use iso_c_binding", "c_int128_t"),
-        ("use iso_fortran_env", "uint8"),
-    ],
-)
-def test_a_name_of_an_intrinsic_module_hides_the_constant_of_an_outer_scope(
-    statement, name
-):
-    environment = """module environment
-  use iso_fortran_env
-end module
-"""
-    config = write_config("integer, parameter :: flag = 1", statement)
-    with pytest.raises(ValueError, match="decide no branch of config::step"):
-        fold_step(environment + config.replace("flag", name))
-
-
-@pytest.mark.parametrize(
-    "statement",
-    [
-        "use iso_fortran_env",
-        "use, intrinsic :: iso_c_binding",
-        "use ieee_exceptions",
-    ],
-)
-def test_an_intrinsic_module_leaves_the_other_constants_of_an_outer_scope(
-    statement,
-):
-    config = write_config("integer, parameter :: flag = 2", statement)
-    assert fold_step(config).endswith("then\n      v = 2\n")
 
 
 def test_without_constants_each_module_that_a_routine_uses_may_bring_any_name():
