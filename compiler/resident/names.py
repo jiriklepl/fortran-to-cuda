@@ -191,6 +191,9 @@ class _Scope(NamedTuple):
     imports: list[Import]
     types: dict[str, DerivedType]
 
+    # The name of the module, in lower case; None for a routine.
+    module: str | None
+
 
 class Access(NamedTuple):
     """
@@ -571,6 +574,7 @@ def _read_scope(node: Base) -> _Scope:
         },
         read_imports(node),
         read_derived_types(node),
+        read_module_name(node) if kind_of(node) == "Module" else None,
     )
 
 
@@ -653,8 +657,7 @@ class Names:
         self.modules = modules
 
         # Innermost first: the routine, then its hosts.
-        self.nodes = (scope.node, *scope.hosts)
-        self.scopes = [_read_scope(node) for node in self.nodes]
+        self.scopes = [_read_scope(node) for node in (scope.node, *scope.hosts)]
 
         self.own = read_declarations(scope.node)
         heading = read_heading(scope.node)
@@ -704,12 +707,17 @@ class Names:
             return entity
 
         # The scope that declares the variable: a module, or a routine.
-        for node, scope in zip(self.nodes, self.scopes, strict=True):
-            if name in scope.variables or name in scope.types:
-                if kind_of(node) != "Module":
-                    return None
-                return Entity(read_module_name(node), name)
-        return None
+        declaring = next(
+            (
+                scope
+                for scope in self.scopes
+                if name in scope.variables or name in scope.types
+            ),
+            None,
+        )
+        if declaring is None or declaring.module is None:
+            return None
+        return Entity(declaring.module, name)
 
     def find_name_of(self, variable: Entity) -> str | None:
         """
