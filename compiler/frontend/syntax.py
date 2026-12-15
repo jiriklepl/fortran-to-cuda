@@ -450,3 +450,19 @@ def read_literal_kind(node: Base) -> str | None:
     if kind_of(node) not in _KINDED_LITERALS:
         return None
     return node.items[1]
+
+
+def read_label(statement: Base) -> int | None:
+    """
+    Read the label of a statement: ``10`` of ``10 continue``; None for one
+    without a label.
+    """
+    return getattr(getattr(statement, "item", None), "label", None)
+
+
+def read_construct_name(statement: Base) -> str | None:
+    """
+    Read the name that a statement gives the construct it opens: ``inner`` of
+    ``inner: do j = 1, n``; None for one that gives none.
+    """
+    return getattr(getattr(statement, "item", None), "name", None)

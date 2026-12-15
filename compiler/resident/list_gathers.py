@@ -113,9 +113,11 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     read_assignment_target,
+    read_construct_name,
     read_header_prefix,
     read_intrinsic_type_spec,
     read_keyword_argument,
+    read_label,
     read_literal_kind,
     read_module_name,
     read_reference_name,
@@ -517,8 +519,7 @@ def _check_place(scope: Procedure, nest: Base) -> None:
         )
 
     for item in walk(nest):
-        line = getattr(item, "item", None)
-        name = getattr(line, "label", None) or getattr(line, "name", None)
+        name = read_label(item) or read_construct_name(item)
         if name:
             raise Unchanged(f"the nest has a label or a construct name: {name}")
 
