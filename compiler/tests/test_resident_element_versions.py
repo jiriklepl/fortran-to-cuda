@@ -794,13 +794,24 @@ end module
             "a BLOCK around the call names weighted in its specification part",
             ["-1.0", "-2.0", "-3.0"],
         ),
+        (
+            """\
+  block
+    integer(8) :: i
+    do i = 1, 3
+      w(i) = weighted(points(i), u)
+    end do
+  end block""",
+            "a BLOCK around the call names i in its specification part",
+            ["1.0", "2.0", "3.0"],
+        ),
     ],
 )
 def test_a_call_in_a_construct_that_may_rebind_its_names_stays(
     tmp_path, around, reason, expected
 ):
-    # The construct gives the name of the points, or of their routine, to
-    # another array or routine where the call stands.
+    # The construct gives a name of the call another meaning: that of the
+    # points, of their routine, or of the index.
     walls = f"""\
 module walls
 use spare, only: point, spare_points => points

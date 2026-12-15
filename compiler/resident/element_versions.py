@@ -48,11 +48,11 @@ the one the call names:
   association such as ``associate (points => f)``, a pointer assignment, a
   construct named so, or a BLOCK that names it in its specification part or
   uses a module without ONLY;
-- around the call, the array's name and the routine's mean what they mean in
-  the routine that holds it: the constructs there are DO, IF, SELECT CASE,
-  WHERE, FORALL and CRITICAL constructs, an ASSOCIATE that associates neither
-  name, and a BLOCK that names neither in its specification part and uses
-  modules with ONLY.
+- around the call, each name of the call means what it means in the routine
+  that holds it: the constructs there are DO, IF, SELECT CASE, WHERE, FORALL
+  and CRITICAL constructs, an ASSOCIATE that associates none of them, and a
+  BLOCK that names none of them in its specification part and uses modules
+  with ONLY.
 
 A statement whose calls of one routine hand it different elements keeps
 those calls as they are.
@@ -296,10 +296,10 @@ def _list_handing(
         if not handed:
             continue
 
-        # The names the call gives must mean there what they mean to the
-        # routine that holds it.
+        # Each name of the call must mean there what it means to the routine
+        # that holds it: the routine's, an array's, an index's.
         around = _find_reason_around(
-            statement, [written.lower(), *(item.given for item in handed)]
+            statement, sorted({str(name).lower() for name in walk(call, Name)})
         )
         if around is not None:
             records.append(
