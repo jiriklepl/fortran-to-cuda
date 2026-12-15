@@ -135,7 +135,7 @@ _SHAPING = frozenset(
     }
 )
 
-# The array specs that follow a name in them, such as ``(n, :)``.
+# The kinds of an array spec, such as ``(n, :)`` in ``dimension w(n, :)``.
 _ARRAY_SPECS = frozenset(
     {
         "Explicit_Shape_Spec_List",
@@ -513,27 +513,27 @@ class _Scopes:
         if found is None:
             return False
 
-        scope, is_array = found
-        if kind_of(scope) == "Associate_Construct":
-            # Its components are those of what it stands for.
+        if kind_of(found.scope) == "Associate_Construct":
+            # The components of an associate name are those of what it stands
+            # for.
             selected = _read_path(
                 {
                     str(name).lower(): selector
-                    for name, selector in _list_associations(scope)
+                    for name, selector in _list_associations(found.scope)
                 }[path[0]]
             )
             return len(path) == 1 or (
                 selected is not None
-                and self.is_array([*selected, *path[1:]], scope)
+                and self.is_array([*selected, *path[1:]], found.scope)
             )
 
         if len(path) == 1:
-            return is_array
+            return found.is_array
 
         # The types of what a BLOCK construct declares are not looked up.
         located = (
             self.names.locate_component(path)
-            if kind_of(scope) != "Block_Construct"
+            if kind_of(found.scope) != "Block_Construct"
             else None
         )
         return located is not None and located[1].bounds is not None
@@ -547,11 +547,9 @@ class _Scopes:
         it.
         """
         found = self._find_scope(name, construct)
-        return None if found is None else found[1]
+        return None if found is None else found.is_array
 
-    def _find_scope(
-        self, name: str, construct: Base
-    ) -> tuple[Base, bool] | None:
+    def _find_scope(self, name: str, construct: Base) -> _Found | None:
         """
         Find the innermost scope that names ``name`` in a selector of
         ``construct``, and whether it makes the name an array.
@@ -569,7 +567,7 @@ class _Scopes:
             else:
                 found = None
             if found is not None:
-                return scope, found
+                return _Found(scope, found)
         return None
 
     def _list_scopes(self, construct: Base) -> Iterator[Base]:
@@ -585,6 +583,16 @@ class _Scopes:
                 yield outer
         yield self.routine.node
         yield from self.routine.hosts
+
+
+class _Found(NamedTuple):
+    """
+    The innermost scope that names a name, and whether it makes the name an
+    array.
+    """
+
+    scope: Base
+    is_array: bool
 
 
 class _Named(NamedTuple):
@@ -629,16 +637,11 @@ def _find_brought(
     """
     for imported in imports:
         for module, there in list_brought_from([imported], name):
-            node = _find_module(module, modules)
-            found = (
-                _find_in_scope(node, there, modules, (*seen, module))
-                if node is not None
-                and module not in seen
-                and _is_public(node, there)
-                else None
-            )
-            if found is not None:
-                return found
+            node = _find_module(module, modules) if module not in seen else None
+            if node is not None and _is_public(node, there):
+                found = _find_in_scope(node, there, modules, (*seen, module))
+                if found is not None:
+                    return found
 
             if name in imported.names:
                 return False
@@ -741,15 +744,19 @@ def _read_named(scope: Base) -> _Named:
         for name, declaration in declared.items()
         if re.search(r"\b(external|intrinsic)\b", declaration.attributes)
     }
-    arrays = {
-        name
-        for name, declaration in declared.items()
-        if declaration.bounds is not None
-    } | _collect_shaped(scope)
+
+    # A name that is both is taken for the routine, which may be called.
+    arrays = (
+        {
+            name
+            for name, declaration in declared.items()
+            if declaration.bounds is not None
+        }
+        | _collect_shaped(scope)
+    ) - routines
     return _Named(
-        arrays - routines,
-        (routines | set(declared) | _collect_header_names(scope))
-        - (arrays - routines),
+        arrays,
+        (routines | set(declared) | _collect_header_names(scope)) - arrays,
     )
 
 
