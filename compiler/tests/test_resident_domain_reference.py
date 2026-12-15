@@ -5,6 +5,7 @@ device copies in host memory: lifetimes that need no GPU.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -55,8 +56,13 @@ def reference_domain(tmp_path_factory):
     return fortran, directory
 
 
-def run(reference_domain, directory: Path, program: str) -> list[str]:
-    """Compile a program with the domain, run it, and return what it prints."""
+def run(
+    reference_domain, directory: Path, program: str, **environment: str
+) -> list[str]:
+    """
+    Compile a program with the domain, run it with these variables in its
+    environment, and return what it prints.
+    """
     fortran, built = reference_domain
     source = directory / "program.f90"
     source.write_text(program)
@@ -85,7 +91,11 @@ def run(reference_domain, directory: Path, program: str) -> list[str]:
         timeout=300,
     )
     result = subprocess.run(
-        [str(executable)], capture_output=True, text=True, timeout=300
+        [str(executable)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={**os.environ, **environment},
     )
     assert result.returncode == 0, result.stderr
     return result.stdout.split()
@@ -161,19 +171,20 @@ end program
 """
 
 
-def test_an_epoch_keeps_of_each_site_as_many_slots_as_it_lent_at_once(
+def test_a_site_keeps_a_few_shapes_of_lent_storage_that_no_call_has(
     reference_domain, tmp_path
 ):
     mib, small = 64 * 64 * 64 * 4, 8 * 8 * 8 * 4
     third = 16 * 16 * 16 * 4 + 4 * 4 * 4 * 4
     during, after, next_epoch = map(int, run(reference_domain, tmp_path, LENT))
 
-    # A slot for each set of bounds while the epoch lasts.
-    assert during == 64 * mib + 2 * small + third
+    # Of the 64 shapes of the first site, the 8 lent last; both of the second,
+    # which two calls had at once; and both of the third.
+    assert during == 8 * mib + 2 * small + third
 
-    # Then one of the first site, the last lent, both of the second, and both
-    # of the third: the shape it came back to, and the one it took last.
-    assert after == mib + 2 * small + third
+    # The end of an epoch takes nothing: the next one may ask for all of them.
+    assert after == next_epoch == during
 
-    # An epoch that lends nothing leaves them.
-    assert next_epoch == after
+    # FORT_RESIDENT_WORK_SHAPES sets another count.
+    two = run(reference_domain, tmp_path, LENT, FORT_RESIDENT_WORK_SHAPES="2")
+    assert int(two[0]) == 2 * mib + 2 * small + third

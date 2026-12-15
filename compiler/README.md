@@ -1158,9 +1158,9 @@ its `DEALLOCATE` later among the same statements (in one branch, with nothing
 between them that leaves), it becomes a contiguous pointer and the statements
 ask the domain: while values are kept on the device it hands out
 host and device storage that stays from call to call, one piece per place in
-the source and shape; otherwise the array is allocated as before. When an epoch
-ends, a place that the epoch asked of keeps the pieces it lent more than once,
-and as many others as calls of it were under way at once, those lent last: a
+the source and shape; otherwise the array is allocated as before. A place
+keeps at most eight pieces that no call has (`FORT_RESIDENT_WORK_SHAPES` sets
+another count): before it gets another, the one it lent longest ago goes, so a
 place whose bounds change from call to call keeps no piece for each. The exchange
 is made only where a pointer behaves like the allocatable did: the array is
 used by its elements, sections and bounds, or passed whole to a procedure that

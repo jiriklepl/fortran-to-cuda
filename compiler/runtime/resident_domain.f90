@@ -50,11 +50,8 @@ module fort_resident_domain
     integer :: lower(work_rank)=0,upper(work_rank)=0
     integer(c_int64_t), pointer :: words(:)=>null()
     logical :: borrowed=.false.
-    ! When the slot was last lent, as the domain counts its lendings, and how many slots of its site were lent
-    ! then, itself among them: the calls of the site that were under way at once. And how many times the epoch
-    ! that is under way lent it.
+    ! When the slot was last lent, as the domain counts its lendings.
     integer(c_int64_t) :: lent=0
-    integer :: depth=0, times=0
   end type
 
   ! One numeric field of the elements of an array of derived type. Its values
@@ -104,8 +101,9 @@ module fort_resident_domain
     ! download can reach anything else through them.
     type(field_mirror), allocatable, private :: avoided(:)
     type(work_slot), allocatable, private :: work_slots(:)
-    ! How many times the domain lent storage, and how many times when the epoch began.
-    integer(c_int64_t), private :: lendings=0, epoch_lendings=0
+    ! How many times the domain lent storage, and how many idle slots a site keeps at most (0 until it is read).
+    integer(c_int64_t), private :: lendings=0
+    integer, private :: idle_shapes=0
   contains
     procedure :: begin_epoch
     procedure :: begin_stay
@@ -207,7 +205,6 @@ contains
     if (self%generation == huge(self%generation)) error stop 'storage generation overflow'
     self%generation = self%generation + 1
     self%active = .true.
-    self%epoch_lendings = self%lendings
     if (present(keep_team)) then
       if (keep_team) return
     endif
@@ -1068,8 +1065,9 @@ contains
   ! stays from one call to the next while values are kept on the device, so
   ! that a call neither allocates on the device nor waits for the queue when
   ! it is through, and an ordinary allocation otherwise. site names the place
-  ! in the source; each shape asked for there has storage of its own, until an
-  ! epoch ends that does not need it again (see trim_work).
+  ! in the source; each shape asked for there has storage of its own, of
+  ! which it keeps a few when calls stop asking for them (see
+  ! make_room_for_shape).
   !
   ! In place of the DEALLOCATE of such an array stands work_done: lent storage
   ! goes back to the domain with its values dead, anything else is deallocated.
@@ -1191,7 +1189,8 @@ contains
       ! in queue order, so that reusing a slot does not submit the queue.
       call resident_require(fort_scope_recycle_v1(self%context,self%work_slots(i)%handle))
       self%work_slots(i)%borrowed=.true.
-      call note_lending(self,i)
+      self%lendings=self%lendings+1
+      self%work_slots(i)%lent=self%lendings
       storage=c_loc(self%work_slots(i)%words)
       return
     enddo
@@ -1201,26 +1200,54 @@ contains
       if (extents(i) > (huge(bytes)-word_bytes)/bytes) error stop 'workspace size overflows'
       bytes=bytes*extents(i)
     enddo
+    call make_room_for_shape(self,site,element_type)
     slot%site=site; slot%element_type=element_type; slot%lower=lower; slot%upper=upper
     allocate(slot%words((bytes+word_bytes-1)/word_bytes))
     storage=c_loc(slot%words)
     slot%handle=self%register_storage(storage,extents,int(lower,c_int64_t),element_type,element_bytes,.false.,.true.)
     slot%borrowed=.true.
+    self%lendings=self%lendings+1
+    slot%lent=self%lendings
     self%work_slots=[self%work_slots,slot]
-    call note_lending(self,size(self%work_slots))
   end function
 
-  ! The slot at that place is lent: when, and with how many of its site's slots, itself among them.
-  subroutine note_lending(self, place)
+  ! Room for a site to get a slot of another shape: it keeps at most idle_shapes slots that no call has, and
+  ! before it gets another, the one it was lent longest ago goes. A site whose bounds change from call to call
+  ! would otherwise keep a slot for each; one that comes back to a few shapes keeps them all, and waits for
+  ! nothing. The runtime waits for the queued users of a retired slot first. FORT_RESIDENT_WORK_SHAPES sets how
+  ! many, 8 where it is not set.
+  subroutine make_room_for_shape(self, site, element_type)
     class(resident_domain), intent(inout) :: self
-    integer, intent(in) :: place
-    integer :: depth
-    self%lendings=self%lendings+1
-    depth=count(self%work_slots%site==self%work_slots(place)%site .and. self%work_slots%borrowed .and. &
-                self%work_slots%element_type==self%work_slots(place)%element_type)
-    self%work_slots(place)%lent=self%lendings
-    self%work_slots(place)%depth=depth
-    self%work_slots(place)%times=self%work_slots(place)%times+1
+    integer(c_int64_t), intent(in) :: site
+    integer(c_int), intent(in) :: element_type
+    logical, allocatable :: idle(:)
+    character(len=16) :: text
+    integer :: oldest, i, status
+    if (self%idle_shapes == 0) then
+      self%idle_shapes=8
+      call get_environment_variable('FORT_RESIDENT_WORK_SHAPES', text, status=status)
+      if (status == 0) then
+        read(text, *, iostat=status) self%idle_shapes
+        if (status /= 0 .or. self%idle_shapes < 1) error stop 'FORT_RESIDENT_WORK_SHAPES must be a positive integer'
+      endif
+    endif
+    idle=self%work_slots%site==site .and. self%work_slots%element_type==element_type .and. &
+         .not. self%work_slots%borrowed
+    if (count(idle) < self%idle_shapes) return
+    oldest=0
+    do i=1,size(self%work_slots)
+      if (.not. idle(i)) cycle
+      if (oldest == 0) then
+        oldest=i
+      else if (self%work_slots(i)%lent < self%work_slots(oldest)%lent) then
+        oldest=i
+      endif
+    enddo
+    call resident_require(fort_scope_retire_v1(self%context,self%work_slots(oldest)%handle))
+    self%storage=pack(self%storage,self%storage%handle/=self%work_slots(oldest)%handle)
+    call indexed(self)
+    deallocate(self%work_slots(oldest)%words)
+    self%work_slots=[self%work_slots(:oldest-1),self%work_slots(oldest+1:)]
   end subroutine
 
   ! The bytes of the storage that the domain keeps to lend.
@@ -1234,42 +1261,6 @@ contains
       bytes=bytes+size(self%work_slots(i)%words,kind=c_int64_t)*word_bytes
     enddo
   end function
-
-  ! The storage that the domain lent in the epoch and that its sites will not ask for again goes back. A site whose
-  ! bounds changed from call to call has a slot for each. Of each site that the epoch lent to, the slots that it
-  ! lent more than once are kept, and as many others as calls of the site were under way at once, those lent last;
-  ! the rest are retired, and the runtime waits for their queued users first. A site that the epoch did not lend to
-  ! keeps what it has.
-  subroutine trim_work(self)
-    class(resident_domain), intent(inout) :: self
-    logical, allocatable :: keep(:), retired(:)
-    integer :: i, j, depth, later
-    if (.not. allocated(self%work_slots)) return
-    allocate(keep(size(self%work_slots)))
-    do i=1,size(self%work_slots)
-      depth=0; later=0
-      do j=1,size(self%work_slots)
-        if (self%work_slots(j)%site/=self%work_slots(i)%site .or. &
-            self%work_slots(j)%element_type/=self%work_slots(i)%element_type) cycle
-        if (self%work_slots(j)%lent > self%epoch_lendings) depth=max(depth,self%work_slots(j)%depth)
-        if (self%work_slots(j)%lent > self%work_slots(i)%lent) later=later+1
-      enddo
-      keep(i)=depth==0 .or. later < depth .or. self%work_slots(i)%times > 1
-    enddo
-    self%work_slots%times=0
-    if (all(keep)) return
-    allocate(retired(size(self%storage)))
-    retired=.false.
-    do i=1,size(self%work_slots)
-      if (keep(i)) cycle
-      call resident_require(fort_scope_retire_v1(self%context,self%work_slots(i)%handle))
-      retired=retired .or. self%storage%handle==self%work_slots(i)%handle
-      deallocate(self%work_slots(i)%words)
-    enddo
-    self%storage=pack(self%storage,.not. retired)
-    call indexed(self)
-    self%work_slots=pack(self%work_slots,keep)
-  end subroutine
 
   ! The slot whose storage is at that address with that shape; 0 if the domain lent no such storage.
   function lent_slot(self, storage, extents) result(slot)
@@ -1330,7 +1321,6 @@ contains
       if (any(self%work_slots%borrowed)) error stop 'unmanaged return with borrowed workspace'
     endif
     call self%publish()
-    call trim_work(self)
     self%active=.false.
     ! However the epoch ends, the stays that it was for are over.
     self%stays=0
