@@ -1149,8 +1149,8 @@ def rewrite_sources(
 
     # A call that leaves out optional arguments, or hands an element, now calls
     # a version of its routine.
-    # The version of a selected procedure is selected with it: its nests are
-    # those of the procedure, and become entries too.
+    # The version of a selected routine is selected with it: its nests are
+    # those of the routine, and become entries too.
     selection = replace(
         selection,
         procedures=(

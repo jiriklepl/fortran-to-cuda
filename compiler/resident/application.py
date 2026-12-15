@@ -104,7 +104,7 @@ hold when they run. Each of the procedures gets a specialization, a second
 body without the IF branches the conditions decide. It tests the conditions in
 every call and runs the specialization where they hold, and its body as
 written otherwise: a run in which they do not hold is still right, and slower.
-What is refused, and what is not checked (a called procedure that changes a
+What is refused, and what is not checked (a called routine that changes a
 tested module variable during the call), is in ``compiler.resident.specialize``.
 
 A procedure is named by its name alone (``Step``: the procedure of that name

@@ -700,7 +700,7 @@ def _specialize_procedure(
     known: Conditions,
 ) -> Edit:
     """
-    Give one procedure its specialization for the case that ``known`` holds.
+    Give one routine its specialization for the case that ``known`` holds.
 
     Returns the edit that writes the body twice, as the module shows:
     ``conditions`` are the texts that the IF tests, and ``known`` is what

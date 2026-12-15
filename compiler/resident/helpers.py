@@ -67,10 +67,10 @@ they call; the selected procedures themselves keep their statements. What
 cannot be rewritten stays as it is, with the reason in its record.
 
 ``prepare_helpers`` follows the calls inside one source: a name is the
-procedure of the caller, of its hosts or of its module.
+routine of the caller, of its hosts or of its module.
 ``prepare_helpers_across`` follows them through the sources of a project as
 well, where a name reaches the caller from the module that defines the
-procedure, through a USE statement of the caller, of its hosts or of its
+routine, through a USE statement of the caller, of its hosts or of its
 module, with a rename or without.
 A CALL statement that leaves out optional arguments of such a routine calls
 its version too, and so does a call that hands it an element: the module
