@@ -167,16 +167,15 @@ def version_element_calls(
     ``w(i) = weighted(points(i), u)`` becomes ``w(i) = weighted_fort_1(i, u)``,
     and ``ensure`` makes ``weighted_fort_1`` (see the module's description).
     """
+    caller_names = read_names(scope)
     edits: dict[int, Edit] = {}
-    for statement, calls in _list_handing(
-        scope, find, read_names, records
-    ).values():
+    for statement, calls in _list_handing(scope, find, read_names, records):
         edit = _version_handing(
             statement,
             calls.values(),
             lines,
             scope,
-            read_names(scope),
+            caller_names,
             ensure,
             records,
         )
@@ -215,10 +214,10 @@ def _list_handing(
     find: Callable[[str], Procedure | None],
     read_names: Callable[[Procedure], Names],
     records: list[ElementVersionRecord],
-) -> dict[int, _HandingStatement]:
+) -> list[_HandingStatement]:
     """
     List the statements of a routine whose calls hand elements of arrays of
-    derived type to the routines that ``find`` finds by name, by their ``id``.
+    derived type to the routines that ``find`` finds by name.
 
     ``read_names`` reads the names of a routine.
     A call that hands an element to a dummy that no version can take, and a
@@ -235,18 +234,17 @@ def _list_handing(
 
         statement = find_statement_of(call)
         first, _last = read_line_span(statement)
-        record: ElementVersionRecord = {
-            "caller": scope.qualified,
-            "callee": callee.qualified,
-            "line": first,
-            "handed": {},
-        }
         try:
             handed = _list_handed_elements(
                 call, callee, read_names(scope), read_names(callee)
             )
         except Unchanged as error:
-            records.append({**record, "reason": str(error)})
+            records.append(
+                {
+                    **_make_record(scope, callee, first, []),
+                    "reason": str(error),
+                }
+            )
             continue
         if not handed:
             continue
@@ -260,15 +258,32 @@ def _list_handing(
         if before.handed != handed:
             records.append(
                 {
-                    **record,
-                    "handed": {item.dummy: item.given for item in handed},
+                    **_make_record(scope, callee, first, handed),
                     "reason": "one statement hands it different elements",
                 }
             )
             calls[written.lower()] = _Handing(written, callee, [], 0)
         else:
             calls[written.lower()] = before._replace(count=before.count + 1)
-    return found
+    return list(found.values())
+
+
+def _make_record(
+    caller: Procedure,
+    callee: Procedure,
+    line: int,
+    handed: Iterable[HandedElement],
+) -> ElementVersionRecord:
+    """
+    Make the record of the calls of ``callee`` on a line of ``caller``, before
+    it gets its ``version`` or its ``reason``.
+    """
+    return {
+        "caller": caller.qualified,
+        "callee": callee.qualified,
+        "line": line,
+        "handed": {item.dummy: item.given for item in handed},
+    }
 
 
 def _version_handing(
@@ -291,17 +306,13 @@ def _version_handing(
     are.
     """
     first, last = read_line_span(statement)
-    changed = list(lines[first - 1 : last])
+    original = list(lines[first - 1 : last])
+    changed = original
     for handing in calls:
         if not handing.handed:
             continue
 
-        record: ElementVersionRecord = {
-            "caller": caller.qualified,
-            "callee": handing.callee.qualified,
-            "line": first,
-            "handed": {item.dummy: item.given for item in handing.handed},
-        }
+        record = _make_record(caller, handing.callee, first, handing.handed)
         try:
             # The calls are written once before the version is made: a call
             # that cannot be written leaves no version behind.
@@ -317,11 +328,7 @@ def _version_handing(
             changed, handing, version, caller_names
         )
         records.append({**record, "version": version})
-    return (
-        Edit(first, last, changed)
-        if changed != lines[first - 1 : last]
-        else None
-    )
+    return Edit(first, last, changed) if changed != original else None
 
 
 class _ElementArray(NamedTuple):
