@@ -142,6 +142,8 @@ class _Read(NamedTuple):
 
     lists: _Lists
     field: str
+
+    # Empty for a field that is an array.
     type_spec: str
 
 
@@ -318,7 +320,7 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         if kind_of(item) == "Nonlabel_Do_Stmt"
         and (variable := find_do_variable(item)) is not None
     } | {
-        list_names_in(read_assignment_target(item))[0]
+        str(read_assignment_target(item)).lower()
         for item in walk(nest)
         if kind_of(item) == "Assignment_Stmt"
         and kind_of(read_assignment_target(item)) == "Name"
@@ -334,9 +336,12 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
             kind_of(element) != "Part_Ref"
             or kind_of(member) != "Part_Ref"
             or kind_of(field) != "Name"
-            or len(list_subscripts(element)) != 1
-            or not set(list_names_in(list_subscripts(element)[0])) & changed
         ):
+            continue
+
+        # The element is one of a rank-one array that the nest chooses.
+        subscript, *more = list_subscripts(element)
+        if more or not set(list_names_in(subscript)) & changed:
             continue
 
         array = read_reference_name(element)
@@ -453,9 +458,7 @@ def _check_only_reads(
 
     Raises ``Unchanged`` with the reason where it may do more.
     """
-    lists = {
-        (read.lists.array, read.lists.component) for read in reads.values()
-    }
+    lists = {str(read.lists) for read in reads.values()}
     for item in walk(nest):
         kind = kind_of(item)
         if kind in _CHANGING:
@@ -498,15 +501,10 @@ def _check_only_reads(
                 )
 
         # A list is named only to read a field of one of its elements.
-        parts = list_children(item) if kind == "Data_Ref" else ()
+        path = _read_path(item) if kind == "Data_Ref" else None
         if (
-            len(parts) > 1
-            and kind_of(parts[0]) == "Part_Ref"
-            and (
-                read_reference_name(parts[0]),
-                normalize(parts[1]).split("(", 1)[0],
-            )
-            in lists
+            path is not None
+            and "%".join(path[:2]) in lists
             and normalize(item) not in reads
         ):
             raise Unchanged(f"the nest names a list in another way: {item}")
