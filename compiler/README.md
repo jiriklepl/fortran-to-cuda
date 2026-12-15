@@ -867,18 +867,19 @@ Forms beyond plain array loops that are supported in selected procedures:
   the nest does not change (`xi = points(i)%xi`) stands for those values. A
   tuple that the nest only reads is checked too: it may name the element that
   its own iteration writes, but none that another iteration writes. The nest
-  stays on the host where such a read stands one loop deeper than the writes,
-  where a helper reads or writes the array, or where the nests change what the
-  check reads before them: an index value, a field of a condition, or a scalar
-  of the loops and subscripts. In a loop that an OpenMP directive calls
-  parallel, the reads are left to the promise. A nest that only reads the
-  array is not joined to one that writes it. An element that a CALL statement
-  may change without the nest assigning it is rejected, and so is a subscript
-  the nest computes otherwise. Where every reference to the array stands under
-  conditions on the fields of the element the loop is at, as in a loop over
-  points each of which changes the velocity component that its `component`
-  names, only the iterations that those conditions let through are checked:
-  two points of different components may stand at one place.
+  stays on the host where such a read stands in other loops than the writes,
+  such as one loop deeper, or where a helper reads or writes the array. So it
+  does where the nests change what the check reads before them: an index
+  value, a field of a condition, or a scalar of the loops and subscripts. In a
+  loop that an OpenMP directive calls parallel, the reads are left to the
+  promise. A nest that only reads the array is not joined to one that writes
+  it. An element that a CALL statement may change without the nest assigning
+  it is rejected, and so is a subscript the nest computes otherwise. Where
+  every reference to the array stands under conditions on the fields of the
+  element the loop is at, as in a loop over points each of which changes the
+  velocity component that its `component` names, only the iterations that
+  those conditions let through are checked: two points of different components
+  may stand at one place.
 - **Loops that an OpenMP directive calls parallel.** A PARALLEL DO promises
   that the iterations of its loops are independent. The promise is taken
   where the compiler's own model cannot decide, through subscripts it does
