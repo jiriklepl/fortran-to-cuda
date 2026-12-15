@@ -453,14 +453,6 @@ def write_element_version(
     header_first, header_last = read_line_span(header)
     original = read_routine_name(node)
     header_text = "".join(lines[header_first - 1 : header_last])
-    if _C_NAME.search(
-        Code(lines[header_first - 1 : header_last]).masked.replace("&", " ")
-    ):
-        raise Unchanged(
-            f"the header of {callee.qualified} gives it a C name that a "
-            "version would share"
-        )
-
     renamed = re.sub(
         r"(?is)(\b(?:subroutine|function)\s+)" + re.escape(original) + r"\b",
         lambda found: found.group(1) + name,
@@ -469,6 +461,13 @@ def write_element_version(
     )
     if renamed == header_text:
         raise Unchanged(f"the header of {callee.qualified} is not found")
+    if _C_NAME.search(
+        Code(lines[header_first - 1 : header_last]).masked.replace("&", " ")
+    ):
+        raise Unchanged(
+            f"the header of {callee.qualified} gives it a C name that a "
+            "version would share"
+        )
 
     # The declarations, with each dummy that takes an index declared as one.
     arrays = {item.dummy: item.array for item in handed}
