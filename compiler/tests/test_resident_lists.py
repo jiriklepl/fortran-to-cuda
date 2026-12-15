@@ -98,9 +98,8 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_the_lists_under_
             [],
         ),
     }
-    spliced = next(
-        (tmp_path / "prepared" / "spliced").glob("*_lists.f90")
-    ).read_text()
+    (path,) = (tmp_path / "prepared" / "spliced").glob("*_lists.f90")
+    spliced = path.read_text()
     shift = _find_procedure(spliced, "subroutine shift")
     one = "table(i, 2)%points"
     block = shift[shift.index("do i = 1, 3") :]
@@ -214,9 +213,8 @@ def test_what_one_binding_of_a_list_does_not_cover_stays_with_the_host(
             "the statements change which list they use: table(i, 1)%points",
         ),
     ]
-    spliced = next(
-        (tmp_path / "prepared" / "spliced").glob("*_rules.f90")
-    ).read_text()
+    (path,) = (tmp_path / "prepared" / "spliced").glob("*_rules.f90")
+    spliced = path.read_text()
     both = _find_procedure(spliced, "subroutine both")
 
     # The field it writes comes back and is forgotten, and every list of the
