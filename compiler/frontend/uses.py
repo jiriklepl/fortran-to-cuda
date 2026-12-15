@@ -13,6 +13,11 @@ from compiler.frontend.syntax import kind_of
 # The intrinsic modules of the IEEE procedures.
 IEEE_MODULES = frozenset({"ieee_arithmetic", "ieee_exceptions"})
 
+# The intrinsic modules that the standard defines, whose names it fixes.
+INTRINSIC_MODULES = frozenset(
+    {"iso_fortran_env", "iso_c_binding", *IEEE_MODULES, "ieee_features"}
+)
+
 # The public names of the intrinsic IEEE modules (Fortran 2018, 17.10 and
 # 17.11), which a USE of a module brings.
 IEEE_NAMES = frozenset(

@@ -40,7 +40,6 @@ from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.kinds import INTRINSIC_KINDS
 from compiler.frontend.syntax import (
     find_part,
     kind_of,
@@ -48,7 +47,7 @@ from compiler.frontend.syntax import (
     read_reference_name,
     read_result_name,
 )
-from compiler.frontend.uses import IEEE_MODULES, read_use_statement
+from compiler.frontend.uses import INTRINSIC_MODULES, read_use_statement
 from compiler.resident.names import (
     DEFINED_OPERATIONS,
     Import,
@@ -104,12 +103,6 @@ _NOT_DECLARING = frozenset({"Use_Stmt", "Access_Stmt", "Procedure_Stmt"})
 # A generic interface that may give an intrinsic operator, or assignment, a
 # routine of its own.
 _REDEFINING = re.compile(r"(?i)\b(?:operator|assignment)\s*\(")
-
-# The intrinsic modules: they bring none of the names of the project's sources,
-# and redefine no operation.
-_INTRINSIC_MODULES = frozenset(
-    {*INTRINSIC_KINDS, *IEEE_MODULES, "ieee_features"}
-)
 
 # How deep calls are followed from the statement.
 _DEPTH = 4
@@ -413,7 +406,7 @@ class ResultFunctions:
         sources do not hold may offer any.
         Returns None where the module offers nothing under the name.
         """
-        if module in _INTRINSIC_MODULES:
+        if module in INTRINSIC_MODULES:
             return None
 
         def read_offer() -> _Held | None:
@@ -492,7 +485,7 @@ class ResultFunctions:
         Tell whether a module gives an operator, assignment or finalization a
         routine.
         """
-        if module in _INTRINSIC_MODULES:
+        if module in INTRINSIC_MODULES:
             return False
 
         def read_redefines() -> bool:
