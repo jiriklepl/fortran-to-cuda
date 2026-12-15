@@ -567,6 +567,75 @@ def test_a_construct_whose_names_could_mean_other_variables_stays(body, reason):
     ]
 
 
+# In each, a statement assigns ``m`` by a specifier, or gives it other storage.
+@pytest.mark.parametrize(
+    "change",
+    [
+        "allocate(b(2, 2), stat=m)",
+        "deallocate(b, stat=m)",
+        "write(*, *, iostat=m) p",
+        "open(newunit=m, file='flux.txt')",
+        "inquire(unit=10, number=m)",
+        "inquire(iolength=m) p",
+        "allocate(m)",
+        "m => j",
+    ],
+)
+def test_a_construct_whose_statement_changes_a_subscript_by_a_specifier_stays(
+    change,
+):
+    body = f"""    integer, pointer :: m
+    integer, target :: j
+    allocate(m)
+    do j = 1, n
+      associate(p => a(m))
+        {change}
+        flux(j) = p
+      end associate
+    end do
+"""
+    text, records = expand_associations(
+        HEAD.replace("    integer :: j, m\n", "") + body + TAIL,
+        ["lists::step"],
+    )
+    assert [record["reason"] for record in records] == [
+        "the construct changes m, which a selector's subscripts read"
+    ]
+
+
+# A WRITE statement changes the internal file that it writes into, and a
+# function may change its argument.
+@pytest.mark.parametrize(
+    ("selector", "change", "changed"),
+    [
+        ("a(len_trim(text))", "write(text, '(i1)') j", "text"),
+    ],
+)
+def test_a_construct_whose_statement_changes_what_its_subscript_reads_stays(
+    selector, change, changed
+):
+    body = f"""    character(8) :: text
+    text = 'ab'
+    do j = 1, n
+      associate(p => {selector})
+        {change}
+        flux(j) = p
+      end associate
+    end do
+  contains
+    integer function take(k)
+      integer, intent(inout) :: k
+      k = k - 1
+      take = 0
+    end function
+"""
+    text, records = write_out_associations(body)
+    assert text == HEAD + body + TAIL
+    assert [record["reason"] for record in records] == [
+        f"the construct changes {changed}, which a selector's subscripts read"
+    ]
+
+
 COUNTER = """module counter
   implicit none
   integer :: hits = 0, factor = 1

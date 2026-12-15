@@ -56,20 +56,31 @@ from functools import partial
 from typing import NamedTuple, TypedDict
 
 from fparser.two.Fortran2003 import (
+    Alloc_Opt,
     Allocate_Stmt,
     Assignment_Stmt,
     Associate_Construct,
     Call_Stmt,
+    Close_Spec,
+    Connect_Spec,
+    Dealloc_Opt,
     Deallocate_Stmt,
+    Flush_Spec,
     Forall_Triplet_Spec,
+    Inquire_Spec,
+    Inquire_Stmt,
+    Io_Control_Spec,
     Io_Implied_Do_Control,
     Label_Do_Stmt,
     Name,
     Nonlabel_Do_Stmt,
     Nullify_Stmt,
     Pointer_Assignment_Stmt,
+    Position_Spec,
     Read_Stmt,
     Section_Subscript_List,
+    Wait_Spec,
+    Write_Stmt,
 )
 from fparser.two.utils import Base, walk
 
@@ -107,9 +118,33 @@ from compiler.resident.procedures import (
     read_routine_name,
 )
 
-# The statements by which the body of a construct may change a name: what it
-# assigns, a loop's variable, what a call may change through its arguments, and
-# what an input statement reads into.
+# The statements by which the body of a construct may give a variable other
+# storage.
+_REASSOCIATING = (
+    Pointer_Assignment_Stmt,
+    Allocate_Stmt,
+    Deallocate_Stmt,
+    Nullify_Stmt,
+)
+
+# The specifiers of statements, such as ``stat=k`` or ``iostat=k``, some of
+# which assign a variable.
+_SPECIFIERS = (
+    Alloc_Opt,
+    Dealloc_Opt,
+    Connect_Spec,
+    Close_Spec,
+    Io_Control_Spec,
+    Position_Spec,
+    Flush_Spec,
+    Wait_Spec,
+    Inquire_Spec,
+)
+
+# The statements and specifiers by which the body of a construct may change a
+# name: what it assigns, a loop's variable, what a call may change through its
+# arguments, what an input statement reads into, what gets other storage, and
+# what an INQUIRE statement, a WRITE statement or a specifier assigns.
 # The control of an implied DO in an input or output list changes the
 # routine's variable that it counts with.
 _CHANGING = (
@@ -119,15 +154,31 @@ _CHANGING = (
     Call_Stmt,
     Read_Stmt,
     Io_Implied_Do_Control,
+    Inquire_Stmt,
+    Write_Stmt,
+    *_REASSOCIATING,
+    *_SPECIFIERS,
 )
 
-# The statements by which it may give a selector's base other storage.
-_REASSOCIATING = (
-    Pointer_Assignment_Stmt,
-    Allocate_Stmt,
-    Deallocate_Stmt,
-    Nullify_Stmt,
+# The specifiers that assign a variable: the status and message of an
+# allocation or of an input or output statement, the unit that an OPEN
+# statement gives, how many characters a READ statement reads, and the transfer
+# that a READ or WRITE statement starts.
+_ASSIGNING = frozenset(
+    {"STAT", "ERRMSG", "IOSTAT", "IOMSG", "NEWUNIT", "SIZE", "ID"}
 )
+
+# The specifiers of an INQUIRE statement that say what it asks about; each other
+# one assigns a variable.
+_ASKING = frozenset({"UNIT", "FILE", "ID"})
+
+# The parts of an ALLOCATE, DEALLOCATE or NULLIFY statement that list the
+# variables it gives other storage.
+_OBJECTS = {
+    "Allocate_Stmt": "Allocation_List",
+    "Deallocate_Stmt": "Allocate_Object_List",
+    "Nullify_Stmt": "Pointer_Object_List",
+}
 
 # The nodes by which an expression calls a function whatever its names are: a
 # reference that cannot be an element, such as ``f()``, ``f(x = 1)`` or
@@ -386,9 +437,7 @@ def _find_reason_to_keep(
             return f"the construct changes {', '.join(sorted(changed))}, which a selector's subscripts read"
 
         moved = {
-            _read_base(item.items[0])
-            if kind_of(item) == "Pointer_Assignment_Stmt"
-            else name
+            name
             for item in walk(statement, _REASSOCIATING)
             for name in _collect_changed_names(item)
         } & bases
@@ -712,29 +761,72 @@ def _read_base(designator: Base) -> str:
     )
 
 
-def _collect_changed_names(statement: Base) -> set[str]:
+def _collect_changed_names(node: Base) -> set[str]:
     """
-    Collect the names that a statement may change, in lower case.
+    Collect the names that a statement, or a specifier of one, may change, in
+    lower case.
 
     An assignment changes the variable its left side starts from, and a loop
     that counts its variable, as does the control of an implied DO in an input
-    or output list. Of every other statement, such as a call or an input
-    statement, each name counts.
+    or output list.
+    An ALLOCATE, DEALLOCATE or NULLIFY statement changes the variables it
+    lists, a WRITE statement the internal file it writes into, and an INQUIRE
+    statement the variable that ``iolength=`` names.
+    A specifier changes the variable it assigns: ``k`` of ``stat=k`` or
+    ``iostat=k``, or of any specifier of an INQUIRE statement but those that
+    say what it asks about.
+    Of every other statement, such as a call or an input statement, each name
+    counts.
     """
-    kind = kind_of(statement)
+    kind = kind_of(node)
     if kind in {"Assignment_Stmt", "Pointer_Assignment_Stmt"}:
-        return {_read_base(statement.items[0])}
+        return {_read_base(node.items[0])}
     if kind in {"Nonlabel_Do_Stmt", "Label_Do_Stmt"}:
         # The variable of a loop that counts, and its bounds: no name for a loop
         # without control or a DO WHILE.
-        control = statement.items[-1]
+        control = node.items[-1]
         counted = (
             control.items[1] if kind_of(control) == "Loop_Control" else None
         )
         return {str(counted[0]).lower()} if counted else set()
     if kind == "Io_Implied_Do_Control":
-        return {_read_counted_name(statement)}
-    return {str(item).lower() for item in walk(statement, Name)}
+        return {_read_counted_name(node)}
+    if kind in _OBJECTS:
+        return {
+            _read_base(item)
+            for item in list_children(require_part(node, _OBJECTS[kind]))
+        }
+    if kind in {"Write_Stmt", "Inquire_Stmt"}:
+        assigned = _find_assigned_unit(node)
+        return {_read_base(assigned)} if assigned is not None else set()
+    if isinstance(node, _SPECIFIERS):
+        keyword, value = node.items
+        assigns = keyword in _ASSIGNING or (
+            kind == "Inquire_Spec" and keyword not in {None, *_ASKING}
+        )
+        return {_read_base(value)} if assigns else set()
+    return {str(item).lower() for item in walk(node, Name)}
+
+
+def _find_assigned_unit(statement: Base) -> Base | None:
+    """
+    Find what a WRITE or INQUIRE statement assigns besides its specifiers:
+    ``text`` for ``write(text, '(i1)') j``, ``n`` for
+    ``inquire(iolength=n) a``.
+
+    Returns None for a WRITE statement whose unit is a number or ``*``.
+    """
+    if kind_of(statement) == "Inquire_Stmt":
+        return statement.items[1]
+
+    unit = next(
+        value
+        for keyword, value in (
+            specifier.items for specifier in list_children(statement.items[0])
+        )
+        if keyword in {None, "UNIT"}
+    )
+    return unit if kind_of(unit) in {"Name", "Part_Ref", "Data_Ref"} else None
 
 
 def _resolve_name(name: str, node: Base, construct: Base) -> str:
