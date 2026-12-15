@@ -429,9 +429,9 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         table = read_reference_name(element_reference)
         component = read_reference_name(list_reference)
         table_declaration = names.find(table)
-        list_declaration = _find_declaration(names, [table, component])
-        field_declaration = _find_declaration(
-            names, [table, component, str(field).lower()]
+        list_declaration = names.find_component([table, component])
+        field_declaration = names.find_component(
+            [table, component, str(field).lower()]
         )
         if (
             table_declaration is None
@@ -459,21 +459,6 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
     return reads
 
 
-def _find_declaration(names: Names, path: Sequence[str]) -> Declaration | None:
-    """
-    Find the declaration of what a path of names selects, ``["last", "coef"]``
-    for ``last(1)%coef`` (see ``Names.locate_component``).
-
-    None where the sources do not say.
-    """
-    located = names.locate_component(path)
-    if located is None:
-        return None
-
-    _module, declaration = located
-    return declaration
-
-
 def _find_designated(names: Names, designator: Base) -> Declaration | None:
     """
     Find the declaration of the variable or the component that a designator
@@ -482,7 +467,7 @@ def _find_designated(names: Names, designator: Base) -> Declaration | None:
     None where the sources do not say.
     """
     path = _read_path(designator)
-    return _find_declaration(names, path) if path is not None else None
+    return names.find_component(path) if path is not None else None
 
 
 def _read_path(designator: Base) -> list[str] | None:
@@ -678,7 +663,7 @@ def _check_assigned(
     Raises ``Unchanged`` where it may write the lists.
     """
     path = _read_path(target)
-    if path is None or _find_declaration(names, path) is None:
+    if path is None or names.find_component(path) is None:
         raise Unchanged(
             f"the nest assigns what the sources do not declare: {target}"
         )
@@ -693,9 +678,9 @@ def _check_assigned(
     for end in range(1, len(path) + 1):
         for read in reads.values():
             if read.declaration in (
-                _find_declaration(names, [*path[:end], read.field]),
-                _find_declaration(
-                    names, [*path[:end], read.lists.component, read.field]
+                names.find_component([*path[:end], read.field]),
+                names.find_component(
+                    [*path[:end], read.lists.component, read.field]
                 ),
             ):
                 raise Unchanged(

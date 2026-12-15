@@ -883,6 +883,16 @@ class Names:
         path = read_path(reference)
         return None if path is None else self.locate_component(path)
 
+    def find_component(self, path: Sequence[str]) -> Declaration | None:
+        """
+        Find the declaration of what a path of names selects, that of ``coef``
+        for ``("last", "coef")`` (see ``locate_component``).
+
+        Returns None when the sources do not say.
+        """
+        found = self.locate_component(path)
+        return None if found is None else found.declaration
+
     def locate_component(self, path: Sequence[str]) -> Located | None:
         """
         Locate what a path of names selects, as ``locate`` does.
