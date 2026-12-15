@@ -214,6 +214,11 @@ def read_heading(node: Base) -> Base:
     return heading
 
 
+def read_routine_name(node: Base) -> str:
+    """Read the lower-case name of a routine: ``step`` for ``subroutine step(a)``."""
+    return str(read_heading(node).items[1]).lower()
+
+
 def list_dummy_names(node: Base) -> tuple[str, ...]:
     """
     List the lower-case names of the dummy arguments of a procedure.

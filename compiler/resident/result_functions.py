@@ -46,8 +46,14 @@ from typing import NamedTuple
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.kinds import INTRINSIC_KINDS
-from compiler.frontend.syntax import find_part, kind_of
-from compiler.frontend.uses import IEEE_MODULES
+from compiler.frontend.syntax import (
+    find_part,
+    kind_of,
+    list_children,
+    read_assignment_target,
+    read_reference_name,
+)
+from compiler.frontend.uses import IEEE_MODULES, read_use_statement
 from compiler.resident.names import (
     Import,
     Modules,
@@ -63,6 +69,7 @@ from compiler.resident.procedures import (
     list_written_in,
     read_declarations,
     read_heading,
+    read_routine_name,
 )
 
 # The statements a function that only computes its result may hold.
@@ -266,8 +273,9 @@ class ResultFunctions:
             if (variable is not None and variable not in assignable) or (
                 kind_of(item) == "Assignment_Stmt"
                 and (
-                    list_names_in(item.items[0])[0] not in assignable
-                    or _reaches_out(item.items[0], names)
+                    list_names_in(read_assignment_target(item))[0]
+                    not in assignable
+                    or _reaches_out(read_assignment_target(item), names)
                 )
             ):
                 return False
@@ -309,16 +317,16 @@ class ResultFunctions:
                 "Structure_Constructor",
                 "Call_Stmt",
             }:
-                calls.append((str(item.items[0]).lower(), item))
+                calls.append((read_reference_name(item), item))
             elif kind == "Intrinsic_Function_Reference":
-                name = str(item.items[0]).lower()
+                name = read_reference_name(item)
                 if self._find(name, caller) is not None:
                     calls.append((name, item))
             elif kind == "Part_Ref" and (
                 kind_of(item.parent) != "Data_Ref"
-                or item.parent.items[0] is item
+                or list_children(item.parent)[0] is item
             ):
-                name = str(item.items[0]).lower()
+                name = read_reference_name(item)
                 located = names.locate(name)
                 if located is None or located[1].bounds is None:
                     calls.append((name, item))
@@ -364,7 +372,7 @@ class ResultFunctions:
         written = [
             item
             for item in list_written_in(node)
-            if str(read_heading(item).items[1]).lower() == name
+            if read_routine_name(item) == name
         ]
         if written:
             return _Held(
@@ -458,10 +466,11 @@ class ResultFunctions:
         for item in walk(specification) if specification is not None else ():
             kind = kind_of(item)
             if kind == "Use_Stmt":
-                only = "ONLY" in str(item.items[3] or "").upper()
+                statement = read_use_statement(item)
+                only = statement.only
                 if (accessible and only and _REDEFINING.search(str(item))) or (
                     self._module_redefines(
-                        str(item.items[2]).lower(), accessible and not only
+                        statement.module, accessible and not only
                     )
                 ):
                     return True

@@ -20,20 +20,30 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_part,
     kind_of,
+    list_access_names,
+    list_attributes,
     list_children,
+    list_common_objects,
+    list_declared_names,
     parse_fortran,
+    read_access_spec,
+    read_generic_name,
+    read_module_name,
+    read_reference_name,
     require_part,
 )
 from compiler.resident.editing import find_top_level_parts
 from compiler.resident.procedures import (
     Declaration,
     Procedure,
+    TypeDeclaration,
     list_dummy_names,
     list_written_in,
     normalize,
     read_declarations,
     read_entity_name,
     read_heading,
+    read_routine_name,
 )
 
 # Intrinsic functions whose result for arrays is the function of each element.
@@ -164,43 +174,41 @@ class Access(NamedTuple):
 
 def read_access(node: Base) -> Access:
     """
-    Read what a module's PUBLIC and PRIVATE statements say, and the PUBLIC and
-    PRIVATE attributes of what it declares.
+    Read what a module lets the scopes that use it see.
+
+    Its PUBLIC and PRIVATE statements say so, and so do the PUBLIC and PRIVATE
+    attributes of its declarations.
     """
     public = True
     named: dict[str, bool] = {}
     for statement in list_children(find_part(node, "Specification_Part")):
         kind = kind_of(statement)
         if kind == "Access_Stmt":
-            says = str(statement.items[0]).upper() == "PUBLIC"
-            if statement.items[1] is None:
+            says = read_access_spec(statement) == "public"
+            listed = list_access_names(statement)
+            if listed is None:
                 public = says
             else:
-                named |= {
-                    str(item).lower(): says
-                    for item in walk(statement.items[1])
-                    if kind_of(item) == "Name"
-                }
+                named |= dict.fromkeys(listed, says)
             continue
 
         if kind == "Type_Declaration_Stmt":
-            attributes = statement.items[1]
-            declared = [
-                read_entity_name(item) for item in statement.items[2].items
-            ]
-        elif kind == "Procedure_Declaration_Stmt":
-            attributes = statement.items[1]
-            declared = _read_procedures_declared(statement)
-        elif kind == "Derived_Type_Def":
-            heading = require_part(statement, "Derived_Type_Stmt")
-            attributes = heading.items[0]
-            declared = [str(heading.items[1]).lower()]
+            declaration = TypeDeclaration.read(statement)
+            attributes = declaration.attributes
+            declared = [read_entity_name(item) for item in declaration.entities]
+        elif kind in {"Procedure_Declaration_Stmt", "Derived_Type_Def"}:
+            heading = (
+                statement
+                if kind == "Procedure_Declaration_Stmt"
+                else require_part(statement, "Derived_Type_Stmt")
+            )
+            attributes = list_attributes(heading)
+            declared = list_declared_names(heading)
         else:
             continue
-        for item in list_children(attributes):
-            if kind_of(item) == "Access_Spec":
-                says = str(item).upper() == "PUBLIC"
-                named |= dict.fromkeys(declared, says)
+        for attribute in attributes:
+            if attribute.upper() in {"PUBLIC", "PRIVATE"}:
+                named |= dict.fromkeys(declared, attribute.upper() == "PUBLIC")
     return Access(public, named)
 
 
@@ -230,10 +238,9 @@ def _collect_shaped_elsewhere(node: Base) -> set[str]:
         if kind not in ELSEWHERE:
             continue
 
-        # A COMMON statement holds each block as a pair of its name and its
-        # objects, in a list that ``walk`` does not enter.
+        # ``walk`` does not enter the blocks of a COMMON statement.
         parts = (
-            [objects for _block, objects in statement.items[0]]
+            list_common_objects(statement)
             if kind == "Common_Stmt"
             else [statement]
         )
@@ -341,8 +348,7 @@ class Modules:
             for item in parse_fortran(text).content:
                 if (
                     kind_of(item) == "Module"
-                    and str(require_part(item, "Module_Stmt").items[1]).lower()
-                    == module
+                    and read_module_name(item) == module
                 ):
                     return item
         return None
@@ -483,32 +489,16 @@ def _collect_procedures_named(node: Base) -> set[str]:
     for statement in list_children(find_part(node, "Specification_Part")):
         kind = kind_of(statement)
         if kind == "Interface_Block":
-            # An operator's interface names no procedure.
-            generic = require_part(statement, "Interface_Stmt").items[0]
-            if kind_of(generic) == "Name":
-                found.add(str(generic).lower())
-            # A comment may come before the heading of a body.
+            generic = read_generic_name(statement)
+            found |= {generic} if generic is not None else set()
             found |= {
-                str(read_heading(body).items[1]).lower()
+                read_routine_name(body)
                 for body in statement.content
                 if kind_of(body) in {"Subroutine_Body", "Function_Body"}
             }
-        elif kind == "Procedure_Declaration_Stmt":
-            found |= set(_read_procedures_declared(statement))
-        elif kind == "External_Stmt":
-            found |= {str(item).lower() for item in statement.items[1].items}
+        elif kind in {"Procedure_Declaration_Stmt", "External_Stmt"}:
+            found |= set(list_declared_names(statement))
     return found
-
-
-def _read_procedures_declared(statement: Base) -> list[str]:
-    """
-    Read the lower-case names that a PROCEDURE statement declares: ``hook``
-    for ``procedure(shape), pointer :: hook => null()``.
-    """
-    return [
-        str(item if kind_of(item) == "Name" else item.items[0]).lower()
-        for item in statement.items[2].items
-    ]
 
 
 def _read_scope(node: Base) -> _Scope:
@@ -523,8 +513,7 @@ def _read_scope(node: Base) -> _Scope:
             **read_declarations(node),
             **dict.fromkeys(_collect_shaped_elsewhere(node)),
             **dict.fromkeys(
-                str(read_heading(item).items[1]).lower()
-                for item in list_written_in(node)
+                read_routine_name(item) for item in list_written_in(node)
             ),
             **dict.fromkeys(_collect_procedures_named(node)),
         },
@@ -558,11 +547,13 @@ def read_path(reference: Base) -> list[str] | None:
 
     Returns None where a part is neither a name nor one with subscripts.
     """
-    parts = reference.items
+    parts = list_children(reference)
     if any(kind_of(part) not in {"Name", "Part_Ref"} for part in parts):
         return None
     return [
-        str(part.items[0] if kind_of(part) == "Part_Ref" else part).lower()
+        read_reference_name(part)
+        if kind_of(part) == "Part_Ref"
+        else str(part).lower()
         for part in parts
     ]
 
