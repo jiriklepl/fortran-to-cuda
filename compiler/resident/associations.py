@@ -98,6 +98,7 @@ from compiler.resident.names import (
     Names,
     list_brought_from,
     read_imports,
+    read_path,
 )
 from compiler.resident.procedures import (
     LOOP,
@@ -605,7 +606,7 @@ def _may_call_function(
         if kind == "Data_Ref" or (
             kind == "Part_Ref" and kind_of(node.parent) != "Data_Ref"
         ):
-            path = _read_path(node)
+            path = read_path(node)
             if path is None or not all(
                 scopes.is_array(path[: place + 1], construct)
                 for place, part in enumerate(_list_parts(node))
@@ -656,7 +657,7 @@ class _Scopes:
         if kind_of(found.scope) == "Associate_Construct":
             # The components of an associate name are those of what it stands
             # for.
-            selected = _read_path(
+            selected = read_path(
                 {
                     str(name).lower(): selector
                     for name, selector in _list_associations(found.scope)
@@ -946,19 +947,6 @@ def _list_parts(designator: Base) -> tuple[Base, ...]:
         if kind_of(designator) == "Data_Ref"
         else (designator,)
     )
-
-
-def _read_path(designator: Base) -> list[str] | None:
-    """
-    Read the names that a designator selects by, in lower case.
-
-    They are ``["points", "x"]`` for ``points(j)%x(2)`` and ``["b"]`` for
-    ``b(:, j)``. Returns None for an expression, such as ``a + 1``.
-    """
-    parts = _list_parts(designator)
-    if not all(kind_of(part) in {"Name", "Part_Ref"} for part in parts):
-        return None
-    return [_read_base(part) for part in parts]
 
 
 def _read_base(designator: Base) -> str:
