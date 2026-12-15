@@ -124,7 +124,8 @@ class ElementVersionRecord(TypedDict):
     callee: str
     line: int
 
-    # The array whose element each dummy argument takes: ``{"p": "points"}``.
+    # The array whose element each dummy argument takes, by the name the call
+    # gives it: ``{"p": "points"}``.
     handed: dict[str, str]
 
     reason: NotRequired[str]

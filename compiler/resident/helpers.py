@@ -72,15 +72,14 @@ procedure of the caller, of its hosts or of its module.
 well, where a name reaches the caller from the module that defines the
 procedure, through a USE statement of the caller, of its hosts or of its
 module, with a rename or without.
-A CALL statement that leaves out optional arguments of such a
-procedure calls its version too, and so does a call that hands it an element:
-the module declares the version PUBLIC and the caller names it in a USE
-statement of its own. A reference to such a
-function is followed, and keeps the arguments it has; a name that a module
-passes on from another, and a generic name, are not followed. A procedure
-that is selected itself gets no version for a caller of another source: its
-loop nests are entries under its own name, which is the one name that the
-edits of a description know it by.
+A CALL statement that leaves out optional arguments of such a procedure calls
+its version too, and so does a call that hands it an element: the module
+declares the version PUBLIC and the caller names it in a USE statement of its
+own. A reference to such a function is followed, and keeps the arguments it
+has; a name that a module passes on from another, and a generic name, are not
+followed. A procedure that is selected itself gets no version for a caller of
+another source: its loop nests are entries under its own name, which is the
+one name that the edits of a description know it by.
 """
 
 from __future__ import annotations
@@ -2672,7 +2671,7 @@ class _VersionElsewhere[Source: Hashable](NamedTuple):
 class _ElementsElsewhere[Source: Hashable](NamedTuple):
     """
     What the calls of one routine that hand elements to routines of other
-    sources change.
+    modules change.
     """
 
     # The edits of the routine's lines.
