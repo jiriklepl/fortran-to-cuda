@@ -18,6 +18,7 @@ from compiler.tests.resident_application_support import (
     UNITS,
     find_fortran_compiler,
     make_box_project,
+    read_entry_source,
     require_fortran,
 )
 
@@ -2844,7 +2845,7 @@ end module
     # given values where an iteration starts.
     # An iteration is one of both loops over the grid: set between them, the
     # values would make the inner loop wait for the point before.
-    entry = next((tmp_path / "prepared/extracted").glob("*.f90")).read_text()
+    entry = read_entry_source(result["entries"][0])
     order = [
         "DO j = 1, n",
         "DO i = 1, n",
