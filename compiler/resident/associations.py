@@ -676,7 +676,7 @@ class _Scopes:
             if kind_of(found.scope) != "Block_Construct"
             else None
         )
-        return located is not None and located[1].bounds is not None
+        return located is not None and located.declaration.bounds is not None
 
     def find_meaning(self, name: str, construct: Base) -> bool | None:
         """
