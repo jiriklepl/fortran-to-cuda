@@ -75,7 +75,10 @@ def test_an_inner_construct_is_written_out_with_the_names_of_the_outer_one():
 """)
     assert "          points(j)%x(m) = points(j)%x(m) + 1\n" in text
     assert "associate" not in text.split("integer :: j, m\n", 1)[1]
-    assert [record["names"] for record in records] == [["p"], ["c"]]
+    assert [(record["line"], record["names"]) for record in records] == [
+        (15, ["p"]),
+        (16, ["c"]),
+    ]
 
 
 def test_a_name_an_inner_construct_binds_again_stands_for_its_variable_there():

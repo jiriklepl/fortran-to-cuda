@@ -186,44 +186,43 @@ def expand_associations(
 
     records: list[AssociationRecord] = []
 
-    # The constructs that stay, each by its procedure and its first line.
+    # The constructs that stay, each by its procedure and its line in the text
+    # as given.
     kept: set[tuple[str, int]] = set()
 
     # Writing a construct out changes no declaration: the modules are read from
     # the text as given.
     modules = Modules(text, sources)
 
-    # How many lines the text has lost to the edits so far.
-    removed = 0
+    # The line of the text as given that each line of the text stands for.
+    given = list(range(1, len(text.splitlines()) + 1))
     while True:
         lines = text.splitlines(keepends=True)
-        edit = None
+        written = None
         for scope in selected.select_from(parse_fortran(text)):
             for construct, reason in _walk_constructs(
                 scope.node, scope, modules, in_loops_only=True
             ):
-                first = read_line_span(construct)[0]
-                if (scope.qualified, first) in kept:
+                line = given[read_line_span(construct)[0] - 1]
+                if (scope.qualified, line) in kept:
                     continue
 
                 if reason is not None:
-                    kept.add((scope.qualified, first))
+                    kept.add((scope.qualified, line))
                     records.append(
                         {
                             "procedure": scope.qualified,
-                            "line": first + removed,
+                            "line": line,
                             "reason": reason,
                         }
                     )
                     continue
 
-                edit = Edit(
-                    *read_line_span(construct), _write_out(construct, lines)
-                )
+                written = construct
                 records.append(
                     {
                         "procedure": scope.qualified,
-                        "line": first + removed,
+                        "line": line,
                         "names": [
                             str(name).lower()
                             for name, _ in _list_associations(construct)
@@ -232,22 +231,24 @@ def expand_associations(
                 )
                 break
 
-            if edit is not None:
+            if written is not None:
                 break
 
-        if edit is None:
+        if written is None:
             return text, records
 
-        text = "".join(apply_edits(lines, [edit]))
+        first, last = read_line_span(written)
+        text = "".join(
+            apply_edits(lines, [Edit(first, last, _write_out(written, lines))])
+        )
 
-        # The records keep the lines of the text as given; the kept constructs
-        # those of the text as it is now.
-        dropped = (edit.last - edit.first + 1) - len(edit.lines)
-        kept = {
-            (procedure, line - dropped if line > edit.last else line)
-            for procedure, line in kept
-        }
-        removed += dropped
+        # The lines that are left of the construct are those of its body.
+        body_first, body_last = _read_body_span(written)
+        given = [
+            *given[: first - 1],
+            *given[body_first - 1 : body_last],
+            *given[last:],
+        ]
 
 
 def _walk_constructs(
