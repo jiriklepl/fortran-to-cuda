@@ -2730,8 +2730,6 @@ def _make_element_versions_elsewhere[Source: Hashable](
     ``texts`` gets the new text of that source.
     A selected routine gets no version: the edits of a description name it.
     Nor does a routine of another module of the same source.
-    A version made before is not called where the calling source has its name
-    for something else.
     """
     lines = texts[source].splitlines(keepends=True)
     defined: dict[str, _Definition[Source]] = {}
@@ -2772,17 +2770,6 @@ def _make_element_versions_elsewhere[Source: Hashable](
                 "the routine is selected, in another source: the edits of a "
                 "description name it there"
             )
-
-        # A version made before keeps its name: the calling routine must not
-        # mean something else by it.
-        made = versions[other].get(_make_element_version_key(callee, handed))
-        calling = "\n".join([texts[source], *result.used])
-        if (
-            made is not None
-            and compile_name_pattern(made).search(calling)
-            and f"use {module}, only: {made}" not in calling
-        ):
-            raise Unchanged(f"the calling source has a {made} of its own")
 
         # The routine as its source stands now: versions made in this round
         # may have moved its lines.
@@ -3022,21 +3009,6 @@ def prepare_helpers_across[Source: Hashable](
                         )
                     except (Unchanged, ValueError) as error:
                         keep(source, [{**record, "reason": str(error)}])
-                        continue
-
-                    if (
-                        compile_name_pattern(version).search(text)
-                        and f"use {module}, only: {version}" not in text
-                    ):
-                        keep(
-                            source,
-                            [
-                                {
-                                    **record,
-                                    "reason": f"the calling source has a {version} of its own",
-                                }
-                            ],
-                        )
                         continue
 
                     changed = _publish_version(
