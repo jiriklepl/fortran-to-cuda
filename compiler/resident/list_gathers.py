@@ -551,17 +551,8 @@ def _check_only_reads(
                 f"the nest calls a function through an operator: {item}"
             )
 
-        # A component that the sources do not declare is a function that a type
-        # binds.
-        if kind == "Data_Ref" and names.locate_reference(item) is None:
-            raise Unchanged(
-                f"the nest names what the sources do not declare: {item}"
-            )
-
-        # An operator or an assignment may call a routine for an object of
-        # derived type, and the end of such a value its final routine.
-        if _names_derived_object(item, names):
-            raise Unchanged(f"the nest uses an object of derived type: {item}")
+        if _refers_to_object(item):
+            _check_object(item, reads, names)
 
         # The parser takes a function of the source that has the name of an
         # intrinsic one for that one.
@@ -575,15 +566,6 @@ def _check_only_reads(
             )
         ):
             _check_called(read_reference_name(item), scope, scopes)
-
-        # A list is named only to read a field of one of its elements.
-        path = read_path(item) if kind == "Data_Ref" else None
-        if (
-            path is not None
-            and any(read.lists.is_selected_by(path) for read in reads.values())
-            and normalize(item) not in reads
-        ):
-            raise Unchanged(f"the nest names a list in another way: {item}")
 
     for read in reads.values():
         type_spec = read.declaration.dtype
@@ -756,29 +738,56 @@ def _check_assigned(
                 )
 
 
-def _names_derived_object(item: Base, names: Names) -> bool:
+def _refers_to_object(item: Base) -> bool:
     """
-    Tell whether a node names an object of derived type as a whole, other than
-    for an inquiry about its bounds.
+    Tell whether a node refers to a variable, or to a component of one, as a
+    whole.
 
-    ``v`` in ``v + s`` does; ``points(i)`` in ``points(i)%n`` does not, nor
-    does ``points`` in ``size(points)``.
+    ``points(i)%n``, ``i`` and ``v`` do; ``points(i)`` and ``n`` in
+    ``points(i)%n`` do not.
     """
     kind = kind_of(item)
-    if kind == "Data_Ref":
-        located = names.locate_reference(item)
-    elif kind == "Part_Ref" and kind_of(item.parent) != "Data_Ref":
-        located = names.locate(read_reference_name(item))
-    elif kind == "Name" and kind_of(item.parent) not in _REFERENCES:
-        located = names.locate(str(item))
-    else:
-        return False
-
     return (
+        kind == "Data_Ref"
+        or (kind == "Part_Ref" and kind_of(item.parent) != "Data_Ref")
+        or (kind == "Name" and kind_of(item.parent) not in _REFERENCES)
+    )
+
+
+def _check_object(
+    reference: Base, reads: Mapping[str, _Read], names: Names
+) -> None:
+    """
+    Check that a nest reads what a reference to a variable or a component
+    selects, and names a list only to read a field of one of its elements.
+
+    Raises ``Unchanged`` where the nest may do more with it.
+    """
+    path = read_path(reference)
+    located = None if path is None else names.locate_component(path)
+
+    # A component that the sources do not declare is a function that a type
+    # binds.
+    if kind_of(reference) == "Data_Ref" and located is None:
+        raise Unchanged(
+            f"the nest names what the sources do not declare: {reference}"
+        )
+
+    # An operator or an assignment may call a routine for an object of derived
+    # type, and the end of such a value its final routine.
+    if (
         located is not None
         and _is_derived(located.declaration)
-        and not _is_inquired(item)
-    )
+        and not _is_inquired(reference)
+    ):
+        raise Unchanged(f"the nest uses an object of derived type: {reference}")
+
+    if (
+        path is not None
+        and any(read.lists.is_selected_by(path) for read in reads.values())
+        and normalize(reference) not in reads
+    ):
+        raise Unchanged(f"the nest names a list in another way: {reference}")
 
 
 def _is_inquired(item: Base) -> bool:
