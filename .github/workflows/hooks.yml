@@ -2,10 +2,8 @@
 # running the hooks themselves, on GitHub's side.
 #
 # The versions are pinned so that a run can be repeated: the runner image, Python,
-# pip, the actions (by commit) and the packages (pyproject.toml pins each). There
-# is no GPU and no nvcc on the runner, so the tests marked `cuda` skip; GCC 15,
-# which the tests take first where it is installed, is not on the image either,
-# and GCC 14 stands in for it.
+# pip, the actions (by commit) and the packages (pyproject.toml pins each).
+# There is no GPU and no nvcc on the runner, so the tests marked `cuda` skip.
 name: Hooks
 
 on:
