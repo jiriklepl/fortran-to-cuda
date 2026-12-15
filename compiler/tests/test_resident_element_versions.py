@@ -553,7 +553,7 @@ end function
     r = points * f(p%xi, p%yj, p%zk)
   end block
 """,
-            "a BLOCK of walls::weighted names points in its declarations",
+            "a BLOCK of walls::weighted names points in its specification part",
         ),
         # And so the dummy's.
         (
@@ -566,7 +566,7 @@ end function
     r = 2 * p(1)
   end block
 """,
-            "a BLOCK of walls::weighted names p in its declarations",
+            "a BLOCK of walls::weighted names p in its specification part",
         ),
         # The name of the routine goes on over lines.
         (
@@ -677,7 +677,7 @@ end program
     [
         (
             "use spare, only: points",
-            "a BLOCK of walls::weighted names points in its declarations",
+            "a BLOCK of walls::weighted names points in its specification part",
         ),
         ("use spare", "a BLOCK of walls::weighted uses a module without ONLY"),
     ],
@@ -718,6 +718,120 @@ end module
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
     )
     assert printed == [["1.0", "2.0", "3.0"]] * 2
+
+
+# A routine of another module with the name of the points' routine.
+NEGATED = """\
+module negated
+use spare, only: point
+implicit none
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = -p%dist * f(p%xi, p%yj, p%zk)
+end function
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    ("around", "reason", "expected"),
+    [
+        (
+            """\
+  associate (points => spare_points)
+    do i = 1, 3
+      w(i) = weighted(points(i), u)
+    end do
+  end associate""",
+            "an ASSOCIATE around the call rebinds points",
+            ["1000.0", "2000.0", "3000.0"],
+        ),
+        (
+            """\
+  associate (spare_points => points(3:1:-1))
+    do i = 1, 3
+      w(i) = weighted(spare_points(i), u)
+    end do
+  end associate""",
+            "an ASSOCIATE around the call rebinds spare_points",
+            ["3.0", "2.0", "1.0"],
+        ),
+        (
+            """\
+  block
+    use spare, only: points
+    do i = 1, 3
+      w(i) = weighted(points(i), u)
+    end do
+  end block""",
+            "a BLOCK around the call names points in its specification part",
+            ["1000.0", "2000.0", "3000.0"],
+        ),
+        (
+            """\
+  block
+    type(point) :: points(3)
+    points = spare_points
+    do i = 1, 3
+      w(i) = weighted(points(i), u)
+    end do
+  end block""",
+            "a BLOCK around the call names points in its specification part",
+            ["1000.0", "2000.0", "3000.0"],
+        ),
+        (
+            """\
+  block
+    use negated, only: weighted
+    do i = 1, 3
+      w(i) = weighted(points(i), u)
+    end do
+  end block""",
+            "a BLOCK around the call names weighted in its specification part",
+            ["-1.0", "-2.0", "-3.0"],
+        ),
+    ],
+)
+def test_a_call_in_a_construct_that_may_rebind_its_names_stays(
+    tmp_path, around, reason, expected
+):
+    # The construct gives the name of the points, or of their routine, to
+    # another array or routine where the call stands.
+    walls = f"""\
+module walls
+use spare, only: point, spare_points => points
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function
+
+subroutine sample()
+  integer :: i
+{around}
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "negated": NEGATED, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert [
+        record.get("reason")
+        for _source, record in records
+        if "handed" in record
+    ] == [reason]
+
+    printed = _print_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [expected] * 2
 
 
 # A caller of the points' routine that has a routine of the same name.

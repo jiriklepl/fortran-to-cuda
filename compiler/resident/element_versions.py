@@ -46,8 +46,13 @@ the one the call names:
   any name;
 - no statement of the routine may rebind the array's name or the dummy's: an
   association such as ``associate (points => f)``, a pointer assignment, a
-  construct named so, or a BLOCK that names it in its declarations or uses a
-  module without ONLY.
+  construct named so, or a BLOCK that names it in its specification part or
+  uses a module without ONLY;
+- around the call, the array's name and the routine's mean what they mean in
+  the routine that holds it: the constructs there are DO, IF, SELECT CASE,
+  WHERE, FORALL and CRITICAL constructs, an ASSOCIATE that associates neither
+  name, and a BLOCK that names neither in its specification part and uses
+  modules with ONLY.
 
 A statement whose calls of one routine hand it different elements keeps
 those calls as they are.
@@ -61,6 +66,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from typing import NamedTuple, NotRequired, TypedDict
 
+from fparser.two.Fortran2003 import Association, Name
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
@@ -69,6 +75,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     read_reference_name,
+    require_part,
     walk_ancestors,
 )
 from compiler.resident.editing import (
@@ -122,6 +129,22 @@ _ELEMENT = re.compile(r"\s*(\w+)\s*\(")
 # What follows a name that a statement rebinds: ``=>`` of an association or of a
 # pointer assignment, or the ``:`` of a construct named so, ``points: do``.
 _REBINDING = r"\s*(?:=>|:(?!:))"
+
+# The constructs that give no name another meaning.
+# The index of a FORALL or of a DO CONCURRENT is an integer, never an array.
+_PLAIN_CONSTRUCTS = frozenset(
+    {
+        "Block_Label_Do_Construct",
+        "Block_Nonlabel_Do_Construct",
+        "Action_Term_Do_Construct",
+        "Outer_Shared_Do_Construct",
+        "If_Construct",
+        "Case_Construct",
+        "Where_Construct",
+        "Forall_Construct",
+        "Critical_Construct",
+    }
+)
 
 
 class HandedElement(NamedTuple):
@@ -265,6 +288,20 @@ def _list_handing(
         if not handed:
             continue
 
+        # The names the call gives must mean there what they mean to the
+        # routine that holds it.
+        around = _find_reason_around(
+            statement, [written.lower(), *(item.given for item in handed)]
+        )
+        if around is not None:
+            records.append(
+                {
+                    **_make_record(scope, callee, first, handed),
+                    "reason": around,
+                }
+            )
+            continue
+
         calls = found.setdefault(
             id(statement), _HandingStatement(statement, {})
         ).calls
@@ -284,6 +321,76 @@ def _list_handing(
             # one calls the version in the next round.
             calls[written.lower()] = before._replace(count=before.count + 1)
     return list(found.values())
+
+
+def _find_reason_around(statement: Base, names: Sequence[str]) -> str | None:
+    """
+    Find why the constructs around a statement may give one of ``names``
+    another meaning than the routine that holds the statement gives it.
+
+    An ASSOCIATE that associates one of them may, a BLOCK may (see
+    ``_find_reason_in_block``), and so may any construct but those of
+    ``_PLAIN_CONSTRUCTS``.
+    ``names`` are in lower case.
+    Returns None where none may.
+    """
+    for construct in walk_ancestors(statement):
+        kind = kind_of(construct)
+        if kind == "Execution_Part":
+            return None
+
+        if kind == "Associate_Construct":
+            associated = _list_associate_names(construct)
+            rebound = next((name for name in names if name in associated), None)
+            if rebound is not None:
+                return f"an ASSOCIATE around the call rebinds {rebound}"
+        elif kind == "Block_Construct":
+            reason = _find_reason_in_block(construct, names, "around the call")
+            if reason is not None:
+                return reason
+        elif kind not in _PLAIN_CONSTRUCTS:
+            return "a construct around the call may rebind its names"
+    return None
+
+
+def _list_associate_names(construct: Base) -> set[str]:
+    """
+    List the lower-case names that an ASSOCIATE construct associates.
+
+    ``{"q"}`` for ``associate (q => points(i))``.
+    """
+    names: set[str] = set()
+    opening = require_part(construct, "Associate_Stmt")
+    for association in walk(opening, Association):
+        name, _arrow, _selector = association.items
+        names.add(str(name).lower())
+    return names
+
+
+def _find_reason_in_block(
+    block: Base, names: Iterable[str], place: str
+) -> str | None:
+    """
+    Find why a BLOCK may give one of ``names`` another meaning.
+
+    It may where its specification part names one of them, or uses a module
+    without ONLY, which may bring any name.
+    ``place`` says where the BLOCK stands: ``of walls::weighted``, or ``around
+    the call``.
+    Returns None where it gives none of them another meaning.
+    """
+    part = find_part(block, "Specification_Part")
+    named = (
+        {str(item).lower() for item in walk(part, Name)}
+        if part is not None
+        else set()
+    )
+    found = next((name for name in names if name in named), None)
+    if found is not None:
+        return f"a BLOCK {place} names {found} in its specification part"
+    if any(not item.only for item in read_imports(block)):
+        return f"a BLOCK {place} uses a module without ONLY"
+    return None
 
 
 def _is_inside_call_of(call: Base, written: str, statement: Base) -> bool:
@@ -563,7 +670,7 @@ def write_element_version(
         if rebound is not None:
             raise Unchanged(f"{callee.qualified} rebinds {rebound}")
 
-        _check_blocks(callee, execution, lines, names)
+        _check_blocks(callee, execution, names)
 
         rest = [
             *lines[covered : start - 1],
@@ -598,46 +705,20 @@ def _find_rebound_name(body: Sequence[str], names: Iterable[str]) -> str | None:
 
 
 def _check_blocks(
-    callee: Procedure,
-    execution: Base,
-    lines: Sequence[str],
-    names: Sequence[str],
+    callee: Procedure, execution: Base, names: Sequence[str]
 ) -> None:
     """
     Check that no BLOCK in the statements of ``callee`` may rebind ``names``.
 
-    ``lines`` are the lines of the routine's source.
-    Raises ``Unchanged`` where a BLOCK names one in its declarations, or uses
-    a module without ONLY, which may bring any name.
+    Raises ``Unchanged`` where one may (see ``_find_reason_in_block``).
     """
     for block in walk(execution):
         if kind_of(block) != "Block_Construct":
             continue
 
-        part = find_part(block, "Specification_Part")
-        span = find_line_span(part) if part is not None else None
-        if span is None:
-            continue
-
-        first, last = span
-        declarations = _read_plain_code(Code(lines[first - 1 : last]))
-        named = next(
-            (
-                name
-                for name in names
-                if compile_name_pattern(name).search(declarations)
-            ),
-            None,
-        )
-        if named is not None:
-            raise Unchanged(
-                f"a BLOCK of {callee.qualified} names {named} in its "
-                "declarations"
-            )
-        if any(not item.only for item in read_imports(block)):
-            raise Unchanged(
-                f"a BLOCK of {callee.qualified} uses a module without ONLY"
-            )
+        reason = _find_reason_in_block(block, names, f"of {callee.qualified}")
+        if reason is not None:
+            raise Unchanged(reason)
 
 
 def _read_plain_code(code: Code) -> str:
