@@ -26,8 +26,8 @@ from compiler.tests.test_resident_index_reads import (
 
 pytestmark = pytest.mark.cuda
 
-# Each point writes an even cell from its odd neighbours; then one point reads
-# the cell that another writes.
+# Each point writes an even cell from itself and the odd cell on its right.
+# Then one point reads the cell that another writes.
 MAIN = """program filling
 use walls
 implicit none
@@ -35,7 +35,7 @@ integer :: i
 allocate(points(8), v(20))
 v = [(0.5d0 * i, i = 1, 20)]
 do i = 1, 8
-  points(i) = point(2 * i, 2 * i - 1, 2 * i + 1)
+  points(i) = point(2 * i, 2 * i, 2 * i + 1)
 end do
 !$fort enter
 call fill()
@@ -196,8 +196,8 @@ def test_reads_beside_index_writes_are_the_native_ones(tmp_path):
     assert device.output == native.output
     assert len(device.output.splitlines()) == 2
 
-    # The first call runs on the device; the second, whose point 3 reads the
-    # cell that point 2 writes, on the host.
+    # The first call, whose points read the cells they write, runs on the device.
+    # The second, whose point 3 reads the cell that point 2 writes, on the host.
     launches = list_launches(device.trace)
     assert len(launches) == 1, "\n".join(device.trace[-40:])
 
