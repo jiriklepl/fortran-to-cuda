@@ -3,9 +3,22 @@ What a name means in a routine: what the innermost scope that declares it,
 writes a routine of that name or brings it by a USE statement says.
 """
 
+from collections.abc import Sequence
+
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.names import Modules, Names
 from compiler.resident.procedures import list_procedures
+
+
+def _read_names(text: str, qualified: str, sources: Sequence[str]) -> Names:
+    """Read what the names of the routine ``qualified`` of ``text`` mean."""
+    scope = next(
+        routine
+        for routine in list_procedures(parse_fortran(text))
+        if routine.qualified == qualified
+    )
+    return Names(scope, Modules(text, sources))
+
 
 # A module of a function and of an array that another name may reach.
 COUNTERS = """module counters
@@ -38,12 +51,7 @@ end module
 
 
 def test_a_name_means_what_the_innermost_scope_that_holds_it_says():
-    scope = next(
-        routine
-        for routine in list_procedures(parse_fortran(HOST))
-        if routine.qualified == "host::s"
-    )
-    names = Names(scope, Modules(HOST, [COUNTERS]))
+    names = _read_names(HOST, "host::s", [COUNTERS])
 
     # The routine's USE statements bring the function tick and the array
     # weights of counters, which hide the host's arrays of those names.
@@ -138,12 +146,7 @@ end module
 
 
 def test_a_name_that_a_scope_holds_as_no_variable_hides_the_hosts():
-    scope = next(
-        routine
-        for routine in list_procedures(parse_fortran(USES))
-        if routine.qualified == "host::s"
-    )
-    names = Names(scope, Modules(USES, [OFFERS]))
+    names = _read_names(USES, "host::s", [OFFERS])
 
     # A function, a generic interface, an interface body and a derived type
     # hide the host's arrays of their names.
@@ -202,12 +205,7 @@ end module
 
 
 def test_a_component_is_of_the_type_that_the_module_of_its_object_sees():
-    scope = next(
-        routine
-        for routine in list_procedures(parse_fortran(USER))
-        if routine.qualified == "user::s"
-    )
-    names = Names(scope, Modules(USER, [TYPED]))
+    names = _read_names(USER, "user::s", [TYPED])
 
     # Neither type is a name of the routine.
     assert names.locate("inner") is None
@@ -234,12 +232,7 @@ end module
 
 
 def test_a_variable_in_a_common_block_is_one_its_declaration_does_not_tell():
-    scope = next(
-        routine
-        for routine in list_procedures(parse_fortran(SHARED))
-        if routine.qualified == "host::s"
-    )
-    names = Names(scope, Modules(SHARED, []))
+    names = _read_names(SHARED, "host::s", [])
 
     # Another routine may name the storage of t and u through the block.
     assert names.locate("t") is None
