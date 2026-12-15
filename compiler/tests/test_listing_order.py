@@ -73,6 +73,20 @@ def _takes_the_first_listed(node: ast.expr) -> bool:
     )
 
 
+def find_lines_taking_the_first_listed(source: str) -> list[int]:
+    """
+    Find the lines on which a module takes the first file that a directory
+    lists.
+
+    For `first = next(path.glob("*.f90"))` on line 3 of the module, `[3]`.
+    """
+    return sorted(
+        node.lineno
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.expr) and _takes_the_first_listed(node)
+    )
+
+
 def test_no_test_takes_the_first_file_that_a_directory_lists():
     # Which file a directory lists first is up to its file system, so it
     # differs from one host to another.
@@ -83,11 +97,10 @@ def test_no_test_takes_the_first_file_that_a_directory_lists():
     # Read the file that a report names, unpack the only match with
     # `(path,) = directory.glob(...)`, or sort the listing.
     found = [
-        f"{path.relative_to(ROOT)}:{node.lineno}"
+        f"{path.relative_to(ROOT)}:{line}"
         for directory in ("compiler/tests", "containers/tests")
         for path in sorted((ROOT / directory).rglob("*.py"))
-        for node in ast.walk(ast.parse(path.read_text()))
-        if isinstance(node, ast.expr) and _takes_the_first_listed(node)
+        for line in find_lines_taking_the_first_listed(path.read_text())
     ]
 
     # The message names every place, where pytest would shorten a long list.
