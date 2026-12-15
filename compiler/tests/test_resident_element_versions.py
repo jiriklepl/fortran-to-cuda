@@ -1138,23 +1138,32 @@ end module
 """
 
 
-def test_host_code_names_an_element_field_of_another_module_through_its_array(
+def test_a_function_of_a_nest_calls_a_version_of_a_routine_of_another_source(
     tmp_path,
 ):
-    prepared, _records = _prepare(
+    prepared, records = _prepare(
         tmp_path,
         {"gases.f90": GASES, "forces.f90": FORCES},
         "forces::buoyancy",
         "forces::buoyancy::apply",
     )
+    assert records == [
+        {
+            "caller": "forces::buoyancy::theta",
+            "callee": "gases::fraction",
+            "handed": {"sc": "species"},
+            "version": "fraction_fort_1",
+        }
+    ]
     assert prepared["selection"]["entries"] == 1
 
-    # The loop runs on the host where the entry does not: before it, the
-    # field of the gases comes back, named through the array.
+    # The function names the version in a USE statement of its own.
     text = (tmp_path / "prepared/sources/forces.f90").read_text()
-    host = text[text.index("      else\n") :]
-    assert "use gases, only: fort_gases_species => species\n" in host
-    assert "resident%held(fort_gases_species%eps)" in host
+    assert "    use gases, only: fraction_fort_1\n" in text
+    assert (
+        "      theta = theta + species(n)%eps * fraction_fort_1(n, scalar(i))\n"
+        in text
+    )
 
 
 def test_an_array_whose_bound_holds_a_comma_is_of_rank_one(tmp_path):
