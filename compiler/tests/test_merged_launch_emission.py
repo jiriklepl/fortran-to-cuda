@@ -200,6 +200,37 @@ def test_regions_that_write_sections_of_one_array_not_known_to_meet_share_a_laun
     assert emitted.cuda.count("fort_scope_graph_enqueue_v1(") == 2
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        # The bound of the region's own loop.
+        dedent("""\
+            do i=1,x(1)
+            u(i)=2*u(i)
+            enddo"""),
+        # The bound of a loop that the region runs inside its iterations, which
+        # the entry evaluates first, where the source does.
+        dedent("""\
+            do j=1,x(1)
+            do i=1,n
+            u(i)=u(i)+j
+            enddo
+            enddo"""),
+    ],
+)
+def test_a_region_whose_bounds_read_an_array_runs_where_it_stands(body):
+    plan, emitted = emit(
+        body,
+        declarations=dedent("""\
+            real(8),intent(inout)::u(:),v(:),w(:)
+            integer,intent(in)::x(:)
+            integer::j"""),
+    )
+    assert len(plan.regions) == 1
+    assert emitted.report["graph_execution"]["groups"] == []
+    assert "fort_scope_graph_enqueue_v1(" not in emitted.cuda
+
+
 def test_a_dependent_region_splits_the_run_and_later_regions_regroup():
     body = dedent("""\
         do i=1,n
