@@ -197,16 +197,17 @@ class VersionRecord(TypedDict):
 
 class ElementVersionRecord(TypedDict):
     """
-    A call that hands elements of arrays of derived type: the array whose
-    element each dummy argument takes (``handed``), and the ``version`` that
-    takes their indices, which the call calls now, or the ``reason`` it stays
-    (see ``element_versions``).
+    A call that hands elements of arrays of derived type: the ``version`` it
+    calls now, or the ``reason`` it stays (see ``element_versions``).
     """
 
     caller: str
     callee: str
     line: int
+
+    # The array whose element each dummy argument takes: ``{"p": "points"}``.
     handed: dict[str, str]
+
     reason: NotRequired[str]
     version: NotRequired[str]
 
@@ -1544,13 +1545,13 @@ def _find_reached(
 
 class _Versioning:
     """
-    The versions of procedures for calls that leave out optional arguments or
+    The versions of routines for calls that leave out optional arguments or
     hand elements of arrays of derived type, and the edits that add them.
 
-    ``versions`` holds the name of each version made so far, by its
-    procedure and the dummies it is without, or, for a version that takes
-    indices of elements, by its procedure and ``dummy->array`` for each
-    element (see ``element_versions``).
+    ``versions`` holds the name of each version made so far, by its routine and
+    the dummies it is without, or, for a version that takes indices of
+    elements, by its routine and ``dummy->array`` for each element (see
+    ``element_versions``).
     """
 
     def __init__(
@@ -1614,7 +1615,7 @@ class _Versioning:
 
     def _find_free_name(self, callee: Procedure) -> str:
         """
-        Find a name for a new version: the procedure's name with a number,
+        Find a name for a new version: the routine's name with a number,
         ``flat_stress_fort_1`` for ``flat_stress``.
         """
         base = callee.qualified.rsplit("::", 1)[-1][:_BASE_LENGTH]
@@ -1633,7 +1634,7 @@ class _Versioning:
         name: str,
         copy: Sequence[str],
     ) -> None:
-        """Add the version ``name`` right after its procedure."""
+        """Add the version ``name`` right after its routine."""
         self.versions[key] = name
         self.edits.append(
             Edit.insert_after(read_line_span(callee.node)[1], ["\n", *copy])
@@ -1823,12 +1824,11 @@ _CALLING = frozenset(
 
 
 class _Handing(NamedTuple):
-    """
-    The calls of one routine in one statement that hand it elements: the name
-    the statement calls it by, the routine, and the elements.
-    """
+    """The calls of one routine in one statement that hand it elements."""
 
+    # The name the statement calls the routine by, as written.
     written: str
+
     callee: Procedure
     handed: list[HandedElement]
 
@@ -1852,10 +1852,10 @@ def _list_handing(
     List the statements of a routine whose calls hand elements of arrays of
     derived type to the routines that ``find`` finds by name, by their ``id``.
 
-    ``read_names`` reads the names of a routine. A call that hands an element to a
-    dummy that no version can take, and a statement whose calls of one
-    routine hand different elements, get a record with the reason in
-    ``records`` (see ``element_versions``).
+    ``read_names`` reads the names of a routine.
+    A call that hands an element to a dummy that no version can take, and a
+    statement whose calls of one routine hand different elements, get a record
+    with the reason in ``records`` (see ``element_versions``).
     """
     execution = find_part(scope.node, "Execution_Part")
     found: dict[int, _HandingStatement] = {}
@@ -1962,11 +1962,11 @@ def _make_element_versions(
     Make one round of versions for the calls that hand elements of arrays of
     derived type to routines of the text (see ``element_versions``).
 
-    The calls are those in the procedures that ``selected`` and ``also``
-    reach. ``versions`` holds the versions the text has already, and gets
-    the new ones; ``others`` are the other sources of the project, where the
-    modules that the routines use are found. Returns the new text and one
-    record per call.
+    The calls are those in the routines that ``selected`` and ``also`` reach.
+    ``versions`` holds the versions the text has already, and gets the new ones;
+    ``others`` are the other sources of the project, where the modules that the
+    routines use are found.
+    Returns the new text and one record per call.
     """
     lines = text.splitlines(keepends=True)
     scopes, reached = _find_reached(text, selected, also)
@@ -2627,24 +2627,27 @@ def prepare_helpers(
     others: Sequence[str] = (),
 ) -> tuple[str, list[HelperRecord]]:
     """
-    Rewrite what the selected procedures call so that their nests can take it
+    Rewrite what the selected routines call so that their nests can take it
     in.
 
-    ``procedures`` are the selected ``module::name`` patterns. ``also`` are
-    the qualified names of procedures of the text that are called from other
-    sources by what is selected there: they are rewritten like those the
-    selected procedures of the text call. ``versions`` holds the versions
-    the text has already, by procedure and absent dummies, and gets those
-    made here; ``others`` are the other sources of the project, where the
-    modules that the procedures use are found.
+    ``procedures`` are the selected ``module::name`` patterns.
+    ``also`` are the qualified names of routines of the text that are called
+    from other sources by what is selected there: they are rewritten like those
+    the selected routines of the text call.
+    ``versions`` holds the versions the text has already, by routine and absent
+    dummies, and gets those made here.
+    ``others`` are the other sources of the project, where the modules that the
+    routines use are found.
 
-    Returns the new text and one record per rewrite: optional versions
-    (``caller``, ``callee``, ``line``, ``absent`` and the ``version`` called
-    now), versions for elements (``handed`` in place of ``absent``, see
-    ``element_versions``), RETURN statements taken out (``procedure``,
-    ``returns``) and
-    counted loops (``procedure``, ``loop``), each with a ``reason`` instead
-    where the rewrite cannot be made.
+    Returns the new text and one record per rewrite, each with a ``reason``
+    instead where the rewrite cannot be made:
+
+    - optional versions: ``caller``, ``callee``, ``line``, ``absent`` and the
+      ``version`` called now;
+    - versions for elements: ``handed`` in place of ``absent`` (see
+      ``element_versions``);
+    - RETURN statements taken out: ``procedure`` and ``returns``;
+    - counted loops: ``procedure`` and ``loop``.
     """
     selected = Selected.make(procedures)
     if not also and not selected.may_hold(text):
@@ -2863,15 +2866,21 @@ class _Elsewhere[Source: Hashable]:
 class _ElementsElsewhere[Source: Hashable](NamedTuple):
     """
     What the calls of one routine that hand elements to routines of other
-    sources change: the edits of the routine's lines, the USE statements it
-    needs, the statements the edits cover, the versions made, each with its
-    source, and the records.
+    sources change.
     """
 
+    # The edits of the routine's lines.
     edits: list[Edit]
+
+    # The USE statements that the routine needs.
     used: list[str]
+
+    # The ``id`` of each statement that the edits cover.
     statements: set[int]
+
+    # The versions made, as ``module::version``, each with its source.
     made: list[tuple[Source, str]]
+
     records: list[ElementVersionRecord]
 
 
@@ -2889,8 +2898,8 @@ def _version_elsewhere[Source: Hashable](
     their indices (see ``element_versions``).
 
     A version stands right after its routine in the routine's source, which
-    declares it PUBLIC; ``texts`` gets the new text of that source. A routine
-    that is selected gets no version: the edits of a description name it.
+    declares it PUBLIC; ``texts`` gets the new text of that source.
+    A selected routine gets no version: the edits of a description name it.
     """
     lines = texts[source].splitlines(keepends=True)
     defined: dict[str, _Definition[Source]] = {}

@@ -461,9 +461,9 @@ class _ProcedureScan:
         """
         Build the record of an array that called host procedures reach.
 
-        The record gives the name the array has in this procedure. A component
-        of an object of a module, or a field of the elements of an array of
-        one, goes by the name the object or the array has here.
+        The record gives the name the array has in this procedure.
+        A component of an object of a module, or a field of the elements of an
+        array of one, goes by the name the object or the array has here.
         """
         entity = root.rsplit("::", 1)[-1]
         module = root.split("::", 1)[0]

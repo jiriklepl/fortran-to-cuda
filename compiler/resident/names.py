@@ -686,11 +686,11 @@ class Names:
     def find_holder(self, name: str) -> str | None:
         """
         Find the module that holds the variable ``name``: the module that the
-        procedure is written in, or one that its USE statements bring the
+        routine is written in, or one that its USE statements bring the
         variable from.
 
-        Returns None for a variable of the procedure or of a host procedure,
-        and where the sources do not say.
+        Returns None for a variable of the routine or of a host routine, and
+        where the sources do not say.
         """
         name = name.lower()
         found = self._find_in_scopes(name, lambda offer: offer.variables)

@@ -3,11 +3,11 @@ Versions of routines for calls that hand an element of an array of derived
 type.
 
 An **Entry** binds an array of derived type only as its element fields: the
-field ``dist`` of all the elements of ``points`` is one array. A **Helper**
-whose **Dummy argument** is an object of the type has nothing to stand for
-where the **Actual argument** is an element, ``points(i)``. Such a call gets a
-version of the routine that takes the element's index and names the element
-wherever the routine names the dummy:
+field ``dist`` of all the elements of ``points`` is one array.
+A **Helper** whose **Dummy argument** is an object of the type has nothing to
+stand for where the **Actual argument** is an element, ``points(i)``.
+Such a call gets a version of the routine that takes the element's index and
+names the element wherever the routine names the dummy:
 
     pure function weighted(p, f) result(r)
       type(point), intent(in) :: p
@@ -27,15 +27,20 @@ has the version
 
 and ``w(i) = weighted(points(i), u)`` becomes ``w(i) = weighted_fort_1(i, u)``.
 The fields that the version reads are then element fields, as in a nest that
-names ``points(i)%dist`` itself. A call in the version that hands the dummy on
-to another routine hands the element, which gets a version again.
+names ``points(i)%dist`` itself.
+A call in the version that hands the dummy on to another routine hands the
+element, which gets a version again.
 
-The version reads the element where the routine reads the dummy. That is what
-the routine does where it only reads the dummy, and where the array is the
-one the call names: the dummy is a scalar of the element's type, INTENT(IN),
-with no other attribute; the routine names it in its statements only, never as
-a keyword, and has no routines written inside it; and the array is a variable
-of a module that the routine sees by the name the caller gives it.
+The version reads the element where the routine reads the dummy.
+That is what the routine does where it only reads the dummy and the array is
+the one the call names:
+
+- the dummy is a scalar of the element's type, INTENT(IN), with no other
+  attribute;
+- the routine names it in its statements only, never as a keyword, and has no
+  routines written inside it;
+- the array is a variable of a module that the routine sees by the name the
+  caller gives it.
 """
 
 from __future__ import annotations
@@ -87,7 +92,9 @@ _ELEMENT = re.compile(r"(?is)\s*(\w+)\s*\((.*)\)\s*")
 
 
 class HandedElement(NamedTuple):
-    """An element that a call hands to a dummy argument: ``points(i)`` to ``p``."""
+    """
+    An element that a call hands to a dummy argument: ``points(i)`` to ``p``.
+    """
 
     # The dummy argument, in lower case.
     dummy: str
@@ -113,8 +120,9 @@ def list_handed_elements(
     arguments of ``callee``.
 
     ``caller`` and ``called`` are the names of the calling routine and of
-    ``callee``. Raises ``Unchanged`` where an element goes to a dummy that a
-    version cannot take its index for (see the module's description).
+    ``callee``.
+    Raises ``Unchanged`` where an element goes to a dummy that a version cannot
+    take its index for (see the module's description).
     """
     dummies = list_dummy_names(callee.node)
     actuals = _map_actuals(call, dummies)
@@ -160,12 +168,13 @@ def list_handed_elements(
 
 def _map_actuals(call: Base, dummies: Sequence[str]) -> dict[str, Base] | None:
     """
-    Map the dummy arguments that a call gives an actual argument to, to that
-    argument.
+    Map each dummy argument to the actual argument a call gives it, if any.
 
-    Returns None for an association that is not plain: an argument without a
-    keyword after one with a keyword, more arguments than dummies, or a
-    keyword that is no dummy.
+    ``{"a": x, "c": z}`` for ``call s(x, c=z)`` and the dummies ``a``, ``b``
+    and ``c``.
+    None for an association that is not plain: an argument without a keyword
+    after one with a keyword, more arguments than dummies, or a keyword that is
+    no dummy.
     """
     actuals: dict[str, Base] = {}
     keywords = False
@@ -217,9 +226,9 @@ def write_element_version(
     Write the text of a routine as its version ``name``, which takes the index
     of each element in ``handed`` in place of the element.
 
-    ``lines`` are the lines of the routine's source. Raises ``Unchanged`` where
-    the version would not read what the routine reads (see the module's
-    description).
+    ``lines`` are the lines of the routine's source.
+    Raises ``Unchanged`` where the version would not read what the routine reads
+    (see the module's description).
     """
     node = callee.node
     if find_part(node, "Internal_Subprogram_Part") is not None:
@@ -337,10 +346,11 @@ def write_calls_of_version(
     in place of the element.
 
     ``dummies`` are those of ``callee``, in order, and ``caller`` the names of
-    the routine that holds the statement. An index that is no default INTEGER
-    variable goes as ``int(...)``, the kind the version takes. Raises
-    ``Unchanged`` where a call does not stand on one line, or hands another
-    argument where an element goes.
+    the routine that holds the statement.
+    An index that is no default INTEGER variable goes as ``int(...)``, the kind
+    the version takes.
+    Raises ``Unchanged`` where a call does not stand on one line, or hands
+    another argument where an element goes.
     """
     arrays = {item.dummy: item.array for item in handed}
     called = compile_name_pattern(callee, r"\s*\(")
