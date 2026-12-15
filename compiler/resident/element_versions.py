@@ -251,7 +251,7 @@ def _version_handing(
     calls: Iterable[_Handing],
     lines: Sequence[str],
     caller: Procedure,
-    names: Names,
+    caller_names: Names,
     ensure: Callable[[Procedure, Sequence[HandedElement]], str],
     records: list[ElementVersionRecord],
 ) -> Edit | None:
@@ -259,7 +259,7 @@ def _version_handing(
     Write the lines of a statement with its calls that hand elements calling
     the versions that take their indices.
 
-    ``caller`` is the routine that holds the statement, and ``names`` its names.
+    ``caller`` is the routine that holds the statement, with its names.
     ``ensure`` finds or makes the version of a routine for its elements.
     Each call gets a record in ``records``.
     Returns None where the lines stay as they are.
@@ -281,7 +281,7 @@ def _version_handing(
             # The calls are written once before the version is made: a call
             # that cannot be written leaves no version behind.
             _write_calls_of_version(
-                changed, written, dummies, written, handed, names
+                changed, written, dummies, written, handed, caller_names
             )
             version = ensure(callee, handed)
         except Unchanged as error:
@@ -289,7 +289,7 @@ def _version_handing(
             continue
 
         changed = _write_calls_of_version(
-            changed, written, dummies, version, handed, names
+            changed, written, dummies, version, handed, caller_names
         )
         records.append({**record, "version": version})
     return (
@@ -309,14 +309,17 @@ class _ElementArray(NamedTuple):
 
 
 def _list_handed_elements(
-    call: Base, callee: Procedure, caller: Names, called: Names
+    call: Base,
+    callee: Procedure,
+    caller_names: Names,
+    callee_names: Names,
 ) -> list[HandedElement]:
     """
     List the elements of arrays of derived type that a call hands to dummy
     arguments of ``callee``.
 
-    ``caller`` and ``called`` are the names of the calling routine and of
-    ``callee``.
+    ``caller_names`` and ``callee_names`` are the names of the calling
+    routine and of ``callee``.
     Raises ``Unchanged`` where an element goes to a dummy that a version cannot
     take its index for (see the module's description).
     """
@@ -327,11 +330,11 @@ def _list_handed_elements(
 
     handed: list[HandedElement] = []
     for dummy, actual in actuals.items():
-        array = _read_element_array(actual, caller)
+        array = _read_element_array(actual, caller_names)
         if array is None:
             continue
 
-        declared = called.own.get(dummy)
+        declared = callee_names.own.get(dummy)
         if (
             declared is None
             or declared.bounds is not None
@@ -348,11 +351,11 @@ def _list_handed_elements(
                 "INTENT(IN), or has another attribute"
             )
 
-        variable = caller.find_module_variable(array.name)
+        variable = caller_names.find_module_variable(array.name)
         if variable is None:
             raise Unchanged(f"{array.name} is no variable of a module")
 
-        seen = called.find_name_of(variable)
+        seen = callee_names.find_name_of(variable)
         if seen is None:
             raise Unchanged(
                 f"{callee.qualified} does not see "
@@ -362,7 +365,9 @@ def _list_handed_elements(
     return handed
 
 
-def _read_element_array(actual: Base, caller: Names) -> _ElementArray | None:
+def _read_element_array(
+    actual: Base, caller_names: Names
+) -> _ElementArray | None:
     """
     Read the array of derived type that an actual argument is one element of.
 
@@ -377,7 +382,7 @@ def _read_element_array(actual: Base, caller: Names) -> _ElementArray | None:
         return None
 
     name = read_reference_name(actual)
-    declared = caller.find(name)
+    declared = caller_names.find(name)
     if (
         declared is None
         or not normalize(declared.dtype).startswith("type(")
@@ -407,7 +412,7 @@ def write_element_version(
         raise Unchanged(f"{callee.qualified} has routines written inside it")
 
     arrays = {item.dummy: item.array for item in handed}
-    dummies = compile_name_pattern(sorted(arrays))
+    dummies_pattern = compile_name_pattern(sorted(arrays))
     _routine_first, routine_last = read_line_span(node)
     header = read_heading(node)
     header_first, header_last = read_line_span(header)
@@ -447,7 +452,7 @@ def write_element_version(
         )
         if not indices:
             if any(
-                dummies.search(read_code(line))
+                dummies_pattern.search(read_code(line))
                 for line in lines[first - 1 : last]
             ):
                 raise Unchanged(
@@ -469,8 +474,8 @@ def write_element_version(
     if execution is not None:
         start, stop = read_line_span(execution)
         body = lines[start - 1 : stop]
-        keyword = compile_name_pattern(sorted(arrays), r"\s*=(?!=)")
-        if any(keyword.search(read_code(line)) for line in body):
+        keyword_pattern = compile_name_pattern(sorted(arrays), r"\s*=(?!=)")
+        if any(keyword_pattern.search(read_code(line)) for line in body):
             raise Unchanged(
                 f"{callee.qualified} names the dummy as a keyword, or assigns it"
             )
@@ -507,19 +512,20 @@ def write_element_version(
 
 def _write_calls_of_version(
     lines: Sequence[str],
-    callee: str,
+    written: str,
     dummies: Sequence[str],
     version: str,
     handed: Sequence[HandedElement],
-    caller: Names,
+    caller_names: Names,
 ) -> list[str]:
     """
-    Write the lines of a statement with each of its calls of ``callee``
+    Write the lines of a statement with each of its calls of a routine
     calling ``version``, and handing the index of each element of ``handed``
     in place of the element.
 
-    ``dummies`` are those of ``callee``, in order, and ``caller`` the names of
-    the routine that holds the statement.
+    ``written`` is the name the statement calls the routine by, ``dummies``
+    are those of the routine, in order, and ``caller_names`` the names of the
+    routine that holds the statement.
     An index that is no default INTEGER variable goes as ``int(...)``, the kind
     the version takes.
     Raises ``Unchanged`` where a call hands another argument where an element
@@ -532,7 +538,7 @@ def _write_calls_of_version(
     # a blank, a call reads the same on one line as over several.
     plain = code.masked.replace("&", " ")
     cursor = 0
-    for found in compile_name_pattern(callee, r"\s*\(").finditer(plain):
+    for found in compile_name_pattern(written, r"\s*\(").finditer(plain):
         if found.start() < cursor:
             continue
 
@@ -540,10 +546,10 @@ def _write_calls_of_version(
         closing = find_closing_parenthesis(plain, opening)
         if closing is None:
             raise Unchanged(
-                f"a call of {callee} is not closed in its statement"
+                f"a call of {written} is not closed in its statement"
             )
 
-        code.change(found.start(), found.start() + len(callee), version)
+        code.change(found.start(), found.start() + len(written), version)
         parts = find_top_level_parts(plain[opening + 1 : closing], ",")
         for position, (begin, end) in enumerate(parts):
             first, last = opening + 1 + begin, opening + 1 + end
@@ -573,13 +579,13 @@ def _write_calls_of_version(
                 or plain[subscript_end + 1 : last].strip()
             ):
                 raise Unchanged(
-                    f"a call of {callee} hands {dummy} another argument"
+                    f"a call of {written} hands {dummy} another argument"
                 )
 
             # The index as written, with the ends of lines in it.
             index = code.text[element.end() : subscript_end].strip(" \t")
             if not _is_default_integer(
-                plain[element.end() : subscript_end].strip(), caller
+                plain[element.end() : subscript_end].strip(), caller_names
             ):
                 index = f"int({index})"
 
@@ -594,9 +600,9 @@ def _write_calls_of_version(
     return code.write_lines()
 
 
-def _is_default_integer(index: str, caller: Names) -> bool:
+def _is_default_integer(index: str, caller_names: Names) -> bool:
     """Tell whether an index is a variable of the default INTEGER kind."""
     if not re.fullmatch(r"\w+", index):
         return False
-    declared = caller.find(index)
+    declared = caller_names.find(index)
     return declared is not None and normalize(declared.dtype) == "integer"
