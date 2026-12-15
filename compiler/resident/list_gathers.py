@@ -517,7 +517,7 @@ def _check_place(scope: Procedure, line: str) -> None:
     if is_declared_pure(scope.node):
         raise Unchanged(f"{scope.qualified} is PURE: it can keep no copies")
 
-    if scope.hosts and kind_of(scope.hosts[0]) != "Module":
+    if scope.is_internal():
         raise Unchanged(
             f"{scope.qualified} is written inside another routine: it can "
             "hold no routines that gather"

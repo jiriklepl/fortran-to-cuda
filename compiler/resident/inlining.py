@@ -833,11 +833,7 @@ def _keeps_nest_on_host(
     ``target`` is the procedure called and ``arguments`` are the actual
     arguments of the call.
     """
-    if (
-        not target.hosts
-        or kind_of(target.hosts[0]) == "Module"
-        or target.node is scope.node
-    ):
+    if not target.is_internal() or target.node is scope.node:
         return False
 
     loops = [

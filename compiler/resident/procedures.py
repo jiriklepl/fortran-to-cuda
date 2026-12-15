@@ -199,6 +199,13 @@ class Procedure:
     node: Base
     hosts: tuple[Base, ...] = ()
 
+    def is_internal(self) -> bool:
+        """
+        Tell whether the routine is written inside another routine or a main
+        program, after its CONTAINS.
+        """
+        return bool(self.hosts) and kind_of(self.hosts[0]) != "Module"
+
 
 def read_heading(node: Base) -> Base:
     """
