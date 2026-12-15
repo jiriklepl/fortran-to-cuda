@@ -10,7 +10,7 @@ from collections.abc import Collection, Mapping, Sequence
 from itertools import chain
 from typing import NamedTuple, TypedDict
 
-from fparser.two.Fortran2003 import Assignment_Stmt, Name, Part_Ref
+from fparser.two.Fortran2003 import Assignment_Stmt, Call_Stmt, Name, Part_Ref
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Routine, SourceEffects
@@ -29,7 +29,7 @@ from compiler.scopes.resident_syntax import (
     write_text_of,
 )
 from compiler.scopes.resident_uses import collect_structure_fields
-from compiler.scopes.segments import list_loop_body
+from compiler.scopes.segments import list_loop_body, read_loop_iterator
 
 
 class _Accesses(TypedDict):
@@ -95,8 +95,8 @@ def list_indirect_writes(
     An array that would need requirements of reads is refused where the check
     cannot answer for all of them: where a nest reads it through index values
     without writing it, which gives no requirement, or where the nests change a
-    value that the check reads before them, an index array or field, or a field
-    of a ``where``.
+    value that the check reads before them, an index array or field, a field of
+    a ``where``, or a scalar of the DO statements or the subscripts.
     ``written`` are the resources of the arrays and fields that the nests write.
     An array gets requirements only when every nest that writes it is checkable:
     each of its subscript tuples goes through index values, with no scalar the
@@ -120,6 +120,9 @@ def list_indirect_writes(
     # The arrays that a nest reads through index values without writing them.
     unchecked: set[str] = set()
 
+    # The arrays whose check reads a scalar that a nest sets.
+    stale: set[str] = set()
+
     for loop in loops:
         promised = read_promise(loop) is not None
         computed = {
@@ -128,6 +131,7 @@ def list_indirect_writes(
             if kind_of(statement.items[0]) == "Name"
         }
         forwarded = _find_forwarded_scalars(analysis, routine, loop, computed)
+        set_otherwise = _list_scalars_set_otherwise(loop)
 
         accesses: dict[str, _Accesses] = {}
         for reference in walk(loop, Part_Ref):
@@ -288,6 +292,22 @@ def list_indirect_writes(
                         )
                     ),
                 )
+                scalars = _list_integer_scalars(
+                    analysis, routine, read, enclosing
+                )
+
+                # The check reads the scalars as they were before the nest.
+                # The nest may set them only by the assignment of a forwarded
+                # scalar, which the check writes out in the subscripts but not
+                # in the DO statements.
+                bounds = _list_integer_scalars(
+                    analysis, routine, enclosing, enclosing
+                )
+                if {name.lower() for name in scalars} & set_otherwise or {
+                    name.lower() for name in bounds
+                } & computed:
+                    stale.add(root)
+
                 requirement: IndexRequirement = {
                     "resource": root,
                     "array": item["name"],
@@ -303,9 +323,7 @@ def list_indirect_writes(
                     ),
                     "values": [
                         name
-                        for name in _list_integer_scalars(
-                            analysis, routine, read, enclosing
-                        )
+                        for name in scalars
                         if name.lower() not in forwarded
                     ],
                     **({"where": reach} if reach else {}),
@@ -324,6 +342,7 @@ def list_indirect_writes(
         if any(requirement.get("read_only") for requirement in requirements)
         and (
             root in unchecked
+            or root in stale
             or any(
                 resource in written
                 for requirement in requirements
@@ -489,6 +508,29 @@ def _is_passed_to_call(reference: Base) -> bool:
         kind_of(argument) == "Actual_Arg_Spec_List"
         and kind_of(argument.parent) == "Call_Stmt"
     )
+
+
+def _list_scalars_set_otherwise(loop: Base) -> set[str]:
+    """
+    List the names, in lower case, that a nest may set other than by an
+    assignment: the variables of its DO loops, and the variables that its CALL
+    statements pass.
+
+    For ``call shift(k, idx(i) + 1)`` in ``do i = 1, n``, they are ``i`` and
+    ``k``.
+    """
+    found = {
+        read_loop_iterator(node)[0]
+        for node in walk(loop)
+        if kind_of(node) == DO_CONSTRUCT
+    }
+    for call in walk(loop, Call_Stmt):
+        for argument in list_children(call.items[1]):
+            if kind_of(argument) == "Actual_Arg_Spec":
+                argument = argument.items[1]
+            if kind_of(argument) == "Name":
+                found.add(str(argument).lower())
+    return found
 
 
 def _is_inside(node: Base, loop: Base) -> bool:

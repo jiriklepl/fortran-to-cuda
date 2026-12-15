@@ -340,7 +340,7 @@ pure subroutine shift(k)
   k = k + 3
 end subroutine
 subroutine fill()
-  integer :: i
+  integer :: i, j, k
   do i = 1, size(points)
 {body}  end do
 end subroutine
@@ -372,6 +372,17 @@ OTHER_CHANGES = {
     "the index field of the write": """\
     points(i)%xi = points(i)%left
     v(points(i)%xi) = v(points(i)%left) + 1.0d0
+""",
+    "a forwarded scalar by a CALL": """\
+    k = points(i)%left
+    call shift(k)
+    v(points(i)%xi) = v(k) + 1.0d0
+""",
+    "the variable of an inner loop": """\
+    do j = 1, 3
+      w(i) = j
+    end do
+    v(points(i)%xi) = v(points(i)%left + j) + 1.0d0
 """,
 }
 
@@ -418,3 +429,29 @@ def test_a_nest_that_changes_the_next_ones_index_values_is_an_entry_apart(
         ]
         for entry in package[0]["entries"]
     ] == [[], [(["points(i) % xi"], False), (["points(i) % left"], True)]]
+
+
+# Each point loops over cells from its own, as many as its flag says.
+INNER_BOUND = CHANGING.format(
+    body="""\
+    k = points(i)%flag + 1
+    do j = 1, k
+      v(points(i)%xi + j) = v(points(i)%left + j) + 1.0d0
+    end do
+"""
+)
+
+
+def test_a_bound_that_the_nest_sets_leaves_its_inner_loop_to_the_entry(
+    tmp_path,
+):
+    # A check before the nest would run the inner loop to the bound from before
+    # it: the inner loop is the entry, and its check reads the bound as the
+    # host set it.
+    prepare_source(tmp_path, INNER_BOUND, "walls::fill")
+    package = json.loads((tmp_path / "prepared/packages.json").read_text())
+    (entry,) = package[0]["entries"]
+    assert [
+        (requirement["loops"], requirement["values"])
+        for requirement in entry["region"]["injective"]
+    ] == [(["DO j = 1, k"], ["i", "k"])] * 2
