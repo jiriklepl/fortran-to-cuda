@@ -1327,7 +1327,7 @@ end module overloads
 
 def test_an_assignment_that_may_call_a_procedure_keeps_the_nest_whole():
     # The assignment of t, which both nests would hold, calls assign.
-    def using(listed: str) -> str:
+    def write_using(listed: str) -> str:
         return _edit(
             RESIDUAL,
             [
@@ -1343,11 +1343,13 @@ def test_an_assignment_that_may_call_a_procedure_keeps_the_nest_whole():
             ],
         )
 
-    assert not _is_split(using(""), [OVERLOADS])
-    assert not _is_split(using(", only: cell, assignment(=)"), [OVERLOADS])
+    assert not _is_split(write_using(""), [OVERLOADS])
+    assert not _is_split(
+        write_using(", only: cell, assignment(=)"), [OVERLOADS]
+    )
 
     # A type binds its assignment wherever its objects are.
-    assert not _is_split(using(", only: cell"), [BOUND])
+    assert not _is_split(write_using(", only: cell"), [BOUND])
 
     # A generic interface that the ONLY list does not name is not accessible:
     # the assignments of real numbers are intrinsic.
