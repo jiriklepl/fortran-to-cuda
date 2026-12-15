@@ -584,6 +584,16 @@ def _write_calls_of_version(
     that holds the statement.
     An index that is no default INTEGER variable goes as ``int(...)``, the kind
     the version takes.
+    For the version ``weighted_fort_1`` of ``weighted``,
+
+        w(i) = weighted(points(i), &
+                        u) + weighted(points(n + 1 - i), u)
+
+    becomes
+
+        w(i) = weighted_fort_1(i, &
+                        u) + weighted_fort_1(int(n + 1 - i), u)
+
     Raises ``Unchanged`` where a call hands another argument where an element
     goes, and where the text of the statement shows fewer calls than it makes:
     a name that goes on over lines, or a call inside another.
