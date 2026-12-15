@@ -98,6 +98,26 @@ def test_a_name_an_inner_construct_binds_again_stands_for_its_variable_there():
     )
 
 
+def test_an_inner_selector_that_names_the_outer_associate_name_reads_the_outer_one():
+    text, _records = write_out_associations("""    do j = 1, n
+      associate(p => points(j))
+        associate(p => p%x(m))
+          p = 2 * p
+        end associate
+      end associate
+    end do
+""")
+    assert (
+        text
+        == HEAD
+        + """    do j = 1, n
+          points(j)%x(m) = 2 * points(j)%x(m)
+    end do
+"""
+        + TAIL
+    )
+
+
 def test_a_keyword_and_a_string_are_no_uses_of_a_name():
     text, _records = write_out_associations("""    do j = 1, n
       associate(p => a(j))
