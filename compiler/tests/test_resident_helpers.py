@@ -1449,6 +1449,121 @@ def test_a_name_that_more_than_one_module_may_bring_and_one_the_caller_declares_
     }
 
 
+# A flat law, and two sources that call it without its optional argument.
+# The first has a flat law of its own, which it calls so too.
+FLAT = """\
+module shapes
+implicit none
+contains
+subroutine flat(a, b)
+  real(8), intent(inout) :: a(:)
+  real(8), intent(in), optional :: b
+  integer :: i
+  do i = 1, size(a)
+    if (present(b)) then
+      a(i) = a(i) + b
+    else
+      a(i) = a(i) + 1
+    end if
+  end do
+end subroutine
+end module
+"""
+OWN_FLAT = """\
+module user1
+use shapes, only: sflat => flat
+implicit none
+real(8), allocatable :: v(:)
+contains
+subroutine flat(x, y)
+  real(8), intent(inout) :: x(:)
+  real(8), intent(in), optional :: y
+  integer :: i
+  do i = 1, size(x)
+    if (present(y)) then
+      x(i) = x(i) * y
+    else
+      x(i) = x(i) * 2
+    end if
+  end do
+end subroutine
+
+subroutine run1()
+  call flat(v)
+  call sflat(v)
+end subroutine
+end module
+"""
+FLAT_USER = """\
+module user2
+use shapes, only: flat
+implicit none
+real(8), allocatable :: q(:)
+contains
+subroutine run2()
+  call flat(q)
+end subroutine
+end module
+"""
+FLAT_MAIN = """\
+program main
+use user1, only: v, run1
+use user2, only: q, run2
+implicit none
+allocate(v(3), q(3))
+v = [1d0, 2d0, 3d0]
+q = [10d0, 20d0, 30d0]
+call run1()
+call run2()
+print '(6f8.1)', v, q
+end program
+"""
+
+
+def test_a_version_for_callers_in_other_sources_takes_a_name_that_no_source_has(
+    tmp_path,
+):
+    texts = {"shapes": FLAT, "user1": OWN_FLAT, "user2": FLAT_USER}
+    rewritten, records = prepare_helpers_across(
+        texts, ["user1::run1", "user2::run2"]
+    )
+
+    # The first source's own version has the first name.
+    assert sorted(
+        (record["caller"], record["callee"], record.get("version"))
+        for _source, record in records
+        if "caller" in record
+    ) == [
+        ("user1::run1", "shapes::flat", "flat_fort_2"),
+        ("user1::run1", "user1::flat", "flat_fort_1"),
+        ("user2::run2", "shapes::flat", "flat_fort_2"),
+    ]
+
+    fortran = require_fortran()
+    printed = []
+    for name, sources in (("before", texts), ("after", rewritten)):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "all.f90").write_text(
+            "".join((*sources.values(), FLAT_MAIN))
+        )
+        subprocess.run(
+            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
+        )
+        printed.append(
+            subprocess.run(
+                ["./run"],
+                cwd=directory,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )
+    assert [item.split() for item in printed] == [
+        ["3.0", "5.0", "7.0", "11.0", "21.0", "31.0"]
+    ] * 2
+
+
 # A SELECT CASE on a field of the point that a loop is at.
 COMPONENTS = """module m
 implicit none
