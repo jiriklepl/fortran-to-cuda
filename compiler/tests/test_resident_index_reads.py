@@ -446,15 +446,10 @@ INNER_BOUND = CHANGING.format(
 )
 
 
-def test_a_bound_that_the_nest_sets_leaves_its_inner_loop_to_the_entry(
-    tmp_path,
-):
+def test_a_bound_that_the_nest_sets_keeps_the_nest_on_the_host(tmp_path):
     # A check before the nest would run the inner loop to the bound from before
-    # it: the inner loop is the entry, and its check reads the bound as the
-    # host set it.
-    prepare_source(tmp_path, INNER_BOUND, "walls::fill")
-    (entry,) = read_entries(tmp_path)
-    assert [
-        (requirement["loops"], requirement["values"])
-        for requirement in entry["region"]["injective"]
-    ] == [(["DO j = 1, k"], ["i", "k"])] * 2
+    # it.
+    # The inner loop alone would be an entry whose check runs again at every
+    # point.
+    prepared = prepare_source(tmp_path, INNER_BOUND, "walls::fill")
+    assert prepared["selection"]["entries"] == 0

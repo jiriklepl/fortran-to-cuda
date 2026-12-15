@@ -25,6 +25,7 @@ from compiler.scopes.resident_records import IndexRequirement
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     collect_other_names,
+    read_counted_loop,
     read_do_statement,
     write_text_of,
 )
@@ -124,6 +125,15 @@ def list_indirect_writes(
 
     # The arrays whose check reads a scalar that a nest sets.
     stale: set[str] = set()
+
+    # The variables of the loops that the host runs around the nests: a check
+    # that reads one runs again at each of their iterations.
+    around = {
+        read_counted_loop(node)[0]
+        for loop in loops
+        for node in walk_ancestors(loop)
+        if kind_of(node) == DO_CONSTRUCT
+    }
 
     for loop in loops:
         promised = read_promise(loop) is not None
@@ -334,6 +344,11 @@ def list_indirect_writes(
                 resource in written
                 for requirement in requirements
                 for resource in requirement["index_resources"]
+            )
+            or any(
+                name.lower() in around
+                for requirement in requirements
+                for name in requirement["values"]
             )
         )
     }
