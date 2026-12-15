@@ -70,7 +70,10 @@ class _IndexedTuple(NamedTuple):
 
 
 def list_indirect_writes(
-    analysis: SourceEffects, routine: Routine, loops: Sequence[Base]
+    analysis: SourceEffects,
+    routine: Routine,
+    loops: Sequence[Base],
+    written: Collection[str],
 ) -> list[IndexRequirement]:
     """
     List what a caller must check before it runs nests that write arrays through
@@ -89,9 +92,12 @@ def list_indirect_writes(
     A tuple that a nest only reads the array through is a requirement too,
     marked ``read_only``: it may address no element that another iteration
     writes, as in ``v(points(i)%xi) = v(points(i)%left)``.
-    A nest that reads the array through index values without writing it gets
-    no requirement, so not all reads of the array are checked: an array that
-    would need requirements of reads is then refused.
+    An array that would need requirements of reads is refused where the check
+    cannot answer for all of them: where a nest reads it through index values
+    without writing it, which gives no requirement, or where the nests change a
+    value that the check reads before them, an index array or field, or a field
+    of a ``where``.
+    ``written`` are the resources of the arrays and fields that the nests write.
     An array gets requirements only when every nest that writes it is checkable:
     each of its subscript tuples goes through index values, with no scalar the
     nest itself computes, and the nest assigns each tuple that it passes to a
@@ -113,6 +119,7 @@ def list_indirect_writes(
 
     # The arrays that a nest reads through index values without writing them.
     unchecked: set[str] = set()
+
     for loop in loops:
         promised = read_promise(loop) is not None
         computed = {
@@ -313,9 +320,15 @@ def list_indirect_writes(
 
     refused |= {
         root
-        for root in unchecked
-        if any(
-            requirement.get("read_only") for requirement in found.get(root, ())
+        for root, requirements in found.items()
+        if any(requirement.get("read_only") for requirement in requirements)
+        and (
+            root in unchecked
+            or any(
+                resource in written
+                for requirement in requirements
+                for resource in requirement["index_resources"]
+            )
         )
     }
     return [

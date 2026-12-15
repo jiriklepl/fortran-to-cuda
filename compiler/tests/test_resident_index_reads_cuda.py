@@ -15,6 +15,8 @@ from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.test_resident_index_reads import (
+    CHANGES,
+    CHANGING,
     FILL,
     GUARDED,
     PASSES,
@@ -96,6 +98,30 @@ end program
 """
 
 
+# Point i writes cell 2i + 2.
+# When the call checks, every point reads cell 1, which no point writes; the
+# nest moves the read to cell 4, which point 1 writes.
+SHIFTING = """program shifting
+use walls
+implicit none
+integer :: i, n
+n = 1000000
+allocate(points(n), v(2 * n + 8), w(n))
+do i = 1, n
+  points(i) = point(2 * i + 2, 1, 0)
+end do
+v = [(dble(i), i = 1, 2 * n + 8)]
+w = 0
+!$fort enter
+call fill()
+!$fort leave
+print '(a, f24.1)', 'sum of v: ', sum(v)
+print '(a, f24.1)', 'sum of w: ', sum(w)
+!$fort close
+end program
+"""
+
+
 class Run(NamedTuple):
     """What a program printed, and the trace of its runtime."""
 
@@ -120,7 +146,6 @@ def build_program(tmp_path, module_text, program_text, procedure):
         tmp_path / "prepared",
         fortran=fortran,
     )
-    assert not prepared["selection"]["rejected"]
     return build(
         prepared,
         tmp_path / "built",
@@ -206,3 +231,20 @@ def test_a_read_that_its_iteration_skips_keeps_the_nest_on_the_device(
     # A point whose left is 0 does not check it: the nest runs on the device.
     launches = list_launches(device.trace)
     assert len(launches) == 1, "\n".join(device.trace[-40:])
+
+
+@pytest.mark.parametrize("body", CHANGES.values(), ids=CHANGES.keys())
+def test_a_nest_that_changes_what_its_check_reads_keeps_the_native_values(
+    tmp_path, body
+):
+    binaries = build_program(
+        tmp_path, CHANGING.format(body=body), SHIFTING, "walls::fill"
+    )
+    device = run_program(binaries["program"], FORT_RUNTIME_TRACE="1")
+    native = run_program(binaries["program-native"])
+    assert device.output == native.output
+
+    # A check before the nest would pass, and the reads of cell 4 race the
+    # write of point 1: the nest runs on the host.
+    launches = list_launches(device.trace)
+    assert not launches, "\n".join(device.trace[-40:])

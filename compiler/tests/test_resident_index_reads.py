@@ -323,3 +323,98 @@ def test_a_read_is_checked_in_the_iterations_that_reach_it(tmp_path):
         if requirement.get("read_only")
     ]
     assert read["where"] == "((points(i) % left > 0))"
+
+
+# Each point writes its cell and reads another, through a value that the nest
+# changes before the read.
+CHANGING = """module walls
+implicit none
+type point
+  integer :: xi, left, flag
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:), w(:)
+contains
+pure subroutine shift(k)
+  integer, intent(inout) :: k
+  k = k + 3
+end subroutine
+subroutine fill()
+  integer :: i
+  do i = 1, size(points)
+{body}  end do
+end subroutine
+end module
+"""
+
+# What the nest changes before the read, and how: then it reads 3 cells on from
+# left, where a check before the nest would not look.
+CHANGES = {
+    "the index field": """\
+    points(i)%left = points(i)%left + 3
+    v(points(i)%xi) = v(points(i)%left) + 1.0d0
+""",
+    "the index field by a CALL": """\
+    call shift(points(i)%left)
+    v(points(i)%xi) = v(points(i)%left) + 1.0d0
+""",
+    "the field of the read's condition": """\
+    points(i)%flag = 1
+    if (points(i)%flag > 0) then
+      w(i) = v(points(i)%left + 3)
+    end if
+    v(points(i)%xi) = 1.0d0
+""",
+}
+
+# What else the nest may change before it reads.
+OTHER_CHANGES = {
+    "the index field of the write": """\
+    points(i)%xi = points(i)%left
+    v(points(i)%xi) = v(points(i)%left) + 1.0d0
+""",
+}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [*CHANGES.values(), *OTHER_CHANGES.values()],
+    ids=[*CHANGES, *OTHER_CHANGES],
+)
+def test_a_nest_that_changes_what_its_check_reads_stays_on_the_host(
+    tmp_path, body
+):
+    # The check before the nest would see the values from before it.
+    prepared = prepare_source(
+        tmp_path, CHANGING.format(body=body), "walls::fill"
+    )
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
+# The first nest moves each read 3 cells on, and the second reads.
+CHANGED_BEFORE = CHANGING.format(
+    body="""\
+    points(i)%left = points(i)%left + 3
+  end do
+  do i = 1, size(points)
+    v(points(i)%xi) = v(points(i)%left) + 1.0d0
+"""
+)
+
+
+def test_a_nest_that_changes_the_next_ones_index_values_is_an_entry_apart(
+    tmp_path,
+):
+    # In one entry, the check would see the values from before both nests: each
+    # nest is an entry, and the reads are checked after the first one ran.
+    prepare_source(tmp_path, CHANGED_BEFORE, "walls::fill")
+    package = json.loads((tmp_path / "prepared/packages.json").read_text())
+    assert [
+        [
+            (requirement["indices"], requirement.get("read_only", False))
+            for requirement in entry["region"]["injective"]
+        ]
+        for entry in package[0]["entries"]
+    ] == [[], [(["points(i) % xi"], False), (["points(i) % left"], True)]]
