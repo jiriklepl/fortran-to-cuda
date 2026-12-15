@@ -17,7 +17,9 @@ from compiler.frontend.source_effects import Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_index_of,
     kind_of,
+    list_actual_arguments,
     list_children,
+    read_keyword_argument,
     walk_ancestors,
 )
 from compiler.scopes.regions import read_promise
@@ -25,12 +27,13 @@ from compiler.scopes.resident_records import EntryRegion, IndexRequirement
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     collect_other_names,
+    list_subscripts_of,
     read_counted_loop,
     read_do_statement,
     write_text_of,
 )
 from compiler.scopes.resident_uses import collect_structure_fields
-from compiler.scopes.segments import list_loop_body, read_loop_iterator
+from compiler.scopes.segments import list_loop_body
 
 
 class _Accesses(TypedDict):
@@ -201,7 +204,7 @@ def list_indirect_writes(
             by_tuple: list[_IndexedTuple] = []
             for text, references in item["tuples"].items():
                 reference = references[0]
-                subscripts = list_children(reference.items[1])
+                subscripts = list_subscripts_of(reference)
                 named = {
                     str(name).lower()
                     for part in subscripts
@@ -271,7 +274,7 @@ def list_indirect_writes(
                     for node in chain((reference,), walk_ancestors(reference))
                     if kind_of(node) == DO_CONSTRUCT and _is_inside(node, loop)
                 ][::-1]
-                subscripts = list_children(reference.items[1])
+                subscripts = list_subscripts_of(reference)
                 read = (
                     *enclosing,
                     *subscripts,
@@ -603,17 +606,18 @@ def _list_scalars_set_otherwise(loop: Base) -> set[str]:
     For ``call shift(k, idx(i) + 1)`` in ``do i = 1, n``, they are ``i`` and
     ``k``.
     """
-    found = {
-        read_loop_iterator(node)[0]
+    variables = (
+        read_counted_loop(node)[0]
         for node in walk(loop)
         if kind_of(node) == DO_CONSTRUCT
-    }
+    )
+    found = {name for name in variables if name is not None}
     for call in walk(loop, Call_Stmt):
-        for argument in list_children(call.items[1]):
-            if kind_of(argument) == "Actual_Arg_Spec":
-                argument = argument.items[1]
-            if kind_of(argument) == "Name":
-                found.add(str(argument).lower())
+        for argument in list_actual_arguments(call):
+            keyword = read_keyword_argument(argument)
+            value = argument if keyword is None else keyword.value
+            if kind_of(value) == "Name":
+                found.add(str(value).lower())
     return found
 
 

@@ -267,7 +267,7 @@ def _split_requirements(
     """
     Split the requirements of one array into those of its writes and its reads.
     """
-    split = _SplitRequirements({}, [])
+    split = _SplitRequirements(writes={}, reads=[])
     for requirement in requirements:
         if requirement.get("read_only"):
             split.reads.append(requirement)
