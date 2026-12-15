@@ -67,8 +67,8 @@ INTEGER of the default kind, whose kind has a name in the selected routine.
 A kind that a module the routine uses names is taken for one of those.
 That routine is not PURE, since a PURE routine could hold no SAVE variable.
 It is not written inside another routine, since Fortran would allow no
-routines inside it, and the loop has no label that a branch could skip the
-gathering to.
+routines inside it.
+The loop has no label, which a branch could go to past the gathering.
 A list whose element the nest does not choose itself is bound as it is
 (``component_bindings._bind_list``), and is left alone here.
 """
@@ -418,6 +418,14 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         if more or not set(list_names_in(subscript)) & varying:
             continue
 
+        # A section of a list is no element of it.
+        list_subscript, *more = list_subscripts(list_reference)
+        if more or kind_of(list_subscript) == "Subscript_Triplet":
+            continue
+
+        # The sources declare the table, the list and the field.
+        # The table is no pointer and not of assumed size, and the list is an
+        # allocatable rank-one array of derived type.
         table = read_reference_name(element_reference)
         component = read_reference_name(list_reference)
         table_declaration = names.find(table)
@@ -425,13 +433,8 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         field_declaration = _find_declaration(
             names, [table, component, str(field).lower()]
         )
-
-        # A section of a list is no element of it.
-        list_subscript, *more = list_subscripts(list_reference)
         if (
-            more
-            or kind_of(list_subscript) == "Subscript_Triplet"
-            or table_declaration is None
+            table_declaration is None
             or "pointer" in table_declaration.attributes
             or "*" in (table_declaration.bounds or "")
             or list_declaration is None
@@ -507,8 +510,7 @@ def _read_path(designator: Base) -> list[str] | None:
 def _check_place(scope: Procedure, line: str) -> None:
     """
     Check that the gathering can be written for the loop that begins at
-    ``line``: in a routine that can hold SAVE variables and routines of its
-    own, and before a loop that no branch could go to past it.
+    ``line`` (see the module's description).
 
     Raises ``Unchanged`` with the reason where it cannot.
     """
@@ -554,13 +556,12 @@ def _check_only_reads(
         if kind in _CHANGING_STATEMENTS:
             raise Unchanged(
                 "the nest may change what the lists hold: "
-                + str(item).split("\n", 1)[0].strip()
+                + _read_first_line(item)
             )
 
         if kind in _INPUT_OUTPUT_STATEMENTS:
             raise Unchanged(
-                "the nest does input or output: "
-                + str(item).split("\n", 1)[0].strip()
+                "the nest does input or output: " + _read_first_line(item)
             )
 
         if kind == "Assignment_Stmt":
@@ -633,6 +634,14 @@ def _check_only_reads(
             )
 
 
+def _read_first_line(statement: Base) -> str:
+    """
+    Read the first line of a statement as fparser writes it, for a reason:
+    ``CALL touch(i)``.
+    """
+    return str(statement).split("\n", 1)[0].strip()
+
+
 def _is_bound_kind(type_spec: str, scope: Procedure) -> bool:
     """
     Tell whether an entry binds an array of a REAL or INTEGER type spec, of the
@@ -662,15 +671,9 @@ def _check_assigned(
 ) -> None:
     """
     Check that an assignment to ``target`` writes nothing of the lists that a
-    nest reads, ``reads``.
-
-    It assigns neither the table of the lists nor what the sources do not
-    declare.
-    And no object that it names on the way to the target may be an element of a
-    list under another name, such as ``last`` in ``last(1)%coef`` after
-    ``last => points(4)%ip``.
-    Such an object is of a type that declares a field that the nest reads as
-    the list's type declares it, or the list as the table's type declares it.
+    nest reads, ``reads``: neither the table of the lists, nor what the sources
+    do not declare, nor an element of a list under another name, such as
+    ``last(1)%coef`` after ``last => points(4)%ip``.
 
     Raises ``Unchanged`` where it may write the lists.
     """
@@ -683,7 +686,10 @@ def _check_assigned(
     if path[0] in {read.lists.table for read in reads.values()}:
         raise Unchanged(f"the nest assigns the table of the lists: {path[0]}")
 
-    # Each object on the way to the target, from the variable on.
+    # An object on the way to the target, from the variable on, may be an
+    # element of a list where it is of the list's type, which declares the
+    # field that the nest reads, or of the table's type, which declares the
+    # list.
     for end in range(1, len(path) + 1):
         for read in reads.values():
             if read.declaration in (
