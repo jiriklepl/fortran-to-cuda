@@ -27,12 +27,16 @@ same variable wherever it is used. A construct with another selector (a
 section, an expression) stays as it is. The procedures that the selected
 ones call get the same rewrite of every construct, in a loop or not
 (``write_out_association``, see ``compiler.resident.helpers``).
+
+In the body of an inner construct with the same associate name, the name
+stands for the inner construct's variable and stays.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
+from functools import partial
 from typing import TypedDict
 
 from fparser.two.Fortran2003 import (
@@ -359,11 +363,25 @@ def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
     its selector.
 
     The lines of the ASSOCIATE and the END ASSOCIATE statement are left out.
+    In the body of an inner construct, the inner associate names stand for
+    the inner variables and stay, while the inner selectors are written out:
+
+        associate(p => points(j))
+          associate(p => p%x(m))
+            p = 0
+          end associate
+        end associate
+
+    becomes
+
+          associate(p => points(j)%x(m))
+            p = 0
+          end associate
+
     An OpenMP directive is code (see ``editing.split_comment``): a name it
     holds is written out too, as no associate name is left for it to name.
     """
-    body_first = read_line_span(_read_opening(construct))[1] + 1
-    body_last = read_line_span(construct.content[-1])[0] - 1
+    body_first, body_last = _read_body_span(construct)
 
     # A selector is a variable and holds no strings.
     # Its components are written without blanks around ``%``.
@@ -372,8 +390,10 @@ def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
         for name, selector in _list_associations(construct)
     }
 
+    inner_names = _map_inner_names(construct)
+
     # A name of its own: not a component (after ``%``, with blanks or without),
-    # nor the associate name of an inner construct.
+    # nor the associate name in an inner ASSOCIATE statement (``p =>``).
     pattern = re.compile(
         r"(%\s*)?(?<![%\w])("
         + "|".join(map(re.escape, replacements))
@@ -381,7 +401,9 @@ def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
         re.IGNORECASE,
     )
 
-    def replace_name(match: re.Match[str]) -> str:
+    def replace_name(match: re.Match[str], inner: Collection[str]) -> str:
+        name = match.group(2).lower()
+
         # The keyword of an argument (``f(x, p = 1)``) is no use of the name.
         before, after = (
             match.string[: match.start()].rstrip(),
@@ -394,13 +416,51 @@ def _write_out(construct: Base, lines: Sequence[str]) -> list[str]:
         )
         return (
             match.group(0)
-            if match.group(1) or keyword
-            else replacements[match.group(2).lower()]
+            if match.group(1) or keyword or name in inner
+            else replacements[name]
         )
 
-    return [
-        change_outside_literals(
-            line, lambda code: pattern.sub(replace_name, code)
+    def write_line(number: int) -> str:
+        replace = partial(replace_name, inner=inner_names.get(number, set()))
+        return change_outside_literals(
+            lines[number - 1], lambda code: pattern.sub(replace, code)
         )
-        for line in lines[body_first - 1 : body_last]
-    ]
+
+    return [write_line(number) for number in range(body_first, body_last + 1)]
+
+
+def _read_body_span(construct: Base) -> tuple[int, int]:
+    """
+    Read the first and last line of a construct's body: the lines between its
+    ASSOCIATE and its END ASSOCIATE statement.
+    """
+    return (
+        read_line_span(_read_opening(construct))[1] + 1,
+        read_line_span(construct.content[-1])[0] - 1,
+    )
+
+
+def _map_inner_names(construct: Base) -> dict[int, set[str]]:
+    """
+    Map each line in the body of a construct inside ``construct`` to the
+    associate names of the inner constructs whose bodies hold it.
+
+    In
+
+        associate(p => points(j))
+          associate(p => p%x(m), w => a(j))
+            p = w
+          end associate
+        end associate
+
+    the line of ``p = w`` maps to ``{"p", "w"}``, and the line of the inner
+    ASSOCIATE statement to nothing: its selectors read the outer ``p``.
+    """
+    names: dict[int, set[str]] = {}
+    for inner in walk(list(construct.content), Associate_Construct):
+        first, last = _read_body_span(inner)
+        for line in range(first, last + 1):
+            names.setdefault(line, set()).update(
+                str(name).lower() for name, _ in _list_associations(inner)
+            )
+    return names
