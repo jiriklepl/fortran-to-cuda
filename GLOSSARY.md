@@ -94,6 +94,11 @@ _Avoid_: sublist
 An array of derived type whose elements hold **Lists**, such as `points` in `points(i)%ip(j)%coef`, or `faces` in
 `faces(i, j)%points(k)%flux`.
 
+**Named constant**:
+A name that the Fortran source gives a value that never changes, with the `parameter` attribute or a PARAMETER
+statement, such as `wall` in `integer, parameter :: wall = 1`. A **Constant array** is one too.
+_Avoid_: parameter (also used for a **Dummy argument**)
+
 ## Arrays of constant size
 
 **Private array**:
