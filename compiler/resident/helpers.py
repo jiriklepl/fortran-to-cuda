@@ -97,7 +97,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import product
 from typing import NamedTuple, NotRequired, TypedDict
 
@@ -2689,23 +2689,24 @@ class _VersionElsewhere[Source: Hashable](NamedTuple):
     qualified: str
 
 
-class _ElementsElsewhere[Source: Hashable](NamedTuple):
+@dataclass
+class _ElementsElsewhere[Source: Hashable]:
     """
     What the calls of one routine that hand elements to routines of other
-    modules change.
+    modules change, gathered while they are versioned.
     """
 
     # The edits of the routine's lines.
-    edits: list[Edit]
+    edits: list[Edit] = field(default_factory=list)
 
     # The USE statements that the routine needs.
-    used: list[str]
+    used: list[str] = field(default_factory=list)
 
     # The ``id`` of each statement that the edits cover.
-    statements: set[int]
+    statements: set[int] = field(default_factory=set)
 
-    made: list[_VersionElsewhere[Source]]
-    records: list[ElementVersionRecord]
+    made: list[_VersionElsewhere[Source]] = field(default_factory=list)
+    records: list[ElementVersionRecord] = field(default_factory=list)
 
 
 def _make_element_versions_elsewhere[Source: Hashable](
@@ -2754,9 +2755,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
             )
         return known[id(routine.node)]
 
-    result: _ElementsElsewhere[Source] = _ElementsElsewhere(
-        edits=[], used=[], statements=set(), made=[], records=[]
-    )
+    result: _ElementsElsewhere[Source] = _ElementsElsewhere()
 
     def ensure(callee: Procedure, handed: Sequence[HandedElement]) -> str:
         other, _routine, module = defined[callee.qualified]
