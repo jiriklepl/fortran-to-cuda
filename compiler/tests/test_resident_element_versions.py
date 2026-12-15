@@ -575,7 +575,8 @@ end function
     w(i) = weigh&
       &ted(points(i), u)
 """,
-            "a call of weighted is not found in the text of its statement",
+            "the statement may split a name, a component, an operator or a "
+            "character constant over lines",
         ),
     ],
 )
@@ -870,6 +871,127 @@ end module
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert [record.get("reason") for _source, record in records] == [
         "walls::weighted names the dummy as a keyword, or assigns it"
+    ]
+
+    printed = _print_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["2.0", "4.0", "6.0"]] * 2
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # An associate name in two parts.
+        """\
+  associate (poi&
+            &nts => spare_points)
+    r = p%dist * f(p%xi, p%yj, p%zk) + 0 * size(points)
+  end associate""",
+        # The arrow of an association in two parts.
+        """\
+  associate (points =&
+            &> spare_points)
+    r = p%dist * f(p%xi, p%yj, p%zk) + 0 * size(points)
+  end associate""",
+        # The name that a BLOCK declares in two parts.
+        """\
+  block
+    type(point) :: poi&
+      &nts(1)
+    points(1) = spare_points(1)
+    r = p%dist * f(p%xi, p%yj, p%zk) + 0 * points(1)%dist
+  end block""",
+        # A character constant in two parts, with the dummy after it.
+        """\
+  r = len('x&
+    &') * p%dist * f(p%xi, p%yj, p%zk)""",
+        # A component named like the dummy, on the line after its %.
+        """\
+  r = p%dist * f(p%xi, p%yj, p%zk) + kept% &
+    p""",
+    ],
+)
+def test_a_routine_that_splits_a_token_over_lines_gets_no_version(
+    tmp_path, body
+):
+    walls = f"""\
+module walls
+use spare, only: point, spare_points => points
+implicit none
+type holder
+  real(8) :: p = 0
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+type(holder) :: kept
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+{body}
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u)
+  end do
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert [
+        record.get("reason")
+        for _source, record in records
+        if "handed" in record
+    ] == [
+        "walls::weighted may split a name, a component, an operator or a "
+        "character constant over lines"
+    ]
+
+    printed = _print_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["1.0", "2.0", "3.0"]] * 2
+
+
+def test_a_call_whose_statement_splits_a_token_over_lines_stays(tmp_path):
+    # The keyword of the element in two parts.
+    walls = """\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function scaled(pt, x) result(r)
+  type(point), intent(in) :: pt
+  real(8), intent(in) :: x
+  real(8) :: r
+  r = pt%dist * x
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = scaled(x=2d0, p&
+                  &t=points(i))
+  end do
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert [
+        record.get("reason")
+        for _source, record in records
+        if "handed" in record
+    ] == [
+        "the statement may split a name, a component, an operator or a "
+        "character constant over lines"
     ]
 
     printed = _print_before_and_after(
@@ -1221,7 +1343,8 @@ end program
             """\
     w(i) = weigh&
       &ted(points(i), u)""",
-            "a call of weighted is not found in the text of its statement",
+            "the statement may split a name, a component, an operator or a "
+            "character constant over lines",
         ),
     ],
 )

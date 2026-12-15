@@ -56,6 +56,9 @@ the one the call names:
 
 A statement whose calls of one routine hand it different elements keeps
 those calls as they are.
+The checks read the text of the routine and of the statement: where either
+may split a name, a component, an operator or a character constant over
+lines, as ``poi&`` and ``&nts`` do, the call stays.
 A routine whose header gives it a C name, ``bind(c, name='weighted_c')``, gets
 no version: the two would share the name.
 """
@@ -125,6 +128,12 @@ _KEYWORD = re.compile(r"\s*(\w+)\s*=(?!=)")
 # The start of an actual argument that is one element of an array: ``points(``
 # of ``points(i)``.
 _ELEMENT = re.compile(r"\s*(\w+)\s*\(")
+
+# Where a token may stand on two lines, as ``poi&`` and ``&nts`` make
+# ``points``: a line ends with ``&`` right after a character, and the next line
+# that holds code goes on with ``&`` right before one.
+# A line that ends with the ``%`` before a component parts the two as well.
+_SPLIT = re.compile(r"\S&[ \t]*\n(?:[ \t]*\n)*[ \t]*&\S|%[ \t]*&")
 
 # What follows a name that a statement rebinds (see ``_find_rebound_name``).
 _REBINDING = r"\s*(?:=>|:(?!:))"
@@ -593,8 +602,14 @@ def write_element_version(
     if find_part(node, "Internal_Subprogram_Part") is not None:
         raise Unchanged(f"{callee.qualified} has routines written inside it")
 
+    routine_first, routine_last = read_line_span(node)
+    if _may_split_a_token(Code(lines[routine_first - 1 : routine_last])):
+        raise Unchanged(
+            f"{callee.qualified} may split a name, a component, an operator or "
+            "a character constant over lines"
+        )
+
     # The header, which names the version.
-    _routine_first, routine_last = read_line_span(node)
     header = read_heading(node)
     header_first, header_last = read_line_span(header)
     original = read_routine_name(node)
@@ -737,9 +752,27 @@ def _read_plain_code(code: Code) -> str:
     each ``&`` blanked.
 
     Outside character constants, an ``&`` only says that a line goes on: as a
-    blank, a statement reads the same on one line as over several.
+    blank, a statement reads the same on one line as over several, where it
+    splits no token over lines (see ``_may_split_a_token``).
     """
     return code.masked.replace("&", " ")
+
+
+def _may_split_a_token(code: Code) -> bool:
+    """
+    Tell whether some lines may split a name, a component, an operator or a
+    character constant over a line end.
+
+    The parts then stand on two lines, where a check that reads the code line
+    by line, or as text, does not see them whole.
+    """
+    return _SPLIT.search(code.masked) is not None or any(
+        # A character constant hides the ``&`` that continues it.
+        text.rstrip().endswith("&") and not masked.rstrip().endswith("&")
+        for text, masked in zip(
+            code.text.split("\n"), code.masked.split("\n"), strict=True
+        )
+    )
 
 
 def _write_calls_of_version(
@@ -767,14 +800,21 @@ def _write_calls_of_version(
         w(i) = weighted_fort_1(i, &
                         u) + weighted_fort_1(int(n + 1 - i), u)
 
-    Raises ``Unchanged`` where a call hands another argument where an element
-    goes, and where the text of the statement shows fewer calls than
-    ``handing`` counts: a name that goes on over lines.
+    Raises ``Unchanged`` where the statement may split a token over lines (see
+    ``_may_split_a_token``), where a call hands another argument where an
+    element goes, and where the text of the statement shows fewer calls than
+    ``handing`` counts.
     """
+    code = Code(lines)
+    if _may_split_a_token(code):
+        raise Unchanged(
+            "the statement may split a name, a component, an operator or a "
+            "character constant over lines"
+        )
+
     written = handing.written
     dummies = list_dummy_names(handing.callee.node)
     arrays = {item.dummy: item.given for item in handing.handed}
-    code = Code(lines)
     plain = _read_plain_code(code)
     cursor = 0
     rewritten = 0
