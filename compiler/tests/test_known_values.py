@@ -168,14 +168,17 @@ def write_dead_assignment_source(value: str) -> str:
 def test_a_dead_assignment_that_reads_an_undefined_scalar_is_an_error(
     tmp_path: Path, opt_level: int
 ) -> None:
-    # Nothing reads `t`, so preparing drops its assignment: the read of `k` is
-    # still an error, as it is to planning.
     function = lower_source(tmp_path, write_dead_assignment_source("k"))
     message = "Scalar 'k' is read before its per-iteration definition"
-    with pytest.raises(CompilationError, match=message):
+    with pytest.raises(CompilationError, match=message) as planning:
         build_execution_plan(function)
-    with pytest.raises(CompilationError, match=message):
+
+    # Nothing reads `t`, so preparing drops its assignment, but it still reports
+    # the read of `k` as planning does.
+    with pytest.raises(CompilationError) as preparing:
         prepare_function(function, options=CompilerOptions(opt_level=opt_level))
+    assert type(preparing.value) is type(planning.value)
+    assert str(preparing.value) == str(planning.value)
 
 
 def test_a_dead_assignment_of_defined_values_goes_before_the_nest_is_proved(
