@@ -36,10 +36,11 @@ every construct, in a loop or not (``write_out_association``, see
 
 In the body of an inner ASSOCIATE construct, its associate names hide the
 outer ones of the same name: such a name there stands for the inner
-construct's variable and stays. A construct stays as it is where an inner
-SELECT TYPE or BLOCK construct hides one of its associate names. It stays too
-where an inner scope hides a name that a selector reads, and uses that
-selector's associate name.
+construct's variable and stays. A construct stays as it is where another
+scope inside it hides one of its associate names: a SELECT TYPE or BLOCK
+construct, or an index of a DO CONCURRENT or a FORALL. It stays too where an
+inner scope hides a name that a selector reads, and uses that selector's
+associate name.
 """
 
 from __future__ import annotations
@@ -56,6 +57,7 @@ from fparser.two.Fortran2003 import (
     Associate_Construct,
     Call_Stmt,
     Deallocate_Stmt,
+    Forall_Triplet_Spec,
     Label_Do_Stmt,
     Name,
     Nonlabel_Do_Stmt,
@@ -444,22 +446,24 @@ class _InnerScope(NamedTuple):
     names of the routine and of the construct there.
     """
 
-    # An ASSOCIATE, SELECT TYPE or BLOCK construct.
+    # An ASSOCIATE, SELECT TYPE or BLOCK construct, or a DO CONCURRENT or a
+    # FORALL.
     node: Base
 
     # The names it gives, in lower case.
     names: set[str]
 
     # Where they hide the outer ones: the body of an ASSOCIATE or SELECT TYPE
-    # construct, all of a BLOCK construct.
+    # construct, else all of ``node``.
     region: Sequence[Base]
 
 
 def _list_inner_scopes(construct: Base) -> Iterator[_InnerScope]:
     """
     List the scopes inside a construct's body that give names anew: the
-    ASSOCIATE and SELECT TYPE constructs, which give associate names, and the
-    BLOCK constructs, which declare names of their own.
+    ASSOCIATE and SELECT TYPE constructs, which give associate names, the
+    BLOCK constructs, which declare names of their own, and each DO CONCURRENT
+    and FORALL, whose indices are variables of its own.
     """
     for node in walk(_list_body(construct)):
         kind = kind_of(node)
@@ -470,6 +474,31 @@ def _list_inner_scopes(construct: Base) -> Iterator[_InnerScope]:
         elif kind == "Block_Construct":
             named = _read_named(node)
             yield _InnerScope(node, named.arrays | named.others, [node])
+        elif kind == "Forall_Header":
+            # The indices are variables of the construct, or of the FORALL
+            # statement, that the header begins.
+            indexed = next(
+                above
+                for above in walk_ancestors(node)
+                if kind_of(above) == "Forall_Stmt"
+                or kind_of(above).endswith("_Construct")
+            )
+            yield _InnerScope(
+                indexed,
+                {
+                    _read_counted_name(index)
+                    for index in walk(node, Forall_Triplet_Spec)
+                },
+                [indexed],
+            )
+
+
+def _read_counted_name(control: Base) -> str:
+    """
+    Read the lower-case name that an index of a DO CONCURRENT or a FORALL
+    counts with: ``m`` for ``m = 1:n``.
+    """
+    return str(control.items[0]).lower()
 
 
 def _is_variable(selector: Base) -> bool:

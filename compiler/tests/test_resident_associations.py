@@ -275,6 +275,40 @@ def test_a_construct_whose_selector_reads_a_name_an_inner_one_hides_stays():
 """,
             "the selector of p reads m, which an inner scope hides",
         ),
+        # A DO CONCURRENT counts with an index of a name the selector reads.
+        (
+            """    do j = 1, n
+      associate(p => a(m))
+        do concurrent (m = 1:n)
+          flux(m) = p
+        end do
+      end associate
+    end do
+""",
+            "the selector of p reads m, which an inner scope hides",
+        ),
+        # A DO CONCURRENT counts with an index of the associate name.
+        (
+            """    do j = 1, n
+      associate(p => points(j)%k)
+        do concurrent (p = 1:n)
+          flux(p) = 0
+        end do
+      end associate
+    end do
+""",
+            "an inner scope hides p",
+        ),
+        # So does a FORALL statement.
+        (
+            """    do j = 1, n
+      associate(p => a(m))
+        forall (m = 1:n) flux(m) = p
+      end associate
+    end do
+""",
+            "the selector of p reads m, which an inner scope hides",
+        ),
     ],
 )
 def test_a_construct_whose_names_an_inner_scope_hides_stays(body, reason):
