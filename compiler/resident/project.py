@@ -1269,7 +1269,7 @@ def rewrite_sources(
     )
     selected = selection.selected
 
-    # A nest that goes from element to element of an array reads gathered
+    # A nest that goes from element to element of a table reads gathered
     # copies of the lists the elements hold.
     gathered_lists = sources.rewrite_each(
         lambda original, text: gather_lists(

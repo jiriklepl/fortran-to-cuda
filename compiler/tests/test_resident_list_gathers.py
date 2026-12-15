@@ -247,7 +247,7 @@ VECTORS = {
             },
             "the nest may write the lists through another name: last(1)",
         ),
-        # So may a pointer to a field of one, where the array is a TARGET.
+        # So may a pointer to a field of one, where the table is a TARGET.
         (
             {
                 "type(point), allocatable :: points(:)\n": dedent("""\
@@ -560,8 +560,8 @@ def test_a_list_that_a_pointer_component_holds_is_left_alone():
     assert gather_lists(pointed, ["walls::interpolate"]) == (pointed, [])
 
 
-def test_an_array_of_assumed_size_is_left_alone():
-    # Gathering goes to the last element, which such an array does not know.
+def test_a_table_of_assumed_size_is_left_alone():
+    # Gathering goes to the last element, which such a table does not know.
     assumed = WALLS.replace(
         "subroutine interpolate()\n",
         dedent("""\
