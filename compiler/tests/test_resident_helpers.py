@@ -1400,7 +1400,7 @@ def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_
     assert [
         record["reason"] for _source, record in found if "caller" in record
     ] == [
-        "the procedure is selected, in another source: the edits of a description name it there"
+        "the routine is selected, in another source: the edits of a description name it there"
     ]
 
     fortran = require_fortran()

@@ -2987,7 +2987,7 @@ def prepare_helpers_across[Source: Hashable](
                             [
                                 {
                                     **record,
-                                    "reason": "the procedure is of another module of the same source",
+                                    "reason": "the routine is of another module of the same source",
                                 }
                             ],
                         )
@@ -2999,7 +2999,7 @@ def prepare_helpers_across[Source: Hashable](
                             [
                                 {
                                     **record,
-                                    "reason": "the procedure is selected, in another source: "
+                                    "reason": "the routine is selected, in another source: "
                                     "the edits of a description name it there",
                                 }
                             ],
