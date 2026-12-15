@@ -378,7 +378,7 @@ CHANGES = {
 """,
 }
 
-# What else the nest may change before it reads.
+# What else the nest may change before it reads, checked at preparation only.
 OTHER_CHANGES = {
     "the index field of the write": """\
     points(i)%xi = points(i)%left

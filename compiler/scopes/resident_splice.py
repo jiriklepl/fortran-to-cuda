@@ -265,8 +265,7 @@ def _split_requirements(
     requirements: Sequence[Mapping[str, Any]],
 ) -> _SplitRequirements:
     """
-    Split the requirements of one array into those of the tuples that write it,
-    by the loops around them, and those of the tuples that only read it.
+    Split the requirements of one array into those of its writes and its reads.
     """
     split = _SplitRequirements({}, [])
     for requirement in requirements:
@@ -292,6 +291,7 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     the iteration's statements; a read of one that another iteration writes
     clears ``distinct``.
     A read in loops that no write stands in may meet no write at all.
+    ``split`` has at least one read.
 
     For ``q(cell(i)) = q(left(i))`` in ``DO i = 1, n``:
 

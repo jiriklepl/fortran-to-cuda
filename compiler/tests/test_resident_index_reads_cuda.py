@@ -102,8 +102,8 @@ end program
 
 
 # Point i writes cell 2i + 2.
-# When the call checks, every point reads cell 1, which no point writes; the
-# nest moves the read to cell 4, which point 1 writes.
+# When the call checks, no point reads a cell that another writes; in the nest,
+# every point reads cell 4, which point 1 writes.
 SHIFTING = """program shifting
 use walls
 implicit none
@@ -251,7 +251,7 @@ def test_reads_beside_index_writes_are_the_native_ones(tmp_path):
     assert device.output == native.output
     assert len(device.output.splitlines()) == 2
 
-    # The first call, whose points read the cells they write, runs on the device.
+    # The first call, whose points read their own cells, runs on the device.
     # The second, whose point 3 reads the cell that point 2 writes, on the host.
     launches = list_launches(device.trace)
     assert len(launches) == 1, "\n".join(device.trace[-40:])

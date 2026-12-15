@@ -62,7 +62,8 @@ class _IndexedTuple(NamedTuple):
     # The text of the tuple in lower case, as ``_Accesses.tuples`` keys it.
     text: str
 
-    # The references with the tuple.
+    # The references with the tuple, in source order: the first gives its
+    # subscripts and loops.
     references: list[Base]
 
     # What the subscripts read index values from: the name of each array or
@@ -85,26 +86,28 @@ def list_indirect_writes(
 
     The caller checks all requirements of an array together: no two tuples that
     write it, in any iterations of any of the nests, may address the same
-    element.
-    Then the nests are also independent of each other.
+    element. Then the nests are also independent of each other. An array gets
+    requirements only when every nest that writes it is checkable: each of its
+    subscript tuples goes through index values, with no scalar the nest itself
+    computes, and the nest assigns each tuple that it passes to a CALL
+    statement, whose **Helper** may change the element by **Copy-back**.
+
     A tuple that a nest only reads the array through is a requirement too,
     marked ``read_only``: it may address no element that another iteration
-    writes, as in ``v(points(i)%xi) = v(points(i)%left)``.
-    An array that would need requirements of reads is refused where the check
-    cannot answer for all of them: where a nest reads it through index values
-    without writing it, which gives no requirement, or where the nests change a
-    scalar of the DO statements or the subscripts.
-    Where an **Entry** changes an array or field that such a check reads, the
-    caller refuses the array too (see ``refuse_stale_read_checks``).
-    An array gets requirements only when every nest that writes it is checkable:
-    each of its subscript tuples goes through index values, with no scalar the
-    nest itself computes, and the nest assigns each tuple that it passes to a
-    CALL statement: the **Helper** may change the element by **Copy-back**.
-    Where the nest's OpenMP directive promised its iterations independent, the
-    promise decides, whether or not the proof takes it: an array that the nest
-    also only reads through a tuple gets no requirement.
-    Where the proof does not take the promise, as for a directive that makes an
-    array of the nest PRIVATE, the nest stays on the host.
+    writes, as in ``v(points(i)%xi) = v(points(i)%left)``. An array with such a
+    tuple gets no requirements where:
+
+    - a nest reads it through index values without writing it;
+    - the nests set a scalar that the check reads, other than one that a
+      subscript stands for (see ``_find_forwarded_scalars``);
+    - the check reads the variable of a loop around the nests, so that it would
+      run again at each iteration of that loop;
+    - the nest's OpenMP directive promised its iterations independent: the
+      promise decides, whether or not the proof takes it.
+
+    The caller refuses the array also where an **Entry** writes, or does not
+    bind, an array or field that the check reads (see
+    ``refuse_stale_read_checks``).
 
     Where every reference to the array stands under conditions on the fields
     of the element that the loop is at, as in a loop over points of which
@@ -366,14 +369,11 @@ def refuse_stale_read_checks(
     Refuse the requirements of the arrays that entries also read through index
     values, where their check may keep an answer that no longer holds.
 
-    The check keeps its answer while host code leaves the arrays and fields
-    that the entry binds alone, and a write of an **Entry** on the device
-    moves nothing that it sees.
-    So an entry keeps the requirements of such an array only where it binds
-    every array and field that its check reads, and no entry writes one.
-    A **Private array** is not bound: the check would read the host's copy,
-    not the one that the nest sets.
-    ``written`` are the resources that the entries write.
+    The check keeps its answer until host code changes what it reads, and it
+    notices that only of the arrays and fields that the entry binds. So an
+    entry keeps such an array's requirements only where it binds all that the
+    check reads, and no entry writes any of it. ``written`` are the resources
+    that the entries write.
     """
     for region in regions:
         requirements = region["injective"]
