@@ -100,6 +100,8 @@ struct Entry {
     std::vector<Topology> topology;
     std::vector<Parameters> parameters;
     bool replaces_graph = false;
+    // When the sequence was last reached, as the cache counts reaches.
+    uint64_t used = 0;
 };
 inline cudaKernelNodeParams parameters(const fort_scope_kernel_v1 &kernel) {
     cudaKernelNodeParams p{};
@@ -133,7 +135,24 @@ inline cudaError_t destroy(Entry &entry, fort_scope_graph_stats_v1 &stats) noexc
 }
 class Cache {
     std::unordered_map<uint64_t, Entry> entries_;
+    uint64_t reaches_ = 0;
+    size_t capacity_ = 1024;
+    // Room for one more sequence: the one reached longest ago goes. Its graph may still run: the driver frees
+    // an executable graph that is destroyed in flight once it completes.
+    void make_room(fort_scope_graph_stats_v1 &stats) noexcept {
+        while (!entries_.empty() && entries_.size() >= capacity_) {
+            auto oldest = entries_.begin();
+            for (auto i = entries_.begin(); i != entries_.end(); ++i)
+                if (i->second.used < oldest->second.used) oldest = i;
+            const bool had_graph = oldest->second.graph != nullptr;
+            (void)destroy(oldest->second,stats);
+            if (had_graph) --stats.live_graphs;
+            entries_.erase(oldest);
+        }
+    }
 public:
+    // How many sequences the cache keeps, with or without a graph.
+    void set_capacity(size_t capacity) noexcept { capacity_ = capacity ? capacity : 1; }
     // One-shot groups execute directly. Retain only ordered function/argument
     // count metadata on first reach; never retain caller argument pointers.
     // A second matching reach can amortize construction through later replay.
@@ -141,13 +160,19 @@ public:
                         fort_scope_graph_stats_v1 &stats, bool &warmup) {
         warmup = false;
         auto found = entries_.find(key);
-        if (found != entries_.end() && matches(found->second,kernels,count)) return cudaSuccess;
+        if (found != entries_.end() && matches(found->second,kernels,count)) {
+            found->second.used = ++reaches_;
+            return cudaSuccess;
+        }
         Entry replacement;
+        replacement.used = ++reaches_;
         replacement.topology.reserve(count);
         for (size_t i=0; i<count; ++i)
             replacement.topology.push_back({kernels[i].function,kernels[i].argument_count});
-        if (found == entries_.end()) entries_.emplace(key,std::move(replacement));
-        else {
+        if (found == entries_.end()) {
+            make_room(stats);
+            entries_.emplace(key,std::move(replacement));
+        } else {
             const bool had_graph = found->second.graph != nullptr;
             replacement.replaces_graph = had_graph || found->second.replaces_graph;
             const auto status = destroy(found->second,stats);
@@ -196,6 +221,7 @@ public:
             const bool had_graph = found != entries_.end() && found->second.graph;
             const bool rebuild = had_graph || (found != entries_.end() && found->second.replaces_graph);
             if (found == entries_.end()) {
+                make_room(stats);
                 try { found = entries_.emplace(key,std::move(replacement)).first; }
                 catch (...) { (void)destroy(replacement,stats); throw; }
             } else {
@@ -228,6 +254,7 @@ public:
 #endif
         const auto status = cudaGraphLaunch(found->second.executable,stream);
         if (status != cudaSuccess) return status;
+        found->second.used = ++reaches_;
         ++stats.submissions;
         if (replay) ++stats.replays;
         stats.logical_kernels += count;

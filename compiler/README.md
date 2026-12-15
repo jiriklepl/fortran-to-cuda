@@ -182,7 +182,10 @@ device is not doing, and after a host read of device values the device has
 nothing else to do. The queue therefore submits itself as soon as its launches
 start 2^18 device threads or more: small launches are still batched, and a
 launch over a whole field goes out at once. `FORT_SCOPE_GRAPH_QUEUE_WORK` sets
-another thread count (0: no limit); the fields do not depend on it.
+another thread count (0: no limit); the fields do not depend on it. A context
+keeps the graphs of the 1,024 launch sequences it reached last, and builds
+again one that comes back after that; `FORT_SCOPE_GRAPH_CACHE` sets another
+count.
 
 Sections travel directly between a host array and its device copy, as the
 exact rectangles an access names.

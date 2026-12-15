@@ -181,6 +181,13 @@ struct Context {
             const auto value = std::strtoull(work,&end,10);
             if (end != work && !*end) queue_work_limit = value;
         }
+#ifndef FORT_SCOPE_CPU_TEST
+        if (const auto *cache = std::getenv("FORT_SCOPE_GRAPH_CACHE")) {
+            char *end = nullptr;
+            const auto value = std::strtoull(cache,&end,10);
+            if (end != cache && !*end && value) this->graphs.set_capacity(value);
+        }
+#endif
     }
     int device;
     fort_scope_t handle = 0;

@@ -467,6 +467,23 @@ int main(int argc,char **argv) {
         check(cache.submit(8,group,2,nullptr,stats,attempted));
         assert(stats.creations==2 && stats.live_graphs==2);
         drain(); assert(first==24);
+    } else if(mode=="bounded") {
+        // Eight sequences, each reached twice, in a cache of four: each gets a graph, and the oldest go.
+        cache.set_capacity(4); bool warmup=false;
+        for(uint64_t key=1;key<=8;++key) for(int reach=0;reach<2;++reach) {
+            check(cache.observe(key,group,2,stats,warmup));
+            if(!warmup) check(cache.submit(key,group,2,nullptr,stats,attempted));
+            drain();
+        }
+        assert(stats.creations==8 && stats.live_graphs==4 && stats.destructions==4);
+        // A sequence that comes back again and again stays, and replays.
+        const auto replays=stats.replays;
+        for(int reach=0;reach<3;++reach) {
+            check(cache.observe(8,group,2,stats,warmup)); assert(!warmup);
+            check(cache.submit(8,group,2,nullptr,stats,attempted)); drain();
+        }
+        assert(stats.replays==replays+3 && stats.creations==8);
+        check(cache.clear(stats)); assert(!stats.live_graphs && stats.destructions==stats.creations);
     } else {
         if(mode=="update" || mode=="launch") {
             check(cache.submit(7,group,2,nullptr,stats,attempted)); drain(); assert(first==6);
@@ -537,6 +554,7 @@ def simulated_cuda(tmp_path_factory):
         "launch",
         "parameter_cache",
         "parameter_cache_failure",
+        "bounded",
     ],
 )
 def test_simulated_cuda_graph_cache(simulated_cuda, mode):

@@ -169,6 +169,18 @@ int main(int argc,char **argv) {
         }
         return 0;
     }
+    if(!std::strcmp(mode,"capacity")) {
+        // Two sequences in turn in a cache of one (FORT_SCOPE_GRAPH_CACHE=1): each comes back to no graph of
+        // its own, and is built again.
+        for(int round=0;round<3;++round) {
+            check(f.submit(f.tasks,1)); check(f.submit(f.tasks,1));
+            check(f.submit(f.tasks,2)); check(f.submit(f.tasks,2));
+        }
+        const auto graphs=f.graph();
+        assert(graphs.creations==6 && graphs.live_graphs==1);
+        check(fort_scope_close(f.context));
+        return 0;
+    }
     if(!std::strcmp(mode,"launch_failure")) {
         setenv("FORT_SCOPE_TEST_FAIL_GRAPH_LAUNCH","1",1);
         assert(f.submit(f.tasks,2)==FORT_SCOPE_EXECUTION);
@@ -334,6 +346,20 @@ def test_real_cuda_graph_execution(cuda_graph_executable, mode):
         assert queue["direct_submissions"] == 1
         assert queue["direct_kernels"] == 2
         assert queue["graph_resource_fallbacks"] == 0
+
+
+@pytest.mark.cuda
+def test_a_context_keeps_as_many_graphs_as_it_is_told(cuda_graph_executable):
+    result = subprocess.run(
+        [str(cuda_graph_executable), "capacity"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "FORT_SCOPE_GRAPH_CACHE": "1"},
+        timeout=30,
+    )
+    if result.returncode == 77:
+        pytest.skip("CUDA device unavailable")
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.cuda
