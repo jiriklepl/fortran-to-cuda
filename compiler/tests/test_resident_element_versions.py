@@ -81,18 +81,29 @@ end module
 """
 
 
-def _prepare(tmp_path, texts, selected):
+def _prepare(tmp_path, texts, *selected):
+    """
+    Prepare the sources ``texts`` with the selection ``selected``, and list
+    the records of the calls that hand elements.
+
+    The records leave out the source, and the line, which is that of the
+    source as the pass reads it.
+    """
     sources = []
     for name, text in texts.items():
         sources.append(tmp_path / name)
         sources[-1].write_text(text)
     prepared = prepare(
-        ResidentProject(tuple(sources), Selection((selected,))),
+        ResidentProject(tuple(sources), Selection(selected)),
         tmp_path / "prepared",
         fortran=require_fortran(),
     )
     records = [
-        {key: value for key, value in record.items() if key != "source"}
+        {
+            key: value
+            for key, value in record.items()
+            if key not in {"source", "line"}
+        }
         for record in prepared["helpers"]
         if "handed" in record
     ]
@@ -112,11 +123,7 @@ def test_a_call_that_hands_an_element_calls_a_version_that_takes_its_index(
         1,
         1,
     )
-    # The line is that of the source as the pass reads it.
-    assert [
-        {key: value for key, value in record.items() if key != "line"}
-        for record in records
-    ] == [
+    assert records == [
         {
             "caller": "walls::sample",
             "callee": "walls::weighted",
@@ -345,10 +352,7 @@ end module
         "callee": "shapes::weighted",
         "handed": {"p": "pts"},
         "version": "weighted_fort_1",
-    } in [
-        {key: value for key, value in record.items() if key != "line"}
-        for record in records
-    ]
+    } in records
     shapes = (tmp_path / "prepared/sources/shapes.f90").read_text()
     assert "  r = points(p)%dist * sampled_fort_1(p, f)\n" in shapes
     assert (
@@ -802,10 +806,7 @@ def test_a_call_of_a_routine_of_another_module_of_the_same_source_stays(
     prepared, records = _prepare(
         tmp_path, {"all.f90": SHAPES + "\n" + USER}, "user::sample"
     )
-    assert [
-        {key: value for key, value in record.items() if key != "line"}
-        for record in records
-    ] == [
+    assert records == [
         {
             "caller": "user::sample",
             "callee": "shapes::weighted",
@@ -922,17 +923,11 @@ end module
 def test_host_code_names_an_element_field_of_another_module_through_its_array(
     tmp_path,
 ):
-    sources = []
-    for name, text in (("gases.f90", GASES), ("forces.f90", FORCES)):
-        sources.append(tmp_path / name)
-        sources[-1].write_text(text)
-    prepared = prepare(
-        ResidentProject(
-            tuple(sources),
-            Selection(("forces::buoyancy", "forces::buoyancy::apply")),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _records = _prepare(
+        tmp_path,
+        {"gases.f90": GASES, "forces.f90": FORCES},
+        "forces::buoyancy",
+        "forces::buoyancy::apply",
     )
     assert prepared["selection"]["entries"] == 1
 
