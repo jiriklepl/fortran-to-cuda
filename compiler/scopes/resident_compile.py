@@ -272,7 +272,7 @@ def _make_job(
     read = {
         requirement["resource"]
         for requirement in requirements
-        if requirement.get("read")
+        if requirement.get("read_only")
     }
 
     def name_dummies(resources: Collection[str]) -> tuple[str, ...]:

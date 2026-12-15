@@ -291,7 +291,7 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
     # Nor can a subscript the nest computes from what an earlier iteration left
     # (see the rejection below).
     assert [
-        (requirement["indices"], requirement.get("read", False))
+        (requirement["indices"], requirement.get("read_only", False))
         for requirement in list_entries(exported, "shifted")[0]["injective"]
     ] == [(["cell(i)"], False), (["cell(i) + 1"], True)]
     assert list_entries(exported, "mixed")[0]["injective"] == []

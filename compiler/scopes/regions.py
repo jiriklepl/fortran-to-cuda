@@ -372,7 +372,7 @@ class _Promise(NamedTuple):
     private: tuple[str, ...]
 
 
-def _read_promise(loop: Base) -> _Promise | None:
+def read_promise(loop: Base) -> _Promise | None:
     """
     Read what a loop's OpenMP directive promised from the comment of its DO
     statement.
@@ -2330,7 +2330,7 @@ def extract_region(
     # A tile nest made a nest through the cells is no loop of the directive's:
     # what it promised is not taken.
     promises = [
-        _read_promise(original) if loop is original else None
+        read_promise(original) if loop is original else None
         for (loop, _), original in zip(normalized, loops, strict=True)
     ]
 

@@ -81,7 +81,7 @@ class IndexRequirement(TypedDict):
 
     # Whether the nest only reads the array through the tuple: it may name no
     # element that another iteration writes.
-    read: NotRequired[bool]
+    read_only: NotRequired[bool]
 
 
 class StatementForm(TypedDict):

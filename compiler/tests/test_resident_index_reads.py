@@ -53,7 +53,7 @@ def test_a_nest_that_reads_beside_its_index_writes_checks_the_reads_too(
     package = json.loads((tmp_path / "prepared/packages.json").read_text())
     (entry,) = package[0]["entries"]
     assert [
-        (requirement["indices"], requirement.get("read", False))
+        (requirement["indices"], requirement.get("read_only", False))
         for requirement in entry["region"]["injective"]
     ] == [
         (["points(i) % xi"], False),
@@ -199,7 +199,7 @@ def test_nests_whose_reads_are_not_all_checked_are_entries_of_their_own(
         (
             len(entry["region"]["source_loop_spans"]),
             [
-                (requirement["indices"], requirement.get("read", False))
+                (requirement["indices"], requirement.get("read_only", False))
                 for requirement in entry["region"]["injective"]
             ],
         )
@@ -335,6 +335,6 @@ def test_a_read_is_checked_in_the_iterations_that_reach_it(tmp_path):
     (read,) = [
         requirement
         for requirement in entry["region"]["injective"]
-        if requirement.get("read")
+        if requirement.get("read_only")
     ]
     assert read["where"] == "((points(i) % left > 0))"

@@ -250,7 +250,7 @@ def _group_writes(
     """
     groups: dict[tuple[str, ...], list[Mapping[str, Any]]] = {}
     for requirement in requirements:
-        if not requirement.get("read"):
+        if not requirement.get("read_only"):
             groups.setdefault(tuple(requirement["loops"]), []).append(
                 requirement
             )
@@ -332,7 +332,7 @@ def _write_numbered_check(
             )
 
     for requirement in requirements:
-        if not requirement.get("read"):
+        if not requirement.get("read_only"):
             continue
 
         element = f"{seen}({', '.join(requirement['indices'])})"
@@ -874,7 +874,7 @@ def _write_distinct_block(
     numbered = {
         number: _group_writes(group)
         for number, group in enumerate(checked_arrays.values(), 1)
-        if any(requirement.get("read") for requirement in group)
+        if any(requirement.get("read_only") for requirement in group)
     }
 
     declarations = [

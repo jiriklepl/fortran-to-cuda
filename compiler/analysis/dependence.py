@@ -1758,15 +1758,15 @@ def _find_signed_axis(
     )
 
 
-class _Certified(NamedTuple):
+class _CertifiedTuples(NamedTuple):
     """
     The subscript tuples of an array whose accesses the caller's check covers.
     """
 
     tuples: list[tuple[Expr, ...]]
 
-    # The places among ``tuples`` of those that the region only reads through.
-    read: frozenset[int]
+    # Those of ``tuples`` that the region only reads through.
+    read_only: frozenset[tuple[Expr, ...]]
 
 
 def _collect_certified_tuples(
@@ -1774,7 +1774,7 @@ def _collect_certified_tuples(
     events: Sequence[_Event],
     injective: AbstractSet[str],
     checked_reads: AbstractSet[str],
-) -> dict[Symbol, _Certified]:
+) -> dict[Symbol, _CertifiedTuples]:
     """
     Collect the subscript tuples of the arrays whose accesses the caller's
     check covers.
@@ -1801,46 +1801,45 @@ def _collect_certified_tuples(
     for access in accesses:
         by_symbol.setdefault(access.symbol, []).append(access)
 
-    certified: dict[Symbol, _Certified] = {}
-    for symbol, entries in by_symbol.items():
-        coordinates = events[entries[0].event].frame.coordinates
+    certified: dict[Symbol, _CertifiedTuples] = {}
+    for symbol, symbol_accesses in by_symbol.items():
+        coordinates = events[symbol_accesses[0].event].frame.coordinates
         if (
             symbol.name.lower() in injective
             and coordinates
             and all(
-                any(value is None for value in entry.values)
+                any(value is None for value in access.values)
                 and any(
                     isinstance(node, ArrayAccess)
-                    for expression in entry.subscripts
+                    for expression in access.subscripts
                     for node in walk_expr(expression)
                 )
-                and events[entry.event].frame.coordinates == coordinates
-                for entry in entries
+                and events[access.event].frame.coordinates == coordinates
+                for access in symbol_accesses
             )
         ):
             tuples: list[tuple[Expr, ...]] = []
-            for entry in entries:
-                if entry.subscripts not in tuples:
-                    tuples.append(entry.subscripts)
-            read = frozenset(
-                place
-                for place, item in enumerate(tuples)
-                if not any(
-                    entry.kind == "write" and entry.subscripts == item
-                    for entry in entries
-                )
-            )
-            own = [
-                entry.subscripts
-                for entry in entries
-                if not events[entry.event].origin.location.call_stack
-            ]
+            for access in symbol_accesses:
+                if access.subscripts not in tuples:
+                    tuples.append(access.subscripts)
+
+            written = {
+                access.subscripts
+                for access in symbol_accesses
+                if access.kind == "write"
+            }
+            read_only = frozenset(tuples) - written
+            own = {
+                access.subscripts
+                for access in symbol_accesses
+                if not events[access.event].origin.location.call_stack
+            }
             if (
-                len(read) < len(tuples)
-                and (not read or symbol.name.lower() in checked_reads)
-                and all(item in own for item in tuples)
+                written
+                and (not read_only or symbol.name.lower() in checked_reads)
+                and own.issuperset(tuples)
             ):
-                certified[symbol] = _Certified(tuples, read)
+                certified[symbol] = _CertifiedTuples(tuples, read_only)
     return certified
 
 
@@ -1951,7 +1950,7 @@ def _build_access_relation(
     accesses: Sequence[_Access],
     space: _Space,
     squares: Mapping[tuple[Symbol, int], Mapping[int, str]],
-    certified: Mapping[Symbol, _Certified],
+    certified: Mapping[Symbol, _CertifiedTuples],
     known: Mapping[Symbol, tuple[_Known, ...]],
 ) -> _Accessed:
     """
@@ -1981,12 +1980,11 @@ def _build_access_relation(
             # A tuple that is only read may name the element of any write of its
             # iteration.
             conservative = True
-            place = certified[symbol].tuples.index(access.subscripts)
             outputs = [
                 *event.frame.coordinates,
                 f"{_ANY}{len(event.frame.coordinates)}"
-                if place in certified[symbol].read
-                else str(place),
+                if access.subscripts in certified[symbol].read_only
+                else str(certified[symbol].tuples.index(access.subscripts)),
             ]
         else:
             outputs = []

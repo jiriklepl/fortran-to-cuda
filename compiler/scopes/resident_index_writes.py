@@ -20,7 +20,7 @@ from compiler.frontend.syntax import (
     list_children,
     walk_ancestors,
 )
-from compiler.scopes.regions import list_do_line_comments
+from compiler.scopes.regions import read_promise
 from compiler.scopes.resident_records import IndexRequirement
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
@@ -29,7 +29,7 @@ from compiler.scopes.resident_syntax import (
     write_text_of,
 )
 from compiler.scopes.resident_uses import collect_structure_fields
-from compiler.scopes.segments import INDEPENDENT_MARKER, list_loop_body
+from compiler.scopes.segments import list_loop_body
 
 
 class _Accesses(TypedDict):
@@ -87,8 +87,8 @@ def list_indirect_writes(
     element.
     Then the nests are also independent of each other.
     A tuple that a nest only reads the array through is a requirement too,
-    marked ``read``: it may address no element that another iteration writes, as
-    in ``v(points(i)%xi) = v(points(i)%left)``.
+    marked ``read_only``: it may address no element that another iteration
+    writes, as in ``v(points(i)%xi) = v(points(i)%left)``.
     A nest that reads the array through index values without writing it gets
     no requirement, so not all reads of the array are checked: an array that
     would need requirements of reads is then refused.
@@ -98,7 +98,8 @@ def list_indirect_writes(
     CALL statement, which may change the element by **Copy-back**.
     Where the nest's OpenMP directive promised its iterations independent, the
     promise decides: an array that the nest also only reads through a tuple gets
-    no requirement, which the check could refuse.
+    no requirement, since the check of the read could refuse, at run time, a
+    nest that the promise lets run.
 
     Where every reference to the array stands under conditions on the fields
     of the element that the loop is at, as in a loop over points of which
@@ -113,10 +114,7 @@ def list_indirect_writes(
     # The arrays that a nest reads through index values without writing them.
     unchecked: set[str] = set()
     for loop in loops:
-        promised = (
-            INDEPENDENT_MARKER.search(" ".join(list_do_line_comments(loop)))
-            is not None
-        )
+        promised = read_promise(loop) is not None
         computed = {
             str(statement.items[0]).lower()
             for statement in walk(loop, Assignment_Stmt)
@@ -222,7 +220,7 @@ def list_indirect_writes(
                 by_tuple.append(_IndexedTuple(text, reference, indexed))
 
             if (
-                not any(entry.indexed for entry in by_tuple)
+                not any(indexed_tuple.indexed for indexed_tuple in by_tuple)
                 and not uses_computed
             ):
                 # Subscripts of loop variables only: the ordinary dependence
@@ -239,9 +237,8 @@ def list_indirect_writes(
 
             if (
                 uses_computed
-                or not all(entry.indexed for entry in by_tuple)
-                or promised
-                and set(item["tuples"]) != item["written"]
+                or not all(indexed_tuple.indexed for indexed_tuple in by_tuple)
+                or (promised and set(item["tuples"]) != item["written"])
             ):
                 refused.add(root)
                 continue
@@ -305,7 +302,11 @@ def list_indirect_writes(
                         if name.lower() not in forwarded
                     ],
                     **({"where": reach} if reach else {}),
-                    **({"read": True} if text not in item["written"] else {}),
+                    **(
+                        {"read_only": True}
+                        if text not in item["written"]
+                        else {}
+                    ),
                 }
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
@@ -313,7 +314,9 @@ def list_indirect_writes(
     refused |= {
         root
         for root in unchecked
-        if any(requirement.get("read") for requirement in found.get(root, ()))
+        if any(
+            requirement.get("read_only") for requirement in found.get(root, ())
+        )
     }
     return [
         requirement
