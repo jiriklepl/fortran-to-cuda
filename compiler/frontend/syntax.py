@@ -16,9 +16,10 @@ from collections.abc import Collection, Iterator, Sequence
 from functools import cache
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from fparser.common.readfortran import FortranStringReader
+from fparser.common.readfortran import FortranReaderBase, FortranStringReader
 from fparser.two.Fortran2003 import Program
 from fparser.two.parser import ParserFactory
+from fparser.two.symbol_table import SYMBOL_TABLES
 from fparser.two.utils import Base, walk
 
 from compiler.ir.kinds import CHARACTER_KIND, DEFAULT_KIND, DOUBLE_KIND
@@ -86,7 +87,26 @@ def parse_fortran_once(text: str) -> Program:
     The tree takes no place among the kept trees. For a piece of a source or a
     made-up unit around an expression, whose tree nothing asks for again.
     """
-    return load_parser()(FortranStringReader(text, ignore_comments=False))
+    return run_parser(FortranStringReader(text, ignore_comments=False))
+
+
+def run_parser(reader: FortranReaderBase) -> Program:
+    """
+    Parse what ``reader`` reads with the process's one parser, each parse on
+    its own.
+
+    fparser keeps the symbol tables of what it parses in a global, which it
+    clears only where a parser is created. A parse adds to the table of every
+    unit of the same name that came before: a declaration of an earlier text
+    changes how a later one reads (``abs(x)`` an element of an array), and the
+    tables keep every tree alive. They are cleared before and after each
+    parse.
+    """
+    SYMBOL_TABLES.clear()
+    try:
+        return load_parser()(reader)
+    finally:
+        SYMBOL_TABLES.clear()
 
 
 def kind_of(node: object) -> str:

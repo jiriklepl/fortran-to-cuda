@@ -37,8 +37,8 @@ from compiler.frontend.syntax import (
     get_result_name,
     kind_of,
     list_children,
-    load_parser,
     require_part,
+    run_parser,
     walk_ancestors,
 )
 from compiler.frontend.uses import IEEE_MODULES, read_use_statement
@@ -4784,9 +4784,7 @@ class _Lowerer:
 
 def _parse_file(path: Path) -> Program:
     try:
-        return load_parser()(
-            FortranFileReader(str(path), ignore_comments=False)
-        )
+        return run_parser(FortranFileReader(str(path), ignore_comments=False))
     except OSError as error:
         raise CompilationError(
             f"cannot read source: {error}", SourceLocation(str(path))
