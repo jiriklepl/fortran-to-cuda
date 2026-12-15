@@ -64,7 +64,11 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_part,
     kind_of,
+    list_children,
     parse_fortran,
+    read_assignment_target,
+    read_designator,
+    read_reference_name,
     walk_ancestors,
 )
 from compiler.resident.editing import (
@@ -90,6 +94,7 @@ from compiler.resident.procedures import (
     normalize,
     read_heading,
     read_line_span,
+    read_routine_prefix,
 )
 
 
@@ -259,18 +264,18 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         if kind_of(item) == "Nonlabel_Do_Stmt"
         and (variable := find_do_variable(item)) is not None
     } | {
-        list_names_in(item.items[0])[0]
+        list_names_in(read_assignment_target(item))[0]
         for item in walk(nest)
         if kind_of(item) == "Assignment_Stmt"
-        and kind_of(item.items[0]) == "Name"
+        and kind_of(read_assignment_target(item)) == "Name"
     }
 
     reads: dict[str, _Read] = {}
     for item in walk(nest):
-        if kind_of(item) != "Data_Ref" or len(item.items) != 3:
+        if kind_of(item) != "Data_Ref" or len(list_children(item)) != 3:
             continue
 
-        element, member, field = item.items
+        element, member, field = list_children(item)
         if (
             kind_of(element) != "Part_Ref"
             or kind_of(member) != "Part_Ref"
@@ -280,8 +285,8 @@ def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
         ):
             continue
 
-        array = str(element.items[0]).lower()
-        component = str(member.items[0]).lower()
+        array = read_reference_name(element)
+        component = read_reference_name(member)
         whole = names.find(array)
         declared = names.locate_component([array, component])
         typed = names.locate_component([array, component, str(field).lower()])
@@ -323,10 +328,7 @@ def _check_only_reads(
 
     Raises ``Unchanged`` with the reason where it cannot.
     """
-    if re.search(
-        r"(?i)\b(pure|elemental)\b",
-        str(read_heading(scope.node).items[0] or ""),
-    ):
+    if re.search(r"(?i)\b(pure|elemental)\b", read_routine_prefix(scope.node)):
         raise Unchanged(f"{scope.qualified} is PURE: it can keep no copies")
 
     arrays = {read.list.array for read in reads.values()}
@@ -340,38 +342,36 @@ def _check_only_reads(
             )
 
         if kind == "Assignment_Stmt" and (
-            list_names_in(item.items[0])[0] in arrays
+            list_names_in(read_assignment_target(item))[0] in arrays
         ):
             raise Unchanged(
                 "the nest assigns the array of the lists: "
-                + list_names_in(item.items[0])[0]
+                + list_names_in(read_assignment_target(item))[0]
             )
 
         if kind in {"Function_Reference", "Structure_Constructor"} or (
             kind == "Part_Ref"
             and kind_of(item.parent) != "Data_Ref"
-            and not names.is_array(str(item.items[0]))
+            and not names.is_array(read_reference_name(item))
         ):
-            called = find_called(scope, str(item.items[0]).lower(), scopes)
+            called = find_called(scope, read_reference_name(item), scopes)
             prefix = (
-                str(read_heading(called.node).items[0] or "")
-                if called is not None
-                else ""
+                read_routine_prefix(called.node) if called is not None else ""
             )
             if not re.search(r"(?i)\b(pure|elemental)\b", prefix):
                 raise Unchanged(
                     "the nest calls a function that may change what the "
-                    "lists hold: " + str(item.items[0])
+                    "lists hold: " + str(read_designator(item))
                 )
 
         # A list is named only to read a field of one of its elements.
+        parts = list_children(item) if kind == "Data_Ref" else ()
         if (
-            kind == "Data_Ref"
-            and kind_of(item.items[0]) == "Part_Ref"
-            and len(item.items) > 1
+            len(parts) > 1
+            and kind_of(parts[0]) == "Part_Ref"
             and (
-                str(item.items[0].items[0]).lower(),
-                normalize(item.items[1]).split("(", 1)[0],
+                read_reference_name(parts[0]),
+                normalize(parts[1]).split("(", 1)[0],
             )
             in lists
             and normalize(item) not in reads
