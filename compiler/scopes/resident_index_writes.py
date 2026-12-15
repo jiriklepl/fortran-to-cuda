@@ -367,14 +367,19 @@ def refuse_stale_read_checks(
     values, where their check may keep an answer that no longer holds.
 
     The check keeps its answer while host code leaves the arrays and fields
-    that it reads alone, and a write of an **Entry** on the device moves
-    nothing that it sees.
-    So an entry keeps the requirements of such an array only where no entry
-    writes what its check reads.
+    that the entry binds alone, and a write of an **Entry** on the device
+    moves nothing that it sees.
+    So an entry keeps the requirements of such an array only where it binds
+    every array and field that its check reads, and no entry writes one.
+    A **Private array** is not bound: the check would read the host's copy,
+    not the one that the nest sets.
     ``written`` are the resources that the entries write.
     """
     for region in regions:
         requirements = region["injective"]
+        bound = {
+            dummy["resource"] for dummy in region["parameters"] if dummy["rank"]
+        }
         with_reads = {
             requirement["resource"]
             for requirement in requirements
@@ -385,7 +390,7 @@ def refuse_stale_read_checks(
             for requirement in requirements
             if requirement["resource"] in with_reads
             and any(
-                resource in written
+                resource in written or resource not in bound
                 for resource in requirement["index_resources"]
             )
         }

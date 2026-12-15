@@ -20,7 +20,9 @@ from compiler.tests.test_resident_index_reads import (
     CHANGING,
     FILL,
     GUARDED,
+    PASSED_OFFSET,
     PASSES,
+    PRIVATE_INDEX,
     READ_PASS,
     WRITE_PASS,
 )
@@ -147,6 +149,32 @@ end program
 """
 
 
+# Point i writes cell 2i + 2 and reads cell 2i + 3 + offsets(1).
+# In the first call no point reads a cell that another writes; in the second,
+# point i reads the cell of point i + 1.
+OFFSETTING = """program offsetting
+use walls
+implicit none
+integer :: i, n
+n = 1000000
+allocate(points(n), v(2 * n + 8), w(n))
+do i = 1, n
+  points(i) = point(2 * i + 2, 2 * i + 3, 0)
+end do
+offsets = 0
+v = [(dble(i), i = 1, 2 * n + 8)]
+w = 0
+!$fort enter
+call fill()
+offsets(1) = 1
+call fill()
+!$fort leave
+print '(a, f24.1)', 'sum of v: ', sum(v)
+!$fort close
+end program
+"""
+
+
 class Run(NamedTuple):
     """What a program printed, and the trace of its runtime."""
 
@@ -256,13 +284,15 @@ def test_a_read_that_its_iteration_skips_keeps_the_nest_on_the_device(
     assert len(launches) == 1, "\n".join(device.trace[-40:])
 
 
-@pytest.mark.parametrize("body", CHANGES.values(), ids=CHANGES.keys())
+@pytest.mark.parametrize(
+    "source",
+    [*(CHANGING.format(body=body) for body in CHANGES.values()), PRIVATE_INDEX],
+    ids=[*CHANGES, "a private array of the index"],
+)
 def test_a_nest_that_changes_what_its_check_reads_keeps_the_native_values(
-    tmp_path, body
+    tmp_path, source
 ):
-    device, native = build_and_run(
-        tmp_path, CHANGING.format(body=body), SHIFTING, "walls::fill"
-    )
+    device, native = build_and_run(tmp_path, source, SHIFTING, "walls::fill")
     assert device.output == native.output
 
     # A check before the nest would pass, and the reads of cell 4 race the
@@ -283,3 +313,17 @@ def test_a_nest_whose_reads_another_moves_keeps_the_native_values(tmp_path):
     # the host.
     launches = list_launches(device.trace)
     assert len(launches) == 2, "\n".join(device.trace[-40:])
+
+
+def test_a_read_through_an_element_the_host_changes_keeps_the_native_values(
+    tmp_path,
+):
+    device, native = build_and_run(
+        tmp_path, PASSED_OFFSET, OFFSETTING, "walls::fill"
+    )
+    assert device.output == native.output
+
+    # A check kept from the first call would pass the second, whose reads race
+    # the writes of other points: the nest runs on the host.
+    launches = list_launches(device.trace)
+    assert not launches, "\n".join(device.trace[-40:])

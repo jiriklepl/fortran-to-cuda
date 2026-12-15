@@ -415,6 +415,65 @@ def test_a_nest_that_changes_what_its_check_reads_stays_on_the_host(
     assert "possible loop-carried conflict" in rejected["reason"]
 
 
+# Each point reads 3 cells on from its left, through a private array that it
+# sets.
+PRIVATE_INDEX = """module walls
+implicit none
+type point
+  integer :: xi, left, flag
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:), w(:)
+contains
+subroutine fill()
+  integer :: i
+  integer :: idx(1)
+  idx = 1
+  do i = 1, size(points)
+    idx(1) = points(i)%left + 3
+    v(points(i)%xi) = v(idx(1)) + 1.0d0
+  end do
+end subroutine
+end module
+"""
+
+# Each point reads its left moved by an element that the call passes as a
+# value.
+PASSED_OFFSET = """module walls
+implicit none
+type point
+  integer :: xi, left, flag
+end type
+type(point), allocatable :: points(:)
+integer :: offsets(2)
+real(8), allocatable :: v(:), w(:)
+contains
+subroutine fill()
+  integer :: i
+  do i = 1, size(points)
+    v(points(i)%xi) = v(points(i)%left + offsets(1)) + 1.0d0
+  end do
+end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    "source",
+    [PRIVATE_INDEX, PASSED_OFFSET],
+    ids=["a private array", "an element passed as a value"],
+)
+def test_a_read_through_values_the_entry_does_not_bind_stays_on_the_host(
+    tmp_path, source
+):
+    # The check reads such values on the host: they may not be the ones that
+    # the nest reads, and a change to them does not reach the check.
+    prepared = prepare_source(tmp_path, source, "walls::fill")
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
 # The first nest moves each read 3 cells on, and the second reads.
 CHANGED_BEFORE = """module walls
 implicit none
