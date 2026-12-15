@@ -2969,7 +2969,6 @@ def _version_elsewhere[Source: Hashable](
         scope, find, read_names, result.records
     ).values():
         first, last = read_line_span(statement)
-        result.statements.add(id(statement))
         changed = _version_handing(
             statement,
             calls.values(),
@@ -2980,6 +2979,7 @@ def _version_elsewhere[Source: Hashable](
             result.records,
         )
         if changed != lines[first - 1 : last]:
+            result.statements.add(id(statement))
             result.edits.append(Edit(first, last, changed))
     return result
 

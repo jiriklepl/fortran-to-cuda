@@ -370,3 +370,48 @@ def test_a_call_of_a_routine_of_another_module_of_the_same_source_stays(
         not in (tmp_path / "prepared/sources/all.f90").read_text()
     )
     assert prepared["selection"]["entries"] == 0
+
+
+def test_a_statement_whose_element_stays_calls_a_version_without_optional_arguments(
+    tmp_path,
+):
+    shapes = SHAPES.replace(
+        "end module\n",
+        """\
+
+subroutine scale(x, y, factor)
+  real(8), intent(inout) :: x
+  real(8), intent(in) :: y
+  real(8), intent(in), optional :: factor
+  if (present(factor)) then
+    x = x * y * factor
+  else
+    x = x * y
+  end if
+end subroutine
+end module
+""",
+    )
+    # The element stays: the statement hands an object that is no element as
+    # well.
+    user = """\
+module user
+use shapes, only: point, points, scale, weighted
+implicit none
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+subroutine sample()
+  integer :: i
+  type(point) :: q
+  q = points(1)
+  do i = 1, size(points)
+    call scale(w(i), weighted(points(i), u) + weighted(q, u))
+  end do
+end subroutine
+end module
+"""
+    _prepare(tmp_path, {"shapes.f90": shapes, "user.f90": user}, "user::sample")
+    assert (
+        "    call scale_fort_1(w(i), weighted(points(i), u) + weighted(q, u))\n"
+        in (tmp_path / "prepared/sources/user.f90").read_text()
+    )
