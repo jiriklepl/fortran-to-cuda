@@ -637,6 +637,22 @@ def test_a_construct_whose_statement_changes_what_its_subscript_reads_stays(
     ]
 
 
+def test_a_function_that_is_handed_the_variable_of_the_loop_changes_no_subscript():
+    text, records = write_out_associations("""    do j = 1, n
+      associate(p => a(j))
+        flux(j) = take(j) + p
+      end associate
+    end do
+  contains
+    integer function take(k)
+      integer, intent(in) :: k
+      take = k
+    end function
+""")
+    assert "        flux(j) = take(j) + a(j)\n" in text
+    assert [record["names"] for record in records] == [["p"]]
+
+
 def test_a_construct_whose_inner_selector_calls_a_function_it_hides_stays():
     # The inner construct's selector calls the function ``take``, which its
     # associate name hides only in its body.

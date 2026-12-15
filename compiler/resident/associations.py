@@ -440,7 +440,9 @@ def _find_reason_to_keep(
 
     # What a statement changes through an associate name, it changes in the
     # variable the selector starts from.
-    # A function may change what a reference to it names, as a call does.
+    # A function may change what a reference to it names, as a call does, but
+    # for the variables of the loops around the construct.
+    counting = _list_loop_variables(construct, scopes.routine.node)
     for statement in _list_body(construct):
         changed = {
             _resolve_name(name, item, construct)
@@ -451,6 +453,7 @@ def _find_reason_to_keep(
             for node in walk(statement)
             if _calls_function(node, node, scopes)
             for name in list_names_in(node)
+            if name not in counting
         }
         if changed & subscripted:
             return f"the construct changes {', '.join(sorted(changed & subscripted))}, which a selector's subscripts read"
