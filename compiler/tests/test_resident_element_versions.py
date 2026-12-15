@@ -241,6 +241,22 @@ def test_a_version_in_another_source_hands_the_element_on_to_a_version_of_its_ow
             "end function\n",
             "walls::weighted names the dummy as a keyword",
         ),
+        # The statement hands it an object that is no element as well.
+        (
+            """\
+  integer :: i
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u)
+""",
+            """\
+  integer :: i
+  type(point) :: q
+  q = points(1)
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u) + weighted(q, u)
+""",
+            "a call of weighted hands p another argument",
+        ),
     ],
 )
 def test_a_call_whose_element_no_version_can_take_stays(
@@ -260,3 +276,34 @@ def test_a_call_whose_element_no_version_can_take_stays(
         not in (tmp_path / "prepared/sources/walls.f90").read_text()
     )
     assert prepared["selection"]["entries"] == 0
+
+
+def test_a_call_that_stays_leaves_no_version_in_another_source(tmp_path):
+    # The statement hands the routine an object that is no element as well.
+    user = """\
+module user
+use shapes, only: point, points, weighted
+implicit none
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+subroutine sample()
+  integer :: i
+  type(point) :: q
+  q = points(1)
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u) + weighted(q, u)
+  end do
+end subroutine
+end module
+"""
+    _prepared, records = _prepare(
+        tmp_path, {"shapes.f90": SHAPES, "user.f90": user}, "user::sample"
+    )
+    (record,) = records
+    assert record["reason"] == "a call of weighted hands p another argument"
+    assert "version" not in record
+    for name in ("shapes.f90", "user.f90"):
+        assert (
+            "weighted_fort_"
+            not in (tmp_path / "prepared/sources" / name).read_text()
+        )

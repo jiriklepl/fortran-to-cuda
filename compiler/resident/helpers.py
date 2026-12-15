@@ -1934,19 +1934,21 @@ def _version_handing(
         if not handed:
             continue
 
+        dummies = list_dummy_names(callee.node)
         try:
-            version = ensure(callee, handed)
-            changed = write_calls_of_version(
-                changed,
-                written,
-                list_dummy_names(callee.node),
-                version,
-                handed,
-                names,
+            # The calls are written once before the version is made: a call
+            # that cannot be written leaves no version behind.
+            write_calls_of_version(
+                changed, written, dummies, written, handed, names
             )
+            version = ensure(callee, handed)
         except Unchanged as error:
             records.append({**record, "reason": str(error)})
             continue
+
+        changed = write_calls_of_version(
+            changed, written, dummies, version, handed, names
+        )
         records.append({**record, "version": version})
     return changed
 
