@@ -175,8 +175,8 @@ def _can_fuse_bounds(left: ParallelRegion, right: ParallelRegion) -> bool:
     order of its nest too and has the same bounds, which the source evaluates
     wherever the second nest stands.
     """
-    return not left.source_loops or (
-        not right.source_loops
+    return left.keeps_source_order() or (
+        right.keeps_source_order()
         and all(
             a.lower == b.lower and a.upper == b.upper
             for a, b in zip(left.loops, right.loops, strict=True)

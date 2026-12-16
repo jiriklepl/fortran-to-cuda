@@ -97,6 +97,13 @@ class ParallelRegion:
     # Empty where they are the region's own loops, in their order.
     source_loops: tuple[Loop, ...] = ()
 
+    def keeps_source_order(self) -> bool:
+        """
+        Tell whether the region runs the loops of its nest in the source's
+        order, where ``source_loops`` is empty.
+        """
+        return not self.source_loops
+
     def list_loops_in_source_order(self) -> tuple[Loop, ...]:
         """List ``source_loops``, also where they are the region's own loops."""
         return self.source_loops or self.loops

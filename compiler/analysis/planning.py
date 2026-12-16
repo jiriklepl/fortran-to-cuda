@@ -301,7 +301,7 @@ def _plan(
                 else:
                     steps.append(region)
                     statements.append(statement)
-                    if region.source_loops:
+                    if not region.keeps_source_order():
                         reports.append(_describe_interchange(region))
                 defined = validate_block(Block((statement,)), defined)
                 written = block_writes(Block((statement,)))
