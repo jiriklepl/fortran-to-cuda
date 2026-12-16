@@ -42,6 +42,8 @@ the one the call names:
   INTENT(IN) and no other attribute;
 - the routine names it in its statements only, never as a keyword, nor as an
   argument of a statement function;
+- a function whose result goes by the function's name names itself as no
+  keyword: a version names itself wherever its routine does;
 - the routine has no routines written inside it, no ENTRY statement, no
   directive and no line that no check reads (see ``_find_unread_line``), and
   it keeps no values between calls;
@@ -1083,7 +1085,16 @@ def write_element_version(
             *lines[stop:routine_last],
         ]
 
-    return rename_in_copy([*output, *rest], node, name)
+    version = rename_in_copy([*output, *rest], node, name)
+
+    # No source has the version's name: it stands where the routine names
+    # itself, and before ``=`` in a list it is a keyword.
+    if re.search(
+        rf"(?i)[(,]\s*{re.escape(name)}\s*=(?![=>])",
+        _read_plain_code(Code(version[1:])),
+    ):
+        raise Unchanged(f"{callee.qualified} names itself as a keyword")
+    return version
 
 
 def _find_reason_in_routine(

@@ -905,6 +905,70 @@ end module
     assert printed == [["2.0", "4.0", "6.0"]] * 2
 
 
+# A function whose result goes by its own name, with a statement for what
+# else names it.
+SELF_NAMED = """\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+function linear(p, mode)
+  type(point), intent(in) :: p
+  character(*), intent(in) :: mode
+  real(8) :: linear
+  linear = -p%dist
+{statement}
+end function
+
+pure function keep(linear) result(r)
+  real(8), intent(in) :: linear
+  real(8) :: r
+  r = linear
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, 3
+    w(i) = linear(points(i), 'linear')
+  end do
+end subroutine
+end module
+"""
+
+
+def test_a_version_keeps_its_routine_s_name_in_a_character_constant(tmp_path):
+    walls = SELF_NAMED.format(
+        statement="  if (mode == 'linear') linear = p%dist"
+    )
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [None]
+    assert (
+        "  if (mode == 'linear') linear_fort_1 = points(p)%dist\n"
+        in rewritten["walls"]
+    )
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["1.0", "2.0", "3.0"]] * 2
+
+
+def test_a_function_that_names_itself_as_a_keyword_gets_no_version(tmp_path):
+    # A version would write its own name in place of the keyword.
+    walls = SELF_NAMED.format(statement="  linear = keep(linear=linear)")
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == ["walls::linear names itself as a keyword"]
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
+
+
 @pytest.mark.parametrize(
     "body",
     [

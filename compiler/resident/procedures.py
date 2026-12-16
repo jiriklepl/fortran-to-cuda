@@ -31,11 +31,9 @@ from compiler.resident.editing import (
     INTEGER_LITERAL,
     Edit,
     apply_edits,
-    compile_name_pattern,
     find_closing_parenthesis,
     make_margin,
-    read_code,
-    read_comment,
+    rename_in_lines,
     wrap_statement,
 )
 
@@ -940,7 +938,8 @@ def rename_in_copy(copy: Sequence[str], routine: Base, name: str) -> list[str]:
     ``copy`` holds the copy's header, which names the copy already, then its
     other lines.
     An END statement that names the routine names the copy, and the result of
-    a function that goes by the function's name goes by the copy's:
+    a function that goes by the function's name goes by the copy's, where a
+    line names it outside its comment and its character constants:
 
         function f_fort_1(x)
           real(8), intent(in) :: x
@@ -970,14 +969,7 @@ def rename_in_copy(copy: Sequence[str], routine: Base, name: str) -> list[str]:
     ):
         return renamed
 
-    own = compile_name_pattern(original)
-    return [
-        renamed[0],
-        *(
-            own.sub(name, read_code(line)) + read_comment(line) + "\n"
-            for line in renamed[1:]
-        ),
-    ]
+    return [renamed[0], *rename_in_lines(renamed[1:], {original: name})]
 
 
 # The nodes that may call a routine: a CALL statement, and the references with
