@@ -47,9 +47,10 @@ the one the call names:
   values between calls;
 - the array is a variable of rank one of a module that the routine sees, by
   any name, and no pointer;
-- the routine gives the array's name no meaning of its own: its header does
-  not name it, nor does its specification part outside the type declarations
-  and the USE statements;
+- neither the routine nor the routine that holds the call gives the name it
+  sees the array by a meaning of its own: its header does not name it, nor
+  does its specification part outside the type declarations and the USE
+  statements;
 - no statement of the routine may rebind the array's name or the dummy's: an
   association such as ``associate (points => f)``, a pointer assignment, a
   construct named so, or a BLOCK that names it in its specification part or
@@ -381,6 +382,7 @@ def _list_handing(
                 scope, written.lower(), callee, read_names(scope).modules
             )
             or _find_reason_in_interfaces(scope, written.lower(), callee)
+            or _find_reason_in_names(scope, [item.given for item in handed])
             or _find_reason_in_directives(
                 scope, _list_names_of_arrays(handed, read_names(scope))
             )
@@ -1023,10 +1025,22 @@ def _find_reason_in_routine(
         )
 
     # A version names the array where the routine names the dummy.
-    given = _list_names_given(callee)
-    array = next((item.array for item in handed if item.array in given), None)
+    return _find_reason_in_names(callee, [item.array for item in handed])
+
+
+def _find_reason_in_names(
+    routine: Procedure, arrays: Iterable[str]
+) -> str | None:
+    """
+    Find why one of ``arrays``, names of arrays as ``Names`` reads them in a
+    routine, may mean something else there (see ``_list_names_given``).
+
+    Returns None where none may.
+    """
+    given = _list_names_given(routine)
+    array = next((name for name in arrays if name in given), None)
     if array is not None:
-        return f"{callee.qualified} gives {array} a meaning of its own"
+        return f"{routine.qualified} gives {array} a meaning of its own"
     return None
 
 

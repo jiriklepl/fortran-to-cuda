@@ -1347,6 +1347,56 @@ def test_a_call_by_a_name_that_may_mean_another_routine_stays(
     assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
 
 
+def test_a_call_whose_caller_gives_the_array_s_name_another_meaning_stays(
+    tmp_path,
+):
+    # The name is a dummy argument of the caller, a function whose type is
+    # implicit.
+    walls = """\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function
+
+function negated(k) result(r)
+  integer, intent(in) :: k
+  type(point) :: r
+  r = point(1, 1, 1, -real(k, 8))
+end function
+
+subroutine sample()
+  call apply(negated)
+end subroutine
+
+subroutine apply(points)
+  implicit type(point) (p)
+  integer :: i
+  do i = 1, 3
+    w(i) = weighted(points(i), u)
+  end do
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [
+        "walls::apply gives points a meaning of its own"
+    ]
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
+
+
 # A function with a second way in, which another module may call by ``int``.
 FLIPPED = """\
 module flipped
