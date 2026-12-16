@@ -24,9 +24,7 @@ from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_index_of,
     kind_of,
-    list_actual_arguments,
     list_children,
-    read_keyword_argument,
     require_part,
     walk_ancestors,
 )
@@ -41,9 +39,11 @@ from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     collect_inquired_arguments,
     collect_other_names,
+    list_actual_arguments,
     list_subscripts_of,
     read_counted_loop,
     read_do_statement,
+    read_keyword_argument,
     write_text_of,
 )
 from compiler.scopes.resident_uses import collect_structure_fields
