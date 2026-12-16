@@ -160,6 +160,10 @@ _CONDITIONAL = re.compile(r"\s*!\$(?:\s|$)")
 # The clause that makes the variables of a construct private by default.
 _PRIVATE_DEFAULT = re.compile(r"(?i)\bdefault\s*\(\s*(?:first)?private\b")
 
+# What the declaration of a pointer at a routine keeps it by: SAVE, or the
+# ``=>`` of ``procedure(step), pointer :: taken => null()``.
+_KEPT_POINTER = re.compile(r"(?i)\bsave\b|=>")
+
 # The intrinsic function that a version's call hands an index through.
 _CONVERSION = "int"
 
@@ -946,16 +950,27 @@ def _keeps_values(node: Base) -> bool:
     """
     Tell whether a routine keeps values of its own between calls.
 
-    It does where a variable of its has SAVE, or a declaration that gives it a
-    value, or where it holds a SAVE or a DATA statement.
+    It does where a variable of its, or of a BLOCK of its, has SAVE or a
+    declaration that gives it a value, and where it holds a SAVE or a DATA
+    statement.
+    A pointer at a routine counts as a variable.
     """
-    if any(kind_of(item) in {"Save_Stmt", "Data_Stmt"} for item in walk(node)):
-        return True
+    scopes = [node]
+    for item in walk(node):
+        kind = kind_of(item)
+        if kind in {"Save_Stmt", "Data_Stmt"} or (
+            kind == "Procedure_Declaration_Stmt"
+            and _KEPT_POINTER.search(str(item))
+        ):
+            return True
+        if kind == "Block_Construct":
+            scopes.append(item)
 
     return any(
         re.search(r"\bsave\b", declared.attributes)
         or (declared.initialized and "parameter" not in declared.attributes)
-        for declared in read_declarations(node).values()
+        for scope in scopes
+        for declared in read_declarations(scope).values()
     )
 
 

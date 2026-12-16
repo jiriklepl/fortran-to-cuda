@@ -1510,12 +1510,12 @@ end module
 
 
 @pytest.mark.parametrize(
-    ("declaration", "body", "reason", "expected"),
+    ("body", "reason", "expected"),
     [
         # Another way into the routine, whose dummy is the same.
         (
-            "  real(8) :: negative",
             """\
+  real(8) :: negative
   r = p%dist * f(p%xi, p%yj, p%zk)
   return
 entry negative(p, f)
@@ -1525,17 +1525,38 @@ entry negative(p, f)
         ),
         # A count of the calls, which a version would keep apart.
         (
-            "  integer, save :: calls = 0",
             """\
+  integer, save :: calls = 0
   calls = calls + 1
   r = p%dist * f(p%xi, p%yj, p%zk) * calls""",
             "walls::weighted keeps values between calls",
             ["3.0", "10.0", "21.0"],
         ),
+        # The count in a BLOCK, where a value in a declaration keeps it.
+        (
+            """\
+  block
+    integer :: calls = 0
+    calls = calls + 1
+    r = p%dist * f(p%xi, p%yj, p%zk) * calls
+  end block""",
+            "walls::weighted keeps values between calls",
+            ["3.0", "10.0", "21.0"],
+        ),
+        # A pointer at a routine that tells the first call from the others.
+        (
+            """\
+  procedure(weighted), pointer :: called => null()
+  r = p%dist * f(p%xi, p%yj, p%zk)
+  if (.not. associated(called)) r = 100 * r
+  called => weighted""",
+            "walls::weighted keeps values between calls",
+            ["101.0", "3.0", "4.0"],
+        ),
     ],
 )
 def test_a_routine_that_a_version_could_not_copy_whole_gets_no_version(
-    tmp_path, declaration, body, reason, expected
+    tmp_path, body, reason, expected
 ):
     # The routine is called with an element, and with an object that is no
     # element.
@@ -1550,7 +1571,6 @@ function weighted(p, f) result(r)
   type(point), intent(in) :: p
   real(8), intent(in) :: f(:,:,:)
   real(8) :: r
-{declaration}
 {body}
 end function
 
