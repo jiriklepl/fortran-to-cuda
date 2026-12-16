@@ -27,8 +27,10 @@ from compiler.frontend.syntax import (
     list_actual_arguments,
     list_children,
     read_keyword_argument,
+    require_part,
     walk_ancestors,
 )
+from compiler.scopes.numerical import ARRAY_INQUIRIES
 from compiler.scopes.regions import read_promise
 from compiler.scopes.resident_records import (
     EntryRegion,
@@ -46,9 +48,6 @@ from compiler.scopes.resident_syntax import (
 )
 from compiler.scopes.resident_uses import collect_structure_fields
 from compiler.scopes.segments import list_loop_body
-
-# The inquiry functions that ask for the bounds of an array.
-_BOUND_INQUIRIES = frozenset({"size", "lbound", "ubound"})
 
 
 class _Accesses(TypedDict):
@@ -480,9 +479,7 @@ def refuse_stale_read_checks(
         noticed: set[str] = set()
         for resource in bound:
             storage = _read_storage(resource, region["resources"])
-            if not _may_have_another_name(
-                resource, region["resources"]
-            ) and not any(
+            if not storage.pointed and not any(
                 _may_share_storage(storage, other) for other in written_storage
             ):
                 noticed.add(resource)
@@ -510,9 +507,13 @@ class _Storage(NamedTuple):
     # Its own resource, and those of the arrays that it may be or is a part of.
     resources: frozenset[str]
 
-    # Whether it is known by a dummy argument's or a pointer's name, which any
-    # array of its kind may be associated with.
+    # Whether it is a dummy argument's or a pointer's array.
     associated: bool
+
+    # Whether a pointer may be associated with it: it has the TARGET or POINTER
+    # attribute, or it is a dummy argument's array, whose actual argument may
+    # have either.
+    pointed: bool
 
     # Its type, such as "integer" or "type(point)", and its kind.
     # None where they are not known.
@@ -534,36 +535,26 @@ def _read_storage(resource: str, records: Iterable[ResourceRecord]) -> _Storage:
         (item for item in records if item["resource"] == resource), None
     )
     if record is None:
-        return _Storage(frozenset({resource}), True, None, None, None)
+        return _Storage(
+            resources=frozenset({resource}),
+            associated=True,
+            pointed=True,
+            dtype=None,
+            kind=None,
+            field=None,
+        )
 
     parts = [record["part"]["resource"]] if "part" in record else []
+    associated = (
+        resource.startswith("argument::") or "pointer" in record["attributes"]
+    )
     return _Storage(
-        frozenset({resource, *record.get("may_be", ()), *parts}),
-        resource.startswith("argument::") or "pointer" in record["attributes"],
-        record["type"],
-        record["kind"],
-        record.get("of"),
-    )
-
-
-def _may_have_another_name(
-    resource: str, records: Iterable[ResourceRecord]
-) -> bool:
-    """
-    Tell whether host code may change the array ``resource`` under another
-    name, which no host access announces.
-
-    It may through a pointer, where the array has the TARGET or POINTER
-    attribute. A dummy argument's array may be one that has, and so may an
-    array without a record.
-    """
-    record = next(
-        (item for item in records if item["resource"] == resource), None
-    )
-    return (
-        record is None
-        or resource.startswith("argument::")
-        or bool({"target", "pointer"} & set(record["attributes"]))
+        resources=frozenset({resource, *record.get("may_be", ()), *parts}),
+        associated=associated,
+        pointed=associated or "target" in record["attributes"],
+        dtype=record["type"],
+        kind=record["kind"],
+        field=record.get("of"),
     )
 
 
@@ -785,18 +776,28 @@ def _find_numeric_array(
     Returns None for an array of derived type, for the element before a ``%``,
     as ``points(i)`` in ``points(i)%left``, and for a name of no array.
     """
-    binding = analysis._find_binding(routine.scope, reference.items[0])
+    binding = analysis._find_binding(
+        routine.scope, require_part(reference, "Name")
+    )
     if (
         binding is None
         or not binding.rank
         or str(binding.dtype).lower().startswith("type")
-        or (
-            kind_of(reference.parent) == "Data_Ref"
-            and reference.parent.items[0] is reference
-        )
+        or _stands_before_field(reference)
     ):
         return None
     return binding
+
+
+def _stands_before_field(reference: Base) -> bool:
+    """
+    Tell whether a ``Part_Ref`` is the element before a ``%``, as ``points(i)``
+    in ``points(i)%left``.
+    """
+    return (
+        kind_of(reference.parent) == "Data_Ref"
+        and list_children(reference.parent)[0] is reference
+    )
 
 
 def _reads_only_keyed_values(
@@ -817,12 +818,12 @@ def _reads_only_keyed_values(
     """
     for node in nodes:
         others = collect_other_names(node)
-        inquired_names = collect_inquired_arguments(node, _BOUND_INQUIRIES)
+        inquired_names = collect_inquired_arguments(node, ARRAY_INQUIRIES)
 
         # The ids of the names of the arrays whose elements, or fields of
         # elements, the node reads.
         indexed_names = {
-            id(reference.items[0])
+            id(require_part(reference, "Name"))
             for reference in walk(node, Part_Ref)
             if _find_numeric_array(analysis, routine, reference) is not None
             or _is_field_element(analysis, routine, reference)
@@ -857,7 +858,7 @@ def _collect_inquired_arrays(
     """
     found: set[str] = set()
     for node in nodes:
-        inquired_names = collect_inquired_arguments(node, _BOUND_INQUIRIES)
+        inquired_names = collect_inquired_arguments(node, ARRAY_INQUIRIES)
         for name in walk(node, Name):
             binding = (
                 analysis._find_binding(routine.scope, name)
@@ -895,12 +896,8 @@ def _is_field_element(
     Tell whether a ``Part_Ref`` is the element of an array of derived type whose
     field a ``%`` reads, as ``points(i)`` in ``points(i)%left``.
     """
-    return (
-        kind_of(reference.parent) == "Data_Ref"
-        and reference.parent.items[0] is reference
-        and bool(
-            collect_structure_fields(analysis, routine.scope, reference.parent)
-        )
+    return _stands_before_field(reference) and bool(
+        collect_structure_fields(analysis, routine.scope, reference.parent)
     )
 
 
