@@ -281,7 +281,7 @@ def version_element_calls(
 class _Caller:
     """The routine that holds the calls, with what its names mean."""
 
-    procedure: Procedure
+    routine: Procedure
     names: Names
 
     @cached_property
@@ -296,8 +296,8 @@ class _Caller:
         may bring the name, or a line of the unit that only OpenMP compiles
         names it or is a USE statement.
         """
-        hosts = self.procedure.hosts
-        unit = hosts[-1] if hosts else self.procedure.node
+        hosts = self.routine.hosts
+        unit = hosts[-1] if hosts else self.routine.node
         named = any(
             str(item).lower() == _CONVERSION
             if isinstance(item, Name)
@@ -306,12 +306,12 @@ class _Caller:
         )
         brought = any(
             self.names.modules.holds(read_imports(node), _CONVERSION)
-            for node in (self.procedure.node, *hosts)
+            for node in (self.routine.node, *hosts)
         )
         if named or brought:
             return (
                 "an index would go through int, which may not be the "
-                f"intrinsic function in {self.procedure.qualified}"
+                f"intrinsic function in {self.routine.qualified}"
             )
         return None
 
@@ -735,7 +735,7 @@ def _version_handing(
             continue
 
         record = _make_record(
-            caller.procedure, handing.callee, first, handing.handed
+            caller.routine, handing.callee, first, handing.handed
         )
         try:
             # The calls are written once before the version is made: a call
