@@ -28,6 +28,14 @@ class FunctionSuffix(NamedTuple):
 
     result_name: str
 
+    def get_result_name_in(self, function_name: str) -> str:
+        """
+        Get result name in `function_name`, a copy of `f`.
+
+        Without a RESULT clause: `function_name`. With `result(r)`: `r`.
+        """
+        return function_name if self.result_name == "f" else self.result_name
+
 
 # Suffixes with a BIND clause and no RESULT clause.
 BIND_ALONE = (
@@ -227,9 +235,7 @@ def test_embedded_helper_assigns_to_own_result(
     loop = require_part(routine.execution, "Block_Nonlabel_Do_Construct")
     source = extract_region(analysis, routine, (loop,)).source
 
-    result_name = (
-        "fort_helper_0" if suffix.result_name == "f" else suffix.result_name
-    )
+    result_name = suffix.get_result_name_in("fort_helper_0")
     copy = source[source.index("FUNCTION fort_helper_0") :]
     assert f"\n{result_name} = i\n" in copy
 
@@ -318,9 +324,7 @@ def test_pruned_copy_assigns_to_own_result(
     text, (record,) = prepare_helpers(source, ["example::fill"])
     assert record["version"] == "f_fort_1"
 
-    result_name = (
-        "f_fort_1" if suffix.result_name == "f" else suffix.result_name
-    )
+    result_name = suffix.get_result_name_in("f_fort_1")
 
     # `present(factor)` line is gone, since `factor` is never passed.
     pruned_copy = dedent(f"""\
