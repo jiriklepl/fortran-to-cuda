@@ -2,7 +2,7 @@
 Write the associate names of an ASSOCIATE construct in a loop out as the
 variables they stand for.
 
-In a selected procedure,
+In a selected routine,
 
     do j = 1, size(points)
       associate(p => points(j))
@@ -24,7 +24,11 @@ designates: no name in its subscripts is changed, by its own name, by an
 associate name that stands for it, or by a call or another name that may
 reach it (see ``_Scopes.find_reach``), and its base is not allocated,
 deallocated or pointed elsewhere. The associate name then stands for the
-same variable wherever it is used. A name with subscripts in a selector is
+same variable wherever it is used. Where a selector goes through a pointer,
+the construct stays also where a call, or a statement that may give any
+pointer another target, could point that pointer elsewhere (see
+``_may_repoint``). A construct whose body includes a file stays: the
+statements of the file are not read. A name with subscripts in a selector is
 an element only where the innermost scope that names it, in this source or
 in the project's others, makes it an array (see ``_Scopes``). Any other name
 may be a function, which each use of the associate name would call again,
@@ -763,6 +767,8 @@ class _Scopes:
         """
         found = self.find(path[0], at)
         if isinstance(found, _Associated) and len(path) == 1:
+            # An associate name is no function: with subscripts it is an
+            # element.
             return True
 
         start = self._follow(found, path[1:])

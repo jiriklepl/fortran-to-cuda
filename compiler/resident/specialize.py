@@ -584,7 +584,7 @@ def specialize(
     Give each of ``procedures`` a specialization, a second body for the case
     that ``conditions`` hold.
 
-    ``procedures`` are ``module::name`` names of routines of ``text`` (see
+    ``procedures`` are routine keys of ``text``, written ``module::name`` (see
     ``procedures.collect_unit_names``). ``conditions`` are Fortran comparisons
     ``<expression> <relation> <integer constant>``, or LOGICAL variables and
     their negations, that the routines can evaluate; ``constants`` are the

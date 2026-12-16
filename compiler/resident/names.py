@@ -641,9 +641,10 @@ class Modules:
     def _redefines(self, node: Base, accessible: bool) -> bool:
         """
         Tell whether a scope gives an operator, assignment or finalization a
-        routine: by a binding of a derived type it defines, by a generic
-        interface for an operator or assignment, or through a module it uses.
+        routine.
 
+        It does by a binding of a derived type it defines, by a generic
+        interface for an operator or assignment, or through a module it uses.
         Where the scope is not ``accessible`` from the one asked about, only the
         bindings of derived types count.
         """
@@ -1482,12 +1483,13 @@ class Names:
 
     def is_array(self, name: str) -> bool:
         """
-        Tell whether ``name`` is an array that its type declaration shapes.
+        Tell whether ``name`` is an array that its type declaration shapes, or
+        a DIMENSION statement alone.
 
-        So is one that only a DIMENSION statement shapes.
         A name that another statement shapes, such as ``w`` after
         ``target :: w(8)``, is none here: nothing is told of it (see
-        ``_Scope``). ``find_named`` tells it for an array.
+        ``_Scope``).
+        ``find_named`` tells it for an array.
         """
         found = self.find(name)
         return found is not None and found.bounds is not None
@@ -1561,7 +1563,9 @@ class Names:
     def keeps_value(self, declared: Declaration) -> bool:
         """
         Tell whether a variable of the routine's own keeps its value from one
-        call to the next: in a main program, by SAVE, or by an initial value.
+        call to the next.
+
+        It does in a main program, by SAVE, or by an initial value.
         """
         return (
             self.program

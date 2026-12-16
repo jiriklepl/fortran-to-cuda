@@ -225,8 +225,9 @@ class Procedure:
 
     def read_internal(self, node: Base) -> Procedure:
         """
-        Read the internal routine ``node`` of this routine: ``flow::outer::scale``
-        for ``scale`` written in ``flow::outer``.
+        Read the internal routine ``node`` of this routine.
+
+        It is ``flow::outer::scale`` for ``scale`` written in ``flow::outer``.
         """
         return Procedure(
             f"{self.qualified}::{read_routine_name(node)}",
