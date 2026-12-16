@@ -29,6 +29,7 @@ from compiler.tests.test_resident_index_reads import (
     PRIVATE_INDEX,
     REACH,
     READ_PASS,
+    SHADOWS,
     UNKEYED_FLAGS,
     UNKEYED_OFFSETS,
     UNKEYED_REACHES,
@@ -489,3 +490,21 @@ def test_a_read_under_a_condition_that_the_host_changes_keeps_the_native_values(
     # runs on the host.
     launches = list_launches(device.trace)
     assert len(launches) == 1, "\n".join(device.trace[-40:])
+
+
+def test_a_read_through_a_name_that_a_construct_declares_keeps_the_native_values(
+    tmp_path,
+):
+    device, native = build_and_run(
+        tmp_path,
+        SHADOWS["an integer of the routine"],
+        OFFSETTING.format(before="moved = 0.2d0", between="moved = 0.8d0"),
+        "walls::fill",
+    )
+    assert device.output == native.output
+
+    # A check that takes the name for the integer would keep its answer from
+    # the first call, while the offset goes from 0 to 1: the nest runs on the
+    # host.
+    launches = list_launches(device.trace)
+    assert not launches, "\n".join(device.trace[-40:])

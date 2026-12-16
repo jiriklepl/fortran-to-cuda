@@ -10,9 +10,16 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from itertools import chain
 from typing import NamedTuple, TypedDict
 
-from fparser.two.Fortran2003 import Assignment_Stmt, Call_Stmt, Name, Part_Ref
+from fparser.two.Fortran2003 import (
+    Assignment_Stmt,
+    Call_Stmt,
+    Intrinsic_Name,
+    Name,
+    Part_Ref,
+)
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.component_bindings import find_source_scope
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_index_of,
@@ -352,7 +359,11 @@ def list_indirect_writes(
                 asked = _find_inquired_arrays(
                     analysis, routine, (*read, *conditions)
                 )
-                if asked is None:
+                if asked is None or any(
+                    _is_declared_by_construct(analysis, routine, name)
+                    for node in (*references, *read, *conditions)
+                    for name in walk(node, (Name, Intrinsic_Name))
+                ):
                     untracked.add(root)
                 else:
                     inquired.setdefault(root, set()).update(asked)
@@ -810,6 +821,19 @@ def _find_inquired_arrays(
             ):
                 return None
     return found
+
+
+def _is_declared_by_construct(
+    analysis: SourceEffects, routine: Routine, name: Base
+) -> bool:
+    """
+    Tell whether a BLOCK or ASSOCIATE construct around a name declares it, so
+    that it means something else there than in the scope of its routine.
+    """
+    scope = find_source_scope(analysis, name, routine.scope)
+    return analysis._find_binding(scope, name) is not analysis._find_binding(
+        routine.scope, name
+    )
 
 
 def _is_field_element(

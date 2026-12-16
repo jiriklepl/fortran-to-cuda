@@ -717,6 +717,54 @@ def test_what_a_condition_of_a_read_reads_is_keyed_like_its_subscripts(
     )
 
 
+# Each point reads its left moved by an offset, a REAL that a BLOCK construct
+# declares under the name of an integer outside it.
+SHADOWED = """module walls
+implicit none
+type point
+  integer :: xi, left, flag
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:), w(:)
+integer, allocatable :: offs(:)
+real(8) :: moved
+{in_module}contains
+subroutine fill()
+  integer :: i
+{in_routine}  block
+    real(8) :: k
+    k = moved
+    do i = 1, size(points)
+      v(points(i)%xi) = v(points(i)%left + nint(k)) + 1.0d0
+    end do
+  end block
+end subroutine
+end module
+"""
+
+# Where the integer of the same name is declared.
+SHADOWS = {
+    "an integer of the routine": SHADOWED.format(
+        in_module="", in_routine="  integer :: k\n"
+    ),
+    "an integer of the module": SHADOWED.format(
+        in_module="integer :: k\n", in_routine=""
+    ),
+}
+
+
+@pytest.mark.parametrize("source", SHADOWS.values(), ids=list(SHADOWS))
+def test_a_read_through_a_name_that_a_construct_declares_stays_on_the_host(
+    tmp_path, source
+):
+    # In the routine's scope the name is an integer, which the check would key
+    # by a value that is not the one it reads.
+    prepared = prepare_source(tmp_path, source, "walls::fill")
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
 # The first nest moves each read 3 cells on, and the second reads.
 CHANGED_BEFORE = """module walls
 implicit none
