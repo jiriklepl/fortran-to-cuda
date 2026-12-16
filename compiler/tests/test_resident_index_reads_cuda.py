@@ -18,6 +18,8 @@ from compiler.tests.test_resident_index_reads import (
     CHANGED_BEFORE,
     CHANGES,
     CHANGING,
+    FIELD_OF_MOVED,
+    FIELD_OF_TARGET,
     FILL,
     FLAGGED,
     GUARDED,
@@ -26,6 +28,8 @@ from compiler.tests.test_resident_index_reads import (
     MOVED_THROUGH,
     OFFSET,
     PASSES,
+    POINTED,
+    POINTED_AT,
     PRIVATE_INDEX,
     REACH,
     READ_PASS,
@@ -419,7 +423,7 @@ def test_a_nest_whose_reads_another_moves_keeps_the_native_values(tmp_path):
 MOVED_AT_RUN_TIME = {
     name: moved
     for name, moved in MOVED_THROUGH.items()
-    if name != "through a field of the mover's dummy argument"
+    if name != FIELD_OF_MOVED
 }
 
 
@@ -506,5 +510,32 @@ def test_a_read_through_a_name_that_a_construct_declares_keeps_the_native_values
     # A check that takes the name for the integer would keep its answer from
     # the first call, while the offset goes from 0 to 1: the nest runs on the
     # host.
+    launches = list_launches(device.trace)
+    assert not launches, "\n".join(device.trace[-40:])
+
+
+# The reader of a field of an array with the TARGET attribute ran on the host
+# before its reads were refused, too: that case is checked at preparation only.
+POINTED_AT_RUN_TIME = {
+    name: pointed
+    for name, pointed in POINTED_AT.items()
+    if name != FIELD_OF_TARGET
+}
+
+
+@pytest.mark.parametrize(
+    "pointed", POINTED_AT_RUN_TIME.values(), ids=list(POINTED_AT_RUN_TIME)
+)
+def test_reads_that_a_pointer_moves_keep_the_native_values(tmp_path, pointed):
+    device, native = build_and_run(
+        tmp_path,
+        POINTED.format(routines=pointed.routines),
+        MOVING.format(calls=pointed.calls),
+        "walls::fill",
+    )
+    assert device.output == native.output
+
+    # A check kept from the first round would pass the second, whose reads race
+    # the writes of other points: the routine that reads runs on the host.
     launches = list_launches(device.trace)
     assert not launches, "\n".join(device.trace[-40:])

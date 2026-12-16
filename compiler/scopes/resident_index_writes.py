@@ -466,25 +466,26 @@ def refuse_stale_read_checks(
             if requirement.get("read_only")
         }
 
-        # The arrays and fields that the entry binds, and those of them that an
-        # entry may write.
+        # The arrays and fields that the entry binds, and those of them whose
+        # every change the check notices.
         bound = {
             dummy["resource"] for dummy in region["parameters"] if dummy["rank"]
         }
-        overwritten: set[str] = set()
+        noticed: set[str] = set()
         for resource in bound:
             storage = _read_storage(resource, region["resources"])
-            if any(_may_share_storage(storage, other) for other in written):
-                overwritten.add(resource)
+            if not _may_have_another_name(
+                resource, region["resources"]
+            ) and not any(
+                _may_share_storage(storage, other) for other in written
+            ):
+                noticed.add(resource)
 
         refused = {
             requirement["resource"]
             for requirement in requirements
             if requirement["resource"] in with_reads
-            and any(
-                resource not in bound or resource in overwritten
-                for resource in requirement["index_resources"]
-            )
+            and not noticed.issuperset(requirement["index_resources"])
         }
 
         region["injective"] = [
@@ -536,6 +537,27 @@ def _read_storage(resource: str, records: Iterable[ResourceRecord]) -> _Storage:
         record["type"],
         record["kind"],
         record.get("of"),
+    )
+
+
+def _may_have_another_name(
+    resource: str, records: Iterable[ResourceRecord]
+) -> bool:
+    """
+    Tell whether host code may change the array ``resource`` under another
+    name, which no host access announces.
+
+    It may through a pointer, where the array has the TARGET or POINTER
+    attribute. A dummy argument's array may be one that has, and so may an
+    array without a record.
+    """
+    record = next(
+        (item for item in records if item["resource"] == resource), None
+    )
+    return (
+        record is None
+        or resource.startswith("argument::")
+        or bool({"target", "pointer"} & set(record["attributes"]))
     )
 
 

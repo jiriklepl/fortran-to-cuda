@@ -833,8 +833,13 @@ class Moved(NamedTuple):
     calls: str
 
 
-# By what the dummy argument stands for.
-MOVED_THROUGH = {
+# The shape of which host code misses what the mover's entry wrote (see
+# ``MOVED_AT_RUN_TIME`` of the run-time tests).
+FIELD_OF_MOVED = "through a field of the mover's dummy argument"
+
+# By what the mover's dummy argument stands for, where the reader names the
+# module's arrays.
+MOVED_BY_DUMMY = {
     "through the mover's dummy argument": Moved(
         dedent("""\
             subroutine shift(moved)
@@ -855,6 +860,30 @@ MOVED_THROUGH = {
             call shift(lefts)
             call fill()"""),
     ),
+    FIELD_OF_MOVED: Moved(
+        dedent("""\
+            subroutine shift(moved)
+              type(point), intent(inout) :: moved(:)
+              integer :: i
+              do i = 1, size(moved)
+                moved(i)%left = moved(i)%left + 3
+              end do
+            end subroutine
+            subroutine fill()
+              integer :: i
+              do i = 1, size(points)
+                v(points(i)%xi) = v(points(i)%left) + 1.0d0
+              end do
+            end subroutine
+            """),
+        dedent("""\
+            call shift(points)
+            call fill()"""),
+    ),
+}
+
+# The same where the reader reads its index values from dummy arguments.
+READ_BY_DUMMY = {
     "through the reader's dummy arguments": Moved(
         dedent("""\
             subroutine shift()
@@ -874,26 +903,6 @@ MOVED_THROUGH = {
         dedent("""\
             call shift()
             call fill(xis, lefts)"""),
-    ),
-    "through a field of the mover's dummy argument": Moved(
-        dedent("""\
-            subroutine shift(moved)
-              type(point), intent(inout) :: moved(:)
-              integer :: i
-              do i = 1, size(moved)
-                moved(i)%left = moved(i)%left + 3
-              end do
-            end subroutine
-            subroutine fill()
-              integer :: i
-              do i = 1, size(points)
-                v(points(i)%xi) = v(points(i)%left) + 1.0d0
-              end do
-            end subroutine
-            """),
-        dedent("""\
-            call shift(points)
-            call fill()"""),
     ),
     "through fields of both routines' dummy arguments": Moved(
         dedent("""\
@@ -917,6 +926,8 @@ MOVED_THROUGH = {
             call fill(points)"""),
     ),
 }
+
+MOVED_THROUGH = {**MOVED_BY_DUMMY, **READ_BY_DUMMY}
 
 
 @pytest.mark.parametrize(
@@ -948,7 +959,7 @@ def test_a_nest_that_moves_the_reads_of_another_keeps_it_on_the_host(
 
 
 @pytest.mark.parametrize(
-    "moved", MOVED_THROUGH.values(), ids=list(MOVED_THROUGH)
+    "moved", MOVED_BY_DUMMY.values(), ids=list(MOVED_BY_DUMMY)
 )
 def test_a_nest_whose_reads_no_entry_moves_keeps_them(tmp_path, moved):
     # The routine that moves the reads is host code, whose change the check
@@ -961,6 +972,107 @@ def test_a_nest_whose_reads_no_entry_moves_keeps_them(tmp_path, moved):
         requirement.get("read_only")
         for requirement in entry["region"]["injective"]
     )
+
+
+# The first routine moves each read 3 cells on through a pointer, and the
+# second reads.
+POINTED = """module walls
+implicit none
+type point
+  integer :: xi, left, flag
+end type
+type(point), allocatable, target :: points(:)
+type(point), pointer :: ends(:) => null()
+integer, allocatable :: xis(:)
+integer, allocatable, target :: lefts(:)
+integer, pointer :: moved(:) => null()
+real(8), allocatable :: v(:)
+contains
+{routines}end module
+"""
+
+# The shape whose reader runs on the host whatever its check keeps (see
+# ``POINTED_AT_RUN_TIME`` of the run-time tests).
+FIELD_OF_TARGET = "a field of an array with the TARGET attribute"
+
+# By what the reader reads its index values from.
+POINTED_AT = {
+    "an array with the TARGET attribute": Moved(
+        dedent("""\
+            subroutine shift()
+              integer :: i
+              do i = 1, size(moved)
+                moved(i) = moved(i) + 3
+              end do
+            end subroutine
+            subroutine fill()
+              integer :: i
+              do i = 1, size(xis)
+                v(xis(i)) = v(lefts(i)) + 1.0d0
+              end do
+            end subroutine
+            """),
+        dedent("""\
+            moved => lefts
+            call shift()
+            call fill()"""),
+    ),
+    FIELD_OF_TARGET: Moved(
+        dedent("""\
+            subroutine shift()
+              integer :: i
+              do i = 1, size(ends)
+                ends(i)%left = ends(i)%left + 3
+              end do
+            end subroutine
+            subroutine fill()
+              integer :: i
+              do i = 1, size(points)
+                v(points(i)%xi) = v(points(i)%left) + 1.0d0
+              end do
+            end subroutine
+            """),
+        dedent("""\
+            ends => points
+            call shift()
+            call fill()"""),
+    ),
+    "a dummy argument": Moved(
+        dedent("""\
+            subroutine shift()
+              integer :: i
+              do i = 1, size(moved)
+                moved(i) = moved(i) + 3
+              end do
+            end subroutine
+            subroutine fill(cells, sources)
+              integer, intent(in) :: cells(:), sources(:)
+              integer :: i
+              do i = 1, size(cells)
+                v(cells(i)) = v(sources(i)) + 1.0d0
+              end do
+            end subroutine
+            """),
+        dedent("""\
+            moved => lefts
+            call shift()
+            call fill(xis, lefts)"""),
+    ),
+}
+
+
+@pytest.mark.parametrize("pointed", POINTED_AT.values(), ids=list(POINTED_AT))
+def test_a_read_through_what_a_pointer_may_change_stays_on_the_host(
+    tmp_path, pointed
+):
+    # No host access announces a change through a pointer, so the check would
+    # keep its answer and the device its copy of the index values.
+    prepared = prepare_source(
+        tmp_path, POINTED.format(routines=pointed.routines), "walls::fill"
+    )
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
 
 
 # Each point loops over cells from its own, as many as its flag says.
