@@ -485,6 +485,35 @@ def test_a_field_of_the_name_of_a_forwarded_scalar_stays_in_the_check(
     ]
 
 
+# Each point halves its left into a scalar, and reads the cell that twice the
+# scalar names.
+HALVED = """module walls
+implicit none
+type point
+  integer :: xi, left
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:)
+real(8), parameter :: half = 0.5d0
+contains
+subroutine fill()
+  integer :: i, k
+  do i = 1, size(points)
+    k = points(i)%left * half
+    v(points(i)%xi) = v(2 * k) + 1.0d0
+  end do
+end subroutine
+end module
+"""
+
+
+def test_a_forwarded_scalar_is_checked_as_its_assignment_converts_it(tmp_path):
+    # The value is a REAL, of which the integer scalar keeps the whole part.
+    prepare_source(tmp_path, HALVED, "walls::fill")
+    (read,) = list_read_requirements(tmp_path)
+    assert read["indices"] == ["2 * int(points(i) % left * half, kind(k))"]
+
+
 # Each point reads 3 cells on from its left, through a private array that it
 # sets.
 PRIVATE_INDEX = """module walls

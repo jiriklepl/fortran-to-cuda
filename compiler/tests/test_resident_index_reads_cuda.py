@@ -24,6 +24,7 @@ from compiler.tests.test_resident_index_reads import (
     FILL,
     FLAGGED,
     GUARDED,
+    HALVED,
     KEYED_FLAGS,
     MOVED,
     MOVED_THROUGH,
@@ -260,6 +261,27 @@ v = [(dble(i), i = 1, 2 * n + 8)]
 !$fort enter
 call fill()
 {between}
+call fill()
+!$fort leave
+print '(a, f24.1)', 'sum of v: ', sum(v)
+!$fort close
+end program
+"""
+
+
+# Point i writes cell 2i + 2. Half of its left, 2i + 1, is i without the
+# fraction, so it reads cell 2i, the cell of point i - 1.
+HALVING = """program halving
+use walls
+implicit none
+integer :: i, n
+n = 1000000
+allocate(points(n), v(2 * n + 8))
+do i = 1, n
+  points(i) = point(2 * i + 2, 2 * i + 1)
+end do
+v = [(dble(i), i = 1, 2 * n + 8)]
+!$fort enter
 call fill()
 !$fort leave
 print '(a, f24.1)', 'sum of v: ', sum(v)
@@ -542,6 +564,18 @@ def test_writes_beside_a_read_that_the_host_moves_keep_the_native_values(
     # host.
     launches = list_launches(device.trace)
     assert len(launches) == 1, "\n".join(device.trace[-40:])
+
+
+def test_a_forwarded_scalar_that_drops_a_fraction_keeps_the_native_values(
+    tmp_path,
+):
+    device, native = build_and_run(tmp_path, HALVED, HALVING, "walls::fill")
+    assert device.output == native.output
+
+    # A check that reads the value with its fraction would look at cell
+    # 2i + 1, which no point writes: the nest runs on the host.
+    launches = list_launches(device.trace)
+    assert not launches, "\n".join(device.trace[-40:])
 
 
 def test_a_name_that_a_construct_declares_keeps_the_native_values(
