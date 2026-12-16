@@ -223,6 +223,17 @@ class Procedure:
         """
         return bool(self.hosts) and kind_of(self.hosts[0]) != "Module"
 
+    def read_internal(self, node: Base) -> Procedure:
+        """
+        Read the internal routine ``node`` of this routine: ``flow::outer::scale``
+        for ``scale`` written in ``flow::outer``.
+        """
+        return Procedure(
+            f"{self.qualified}::{read_routine_name(node)}",
+            node,
+            (self.node, *self.hosts),
+        )
+
 
 def read_heading(node: Base) -> Base:
     """
@@ -439,12 +450,10 @@ def list_procedures(tree: Base) -> Iterator[Procedure]:
             yield from list_internal(scope)
 
     def list_internal(scope: Procedure) -> Iterator[Procedure]:
-        container = find_part(scope.node, "Internal_Subprogram_Part")
-        yield from list_subprograms(
-            container.content if container is not None else (),
-            scope.qualified,
-            (scope.node, *scope.hosts),
-        )
+        for node in list_written_in(scope.node):
+            internal = scope.read_internal(node)
+            yield internal
+            yield from list_internal(internal)
 
     for module in (node for node in tree.content if kind_of(node) == "Module"):
         name = read_module_name(module)

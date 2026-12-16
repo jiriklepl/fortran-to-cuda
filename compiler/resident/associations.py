@@ -120,7 +120,6 @@ from compiler.resident.procedures import (
     collapse_blanks,
     list_names_in,
     read_line_span,
-    read_routine_name,
 )
 from compiler.resident.result_functions import ResultFunctions
 
@@ -341,11 +340,7 @@ def _find_routine(construct: Base, routine: Procedure) -> Procedure:
             break
 
         if kind_of(above) in {"Subroutine_Subprogram", "Function_Subprogram"}:
-            return Procedure(
-                f"{routine.qualified}::{read_routine_name(above)}",
-                above,
-                (routine.node, *routine.hosts),
-            )
+            return routine.read_internal(above)
     return routine
 
 
