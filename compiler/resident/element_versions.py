@@ -75,9 +75,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from functools import cached_property
 from typing import NamedTuple, NotRequired, TypedDict
 
-from fparser.two.Fortran2003 import Association, Name
+from fparser.two.Fortran2003 import Association, Comment, Name
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
@@ -151,6 +153,13 @@ _DIRECTIVE = re.compile(r"(?i)\s*!\$(?:omp|acc|fort)\b")
 
 # The clause that makes the variables of a construct private by default.
 _PRIVATE_DEFAULT = re.compile(r"(?i)\bdefault\s*\(\s*(?:first)?private\b")
+
+# The intrinsic function that a version's call hands an index through.
+_CONVERSION = "int"
+
+# A line that only OpenMP compiles, ``!$ n = int(x)``, which names ``int`` or
+# is a USE statement.
+_CONDITIONAL_NAMING = re.compile(r"(?i)\s*!\$\s+(?:use\b|.*\bint\b)")
 
 # What follows a name that a statement rebinds (see ``_find_rebound_name``).
 _REBINDING = r"\s*(?:=>|:(?!:))"
@@ -229,21 +238,54 @@ def version_element_calls(
     ``w(i) = weighted(points(i), u)`` becomes ``w(i) = weighted_fort_1(i, u)``,
     and ``ensure`` makes ``weighted_fort_1`` (see the module's description).
     """
-    caller_names = read_names(scope)
+    caller = _Caller(scope, read_names(scope))
     edits: dict[int, Edit] = {}
     for statement, calls in _list_handing(scope, find, read_names, records):
         edit = _version_handing(
-            statement,
-            calls.values(),
-            lines,
-            scope,
-            caller_names,
-            ensure,
-            records,
+            statement, calls.values(), lines, caller, ensure, records
         )
         if edit is not None:
             edits[id(statement)] = edit
     return edits
+
+
+@dataclass
+class _Caller:
+    """The routine that holds the calls, with what its names mean."""
+
+    procedure: Procedure
+    names: Names
+
+    @cached_property
+    def reason_against_int(self) -> str | None:
+        """
+        Why ``int`` may not be the intrinsic function in the routine; None
+        where it is.
+
+        It may not be where the routine's program unit names ``int``: the
+        parser reads a call of the intrinsic function as no name.
+        Nor where a USE statement of the routine, or of a scope that holds it,
+        may bring the name, or a line of the unit that only OpenMP compiles
+        names it or is a USE statement.
+        """
+        hosts = self.procedure.hosts
+        unit = hosts[-1] if hosts else self.procedure.node
+        named = any(
+            str(item).lower() == _CONVERSION
+            if isinstance(item, Name)
+            else _CONDITIONAL_NAMING.match(str(item))
+            for item in walk(unit, (Name, Comment))
+        )
+        brought = any(
+            self.names.modules.holds(read_imports(node), _CONVERSION)
+            for node in (self.procedure.node, *hosts)
+        )
+        if named or brought:
+            return (
+                "an index would go through int, which may not be the "
+                f"intrinsic function in {self.procedure.qualified}"
+            )
+        return None
 
 
 class _Handing(NamedTuple):
@@ -535,8 +577,7 @@ def _version_handing(
     statement: Base,
     calls: Iterable[_Handing],
     lines: Sequence[str],
-    caller: Procedure,
-    caller_names: Names,
+    caller: _Caller,
     ensure: Callable[[Procedure, Sequence[HandedElement]], str],
     records: list[ElementVersionRecord],
 ) -> Edit | None:
@@ -544,7 +585,7 @@ def _version_handing(
     Make the calls of one statement that hand elements call the versions that
     take their indices.
 
-    ``caller`` is the routine that holds the statement, with its names.
+    ``caller`` is the routine that holds the statement.
     ``ensure`` finds or makes the version of a routine for its elements.
     Each call gets a record in ``records``.
     Returns the edit of the statement's lines, None where they stay as they
@@ -557,21 +598,19 @@ def _version_handing(
         if not handing.handed:
             continue
 
-        record = _make_record(caller, handing.callee, first, handing.handed)
+        record = _make_record(
+            caller.procedure, handing.callee, first, handing.handed
+        )
         try:
             # The calls are written once before the version is made: a call
             # that cannot be written leaves no version behind.
-            _write_calls_of_version(
-                changed, handing, handing.written, caller_names
-            )
+            _write_calls_of_version(changed, handing, handing.written, caller)
             version = ensure(handing.callee, handing.handed)
         except Unchanged as error:
             records.append({**record, "reason": str(error)})
             continue
 
-        changed = _write_calls_of_version(
-            changed, handing, version, caller_names
-        )
+        changed = _write_calls_of_version(changed, handing, version, caller)
         records.append({**record, "version": version})
     return Edit(first, last, changed) if changed != original else None
 
@@ -900,15 +939,15 @@ def _write_calls_of_version(
     lines: Sequence[str],
     handing: _Handing,
     version: str,
-    caller_names: Names,
+    caller: _Caller,
 ) -> list[str]:
     """
     Write the lines of a statement with each of its calls of a routine
     calling ``version``, and handing the index of each element in place of
     the element.
 
-    ``handing`` holds the calls, and ``caller_names`` the names of the routine
-    that holds the statement.
+    ``handing`` holds the calls, and ``caller`` is the routine that holds the
+    statement.
     An index that is no default INTEGER variable goes as ``int(...)``, the kind
     the version takes.
     For the version ``weighted_fort_1`` of ``weighted``,
@@ -923,8 +962,9 @@ def _write_calls_of_version(
 
     Raises ``Unchanged`` where the statement may split a token over lines (see
     ``_may_split_a_token``), where a call hands another argument where an
-    element goes, and where the text of the statement shows fewer calls than
-    ``handing`` counts.
+    element goes, where an index would go through an ``int`` that may not be
+    the intrinsic function, and where the text of the statement shows fewer
+    calls than ``handing`` counts.
     """
     code = Code(lines)
     if _may_split_a_token(code):
@@ -987,9 +1027,12 @@ def _write_calls_of_version(
             # The index as written, with the ends of lines in it.
             index = code.text[element.end() : subscript_end].strip(" \t")
             if not _is_default_integer(
-                plain[element.end() : subscript_end].strip(), caller_names
+                plain[element.end() : subscript_end].strip(), caller.names
             ):
-                index = f"int({index})"
+                if caller.reason_against_int is not None:
+                    raise Unchanged(caller.reason_against_int)
+
+                index = f"{_CONVERSION}({index})"
 
             # What stands between the array's name and its parenthesis stays:
             # it may end a line.

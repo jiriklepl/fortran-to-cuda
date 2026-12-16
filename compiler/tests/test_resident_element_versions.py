@@ -1175,6 +1175,96 @@ end module
     assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
 
 
+# A function with a second way in, which another module may call by ``int``.
+FLIPPED = """\
+module flipped
+implicit none
+contains
+integer function flip(k)
+  integer, intent(in) :: k
+  integer :: int
+  flip = 4 - k
+  return
+entry int(k)
+  int = 4 - k
+end function
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    "routines",
+    [
+        # A function of the caller's module.
+        """\
+pure integer function int(k)
+  integer, intent(in) :: k
+  int = 4 - k
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, 3
+    w(i) = weighted(points(4 - i), u)
+  end do
+end subroutine""",
+        # An array of a BLOCK around the call.
+        """\
+subroutine sample()
+  integer :: i
+  block
+    integer :: int(3)
+    int = [3, 2, 1]
+    do i = 1, 3
+      w(i) = weighted(points(4 - i), u)
+    end do
+  end block
+end subroutine""",
+        # A function that a USE statement without ONLY brings.
+        """\
+subroutine sample()
+  use flipped
+  integer :: i
+  do i = 1, 3
+    w(i) = weighted(points(4 - i), u)
+  end do
+end subroutine""",
+    ],
+)
+def test_a_call_whose_index_would_go_through_another_int_stays(
+    tmp_path, routines
+):
+    # A version's call would hand ``int(4 - i)``, which is ``i`` there.
+    walls = f"""\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function
+
+{routines}
+end module
+"""
+    texts = {"spare": SPARE, "flipped": FLIPPED, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [
+        "an index would go through int, which may not be the intrinsic "
+        "function in walls::sample"
+    ]
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["3.0", "2.0", "1.0"]] * 2
+
+
 def test_a_call_whose_array_a_directive_may_copy_stays(tmp_path):
     # Each thread doubles the distances of a copy of the points of its own,
     # whose elements the calls hand on: a version would read the points.
