@@ -6,7 +6,7 @@ writes a routine of that name or brings it by a USE statement says.
 from collections.abc import Sequence
 
 from compiler.frontend.syntax import parse_fortran
-from compiler.resident.names import Modules, Names
+from compiler.resident.names import Modules, Names, Reach
 from compiler.resident.procedures import list_procedures
 
 
@@ -347,9 +347,11 @@ end module
 def test_a_dimension_statement_or_save_makes_a_variable_more_than_its_type():
     names = _read_names(SHAPED, "host::s", [])
 
-    # Its type declaration does not tell that w is an array.
-    assert names.locate("w") is None
-    assert names.locate("u") is not None
+    # The DIMENSION statement gives w the bounds that its type declaration
+    # leaves out.
+    assert names.locate("w").declaration.bounds == "8"
+    assert names.is_array("w")
+    assert names.locate("u").declaration.bounds is None
 
     # A saved k lives beyond one call.
     assert not names.is_private("k")
@@ -361,15 +363,19 @@ implicit none
 contains
 subroutine s(n)
 integer, intent(in) :: n
-real(8) :: t, c, e, u
+real(8) :: t, c, e, u, w, v
 target :: t(n)
 common /work/ c(4)
 allocatable :: e(:)
+dimension w(0:n), v(2)
+target :: v
 allocate(e(n))
 t = 0
 c = 0
 e = 0
 u = 0
+w = 0
+v = 0
 end subroutine
 end module
 """
@@ -385,3 +391,13 @@ def test_a_variable_that_a_statement_stores_is_none_of_one_call():
         assert not names.is_own_scalar(name)
 
     assert names.is_own_scalar("u")
+
+    # A DIMENSION statement alone only shapes w, which stays the routine's own.
+    assert names.locate("w").declaration.bounds == "0:n"
+    assert names.is_private("w")
+    assert not names.is_own_scalar("w")
+    assert names.find_reach("w") is Reach.NOTHING
+
+    # With a TARGET statement besides, nothing is told of v.
+    assert names.locate("v") is None
+    assert names.find_reach("v") is Reach.ANYTHING

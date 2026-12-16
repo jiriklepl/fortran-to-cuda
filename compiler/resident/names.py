@@ -272,8 +272,9 @@ class _Scope(NamedTuple):
 
     A variable that a statement other than its type declaration shapes or
     stores is None: nothing is told of it.
-    So is a routine that the scope writes or names, and any other name that it
-    declares (see ``_collect_declared_otherwise``).
+    One that only a DIMENSION statement shapes has the statement's bounds.
+    A routine that the scope writes or names is None too, and so is any other
+    name that it declares (see ``_collect_declared_otherwise``).
     """
 
     variables: dict[str, Declaration | None]
@@ -415,40 +416,55 @@ def includes_file(node: Base) -> bool:
     )
 
 
-def _collect_shaped_elsewhere(node: Base) -> set[str]:
+def _read_elsewhere(node: Base) -> dict[str, dict[str, Base | None]]:
     """
-    Collect the lower-case names that a scope shapes outside a type declaration.
+    Read what the statements of ``ELSEWHERE`` in a scope give each name.
 
-    They are the names in its statements of the kinds in ``ELSEWHERE``, but for
-    the names of COMMON blocks, which name no variable.
+    Each lower-case name has the array spec, or None, that a statement of each
+    kind gives it.
+    For ``dimension w(8)`` and ``target :: w, t``::
+
+        {"w": {"Dimension_Stmt": 8, "Target_Stmt": None},
+         "t": {"Target_Stmt": None}}
+
+    Every name in an EQUIVALENCE statement counts, without an array spec.
+    The name of a COMMON block names no variable.
     """
-    found: set[str] = set()
+    found: dict[str, dict[str, Base | None]] = {}
     for statement in list_children(find_part(node, "Specification_Part")):
         kind = kind_of(statement)
         if kind in _SHAPING:
-            found |= set(read_array_specs(statement))
+            given = read_array_specs(statement)
         elif kind in ELSEWHERE:
-            found |= {
+            given = dict.fromkeys(
                 str(name).lower()
                 for name in walk(statement)
                 if kind_of(name) == "Name"
-            }
+            )
+        else:
+            continue
+
+        for name, spec in given.items():
+            found.setdefault(name, {})[kind] = spec
     return found
 
 
-def _collect_shaped_arrays(node: Base) -> set[str]:
+def _join_elsewhere(
+    declared: Declaration | None, given: Mapping[str, Base | None]
+) -> Declaration | None:
     """
-    Collect the lower-case names that a scope's statements other than its type
-    declarations give an array spec: ``w`` and ``c`` for ``dimension w(8)``
-    and ``allocatable :: c(:)``.
+    Join what a type declaration says of a name with what the statements of
+    ``ELSEWHERE`` give it (see ``_read_elsewhere``).
+
+    A DIMENSION statement alone adds its bounds: ``real :: w`` and
+    ``dimension w(8)`` say what ``real :: w(8)`` says.
+    Returns None for a name that another statement shapes or stores, and for
+    one without a type declaration: nothing is told of it.
     """
-    return {
-        name
-        for statement in list_children(find_part(node, "Specification_Part"))
-        if kind_of(statement) in _SHAPING
-        for name, spec in read_array_specs(statement).items()
-        if spec is not None
-    }
+    if declared is None or set(given) != {"Dimension_Stmt"}:
+        return None
+
+    return declared._replace(bounds=normalize(given["Dimension_Stmt"]))
 
 
 def read_derived_types(node: Base) -> dict[str, DerivedType]:
@@ -898,11 +914,15 @@ def _read_scope(node: Base) -> _Scope:
     None, and so are the names that it declares otherwise.
     """
     declared = read_declarations(node)
+    elsewhere = _read_elsewhere(node)
     kind = kind_of(node)
     return _Scope(
         {
             **declared,
-            **dict.fromkeys(_collect_shaped_elsewhere(node)),
+            **{
+                name: _join_elsewhere(declared.get(name), given)
+                for name, given in elsewhere.items()
+            },
             **dict.fromkeys(
                 read_routine_name(item) for item in list_written_in(node)
             ),
@@ -918,7 +938,11 @@ def _read_scope(node: Base) -> _Scope:
                 for name, declaration in declared.items()
                 if declaration.bounds is not None
             }
-            | _collect_shaped_arrays(node)
+            | {
+                name
+                for name, given in elsewhere.items()
+                if any(spec is not None for spec in given.values())
+            }
         ),
         frozenset(
             collect_escaping_names(node)
@@ -1446,9 +1470,10 @@ class Names:
         """
         Tell whether ``name`` is an array that its type declaration shapes.
 
+        So is one that only a DIMENSION statement shapes.
         A name that another statement shapes, such as ``w`` after
-        ``dimension w(8)``, is none here: nothing is told of it (see
-        ``locate``). ``find_named`` tells it for an array.
+        ``target :: w(8)``, is none here: nothing is told of it (see
+        ``_Scope``). ``find_named`` tells it for an array.
         """
         found = self.find(name)
         return found is not None and found.bounds is not None

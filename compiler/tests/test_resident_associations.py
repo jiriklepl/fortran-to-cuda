@@ -827,6 +827,30 @@ def test_an_element_that_no_call_may_move_is_written_out(subscript):
     assert [record["names"] for record in records] == [["p"]]
 
 
+def test_a_subscript_that_a_dimension_statement_shapes_is_the_routine_s_own():
+    # ``idx`` is an array of the routine, which no call and no other name
+    # changes.
+    text = """module m
+  implicit none
+contains
+  subroutine step(a)
+    integer, intent(inout) :: a(4)
+    integer :: idx, i
+    dimension idx(2)
+    idx = [3, 4]
+    do i = 1, 2
+      associate (p => a(idx(i)))
+        p = p + 10
+      end associate
+    end do
+  end subroutine
+end module
+"""
+    written, records = expand_associations(text, ["m::step"])
+    assert "        a(idx(i)) = a(idx(i)) + 10\n" in written
+    assert [record["names"] for record in records] == [["p"]]
+
+
 def test_an_element_that_only_a_call_may_move_is_written_out_where_none_runs():
     body = """    do i = 1, 2
       associate (p => v(k))
