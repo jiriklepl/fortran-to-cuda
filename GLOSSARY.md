@@ -63,7 +63,6 @@ _Avoid_: passed value
 What follows the **Dummy arguments** in the **Header** of a function: a RESULT clause, a BIND clause, or both, such
 as `result(r) bind(c)` in `real(8) function f(i) result(r) bind(c)`. A RESULT clause gives the variable that holds the
 result a name of its own; without one, that variable has the name of the function.
-_Avoid_: suffix (alone)
 
 **Inlining**:
 Replacing a call to a **Helper** with the helper's statements. Inside them, each **Dummy argument** of the helper
