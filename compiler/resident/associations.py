@@ -438,6 +438,12 @@ def _find_reason_to_keep(
         )
         bases.add(_read_base(selector))
 
+    # The statements of an included file are not read here.
+    if any(
+        kind_of(node) == "Include_Stmt" for node in walk(_list_body(construct))
+    ):
+        return "the construct includes a file"
+
     # What a statement changes through an associate name, it changes in the
     # variable the selector starts from.
     # A function may change what a reference to it names, as a call does, but

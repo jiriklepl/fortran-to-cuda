@@ -1367,6 +1367,59 @@ end module
     ]
 
 
+INCLUDING = """module including
+  implicit none
+  include 'functions.inc'
+end module
+"""
+
+
+# An included file may declare any name, ``v`` a function too: in the routine,
+# or in a module that the routine uses.
+@pytest.mark.parametrize(
+    "statement", ["include 'functions.inc'", "use including"]
+)
+def test_a_selector_stays_where_an_included_file_may_name_its_names(statement):
+    text = f"""module m
+  use arrays
+  implicit none
+contains
+  subroutine step(a)
+    {statement}
+    integer, intent(inout) :: a(2)
+    integer :: i
+    do i = 1, 2
+      associate (p => v(i))
+        a(i) = p + p
+      end associate
+    end do
+  end subroutine
+end module
+"""
+    written, records = expand_associations(
+        text, ["m::step"], [ARRAY_V, INCLUDING]
+    )
+    assert written == text
+    assert [record["reason"] for record in records] == [
+        "the selector of p may call a function: v(i)"
+    ]
+
+
+def test_a_construct_whose_body_includes_a_file_stays():
+    # The included statements may change ``m``, or name ``p``.
+    body = """    do j = 1, n
+      associate(p => a(m))
+        include 'step.inc'
+      end associate
+    end do
+"""
+    text, records = write_out_associations(body)
+    assert text == HEAD + body + TAIL
+    assert [record["reason"] for record in records] == [
+        "the construct includes a file"
+    ]
+
+
 HOLDERS = """module holders
   implicit none
   type holder

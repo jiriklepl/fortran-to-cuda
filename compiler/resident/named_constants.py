@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import NamedTuple
 
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base
 
 from compiler.frontend.syntax import (
     find_part,
@@ -35,7 +35,13 @@ from compiler.frontend.syntax import (
     read_module_name,
 )
 from compiler.resident.editing import INTEGER_LITERAL
-from compiler.resident.names import ELSEWHERE, MODULE_LINE, Import, read_imports
+from compiler.resident.names import (
+    ELSEWHERE,
+    MODULE_LINE,
+    Import,
+    includes_file,
+    read_imports,
+)
 from compiler.resident.procedures import (
     Procedure,
     collect_escaping_names,
@@ -114,14 +120,6 @@ def _list_names_outside_type_declarations(node: Base) -> Iterator[str]:
                 yield from _list_initialized_names(item)
             elif kind_of(item) in _DECLARING:
                 yield from list_names_in(item)
-
-
-def _includes_file(node: Base) -> bool:
-    """Tell whether the specification part of a scope has an INCLUDE line."""
-    return any(
-        kind_of(item) == "Include_Stmt"
-        for item in walk(find_part(node, "Specification_Part"))
-    )
 
 
 def _read_declared(node: Base) -> _Values:
@@ -230,7 +228,7 @@ def _read_module(node: Base) -> _Module:
         read_imports(node),
         public,
         listed,
-        _includes_file(node),
+        includes_file(node),
     )
 
 
@@ -265,7 +263,7 @@ class IntegerConstants:
         values: _Values = {}
         for node in (*reversed(scope.hosts), scope.node):
             brought = self._find_brought(read_imports(node))
-            if brought.unknown or _includes_file(node):
+            if brought.unknown or includes_file(node):
                 values = {}
             values |= brought.values | _read_declared(node)
         return {

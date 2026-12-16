@@ -263,6 +263,10 @@ class _Scope(NamedTuple):
     # result, which need no type declaration.
     escaping: frozenset[str]
 
+    # Whether its specification part includes a file, which may declare any
+    # name and, in a module, make any name public or private.
+    includes: bool
+
 
 class Access(NamedTuple):
     """
@@ -336,6 +340,14 @@ def list_subscripts(reference: Base) -> list[Base]:
         list(listed.items)
         if kind_of(listed) == "Section_Subscript_List"
         else [listed]
+    )
+
+
+def includes_file(node: Base) -> bool:
+    """Tell whether the specification part of a scope has an INCLUDE line."""
+    return any(
+        kind_of(item) == "Include_Stmt"
+        for item in walk(find_part(node, "Specification_Part"))
     )
 
 
@@ -764,6 +776,7 @@ def _read_scope(node: Base) -> _Scope:
             if kind in {"Subroutine_Subprogram", "Function_Subprogram"}
             else ()
         ),
+        includes_file(node),
     )
 
 
@@ -1005,8 +1018,8 @@ class Names:
         routine, a host, or a module that their USE statements bring it from.
 
         A scope names what it declares, shapes or writes, the routines it
-        names, its dummy arguments and result, and what its USE statements
-        bring.
+        names, its dummy arguments and result, what its USE statements bring,
+        and, where it includes a file, any name.
         A USE statement that lists the name decides even where the sources do
         not show what the name is there: then it is no known array.
         Unlike ``locate``, a USE statement of a module that no source holds
@@ -1059,20 +1072,24 @@ class Names:
         for brought in list_brought_from(scope.imports, name):
             used, there = brought.module, brought.original_name
             offer = self.modules.read_module(used)
-            if (
-                offer is not None
-                and used not in seen
-                and self.modules.shows(used, there)
-            ):
+
+            # A module that includes a file may bring any name, as one that no
+            # source holds.
+            shown = offer is not None and not offer.includes
+            if shown and used not in seen and self.modules.shows(used, there):
                 found = self._find_named_in(offer, there, used, (*seen, used))
                 if found is not None:
                     return found
 
-            if brought.listed or (
-                offer is None and used not in INTRINSIC_MODULES
+            if (
+                brought.listed
+                or (offer is None and used not in INTRINSIC_MODULES)
+                or (offer is not None and offer.includes)
             ):
                 return Named(None, is_array=False)
-        return None
+
+        # An included file may name it.
+        return Named(None, is_array=False) if scope.includes else None
 
     def find_entity(self, name: str) -> Entity | None:
         """
