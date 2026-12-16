@@ -905,19 +905,65 @@ def test_a_construct_whose_pointer_a_call_may_point_elsewhere_stays(
     ]
 
 
-def test_an_element_through_a_pointer_is_written_out_where_no_call_runs():
+# In each, a statement of the construct gives ``h%q`` another target, while the
+# associate name stands for an element of ``t1``.
+# ``hp`` is another name of ``h``, and assigning ``g`` copies its pointer.
+@pytest.mark.parametrize(
+    "change", ["hp%q => t2", "nullify(hp%q)", "allocate(hp%q(2))", "h = g"]
+)
+def test_a_construct_that_may_point_its_selector_s_pointer_elsewhere_stays(
+    change,
+):
+    text = f"""module m
+  use pointers, only: holder, t1, t2
+  implicit none
+contains
+  subroutine step(a)
+    integer, intent(inout) :: a(2)
+    type(holder), target :: h
+    type(holder), pointer :: hp
+    type(holder) :: g
+    integer :: i
+    hp => h
+    g%q => t2
+    do i = 1, 2
+      h%q => t1
+      associate (p => h%q(i))
+        {change}
+        a(i) = p
+      end associate
+    end do
+  end subroutine
+end module
+"""
+    written, records = expand_associations(text, ["m::step"], [POINTERS])
+    assert written == text
+    assert [record["reason"] for record in records] == [
+        "the selector of p goes through a pointer, which the construct may point elsewhere"
+    ]
+
+
+# An assignment to a variable of an intrinsic type gives no pointer another
+# target: to ``a``, or to what ``p`` stands for.
+@pytest.mark.parametrize(
+    ("assignment", "written_out"),
+    [("a(i) = a(i) + p", "a(i) = a(i) + q(i)"), ("p = a(i)", "q(i) = a(i)")],
+)
+def test_an_element_through_a_pointer_is_written_out_where_no_call_runs(
+    assignment, written_out
+):
     text = (
         POINTERS_HEAD
-        + """    do i = 1, 2
+        + f"""    do i = 1, 2
       associate (p => q(i))
-        a(i) = a(i) + p
+        {assignment}
       end associate
     end do
 """
         + SHARED_TAIL
     )
     written, records = expand_associations(text, ["m::step"], [POINTERS])
-    assert "        a(i) = a(i) + q(i)\n" in written
+    assert f"        {written_out}\n" in written
     assert [record["names"] for record in records] == [["p"]]
 
 

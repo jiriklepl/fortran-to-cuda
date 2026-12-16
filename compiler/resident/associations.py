@@ -92,6 +92,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     parse_fortran,
+    read_assignment_target,
     read_reference_name,
     require_part,
     walk_ancestors,
@@ -493,6 +494,9 @@ def _find_reason_to_keep(
     if through_pointers and calls:
         return f"the selector of {', '.join(through_pointers)} goes through a pointer, which a call may point elsewhere"
 
+    if through_pointers and _may_repoint(construct, scopes):
+        return f"the selector of {', '.join(through_pointers)} goes through a pointer, which the construct may point elsewhere"
+
     # Written where an inner scope gives names anew, a selector would read the
     # names that the scope hides.
     # A use of an associate name that it hides is a use of the inner one.
@@ -513,6 +517,26 @@ def _find_reason_to_keep(
         return "another statement shares a line with an ASSOCIATE or END ASSOCIATE statement"
 
     return None
+
+
+def _may_repoint(construct: Base, scopes: _Scopes) -> bool:
+    """
+    Tell whether a statement in the body of a construct may give a pointer
+    another target.
+
+    A statement of ``_REASSOCIATING`` may, whatever it names: ``hp%q => t``
+    gives ``h%q`` another target where ``hp`` points to ``h``.
+    So may an assignment to an object that may hold a pointer, which copies it
+    (see ``_Scopes.may_hold_pointer``).
+    """
+    return any(
+        isinstance(node, _REASSOCIATING)
+        or (
+            isinstance(node, Assignment_Stmt)
+            and scopes.may_hold_pointer(read_assignment_target(node), node)
+        )
+        for node in walk(_list_body(construct))
+    )
 
 
 def _shares_associate_lines(construct: Base, lines: Sequence[str]) -> bool:
@@ -745,11 +769,7 @@ class _Scopes:
         if start is None or start.named is None:
             return False
 
-        selected = (
-            self.names.find_component_of(start.named, start.components)
-            if start.components
-            else start.named
-        )
+        selected = self.names.find_component_of(start.named, start.components)
         return selected is not None and selected.is_array
 
     def may_go_through_pointer(self, path: Sequence[str], at: Base) -> bool:
@@ -784,6 +804,24 @@ class _Scopes:
 
         return start.named is None or self.names.may_be_pointer(
             start.named, start.components
+        )
+
+    def may_hold_pointer(self, reference: Base, at: Base) -> bool:
+        """
+        Tell whether what a reference at ``at`` selects may hold a pointer.
+
+        It may as ``Names.may_hold_pointer`` tells, and where no scope names
+        what the reference starts from.
+        """
+        path = read_path(reference)
+        if path is None:
+            return True
+
+        start = self._follow(self.find(path[0], at), path[1:])
+        return (
+            start is None
+            or start.named is None
+            or self.names.may_hold_pointer(start.named, start.components)
         )
 
     def _follow(

@@ -131,6 +131,12 @@ _POINTED = re.compile(r"\b(pointer|target)\b")
 # it, with the name of the type.
 _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
 
+# An intrinsic type, as a normalized declaration starts with it.
+_INTRINSIC_TYPE = re.compile(
+    r"(?:integer|real|doubleprecision|complex|doublecomplex|logical|character)"
+    r"(?![a-z0-9_])"
+)
+
 # The expressions of operations that the sources define, such as ``.twice. x``:
 # they call routines that no name in them shows.
 DEFINED_OPERATIONS = frozenset({"Expr", "Level_1_Expr"})
@@ -177,6 +183,11 @@ class Named(NamedTuple):
     located: Located | None
 
     is_array: bool
+
+    # The type spec of its type declaration, also where ``located`` is None for
+    # a variable that another statement shapes or stores.
+    # None where the scope gives it no type declaration.
+    type_spec: str | None = None
 
 
 class Reach(Enum):
@@ -280,6 +291,10 @@ class _Scope(NamedTuple):
     # The names of a routine's dummy arguments and, for a function, of its
     # result, which need no type declaration.
     header_names: frozenset[str]
+
+    # The type spec that the type declaration of each name gives, also of a
+    # name that ``variables`` tells nothing of.
+    type_specs: dict[str, str]
 
     # Whether it includes a file, which may give any name (see
     # ``includes_file``).
@@ -910,6 +925,7 @@ def _read_scope(node: Base) -> _Scope:
             if kind in {"Subroutine_Subprogram", "Function_Subprogram"}
             else ()
         ),
+        {name: declaration.dtype for name, declaration in declared.items()},
         includes_file(node),
     )
 
@@ -1215,6 +1231,7 @@ class Names:
             return Named(
                 None if declared is None else Located(module, declared),
                 name in scope.arrays,
+                scope.type_specs.get(name),
             )
 
         for brought in list_brought_from(scope.imports, name):
@@ -1302,14 +1319,18 @@ class Names:
 
         The components are those of the type that the name's declaration gives,
         as the scope that declares it sees the type (see ``locate_component``).
+        No components select what ``found`` names itself.
         Returns None where the types do not show the component.
         """
+        if not components:
+            return found
+
         located = self._locate_components(found.located, components)
-        return (
-            None
-            if located is None
-            else Named(located, located.declaration.bounds is not None)
-        )
+        if located is None:
+            return None
+
+        declared = located.declaration
+        return Named(located, declared.bounds is not None, declared.dtype)
 
     def may_be_pointer(self, found: Named, components: Sequence[str]) -> bool:
         """
@@ -1325,6 +1346,23 @@ class Names:
 
         located = self._locate_components(found.located, components)
         return located is None or "pointer" in located.declaration.attributes
+
+    def may_hold_pointer(self, found: Named, components: Sequence[str]) -> bool:
+        """
+        Tell whether what a path of components selects of what ``found`` names
+        may hold a pointer.
+
+        It may where it is no variable of an intrinsic type: an object of a
+        derived type may have pointers among its components, and of a variable
+        without a type declaration nothing is told.
+        The path is that of ``find_component_of``.
+        """
+        selected = self.find_component_of(found, components)
+        return (
+            selected is None
+            or selected.type_spec is None
+            or not _INTRINSIC_TYPE.match(normalize(selected.type_spec))
+        )
 
     def _is_parent_component(
         self, found: Named, components: Sequence[str]
