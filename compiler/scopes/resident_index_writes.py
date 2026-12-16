@@ -105,20 +105,6 @@ class _Reach(NamedTuple):
     conditions: list[Base]
 
 
-class _ReadBeside(NamedTuple):
-    """
-    What the check of a subscript tuple reads beside its subscripts, which only
-    the check of an array that is also read keys.
-    """
-
-    # The arrays and fields that the DO statements and the conditions read
-    # index values from.
-    resources: set[str]
-
-    # The integer scalars that the conditions read, by name.
-    scalars: list[str]
-
-
 def list_indirect_writes(
     analysis: SourceEffects, routine: Routine, loops: Sequence[Base]
 ) -> list[IndexRequirement]:
@@ -142,18 +128,23 @@ def list_indirect_writes(
 
     A tuple that a nest only reads the array through is a requirement too,
     marked ``read_only``: it may address no element that another iteration
-    writes, as in ``v(points(i)%xi) = v(points(i)%left)``. An array with such a
-    tuple gets no requirements where:
+    writes, as in ``v(points(i)%xi) = v(points(i)%left)``. Only by that check
+    does such a nest run, so the rules for it hold for every array of the nest
+    that has requirements. Their requirements key all that the check reads.
+    An array with such a tuple gets no requirements where the check of an
+    array of its nest:
+
+    - reads what it does not key (see ``_reads_only_keyed_values`` and
+      ``_is_keyed_by_bounds``);
+    - reads a name that a BLOCK or ASSOCIATE construct declares;
+    - reads a scalar that the nests set, other than a forwarded scalar in a
+      subscript (see ``_find_forwarded_scalars``);
+    - reads a scalar variable while the nests stand in a loop: the loop may
+      set it, and the check would run again at each of its iterations.
+
+    Nor does it get any where:
 
     - a nest reads it through index values without writing it;
-    - the check reads what it does not key (see ``_reads_only_keyed_values``
-      and ``_is_keyed_by_bounds``);
-    - a BLOCK or ASSOCIATE construct declares a name that the check reads;
-    - the nests set a scalar that the check reads, other than a forwarded
-      scalar in a subscript (see ``_find_forwarded_scalars``);
-    - the nests stand in a loop and the check reads a scalar variable: the
-      loop may set it, and the check would run again at each of its
-      iterations;
     - the nest's OpenMP directive promised its iterations independent: the
       promise decides, whether or not the proof takes it.
 
@@ -173,9 +164,13 @@ def list_indirect_writes(
     # The arrays that a nest reads through a tuple of their requirements.
     with_reads: set[str] = set()
 
-    # What the check of each requirement reads beside its subscripts, by the
-    # array, in the order of its requirements.
-    read_beside: dict[str, list[_ReadBeside]] = {}
+    # The requirements as the rules for reads have them, by the array: they
+    # key all that the check reads, also what its DO statements and its
+    # conditions read as the source writes them.
+    keyed: dict[str, list[IndexRequirement]] = {}
+
+    # The arrays with requirements, by the nest.
+    by_nest: list[set[str]] = []
 
     # The arrays that a nest reads through index values without writing them.
     unchecked: set[str] = set()
@@ -206,6 +201,7 @@ def list_indirect_writes(
         forwarded = _find_forwarded_scalars(analysis, routine, loop, computed)
         set_otherwise = _list_names_set_otherwise(loop)
 
+        by_nest.append(set())
         accesses: dict[str, _Accesses] = {}
         for reference in walk(loop, Part_Ref):
             binding = _find_numeric_array(analysis, routine, reference)
@@ -393,54 +389,74 @@ def list_indirect_writes(
                 }
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
-                    read_beside.setdefault(root, []).append(
-                        _ReadBeside(
-                            resources=_collect_index_resources(
-                                analysis, routine, (*enclosing, *conditions)
-                            ),
-                            scalars=condition_scalars,
-                        )
-                    )
 
-    # The check of an array that is also read keys all that it reads: the DO
-    # statements and the conditions run as the source writes them.
-    for root in with_reads:
-        for requirement, beside in zip(
-            found[root], read_beside[root], strict=True
-        ):
-            requirement["index_resources"] = sorted(
-                {*requirement["index_resources"], *beside.resources}
-            )
-            requirement["values"] = sorted(
-                {*requirement["values"], *beside.scalars}
-            )
+                beside = _collect_index_resources(
+                    analysis, routine, (*enclosing, *conditions)
+                )
+                all_keyed: IndexRequirement = {
+                    **requirement,
+                    "index_resources": sorted(
+                        {*requirement["index_resources"], *beside}
+                    ),
+                    "values": sorted(
+                        {*requirement["values"], *condition_scalars}
+                    ),
+                }
+                if all_keyed not in keyed.setdefault(root, []):
+                    keyed[root].append(all_keyed)
 
-    refused |= {
-        root
-        for root, requirements in found.items()
-        if root in with_reads
-        and (
-            root in unchecked
-            or root in stale
+                by_nest[-1].add(root)
+
+    def list_sharing_a_nest(arrays: Collection[str]) -> set[str]:
+        """List the arrays of the nests that have one of ``arrays``."""
+        return {
+            root
+            for roots in by_nest
+            if not roots.isdisjoint(arrays)
+            for root in roots
+        }
+
+    # A nest with an array that is also read runs only by the check of the
+    # reads, so the rules for reads hold for all its arrays. Where one of them
+    # fails, the arrays that are also read lose their requirements, which
+    # takes their keys from the others: those are looked at again.
+    refused |= with_reads & unchecked
+    while True:
+        by_rules_for_reads = list_sharing_a_nest(with_reads - refused) - refused
+        key = [
+            requirement
+            for root in by_rules_for_reads
+            for requirement in keyed[root]
+        ]
+        failed = {
+            root
+            for root in by_rules_for_reads
+            if root in stale
             or root in unkeyed
             or not _is_keyed_by_bounds(
-                root, requirements, inquired.get(root, ())
+                by_rules_for_reads, key, inquired.get(root, ())
             )
             or (
                 in_loop
                 and any(
                     not _is_constant(analysis, routine, name)
-                    for requirement in requirements
+                    for requirement in keyed[root]
                     for name in requirement["values"]
                 )
             )
-        )
-    }
+        }
+        if not failed:
+            break
+
+        refused |= with_reads & list_sharing_a_nest(failed)
+
     return [
         requirement
-        for root, requirements in sorted(found.items())
+        for root in sorted(found)
         if root not in refused
-        for requirement in requirements
+        for requirement in (keyed if root in by_rules_for_reads else found)[
+            root
+        ]
     ]
 
 
@@ -488,12 +504,15 @@ def refuse_stale_read_checks(
             ):
                 noticed.add(resource)
 
-        refused = {
-            requirement["resource"]
-            for requirement in requirements
-            if requirement["resource"] in with_reads
-            and not noticed.issuperset(requirement["index_resources"])
-        }
+        # The entry has one check, whose answer it keeps for all its arrays.
+        refused = (
+            with_reads
+            if any(
+                not noticed.issuperset(requirement["index_resources"])
+                for requirement in requirements
+            )
+            else set()
+        )
 
         region["injective"] = [
             requirement
@@ -914,17 +933,20 @@ def _is_field_element(
 
 
 def _is_keyed_by_bounds(
-    root: str, requirements: Iterable[IndexRequirement], arrays: Iterable[str]
+    checked: Iterable[str],
+    requirements: Iterable[IndexRequirement],
+    arrays: Iterable[str],
 ) -> bool:
     """
-    Tell whether the answer of the check of the array ``root`` is keyed on the
-    bounds of ``arrays``.
+    Tell whether the answer of an entry's check is keyed on the bounds of
+    ``arrays``.
 
-    It is keyed on those of the array, and on those of the arrays whose
-    elements, or fields of elements, it reads index values from.
+    It is keyed on those of the arrays ``checked``, and on those of the arrays
+    whose elements, or fields of elements, the ``requirements`` read index
+    values from.
     """
     keyed = {
-        root,
+        *checked,
         *(
             resource
             for requirement in requirements

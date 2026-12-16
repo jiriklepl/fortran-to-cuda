@@ -15,6 +15,7 @@ from compiler.resident.build import build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.test_resident_index_reads import (
+    BESIDE,
     CHANGED_BEFORE,
     CHANGES,
     CHANGING,
@@ -267,6 +268,38 @@ end program
 """
 
 
+# Point i writes cell 2i + 2 of v and reads cell 2i + 3, which no point
+# writes.
+# Points 2m - 1 and 2m add to cell m + 2 of w where the chosen flag is set.
+# The first flag is set for the even points only, so each point that adds has
+# a cell of its own; the second for all, so two points add to each cell.
+ADDING = """program adding
+use walls
+implicit none
+integer :: i, n
+n = 1000000
+allocate(points(n), v(2 * n + 8), w(n + 8))
+do i = 1, n
+  points(i)%xi = 2 * i + 2
+  points(i)%left = 2 * i + 3
+  points(i)%wi = (i + 1) / 2 + 2
+  points(i)%flags = [merge(1, 0, mod(i, 2) == 0), 1]
+end do
+v = [(dble(i), i = 1, 2 * n + 8)]
+w = 0
+{before}
+!$fort enter
+call fill()
+{between}
+call fill()
+!$fort leave
+print '(a, f24.1)', 'sum of v: ', sum(v)
+print '(a, f24.1)', 'sum of w: ', sum(w)
+!$fort close
+end program
+"""
+
+
 class Run(NamedTuple):
     """What a program printed, and the trace of its runtime."""
 
@@ -487,6 +520,26 @@ def test_a_read_under_a_condition_that_the_host_changes_keeps_the_native_values(
     # on the device.
     # The second checks again, and its reads race the writes of other points: it
     # runs on the host.
+    launches = list_launches(device.trace)
+    assert len(launches) == 1, "\n".join(device.trace[-40:])
+
+
+def test_writes_beside_a_read_that_the_host_moves_keep_the_native_values(
+    tmp_path,
+):
+    keyed = KEYED_FLAGS["an integer scalar in a condition"]
+    device, native = build_and_run(
+        tmp_path,
+        keyed.write_into(BESIDE),
+        ADDING.format(before=keyed.before, between=keyed.between),
+        "walls::fill",
+    )
+    assert device.output == native.output
+
+    # The first call, whose points that add have each a cell of their own, runs
+    # on the device.
+    # The second checks again, and two points add to each cell: it runs on the
+    # host.
     launches = list_launches(device.trace)
     assert len(launches) == 1, "\n".join(device.trace[-40:])
 

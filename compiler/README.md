@@ -869,17 +869,18 @@ Forms beyond plain array loops that are supported in selected procedures:
   may change without the nest assigning it, keeps the nest on the host. A
   tuple that the nest only reads is checked too: it may name the element that
   its own iteration writes, but none that another iteration writes. Such
-  reads are checked only where the check reads nothing but integer scalars,
-  constants, and elements and fields of arrays that the entry binds. No entry
-  may write those arrays under any name, and none may be a dummy argument or
-  have the TARGET or POINTER attribute. The check may also ask for the bounds
-  of those arrays and of the array itself. Otherwise the nest stays on the
-  host. It also stays there where such a read stands in other loops than the
-  writes or in a helper, where a BLOCK or ASSOCIATE construct declares a name
-  that the check reads, where the nest sets a scalar that the check reads,
-  and where the nest stands in a loop and the check reads a scalar variable.
-  A nest that only reads the array runs in a launch of its own. In a loop
-  that an OpenMP directive calls parallel, the promise covers the reads.
+  reads are checked only where the checks of the nest, those of its other
+  arrays too, read nothing but integer scalars, constants, and elements and
+  fields of arrays that the entry binds. No entry may write those arrays
+  under any name, and none may be a dummy argument or have the TARGET or
+  POINTER attribute. A check may also ask for the bounds of those arrays and
+  of the arrays checked. Otherwise the nest stays on the host. It also stays
+  there where such a read stands in other loops than the writes or in a
+  helper, where a BLOCK or ASSOCIATE construct declares a name that a check
+  reads, where the nest sets a scalar that a check reads, and where the nest
+  stands in a loop and a check reads a scalar variable. A nest that only
+  reads the array runs in a launch of its own. In a loop that an OpenMP
+  directive calls parallel, the promise covers the reads.
   Where every reference to the array stands under conditions on the fields of
   the element the loop is at, as in a loop over points each of which changes
   the velocity component that its `component` names, only the iterations that

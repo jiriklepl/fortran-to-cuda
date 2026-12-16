@@ -726,6 +726,76 @@ def test_what_a_condition_of_a_read_reads_is_keyed_like_its_subscripts(
     assert (read["values"], read["index_resources"]) == KEYS_OF_FLAGS[name]
 
 
+# Each point reads its left, and adds to its cell of another array where the
+# flag that a value chooses is set.
+BESIDE = """module walls
+implicit none
+type point
+  integer :: xi, left, wi
+  integer :: flags(2)
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:), w(:)
+{declaration}
+contains
+subroutine fill()
+  integer :: i
+  do i = 1, size(points)
+    if (points(i)%flags({value}) == 1) then
+      w(points(i)%wi) = w(points(i)%wi) + 1.0d0
+    end if
+    v(points(i)%xi) = v(points(i)%left) + 1.0d0
+  end do
+end subroutine
+end module
+"""
+
+# What the check of the other array keys for each choice of ``KEYED_FLAGS``.
+KEYS_BESIDE = {
+    "an integer scalar in a condition": (
+        ["chosen"],
+        ["walls::points%flags", "walls::points%wi"],
+    ),
+    "an element of an array in a condition": (
+        [],
+        ["walls::points%flags", "walls::points%wi", "walls::which"],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", KEYED_FLAGS)
+def test_what_the_check_of_an_array_beside_a_read_reads_is_keyed_too(
+    tmp_path, name
+):
+    # Without the read, the nest would be no entry: the array beside it keeps
+    # to the rules for reads.
+    prepare_source(
+        tmp_path, KEYED_FLAGS[name].write_into(BESIDE), "walls::fill"
+    )
+    (entry,) = read_entries(tmp_path)
+    (beside,) = [
+        requirement
+        for requirement in entry["region"]["injective"]
+        if requirement["array"] == "w"
+    ]
+    assert (beside["values"], beside["index_resources"]) == KEYS_BESIDE[name]
+    assert list_read_requirements(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "unkeyed", UNKEYED_FLAGS.values(), ids=list(UNKEYED_FLAGS)
+)
+def test_a_write_beside_a_read_through_what_no_check_keys_stays_on_the_host(
+    tmp_path, unkeyed
+):
+    prepared = prepare_source(
+        tmp_path, unkeyed.write_into(BESIDE), "walls::fill"
+    )
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
 # Each point reads its left moved by an offset, a REAL that a BLOCK construct
 # declares under the name of an integer outside it.
 SHADOWED = """module walls
@@ -976,6 +1046,49 @@ def test_a_nest_whose_reads_no_entry_moves_keeps_them(tmp_path, moved):
     prepare_source(
         tmp_path, MOVED.format(routines=moved.routines), "walls::fill"
     )
+    assert list_read_requirements(tmp_path)
+
+
+# The first routine gives each two points one cell of another array, and the
+# second adds to those cells beside its reads.
+PAIRED = """module walls
+implicit none
+integer, allocatable :: xis(:), lefts(:), cells(:)
+real(8), allocatable :: v(:), w(:)
+contains
+subroutine pair()
+  integer :: i
+  do i = 1, size(cells)
+    cells(i) = (i + 1) / 2 + 2
+  end do
+end subroutine
+subroutine fill()
+  integer :: i
+  do i = 1, size(xis)
+    w(cells(i)) = w(cells(i)) + 1.0d0
+    v(xis(i)) = v(lefts(i)) + 1.0d0
+  end do
+end subroutine
+end module
+"""
+
+
+def test_a_nest_that_moves_the_writes_beside_reads_keeps_them_on_the_host(
+    tmp_path,
+):
+    # The check of the array beside the reads keeps its answer like theirs.
+    prepared = prepare_source(tmp_path, PAIRED, "walls::pair", "walls::fill")
+    assert [
+        entry["region"]["injective"] for entry in read_entries(tmp_path)
+    ] == [[]]
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
+def test_a_nest_whose_writes_beside_its_reads_no_entry_moves_keeps_them(
+    tmp_path,
+):
+    prepare_source(tmp_path, PAIRED, "walls::fill")
     assert list_read_requirements(tmp_path)
 
 
