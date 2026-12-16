@@ -910,7 +910,7 @@ end module
     )
 
 
-def test_specialize_does_not_fold_a_host_variable_that_shadows_a_parameter():
+def test_specialize_does_not_fold_a_host_variable_that_shadows_a_named_constant():
     src = """module m2
   integer, parameter :: mode = 1
 contains

@@ -26,7 +26,7 @@ from compiler.tests.resident_application_support import (
     require_fortran,
 )
 
-PARAMETERS = """module kinds
+CONSTANTS = """module kinds
   integer, parameter :: WALL = 1, PERIODIC = 3, &  ! boundary kinds
                         INLET = 4
   integer, parameter :: west = 1, east = 2
@@ -93,7 +93,7 @@ def find_constant_values(routine, *texts):
 def test_a_routine_sees_the_integer_constants_of_the_modules_it_uses():
     # The module `other` gives east another value, but `faces` does not use it.
     # shifted is not a literal, half is not an integer.
-    assert find_constant_values("faces::apply", PARAMETERS, SOURCE) == {
+    assert find_constant_values("faces::apply", CONSTANTS, SOURCE) == {
         "wall": 1,
         "periodic": 3,
         "inlet": 4,
@@ -333,7 +333,7 @@ def test_without_constants_each_module_that_a_routine_uses_may_bring_any_name():
 
 
 def test_decided_branches_are_folded_in_a_copy_of_the_body():
-    constants = collect_integer_constants([PARAMETERS])
+    constants = collect_integer_constants([CONSTANTS])
     result = specialize(
         SOURCE,
         ["faces::apply"],
@@ -395,7 +395,7 @@ end module
 
 
 def test_an_else_if_that_becomes_the_first_branch_is_an_if():
-    constants = collect_integer_constants([PARAMETERS])
+    constants = collect_integer_constants([CONSTANTS])
     result = specialize(
         SOURCE, ["faces::apply"], ("bc(west) == WALL",), constants
     )
@@ -432,7 +432,7 @@ def test_an_else_if_that_becomes_the_first_branch_is_an_if():
         SOURCE.replace("mode/=2) then", "mode==9) then"),
         ["faces::apply"],
         ("mode == 2",),
-        collect_integer_constants([PARAMETERS]),
+        collect_integer_constants([CONSTANTS]),
     )
     folded = result.split("    if ((mode == 2)) then\n")[1].split(
         "    else\n    if (bc(west)==INLET"
@@ -448,7 +448,7 @@ def test_an_order_comparison_of_known_values_is_decided_too():
         "    else if (bc(west)==PERIODIC) then\n",
         "    else if (bc(west) < INLET .or. bc(west) >= 9) then\n",
     )
-    constants = collect_integer_constants([PARAMETERS])
+    constants = collect_integer_constants([CONSTANTS])
     folded = specialize(
         source, ["faces::apply"], ("bc(west) == PERIODIC",), constants
     ).split("    else\n    if (bc(west)==INLET")[0]
@@ -500,7 +500,7 @@ def test_conditions_that_cannot_be_used_are_refused(conditions, message):
             SOURCE,
             ["faces::apply"],
             conditions,
-            collect_integer_constants([PARAMETERS]),
+            collect_integer_constants([CONSTANTS]),
         )
 
 
@@ -522,7 +522,7 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             named,
             ["faces::apply"],
             ("bc(west) == PERIODIC",),
-            collect_integer_constants([PARAMETERS]),
+            collect_integer_constants([CONSTANTS]),
         )
 
     with pytest.raises(
@@ -532,7 +532,7 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             SOURCE,
             ["faces::missing"],
             ("bc(west) == PERIODIC",),
-            collect_integer_constants([PARAMETERS]),
+            collect_integer_constants([CONSTANTS]),
         )
 
 
@@ -562,7 +562,7 @@ def test_a_body_that_may_change_what_a_condition_tests_is_refused(statement):
             changing,
             ["faces::apply"],
             conditions,
-            collect_integer_constants([PARAMETERS]),
+            collect_integer_constants([CONSTANTS]),
         )
 
 
@@ -659,7 +659,7 @@ def test_a_selection_with_assumed_conditions_names_its_procedure_whichever_modul
     tmp_path,
 ):
     kinds, faces = tmp_path / "kinds.f90", tmp_path / "faces.f90"
-    kinds.write_text(PARAMETERS)
+    kinds.write_text(CONSTANTS)
     faces.write_text(SOURCE)
     conditions = ("bc(west) == PERIODIC", "bc(east) == PERIODIC")
     prepared = prepare(
