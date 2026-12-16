@@ -83,8 +83,8 @@ the one the call names:
   BLOCK that names none of them in its specification part and uses modules
   with ONLY;
 - a FORALL or a WHERE that holds the call, a statement or a construct,
-  assigns to the array by none of its names, and assigns nothing where the
-  array is a TARGET;
+  assigns to the array by none of its names and to no ASSOCIATE name, and
+  assigns nothing where the array is a TARGET;
 - an index that goes through ``int`` (see ``_write_calls_of_version``) finds
   the intrinsic function there.
 
@@ -737,8 +737,8 @@ def _find_reason_in_forall_or_where(
     compiler writes it so only where it sees that the values read what is
     assigned: the call of a version names the array no more.
     One may assign to an array of ``handed`` where it assigns to one of the
-    names that ``caller_names`` have for it, and through a pointer where the
-    array is a TARGET.
+    names that ``caller_names`` have for it or to an ASSOCIATE name, and
+    through a pointer where the array is a TARGET.
     Returns None where the call stands in none, or none may.
     """
     outermost = None
@@ -759,7 +759,16 @@ def _find_reason_in_forall_or_where(
     if not assigned:
         return None
 
-    names = _list_names_of_arrays(handed, caller_names)
+    # An ASSOCIATE name may be the array too.
+    names = [
+        *_list_names_of_arrays(handed, caller_names),
+        *(
+            name
+            for construct in walk_ancestors(outermost)
+            if kind_of(construct) == "Associate_Construct"
+            for name in sorted(_list_associate_names(construct))
+        ),
+    ]
     array = next((name for name in names if name in assigned), None)
     if array is not None:
         return f"a FORALL or WHERE with the call assigns to {array}"

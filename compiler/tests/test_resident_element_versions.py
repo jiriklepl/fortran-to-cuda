@@ -1859,6 +1859,47 @@ end module
     assert printed == [expected] * 2
 
 
+def test_a_call_in_a_forall_that_assigns_to_an_associate_name_stays(tmp_path):
+    walls = """\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function half(p) result(r)
+  type(point), intent(in) :: p
+  real(8) :: r
+  r = p%dist / 2
+end function
+
+subroutine sample()
+  integer :: i
+  associate (mine => points)
+    forall (i = 1:3) mine(i)%dist = half(points(4 - i))
+  end associate
+  w = points%dist
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [
+        "a FORALL or WHERE with the call assigns to mine"
+    ]
+
+    # The pass that replaces the ASSOCIATE writes the points' name, and the
+    # values are those of the standard.
+    # gfortran gives the statement as written 1.5, 1.0 and 0.8: it does not
+    # see that the name is the points.
+    assert (
+        "forall (i = 1:3) points(i)%dist = half(points(4 - i))"
+        in (rewritten["walls"])
+    )
+    printed = _run(tmp_path / "after", [*rewritten.values(), SPARE_MAIN])
+    assert printed.split() == ["1.5", "1.0", "0.5"]
+
+
 def test_a_call_in_a_forall_or_where_that_assigns_to_another_array_calls_the_version(
     tmp_path,
 ):
