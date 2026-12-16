@@ -560,6 +560,35 @@ def test_a_field_of_a_kind_that_no_name_of_the_sources_gives_is_gathered(
     assert [record.get("lists") for record in records] == [["points%ip"]]
 
 
+def test_a_field_whose_kind_an_enumerator_of_the_routine_hides_is_left_alone():
+    # The copy would be declared in the routine, where wp is 4.
+    hiding = (
+        WALLS.replace(
+            "implicit none\n",
+            dedent("""\
+                use iso_fortran_env, only: wp => real64
+                implicit none
+                """),
+        )
+        .replace("real(8) :: coef", "real(wp) :: coef")
+        .replace(
+            "integer :: i, j\n",
+            dedent("""\
+                integer :: i, j
+                  enum, bind(c)
+                    enumerator :: wp = 4
+                  end enum
+                """),
+        )
+    )
+    changed, records = gather_lists(hiding, ["walls::interpolate"])
+    assert changed == hiding
+    assert [record.get("reason") for record in records] == [
+        "the kind wp of the field coef is another constant in "
+        "walls::interpolate than in walls"
+    ]
+
+
 def test_a_character_constant_holds_no_read():
     named = WALLS.replace(
         "real(8) :: s\n",

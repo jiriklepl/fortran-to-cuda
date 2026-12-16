@@ -755,7 +755,13 @@ def _check_kind_names(
                 _evaluate_kind(name, scope, kinds)
                 for kinds in (routine_kinds, module_kinds)
             }
-            alike = None not in values and len(values) == 1
+
+            # The constants hold no enumerator: where one of the routine
+            # hides the name, they give the value of the hidden name.
+            hidden = (
+                names.find(name) is None and names.find_entity(name) is not None
+            )
+            alike = None not in values and len(values) == 1 and not hidden
         else:
             alike = routine_variable == module_variable
 
