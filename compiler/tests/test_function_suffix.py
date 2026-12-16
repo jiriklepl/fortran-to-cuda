@@ -296,17 +296,17 @@ def test_pruned_copy_assigns_to_own_result(
         character(*), parameter :: label = 'x'
         contains
         subroutine fill(a)
-        real(8), intent(inout) :: a(:)
-        integer :: k
-        do k = 1, size(a)
-            a(k) = f(a(k))
-        end do
+            real(8), intent(inout) :: a(:)
+            integer :: k
+            do k = 1, size(a)
+                a(k) = f(a(k))
+            end do
         end subroutine
         pure real(8) function f(x, factor) {header.function_suffix}
-        real(8), intent(in) :: x
-        real(8), intent(in), optional :: factor
-        {header.result_name} = x
-        if (present(factor)) {header.result_name} = factor * x
+            real(8), intent(in) :: x
+            real(8), intent(in), optional :: factor
+            {header.result_name} = x
+            if (present(factor)) {header.result_name} = factor * x
         end function
         end module
         """)
@@ -320,8 +320,8 @@ def test_pruned_copy_assigns_to_own_result(
     # `present(factor)` line is gone, since `factor` is never passed.
     pruned_copy = dedent(f"""\
         pure real(8) function f_fort_1(x) {header.function_suffix}
-        real(8), intent(in) :: x
-        {result_name} = x
+            real(8), intent(in) :: x
+            {result_name} = x
         end function
         """)
     assert pruned_copy in text
