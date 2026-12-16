@@ -842,6 +842,85 @@ def test_an_element_that_only_a_call_may_move_is_written_out_where_none_runs():
     assert [record["names"] for record in records] == [["p"]]
 
 
+POINTERS = """module pointers
+  implicit none
+  type holder
+    integer, pointer :: q(:) => null()
+  end type
+  integer, target :: t1(2) = [1, 2], t2(2) = [10, 20]
+  integer, pointer :: q(:) => null()
+  type(holder) :: h
+contains
+  subroutine repoint()
+    q => t2
+    h%q => t2
+  end subroutine
+  integer function repointed()
+    q => t2
+    repointed = 0
+  end function
+end module
+"""
+
+POINTERS_HEAD = """module m
+  use pointers
+  implicit none
+contains
+  subroutine step(a)
+    integer, intent(inout) :: a(2)
+    integer :: i
+    q => t1
+    h%q => t1
+"""
+
+
+# In each, a call points the pointer that the selector goes through elsewhere,
+# while the associate name stands for an element of ``t1``.
+@pytest.mark.parametrize(
+    ("selector", "change"),
+    [
+        ("q(i)", "call repoint()"),
+        ("h%q(i)", "call repoint()"),
+        ("q(i)", "a(i) = repointed()"),
+    ],
+)
+def test_a_construct_whose_pointer_a_call_may_point_elsewhere_stays(
+    selector, change
+):
+    text = (
+        POINTERS_HEAD
+        + f"""    do i = 1, 2
+      associate (p => {selector})
+        {change}
+        a(i) = a(i) + p
+      end associate
+    end do
+"""
+        + SHARED_TAIL
+    )
+    written, records = expand_associations(text, ["m::step"], [POINTERS])
+    assert written == text
+    assert [record["reason"] for record in records] == [
+        "a call may point what the selector of p goes through elsewhere"
+    ]
+
+
+def test_an_element_through_a_pointer_is_written_out_where_no_call_runs():
+    text = (
+        POINTERS_HEAD
+        + """    do i = 1, 2
+      associate (p => q(i))
+        a(i) = a(i) + p
+      end associate
+    end do
+"""
+        + SHARED_TAIL
+    )
+    written, records = expand_associations(text, ["m::step"], [POINTERS])
+    assert "        a(i) = a(i) + q(i)\n" in written
+    assert [record["names"] for record in records] == [["p"]]
+
+
 ASSIGNED = """module assigned
   use shared
   implicit none

@@ -476,8 +476,17 @@ def _find_reason_to_keep(
 
     # Something besides the construct's statements may change a name that a
     # subscript reads (see ``_Scopes.find_reach``).
+    # A call may also point a pointer that a selector goes through elsewhere,
+    # where the associate name stands for what it pointed to.
     reach = {name: scopes.find_reach(name, construct) for name in subscripted}
-    calls = Reach.CALLS in reach.values() and scopes.may_call(construct)
+    pointing = sorted(
+        str(name).lower()
+        for name, selector in _list_associations(construct)
+        if scopes.may_go_through_pointer(read_path(selector) or [], construct)
+    )
+    calls = (Reach.CALLS in reach.values() or bool(pointing)) and (
+        scopes.may_call(construct)
+    )
     reached = sorted(
         name
         for name, found in reach.items()
@@ -485,6 +494,8 @@ def _find_reason_to_keep(
     )
     if reached:
         return f"a call or another name may change {', '.join(reached)}, which a selector's subscripts read"
+    if pointing and calls:
+        return f"a call may point what the selector of {', '.join(pointing)} goes through elsewhere"
 
     # Written where an inner scope gives names anew, a selector would read the
     # names that the scope hides.
@@ -748,6 +759,43 @@ class _Scopes:
         if found is not None and len(path) > 1:
             found = self.names.find_component_of(found, path[1:])
         return found is not None and found.is_array
+
+    def may_go_through_pointer(self, path: Sequence[str], at: Base) -> bool:
+        """
+        Tell whether what a path of names selects at ``at`` may go through a
+        pointer: whether a part of the path may be one (see ``_may_point``).
+
+        The path is that of ``is_array``.
+        """
+        return any(
+            self._may_point(path[:end], at) for end in range(1, len(path) + 1)
+        )
+
+    def _may_point(self, path: Sequence[str], at: Base) -> bool:
+        """
+        Tell whether the last part of a path of names may be a pointer: its
+        declaration has the POINTER attribute, or none tells what it is.
+
+        An associate name is none: it stands for what its selector selected
+        where its construct began.
+        Its components are those of what it stands for.
+        """
+        found = self.find(path[0], at)
+        if isinstance(found, _Associated):
+            selected = read_path(found.selector)
+            return (
+                len(path) > 1
+                and selected is not None
+                and self._may_point([*selected, *path[1:]], found.construct)
+            )
+
+        if found is not None and len(path) > 1:
+            found = self.names.find_component_of(found, path[1:])
+        return (
+            found is None
+            or found.located is None
+            or "pointer" in found.located.declaration.attributes
+        )
 
     def find(self, name: str, at: Base) -> _Associated | Named | None:
         """
