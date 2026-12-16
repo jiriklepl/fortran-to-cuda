@@ -15,12 +15,12 @@ code in place of the original, from the host, and the loop nests of the entry ru
 _Avoid_: kernel (a CUDA kernel is one device function that an **Entry** launches)
 
 **Helper**:
-A routine of the same module that an **Entry** calls, directly or through other **Helpers**. It is never called in
+A **Routine** of the same module that an **Entry** calls, directly or through other **Helpers**. It is never called in
 the generated code: **Inlining** puts its body in the **Entry**.
 _Avoid_: subprocedure
 
 **Routine key**:
-What identifies a routine: the name of its module and its own name, both in lower case, such as `flow` and `outer`.
+What identifies a **Routine**: the name of its module and its own name, both in lower case, such as `flow` and `outer`.
 A routine written inside another one has the outer routine's name in front, such as `outer::scale`. This keeps it
 apart from a routine `scale` written directly in the module.
 Fortran allows only one such nesting level (e.g. `(flow, outer::scale)`).
@@ -41,8 +41,8 @@ What a call passes for a **Dummy argument**, such as `a` in `call scale(a, half,
 _Avoid_: passed value
 
 **Inlining**:
-Replacing a call to a **Helper** with the helper's statements. Inside them, each argument name of the helper means
-the caller's own variable, not a copy of it, except where **Copy-back** applies.
+Replacing a call to a **Helper** with the helper's statements. Inside them, each **Dummy argument** of the helper
+means the caller's own variable, not a copy of it, except where **Copy-back** applies.
 _Avoid_: expansion
 
 **Inlined-through chain**:
@@ -73,9 +73,9 @@ _Avoid_: compiler type
 ## Arrays of constant size
 
 **Private array**:
-An array of constant bounds that an **Entry** or a **Helper** declares locally. A **Helper**'s argument of constant
-bounds is one too: the caller gives it a **Private array**, or an array expression that the compiler first copies into
-a new one. The compiler keeps it as one scalar variable per element, so each GPU thread has its own copy.
+An array of constant bounds that an **Entry** or a **Helper** declares locally. A **Dummy argument** of a **Helper**
+with constant bounds is one too: the caller gives it a **Private array**, or an array expression that the compiler first
+copies into a new one. The compiler keeps it as one scalar variable per element, so each GPU thread has its own copy.
 _Avoid_: local array, fixed array
 
 **Constant array**:
