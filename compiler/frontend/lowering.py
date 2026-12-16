@@ -1768,25 +1768,27 @@ class _Lowerer:
         for declaration in frame.routine.declarations:
             if declaration.initializer is None:
                 continue
+
+            location = replace(
+                declaration.location, call_stack=frame.inlined_through_chain
+            )
             previous_constant = self.constant_initialization
             self.constant_initialization = declaration.constant
             try:
                 value, prelude = self.lower_with_prelude(
-                    declaration.initializer,
-                    frame.bindings,
-                    declaration.location,
+                    declaration.initializer, frame.bindings, location
                 )
             finally:
                 self.constant_initialization = previous_constant
             if declaration.rank:
                 frame.bindings[declaration.name] = self.evaluate_constant_array(
-                    declaration, value, prelude, frame
+                    declaration, value, prelude, frame, location
                 )
                 continue
             if isinstance(value, _FixedVector):
                 raise CompilationError(
                     "scalar PARAMETER initializer requires a scalar expression",
-                    declaration.location,
+                    location,
                 )
 
             initializers.extend(prelude)
@@ -1794,7 +1796,7 @@ class _Lowerer:
                 Assignment(
                     Reference(frame.bindings[declaration.name]),
                     value,
-                    declaration.location,
+                    location,
                 )
             )
         return initializers
@@ -1805,6 +1807,7 @@ class _Lowerer:
         value: _Value,
         prelude: tuple[Statement, ...],
         frame: _Frame,
+        location: SourceLocation,
     ) -> _ConstantArray:
         """
         Fill one constant array with the elements of its initial value.
@@ -1815,6 +1818,9 @@ class _Lowerer:
 
         The initial value can use a constant array that is declared above this
         one, because `frame.bindings` already holds its elements.
+
+        `location` is the declaration's, with the Inlined-through chain of
+        `frame`; errors point to it.
         """
         bindings = frame.bindings
         constant = bindings[declaration.name]
@@ -1827,7 +1833,7 @@ class _Lowerer:
         if len(values) != count:
             raise CompilationError(
                 "PARAMETER vector initializer extent differs from its declaration",
-                declaration.location,
+                location,
             )
 
         # The only variables that an element may use are scalar constants, such
@@ -1846,14 +1852,12 @@ class _Lowerer:
         ):
             raise CompilationError(
                 "PARAMETER vector requires immutable constant expressions",
-                declaration.location,
+                location,
             )
         return replace(
             constant,
             elements=tuple(
-                self.convert(
-                    expression, declaration.dtype, declaration.location
-                )
+                self.convert(expression, declaration.dtype, location)
                 for expression in values
             ),
         )
