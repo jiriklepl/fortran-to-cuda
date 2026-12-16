@@ -73,8 +73,9 @@ the one the call names:
   interface, declaration or statement function of the name, no other routine
   of the name written inside them, nor a USE statement that brings it where
   ``weighted`` is of their own module;
-- where ``weighted`` is of another module, the nearest of them that brings
-  the name brings ``weighted``, with each USE statement that brings the name;
+- where ``weighted`` is of another module, one of them or their module
+  brings the name, and the nearest that does brings ``weighted`` with each
+  USE statement that brings the name;
 - ``weighted`` is no generic name, of its module or of the module of the
   call;
 - around the call, each name of the call means what it means in the routine
