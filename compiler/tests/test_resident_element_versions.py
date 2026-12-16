@@ -1018,6 +1018,46 @@ end module
     assert printed == [["2.0", "4.0", "6.0"]] * 2
 
 
+def test_a_call_whose_statement_shares_a_line_with_another_stays(tmp_path):
+    # The line holds a call that hands a spare point too, in the BLOCK.
+    walls = """\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function
+
+subroutine sample()
+  integer :: i
+  real(8) :: t
+  do i = 1, 3
+    block
+      use spare, only: points
+      t = weighted(points(i), u); end block; w(i) = t + weighted(points(i), u)
+  end do
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [
+        "a BLOCK around the call names points in its specification part",
+        "the statement shares a line with another statement",
+    ]
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["1001.0", "2002.0", "3003.0"]] * 2
+
+
 # Points that a pointer points at: the first ones, or the second ones.
 POINTED = """\
 module walls

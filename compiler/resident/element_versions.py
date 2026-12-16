@@ -73,7 +73,7 @@ the one the call names:
   the intrinsic function there.
 
 A statement whose calls of one routine hand it different elements keeps
-those calls as they are.
+those calls as they are, and so does one that shares a line with another.
 The checks read the text of the routine and of the statement: where either
 may split a name, a component, an operator or a character constant over
 lines, as ``poi&`` and ``&nts`` do, the call stays.
@@ -1192,7 +1192,8 @@ def _write_calls_of_version(
                         u) + weighted_fort_1(int(n + 1 - i), u)
 
     Raises ``Unchanged`` where the statement may split a token over lines (see
-    ``_may_split_a_token``), where a call hands another argument where an
+    ``_may_split_a_token``) or shares a line with another statement, whose
+    calls would be written too, where a call hands another argument where an
     element goes, where an index would go through an ``int`` that may not be
     the intrinsic function, and where the text of the statement shows fewer
     calls than ``handing`` counts.
@@ -1203,6 +1204,8 @@ def _write_calls_of_version(
             "the statement may split a name, a component, an operator or a "
             "character constant over lines"
         )
+    if ";" in code.masked:
+        raise Unchanged("the statement shares a line with another statement")
 
     written = handing.written
     dummies = list_dummy_names(handing.callee.node)
