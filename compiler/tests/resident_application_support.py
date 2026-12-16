@@ -7,7 +7,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -70,6 +70,15 @@ def require_fortran():
     return fortran
 
 
+def read_compiler_report(directory: str | Path) -> dict[str, Any]:
+    """
+    Read the compiler report of an **Entry** of a preparation.
+
+    `directory` is one that the preparation's result lists under `entries`.
+    """
+    return json.loads((Path(directory) / "compiler-report.json").read_text())
+
+
 def read_entry_source(directory: str | Path) -> str:
     """
     Read the source that an **Entry** of a preparation was compiled from.
@@ -82,7 +91,7 @@ def read_entry_source(directory: str | Path) -> str:
     # The directory of the source may hold others, and its file system decides
     # which of them it lists first.
     report = Path(directory) / "compiler-report.json"
-    source = json.loads(report.read_text()).get("scoped", {}).get("source")
+    source = read_compiler_report(directory).get("scoped", {}).get("source")
     if source is None or not Path(source).is_file():
         pytest.fail(f"{report} names no source that exists: {source!r}")
 
