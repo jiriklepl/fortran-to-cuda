@@ -782,6 +782,10 @@ class _Scopes:
             )
 
         if found is not None and len(path) > 1:
+            # A parent component is part of the object, never a pointer.
+            if self.names.is_parent_component(found, path[1:]):
+                return False
+
             found = self.names.find_component_of(found, path[1:])
         return (
             found is None

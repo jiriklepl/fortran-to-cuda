@@ -921,6 +921,36 @@ def test_an_element_through_a_pointer_is_written_out_where_no_call_runs():
     assert [record["names"] for record in records] == [["p"]]
 
 
+def test_the_parent_component_of_an_object_is_no_pointer():
+    # ``h%holder`` is the part of ``h`` that ``holder`` declares, which no call
+    # points elsewhere.
+    text = (
+        POINTERS_HEAD.replace("use pointers", "use pointers\n  use extended")
+        + """    do i = 1, 2
+      associate (p => e%holder)
+        call repoint()
+        a(i) = size(p%q)
+      end associate
+    end do
+"""
+        + SHARED_TAIL
+    )
+    extended = """module extended
+  use pointers
+  implicit none
+  type, extends(holder) :: counted
+    integer :: n = 0
+  end type
+  type(counted) :: e
+end module
+"""
+    written, records = expand_associations(
+        text, ["m::step"], [POINTERS, extended]
+    )
+    assert "        a(i) = size(e%holder%q)\n" in written
+    assert [record["names"] for record in records] == [["p"]]
+
+
 ASSIGNED = """module assigned
   use shared
   implicit none

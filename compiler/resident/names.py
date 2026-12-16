@@ -1289,6 +1289,30 @@ class Names:
             else Named(located, located.declaration.bounds is not None)
         )
 
+    def is_parent_component(
+        self, found: Named, components: Sequence[str]
+    ) -> bool:
+        """
+        Tell whether a path of components of what ``found`` names ends in a
+        parent component: ``base`` in ``one%base`` for ``one`` of a type that
+        extends ``base``.
+
+        A parent component is the part of the object that the parent type
+        declares; no declaration of a component gives it.
+        """
+        located = self._locate_components(found.located, components[:-1])
+        typed = (
+            _DERIVED.fullmatch(normalize(located.declaration.dtype))
+            if located is not None
+            else None
+        )
+        defined = (
+            self._find_derived_type(located.module, typed[1])
+            if located is not None and typed is not None
+            else None
+        )
+        return defined is not None and defined.value.parent == components[-1]
+
     def _locate_components(
         self, found: Located | None, components: Sequence[str]
     ) -> Located | None:
