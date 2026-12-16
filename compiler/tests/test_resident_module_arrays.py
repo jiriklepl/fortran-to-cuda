@@ -635,10 +635,18 @@ def test_host_code_names_an_element_field_of_another_module_through_its_array(
 
     # The loop runs on the host where the entry does not: before it, the
     # field of the gases comes back, named through the array.
+    # It is asked for by where its first value stands, as a field of the
+    # routine's own module is: a section of the array would be handed on as a
+    # copy.
     text = (tmp_path / "prepared/sources/forces.f90").read_text()
     host = text[text.index("      else\n") :]
     assert "use gases, only: fort_gases_species => species\n" in host
-    assert "resident%held(fort_gases_species%eps)" in host
+    assert "fort_host3 = allocated(fort_gases_species)\n" in host
+    assert (
+        "if (size(fort_gases_species) > 0) call resident%observe_field(c_loc(fort_gases_species(lbound(fort_gases_species, 1))%eps), size(fort_gases_species))"
+        in host
+    )
+    assert "resident%held(fort_gases_species%eps)" not in host
 
 
 def test_a_branch_decided_by_an_element_given_as_a_value_is_not_taken_out(
