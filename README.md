@@ -29,7 +29,6 @@ git push --no-verify
 The pre-push hook tests the files in your working folder, and warns you when they may differ from the commits you push.
 (e.g. when pushing to branch b1 while on branch b2)
 GitHub runs both hooks again for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
-To list directories in another order than your disk does, as some GitHub hosts do, run the tests on a tmpfs: `python -m pytest -n auto --basetemp=/dev/shm/ftc-tests` (a directory of its own, since pytest empties the one it is given).
 
 To invoke the linter and formatter manually use
 ```bash
