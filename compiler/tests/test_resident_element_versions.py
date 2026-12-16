@@ -1748,6 +1748,16 @@ entry negative(p, f)
             "compiles",
             ["4.0", "6.0", "8.0"],
         ),
+        # A declaration on one line with a statement, which a version would
+        # hold twice.
+        (
+            """\
+  real(8) :: twice; twice = 2
+  r = twice * p%dist * f(p%xi, p%yj, p%zk)""",
+            "walls::weighted has a header or a declaration that shares a "
+            "line with another statement",
+            ["4.0", "6.0", "8.0"],
+        ),
         # A statement function whose dummy argument has the dummy's name.
         (
             """\

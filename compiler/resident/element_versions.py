@@ -45,6 +45,7 @@ the one the call names:
 - the routine has no routines written inside it, no ENTRY statement, and
   neither a directive nor a line that only OpenMP compiles, and it keeps no
   values between calls;
+- its header and its declarations share no line with another statement;
 - the array is a variable of rank one of a module that the routine sees, by
   any name, and no pointer;
 - neither the routine nor the routine that holds the call gives the name it
@@ -944,6 +945,13 @@ def write_element_version(
             f"{indent}integer, value, intent(in) :: {entity}\n"
             for entity in indices
         ]
+
+    # Each line so far was written once, for the statement it was read with.
+    if ";" in Code(lines[routine_first - 1 : covered]).masked:
+        raise Unchanged(
+            f"{callee.qualified} has a header or a declaration that shares a "
+            "line with another statement"
+        )
 
     # The statements, which name the element where the routine names the dummy.
     execution = find_part(node, "Execution_Part")
