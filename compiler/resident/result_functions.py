@@ -403,11 +403,7 @@ class ResultFunctions:
         module, name = brought.module, brought.original_name
 
         def read_offer() -> _Held | None:
-            node = (
-                None
-                if brought.nature == "intrinsic"
-                else self.modules.find_module(module)
-            )
+            node = self.modules.find_used(module, brought.nature)
             if node is None:
                 return (
                     None

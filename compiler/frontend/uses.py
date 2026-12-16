@@ -34,6 +34,17 @@ def is_intrinsic_module(module: str, nature: str) -> bool:
     return module in INTRINSIC_MODULES and nature != "non_intrinsic"
 
 
+def may_mean_source(nature: str) -> bool:
+    """
+    Tell whether a USE statement of this nature may mean a module that a source
+    holds.
+
+    One that says INTRINSIC means none, whatever modules the sources hold;
+    ``nature`` is that of ``UseStatement``.
+    """
+    return nature != "intrinsic"
+
+
 # The public names of the intrinsic IEEE modules (Fortran 2018, 17.10 and
 # 17.11), which a USE of a module brings.
 IEEE_NAMES = frozenset(

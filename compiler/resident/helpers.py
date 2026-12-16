@@ -114,6 +114,7 @@ from compiler.frontend.syntax import (
     read_item_span,
     walk_ancestors,
 )
+from compiler.frontend.uses import may_mean_source
 from compiler.resident.editing import (
     INDENT,
     Edit,
@@ -2693,9 +2694,9 @@ class _Elsewhere[Source: Hashable]:
             for brought in list_brought_from(imports, name):
                 module, original_name = brought.module, brought.original_name
                 source = (
-                    None
-                    if brought.nature == "intrinsic"
-                    else self.modules.get(module)
+                    self.modules.get(module)
+                    if may_mean_source(brought.nature)
+                    else None
                 )
                 procedure = (
                     self._find_procedure(source, f"{module}::{original_name}")

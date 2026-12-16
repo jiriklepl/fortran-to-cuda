@@ -34,6 +34,7 @@ from compiler.frontend.syntax import (
     parse_fortran,
     read_module_name,
 )
+from compiler.frontend.uses import may_mean_source
 from compiler.resident.editing import INTEGER_LITERAL
 from compiler.resident.names import (
     ELSEWHERE,
@@ -254,13 +255,13 @@ class IntegerConstants:
         A name comes from the modules that ``names.list_brought_from`` lists. A
         name that two statements bring with different values has none.
         """
-        # An intrinsic module may bring any name (see
-        # ``uses.is_intrinsic_module``).
+        # A USE statement that says INTRINSIC reads no module of the sources:
+        # its module may bring any name.
         offers = {
             (statement.module, statement.nature): (
-                _UNKNOWN
-                if statement.nature == "intrinsic"
-                else self._find_values_offered(statement.module)
+                self._find_values_offered(statement.module)
+                if may_mean_source(statement.nature)
+                else _UNKNOWN
             )
             for statement in imports
         }

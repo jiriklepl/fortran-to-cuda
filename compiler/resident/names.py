@@ -33,7 +33,11 @@ from compiler.frontend.syntax import (
     read_reference_name,
     require_part,
 )
-from compiler.frontend.uses import is_intrinsic_module, read_use_statement
+from compiler.frontend.uses import (
+    is_intrinsic_module,
+    may_mean_source,
+    read_use_statement,
+)
 from compiler.resident.editing import find_top_level_parts
 from compiler.resident.procedures import (
     Declaration,
@@ -581,15 +585,24 @@ class Modules:
                 self.access[module] = read_access(node)
         return self.read[module]
 
+    def find_used(self, module: str, nature: str) -> Base | None:
+        """
+        Find the node of the module of the sources that a USE statement means.
+
+        ``nature`` is that of the statement (see ``Import``).
+        Returns None where the statement says INTRINSIC (see
+        ``uses.may_mean_source``), and where no source holds the module.
+        """
+        return self.find_module(module) if may_mean_source(nature) else None
+
     def read_used(self, brought: Brought) -> _Scope | None:
         """
         Read the module of the sources that a USE statement brings a name from
         (see ``read_module``).
 
-        Returns None where the statement says INTRINSIC, and where no source
-        holds the module.
+        Returns None where ``find_used`` finds no module.
         """
-        if brought.nature == "intrinsic":
+        if not may_mean_source(brought.nature):
             return None
 
         return self.read_module(brought.module)
@@ -669,7 +682,7 @@ class Modules:
         """
 
         def read_redefines() -> bool:
-            node = None if nature == "intrinsic" else self.find_module(module)
+            node = self.find_used(module, nature)
             if node is None:
                 return not is_intrinsic_module(module, nature)
 
@@ -804,12 +817,11 @@ class Modules:
         are those of ``find_offered``.
         """
         for brought in list_brought_from(imports, name):
-            found = (
-                None
-                if self.read_used(brought) is None
-                else self.find_offered(
-                    brought.module, brought.original_name, table, seen
-                )
+            if not may_mean_source(brought.nature):
+                continue
+
+            found = self.find_offered(
+                brought.module, brought.original_name, table, seen
             )
             if found is not None:
                 return found
