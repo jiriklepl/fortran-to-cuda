@@ -326,3 +326,31 @@ def test_a_variable_in_a_common_block_is_one_its_declaration_does_not_tell():
     # A block's name names no variable: nx is the host's array.
     assert names.locate("nx") is not None
     assert names.locate("nx").declaration.bounds == "10"
+
+
+SHAPED = """module host
+implicit none
+contains
+subroutine s()
+real(8) :: w, u
+integer :: k
+dimension w(8)
+save :: k
+w = 0
+u = 0
+k = 1
+end subroutine
+end module
+"""
+
+
+def test_a_dimension_statement_or_save_makes_a_variable_more_than_its_type():
+    names = _read_names(SHAPED, "host::s", [])
+
+    # Its type declaration does not tell that w is an array.
+    assert names.locate("w") is None
+    assert names.locate("u") is not None
+
+    # A saved k lives beyond one call.
+    assert not names.is_private("k")
+    assert not names.is_own_scalar("k")

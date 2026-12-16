@@ -24,7 +24,6 @@ from compiler.frontend.syntax import (
     list_access_names,
     list_attributes,
     list_children,
-    list_common_objects,
     list_declared_names,
     parse_fortran,
     read_access_spec,
@@ -124,8 +123,9 @@ _SHAPING = ELSEWHERE - {"Equivalence_Stmt"}
 # The line that opens a module, with the module's name.
 MODULE_LINE = re.compile(r"(?im)^[ \t]*module[ \t]+(\w+)[ \t]*(?:!.*)?$")
 
-# What makes a variable more than storage of one call of its procedure.
-_LASTING = re.compile(r"\b(allocatable|pointer|target|save)\b")
+# What makes a variable more than storage of one call of its routine, besides
+# keeping its value from call to call (see ``Names.keeps_value``).
+_LASTING = re.compile(r"\b(allocatable|pointer|target)\b")
 
 # What lets a pointer reach a variable.
 _POINTED = re.compile(r"\b(pointer|target)\b")
@@ -364,21 +364,14 @@ def _collect_shaped_elsewhere(node: Base) -> set[str]:
     found: set[str] = set()
     for statement in list_children(find_part(node, "Specification_Part")):
         kind = kind_of(statement)
-        if kind not in ELSEWHERE:
-            continue
-
-        # ``walk`` does not enter the blocks of a COMMON statement.
-        parts = (
-            list_common_objects(statement)
-            if kind == "Common_Stmt"
-            else [statement]
-        )
-        found |= {
-            str(name).lower()
-            for part in parts
-            for name in walk(part)
-            if kind_of(name) == "Name"
-        }
+        if kind in _SHAPING:
+            found |= set(read_array_specs(statement))
+        elif kind in ELSEWHERE:
+            found |= {
+                str(name).lower()
+                for name in walk(statement)
+                if kind_of(name) == "Name"
+            }
     return found
 
 
@@ -1242,6 +1235,13 @@ class Names:
         return self._find_in_scopes(name, lambda offer: offer.types)
 
     def is_array(self, name: str) -> bool:
+        """
+        Tell whether ``name`` is an array that its type declaration shapes.
+
+        A name that another statement shapes, such as ``w`` after
+        ``dimension w(8)``, is none here: nothing is told of it (see
+        ``locate``). ``find_named`` tells it for an array.
+        """
         found = self.find(name)
         return found is not None and found.bounds is not None
 
@@ -1305,11 +1305,22 @@ class Names:
         lasting = (
             found is None
             or name in self.dummies
-            or self.program
+            or self.keeps_value(found)
             or _LASTING.search(found.attributes)
-            or found.initialized
         )
         return None if lasting else found
+
+    def keeps_value(self, declared: Declaration) -> bool:
+        """
+        Tell whether a variable of the routine's own keeps its value from one
+        call to the next: in a main program, by SAVE, or by an initial value.
+        """
+        return (
+            self.program
+            or self.saving
+            or declared.initialized
+            or "save" in declared.attributes
+        )
 
     def is_private(self, name: str) -> bool:
         """
@@ -1341,12 +1352,7 @@ class Names:
             return Reach.NOTHING
 
         # A saved variable keeps its value from one call to the next.
-        saved = name not in self.dummies and (
-            self.program
-            or self.saving
-            or declared.initialized
-            or "save" in declared.attributes
-        )
+        saved = name not in self.dummies and self.keeps_value(declared)
         if name in self.own and not saved and name not in self._named_inside:
             return Reach.NOTHING
         return Reach.CALLS
