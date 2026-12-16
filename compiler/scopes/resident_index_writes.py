@@ -886,11 +886,13 @@ def _is_declared_by_construct(
     """
     Tell whether a BLOCK or ASSOCIATE construct around a name declares it, so
     that it means something else there than in the scope of its routine.
+
+    A name whose scope is not known counts as one that a construct declares.
     """
-    scope = find_source_scope(analysis, name, routine.scope)
-    return analysis._find_binding(scope, name) is not analysis._find_binding(
-        routine.scope, name
-    )
+    scope = find_source_scope(analysis, name)
+    return scope is None or analysis._find_binding(
+        scope, name
+    ) is not analysis._find_binding(routine.scope, name)
 
 
 def _is_constant(analysis: SourceEffects, routine: Routine, name: str) -> bool:
