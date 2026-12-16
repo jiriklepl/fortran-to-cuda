@@ -2845,7 +2845,7 @@ end module
     # given values where an iteration starts.
     # An iteration is one of both loops over the grid: set between them, the
     # values would make the inner loop wait for the point before.
-    entry = read_entry_source(result["entries"][0])
+    entry_source = read_entry_source(result["entries"][0])
     order = [
         "DO j = 1, n",
         "DO i = 1, n",
@@ -2853,8 +2853,8 @@ end module
         "b(2,2) = 0",
         "a(1, 1) = ",
     ]
-    assert [entry.index(item) for item in order] == sorted(
-        entry.index(item) for item in order
+    assert [entry_source.index(item) for item in order] == sorted(
+        entry_source.index(item) for item in order
     )
 
     (plan,) = read_execution_plans(result)

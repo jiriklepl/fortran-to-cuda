@@ -598,21 +598,21 @@ def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_proc
         in text
     )
     assert "lbound(points(lbound(points,1))%mean,1)" in text
-    region = read_entry_source(prepared["entries"][0])
+    entry_source = read_entry_source(prepared["entries"][0])
 
     # The entry takes the field as an array of two axes, and the whole vector as
     # a section along the first.
-    assert region.count("(:,:)") == 1
+    assert entry_source.count("(:,:)") == 1
 
     # The LOGICAL field is the words it is stored in: a flag of the entry's own
     # stands for it in the call that may set it, and an assignment stores one or
     # zero.
-    compact = region.replace("&", "").replace(" ", "").replace("\n", "")
-    assert "logical :: fort_region_flag_0\n" in region
+    compact = entry_source.replace("&", "").replace(" ", "").replace("\n", "")
+    assert "logical :: fort_region_flag_0\n" in entry_source
     assert compact.count("ELSEfort_region_field_") == 2
 
     # The line may be continued anywhere: compare without its layout.
-    assert "(3)-fort_region_lb_fort_region_field_" in region.replace(
+    assert "(3)-fort_region_lb_fort_region_field_" in entry_source.replace(
         "&", ""
     ).replace(" ", "").replace("\n", "")
 
@@ -640,8 +640,8 @@ def test_a_flag_stands_for_a_logical_field_that_a_call_hands_with_the_dummys_key
         1,
         [],
     )
-    region = read_entry_source(prepared["entries"][0])
-    assert "seen=fort_region_flag_0" in region.replace("&", "").replace(
+    entry_source = read_entry_source(prepared["entries"][0])
+    assert "seen=fort_region_flag_0" in entry_source.replace("&", "").replace(
         " ", ""
     ).replace("\n", "")
 
