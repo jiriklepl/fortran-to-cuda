@@ -26,6 +26,12 @@ A **Routine** of the same module that an **Entry** calls, directly or through ot
 the generated code: **Inlining** puts its body in the **Entry**.
 _Avoid_: subprocedure
 
+**Embedded helper**:
+A copy of a **Routine**, put inside an **Entry** made from a **Selected routine**, so that the entry can call it as a
+**Helper**.
+The original stays unchanged, because the **Selected routine** still calls it.
+_Avoid_: helper copy, copied helper, helper clone
+
 **Routine key**:
 What identifies a **Routine**: the name of its module and its own name, both in lower case, such as `flow` and `outer`.
 A routine written inside another one has the outer routine's name in front, such as `outer::scale`. This keeps it
