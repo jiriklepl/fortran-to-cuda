@@ -1754,9 +1754,21 @@ entry negative(p, f)
             """\
   real(8) :: twice; twice = 2
   r = twice * p%dist * f(p%xi, p%yj, p%zk)""",
-            "walls::weighted has a header or a declaration that shares a "
-            "line with another statement",
+            "walls::weighted has a header, a declaration or an END statement "
+            "that shares a line with another statement",
             ["4.0", "6.0", "8.0"],
+        ),
+        # The header of the next routine on the line of the END statement,
+        # after which a version would stand.
+        (
+            """\
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function; function unused() result(r)
+  real(8) :: r
+  r = 0""",
+            "walls::weighted has a header, a declaration or an END statement "
+            "that shares a line with another statement",
+            ["2.0", "3.0", "4.0"],
         ),
         # A statement function whose dummy argument has the dummy's name.
         (
