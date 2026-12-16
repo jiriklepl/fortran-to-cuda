@@ -788,29 +788,36 @@ class Names:
 
     def find_name_of(self, variable: Entity) -> str | None:
         """
-        Find a name that the routine sees a variable of a module by (see
+        Find a name that the routine sees a variable of a module by: the first
+        that ``list_names_of`` lists.
+
+        Returns None where the routine sees the variable by no name.
+        """
+        return next(self.list_names_of(variable), None)
+
+    def list_names_of(self, variable: Entity) -> Iterator[str]:
+        """
+        List the names that the routine sees a variable of a module by (see
         ``find_module_variable``).
 
         The variable's own name comes first, then the names that USE statements
         give.
-        Returns None where the routine sees the variable by no name.
         """
-        names = [
-            variable.name,
-            *(
-                local
-                for scope in self.scopes
-                for item in scope.imports
-                for local in item.names
-            ),
-        ]
-        return next(
-            (
-                name
-                for name in names
-                if self.find_module_variable(name) == variable
-            ),
-            None,
+        names = dict.fromkeys(
+            [
+                variable.name,
+                *(
+                    local
+                    for scope in self.scopes
+                    for item in scope.imports
+                    for local in item.names
+                ),
+            ]
+        )
+        return (
+            name
+            for name in names
+            if self.find_module_variable(name) == variable
         )
 
     def _find_in_scopes[Offered: (Declaration, DerivedType)](

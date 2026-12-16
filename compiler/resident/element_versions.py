@@ -377,7 +377,7 @@ def _list_handing(
             )
             or _find_reason_in_interfaces(scope, written.lower(), callee)
             or _find_reason_in_directives(
-                scope, [item.given for item in handed]
+                scope, _list_names_of_arrays(handed, read_names(scope))
             )
             or _find_reason_around(
                 statement,
@@ -499,6 +499,22 @@ def _find_reason_in_interfaces(
     return None
 
 
+def _list_names_of_arrays(
+    handed: Iterable[HandedElement], caller_names: Names
+) -> list[str]:
+    """
+    List every name that the calling routine sees the arrays of ``handed`` by.
+
+    ``["points", "pts"]`` after ``use walls, only: points, pts => points``.
+    """
+    names: set[str] = set()
+    for item in handed:
+        variable = caller_names.find_module_variable(item.given)
+        if variable is not None:
+            names.update(caller_names.list_names_of(variable))
+    return sorted(names)
+
+
 def _find_reason_in_directives(
     scope: Procedure, arrays: Sequence[str]
 ) -> str | None:
@@ -506,6 +522,7 @@ def _find_reason_in_directives(
     Find why a directive of the routine ``scope`` may give one of ``arrays`` a
     copy for each thread, or why the routine holds code that is not read.
 
+    ``arrays`` are all the names of the arrays there.
     A directive may where it names one of them, as ``firstprivate(points)``
     does, or makes variables private by default.
     A line that only OpenMP compiles, in the routine or in a routine that
