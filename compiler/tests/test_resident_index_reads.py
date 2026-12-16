@@ -849,8 +849,8 @@ KEYS_BESIDE = {
 def test_what_the_check_of_an_array_beside_a_read_reads_is_keyed_too(
     tmp_path, name
 ):
-    # Without the read, the nest would be no entry: the array beside it keeps
-    # to the rules for reads.
+    # Only the check of the read lets the nest run, so the array beside it
+    # keeps to the rules for reads.
     prepare_source(
         tmp_path, KEYED_FLAGS[name].write_into(BESIDE), "walls::fill"
     )
@@ -1170,6 +1170,8 @@ def test_a_nest_that_moves_the_writes_beside_reads_keeps_them_on_the_host(
 def test_a_nest_whose_writes_beside_its_reads_no_entry_moves_keeps_them(
     tmp_path,
 ):
+    # The routine that pairs the points is host code, whose change the check
+    # notices.
     prepare_source(tmp_path, PAIRED, "walls::fill")
     assert list_read_requirements(tmp_path)
 
