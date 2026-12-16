@@ -856,9 +856,8 @@ Forms beyond plain array loops that are supported in selected procedures:
   independent across iterations exactly when its subscripts name a different
   element each time. The compiler cannot know that, so the call block checks
   it on the host: it walks the nest's loops and marks each addressed
-  element. The answer is kept until a publication, until host code gets one
-  of the index arrays to change it, or until an integer scalar that the check
-  reads or the bounds of the array change; host code that changes other arrays
+  element. The answer is kept until a publication, or until host code gets
+  one of the index arrays to change it; host code that changes other arrays
   leaves it standing. If an element is named twice, the original loop runs
   with the access it would have as host code. All subscript tuples an array is
   written through, in all nests of the entry, are marked in one mask, so the
@@ -871,18 +870,21 @@ Forms beyond plain array loops that are supported in selected procedures:
   tuple that the nest only reads is checked too: it may name the element that
   its own iteration writes, but none that another iteration writes. Such
   reads are checked only where the check reads nothing but integer scalars,
-  constants, elements and fields of arrays that the entry binds and no entry
-  writes, and the bounds of those arrays and of the array itself; a dummy
-  argument or a pointer counts as any array of its type and kind. Otherwise
-  the nest stays on the host, as it does where such a read stands in other
-  loops than the writes or in a helper, or where the nest or a loop around it
-  sets a scalar that the check reads. A nest that only reads the array runs
-  in a launch of its own. In a loop that an OpenMP directive calls parallel,
-  the promise covers the reads. Where every reference to the array stands
-  under conditions on the fields of the element the loop is at, as in a loop
-  over points each of which changes the velocity component that its
-  `component` names, only the iterations that those conditions let through
-  are checked: two points of different components may stand at one place.
+  constants, and elements and fields of arrays that the entry binds. No entry
+  may write those arrays under any name, and none may be a dummy argument or
+  have the TARGET or POINTER attribute. The check may also ask for the bounds
+  of those arrays and of the array itself. Otherwise the nest stays on the
+  host. It also stays there where such a read stands in other loops than the
+  writes or in a helper, where a BLOCK or ASSOCIATE construct declares a name
+  that the check reads, where the nest sets a scalar that the check reads,
+  and where the nest stands in a loop and the check reads a scalar variable.
+  A nest that only reads the array runs in a launch of its own. In a loop
+  that an OpenMP directive calls parallel, the promise covers the reads.
+  Where every reference to the array stands under conditions on the fields of
+  the element the loop is at, as in a loop over points each of which changes
+  the velocity component that its `component` names, only the iterations that
+  those conditions let through are checked: two points of different
+  components may stand at one place.
 - **Loops that an OpenMP directive calls parallel.** A PARALLEL DO promises
   that the iterations of its loops are independent. The promise is taken
   where the compiler's own model cannot decide, through subscripts it does

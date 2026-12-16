@@ -146,13 +146,14 @@ def list_indirect_writes(
     tuple gets no requirements where:
 
     - a nest reads it through index values without writing it;
-    - the check reads anything but integer scalars, constants, index values and
-      the bounds of the array or of the arrays it reads index values from (see
-      ``_find_inquired_arrays``);
+    - the check reads what it does not key (see ``_reads_only_keyed_values``
+      and ``_is_keyed_by_bounds``);
+    - a BLOCK or ASSOCIATE construct declares a name that the check reads;
     - the nests set a scalar that the check reads, other than a forwarded
       scalar in a subscript (see ``_find_forwarded_scalars``);
-    - a loop around the nests may set a scalar that the check reads: the check
-      would run again at each of its iterations;
+    - the nests stand in a loop and the check reads a scalar variable: the
+      loop may set it, and the check would run again at each of its
+      iterations;
     - the nest's OpenMP directive promised its iterations independent: the
       promise decides, whether or not the proof takes it.
 
@@ -450,11 +451,14 @@ def refuse_stale_read_checks(
     Refuse the requirements of the arrays that entries also read through index
     values, where their check may keep an answer that no longer holds.
 
-    The check sees index values change only where host code changes them, and
-    only in the arrays and fields that the entry binds. So an entry keeps such
-    an array's requirements only where it binds every array and field that the
-    check reads index values from, and none of them may be what an entry of
-    ``writers`` writes (see ``_may_share_storage``).
+    The check sees index values change only where host code changes them under
+    the names that the entry binds them by. So an entry keeps such an array's
+    requirements only where it binds every array and field that the check
+    reads index values from, and where none of them may be:
+
+    - what an entry of ``writers`` writes (see ``_may_share_storage``);
+    - what a pointer is associated with (see ``_Storage.pointed``): no host
+      access announces a change through a pointer.
     """
     # What the writers write, as storage.
     written_storage = [
@@ -501,7 +505,7 @@ def refuse_stale_read_checks(
 class _Storage(NamedTuple):
     """
     What tells an array that an entry binds from others: the resources it is
-    known by, and its kind where its name does not tell its storage.
+    known by, and its type and kind where its name does not tell its storage.
     """
 
     # Its own resource, and those of the arrays that it may be or is a part of.
@@ -521,6 +525,7 @@ class _Storage(NamedTuple):
     kind: int | None
 
     # For a field of the elements of an array of derived type, ``type%field``.
+    # None for an array that is no field.
     field: str | None
 
 
@@ -562,7 +567,7 @@ def _may_share_storage(first: _Storage, second: _Storage) -> bool:
     """
     Tell whether two arrays that entries bind may be one storage.
 
-    Arrays of modules and procedures are told apart by their resources, an
+    Arrays of modules and routines are told apart by their resources, an
     array and its fields alike. A dummy argument or a pointer is known by its
     name only (see ``may_be_kept``): it may be any array of its type and kind,
     or where it is a field, the same field of any array. One that is no field
@@ -595,6 +600,8 @@ def _may_share_storage(first: _Storage, second: _Storage) -> bool:
 def _differ_in_type(first: _Storage, second: _Storage) -> bool:
     """
     Tell whether two arrays have elements of different intrinsic types or kinds.
+
+    They do not where the type of either is derived or not known.
     """
     if any(
         item.dtype is None or item.dtype.lower().startswith(("type", "class"))
@@ -666,8 +673,9 @@ def _find_element_fields(
 
     The condition reads nothing but literal constants and fields of the
     elements at the loop variables, as ``points(i) % component == 2`` does
-    for the variable ``i``. Returns the resources of the fields, and None
-    for any other condition.
+    for the variable ``i``. The subscripts of a field itself may read
+    anything, as ``chosen`` in ``points(i) % flags(chosen) == 1``. Returns the
+    resources of the fields, and None for any other condition.
     """
     fields: set[str] = set()
     inside: set[int] = set()
