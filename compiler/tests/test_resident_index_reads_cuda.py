@@ -34,9 +34,7 @@ from compiler.tests.test_resident_index_reads import (
     REACH,
     READ_PASS,
     SHADOWS,
-    UNKEYED_FLAGS,
-    UNKEYED_OFFSETS,
-    UNKEYED_REACHES,
+    UNKEYED,
     WRITE_PASS,
 )
 
@@ -403,23 +401,8 @@ def test_a_nest_that_changes_what_its_check_reads_keeps_the_native_values(
     assert not launches, "\n".join(device.trace[-40:])
 
 
-def test_a_nest_whose_reads_another_moves_keeps_the_native_values(tmp_path):
-    device, native = build_and_run(
-        tmp_path, CHANGED_BEFORE, TWICE, "walls::fill"
-    )
-    assert device.output == native.output
-
-    # A check kept from the first call would pass the second, whose reads race
-    # the writes of other points.
-    # The nest that moves the reads runs on the device, the one that reads on
-    # the host.
-    launches = list_launches(device.trace)
-    assert len(launches) == 2, "\n".join(device.trace[-40:])
-
-
-# The reader's host code would read the fields without what the mover's entry
-# wrote through its dummy argument, as on main: that case is checked at
-# preparation only.
+# Host code misses what an entry wrote through a field of a dummy argument, so
+# the shape whose reader would read such fields is checked at preparation only.
 MOVED_AT_RUN_TIME = {
     name: moved
     for name, moved in MOVED_THROUGH.items()
@@ -428,44 +411,56 @@ MOVED_AT_RUN_TIME = {
 
 
 @pytest.mark.parametrize(
-    "moved", MOVED_AT_RUN_TIME.values(), ids=list(MOVED_AT_RUN_TIME)
+    ("module", "program", "routines"),
+    [
+        (CHANGED_BEFORE, TWICE, ("walls::fill",)),
+        *(
+            (
+                MOVED.format(routines=moved.routines),
+                MOVING.format(calls=moved.calls),
+                ("walls::shift", "walls::fill"),
+            )
+            for moved in MOVED_AT_RUN_TIME.values()
+        ),
+    ],
+    ids=["in the routine", *MOVED_AT_RUN_TIME],
 )
-def test_reads_that_another_routine_moves_keep_the_native_values(
-    tmp_path, moved
+def test_reads_that_an_entry_moves_keep_the_native_values(
+    tmp_path, module, program, routines
 ):
-    device, native = build_and_run(
-        tmp_path,
-        MOVED.format(routines=moved.routines),
-        MOVING.format(calls=moved.calls),
-        "walls::shift",
-        "walls::fill",
-    )
+    device, native = build_and_run(tmp_path, module, program, *routines)
     assert device.output == native.output
 
     # A check kept from the first round would pass the second, whose reads race
     # the writes of other points.
-    # The routine that moves the reads runs on the device, the one that reads
-    # on the host.
+    # The nest that moves the reads runs on the device, the one that reads on
+    # the host.
     launches = list_launches(device.trace)
     assert len(launches) == 2, "\n".join(device.trace[-40:])
 
 
+# The program that changes what each module of ``UNKEYED`` reads.
+CHANGING_PROGRAMS = {OFFSET: OFFSETTING, REACH: REACHING, FLAGGED: FLAGGING}
+
+
 @pytest.mark.parametrize(
-    ("module", "program", "unkeyed"),
+    ("module", "unkeyed"),
     [
-        *((OFFSET, OFFSETTING, item) for item in UNKEYED_OFFSETS.values()),
-        *((REACH, REACHING, item) for item in UNKEYED_REACHES.values()),
-        *((FLAGGED, FLAGGING, item) for item in UNKEYED_FLAGS.values()),
+        (module, unkeyed)
+        for module, table in UNKEYED.items()
+        for unkeyed in table.values()
     ],
-    ids=[*UNKEYED_OFFSETS, *UNKEYED_REACHES, *UNKEYED_FLAGS],
+    ids=[name for table in UNKEYED.values() for name in table],
 )
-def test_a_read_through_what_the_host_changes_unkeyed_keeps_the_native_values(
-    tmp_path, module, program, unkeyed
+def test_a_read_through_what_the_check_does_not_key_keeps_the_native_values(
+    tmp_path, module, unkeyed
 ):
     device, native = build_and_run(
         tmp_path,
-        module.format(declaration=unkeyed.declaration, value=unkeyed.value),
-        program.format(before=unkeyed.before, between=unkeyed.between),
+        unkeyed.write_into(module),
+        CHANGING_PROGRAMS[module].format(
+            before=unkeyed.before, between=unkeyed.between
+        ),
         "walls::fill",
     )
     assert device.output == native.output
@@ -482,7 +477,7 @@ def test_a_read_under_a_condition_that_the_host_changes_keeps_the_native_values(
 ):
     device, native = build_and_run(
         tmp_path,
-        FLAGGED.format(declaration=keyed.declaration, value=keyed.value),
+        keyed.write_into(FLAGGED),
         FLAGGING.format(before=keyed.before, between=keyed.between),
         "walls::fill",
     )

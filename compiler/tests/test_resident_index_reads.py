@@ -50,6 +50,19 @@ def read_entries(tmp_path):
     return package[0]["entries"]
 
 
+def list_read_requirements(tmp_path):
+    """
+    List the requirements of the tuples that the nests of the one entry only
+    read.
+    """
+    (entry,) = read_entries(tmp_path)
+    return [
+        requirement
+        for requirement in entry["region"]["injective"]
+        if requirement.get("read_only")
+    ]
+
+
 def read_reports(prepared):
     """Read the compiler's reports of the prepared entries."""
     return [
@@ -322,12 +335,7 @@ end module
 def test_a_read_is_checked_in_the_iterations_that_reach_it(tmp_path):
     # A point that reads no cell may name none.
     prepare_source(tmp_path, GUARDED, "walls::fill")
-    (entry,) = read_entries(tmp_path)
-    (read,) = [
-        requirement
-        for requirement in entry["region"]["injective"]
-        if requirement.get("read_only")
-    ]
+    (read,) = list_read_requirements(tmp_path)
     assert read["where"] == "((points(i) % left > 0))"
 
 
@@ -511,10 +519,10 @@ end module
 """
 
 
-class Unkeyed(NamedTuple):
+class Varied(NamedTuple):
     """
-    A value that a check reads but whose change it does not notice, and how a
-    program changes it between two calls.
+    A value that a check reads, and how a program changes what it reads between
+    two calls.
     """
 
     # The declaration of what the value reads, where the module has none.
@@ -528,91 +536,66 @@ class Unkeyed(NamedTuple):
     before: str
     between: str
 
+    def write_into(self, module: str) -> str:
+        """Write the module with the value and its declaration."""
+        return module.format(declaration=self.declaration, value=self.value)
 
-# Offsets that the program makes 0, then 1.
+
+# Offsets that the program makes 0, then 1, and that no check keys.
 UNKEYED_OFFSETS = {
-    "an element passed as a value": Unkeyed(
-        "integer :: offsets(2)", "offsets(1)", "offsets = 0", "offsets(1) = 1"
+    "an element passed as a value": Varied(
+        declaration="integer :: offsets(2)",
+        value="offsets(1)",
+        before="offsets = 0",
+        between="offsets(1) = 1",
     ),
-    "a real scalar": Unkeyed(
-        "real(8) :: moved", "nint(moved)", "moved = 0", "moved = 1"
+    "a real scalar": Varied(
+        declaration="real(8) :: moved",
+        value="nint(moved)",
+        before="moved = 0",
+        between="moved = 1",
     ),
-    "a logical scalar": Unkeyed(
-        "logical :: moved",
-        "merge(1, 0, moved)",
-        "moved = .false.",
-        "moved = .true.",
+    "a logical scalar": Varied(
+        declaration="logical :: moved",
+        value="merge(1, 0, moved)",
+        before="moved = .false.",
+        between="moved = .true.",
     ),
-    "a component of a structure": Unkeyed(
-        "type(config) :: cfg", "cfg%off", "cfg%off = 0", "cfg%off = 1"
+    "a component of a structure": Varied(
+        declaration="type(config) :: cfg",
+        value="cfg%off",
+        before="cfg%off = 0",
+        between="cfg%off = 1",
     ),
-    "a function in the subscript": Unkeyed(
-        "", "offset_of(i)", "offs = 0", "offs = 1"
+    "a function in the subscript": Varied(
+        declaration="",
+        value="offset_of(i)",
+        before="offs = 0",
+        between="offs = 1",
     ),
 }
 
-# Bounds that the program makes 1, then 4.
+# Bounds that the program makes 1, then 4, and that no check keys.
 UNKEYED_REACHES = {
-    "the size of another array": Unkeyed(
-        "", "size(steps)", "steps = [1]", "steps = [1, 2, 3, 4]"
+    "the size of another array": Varied(
+        declaration="",
+        value="size(steps)",
+        before="steps = [1]",
+        between="steps = [1, 2, 3, 4]",
     ),
-    "a real bound": Unkeyed(
-        "real(8) :: reach", "nint(reach)", "reach = 1", "reach = 4"
+    "a real bound": Varied(
+        declaration="real(8) :: reach",
+        value="nint(reach)",
+        before="reach = 1",
+        between="reach = 4",
     ),
-    "a function in the bound": Unkeyed(
-        "", "reach_of(i)", "reaches = 1", "reaches = 4"
+    "a function in the bound": Varied(
+        declaration="",
+        value="reach_of(i)",
+        before="reaches = 1",
+        between="reaches = 4",
     ),
 }
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        *(
-            OFFSET.format(declaration=item.declaration, value=item.value)
-            for item in UNKEYED_OFFSETS.values()
-        ),
-        *(
-            REACH.format(declaration=item.declaration, value=item.value)
-            for item in UNKEYED_REACHES.values()
-        ),
-    ],
-    ids=[*UNKEYED_OFFSETS, *UNKEYED_REACHES],
-)
-def test_a_read_through_what_the_check_does_not_key_stays_on_the_host(
-    tmp_path, source
-):
-    # The check reads the value on the host and keeps its answer while the
-    # value changes.
-    prepared = prepare_source(tmp_path, source, "walls::fill")
-    assert prepared["selection"]["entries"] == 0
-    (rejected,) = prepared["selection"]["rejected"]
-    assert "possible loop-carried conflict" in rejected["reason"]
-
-
-@pytest.mark.parametrize(
-    ("declaration", "value"),
-    [
-        ("integer :: off", "off"),
-        ("real(8), parameter :: half = 0.5d0", "nint(half) - 1"),
-        ("", "abs(points(i)%flag)"),
-    ],
-    ids=["an integer scalar", "a real constant", "an intrinsic of a field"],
-)
-def test_a_read_through_what_the_check_keys_is_checked(
-    tmp_path, declaration, value
-):
-    prepare_source(
-        tmp_path,
-        OFFSET.format(declaration=declaration, value=value),
-        "walls::fill",
-    )
-    (entry,) = read_entries(tmp_path)
-    assert any(
-        requirement.get("read_only")
-        for requirement in entry["region"]["injective"]
-    )
-
 
 # Each point reads its left where the flag that a value chooses is set.
 FLAGGED = """module walls
@@ -638,13 +621,13 @@ end module
 
 # Choices of the flag that the program makes 1, then 2, and that no check keys.
 UNKEYED_FLAGS = {
-    "a real scalar in a condition": Unkeyed(
+    "a real scalar in a condition": Varied(
         declaration="real(8) :: pick",
         value="nint(pick)",
         before="pick = 1",
         between="pick = 2",
     ),
-    "an element passed as a value in a condition": Unkeyed(
+    "an element passed as a value in a condition": Varied(
         declaration="integer :: which(1)",
         value="which(1)",
         before="which = 1",
@@ -654,13 +637,13 @@ UNKEYED_FLAGS = {
 
 # The same for choices that the check keys.
 KEYED_FLAGS = {
-    "an integer scalar in a condition": Unkeyed(
+    "an integer scalar in a condition": Varied(
         declaration="integer :: chosen",
         value="chosen",
         before="chosen = 1",
         between="chosen = 2",
     ),
-    "an element of an array in a condition": Unkeyed(
+    "an element of an array in a condition": Varied(
         declaration="integer, allocatable :: which(:)",
         value="which(i)",
         before="allocate(which(n))\nwhich = 1",
@@ -668,17 +651,30 @@ KEYED_FLAGS = {
     ),
 }
 
+# The values that no check keys, by the module that reads them.
+UNKEYED = {
+    OFFSET: UNKEYED_OFFSETS,
+    REACH: UNKEYED_REACHES,
+    FLAGGED: UNKEYED_FLAGS,
+}
+
 
 @pytest.mark.parametrize(
-    "unkeyed", UNKEYED_FLAGS.values(), ids=list(UNKEYED_FLAGS)
+    ("module", "unkeyed"),
+    [
+        (module, unkeyed)
+        for module, table in UNKEYED.items()
+        for unkeyed in table.values()
+    ],
+    ids=[name for table in UNKEYED.values() for name in table],
 )
-def test_a_read_under_a_condition_that_the_check_does_not_key_stays_on_the_host(
-    tmp_path, unkeyed
+def test_a_read_through_what_the_check_does_not_key_stays_on_the_host(
+    tmp_path, module, unkeyed
 ):
+    # The check reads the value on the host and keeps its answer while the
+    # value changes.
     prepared = prepare_source(
-        tmp_path,
-        FLAGGED.format(declaration=unkeyed.declaration, value=unkeyed.value),
-        "walls::fill",
+        tmp_path, unkeyed.write_into(module), "walls::fill"
     )
     assert prepared["selection"]["entries"] == 0
     (rejected,) = prepared["selection"]["rejected"]
@@ -686,35 +682,48 @@ def test_a_read_under_a_condition_that_the_check_does_not_key_stays_on_the_host(
 
 
 @pytest.mark.parametrize(
-    ("keyed", "values", "resource"),
+    ("declaration", "value"),
     [
-        (KEYED_FLAGS["an integer scalar in a condition"], ["chosen"], None),
-        (
-            KEYED_FLAGS["an element of an array in a condition"],
-            [],
-            "walls::which",
-        ),
+        ("integer :: off", "off"),
+        ("real(8), parameter :: half = 0.5d0", "nint(half) - 1"),
+        ("", "abs(points(i)%flag)"),
     ],
-    ids=list(KEYED_FLAGS),
+    ids=["an integer scalar", "a real constant", "an intrinsic of a field"],
 )
-def test_what_a_condition_of_a_read_reads_is_keyed_like_its_subscripts(
-    tmp_path, keyed, values, resource
+def test_a_read_through_what_the_check_keys_is_checked(
+    tmp_path, declaration, value
 ):
     prepare_source(
         tmp_path,
-        FLAGGED.format(declaration=keyed.declaration, value=keyed.value),
+        OFFSET.format(declaration=declaration, value=value),
         "walls::fill",
     )
-    (entry,) = read_entries(tmp_path)
-    requirements = entry["region"]["injective"]
-    assert [requirement["values"] for requirement in requirements] == [
-        values,
-        values,
-    ]
-    assert all(
-        resource is None or resource in requirement["index_resources"]
-        for requirement in requirements
+    assert list_read_requirements(tmp_path)
+
+
+# What the check of the read keys for each of those choices: the scalars, and
+# the arrays and fields.
+KEYS_OF_FLAGS = {
+    "an integer scalar in a condition": (
+        ["chosen"],
+        ["walls::points%flags", "walls::points%left"],
+    ),
+    "an element of an array in a condition": (
+        [],
+        ["walls::points%flags", "walls::points%left", "walls::which"],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", KEYED_FLAGS)
+def test_what_a_condition_of_a_read_reads_is_keyed_like_its_subscripts(
+    tmp_path, name
+):
+    prepare_source(
+        tmp_path, KEYED_FLAGS[name].write_into(FLAGGED), "walls::fill"
     )
+    (read,) = list_read_requirements(tmp_path)
+    assert (read["values"], read["index_resources"]) == KEYS_OF_FLAGS[name]
 
 
 # Each point reads its left moved by an offset, a REAL that a BLOCK construct
@@ -811,8 +820,8 @@ end module
 """
 
 
-# The first routine moves each read 3 cells on and the second reads, one of them
-# through a dummy argument.
+# The first routine moves each read 3 cells on and the second reads, one or both
+# of them through dummy arguments.
 MOVED = """module walls
 implicit none
 type point
@@ -967,11 +976,7 @@ def test_a_nest_whose_reads_no_entry_moves_keeps_them(tmp_path, moved):
     prepare_source(
         tmp_path, MOVED.format(routines=moved.routines), "walls::fill"
     )
-    (entry,) = read_entries(tmp_path)
-    assert any(
-        requirement.get("read_only")
-        for requirement in entry["region"]["injective"]
-    )
+    assert list_read_requirements(tmp_path)
 
 
 # The first routine moves each read 3 cells on through a pointer, and the
@@ -1183,8 +1188,4 @@ def test_a_nest_in_a_loop_whose_check_reads_no_scalar_is_checked(tmp_path):
     prepare_source(
         tmp_path, STEPPED.format(bound="size(points)"), "walls::fill"
     )
-    (entry,) = read_entries(tmp_path)
-    assert any(
-        requirement.get("read_only")
-        for requirement in entry["region"]["injective"]
-    )
+    assert list_read_requirements(tmp_path)
