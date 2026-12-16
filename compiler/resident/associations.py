@@ -103,7 +103,7 @@ from compiler.resident.editing import (
     shares_lines,
 )
 from compiler.resident.names import (
-    CALLING,
+    ALWAYS_CALLING,
     Modules,
     Named,
     Names,
@@ -681,14 +681,14 @@ def _calls_function(node: Base, at: Base, scopes: _Scopes) -> bool:
     Tell whether a node may call a function, its names looked up from the
     scopes around ``at``.
 
-    It may where it is a node of ``CALLING``, a reference with subscripts
+    It may where it is a node of ``ALWAYS_CALLING``, a reference with subscripts
     whose name is no array, or the name of an intrinsic function that a scope
     gives a routine. ``points(idx(j))%x(2)`` calls none where ``points`` and
     the component ``x`` of its type are arrays (see ``_Scopes.is_array``), and
     ``idx(j)`` none where ``idx`` is.
     """
     kind = kind_of(node)
-    if kind in CALLING:
+    if kind in ALWAYS_CALLING:
         return True
 
     # The parser takes a reference for one to an intrinsic function by its name

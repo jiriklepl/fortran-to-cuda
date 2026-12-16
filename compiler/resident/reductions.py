@@ -128,7 +128,7 @@ from compiler.resident.editing import (
     split_comment,
 )
 from compiler.resident.names import (
-    CALLING,
+    ALWAYS_CALLING,
     ELEMENTAL,
     Entity,
     Modules,
@@ -2116,7 +2116,7 @@ def _is_data_only(nest: Base, names: Names) -> bool:
     """
     for node in walk(nest):
         kind = kind_of(node)
-        if kind in CALLING:
+        if kind in ALWAYS_CALLING:
             return False
 
         if (

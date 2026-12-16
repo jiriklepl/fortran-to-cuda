@@ -98,13 +98,6 @@ ELEMENTAL = frozenset(
     }
 )
 
-# The nodes by which an expression calls a function whatever its names are: a
-# reference that cannot be an element, such as ``f()``, ``f(x = 1)`` or
-# ``t%f()``, and an operation that the source defines, such as ``.cross.``.
-CALLING = frozenset(
-    {"Structure_Constructor", "Function_Reference", "Expr", "Level_1_Expr"}
-)
-
 # Statements that give a name a shape or storage outside its type declaration.
 ELSEWHERE = frozenset(
     {
@@ -137,6 +130,13 @@ _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
 # The expressions of operations that the sources define, such as ``.twice. x``:
 # they call routines that no name in them shows.
 DEFINED_OPERATIONS = frozenset({"Expr", "Level_1_Expr"})
+
+# The references that call a function whatever their names are: those that
+# cannot be an element, such as ``f()``, ``f(x = 1)`` or ``t%f()``.
+CALL_REFERENCES = frozenset({"Structure_Constructor", "Function_Reference"})
+
+# The nodes by which an expression calls a function whatever its names are.
+ALWAYS_CALLING = CALL_REFERENCES | DEFINED_OPERATIONS
 
 
 class Located(NamedTuple):

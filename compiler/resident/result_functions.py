@@ -50,6 +50,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.frontend.uses import is_intrinsic_module, read_use_statement
 from compiler.resident.names import (
+    CALL_REFERENCES,
     DEFINED_OPERATIONS,
     Brought,
     Import,
@@ -307,11 +308,7 @@ class ResultFunctions:
             ):
                 return None
 
-            if kind in {
-                "Function_Reference",
-                "Structure_Constructor",
-                "Call_Stmt",
-            }:
+            if kind in CALL_REFERENCES or kind == "Call_Stmt":
                 calls.append(_Call(read_reference_name(item), item))
             elif kind == "Intrinsic_Function_Reference":
                 name = read_reference_name(item)
