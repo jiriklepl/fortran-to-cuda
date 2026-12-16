@@ -98,6 +98,14 @@ may split a name, a component, an operator or a character constant over
 lines, as ``poi&`` and ``&nts`` do, the call stays.
 A routine whose header gives it a C name, ``bind(c, name='weighted_c')``, gets
 no version: the two would share the name.
+For a routine of another module, ``helpers`` keeps more calls (see
+``_make_element_versions_elsewhere``).
+
+One limit is not checked.
+A version takes the index as a default INTEGER, and an index that is no
+variable of that kind goes through ``int``: a call whose index lies beyond
+the default kind, into an array with such bounds, gets its version all the
+same and does not read its element.
 """
 
 from __future__ import annotations
