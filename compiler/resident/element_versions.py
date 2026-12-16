@@ -114,6 +114,7 @@ from compiler.resident.editing import (
     rename_in_lines,
 )
 from compiler.resident.names import (
+    Entity,
     Modules,
     Names,
     Unchanged,
@@ -427,30 +428,39 @@ def _find_reason_in_caller(
     specification part names it (an interface, a PROCEDURE statement, a
     declaration), or where its statements define a statement function of the
     name.
-    A USE statement that brings the name, as ``modules`` show, brings
-    ``callee`` where it is of another module, and hides it where it is of the
-    module of ``scope``.
+    A USE statement that brings the name, as ``modules`` show, hides
+    ``callee`` where it is of the module of ``scope``.
+    Where it is of another module, the nearest scope that brings the name
+    must bring ``callee``.
     Returns None where none may.
     """
-    own = callee.qualified.split("::")[0] == scope.qualified.split("::")[0]
+    reason = f"{scope.qualified} gives {name} a meaning of its own"
+    module, _separator, routine = callee.qualified.partition("::")
+    own = module == scope.qualified.split("::")[0]
     for node in (scope.node, *scope.hosts):
-        if kind_of(node) == "Module":
-            break
-
         imports = read_imports(node)
-        named = {
-            str(item).lower()
-            for statement in list_children(
-                find_part(node, "Specification_Part")
-            )
-            if kind_of(statement) != "Use_Stmt"
-            for item in walk(statement, Name)
-        } | _list_statement_functions(node)
         brought = any(name in item.names for item in imports) or modules.holds(
             imports, name
         )
-        if name in named or name in list_dummy_names(node) or (own and brought):
-            return f"{scope.qualified} gives {name} a meaning of its own"
+        if kind_of(node) != "Module":
+            named = {
+                str(item).lower()
+                for statement in list_children(
+                    find_part(node, "Specification_Part")
+                )
+                if kind_of(statement) != "Use_Stmt"
+                for item in walk(statement, Name)
+            } | _list_statement_functions(node)
+            if (
+                name in named
+                or name in list_dummy_names(node)
+                or (own and brought)
+            ):
+                return reason
+
+        if brought and not own:
+            origin = modules.find_origin(imports, name)
+            return None if origin == Entity(module, routine) else reason
     return None
 
 

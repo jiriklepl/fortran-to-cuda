@@ -1263,6 +1263,43 @@ end module
             "weighted is a generic name of shapes, which may mean another "
             "routine",
         ),
+        # A routine of a third module, which a module that the caller's
+        # routine uses passes on.
+        (
+            {
+                "shapes": f"""\
+module shapes
+use spare, only: point
+use fields, only: points
+implicit none
+contains
+{BOTH}
+end module
+""",
+                "negated": NEGATED,
+                "relay": """\
+module relay
+use negated
+end module
+""",
+                "walls": """\
+module walls
+use fields, only: points, u, w
+use shapes, only: weighted
+implicit none
+contains
+subroutine sample()
+  use relay
+  integer :: i
+  do i = 1, 3
+    w(i) = weighted(points(i), u)
+  end do
+end subroutine
+end module
+""",
+            },
+            "walls::sample gives weighted a meaning of its own",
+        ),
         # A statement function of the caller, whose type is implicit.
         (
             {
@@ -1302,8 +1339,8 @@ def test_a_call_by_a_name_that_may_mean_another_routine_stays(
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
     assert _list_reasons(records) == [reason]
 
-    # The calls are of the routine that takes the point alone, and of the
-    # statement function.
+    # The calls are of the routine that takes the point alone, of the third
+    # module's routine, and of the statement function.
     printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
     )
