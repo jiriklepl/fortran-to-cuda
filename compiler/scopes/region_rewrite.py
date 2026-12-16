@@ -1176,7 +1176,8 @@ class Rewriter:
         it. A default INTEGER constant that is neither becomes its value, and
         so does a kind of an intrinsic module, such as ``real32``. The name of
         a helper function without a RESULT clause, which stands for its
-        result, becomes the name of the helper's copy.
+        result, becomes the name of its embedded helper, such as
+        ``fort_helper_0``.
         """
         # In the region's own function, its name is the result variable, a
         # scalar like any other.
