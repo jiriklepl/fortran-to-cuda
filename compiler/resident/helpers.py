@@ -2748,6 +2748,8 @@ def _make_element_versions_elsewhere[Source: Hashable](
     ``texts`` gets the new text of that source.
     A selected routine gets no version: the edits of a description name it.
     Nor does a routine of another module of the same source.
+    A call stays where ``scope`` names the module of the version otherwise
+    (see ``_names_outside_use_statements``).
     """
     lines = texts[source].splitlines(keepends=True)
     defined: dict[str, _Definition[Source]] = {}
@@ -2778,6 +2780,11 @@ def _make_element_versions_elsewhere[Source: Hashable](
         reason = _find_reason_for_no_version(definition, source, selected)
         if reason is not None:
             raise Unchanged(reason)
+        if _names_outside_use_statements(scope, definition.module):
+            raise Unchanged(
+                f"{scope.qualified} names {definition.module} otherwise, and "
+                "could not use the module of a version"
+            )
 
         # The routine as its source stands now: versions made in this round
         # may have moved its lines.
@@ -2875,6 +2882,24 @@ def _make_versioning_of[Source: Hashable](
         texts[source].splitlines(keepends=True),
         versions[source],
         _list_other_texts(texts, source),
+    )
+
+
+def _names_outside_use_statements(scope: Procedure, name: str) -> bool:
+    """
+    Tell whether a routine names ``name``, in lower case, anywhere but in its
+    USE statements.
+
+    A routine that has a variable ``walls`` cannot use a module ``walls``.
+    """
+    in_use_statements = {
+        id(item)
+        for statement in walk(scope.node, Fortran2003.Use_Stmt)
+        for item in walk(statement, Fortran2003.Name)
+    }
+    return any(
+        str(item).lower() == name and id(item) not in in_use_statements
+        for item in walk(scope.node, Fortran2003.Name)
     )
 
 

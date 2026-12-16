@@ -1930,6 +1930,24 @@ def test_a_version_takes_a_name_that_no_source_has(tmp_path, texts, selected):
     assert printed == [["101.0", "202.0", "303.0"]] * 2
 
 
+# The distances of the points are 1, 2 and 3.
+USER_MAIN = """\
+program check
+use shapes, only: point, points
+use user, only: u, w, sample
+implicit none
+integer :: n
+allocate(points(3), u(1, 1, 1), w(3))
+u = 1
+do n = 1, 3
+  points(n) = point(1, 1, 1, real(n, 8))
+end do
+call sample()
+print '(3f8.1)', w
+end program
+"""
+
+
 def test_a_version_made_before_is_public_for_a_caller_in_another_source(
     tmp_path,
 ):
@@ -1952,24 +1970,32 @@ public :: point, points, weighted, report
         if record.get("caller") == "user::sample"
     ]
 
-    # The distances of the points are 1, 2 and 3.
-    main = """\
-program check
-use shapes, only: point, points
-use user, only: u, w, sample
-implicit none
-integer :: n
-allocate(points(3), u(1, 1, 1), w(3))
-u = 1
-do n = 1, 3
-  points(n) = point(1, 1, 1, real(n, 8))
-end do
-call sample()
-print '(3f8.1)', w
-end program
-"""
     printed = _run_before_and_after(
-        tmp_path, texts.values(), rewritten.values(), main
+        tmp_path, texts.values(), rewritten.values(), USER_MAIN
+    )
+    assert printed == [["1.0", "2.0", "3.0"]] * 2
+
+
+def test_a_call_stays_where_its_routine_could_not_use_the_version_s_module(
+    tmp_path,
+):
+    # The routine has a variable of the name of the points' module.
+    user = USER.replace(
+        "  integer :: i\n",
+        """\
+  integer :: i
+  real(8) :: shapes
+""",
+    )
+    texts = {"shapes": SHAPES, "user": user}
+    rewritten, records = prepare_helpers_across(texts, ["user::sample"])
+    assert _list_reasons(records) == [
+        "user::sample names shapes otherwise, and could not use the module "
+        "of a version"
+    ]
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), USER_MAIN
     )
     assert printed == [["1.0", "2.0", "3.0"]] * 2
 
