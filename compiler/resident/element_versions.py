@@ -87,6 +87,9 @@ the one the call names:
 
 A statement whose calls of one routine hand it different elements keeps
 those calls as they are, and so does one that shares a line with another.
+So does one whose text shows fewer calls of the routine than it has, or more:
+beside a component of the routine's name, ``s%weighted(points(i), u)``, or
+where a word of the statement is the routine's name.
 The checks read the text of the routine and of the statement: where either
 may split a name, a component, an operator or a character constant over
 lines, as ``poi&`` and ``&nts`` do, the call stays.
@@ -1345,7 +1348,7 @@ def _write_calls_of_version(
     calls would be written too, where a call hands another argument where an
     element goes, where an index would go through an ``int`` that may not be
     the intrinsic function, and where the text of the statement shows fewer
-    calls than ``handing`` counts.
+    calls than ``handing`` counts, or more.
     """
     code = Code(lines)
     if _may_split_a_token(code):
@@ -1363,7 +1366,10 @@ def _write_calls_of_version(
     cursor = 0
     rewritten = 0
     for found in compile_name_pattern(written, r"\s*\(").finditer(plain):
-        if found.start() < cursor:
+        # After ``%``, with blanks between or none, the name is a component.
+        if found.start() < cursor or plain[: found.start()].rstrip().endswith(
+            "%"
+        ):
             continue
 
         rewritten += 1
@@ -1429,6 +1435,14 @@ def _write_calls_of_version(
     if rewritten < handing.count:
         raise Unchanged(
             f"a call of {written} is not found in the text of its statement"
+        )
+
+    # A word of the statement may be the routine's name and call nothing, as
+    # ``if`` is where a function is named so.
+    if rewritten > handing.count:
+        raise Unchanged(
+            f"the text of the statement shows more calls of {written} than it "
+            "has"
         )
     return code.write_lines()
 

@@ -1139,6 +1139,76 @@ end module
     assert printed == [["2.0", "4.0", "6.0"]] * 2
 
 
+@pytest.mark.parametrize(
+    ("routine", "statement", "reason", "expected"),
+    [
+        # A type-bound function of the name, after a blank.
+        (
+            "weighted(p, a)",
+            "w(i) = weighted(points(i), x) + 10 * s % weighted(points(i), x)",
+            "a call of weighted is not found in the text of its statement",
+            ["-9.0", "-18.0", "-27.0"],
+        ),
+        # A routine named like the word that opens the statement.
+        (
+            "if(a, p)",
+            "if (i > 0) w(i) = if(x, points(i))",
+            "the text of the statement shows more calls of if than it has",
+            ["1.0", "2.0", "3.0"],
+        ),
+    ],
+)
+def test_a_call_whose_statement_has_its_routine_s_name_otherwise_stays(
+    tmp_path, routine, statement, reason, expected
+):
+    walls = f"""\
+module walls
+use spare, only: point
+implicit none
+type tool
+  real(8) :: factor = -1
+contains
+  procedure :: weighted => weigh
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+type(tool) :: s
+contains
+pure function {routine} result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: a
+  real(8) :: r
+  r = a * p%dist
+end function
+
+pure function weigh(self, p, a) result(r)
+  class(tool), intent(in) :: self
+  type(point), intent(in) :: p
+  real(8), intent(in) :: a
+  real(8) :: r
+  r = self%factor * a * p%dist
+end function
+
+subroutine sample()
+  integer :: i
+  real(8) :: x
+  x = 1
+  do i = 1, 3
+    {statement}
+  end do
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [reason]
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [expected] * 2
+
+
 def test_a_call_whose_statement_shares_a_line_with_another_stays(tmp_path):
     # The line holds a call that hands a spare point too, in the BLOCK.
     walls = """\
