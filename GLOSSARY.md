@@ -63,6 +63,12 @@ The calls through which **Inlining** reached a statement, such as `CDU at cdu.f9
 the statement names it after "inlined through".
 _Avoid_: provenance (the runtime trace records of generated code), stack trace (that is recorded while a program runs)
 
+**Parallel region**:
+A loop nest reachable from an **Entry**, whose iterations the compiler has proved independent.
+The compiler may reshape the regions, and each resulting region becomes a CUDA kernel.
+Not OpenMP's parallel region (`!$omp parallel`).
+_Avoid_: kernel (the CUDA code made from it)
+
 ## Fortran source
 
 **Type spec**:
