@@ -395,10 +395,10 @@ def list_indirect_writes(
                     found[root].append(requirement)
                     read_beside.setdefault(root, []).append(
                         _ReadBeside(
-                            _collect_index_resources(
+                            resources=_collect_index_resources(
                                 analysis, routine, (*enclosing, *conditions)
                             ),
-                            condition_scalars,
+                            scalars=condition_scalars,
                         )
                     )
 
@@ -745,13 +745,15 @@ def _write_where_condition(
                 )
 
         if not terms:
-            return _Reach(None, set(), [])
+            return _Reach(where=None, fields=set(), conditions=[])
 
         text = " .and. ".join(terms)
         if text not in alternatives:
             alternatives.append(text)
     return _Reach(
-        " .or. ".join(f"({text})" for text in alternatives), fields, conditions
+        where=" .or. ".join(f"({text})" for text in alternatives),
+        fields=fields,
+        conditions=conditions,
     )
 
 
