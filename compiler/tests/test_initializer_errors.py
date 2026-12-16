@@ -10,6 +10,7 @@ import pytest
 
 from compiler.frontend import lower_file
 from compiler.ir import CompilationError, SourceLocation
+from compiler.tests.test_inlining_limits import find_line
 
 
 def write_source(path: Path, declarations: str, function: str = "") -> None:
@@ -48,13 +49,6 @@ def write_source(path: Path, declarations: str, function: str = "") -> None:
         end module example
         """)
     path.write_text(source.format(declarations=declarations, function=function))
-
-
-def find_line(path: Path, statement: str) -> int:
-    """Find the line number of the only line that holds `statement`."""
-    lines = [line.strip() for line in path.read_text().splitlines()]
-    assert lines.count(statement) == 1
-    return lines.index(statement) + 1
 
 
 def format_call(path: Path, caller: str, statement: str, callee: str) -> str:
@@ -109,9 +103,11 @@ def test_initializer_error_names_the_inlined_through_chain(
     )
 
 
+# The declarations of `helper` in the next two tests: the Initializer of the
+# Constant `h` calls the function `f`.
 # `q` is there because the parser reads `f()` and `f(1.0d0)` in an
 # Initializer as a derived type value, which the compiler does not support.
-FUNCTION_CALL = dedent("""\
+DECLARATIONS_CALLING_F = dedent("""\
     real(8), parameter :: q = 1.0d0
     real(8), parameter :: h = f(q)""")
 
@@ -125,7 +121,7 @@ def test_non_pure_function_in_an_initializer_names_the_inlined_through_chain(
             real(8), intent(in) :: x
             f = x
         end function f""")
-    write_source(path, FUNCTION_CALL, function)
+    write_source(path, DECLARATIONS_CALLING_F, function)
 
     with pytest.raises(CompilationError) as failure:
         lower_file(path, "entry")
@@ -138,7 +134,7 @@ def test_non_pure_function_in_an_initializer_names_the_inlined_through_chain(
     )
 
 
-def test_declaration_error_in_a_function_of_an_initializer_names_the_chain(
+def test_declaration_error_in_f_names_the_whole_inlined_through_chain(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "example.f90"
@@ -148,7 +144,7 @@ def test_declaration_error_in_a_function_of_an_initializer_names_the_chain(
             character :: s
             f = x
         end function f""")
-    write_source(path, FUNCTION_CALL, function)
+    write_source(path, DECLARATIONS_CALLING_F, function)
 
     with pytest.raises(CompilationError) as failure:
         lower_file(path, "entry")
