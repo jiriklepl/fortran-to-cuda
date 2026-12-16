@@ -65,6 +65,8 @@ the one the call names:
   interface, declaration or statement function of the name, no other routine
   of the name written inside them, nor a USE statement that brings it where
   ``weighted`` is of their own module;
+- where ``weighted`` is of another module, the nearest of them that brings
+  the name brings ``weighted``, with each USE statement that brings the name;
 - ``weighted`` is no generic name, of its module or of the module of the
   call;
 - around the call, each name of the call means what it means in the routine
@@ -452,7 +454,8 @@ def _find_reason_in_caller(
     A USE statement that brings the name, as ``modules`` show, hides
     ``callee`` where it is of the module of ``scope``.
     Where it is of another module, the nearest scope that brings the name
-    must bring ``callee``.
+    must bring ``callee`` with each USE statement that brings the name, and
+    some scope must bring it: its module may keep it PRIVATE.
     Returns None where none may.
     """
     reason = f"{scope.qualified} gives {name} a meaning of its own"
@@ -485,9 +488,13 @@ def _find_reason_in_caller(
                 return reason
 
         if brought and not own:
-            origin = modules.find_origin(imports, name)
-            return None if origin == Entity(module, routine) else reason
-    return None
+            origins = {modules.find_origin([item], name) for item in imports}
+            return (
+                None
+                if origins - {None} == {Entity(module, routine)}
+                else reason
+            )
+    return None if own else f"{scope.qualified} does not see {callee.qualified}"
 
 
 def _list_statement_functions(node: Base) -> set[str]:

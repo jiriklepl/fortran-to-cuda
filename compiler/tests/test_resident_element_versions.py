@@ -1340,6 +1340,94 @@ end module
             },
             "walls::sample gives weighted a meaning of its own",
         ),
+        # A generic name of a third module, which a second USE statement
+        # brings beside the routine.
+        (
+            {
+                "shapes": f"""\
+module shapes
+use spare, only: point
+use fields, only: points
+implicit none
+contains
+{BOTH}
+end module
+""",
+                "third": """\
+module third
+use spare, only: point
+use shapes, only: weighted
+implicit none
+interface weighted
+  procedure weighted
+  module procedure scaled
+end interface
+contains
+pure function scaled(p, x) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: x
+  real(8) :: r
+  r = -p%dist * x
+end function
+end module
+""",
+                "walls": """\
+module walls
+use fields, only: points, u, w
+implicit none
+contains
+subroutine sample()
+  use shapes, only: weighted
+  use third
+  integer :: i
+  do i = 1, 3
+    w(i) = weighted(points(i), 1d0)
+  end do
+end subroutine
+end module
+""",
+            },
+            "walls::sample gives weighted a meaning of its own",
+        ),
+        # A routine that its module keeps to itself: the call is of a routine
+        # that no module holds, whose type is implicit.
+        (
+            {
+                "shapes": f"""\
+module shapes
+use spare, only: point
+use fields, only: points
+implicit none
+private
+public :: weighted_alone
+contains
+{BOTH}
+end module
+""",
+                "outside": """\
+function weighted(p, f)
+  use spare, only: point
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(1, 1, 1)
+  weighted = -real(p%dist * f(1, 1, 1))
+end function
+""",
+                "walls": """\
+module walls
+use fields, only: points, u, w
+use shapes
+contains
+subroutine sample()
+  integer :: i
+  do i = 1, 3
+    w(i) = weighted(points(i), u)
+  end do
+end subroutine
+end module
+""",
+            },
+            "walls::sample does not see shapes::weighted",
+        ),
         # A statement function of the caller, whose type is implicit.
         (
             {
@@ -1380,7 +1468,8 @@ def test_a_call_by_a_name_that_may_mean_another_routine_stays(
     assert _list_reasons(records) == [reason]
 
     # The calls are of the routine that takes the point alone, of the third
-    # module's routine, and of the statement function.
+    # module's routine, of the routine that no module holds, and of the
+    # statement function.
     printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
     )
