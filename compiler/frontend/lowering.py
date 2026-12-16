@@ -1067,7 +1067,7 @@ class _Lowerer:
 
     def check_subroutine_suffix(self, statement: Base) -> None:
         """
-        Reject a subroutine header with a suffix, such as `bind(c)` in
+        Reject a subroutine's suffix, such as `bind(c)` in
         `subroutine scale(x) bind(c)`.
         """
         if get_header_suffix(statement) is not None:
@@ -1077,7 +1077,7 @@ class _Lowerer:
 
     def check_function_suffix(self, statement: Base) -> None:
         """
-        Reject a function header with a BIND suffix, such as `bind(c)` in
+        Reject a function's BIND clause, such as `bind(c)` in
         `function twice(x) bind(c)`.
 
         `result(y)` is accepted, but not `result(y) bind(c)`.

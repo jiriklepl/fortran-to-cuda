@@ -131,33 +131,32 @@ def require_part(node: Base, name: str) -> Base:
 
 def get_routine_name(statement: Base) -> str:
     """
-    Get the lower-case name of a routine from its ``Subroutine_Stmt`` or
+    Get a routine's lower-case name from its ``Subroutine_Stmt`` or
     ``Function_Stmt``.
 
-    For ``subroutine Scale(arr, val)`` it is ``scale``.
+    For ``subroutine Scale(arr, val)``: ``scale``.
     """
     return str(statement.items[1]).lower()
 
 
 def get_header_suffix(statement: Base) -> Base | None:
     """
-    Get what follows the dummy arguments in a ``Subroutine_Stmt`` or
+    Get what follows dummy arguments in a ``Subroutine_Stmt`` or
     ``Function_Stmt``.
 
-    For ``function f(x) result(y) bind(c)`` it is ``result(y) bind(c)``, a
-    ``Suffix``. For ``function f(x) bind(c)`` it is ``bind(c)``, a
-    ``Language_Binding_Spec``. Returns None where nothing follows.
+    For ``function f(x) result(y) bind(c)``: ``result(y) bind(c)``, a
+    ``Suffix``. For ``function f(x) bind(c)``: ``bind(c)``, a
+    ``Language_Binding_Spec``. None where nothing follows.
     """
     return statement.items[3]
 
 
 def get_result_name(statement: Base) -> str:
     """
-    Get the lower-case name of a function's result from its
-    ``Function_Stmt``.
+    Get a function's lower-case result name from its ``Function_Stmt``.
 
-    For ``function f(x) result(y)`` it is ``y``. Without a RESULT clause it is
-    ``f``, also for ``function f(x) bind(c)``.
+    For ``function f(x) result(y)``: ``y``. Without a RESULT clause: ``f``,
+    also for ``function f(x) bind(c)``.
     """
     suffix = get_header_suffix(statement)
 
