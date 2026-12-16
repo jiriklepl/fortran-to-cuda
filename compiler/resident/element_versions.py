@@ -150,9 +150,12 @@ _ELEMENT = re.compile(r"\s*(\w+)\s*\(")
 # A line that ends with the ``%`` before a component parts the two as well.
 _SPLIT = re.compile(r"\S&[ \t]*\n(?:[ \t]*\n)*[ \t]*&\S|%[ \t]*&")
 
-# A directive of OpenMP or OpenACC, or what a serialized OpenMP directive
-# leaves, ``!$fort private(t)``: one may give a variable a copy for each thread.
+# The start of a line of a directive of OpenMP or OpenACC, or of what a
+# serialized OpenMP directive leaves: ``!$fort`` of ``!$fort private(t)``.
 _DIRECTIVE = re.compile(r"(?i)\s*!\$(?:omp|acc|fort)\b")
+
+# The start of a line that only OpenMP compiles: ``!$`` of ``!$ n = 1``.
+_CONDITIONAL = re.compile(r"\s*!\$(?:\s|$)")
 
 # The clause that makes the variables of a construct private by default.
 _PRIVATE_DEFAULT = re.compile(r"(?i)\bdefault\s*\(\s*(?:first)?private\b")
@@ -493,31 +496,66 @@ def _find_reason_in_directives(
 ) -> str | None:
     """
     Find why a directive of the routine ``scope`` may give one of ``arrays`` a
-    copy for each thread, whose elements its calls then hand.
+    copy for each thread, or why the routine holds code that is not read.
 
-    One may where it names one, as ``firstprivate(points)`` does, or makes
-    variables private by default.
-    A version would read the array itself.
-    Returns None where none may.
+    A directive may where it names one of them, as ``firstprivate(points)``
+    does, or makes variables private by default.
+    A line that only OpenMP compiles, in the routine or in a routine that
+    holds it, is code that no check reads.
+    Returns None where neither is found.
     """
-    named = compile_name_pattern(arrays)
-    for comment in walk(scope.node):
-        if kind_of(comment) != "Comment" or not _DIRECTIVE.match(str(comment)):
-            continue
+    routines = [
+        node for node in (scope.node, *scope.hosts) if kind_of(node) != "Module"
+    ]
+    if any(
+        _CONDITIONAL.match(str(comment))
+        for comment in walk(routines[-1], Comment)
+    ):
+        return f"{scope.qualified} has a line that only OpenMP compiles"
 
-        text = str(comment)
-        found = named.search(text)
+    named = compile_name_pattern(arrays)
+    for directive in _list_directives(scope.node):
+        found = named.search(directive)
         if found is not None:
             return (
                 f"a directive of {scope.qualified} names "
                 f"{found.group(0).lower()}"
             )
-        if _PRIVATE_DEFAULT.search(text):
+        if _PRIVATE_DEFAULT.search(directive):
             return (
                 f"a directive of {scope.qualified} makes variables private by "
                 "default"
             )
     return None
+
+
+def _list_directives(node: Base) -> list[str]:
+    """
+    List the directives of a routine, each as one text without its sentinels.
+
+    The lines of a directive that goes on are joined as the compiler joins
+    them: ``!$omp parallel do firstprivate(poi&`` and ``!$omp&nts)`` make
+    `` parallel do firstprivate(points)``.
+    """
+    directives: list[str] = []
+    continued = False
+    for comment in walk(node, Comment):
+        sentinel = _DIRECTIVE.match(str(comment))
+        if sentinel is None:
+            continue
+
+        line = str(comment)[sentinel.end() :]
+        if continued:
+            directives[-1] += line.lstrip().removeprefix("&")
+        else:
+            directives.append(line)
+
+        # A comment may follow the ``&`` of a directive that goes on.
+        code = directives[-1].split("!")[0].rstrip()
+        continued = code.endswith("&")
+        if continued:
+            directives[-1] = code.removesuffix("&")
+    return directives
 
 
 def _find_reason_around(statement: Base, names: Sequence[str]) -> str | None:

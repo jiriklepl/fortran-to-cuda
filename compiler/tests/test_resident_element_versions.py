@@ -1400,10 +1400,35 @@ end module
     assert printed == [["3.0", "2.0", "1.0"]] * 2
 
 
-def test_a_call_whose_array_a_directive_may_copy_stays(tmp_path):
+@pytest.mark.parametrize(
+    ("directive", "reason"),
+    [
+        (
+            "  !$omp parallel do firstprivate(points)",
+            "a directive of walls::sample names points",
+        ),
+        # The name of the points in two parts.
+        (
+            """\
+  !$omp parallel do firstprivate(poi&
+  !$omp&nts)""",
+            "a directive of walls::sample names points",
+        ),
+        # The clause in two parts, after a comment.
+        (
+            """\
+  !$omp parallel do default(first& ! Each thread has its own.
+  !$omp private) shared(w, u)""",
+            "a directive of walls::sample makes variables private by default",
+        ),
+    ],
+)
+def test_a_call_whose_array_a_directive_may_copy_stays(
+    tmp_path, directive, reason
+):
     # Each thread doubles the distances of a copy of the points of its own,
     # whose elements the calls hand on: a version would read the points.
-    walls = """\
+    walls = f"""\
 module walls
 use spare, only: point
 implicit none
@@ -1419,7 +1444,7 @@ end function
 
 subroutine sample()
   integer :: i
-  !$omp parallel do firstprivate(points)
+{directive}
   do i = 1, 3
     points(i)%dist = 2 * points(i)%dist
     w(i) = weighted(points(i), u)
@@ -1430,9 +1455,7 @@ end module
 """
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert _list_reasons(records) == [
-        "a directive of walls::sample names points"
-    ]
+    assert _list_reasons(records) == [reason]
 
     printed = _run_before_and_after(
         tmp_path,
@@ -1442,6 +1465,48 @@ end module
         flags=["-fopenmp"],
     )
     assert printed == [["2.0", "4.0", "6.0"]] * 2
+
+
+def test_a_call_in_a_routine_with_a_line_for_openmp_alone_stays(tmp_path):
+    # With OpenMP, the points of the call are the spare ones.
+    walls = """\
+module walls
+use spare, only: point, spare_points => points
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function
+
+subroutine sample()
+  integer :: i
+  !$ associate (points => spare_points)
+  do i = 1, 3
+    w(i) = weighted(points(i), u)
+  end do
+  !$ end associate
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [
+        "walls::sample has a line that only OpenMP compiles"
+    ]
+
+    printed = _run_before_and_after(
+        tmp_path,
+        texts.values(),
+        rewritten.values(),
+        SPARE_MAIN,
+        flags=["-fopenmp"],
+    )
+    assert printed == [["1000.0", "2000.0", "3000.0"]] * 2
 
 
 @pytest.mark.parametrize(
