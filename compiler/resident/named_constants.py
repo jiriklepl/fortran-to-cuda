@@ -41,6 +41,7 @@ from compiler.resident.names import (
     Access,
     Import,
     includes_file,
+    list_brought_from,
     read_access,
     read_imports,
 )
@@ -251,52 +252,48 @@ class IntegerConstants:
         Find the names that the USE statements of one scope bring, each with its
         value.
 
-        A statement without ONLY brings every name that the module offers. A
+        A name comes from the modules that ``names.list_brought_from`` lists. A
         name that two statements bring with different values has none.
         """
-        # A name that a rename gives another name comes by that name alone,
-        # whichever USE statement of its module has the rename.
-        renamed = {
-            (statement.module, there)
+        # An intrinsic module may bring any name (see
+        # ``uses.is_intrinsic_module``).
+        offers = {
+            (statement.module, statement.nature): (
+                _UNKNOWN
+                if statement.nature == "intrinsic"
+                else self._find_offered(statement.module)
+            )
             for statement in imports
-            for local, there in statement.names.items()
-            if local != there
+        }
+
+        # The names that a statement lists, and those that its module offers.
+        named = {
+            name
+            for statement in imports
+            for name in (
+                *statement.names,
+                *(
+                    ()
+                    if statement.only
+                    else offers[statement.module, statement.nature].values
+                ),
+            )
         }
 
         brought: _Values = {}
-        unknown = False
-        for statement in imports:
-            module, only, names = (
-                statement.module,
-                statement.only,
-                statement.names,
-            )
-
-            # An intrinsic module may bring any name (see
-            # ``uses.is_intrinsic_module``).
-            offered = (
-                _UNKNOWN
-                if statement.nature == "intrinsic"
-                else self._find_offered(module)
-            )
-            given = (
-                {}
-                if only
-                else {
-                    name: value
-                    for name, value in offered.values.items()
-                    if (module, name) not in renamed
-                }
-            )
-            given |= {
-                local: offered.values.get(there)
-                for local, there in names.items()
-            }
-            for name, value in given.items():
-                _merge_value(brought, name, value)
-            if offered.unknown and not only:
-                unknown = True
-        return _Brought(brought, unknown)
+        for name in sorted(named):
+            for found in list_brought_from(imports, name):
+                values = offers[found.module, found.nature].values
+                if found.listed or found.original_name in values:
+                    _merge_value(brought, name, values.get(found.original_name))
+        return _Brought(
+            brought,
+            any(
+                not statement.only
+                and offers[statement.module, statement.nature].unknown
+                for statement in imports
+            ),
+        )
 
     def _find_offered(self, module: str) -> _Brought:
         """
