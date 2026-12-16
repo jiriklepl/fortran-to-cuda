@@ -827,6 +827,18 @@ def list_brought_from(
             yield Brought(module, name, False, nature)
 
 
+def list_path_parts(reference: Base) -> Sequence[Base]:
+    """
+    List the parts of a reference, which ``read_path`` names in their order:
+    ``objects(i)`` and ``a`` for ``objects(i)%a``.
+    """
+    return (
+        list_children(reference)
+        if kind_of(reference) == "Data_Ref"
+        else [reference]
+    )
+
+
 def read_path(reference: Base) -> list[str] | None:
     """
     Read the lower-case names of a variable and of the components that a
@@ -835,11 +847,7 @@ def read_path(reference: Base) -> list[str] | None:
 
     Returns None where a part is neither a name nor one with subscripts.
     """
-    parts = (
-        list_children(reference)
-        if kind_of(reference) == "Data_Ref"
-        else [reference]
-    )
+    parts = list_path_parts(reference)
     if any(kind_of(part) not in {"Name", "Part_Ref"} for part in parts):
         return None
 

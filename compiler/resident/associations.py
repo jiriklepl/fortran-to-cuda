@@ -109,6 +109,7 @@ from compiler.resident.names import (
     Names,
     Reach,
     list_brought_from,
+    list_path_parts,
     read_imports,
     read_path,
 )
@@ -709,7 +710,7 @@ def _calls_function(node: Base, at: Base, scopes: _Scopes) -> bool:
         path = read_path(node)
         return path is None or not all(
             scopes.is_array(path[: place + 1], at)
-            for place, part in enumerate(_list_parts(node))
+            for place, part in enumerate(list_path_parts(node))
             if kind_of(part) == "Part_Ref"
         )
     return False
@@ -921,18 +922,6 @@ def _stands_in(node: Base, construct: Base) -> bool:
     """Tell whether ``node`` is ``construct`` or stands in it."""
     return node is construct or any(
         above is construct for above in walk_ancestors(node)
-    )
-
-
-def _list_parts(designator: Base) -> tuple[Base, ...]:
-    """
-    List the parts of a designator: ``points(j)`` and ``x(2)`` for
-    ``points(j)%x(2)``.
-    """
-    return (
-        tuple(designator.items)
-        if kind_of(designator) == "Data_Ref"
-        else (designator,)
     )
 
 
