@@ -57,6 +57,10 @@ A type as the Fortran source writes it, such as `integer`, `real(kind=8)` or `do
 can mean one type: `real(8)`, `real*8` and `double precision` all mean a REAL of kind 8.
 _Avoid_: spelling
 
+**Initializer**:
+The expression after `=` that gives a **Constant** its value, such as `0.5d0` in `real(8), parameter :: h = 0.5d0`.
+_Avoid_: initial value, initialization (Fortran's name for `= 0.5d0`), constant expression
+
 **Scalar**:
 A single value, not an array: a variable such as `integer :: x`, one element of an array, or a computed value such as `x + 1`.
 
