@@ -85,6 +85,8 @@ the one the call names:
 - a FORALL or a WHERE that holds the call, a statement or a construct,
   assigns to the array by none of its names and to no ASSOCIATE name, and
   assigns nothing where the array is a TARGET;
+- nor does the assignment that holds the call, where the call may give many
+  values: ``weighted`` is ELEMENTAL, or its result may be an array;
 - an index that goes through ``int`` (see ``_write_calls_of_version``) finds
   the intrinsic function there.
 
@@ -129,6 +131,7 @@ from compiler.frontend.syntax import (
     read_generic_name,
     read_module_name,
     read_reference_name,
+    read_result_name,
     require_part,
     walk_ancestors,
 )
@@ -235,9 +238,8 @@ _PLAIN_CONSTRUCTS = frozenset(
     }
 )
 
-# The statements and constructs that assign to many elements at once, each
-# value computed before any is assigned where the compiler sees that they read
-# what is assigned.
+# The statements and constructs that assign many values wherever they stand
+# (see ``_find_reason_in_assignments``).
 _MANY_ASSIGNING = frozenset(
     {"Forall_Stmt", "Forall_Construct", "Where_Stmt", "Where_Construct"}
 )
@@ -430,7 +432,9 @@ def _list_handing(
                 statement,
                 sorted({str(name).lower() for name in walk(call, Name)}),
             )
-            or _find_reason_in_forall_or_where(call, handed, read_names(scope))
+            or _find_reason_in_assignments(
+                call, callee, handed, read_names(scope), read_names(callee)
+            )
         )
         if reason is not None:
             records.append(_make_record(scope, callee, first, handed, reason))
@@ -734,34 +738,48 @@ def _find_reason_in_block(
     return None
 
 
-def _find_reason_in_forall_or_where(
-    call: Base, handed: Sequence[HandedElement], caller_names: Names
+def _find_reason_in_assignments(
+    call: Base,
+    callee: Procedure,
+    handed: Sequence[HandedElement],
+    caller_names: Names,
+    callee_names: Names,
 ) -> str | None:
     """
-    Find why a FORALL or a WHERE that holds a call, a statement or a
-    construct, may assign to an array that the call hands an element of.
+    Find why the statement of a call, or a FORALL or a WHERE around it, may
+    assign to an array that the call hands an element of.
 
-    Such a statement computes every value before it assigns one, and the
-    compiler writes it so only where it sees that the values read what is
-    assigned: the call of a version names the array no more.
+    A statement that assigns many values computes every one before it assigns
+    one, and the compiler writes it so only where it sees that the values read
+    what is assigned: the call of a version names the array no more.
+    A FORALL and a WHERE, as statements or constructs, assign many values.
+    So may an assignment outside them, but for one whose call of ``callee``
+    gives one value (see ``_returns_one_value``).
     One may assign to an array of ``handed`` where it assigns to one of the
     names that ``caller_names`` have for it or to an ASSOCIATE name, and
     through a pointer where the array is a TARGET.
-    Returns None where the call stands in none, or none may.
+    Returns None where none may.
     """
-    outermost = None
+    holder = assignment = None
     for node in walk_ancestors(call):
         kind = kind_of(node)
         if kind == "Execution_Part":
             break
         if kind in _MANY_ASSIGNING:
-            outermost = node
-    if outermost is None:
-        return None
+            holder = node
+        elif kind == "Assignment_Stmt" and assignment is None:
+            assignment = node
+    place = "a FORALL or WHERE with the call"
+    if holder is None:
+        if assignment is None or _returns_one_value(callee, callee_names):
+            return None
+
+        holder = assignment
+        place = "the statement of the call, which may give many values,"
 
     assigned = {
         str(next(iter(walk(read_assignment_target(statement), Name)))).lower()
-        for statement in walk(outermost)
+        for statement in walk(holder)
         if kind_of(statement) == "Assignment_Stmt"
     }
     if not assigned:
@@ -772,14 +790,14 @@ def _find_reason_in_forall_or_where(
         *_list_names_of_arrays(handed, caller_names),
         *(
             name
-            for construct in walk_ancestors(outermost)
+            for construct in walk_ancestors(holder)
             if kind_of(construct) == "Associate_Construct"
             for name in sorted(_list_associate_names(construct))
         ),
     ]
     array = next((name for name in names if name in assigned), None)
     if array is not None:
-        return f"a FORALL or WHERE with the call assigns to {array}"
+        return f"{place} assigns to {array}"
 
     for item in handed:
         declared = caller_names.find(item.given)
@@ -787,10 +805,37 @@ def _find_reason_in_forall_or_where(
             r"\btarget\b", declared.attributes
         ):
             return (
-                f"a FORALL or WHERE with the call assigns, and {item.given} "
-                "is a TARGET that a pointer may name"
+                f"{place} assigns, and {item.given} is a TARGET that a "
+                "pointer may name"
             )
     return None
+
+
+def _returns_one_value(callee: Procedure, callee_names: Names) -> bool:
+    """
+    Tell whether a call of a routine surely gives one value, which the routine
+    has computed before the statement of the call assigns.
+
+    It does where the routine is a function that is not ELEMENTAL and whose
+    result is a scalar: no type declaration gives the result bounds, and no
+    other statement of the specification part names it.
+    """
+    header = read_heading(callee.node)
+    if kind_of(header) != "Function_Stmt" or re.search(
+        r"(?i)\belemental\b", str(header)
+    ):
+        return False
+
+    result = read_result_name(header)
+    declared = callee_names.own.get(result)
+    return (declared is None or declared.bounds is None) and not any(
+        str(name).lower() == result
+        for statement in list_children(
+            find_part(callee.node, "Specification_Part")
+        )
+        if kind_of(statement) != "Type_Declaration_Stmt"
+        for name in walk(statement, Name)
+    )
 
 
 def _is_inside_call_of(call: Base, written: str, statement: Base) -> bool:

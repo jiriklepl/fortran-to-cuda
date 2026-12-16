@@ -1900,6 +1900,94 @@ end module
     assert printed.split() == ["1.5", "1.0", "0.5"]
 
 
+# Points that are assigned by a routine of their module.
+COPIED = """\
+module spare
+implicit none
+type point
+  integer :: xi, yj, zk
+  real(8) :: dist
+end type
+type(point), allocatable :: points(:)
+interface assignment(=)
+  module procedure copy
+end interface
+contains
+elemental subroutine copy(new, old)
+  type(point), intent(out) :: new
+  type(point), intent(in) :: old
+  new%xi = old%xi
+  new%yj = old%yj
+  new%zk = old%zk
+  new%dist = old%dist
+end subroutine
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    ("function", "statement", "expected"),
+    [
+        # An elemental function, whose values the points' own assignment
+        # assigns one by one.
+        (
+            """\
+elemental function moved(p) result(r)
+  type(point), intent(in) :: p
+  type(point) :: r
+  r = point(p%xi, p%yj, p%zk, p%dist / 2)
+end function""",
+            "points = moved(points([3, 1, 2]))",
+            ["1.5", "0.5", "1.0"],
+        ),
+        # A function that gives an array, which the compiler may let it
+        # write into the points.
+        (
+            """\
+pure function moved(p) result(r)
+  type(point), intent(in) :: p
+  type(point) :: r(3)
+  integer :: k
+  do k = 1, 3
+    r(k) = point(p%xi, p%yj, p%zk, p%dist + k)
+  end do
+end function""",
+            "points = moved(points(1))",
+            ["2.0", "3.0", "4.0"],
+        ),
+    ],
+)
+def test_a_call_that_may_give_many_values_to_its_array_stays(
+    tmp_path, function, statement, expected
+):
+    walls = f"""\
+module walls
+use spare, only: point, assignment(=)
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+{function}
+
+subroutine sample()
+  {statement}
+  w = points%dist
+end subroutine
+end module
+"""
+    texts = {"spare": COPIED, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [
+        "the statement of the call, which may give many values, assigns to "
+        "points"
+    ]
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [expected] * 2
+
+
 def test_a_call_in_a_forall_or_where_that_assigns_to_another_array_calls_the_version(
     tmp_path,
 ):
@@ -1916,22 +2004,35 @@ elemental function half(p) result(r)
   r = p%dist / 2
 end function
 
+pure function twice(p) result(r)
+  type(point), intent(in) :: p
+  real(8) :: r
+  r = 2 * p%dist
+end function
+
 subroutine sample()
   integer :: i
   forall (i = 1:3) w(i) = half(points(4 - i))
   where (w > 1) w = w + half(points([1, 1, 1]))
+  i = 2
+  points(i)%dist = twice(points(i))
+  w(3) = points(i)%dist
 end subroutine
 end module
 """
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert _list_reasons(records) == [None]
+    assert _list_reasons(records) == [None, None]
     assert rewritten["walls"].count("half_fort_1(") == 3
+
+    # A function that gives one value has given it before its statement
+    # assigns to the points.
+    assert "  points(i)%dist = twice_fort_1(i)\n" in rewritten["walls"]
 
     printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
     )
-    assert printed == [["2.0", "1.0", "0.5"]] * 2
+    assert printed == [["2.0", "1.0", "4.0"]] * 2
 
 
 def test_a_call_whose_caller_gives_the_array_s_name_another_meaning_stays(
