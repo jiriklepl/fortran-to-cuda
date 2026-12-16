@@ -40,6 +40,12 @@ _Avoid_: parameter (in Fortran, a **Constant**), formal argument
 What a call passes for a **Dummy argument**, such as `a` in `call scale(a, half, n)`.
 _Avoid_: passed value
 
+**Function suffix**:
+What follows the **Dummy arguments** in the **Header** of a function: a RESULT clause, a BIND clause, or both, such
+as `result(r) bind(c)` in `real(8) function f(i) result(r) bind(c)`. A RESULT clause gives the variable that holds the
+result a name of its own; without one, that variable has the name of the function.
+_Avoid_: suffix (alone)
+
 **Inlining**:
 Replacing a call to a **Helper** with the helper's statements. Inside them, each **Dummy argument** of the helper
 means the caller's own variable, not a copy of it, except where **Copy-back** applies.
