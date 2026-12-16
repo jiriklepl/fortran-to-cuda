@@ -153,6 +153,17 @@ class Located(NamedTuple):
     declaration: Declaration
 
 
+def _read_type_name(located: Located) -> str | None:
+    """
+    Read the lower-case name of the derived type of what ``located`` locates.
+
+    ``holder`` for what ``type(holder) :: h`` declares, and None for a variable
+    of an intrinsic type.
+    """
+    typed = _DERIVED.fullmatch(normalize(located.declaration.dtype))
+    return None if typed is None else typed[1]
+
+
 class Named(NamedTuple):
     """
     What the innermost scope that names a name makes it: where its type
@@ -1300,26 +1311,37 @@ class Names:
             else Named(located, located.declaration.bounds is not None)
         )
 
-    def is_parent_component(
+    def may_be_pointer(self, found: Named, components: Sequence[str]) -> bool:
+        """
+        Tell whether what a path of components selects of what ``found`` names
+        may be a pointer.
+
+        It may where its declaration has the POINTER attribute, or where none
+        tells what it is.
+        A parent component is part of the object, never a pointer.
+        """
+        if components and self._is_parent_component(found, components):
+            return False
+
+        located = self._locate_components(found.located, components)
+        return located is None or "pointer" in located.declaration.attributes
+
+    def _is_parent_component(
         self, found: Named, components: Sequence[str]
     ) -> bool:
         """
-        Tell whether a path of components of what ``found`` names ends in a
-        parent component: ``base`` in ``one%base`` for ``one`` of a type that
-        extends ``base``.
+        Tell whether a path of components ends in a parent component.
 
-        A parent component is the part of the object that the parent type
-        declares; no declaration of a component gives it.
+        ``base`` is one in ``one%base``, for ``one`` of a type that extends
+        ``base``: the part of the object that the parent type declares.
+        No declaration of a component gives it.
+        The path is that of ``find_component_of``.
         """
         located = self._locate_components(found.located, components[:-1])
-        typed = (
-            _DERIVED.fullmatch(normalize(located.declaration.dtype))
-            if located is not None
-            else None
-        )
+        type_name = None if located is None else _read_type_name(located)
         defined = (
-            self._find_derived_type(located.module, typed[1])
-            if located is not None and typed is not None
+            self._find_derived_type(located.module, type_name)
+            if located is not None and type_name is not None
             else None
         )
         return defined is not None and defined.value.parent == components[-1]
@@ -1332,15 +1354,11 @@ class Names:
         ``found`` locates, as ``locate_component`` does.
         """
         for name in components:
-            typed = (
-                _DERIVED.fullmatch(normalize(found.declaration.dtype))
-                if found is not None
-                else None
-            )
-            found = (
-                self._locate_type_component(found.module, typed[1], name)
-                if found is not None and typed is not None
-                else None
+            if found is None:
+                return None
+
+            found = self._locate_type_component(
+                found.module, _read_type_name(found), name
             )
         return found
 

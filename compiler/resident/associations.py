@@ -471,15 +471,15 @@ def _find_reason_to_keep(
 
     # Something besides the construct's statements may change a name that a
     # subscript reads (see ``_Scopes.find_reach``).
-    # A call may also point a pointer that a selector goes through elsewhere,
-    # where the associate name stands for what it pointed to.
+    # A call may also give a pointer that a selector goes through another
+    # target, where the associate name stands for the first one.
     reach = {name: scopes.find_reach(name, construct) for name in subscripted}
-    pointing = sorted(
+    through_pointers = sorted(
         str(name).lower()
         for name, selector in _list_associations(construct)
         if scopes.may_go_through_pointer(read_path(selector) or [], construct)
     )
-    calls = (Reach.CALLS in reach.values() or bool(pointing)) and (
+    calls = (Reach.CALLS in reach.values() or bool(through_pointers)) and (
         scopes.may_call(construct)
     )
     reached = sorted(
@@ -489,8 +489,9 @@ def _find_reason_to_keep(
     )
     if reached:
         return f"a call or another name may change {', '.join(reached)}, which a selector's subscripts read"
-    if pointing and calls:
-        return f"a call may point what the selector of {', '.join(pointing)} goes through elsewhere"
+
+    if through_pointers and calls:
+        return f"the selector of {', '.join(through_pointers)} goes through a pointer, which a call may point elsewhere"
 
     # Written where an inner scope gives names anew, a selector would read the
     # names that the scope hides.
@@ -737,61 +738,75 @@ class _Scopes:
         construct's body: its names are those of the scopes around it.
         """
         found = self.find(path[0], at)
-        if isinstance(found, _Associated):
-            # The components of an associate name are those of what it stands
-            # for.
-            selected = read_path(found.selector)
-            return len(path) == 1 or (
-                selected is not None
-                and self.is_array([*selected, *path[1:]], found.construct)
-            )
+        if isinstance(found, _Associated) and len(path) == 1:
+            return True
 
-        if found is not None and len(path) > 1:
-            found = self.names.find_component_of(found, path[1:])
-        return found is not None and found.is_array
+        start = self._follow(found, path[1:])
+        if start is None or start.named is None:
+            return False
+
+        selected = (
+            self.names.find_component_of(start.named, start.components)
+            if start.components
+            else start.named
+        )
+        return selected is not None and selected.is_array
 
     def may_go_through_pointer(self, path: Sequence[str], at: Base) -> bool:
         """
         Tell whether a part of a path of names at ``at`` may be a pointer.
 
-        The path is that of ``is_array``; a part may be one as ``_may_point``
-        tells.
+        The path is that of ``is_array``; a part may be one as
+        ``_may_be_pointer`` tells.
         """
         return any(
-            self._may_point(path[:end], at) for end in range(1, len(path) + 1)
+            self._may_be_pointer(path[:end], at)
+            for end in range(1, len(path) + 1)
         )
 
-    def _may_point(self, path: Sequence[str], at: Base) -> bool:
+    def _may_be_pointer(self, path: Sequence[str], at: Base) -> bool:
         """
         Tell whether the last part of a path of names may be a pointer.
 
-        It may where its declaration has the POINTER attribute, or where none
-        tells what it is.
+        It may as ``Names.may_be_pointer`` tells, and where no scope names what
+        the path starts from.
 
         An associate name is none: it stands for what its selector selected
         where its construct began.
-        Its components are those of what it stands for.
         """
         found = self.find(path[0], at)
-        if isinstance(found, _Associated):
-            selected = read_path(found.selector)
-            return (
-                len(path) > 1
-                and selected is not None
-                and self._may_point([*selected, *path[1:]], found.construct)
-            )
+        if isinstance(found, _Associated) and len(path) == 1:
+            return False
 
-        if found is not None and len(path) > 1:
-            # A parent component is part of the object, never a pointer.
-            if self.names.is_parent_component(found, path[1:]):
-                return False
+        start = self._follow(found, path[1:])
+        if start is None:
+            return False
 
-            found = self.names.find_component_of(found, path[1:])
-        return (
-            found is None
-            or found.located is None
-            or "pointer" in found.located.declaration.attributes
+        return start.named is None or self.names.may_be_pointer(
+            start.named, start.components
         )
+
+    def _follow(
+        self, found: _Associated | Named | None, components: Sequence[str]
+    ) -> _Start | None:
+        """
+        Follow what ``find`` found for the first name of a path to the variable
+        that the path starts from.
+
+        The components of an associate name are those of what it stands for:
+        under ``associate(p => points(j)%at)``, ``p%x`` starts from ``points``
+        and selects ``["at", "x"]`` of it.
+        Returns None where a selector on the way is no path of names (see
+        ``read_path``).
+        """
+        while isinstance(found, _Associated):
+            selected = read_path(found.selector)
+            if selected is None:
+                return None
+
+            components = [*selected[1:], *components]
+            found = self.find(selected[0], found.construct)
+        return _Start(found, components)
 
     def find(self, name: str, at: Base) -> _Associated | Named | None:
         """
@@ -911,6 +926,19 @@ class _Associated(NamedTuple):
 
     construct: Base
     selector: Base
+
+
+class _Start(NamedTuple):
+    """
+    The variable that a path of names starts from, and the components that the
+    path selects of it (see ``_Scopes._follow``).
+    """
+
+    # What the innermost scope that names the variable makes it.
+    # None where no scope names it.
+    named: Named | None
+
+    components: Sequence[str]
 
 
 def _stands_in(node: Base, construct: Base) -> bool:

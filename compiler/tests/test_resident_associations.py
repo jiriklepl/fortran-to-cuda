@@ -901,7 +901,7 @@ def test_a_construct_whose_pointer_a_call_may_point_elsewhere_stays(
     written, records = expand_associations(text, ["m::step"], [POINTERS])
     assert written == text
     assert [record["reason"] for record in records] == [
-        "a call may point what the selector of p goes through elsewhere"
+        "the selector of p goes through a pointer, which a call may point elsewhere"
     ]
 
 
