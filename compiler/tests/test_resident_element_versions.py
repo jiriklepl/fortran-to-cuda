@@ -1118,7 +1118,7 @@ end subroutine""",
                 "walls::sample gives weighted a meaning of its own",
             ],
         ),
-        # A dummy procedure of the caller has the name.
+        # A dummy argument of the caller has the name.
         (
             """\
 subroutine sample()

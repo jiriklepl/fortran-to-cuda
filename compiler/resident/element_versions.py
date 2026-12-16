@@ -40,27 +40,36 @@ the one the call names:
 
 - the dummy is a scalar of the element's type, whose type declaration says
   INTENT(IN) and no other attribute;
-- the routine names it in its statements only, never as a keyword;
-- the routine has no routines written inside it and no ENTRY statement, and
-  keeps no values between calls, which its version would keep apart;
+- the routine names it in its statements only, never as a keyword, nor as an
+  argument of a statement function;
+- the routine has no routines written inside it, no ENTRY statement, and
+  neither a directive nor a line that only OpenMP compiles, and it keeps no
+  values between calls;
 - the array is a variable of rank one of a module that the routine sees, by
-  any name, and no pointer, which the routine might point elsewhere;
+  any name, and no pointer;
+- the routine gives the array's name no meaning of its own: its header does
+  not name it, nor does its specification part outside the type declarations
+  and the USE statements;
 - no statement of the routine may rebind the array's name or the dummy's: an
   association such as ``associate (points => f)``, a pointer assignment, a
   construct named so, or a BLOCK that names it in its specification part or
   uses a module without ONLY;
-- no directive of the routine that holds the call, OpenMP's say, may give the
-  array a copy for each thread: none names it, nor makes variables private by
-  default;
-- the routine that holds the call, and a routine that holds that one, give the
-  routine's name no meaning of their own: no dummy argument, interface or
-  declaration of the name, nor a USE statement that brings it where the
-  routine is of their own module;
+- no directive of the routine that holds the call, OpenMP's say, names the
+  array, by any name it has there, or makes variables private by default;
+- neither that routine nor a routine that holds it has a line that only
+  OpenMP compiles;
+- they give ``weighted`` no meaning of their own either: no dummy argument,
+  interface, declaration or statement function of the name, nor a USE
+  statement that brings it where ``weighted`` is of their own module;
+- ``weighted`` is no generic name, of its module or of the module of the
+  call;
 - around the call, each name of the call means what it means in the routine
   that holds it: the constructs there are DO, IF, SELECT CASE, WHERE, FORALL
   and CRITICAL constructs, an ASSOCIATE that associates none of them, and a
   BLOCK that names none of them in its specification part and uses modules
-  with ONLY.
+  with ONLY;
+- an index that goes through ``int`` (see ``_write_calls_of_version``) finds
+  the intrinsic function there.
 
 A statement whose calls of one routine hand it different elements keeps
 those calls as they are.
@@ -179,7 +188,8 @@ _CONDITIONAL_NAMING = re.compile(r"(?i)\s*!\$\s+(?:use\b|.*\bint\b)")
 _REBINDING = r"\s*(?:=>|:(?!:))"
 
 # The constructs that give no name another meaning.
-# The index of a FORALL or of a DO CONCURRENT is an integer, never an array.
+# The index of a FORALL or of a DO CONCURRENT has the type of the routine's
+# variable of its name, and is never an array.
 _PLAIN_CONSTRUCTS = frozenset(
     {
         "Block_Label_Do_Construct",
@@ -340,9 +350,8 @@ def _list_handing(
     derived type to the routines that ``find`` finds by name.
 
     ``read_names`` reads the names of a routine.
-    A call that hands an element to a dummy that no version can take, and a
-    statement whose calls of one routine hand different elements, get a record
-    with the reason in ``records`` (see the module's description).
+    Each call that stays gets a record with the reason in ``records`` (see the
+    module's description).
     """
     execution = find_part(scope.node, "Execution_Part")
     found: dict[int, _HandingStatement] = {}
