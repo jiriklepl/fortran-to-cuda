@@ -45,8 +45,11 @@ the one the call names:
 - a function whose result goes by the function's name names itself as no
   keyword: a version names itself wherever its routine does;
 - the routine has no routines written inside it, no ENTRY statement, no
-  directive and no line that no check reads (see ``_find_unread_line``), and
-  it keeps no values between calls;
+  FORMAT statement, no directive and no line that no check reads (see
+  ``_find_unread_line``), and it keeps no values between calls;
+- neither the dummy's name nor the routine's stands right before a quote, as
+  ``b`` does in ``b'0101'``, and the version parses: the dummy's name may be
+  a word that a statement has as no name, as ``then`` is;
 - its header, its declarations and its END statement share no line with
   another statement;
 - the array is a variable of rank one of a module that the routine sees, by
@@ -100,13 +103,14 @@ from functools import cached_property
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two.Fortran2003 import Association, Comment, Name
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
     kind_of,
     list_children,
+    parse_fortran_once,
     read_assignment_target,
     read_generic_name,
     read_module_name,
@@ -972,16 +976,28 @@ def write_element_version(
         raise Unchanged(reason)
 
     routine_first, routine_last = read_line_span(node)
-    if _may_split_a_token(Code(lines[routine_first - 1 : routine_last])):
+    code = Code(lines[routine_first - 1 : routine_last])
+    if _may_split_a_token(code):
         raise Unchanged(
             f"{callee.qualified} may split a name, a component, an operator or "
             "a character constant over lines"
         )
 
+    # A version writes its own name for the routine's, and an element for each
+    # dummy, wherever the code has the name: there it must be a name.
+    original = read_routine_name(node)
+    for found in compile_name_pattern(
+        [original, *(item.dummy for item in handed)]
+    ).finditer(code.masked):
+        if code.text[found.end() : found.end() + 1] in {"'", '"'}:
+            raise Unchanged(
+                f"{callee.qualified} has {found.group(0).lower()} right before "
+                "a quote, where it is no name"
+            )
+
     # The header, which names the version.
     header = read_heading(node)
     header_first, header_last = read_line_span(header)
-    original = read_routine_name(node)
     header_text = "".join(lines[header_first - 1 : header_last])
     renamed = re.sub(
         r"(?is)(\b(?:subroutine|function)\s+)" + re.escape(original) + r"\b",
@@ -1094,6 +1110,15 @@ def write_element_version(
         _read_plain_code(Code(version[1:])),
     ):
         raise Unchanged(f"{callee.qualified} names itself as a keyword")
+
+    # A word that the code has as no name, ``then`` or ``do``, may be the
+    # dummy's name all the same: the version writes an element there.
+    try:
+        parse_fortran_once("".join(version))
+    except FortranSyntaxError:
+        raise Unchanged(
+            f"a version of {callee.qualified} would not parse"
+        ) from None
     return version
 
 
@@ -1111,6 +1136,10 @@ def _find_reason_in_routine(
         return f"{callee.qualified} has routines written inside it"
     if any(kind_of(item) == "Entry_Stmt" for item in walk(node)):
         return f"{callee.qualified} has an ENTRY statement"
+
+    # The letters of a format are no names: ``p`` of ``1p, e12.4``.
+    if any(kind_of(item) == "Format_Stmt" for item in walk(node)):
+        return f"{callee.qualified} has a FORMAT statement"
 
     # A version has variables of its own: what the routine keeps between
     # calls, the two would keep apart.

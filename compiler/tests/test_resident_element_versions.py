@@ -970,6 +970,63 @@ def test_a_function_that_names_itself_as_a_keyword_gets_no_version(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("dummy", "statements", "reason"),
+    [
+        # The letter of a constant of bits.
+        (
+            "b",
+            "  r = b%dist * f(b%xi, b%yj, b%zk) * int(b'0001')",
+            "walls::weighted has b right before a quote, where it is no name",
+        ),
+        # A word of a statement.
+        (
+            "then",
+            """\
+  r = 0
+  if (then%dist > 0) then
+    r = then%dist * f(then%xi, then%yj, then%zk)
+  end if""",
+            "a version of walls::weighted would not parse",
+        ),
+    ],
+)
+def test_a_routine_whose_code_has_the_dummy_s_name_as_no_name_gets_no_version(
+    tmp_path, dummy, statements, reason
+):
+    # A version would write the element there.
+    walls = f"""\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+pure function weighted({dummy}, f) result(r)
+  type(point), intent(in) :: {dummy}
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+{statements}
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = weighted(points(i), u)
+  end do
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [reason]
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["1.0", "2.0", "3.0"]] * 2
+
+
+@pytest.mark.parametrize(
     "body",
     [
         # An associate name in two parts.
@@ -2183,6 +2240,17 @@ end function; function unused() result(r)
             "walls::weighted names p or points as an argument of a statement "
             "function",
             ["4.0", "6.0", "8.0"],
+        ),
+        # A FORMAT statement, whose scale factor is no name.
+        (
+            """\
+  character(12) :: text
+  r = p%dist * f(p%xi, p%yj, p%zk)
+  write (text, 10) r
+10 format (1p, e12.4)
+  if (text == ' ') r = 0""",
+            "walls::weighted has a FORMAT statement",
+            ["2.0", "3.0", "4.0"],
         ),
     ],
 )
