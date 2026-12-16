@@ -491,7 +491,7 @@ def test_a_read_under_a_condition_that_the_host_changes_keeps_the_native_values(
     assert len(launches) == 1, "\n".join(device.trace[-40:])
 
 
-def test_a_read_through_a_name_that_a_construct_declares_keeps_the_native_values(
+def test_a_name_that_a_construct_declares_keeps_the_native_values(
     tmp_path,
 ):
     device, native = build_and_run(
