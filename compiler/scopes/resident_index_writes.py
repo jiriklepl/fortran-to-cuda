@@ -473,14 +473,18 @@ def refuse_stale_read_checks(
     Refuse the requirements of the arrays that entries also read through index
     values, where their check may keep an answer that no longer holds.
 
-    The check sees index values change only where host code changes them under
-    the names that the entry binds them by. So an entry keeps such an array's
-    requirements only where it binds every array and field that the check
-    reads index values from, and where none of them may be:
+    The entry makes one check for all its arrays, and makes it again after a
+    host access that announces a change of an array or field that the entry
+    binds. So an entry keeps the requirements of the arrays that it also reads
+    only where it binds every array and field that the check reads index
+    values from, and where none of them may be:
 
     - what an entry of ``writers`` writes (see ``_may_share_storage``);
     - what a pointer is associated with (see ``_Storage.pointed``): no host
       access announces a change through a pointer.
+
+    A host statement that changes index values without a host access is not
+    seen here: the check keeps its answer past it.
     """
     # What the writers write, as storage.
     written_storage = [
