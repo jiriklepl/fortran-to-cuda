@@ -1175,6 +1175,141 @@ end module
     assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
 
 
+# The points in a module of their own, which the modules of their routines use.
+FIELDS = """\
+module fields
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+end module
+"""
+
+# Two routines of the points, one of which takes the point alone.
+BOTH = """\
+pure function weighted(p, f) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * f(p%xi, p%yj, p%zk)
+end function
+
+pure function weighted_alone(p) result(r)
+  type(point), intent(in) :: p
+  real(8) :: r
+  r = -p%dist
+end function"""
+
+
+@pytest.mark.parametrize(
+    ("sources", "reason"),
+    [
+        # A generic name of the caller's module, which is one routine's too.
+        (
+            {
+                "walls": f"""\
+module walls
+use spare, only: point
+use fields, only: points, u, w
+implicit none
+interface weighted
+  module procedure weighted, weighted_alone
+end interface
+contains
+{BOTH}
+
+subroutine sample()
+  integer :: i
+  do i = 1, 3
+    w(i) = weighted(points(i))
+  end do
+end subroutine
+end module
+"""
+            },
+            "weighted is a generic name of walls, which may mean another "
+            "routine",
+        ),
+        # The same of another module, brought by another name.
+        (
+            {
+                "shapes": f"""\
+module shapes
+use spare, only: point
+use fields, only: points
+implicit none
+interface weighted
+  module procedure weighted, weighted_alone
+end interface
+contains
+{BOTH}
+end module
+""",
+                "walls": """\
+module walls
+use fields, only: points, u, w
+use shapes, only: taken => weighted
+implicit none
+contains
+subroutine sample()
+  integer :: i
+  do i = 1, 3
+    w(i) = taken(points(i))
+  end do
+end subroutine
+end module
+""",
+            },
+            "weighted is a generic name of shapes, which may mean another "
+            "routine",
+        ),
+        # A statement function of the caller, whose type is implicit.
+        (
+            {
+                "walls": """\
+module walls
+use spare, only: point
+use fields, only: points, u, w
+implicit real(8) (s)
+contains
+pure function scaled(p, x) result(r)
+  type(point), intent(in) :: p
+  real(8), intent(in) :: x
+  real(8) :: r
+  r = p%dist * x
+end function
+
+subroutine sample()
+  integer :: i
+  type(point) :: q
+  real(8) :: x
+  scaled(q, x) = -q%dist * x
+  do i = 1, 3
+    w(i) = scaled(points(i), 1d0)
+  end do
+end subroutine
+end module
+"""
+            },
+            "walls::sample gives scaled a meaning of its own",
+        ),
+    ],
+)
+def test_a_call_by_a_name_that_may_mean_another_routine_stays(
+    tmp_path, sources, reason
+):
+    texts = {"spare": SPARE, "fields": FIELDS, **sources}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [reason]
+
+    # The calls are of the routine that takes the point alone, and of the
+    # statement function.
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
+
+
 # A function with a second way in, which another module may call by ``int``.
 FLIPPED = """\
 module flipped

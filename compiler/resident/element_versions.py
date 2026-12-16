@@ -87,6 +87,9 @@ from compiler.frontend.syntax import (
     find_statement_of,
     kind_of,
     list_children,
+    read_assignment_target,
+    read_generic_name,
+    read_module_name,
     read_reference_name,
     require_part,
     walk_ancestors,
@@ -361,6 +364,7 @@ def _list_handing(
             _find_reason_in_caller(
                 scope, written.lower(), callee, read_names(scope).modules
             )
+            or _find_reason_in_interfaces(scope, written.lower(), callee)
             or _find_reason_in_directives(
                 scope, [item.given for item in handed]
             )
@@ -406,9 +410,10 @@ def _find_reason_in_caller(
     Find why the routine ``scope``, or a routine that holds it, may give the
     name of the routine ``callee`` a meaning of its own.
 
-    One may where ``name`` is one of its dummy arguments, or where its
-    specification part names it: an interface, a PROCEDURE statement, a
-    declaration.
+    One may where ``name`` is one of its dummy arguments, where its
+    specification part names it (an interface, a PROCEDURE statement, a
+    declaration), or where its statements define a statement function of the
+    name.
     A USE statement that brings the name, as ``modules`` show, brings
     ``callee`` where it is of another module, and hides it where it is of the
     module of ``scope``.
@@ -427,12 +432,59 @@ def _find_reason_in_caller(
             )
             if kind_of(statement) != "Use_Stmt"
             for item in walk(statement, Name)
-        }
+        } | _list_statement_functions(node)
         brought = any(name in item.names for item in imports) or modules.holds(
             imports, name
         )
         if name in named or name in list_dummy_names(node) or (own and brought):
             return f"{scope.qualified} gives {name} a meaning of its own"
+    return None
+
+
+def _list_statement_functions(node: Base) -> set[str]:
+    """
+    List the lower-case names that the statements of a routine may define as
+    statement functions: ``{"f"}`` for ``f(x) = 2 * x``.
+
+    The parser reads such a statement as an assignment to an element.
+    """
+    return {
+        read_reference_name(target)
+        for statement in list_children(find_part(node, "Execution_Part"))
+        if kind_of(statement) == "Assignment_Stmt"
+        and kind_of(target := read_assignment_target(statement)) == "Part_Ref"
+    }
+
+
+def _find_reason_in_interfaces(
+    scope: Procedure, name: str, callee: Procedure
+) -> str | None:
+    """
+    Find why a call of the routine ``callee`` by ``name``, in the routine
+    ``scope``, may be of another routine.
+
+    It may where the module of ``scope`` gives ``name`` to an interface block,
+    or the module of ``callee`` the name of ``callee``: the arguments of the
+    call then choose among the routines of the block.
+    Returns None where neither does.
+    """
+    for routine, generic in (
+        (scope, name),
+        (callee, read_routine_name(callee.node)),
+    ):
+        for module in routine.hosts[-1:]:
+            if kind_of(module) == "Module" and any(
+                kind_of(block) == "Interface_Block"
+                and read_generic_name(block) == generic
+                for block in list_children(
+                    find_part(module, "Specification_Part")
+                )
+            ):
+                return (
+                    f"{generic} is a generic name of "
+                    f"{read_module_name(module)}, which may mean another "
+                    "routine"
+                )
     return None
 
 
