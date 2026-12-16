@@ -10,9 +10,16 @@ A Fortran subroutine or function. An **Entry** and a **Helper** are both routine
 _Avoid_: procedure, kernel
 
 **Entry**:
-A Fortran module subroutine that the compiler replaces with generated code. The application calls the generated
-code in place of the original, from the host, and the loop nests of the entry run on the GPU.
+A subroutine that the compiler tries to replace with generated code, so that its loop nests run on the GPU.
+It is a module subroutine of the application, or a new subroutine that the compiler makes from loops of a
+**Selected routine**.
+The application calls the generated code in place of the original.
 _Avoid_: kernel (a CUDA kernel is one device function that an **Entry** launches)
+
+**Selected routine**:
+A **Routine** in which the compiler looks for loop nests and tries to turn them into **Entries**.
+The application's TOML description selects it for a resident build.
+_Avoid_: selected procedure, marked routine
 
 **Helper**:
 A **Routine** of the same module that an **Entry** calls, directly or through other **Helpers**. It is never called in
