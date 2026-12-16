@@ -1,9 +1,3 @@
-"""
-The result of a function has the name in the RESULT clause of its header, and
-without that clause the name of the function.
-`bind(c)` in the header does not change that.
-"""
-
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
@@ -27,18 +21,11 @@ from compiler.scopes.regions import extract_region
 
 
 class FunctionHeader(NamedTuple):
-    """A header of the function `f`, and the name it gives to the result."""
-
-    # What follows the dummy arguments, such as `result(r) bind(c)`.
     function_suffix: str
-
-    # The name of the variable that holds the value the function returns.
-    # It is `r` with `result(r)`, and `f` without a RESULT clause
-    # (for fucntion named `f`).
     result_name: str
 
 
-# The headers with `bind(c)` and no RESULT clause.
+# `label` is a constant each source declares
 BIND_ALONE = (
     FunctionHeader("bind(c)", "f"),
     FunctionHeader("bind(c, name='x')", "f"),
@@ -69,7 +56,7 @@ each_bind_alone = pytest.mark.parametrize(
 
 
 @each_header
-def test_the_header_gives_the_name_of_the_result(
+def test_header_gives_result_name(
     header: FunctionHeader,
 ) -> None:
     tree = parse_fortran(
@@ -83,10 +70,6 @@ def test_the_header_gives_the_name_of_the_result(
 
 
 def write_called_function(tmp_path: Path, header: FunctionHeader) -> Path:
-    """
-    Write a file where the subroutine `entry` calls the function `f` through
-    the subroutine `middle`, and the subroutine `alone` does not call it.
-    """
     path = tmp_path / "example.f90"
     path.write_text(
         dedent(f"""\
@@ -116,16 +99,18 @@ def write_called_function(tmp_path: Path, header: FunctionHeader) -> Path:
 
 
 @each_bind
-def test_lowering_rejects_a_helper_with_bind(
+def test_lowering_rejects_helper_with_bind(
     tmp_path: Path, header: FunctionHeader
 ) -> None:
     path = write_called_function(tmp_path, header)
     with pytest.raises(CompilationError) as failure:
         lower_file(path, "entry")
+
     assert failure.value.message == "BIND function suffixes are unsupported"
 
-    # The line of the header of `f`, and the inlined-through chain.
+    # Line 16: header of `f`.
     assert failure.value.location.line == 16
+
     assert failure.value.location.call_stack == (
         f"entry at {path}:6 -> middle",
         f"middle at {path}:10 -> f",
@@ -133,13 +118,14 @@ def test_lowering_rejects_a_helper_with_bind(
 
 
 @each_bind
-def test_discovery_reports_only_the_callers_of_a_helper_with_bind(
+def test_discovery_reports_only_callers_of_helper_with_bind(
     tmp_path: Path, header: FunctionHeader
 ) -> None:
     candidates = {
         candidate.name: candidate
         for candidate in discover_file(write_called_function(tmp_path, header))
     }
+
     assert not candidates["entry"].lowerable
     assert "BIND function suffixes are unsupported" in (
         candidates["entry"].reason or ""
@@ -147,12 +133,9 @@ def test_discovery_reports_only_the_callers_of_a_helper_with_bind(
     assert candidates["alone"].lowerable
 
 
-def analyze_function(tmp_path: Path, header: FunctionHeader) -> SourceEffects:
-    """
-    Analyze a module `example` whose function `f` sets its result in a loop.
-
-    Its header has the suffix of `header`, and its type is `real(8)`.
-    """
+def analyze_loop_setting_result(
+    tmp_path: Path, header: FunctionHeader
+) -> SourceEffects:
     path = tmp_path / "example.f90"
     path.write_text(
         dedent(f"""\
@@ -174,10 +157,9 @@ def analyze_function(tmp_path: Path, header: FunctionHeader) -> SourceEffects:
 
 
 @each_header
-def test_the_header_declares_the_result(
-    tmp_path: Path, header: FunctionHeader
-) -> None:
-    analysis = analyze_function(tmp_path, header)
+def test_header_declares_result(tmp_path: Path, header: FunctionHeader) -> None:
+    analysis = analyze_loop_setting_result(tmp_path, header)
+
     bindings = analysis.numerical_helpers["example::f"].scope.bindings
     assert bindings.keys() == {"a", "k", header.result_name}
 
@@ -191,14 +173,16 @@ def test_the_header_declares_the_result(
 
 
 @each_header
-def test_a_region_that_sets_the_result_is_rejected(
+def test_loop_setting_result_cannot_become_entry(
     tmp_path: Path, header: FunctionHeader
 ) -> None:
-    analysis = analyze_function(tmp_path, header)
+    # `extract_region` makes an entry from a selected routine's loops, here `f`.
+    # The entry does not pass back scalars, such as `f`'s result.
+    # So the loop must be rejected, or `f`'s caller would get a wrong value.
+    analysis = analyze_loop_setting_result(tmp_path, header)
     function = analysis.numerical_helpers["example::f"]
     loop = require_part(function.execution, "Block_Nonlabel_Do_Construct")
 
-    # The caller of the function reads the result after the region.
     with pytest.raises(
         CompilationError, match="loop-written scalar is live after the region"
     ):
@@ -206,10 +190,14 @@ def test_a_region_that_sets_the_result_is_rejected(
 
 
 @each_header
-def test_the_copy_of_a_helper_assigns_to_its_own_result(
+def test_embedded_helper_assigns_to_own_result(
     tmp_path: Path, header: FunctionHeader
 ) -> None:
     path = tmp_path / "example.f90"
+
+    # `extract_region` makes an entry from the loop in selected routine `fill`.
+    # The entry gets `fort_helper_0`, an embedded helper copied from `f`.
+    # Without a RESULT clause, `f = i` must become `fort_helper_0 = i`.
     path.write_text(
         dedent(f"""\
             module example
@@ -234,7 +222,6 @@ def test_the_copy_of_a_helper_assigns_to_its_own_result(
     loop = require_part(routine.execution, "Block_Nonlabel_Do_Construct")
     source = extract_region(analysis, routine, (loop,)).source
 
-    # A result with a name of its own keeps it.
     result_name = (
         "fort_helper_0" if header.result_name == "f" else header.result_name
     )
@@ -243,7 +230,7 @@ def test_the_copy_of_a_helper_assigns_to_its_own_result(
 
 
 @each_header
-def test_the_result_leaves_the_function_by_its_own_name(
+def test_result_leaves_function_by_own_name(
     header: FunctionHeader,
 ) -> None:
     tree = parse_fortran(
@@ -258,12 +245,7 @@ def test_the_result_leaves_the_function_by_its_own_name(
     assert collect_escaping_names(function) == {"i", header.result_name}
 
 
-def write_sum(header: FunctionHeader) -> str:
-    """
-    Write a module `example` whose function `f` sums an array in a loop.
-
-    The directive above the loop allows any order of the sum.
-    """
+def write_sum_into_result(header: FunctionHeader) -> str:
     return dedent(f"""\
         module example
             character(*), parameter :: label = 'x'
@@ -282,15 +264,19 @@ def write_sum(header: FunctionHeader) -> str:
 
 
 @each_bind_alone
-def test_a_sum_into_the_result_is_rewritten_as_without_bind(
+def test_sum_into_result_is_rewritten_as_without_bind(
     header: FunctionHeader,
 ) -> None:
     expected, (expected_record,) = lower_reductions(
-        write_sum(FunctionHeader("", "f")), ["example::f"]
+        write_sum_into_result(FunctionHeader("", "f")), ["example::f"]
     )
+
+    # Loop was rewritten: otherwise the record would hold a reason.
     assert expected_record["variables"] == ["f"]
 
-    text, (record,) = lower_reductions(write_sum(header), ["example::f"])
+    text, (record,) = lower_reductions(
+        write_sum_into_result(header), ["example::f"]
+    )
     assert record == expected_record
     assert text == expected.replace(
         "real(8) function f() \n",
@@ -299,9 +285,12 @@ def test_a_sum_into_the_result_is_rewritten_as_without_bind(
 
 
 @each_header
-def test_the_version_of_a_helper_assigns_to_its_own_result(
+def test_pruned_copy_assigns_to_own_result(
     header: FunctionHeader,
 ) -> None:
+    # Selected routine `fill` calls `f` without its optional `factor`.
+    # For that call, `prepare_helpers` writes `f_fort_1`, a pruned copy of `f`
+    # without `factor`.
     source = dedent(f"""\
         module example
         character(*), parameter :: label = 'x'
@@ -310,7 +299,7 @@ def test_the_version_of_a_helper_assigns_to_its_own_result(
         real(8), intent(inout) :: a(:)
         integer :: k
         do k = 1, size(a)
-        a(k) = f(a(k))
+            a(k) = f(a(k))
         end do
         end subroutine
         pure real(8) function f(x, factor) {header.function_suffix}
@@ -324,14 +313,15 @@ def test_the_version_of_a_helper_assigns_to_its_own_result(
     text, (record,) = prepare_helpers(source, ["example::fill"])
     assert record["version"] == "f_fort_1"
 
-    # A result with a name of its own keeps it.
     result_name = (
         "f_fort_1" if header.result_name == "f" else header.result_name
     )
-    version = dedent(f"""\
+
+    # `present(factor)` line is gone, since `factor` is never passed.
+    pruned_copy = dedent(f"""\
         pure real(8) function f_fort_1(x) {header.function_suffix}
         real(8), intent(in) :: x
         {result_name} = x
         end function
         """)
-    assert version in text
+    assert pruned_copy in text
