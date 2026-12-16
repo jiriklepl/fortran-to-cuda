@@ -38,8 +38,10 @@ from compiler.resident.editing import INTEGER_LITERAL
 from compiler.resident.names import (
     ELSEWHERE,
     MODULE_LINE,
+    Access,
     Import,
     includes_file,
+    read_access,
     read_imports,
 )
 from compiler.resident.procedures import (
@@ -172,14 +174,7 @@ class _Module(NamedTuple):
 
     declared: _Values
     imports: list[Import]
-
-    # Whether a name that no PUBLIC or PRIVATE statement or attribute lists is
-    # public.
-    public: bool
-
-    # Whether each name that a PUBLIC or PRIVATE statement or attribute lists is
-    # public.
-    listed: dict[str, bool]
+    access: Access
 
     # Whether its specification part includes a file, which may declare any name
     # and make any name public or private.
@@ -205,29 +200,10 @@ _UNKNOWN = _Brought({}, True)
 
 def _read_module(node: Base) -> _Module:
     """Read what a module declares, brings and lets other scopes use."""
-    public = True
-    listed: dict[str, bool] = {}
-    for statement in list_children(find_part(node, "Specification_Part")):
-        if kind_of(statement) == "Access_Stmt":
-            access, names = statement.items
-            if names is None:
-                public = str(access).upper() == "PUBLIC"
-            for name in list_names_in(names):
-                listed[name] = str(access).upper() == "PUBLIC"
-
-    for declaration in list_type_declarations(node):
-        attributes = {item.lower() for item in declaration.attributes}
-        if attributes & {"public", "private"}:
-            listed.update(
-                (read_entity_name(entity), "public" in attributes)
-                for entity in declaration.entities
-            )
-
     return _Module(
         _read_declared(node),
         read_imports(node),
-        public,
-        listed,
+        read_access(node),
         includes_file(node),
     )
 
@@ -334,17 +310,17 @@ class IntegerConstants:
                 # A name that only a PUBLIC or PRIVATE statement lists is no
                 # constant of the module.
                 names = (
-                    dict.fromkeys(found.listed)
+                    dict.fromkeys(found.access.named)
                     | brought.values
                     | found.declared
                 )
                 for name, value in names.items():
-                    if found.listed.get(name, found.public):
+                    if found.access.shows(name):
                         _merge_value(offered, name, value)
 
                 # A module that is PRIVATE by default passes on only the names
                 # that it lists.
-                if brought.unknown and found.public:
+                if brought.unknown and found.access.public:
                     unknown = True
             self._offered[module] = _Brought(offered, unknown)
         return self._offered[module]
