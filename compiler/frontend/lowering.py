@@ -1772,6 +1772,7 @@ class _Lowerer:
             location = replace(
                 declaration.location, call_stack=frame.inlined_through_chain
             )
+
             previous_constant = self.constant_initialization
             self.constant_initialization = declaration.constant
             try:
@@ -1819,8 +1820,9 @@ class _Lowerer:
         The initial value can use a constant array that is declared above this
         one, because `frame.bindings` already holds its elements.
 
-        `location` is the declaration's, with the Inlined-through chain of
-        `frame`; errors point to it.
+        Errors point to `location`, the declaration's line with the
+        Inlined-through chain of `frame`, such as
+        `example.f90:11 (inlined through entry at example.f90:6 -> helper)`.
         """
         bindings = frame.bindings
         constant = bindings[declaration.name]
