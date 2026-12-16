@@ -71,6 +71,9 @@ the one the call names:
   and CRITICAL constructs, an ASSOCIATE that associates none of them, and a
   BLOCK that names none of them in its specification part and uses modules
   with ONLY;
+- a FORALL or a WHERE that holds the call, a statement or a construct,
+  assigns to the array by none of its names, and assigns nothing where the
+  array is a TARGET;
 - an index that goes through ``int`` (see ``_write_calls_of_version``) finds
   the intrinsic function there.
 
@@ -206,6 +209,13 @@ _PLAIN_CONSTRUCTS = frozenset(
         "Forall_Construct",
         "Critical_Construct",
     }
+)
+
+# The statements and constructs that assign to many elements at once, each
+# value computed before any is assigned where the compiler sees that they read
+# what is assigned.
+_MANY_ASSIGNING = frozenset(
+    {"Forall_Stmt", "Forall_Construct", "Where_Stmt", "Where_Construct"}
 )
 
 
@@ -396,6 +406,7 @@ def _list_handing(
                 statement,
                 sorted({str(name).lower() for name in walk(call, Name)}),
             )
+            or _find_reason_in_forall_or_where(call, handed, read_names(scope))
         )
         if reason is not None:
             records.append(_make_record(scope, callee, first, handed, reason))
@@ -686,6 +697,56 @@ def _find_reason_in_block(
         return f"a BLOCK {place} names {found} in its specification part"
     if any(not item.only for item in read_imports(block)):
         return f"a BLOCK {place} uses a module without ONLY"
+    return None
+
+
+def _find_reason_in_forall_or_where(
+    call: Base, handed: Sequence[HandedElement], caller_names: Names
+) -> str | None:
+    """
+    Find why a FORALL or a WHERE that holds a call, a statement or a
+    construct, may assign to an array that the call hands an element of.
+
+    Such a statement computes every value before it assigns one, and the
+    compiler writes it so only where it sees that the values read what is
+    assigned: the call of a version names the array no more.
+    One may assign to an array of ``handed`` where it assigns to one of the
+    names that ``caller_names`` have for it, and through a pointer where the
+    array is a TARGET.
+    Returns None where the call stands in none, or none may.
+    """
+    outermost = None
+    for node in walk_ancestors(call):
+        kind = kind_of(node)
+        if kind == "Execution_Part":
+            break
+        if kind in _MANY_ASSIGNING:
+            outermost = node
+    if outermost is None:
+        return None
+
+    assigned = {
+        str(next(iter(walk(read_assignment_target(statement), Name)))).lower()
+        for statement in walk(outermost)
+        if kind_of(statement) == "Assignment_Stmt"
+    }
+    if not assigned:
+        return None
+
+    names = _list_names_of_arrays(handed, caller_names)
+    array = next((name for name in names if name in assigned), None)
+    if array is not None:
+        return f"a FORALL or WHERE with the call assigns to {array}"
+
+    for item in handed:
+        declared = caller_names.find(item.given)
+        if declared is not None and re.search(
+            r"\btarget\b", declared.attributes
+        ):
+            return (
+                f"a FORALL or WHERE with the call assigns, and {item.given} "
+                "is a TARGET that a pointer may name"
+            )
     return None
 
 

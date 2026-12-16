@@ -1387,6 +1387,144 @@ def test_a_call_by_a_name_that_may_mean_another_routine_stays(
     assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
 
 
+# What gives a module the points, with their fields beside them: its own
+# declarations, the same with the points a TARGET, and another module by two
+# names.
+OWN_POINTS = """\
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)"""
+TARGET_POINTS = OWN_POINTS.replace("allocatable ::", "allocatable, target ::")
+RENAMED_POINTS = """\
+use fields, only: points, pts => points, u, w
+implicit none"""
+
+
+@pytest.mark.parametrize(
+    ("declarations", "prefix", "statements", "reason", "expected"),
+    [
+        # A FORALL statement.
+        (
+            OWN_POINTS,
+            "pure",
+            "  forall (i = 1:3) points(i)%dist = half(points(4 - i))",
+            "a FORALL or WHERE with the call assigns to points",
+            ["1.5", "1.0", "0.5"],
+        ),
+        # A FORALL construct, which assigns to the points by another name.
+        (
+            RENAMED_POINTS,
+            "pure",
+            """\
+  forall (i = 1:3)
+    pts(i)%dist = half(points(4 - i))
+  end forall""",
+            "a FORALL or WHERE with the call assigns to pts",
+            ["1.5", "1.0", "0.5"],
+        ),
+        # A WHERE statement.
+        (
+            OWN_POINTS,
+            "elemental",
+            "  where (points%xi > 0) points%dist = half(points([3, 1, 2]))",
+            "a FORALL or WHERE with the call assigns to points",
+            ["1.5", "0.5", "1.0"],
+        ),
+        # A WHERE construct, whose second assignment reads what the first one
+        # assigned.
+        (
+            OWN_POINTS,
+            "elemental",
+            """\
+  where (points%dist > 1)
+    points%dist = half(points([3, 1, 2]))
+  elsewhere
+    points%dist = -half(points([3, 3, 3]))
+  end where""",
+            "a FORALL or WHERE with the call assigns to points",
+            ["-0.5", "0.5", "1.0"],
+        ),
+        # A pointer at the points.
+        (
+            TARGET_POINTS,
+            "pure",
+            """\
+  q => points
+  forall (i = 1:3) q(i)%dist = half(points(4 - i))""",
+            "a FORALL or WHERE with the call assigns, and points is a TARGET "
+            "that a pointer may name",
+            ["1.5", "1.0", "0.5"],
+        ),
+    ],
+)
+def test_a_call_in_a_forall_or_where_that_assigns_to_its_array_stays(
+    tmp_path, declarations, prefix, statements, reason, expected
+):
+    # The compiler computes every value before it assigns one where it sees
+    # that the values read the points; a version's call would not show it.
+    walls = f"""\
+module walls
+use spare, only: point
+{declarations}
+contains
+{prefix} function half(p) result(r)
+  type(point), intent(in) :: p
+  real(8) :: r
+  r = p%dist / 2
+end function
+
+subroutine sample()
+  integer :: i
+  type(point), pointer :: q(:)
+{statements}
+  w = points%dist
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "fields": FIELDS, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [reason]
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [expected] * 2
+
+
+def test_a_call_in_a_forall_or_where_that_assigns_to_another_array_calls_the_version(
+    tmp_path,
+):
+    walls = """\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+elemental function half(p) result(r)
+  type(point), intent(in) :: p
+  real(8) :: r
+  r = p%dist / 2
+end function
+
+subroutine sample()
+  integer :: i
+  forall (i = 1:3) w(i) = half(points(4 - i))
+  where (w > 1) w = w + half(points([1, 1, 1]))
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [None]
+    assert rewritten["walls"].count("half_fort_1(") == 3
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["2.0", "1.0", "0.5"]] * 2
+
+
 def test_a_call_whose_caller_gives_the_array_s_name_another_meaning_stays(
     tmp_path,
 ):
