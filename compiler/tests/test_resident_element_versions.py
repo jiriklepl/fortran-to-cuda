@@ -2369,6 +2369,100 @@ end module
 
 
 @pytest.mark.parametrize(
+    "declarations",
+    [
+        # In its own declaration, as the size of another dummy.
+        "  type(point), intent(in) :: p, others(p%xi)",
+        # In another declaration.
+        """\
+  type(point), intent(in) :: p
+  type(point), intent(in) :: others(p%xi)""",
+    ],
+)
+def test_a_routine_whose_declarations_name_the_dummy_otherwise_gets_no_version(
+    tmp_path, declarations
+):
+    # A version declares the dummy as an index.
+    walls = f"""\
+module walls
+use spare, only: point
+implicit none
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+function weighted(p, f, others) result(r)
+{declarations}
+  real(8), intent(in) :: f(:,:,:)
+  real(8) :: r
+  r = p%dist * f(p%xi, p%yj, p%zk) * size(others)
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, 3
+    w(i) = weighted(points(i), u, points)
+  end do
+end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [
+        "walls::weighted names the dummy in its specification part"
+    ]
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["1.0", "2.0", "3.0"]] * 2
+
+
+def test_a_routine_that_no_module_or_routine_holds_gets_no_version(tmp_path):
+    # Its caller does not see how it takes its arguments: a version takes the
+    # index by value, which the caller would have to see.
+    outside = """\
+function weighted(p)
+  use spare, only: point
+  use fields, only: points
+  type(point), intent(in) :: p
+  weighted = real(p%dist)
+end function
+
+subroutine sample()
+  use fields, only: points, w
+  do i = 1, 3
+    w(i) = weighted(points(i))
+  end do
+end subroutine
+"""
+    main = """\
+program check
+use spare, only: point
+use fields, only: points, w
+implicit none
+integer :: n
+allocate(points(3), w(3))
+do n = 1, 3
+  points(n) = point(1, 1, 1, real(n, 8))
+end do
+call sample()
+print '(3f8.1)', w
+end program
+"""
+    texts = {"spare": SPARE, "fields": FIELDS, "outside": outside}
+    rewritten, records = prepare_helpers_across(texts, ["$external::sample"])
+    assert _list_reasons(records) == [
+        "$external::weighted is written in no module or routine, where its "
+        "caller would not see that a version takes an index by value"
+    ]
+
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), main
+    )
+    assert printed == [["1.0", "2.0", "3.0"]] * 2
+
+
+@pytest.mark.parametrize(
     ("implicit", "routines", "reason", "expected"),
     [
         # A namelist group of the routine.

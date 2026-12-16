@@ -38,10 +38,13 @@ The version reads the element where the routine reads the dummy.
 That is what the routine does where it only reads the dummy and the array is
 the one the call names:
 
+- the routine is written in a module or in a routine, where its callers see
+  how it takes its arguments;
 - the dummy is a scalar of the element's type, whose type declaration says
   INTENT(IN) and no other attribute;
-- the routine names it in its statements only, never as a keyword, nor as an
-  argument of a statement function;
+- the routine names it in its statements only, in no other declaration and
+  for no other entity of its own, never as a keyword, nor as an argument of a
+  statement function;
 - a function whose result goes by the function's name names itself as no
   keyword: a version names itself wherever its routine does;
 - the routine has no routines written inside it, no ENTRY statement, no
@@ -1043,15 +1046,20 @@ def write_element_version(
         kept, indices = (
             declaration.split(arrays) if declaration is not None else ([], [])
         )
+        # A declaration names a dummy otherwise where it declares none, or in
+        # the other entities that it declares: ``others(p%xi)``.
+        if any(
+            dummies_pattern.search(text)
+            for text in (
+                map(str, kept)
+                if indices
+                else map(read_code, lines[first - 1 : last])
+            )
+        ):
+            raise Unchanged(
+                f"{callee.qualified} names the dummy in its specification part"
+            )
         if not indices:
-            if any(
-                dummies_pattern.search(read_code(line))
-                for line in lines[first - 1 : last]
-            ):
-                raise Unchanged(
-                    f"{callee.qualified} names the dummy in its specification "
-                    "part"
-                )
             output += lines[first - 1 : last]
             continue
 
@@ -1135,6 +1143,11 @@ def _find_reason_in_routine(
     Returns None where the tree of the routine shows no reason.
     """
     node = callee.node
+    if not callee.hosts:
+        return (
+            f"{callee.qualified} is written in no module or routine, where "
+            "its caller would not see that a version takes an index by value"
+        )
     if find_part(node, "Internal_Subprogram_Part") is not None:
         return f"{callee.qualified} has routines written inside it"
     if any(kind_of(item) == "Entry_Stmt" for item in walk(node)):
