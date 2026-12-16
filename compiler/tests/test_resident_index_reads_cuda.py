@@ -19,7 +19,9 @@ from compiler.tests.test_resident_index_reads import (
     CHANGES,
     CHANGING,
     FILL,
+    FLAGGED,
     GUARDED,
+    KEYED_FLAGS,
     MOVED,
     MOVED_THROUGH,
     OFFSET,
@@ -27,6 +29,7 @@ from compiler.tests.test_resident_index_reads import (
     PRIVATE_INDEX,
     REACH,
     READ_PASS,
+    UNKEYED_FLAGS,
     UNKEYED_OFFSETS,
     UNKEYED_REACHES,
     WRITE_PASS,
@@ -232,6 +235,35 @@ end program
 """
 
 
+# Point i writes cell 2i + 2 and reads cell 2i + 4, the cell of point i + 1,
+# where the chosen flag is set.
+# The first flag is set for the even points only, so no point that reads is
+# beside one that writes; the second for all, so each reads the cell of the
+# next.
+FLAGGING = """program flagging
+use walls
+implicit none
+integer :: i, n
+n = 1000000
+allocate(points(n), v(2 * n + 8))
+do i = 1, n
+  points(i)%xi = 2 * i + 2
+  points(i)%left = 2 * i + 4
+  points(i)%flags = [merge(1, 0, mod(i, 2) == 0), 1]
+end do
+v = [(dble(i), i = 1, 2 * n + 8)]
+{before}
+!$fort enter
+call fill()
+{between}
+call fill()
+!$fort leave
+print '(a, f24.1)', 'sum of v: ', sum(v)
+!$fort close
+end program
+"""
+
+
 class Run(NamedTuple):
     """What a program printed, and the trace of its runtime."""
 
@@ -418,8 +450,9 @@ def test_reads_that_another_routine_moves_keep_the_native_values(
     [
         *((OFFSET, OFFSETTING, item) for item in UNKEYED_OFFSETS.values()),
         *((REACH, REACHING, item) for item in UNKEYED_REACHES.values()),
+        *((FLAGGED, FLAGGING, item) for item in UNKEYED_FLAGS.values()),
     ],
-    ids=[*UNKEYED_OFFSETS, *UNKEYED_REACHES],
+    ids=[*UNKEYED_OFFSETS, *UNKEYED_REACHES, *UNKEYED_FLAGS],
 )
 def test_a_read_through_what_the_host_changes_unkeyed_keeps_the_native_values(
     tmp_path, module, program, unkeyed
@@ -436,3 +469,23 @@ def test_a_read_through_what_the_host_changes_unkeyed_keeps_the_native_values(
     # the writes of other points: the nest runs on the host.
     launches = list_launches(device.trace)
     assert not launches, "\n".join(device.trace[-40:])
+
+
+@pytest.mark.parametrize("keyed", KEYED_FLAGS.values(), ids=list(KEYED_FLAGS))
+def test_a_read_under_a_condition_that_the_host_changes_keeps_the_native_values(
+    tmp_path, keyed
+):
+    device, native = build_and_run(
+        tmp_path,
+        FLAGGED.format(declaration=keyed.declaration, value=keyed.value),
+        FLAGGING.format(before=keyed.before, between=keyed.between),
+        "walls::fill",
+    )
+    assert device.output == native.output
+
+    # The first call, whose points that read are beside none that writes, runs
+    # on the device.
+    # The second checks again, and its reads race the writes of other points: it
+    # runs on the host.
+    launches = list_launches(device.trace)
+    assert len(launches) == 1, "\n".join(device.trace[-40:])

@@ -614,6 +614,109 @@ def test_a_read_through_what_the_check_keys_is_checked(
     )
 
 
+# Each point reads its left where the flag that a value chooses is set.
+FLAGGED = """module walls
+implicit none
+type point
+  integer :: xi, left
+  integer :: flags(2)
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:)
+{declaration}
+contains
+subroutine fill()
+  integer :: i
+  do i = 1, size(points)
+    if (points(i)%flags({value}) == 1) then
+      v(points(i)%xi) = v(points(i)%left) + 1.0d0
+    end if
+  end do
+end subroutine
+end module
+"""
+
+# Choices of the flag that the program makes 1, then 2, and that no check keys.
+UNKEYED_FLAGS = {
+    "a real scalar in a condition": Unkeyed(
+        declaration="real(8) :: pick",
+        value="nint(pick)",
+        before="pick = 1",
+        between="pick = 2",
+    ),
+    "an element passed as a value in a condition": Unkeyed(
+        declaration="integer :: which(1)",
+        value="which(1)",
+        before="which = 1",
+        between="which = 2",
+    ),
+}
+
+# The same for choices that the check keys.
+KEYED_FLAGS = {
+    "an integer scalar in a condition": Unkeyed(
+        declaration="integer :: chosen",
+        value="chosen",
+        before="chosen = 1",
+        between="chosen = 2",
+    ),
+    "an element of an array in a condition": Unkeyed(
+        declaration="integer, allocatable :: which(:)",
+        value="which(i)",
+        before="allocate(which(n))\nwhich = 1",
+        between="which = 2",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "unkeyed", UNKEYED_FLAGS.values(), ids=list(UNKEYED_FLAGS)
+)
+def test_a_read_under_a_condition_that_the_check_does_not_key_stays_on_the_host(
+    tmp_path, unkeyed
+):
+    prepared = prepare_source(
+        tmp_path,
+        FLAGGED.format(declaration=unkeyed.declaration, value=unkeyed.value),
+        "walls::fill",
+    )
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
+@pytest.mark.parametrize(
+    ("keyed", "values", "resource"),
+    [
+        (KEYED_FLAGS["an integer scalar in a condition"], ["chosen"], None),
+        (
+            KEYED_FLAGS["an element of an array in a condition"],
+            [],
+            "walls::which",
+        ),
+    ],
+    ids=list(KEYED_FLAGS),
+)
+def test_what_a_condition_of_a_read_reads_is_keyed_like_its_subscripts(
+    tmp_path, keyed, values, resource
+):
+    prepare_source(
+        tmp_path,
+        FLAGGED.format(declaration=keyed.declaration, value=keyed.value),
+        "walls::fill",
+    )
+    (entry,) = read_entries(tmp_path)
+    requirements = entry["region"]["injective"]
+    assert [requirement["values"] for requirement in requirements] == [
+        values,
+        values,
+    ]
+    assert all(
+        resource is None or resource in requirement["index_resources"]
+        for requirement in requirements
+    )
+
+
 # The first nest moves each read 3 cells on, and the second reads.
 CHANGED_BEFORE = """module walls
 implicit none

@@ -83,6 +83,37 @@ class _IndexedTuple(NamedTuple):
     indexed: set[str]
 
 
+class _Reach(NamedTuple):
+    """
+    The condition on the element's fields under which a nest reaches
+    references.
+    """
+
+    # In source text, and None where the nest reaches a reference whatever the
+    # fields are.
+    where: str | None
+
+    # The resources of the fields that the conditions compare.
+    fields: set[str]
+
+    # The conditions that ``where`` is written from.
+    conditions: list[Base]
+
+
+class _ReadBeside(NamedTuple):
+    """
+    What the check of a subscript tuple reads beside its subscripts, which only
+    the check of an array that is also read keys.
+    """
+
+    # The arrays and fields that the DO statements and the conditions read
+    # index values from.
+    resources: set[str]
+
+    # The integer scalars that the conditions read, by name.
+    scalars: list[str]
+
+
 def list_indirect_writes(
     analysis: SourceEffects, routine: Routine, loops: Sequence[Base]
 ) -> list[IndexRequirement]:
@@ -136,9 +167,9 @@ def list_indirect_writes(
     # The arrays that a nest reads through a tuple of their requirements.
     with_reads: set[str] = set()
 
-    # The arrays and fields that the DO statements of the requirements read
-    # index values from, by the statements' texts.
-    loop_resources: dict[tuple[str, ...], set[str]] = {}
+    # What the check of each requirement reads beside its subscripts, by the
+    # array, in the order of its requirements.
+    read_beside: dict[str, list[_ReadBeside]] = {}
 
     # The arrays that a nest reads through index values without writing them.
     unchecked: set[str] = set()
@@ -264,15 +295,15 @@ def list_indirect_writes(
                 refused.add(root)
                 continue
 
-            where, fields = _write_where_condition(
+            reach = _write_where_condition(
                 analysis, routine, item["references"], loop
             )
             for text, references, indexed in by_tuple:
                 read_only = text not in item["written"]
-                tuple_where, tuple_fields = (
+                tuple_reach = (
                     _write_where_condition(analysis, routine, references, loop)
                     if read_only
-                    else (where, fields)
+                    else reach
                 )
 
                 reference = references[0]
@@ -298,19 +329,29 @@ def list_indirect_writes(
                 scalars = _list_integer_scalars(
                     analysis, routine, read, enclosing
                 )
+                conditions = tuple_reach.conditions
+                condition_scalars = _list_integer_scalars(
+                    analysis, routine, conditions, enclosing
+                )
 
                 # The nest may set the scalars only by the assignment of a
                 # forwarded scalar, which the check writes out in the
-                # subscripts but not in the DO statements.
-                bound_scalars = _list_integer_scalars(
-                    analysis, routine, enclosing, enclosing
+                # subscripts but not in the DO statements and the conditions.
+                as_written = _list_integer_scalars(
+                    analysis, routine, (*enclosing, *conditions), enclosing
                 )
-                set_scalars = {name.lower() for name in scalars} & set_otherwise
-                set_bounds = {name.lower() for name in bound_scalars} & computed
-                if set_scalars or set_bounds:
+                set_scalars = {
+                    name.lower() for name in (*scalars, *condition_scalars)
+                } & set_otherwise
+                set_as_written = {
+                    name.lower() for name in as_written
+                } & computed
+                if set_scalars or set_as_written:
                     stale.add(root)
 
-                asked = _find_inquired_arrays(analysis, routine, read)
+                asked = _find_inquired_arrays(
+                    analysis, routine, (*read, *conditions)
+                )
                 if asked is None:
                     untracked.add(root)
                 else:
@@ -319,10 +360,6 @@ def list_indirect_writes(
                 loops_text = [
                     write_text_of(statement) for statement in enclosing
                 ]
-                loop_resources[tuple(loops_text)] = _collect_index_resources(
-                    analysis, routine, enclosing
-                )
-
                 if read_only:
                     with_reads.add(root)
 
@@ -334,28 +371,41 @@ def list_indirect_writes(
                         _substitute_forwarded(write_text_of(part), forwarded)
                         for part in subscripts
                     ],
-                    "index_resources": sorted({*indexed, *tuple_fields}),
+                    "index_resources": sorted({*indexed, *tuple_reach.fields}),
                     "values": [
                         name
                         for name in scalars
                         if name.lower() not in forwarded
                     ],
-                    **({"where": tuple_where} if tuple_where else {}),
+                    **(
+                        {"where": tuple_reach.where}
+                        if tuple_reach.where
+                        else {}
+                    ),
                     **({"read_only": True} if read_only else {}),
                 }
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
+                    read_beside.setdefault(root, []).append(
+                        _ReadBeside(
+                            _collect_index_resources(
+                                analysis, routine, (*enclosing, *conditions)
+                            ),
+                            condition_scalars,
+                        )
+                    )
 
-    # The check of an array that is also read runs the DO statements as the
-    # source writes them, so the arrays and fields that they read count as
-    # index values.
+    # The check of an array that is also read keys all that it reads: the DO
+    # statements and the conditions run as the source writes them.
     for root in with_reads:
-        for requirement in found[root]:
+        for requirement, beside in zip(
+            found[root], read_beside[root], strict=True
+        ):
             requirement["index_resources"] = sorted(
-                {
-                    *requirement["index_resources"],
-                    *loop_resources[tuple(requirement["loops"])],
-                }
+                {*requirement["index_resources"], *beside.resources}
+            )
+            requirement["values"] = sorted(
+                {*requirement["values"], *beside.scalars}
             )
 
     refused |= {
@@ -628,15 +678,14 @@ def _write_where_condition(
     routine: Routine,
     references: Sequence[Base],
     loop: Base,
-) -> tuple[str | None, set[str]]:
+) -> _Reach:
     """
     Write the condition on the element's fields under which the nest reaches any
     of the references.
 
-    Returns the condition in source text and the fields it reads. For
-    references that all stand in ``if (points(i) % component == 2) ...``,
-    the condition is ``((points(i) % component == 2))``. Returns None and no
-    fields where one of the references is reached whatever the fields are.
+    For references that all stand in ``if (points(i) % component == 2) ...``,
+    the condition is ``((points(i) % component == 2))``. It is None, with no
+    fields, where one of the references is reached whatever the fields are.
 
     A condition that reads anything else is left out, which leaves more
     iterations to be checked than reach the reference.
@@ -646,12 +695,14 @@ def _write_where_condition(
     variables = {str(read_do_statement(loop).items[1].items[1][0]).lower()}
     alternatives: list[str] = []
     fields: set[str] = set()
+    conditions: list[Base] = []
     for reference in references:
         terms: list[str] = []
         for condition, holds in _list_reach_conditions(reference, loop):
             read = _find_element_fields(analysis, routine, condition, variables)
             if read is not None:
                 fields |= read
+                conditions.append(condition)
                 terms.append(
                     f"({write_text_of(condition)})"
                     if holds
@@ -659,12 +710,14 @@ def _write_where_condition(
                 )
 
         if not terms:
-            return None, set()
+            return _Reach(None, set(), [])
 
         text = " .and. ".join(terms)
         if text not in alternatives:
             alternatives.append(text)
-    return " .or. ".join(f"({text})" for text in alternatives), fields
+    return _Reach(
+        " .or. ".join(f"({text})" for text in alternatives), fields, conditions
+    )
 
 
 def _collect_index_resources(
