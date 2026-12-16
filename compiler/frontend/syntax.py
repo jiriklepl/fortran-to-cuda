@@ -166,6 +166,17 @@ def get_result_name(statement: Base) -> str:
     return get_routine_name(statement)
 
 
+def has_result_clause(statement: Base) -> bool:
+    """
+    Tell whether a ``Function_Stmt`` has a RESULT clause.
+
+    True for ``function f(x) result(y)``. False for ``function f(x)`` and
+    ``function f(x) bind(c)``, where ``f`` holds the result.
+    """
+    # Fortran forbids ``result(f)`` in ``function f``.
+    return get_result_name(statement) != get_routine_name(statement)
+
+
 def read_item_span(node: Base) -> tuple[int, int]:
     """
     Read the first and last source line of a statement or comment.

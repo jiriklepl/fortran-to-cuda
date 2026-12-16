@@ -26,8 +26,8 @@ from compiler.frontend.component_bindings import (
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_part,
-    get_result_name,
     get_routine_name,
+    has_result_clause,
     kind_of,
     list_children,
     require_part,
@@ -1185,10 +1185,12 @@ class Rewriter:
             if owner is not self.routine
             else None
         )
-        if statement is not None:
-            function = get_routine_name(statement)
-            if str(value).lower() == function == get_result_name(statement):
-                return F.Name(self.interface.helper_names[owner.qualified])
+        if (
+            statement is not None
+            and not has_result_clause(statement)
+            and str(value).lower() == get_routine_name(statement)
+        ):
+            return F.Name(self.interface.helper_names[owner.qualified])
 
         binding = self.analysis._find_binding(owner.scope, value)
         if binding is None and owner.scope.kinds.has_constant(

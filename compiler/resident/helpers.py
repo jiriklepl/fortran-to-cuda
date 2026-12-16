@@ -102,7 +102,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
-    get_result_name,
+    has_result_clause,
     kind_of,
     list_children,
     parse_fortran,
@@ -423,10 +423,7 @@ def _copy(
     )
     output += rest
 
-    if (
-        kind_of(heading) == "Function_Stmt"
-        and get_result_name(heading) == original.lower()
-    ):
+    if kind_of(heading) == "Function_Stmt" and not has_result_clause(heading):
         # The result goes by the function's name: in the copy, by the copy's.
         own = compile_name_pattern(original)
         output[1:] = [
