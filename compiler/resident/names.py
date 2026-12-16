@@ -1014,8 +1014,10 @@ class Names:
 
     def find_named(self, name: str) -> Named | None:
         """
-        Find what the innermost scope that names ``name`` makes it: the
-        routine, a host, or a module that their USE statements bring it from.
+        Find what the innermost scope that names ``name`` makes it.
+
+        The scope is the routine, a host, or a module that their USE statements
+        bring it from.
 
         A scope names what it declares, shapes or writes, the routines it
         names, its dummy arguments and result, what its USE statements bring,

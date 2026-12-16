@@ -549,8 +549,8 @@ class _InnerScope(NamedTuple):
     names of the routine and of the construct there.
     """
 
-    # An ASSOCIATE, SELECT TYPE or BLOCK construct, a DO CONCURRENT or a
-    # FORALL, or an implied DO in an array constructor.
+    # The construct or the index that gives the names (see
+    # ``_list_inner_scopes``).
     node: Base
 
     # The names it gives, in lower case.
@@ -565,12 +565,14 @@ def _list_inner_scopes(
     construct: Base, scopes: _Scopes
 ) -> Iterator[_InnerScope]:
     """
-    List the scopes inside a construct's body that give names anew: the
-    ASSOCIATE and SELECT TYPE constructs, which give associate names, the
-    BLOCK constructs, which declare names of their own or bring them by USE
-    statements, and each DO CONCURRENT, FORALL and implied DO of an array
-    constructor, whose indices are variables of its own: ``k`` in
-    ``[(a(k), k = 1, n)]``.
+    List the scopes inside a construct's body that give names anew.
+
+    They are:
+    - the ASSOCIATE and SELECT TYPE constructs, which give associate names;
+    - the BLOCK constructs, which declare names of their own or bring them by
+      USE statements;
+    - each DO CONCURRENT, FORALL and implied DO of an array constructor, whose
+      indices are variables of its own: ``k`` in ``[(a(k), k = 1, n)]``.
 
     Of the names that a BLOCK construct gives, only the construct's associate
     names and the names its selectors read are listed.
@@ -637,9 +639,10 @@ def _list_loop_variables(construct: Base, routine: Base) -> set[str]:
 
 def _read_counted_name(control: Base) -> str:
     """
-    Read the lower-case name that an index of a DO CONCURRENT or a FORALL, or
-    the control of an implied DO, counts with: ``m`` for ``m = 1:n`` and for
-    ``m = 1, n``.
+    Read the lower-case name that an index or an implied DO counts with.
+
+    It is ``m`` for the index ``m = 1:n`` of a DO CONCURRENT or a FORALL, and
+    for the control ``m = 1, n`` of an implied DO.
     """
     return str(control.items[0]).lower()
 
@@ -715,20 +718,12 @@ def _calls_function(node: Base, at: Base, scopes: _Scopes) -> bool:
 @dataclass(frozen=True)
 class _Scopes:
     """
-    The scopes that the names in a construct's selectors come from, from the
-    construct outward: the ASSOCIATE, SELECT TYPE and BLOCK constructs around
-    it, then the routine that holds it, the routine's hosts and the modules
-    that these use (see ``Names.find_named``).
+    The scopes that the names in a construct's selectors come from.
 
-    The innermost scope that names a name decides what it is. In
-
-        module grid
-          real :: v(10)
-        contains
-          subroutine step()
-            use counters, only: v
-
-    ``v`` in ``step`` is what ``counters`` offers, not the array of ``grid``.
+    From the construct outward, they are the ASSOCIATE, SELECT TYPE and BLOCK
+    constructs around it, then the routine that holds it, its hosts and the
+    modules that these use. The innermost scope that names a name decides
+    what it is (see ``Names.find_named``).
     """
 
     # The routine that holds the construct (see ``_find_routine``).
@@ -762,10 +757,10 @@ class _Scopes:
 
     def may_go_through_pointer(self, path: Sequence[str], at: Base) -> bool:
         """
-        Tell whether what a path of names selects at ``at`` may go through a
-        pointer: whether a part of the path may be one (see ``_may_point``).
+        Tell whether a part of a path of names at ``at`` may be a pointer.
 
-        The path is that of ``is_array``.
+        The path is that of ``is_array``; a part may be one as ``_may_point``
+        tells.
         """
         return any(
             self._may_point(path[:end], at) for end in range(1, len(path) + 1)
@@ -773,8 +768,10 @@ class _Scopes:
 
     def _may_point(self, path: Sequence[str], at: Base) -> bool:
         """
-        Tell whether the last part of a path of names may be a pointer: its
-        declaration has the POINTER attribute, or none tells what it is.
+        Tell whether the last part of a path of names may be a pointer.
+
+        It may where its declaration has the POINTER attribute, or where none
+        tells what it is.
 
         An associate name is none: it stands for what its selector selected
         where its construct began.
@@ -800,8 +797,10 @@ class _Scopes:
     def find(self, name: str, at: Base) -> _Associated | Named | None:
         """
         Find what the innermost scope around ``at`` that names ``name`` makes
-        it: an associate name, or what a BLOCK construct or the routine makes
-        it (see ``is_array``).
+        it.
+
+        That is an associate name, or what a BLOCK construct or the routine
+        makes it (see ``is_array``).
 
         Returns None where no scope names the name.
         """
@@ -850,10 +849,11 @@ class _Scopes:
 
     def may_call(self, construct: Base) -> bool:
         """
-        Tell whether the body of ``construct`` may call a routine: by a
-        statement of ``_CALLING_STATEMENTS`` or a reference that may call a
-        function (see ``_calls_function``), or else where an operator, an
-        assignment or a finalization may call one (see
+        Tell whether the body of ``construct`` may call a routine.
+
+        It may by a statement of ``_CALLING_STATEMENTS`` or a reference that
+        may call a function (see ``_calls_function``), and where an operator,
+        an assignment or a finalization may call one (see
         ``ResultFunctions.may_redefine``).
         """
         routine = self.routine
