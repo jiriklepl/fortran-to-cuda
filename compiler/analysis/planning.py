@@ -345,7 +345,7 @@ def _plan(
         if loops is None:
             return None
 
-        # The split goes in the reports before what its loops report.
+        # The distribution goes in the reports before what its loops report.
         place = len(reports)
 
         try:
@@ -389,7 +389,8 @@ def _describe_interchange(region: ParallelRegion) -> str:
     )
     outside = ", ".join(loop.iterator.name for loop in region.loops)
 
-    # The loops that a split makes of one nest all stand at the nest's line.
+    # The loops that a distribution makes of one nest all stand at the nest's
+    # line.
     # The region's first assignment tells them apart.
     return (
         f"interchange at {region.assignments[0].location}: applied; "

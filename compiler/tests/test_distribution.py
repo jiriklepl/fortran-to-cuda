@@ -5,6 +5,7 @@ each over all iterations.
 """
 
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -59,16 +60,21 @@ def optimize_body(tmp_path: Path, body: str, *, opt_level: int = 1):
     )
 
 
-def name_region_loops(plan: ExecutionPlan) -> list[tuple[list[str], list[str]]]:
-    """
-    Name the loops of each region of the plan by their iterators: those it runs
-    in parallel, and its `source_loops`.
+class RegionLoops(NamedTuple):
+    """The loops of a region, each named by its iterator."""
 
-    For a region that runs `i` in parallel and `j` inside each of its
-    iterations, of `do j` around `do i`: `(["i"], ["j", "i"])`.
-    """
+    # The loops that it runs in parallel.
+    parallel: list[str]
+
+    # Its `source_loops`: for a region that runs `i` in parallel and `j` inside
+    # each of its iterations, of `do j` around `do i`, `["j", "i"]`.
+    source: list[str]
+
+
+def name_region_loops(plan: ExecutionPlan) -> list[RegionLoops]:
+    """Name the loops of each region of the plan by their iterators."""
     return [
-        (
+        RegionLoops(
             [loop.iterator.name for loop in region.loops],
             [loop.iterator.name for loop in region.source_loops],
         )
@@ -100,13 +106,17 @@ def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
     [
         (
             0,
-            [(["i"], []), (["i"], []), (["j"], ["i", "j"])],
+            [
+                RegionLoops(["i"], []),
+                RegionLoops(["i"], []),
+                RegionLoops(["j"], ["i", "j"]),
+            ],
             ("fusion: disabled (optimization level 0)",),
         ),
         # The setting of b(i) joins its sum again.
         (
             1,
-            [(["i"], []), (["j"], ["i", "j"])],
+            [RegionLoops(["i"], []), RegionLoops(["j"], ["i", "j"])],
             (
                 "fusion at {source}:9 and {source}:9: applied; moved 0 scalar "
                 "setup assignment(s)",
@@ -117,10 +127,10 @@ def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
     ],
     ids=["opt0", "opt1"],
 )
-def test_the_report_names_a_split_before_the_order_of_its_loops(
+def test_the_report_names_a_distribution_before_the_interchange_of_its_loops(
     tmp_path: Path,
     opt_level: int,
-    region_loops: list[tuple[list[str], list[str]]],
+    region_loops: list[RegionLoops],
     fusion_reports: tuple[str, ...],
 ) -> None:
     _function, plan = optimize_body(tmp_path, ATAX, opt_level=opt_level)
@@ -148,7 +158,7 @@ def test_the_report_names_a_split_before_the_order_of_its_loops(
     ],
     ids=["opt0", "opt1"],
 )
-def test_the_report_names_each_part_of_a_split_whose_loops_are_interchanged(
+def test_the_report_names_the_interchange_of_each_part_of_a_distribution(
     tmp_path: Path, opt_level: int, fusion_reports: tuple[str, ...]
 ) -> None:
     # Each part runs i in parallel, and j inside each of its iterations.
@@ -164,7 +174,7 @@ def test_the_report_names_each_part_of_a_split_whose_loops_are_interchanged(
 """,
         opt_level=opt_level,
     )
-    assert name_region_loops(plan) == [(["i"], ["j", "i"])] * 2
+    assert name_region_loops(plan) == [RegionLoops(["i"], ["j", "i"])] * 2
 
     source = tmp_path / "distribution.f90"
     assert plan.reports == (
