@@ -184,7 +184,8 @@ class _Scope(NamedTuple):
 
     A variable that a statement other than its type declaration shapes or
     stores is None: nothing is told of it.
-    So is a routine that the scope writes or names.
+    So is a routine that the scope writes or names, and any other name that it
+    declares (see ``_collect_declared_otherwise``).
     """
 
     variables: dict[str, Declaration | None]
@@ -558,11 +559,75 @@ def _collect_routines_named(node: Base) -> set[str]:
     return found
 
 
+def _list_entry_names(routine: Base) -> list[str]:
+    """
+    List the lower-case names of the ENTRY statements of a routine.
+
+    ``["second"]`` for a function that holds ``entry second(i)``.
+    """
+    # An ENTRY statement among the declarations stands in a part of its own.
+    statements = [
+        *(
+            statement
+            for part in list_children(find_part(routine, "Specification_Part"))
+            if kind_of(part) == "Implicit_Part"
+            for statement in list_children(part)
+        ),
+        *list_children(find_part(routine, "Execution_Part")),
+    ]
+    names: list[str] = []
+    for statement in statements:
+        if kind_of(statement) == "Entry_Stmt":
+            name, _dummies, _suffix = statement.items
+            names.append(str(name).lower())
+    return names
+
+
+def _collect_declared_otherwise(node: Base) -> set[str]:
+    """
+    Collect the lower-case names that a scope declares as neither a variable,
+    a type nor a routine of a header.
+
+    They are its namelist groups, its enumerators, and the names of the ENTRY
+    statements of the routines written in it.
+    """
+    found: set[str] = set()
+    for statement in list_children(find_part(node, "Specification_Part")):
+        kind = kind_of(statement)
+        if kind == "Namelist_Stmt":
+            found |= {str(group).lower() for group, _objects in statement.items}
+        elif kind == "Enum_Def":
+            for definition in list_children(statement):
+                if kind_of(definition) != "Enumerator_Def_Stmt":
+                    continue
+
+                _keyword, listed = definition.items
+                enumerators = (
+                    list_children(listed)
+                    if kind_of(listed) == "Enumerator_List"
+                    else [listed]
+                )
+
+                # An enumerator with a value is its name, ``=`` and the value.
+                found |= {
+                    str(
+                        find_part(item, "Name")
+                        if kind_of(item) == "Enumerator"
+                        else item
+                    ).lower()
+                    for item in enumerators
+                }
+    for routine in list_written_in(node):
+        found |= set(_list_entry_names(routine))
+    return found
+
+
 def _read_scope(node: Base) -> _Scope:
     """
     Read what a module or a routine declares and brings.
 
-    The routines that the scope writes or names are among its variables as None.
+    The routines that the scope writes or names are among its variables as
+    None, and so are the names that it declares otherwise.
     """
     return _Scope(
         {
@@ -572,6 +637,7 @@ def _read_scope(node: Base) -> _Scope:
                 read_routine_name(item) for item in list_written_in(node)
             ),
             **dict.fromkeys(_collect_routines_named(node)),
+            **dict.fromkeys(_collect_declared_otherwise(node)),
         },
         read_imports(node),
         read_derived_types(node),
