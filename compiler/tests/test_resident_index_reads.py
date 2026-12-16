@@ -995,10 +995,66 @@ end module
 """
 
 
+# The same, with the scalar set by a routine that the outer loop calls.
+PICKED_BY_CALL = """module walls
+implicit none
+integer, allocatable :: cells(:), lefts(:), counts(:)
+real(8), allocatable :: v(:)
+integer :: k
+contains
+subroutine pick(i)
+  integer, intent(in) :: i
+  k = counts(i)
+end subroutine
+subroutine fill()
+  integer :: i, j
+  do i = 1, size(counts)
+    call pick(i)
+    do j = 1, 2
+      v(cells(k) + j) = v(lefts(k) + j) + 1.0d0
+    end do
+  end do
+end subroutine
+end module
+"""
+
+# The host runs the steps: each notes its number and fills the cells.
+STEPPED = """module walls
+implicit none
+type point
+  integer :: xi, left
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:)
+integer :: count, last
+contains
+subroutine note(step)
+  integer, intent(in) :: step
+  last = step
+end subroutine
+subroutine fill(steps)
+  integer, intent(in) :: steps
+  integer :: i, step
+  do step = 1, steps
+    call note(step)
+    do i = 1, {bound}
+      v(points(i)%xi) = v(points(i)%left) + 1.0d0
+    end do
+  end do
+end subroutine
+end module
+"""
+
+
 @pytest.mark.parametrize(
     "source",
-    [INNER_BOUND, PICKED],
-    ids=["a bound that the nest sets", "a scalar that the outer loop sets"],
+    [INNER_BOUND, PICKED, PICKED_BY_CALL, STEPPED.format(bound="count")],
+    ids=[
+        "a bound that the nest sets",
+        "a scalar that the outer loop sets",
+        "a scalar that a routine the outer loop calls sets",
+        "a scalar that a routine the outer loop calls may set",
+    ],
 )
 def test_a_check_that_would_run_at_every_point_stays_on_the_host(
     tmp_path, source
@@ -1008,3 +1064,15 @@ def test_a_check_that_would_run_at_every_point_stays_on_the_host(
     # point.
     prepared = prepare_source(tmp_path, source, "walls::fill")
     assert prepared["selection"]["entries"] == 0
+
+
+def test_a_nest_in_a_loop_whose_check_reads_no_scalar_is_checked(tmp_path):
+    # Nothing that the steps set makes the check run again.
+    prepare_source(
+        tmp_path, STEPPED.format(bound="size(points)"), "walls::fill"
+    )
+    (entry,) = read_entries(tmp_path)
+    assert any(
+        requirement.get("read_only")
+        for requirement in entry["region"]["injective"]
+    )

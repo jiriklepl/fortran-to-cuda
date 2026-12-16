@@ -37,7 +37,6 @@ from compiler.scopes.resident_records import (
 )
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
-    collect_assigned_scalars,
     collect_inquired_arguments,
     collect_other_names,
     list_subscripts_of,
@@ -190,16 +189,11 @@ def list_indirect_writes(
     # The arrays whose bounds the checks ask for, by the array checked.
     inquired: dict[str, set[str]] = {}
 
-    # The scalars that the loops the host runs around the nests may set: a check
-    # that reads one would run again at each of their iterations.
-    set_by_outer_loops = collect_assigned_scalars(
-        [
-            node
-            for loop in loops
-            for node in walk_ancestors(loop)
-            if kind_of(node) == DO_CONSTRUCT
-        ],
-        passed=True,
+    # Whether the nests stand in a loop, which the host runs around them.
+    in_loop = any(
+        kind_of(node) == DO_CONSTRUCT
+        for loop in loops
+        for node in walk_ancestors(loop)
     )
 
     for loop in loops:
@@ -428,10 +422,13 @@ def list_indirect_writes(
             or root in stale
             or root in untracked
             or not _keys_bounds(root, requirements, inquired.get(root, ()))
-            or any(
-                name.lower() in set_by_outer_loops
-                for requirement in requirements
-                for name in requirement["values"]
+            or (
+                in_loop
+                and any(
+                    not _is_constant(analysis, routine, name)
+                    for requirement in requirements
+                    for name in requirement["values"]
+                )
             )
         )
     }
@@ -834,6 +831,12 @@ def _is_declared_by_construct(
     return analysis._find_binding(scope, name) is not analysis._find_binding(
         routine.scope, name
     )
+
+
+def _is_constant(analysis: SourceEffects, routine: Routine, name: str) -> bool:
+    """Tell whether a name of the routine's scope is a named constant."""
+    binding = analysis._find_binding(routine.scope, name)
+    return binding is not None and "parameter" in binding.attributes
 
 
 def _is_field_element(
