@@ -249,6 +249,20 @@ def _run_before_and_after(directory, original, rewritten, main, flags=()):
     ]
 
 
+def _list_reasons(records):
+    """
+    List why each call that hands elements stays, among the records that
+    ``prepare_helpers_across`` returns.
+
+    None stands for a call that calls a version.
+    """
+    return [
+        record.get("reason")
+        for _source, record in records
+        if "handed" in record
+    ]
+
+
 def test_a_version_reads_the_element_of_the_call_where_the_routine_moves_the_index(
     tmp_path,
 ):
@@ -718,7 +732,7 @@ end module
 """
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert [record.get("reason") for _source, record in records] == [reason]
+    assert _list_reasons(records) == [reason]
 
     printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
@@ -839,11 +853,7 @@ end module
 """
     texts = {"spare": SPARE, "negated": NEGATED, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert [
-        record.get("reason")
-        for _source, record in records
-        if "handed" in record
-    ] == [reason]
+    assert _list_reasons(records) == [reason]
 
     printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
@@ -885,7 +895,7 @@ end module
 """
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert [record.get("reason") for _source, record in records] == [
+    assert _list_reasons(records) == [
         "walls::weighted names the dummy as a keyword, or assigns it"
     ]
 
@@ -959,11 +969,7 @@ end module
 """
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert [
-        record.get("reason")
-        for _source, record in records
-        if "handed" in record
-    ] == [
+    assert _list_reasons(records) == [
         "walls::weighted may split a name, a component, an operator or a "
         "character constant over lines"
     ]
@@ -1001,11 +1007,7 @@ end module
 """
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert [
-        record.get("reason")
-        for _source, record in records
-        if "handed" in record
-    ] == [
+    assert _list_reasons(records) == [
         "the statement may split a name, a component, an operator or a "
         "character constant over lines"
     ]
@@ -1086,7 +1088,7 @@ end module
 """
     texts = {"walls": POINTED, "geometry": geometry}
     rewritten, records = prepare_helpers_across(texts, ["geometry::sample"])
-    assert [record.get("reason") for _source, record in records] == [
+    assert _list_reasons(records) == [
         "points is a pointer, which may point elsewhere while the routine runs"
     ]
 
@@ -1164,14 +1166,7 @@ end module
 """
     texts = {"spare": SPARE, "negated": NEGATED, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert (
-        sorted(
-            record.get("reason")
-            for _source, record in records
-            if "handed" in record
-        )
-        == reasons
-    )
+    assert sorted(_list_reasons(records)) == reasons
 
     # The calls call the routine of the other module.
     printed = _run_before_and_after(
@@ -1210,7 +1205,7 @@ end module
 """
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert [record.get("reason") for _source, record in records] == [
+    assert _list_reasons(records) == [
         "a directive of walls::sample names points"
     ]
 
@@ -1282,11 +1277,7 @@ end module
 """
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert [
-        record.get("reason")
-        for _source, record in records
-        if "handed" in record
-    ] == [reason]
+    assert _list_reasons(records) == [reason]
 
     printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
