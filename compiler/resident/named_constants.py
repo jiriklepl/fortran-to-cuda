@@ -182,7 +182,7 @@ class _Module(NamedTuple):
     includes: bool
 
 
-class _Brought(NamedTuple):
+class _BroughtValues(NamedTuple):
     """
     The names that USE statements bring, each with its value, and whether they
     may bring any other name.
@@ -196,10 +196,10 @@ class _Brought(NamedTuple):
 
 
 # What a USE statement of a module that no source holds brings.
-_UNKNOWN = _Brought({}, True)
+_UNKNOWN = _BroughtValues({}, True)
 
 
-def _read_module(node: Base) -> _Module:
+def _read_module_values(node: Base) -> _Module:
     """Read what a module declares, brings and lets other scopes use."""
     return _Module(
         _read_declared(node),
@@ -221,9 +221,9 @@ class IntegerConstants:
         self._modules = modules
 
         # What a USE statement of each module brings, once it was asked for.
-        self._offered: dict[str, _Brought] = {}
+        self._offered: dict[str, _BroughtValues] = {}
 
-    def find_values(self, scope: Procedure) -> dict[str, int]:
+    def find_values(self, routine: Procedure) -> dict[str, int]:
         """
         Find the value of each integer named constant that a routine sees, by
         lower-case name.
@@ -238,8 +238,8 @@ class IntegerConstants:
         declare.
         """
         values: _Values = {}
-        for node in (*reversed(scope.hosts), scope.node):
-            brought = self._find_brought(read_imports(node))
+        for node in (*reversed(routine.hosts), routine.node):
+            brought = self._find_values_brought(read_imports(node))
             if brought.unknown or includes_file(node):
                 values = {}
             values |= brought.values | _read_declared(node)
@@ -247,7 +247,7 @@ class IntegerConstants:
             name: value for name, value in values.items() if value is not None
         }
 
-    def _find_brought(self, imports: Sequence[Import]) -> _Brought:
+    def _find_values_brought(self, imports: Sequence[Import]) -> _BroughtValues:
         """
         Find the names that the USE statements of one scope bring, each with its
         value.
@@ -261,7 +261,7 @@ class IntegerConstants:
             (statement.module, statement.nature): (
                 _UNKNOWN
                 if statement.nature == "intrinsic"
-                else self._find_offered(statement.module)
+                else self._find_values_offered(statement.module)
             )
             for statement in imports
         }
@@ -286,7 +286,7 @@ class IntegerConstants:
                 values = offers[found.module, found.nature].values
                 if found.listed or found.original_name in values:
                     _merge_value(brought, name, values.get(found.original_name))
-        return _Brought(
+        return _BroughtValues(
             brought,
             any(
                 not statement.only
@@ -295,7 +295,7 @@ class IntegerConstants:
             ),
         )
 
-    def _find_offered(self, module: str) -> _Brought:
+    def _find_values_offered(self, module: str) -> _BroughtValues:
         """
         Find the names that a USE statement of ``module`` may bring: those that
         the module lets other scopes use, each with its value.
@@ -308,12 +308,12 @@ class IntegerConstants:
         if module not in self._offered:
             # A cycle of USE statements, which no valid source has, brings
             # nothing.
-            self._offered[module] = _Brought({}, False)
+            self._offered[module] = _BroughtValues({}, False)
 
             offered: _Values = {}
             unknown = False
             for found in self._modules[module]:
-                brought = self._find_brought(found.imports)
+                brought = self._find_values_brought(found.imports)
 
                 # A name that only a PUBLIC or PRIVATE statement lists is no
                 # constant of the module.
@@ -330,7 +330,7 @@ class IntegerConstants:
                 # that it lists.
                 if brought.unknown and found.access.public:
                     unknown = True
-            self._offered[module] = _Brought(offered, unknown)
+            self._offered[module] = _BroughtValues(offered, unknown)
         return self._offered[module]
 
 
@@ -352,6 +352,6 @@ def collect_integer_constants(texts: Iterable[str]) -> IntegerConstants:
         for node in parse_fortran(text).content:
             if kind_of(node) == "Module":
                 modules.setdefault(read_module_name(node), []).append(
-                    _read_module(node)
+                    _read_module_values(node)
                 )
     return IntegerConstants(modules)

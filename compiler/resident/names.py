@@ -264,7 +264,7 @@ class _Scope(NamedTuple):
 
     # The names of a routine's dummy arguments and, for a function, of its
     # result, which need no type declaration.
-    escaping: frozenset[str]
+    header_names: frozenset[str]
 
     # Whether its specification part includes a file, which may declare any
     # name and, in a module, make any name public or private.
@@ -1078,7 +1078,7 @@ class Names:
             name in scope.variables
             or name in scope.types
             or name in scope.arrays
-            or name in scope.escaping
+            or name in scope.header_names
         ):
             declared = scope.variables.get(name)
             return Named(
