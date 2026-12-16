@@ -1553,6 +1553,42 @@ entry negative(p, f)
             "walls::weighted keeps values between calls",
             ["101.0", "3.0", "4.0"],
         ),
+        # A directive that gives each thread points of its own.
+        (
+            """\
+  integer :: k
+  real(8) :: total
+  total = 0
+  !$omp parallel do private(points) reduction(+:total)
+  do k = 1, 2
+    total = total + p%dist * f(p%xi, p%yj, p%zk)
+  end do
+  !$omp end parallel do
+  r = total""",
+            "walls::weighted has a directive, or a line that only OpenMP "
+            "compiles",
+            ["4.0", "6.0", "8.0"],
+        ),
+        # A line that only OpenMP compiles, which a version would not name
+        # the element in.
+        (
+            """\
+  r = p%dist * f(p%xi, p%yj, p%zk)
+  !$ r = 2 * p%dist""",
+            "walls::weighted has a directive, or a line that only OpenMP "
+            "compiles",
+            ["4.0", "6.0", "8.0"],
+        ),
+        # A statement function whose dummy argument has the dummy's name.
+        (
+            """\
+  real(8) :: doubled
+  doubled(p) = 2 * p%dist
+  r = doubled(p) * f(p%xi, p%yj, p%zk)""",
+            "walls::weighted names p or points as an argument of a statement "
+            "function",
+            ["4.0", "6.0", "8.0"],
+        ),
     ],
 )
 def test_a_routine_that_a_version_could_not_copy_whole_gets_no_version(
@@ -1583,6 +1619,100 @@ subroutine sample()
     w(i) = w(i) + weighted(q, u)
   end do
 end subroutine
+end module
+"""
+    texts = {"spare": SPARE, "walls": walls}
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert _list_reasons(records) == [reason]
+
+    printed = _run_before_and_after(
+        tmp_path,
+        texts.values(),
+        rewritten.values(),
+        SPARE_MAIN,
+        flags=["-fopenmp"],
+    )
+    assert printed == [expected] * 2
+
+
+@pytest.mark.parametrize(
+    ("implicit", "routines", "reason", "expected"),
+    [
+        # A namelist group of the routine.
+        (
+            "implicit none",
+            """\
+function shifted(p) result(r)
+  type(point), intent(in) :: p
+  real(8) :: r
+  real(8) :: shift
+  namelist /points/ shift
+  shift = 5
+  r = p%dist + shift
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, 3
+    w(i) = shifted(points(i))
+  end do
+end subroutine""",
+            "walls::shifted does not see walls::points",
+            ["6.0", "7.0", "8.0"],
+        ),
+        # A dummy argument that no declaration names.
+        (
+            "implicit real(8) (p)",
+            """\
+function shifted(p, points) result(r)
+  type(point), intent(in) :: p
+  real(8) :: r
+  r = p%dist + points
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, 3
+    w(i) = shifted(points(i), 5d0)
+  end do
+end subroutine""",
+            "walls::shifted gives points a meaning of its own",
+            ["6.0", "7.0", "8.0"],
+        ),
+        # A constant that only a PARAMETER statement names.
+        (
+            "implicit real(8) (p)",
+            """\
+function shifted(p) result(r)
+  type(point), intent(in) :: p
+  real(8) :: r
+  parameter (points = 5)
+  r = p%dist + points
+end function
+
+subroutine sample()
+  integer :: i
+  do i = 1, 3
+    w(i) = shifted(points(i))
+  end do
+end subroutine""",
+            "walls::shifted gives points a meaning of its own",
+            ["6.0", "7.0", "8.0"],
+        ),
+    ],
+)
+def test_a_routine_to_which_the_array_s_name_means_another_gets_no_version(
+    tmp_path, implicit, routines, reason, expected
+):
+    # A version would name the points where the routine names the dummy.
+    walls = f"""\
+module walls
+use spare, only: point
+{implicit}
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:,:,:), w(:)
+contains
+{routines}
 end module
 """
     texts = {"spare": SPARE, "walls": walls}

@@ -157,6 +157,10 @@ _DIRECTIVE = re.compile(r"(?i)\s*!\$(?:omp|acc|fort)\b")
 # The start of a line that only OpenMP compiles: ``!$`` of ``!$ n = 1``.
 _CONDITIONAL = re.compile(r"\s*!\$(?:\s|$)")
 
+# The start of a line of either kind, which a compiler may read as more than a
+# comment.
+_SENTINEL = re.compile(r"\s*!\$")
+
 # The clause that makes the variables of a construct private by default.
 _PRIVATE_DEFAULT = re.compile(r"(?i)\bdefault\s*\(\s*(?:first)?private\b")
 
@@ -828,15 +832,9 @@ def write_element_version(
     reads, or would share its C name (see the module's description).
     """
     node = callee.node
-    if find_part(node, "Internal_Subprogram_Part") is not None:
-        raise Unchanged(f"{callee.qualified} has routines written inside it")
-    if any(kind_of(item) == "Entry_Stmt" for item in walk(node)):
-        raise Unchanged(f"{callee.qualified} has an ENTRY statement")
-
-    # A version has variables of its own: what the routine keeps between
-    # calls, the two would keep apart.
-    if _keeps_values(node):
-        raise Unchanged(f"{callee.qualified} keeps values between calls")
+    reason = _find_reason_in_routine(callee, handed)
+    if reason is not None:
+        raise Unchanged(reason)
 
     routine_first, routine_last = read_line_span(node)
     if _may_split_a_token(Code(lines[routine_first - 1 : routine_last])):
@@ -944,6 +942,86 @@ def write_element_version(
         ]
 
     return rename_in_copy([*output, *rest], node, name)
+
+
+def _find_reason_in_routine(
+    callee: Procedure, handed: Sequence[HandedElement]
+) -> str | None:
+    """
+    Find why the routine ``callee`` gets no version for the elements
+    ``handed``, before its lines are read.
+
+    Returns None where the tree of the routine shows no reason.
+    """
+    node = callee.node
+    if find_part(node, "Internal_Subprogram_Part") is not None:
+        return f"{callee.qualified} has routines written inside it"
+    if any(kind_of(item) == "Entry_Stmt" for item in walk(node)):
+        return f"{callee.qualified} has an ENTRY statement"
+
+    # A version has variables of its own: what the routine keeps between
+    # calls, the two would keep apart.
+    if _keeps_values(node):
+        return f"{callee.qualified} keeps values between calls"
+
+    # A directive may give a thread a copy of the array, and names what a
+    # version names otherwise.
+    # A line that only OpenMP compiles is code that no check reads.
+    if any(_SENTINEL.match(str(comment)) for comment in walk(node, Comment)):
+        return (
+            f"{callee.qualified} has a directive, or a line that only OpenMP "
+            "compiles"
+        )
+
+    # The dummy argument of a statement function is a name of that statement
+    # alone.
+    names = {name for item in handed for name in (item.dummy, item.array)}
+    if any(
+        kind_of(argument) == "Name" and str(argument).lower() in names
+        for statement in list_children(find_part(node, "Execution_Part"))
+        if kind_of(statement) == "Assignment_Stmt"
+        and kind_of(target := read_assignment_target(statement)) == "Part_Ref"
+        for argument in list_subscripts(target)
+    ):
+        return (
+            f"{callee.qualified} names {' or '.join(sorted(names))} as an "
+            "argument of a statement function"
+        )
+
+    # A version names the array where the routine names the dummy.
+    given = _list_names_given(callee)
+    array = next((item.array for item in handed if item.array in given), None)
+    if array is not None:
+        return f"{callee.qualified} gives {array} a meaning of its own"
+    return None
+
+
+def _list_names_given(routine: Procedure) -> set[str]:
+    """
+    List the lower-case names that a routine, or a routine that holds it, may
+    give a meaning that ``Names`` does not read.
+
+    ``Names`` reads what type declarations declare and what USE statements
+    bring.
+    The names of the header and of every other statement of the specification
+    part may be given a meaning too: an undeclared dummy argument, a constant
+    of a PARAMETER statement.
+    """
+    given: set[str] = set()
+    for node in (routine.node, *routine.hosts):
+        if kind_of(node) == "Module":
+            break
+
+        given |= {
+            str(name).lower()
+            for statement in (
+                read_heading(node),
+                *list_children(find_part(node, "Specification_Part")),
+            )
+            if kind_of(statement) not in {"Use_Stmt", "Type_Declaration_Stmt"}
+            for name in walk(statement, Name)
+        }
+    return given
 
 
 def _keeps_values(node: Base) -> bool:
