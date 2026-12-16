@@ -42,9 +42,9 @@ the one the call names:
   INTENT(IN) and no other attribute;
 - the routine names it in its statements only, never as a keyword, nor as an
   argument of a statement function;
-- the routine has no routines written inside it, no ENTRY statement, and
-  neither a directive nor a line that only OpenMP compiles, and it keeps no
-  values between calls;
+- the routine has no routines written inside it, no ENTRY statement, no
+  directive and no line that no check reads (see ``_find_unread_line``), and
+  it keeps no values between calls;
 - its header, its declarations and its END statement share no line with
   another statement;
 - the array is a variable of rank one of a module that the routine sees, by
@@ -59,8 +59,8 @@ the one the call names:
   uses a module without ONLY;
 - no directive of the routine that holds the call, OpenMP's say, names the
   array, by any name it has there, or makes variables private by default;
-- neither that routine nor a routine that holds it has a line that only
-  OpenMP compiles;
+- neither that routine nor a routine that holds it has a line that no check
+  reads;
 - they give ``weighted`` no meaning of their own either: no dummy argument,
   interface, declaration or statement function of the name, nor a USE
   statement that brings it where ``weighted`` is of their own module;
@@ -293,8 +293,9 @@ class _Caller:
         It may not be where the routine's program unit names ``int``: the
         parser reads a call of the intrinsic function as no name.
         Nor where a USE statement of the routine, or of a scope that holds it,
-        may bring the name, or a line of the unit that only OpenMP compiles
-        names it or is a USE statement.
+        may bring the name, where a line of the unit that only OpenMP compiles
+        names it or is a USE statement, or where the unit has an INCLUDE line
+        or a line of the preprocessor.
         """
         hosts = self.routine.hosts
         unit = hosts[-1] if hosts else self.routine.node
@@ -302,7 +303,10 @@ class _Caller:
             str(item).lower() == _CONVERSION
             if isinstance(item, Name)
             else _CONDITIONAL_NAMING.match(str(item))
-            for item in walk(unit, (Name, Comment))
+            if isinstance(item, Comment)
+            else kind_of(item) == "Include_Stmt"
+            or kind_of(item).startswith("Cpp_")
+            for item in walk(unit)
         )
         brought = any(
             self.names.modules.holds(read_imports(node), _CONVERSION)
@@ -541,18 +545,16 @@ def _find_reason_in_directives(
     ``arrays`` are all the names of the arrays there.
     A directive may where it names one of them, as ``firstprivate(points)``
     does, or makes variables private by default.
-    A line that only OpenMP compiles, in the routine or in a routine that
-    holds it, is code that no check reads.
+    The code of the routine, or of a routine that holds it, is not read where
+    it has a line that no check reads (see ``_find_unread_line``).
     Returns None where neither is found.
     """
     routines = [
         node for node in (scope.node, *scope.hosts) if kind_of(node) != "Module"
     ]
-    if any(
-        _CONDITIONAL.match(str(comment))
-        for comment in walk(routines[-1], Comment)
-    ):
-        return f"{scope.qualified} has a line that only OpenMP compiles"
+    unread = _find_unread_line(routines[-1])
+    if unread is not None:
+        return f"{scope.qualified} has {unread}"
 
     named = compile_name_pattern(arrays)
     for directive in _list_directives(scope.node):
@@ -567,6 +569,24 @@ def _find_reason_in_directives(
                 f"a directive of {scope.qualified} makes variables private by "
                 "default"
             )
+    return None
+
+
+def _find_unread_line(node: Base) -> str | None:
+    """
+    Find a line of a routine or a module that holds code no check reads, and
+    say what it is.
+
+    It is a line that only OpenMP compiles, ``!$ n = 1``, an INCLUDE line, or
+    a line of the preprocessor, ``#define n 1``.
+    Returns None where there is none.
+    """
+    for item in walk(node):
+        kind = kind_of(item)
+        if kind == "Comment" and _CONDITIONAL.match(str(item)):
+            return "a line that only OpenMP compiles"
+        if kind == "Include_Stmt" or kind.startswith("Cpp_"):
+            return "an INCLUDE line or a line of the preprocessor"
     return None
 
 
@@ -1011,14 +1031,17 @@ def _find_reason_in_routine(
     if _keeps_values(node):
         return f"{callee.qualified} keeps values between calls"
 
-    # A directive may give a thread a copy of the array, and names what a
-    # version names otherwise.
-    # A line that only OpenMP compiles is code that no check reads.
+    # A directive may give each thread a copy of the array, or name the dummy,
+    # which is an index in a version.
     if any(_SENTINEL.match(str(comment)) for comment in walk(node, Comment)):
         return (
             f"{callee.qualified} has a directive, or a line that only OpenMP "
             "compiles"
         )
+
+    unread = _find_unread_line(node)
+    if unread is not None:
+        return f"{callee.qualified} has {unread}"
 
     # The dummy argument of a statement function is a name of that statement
     # alone.

@@ -1636,9 +1636,28 @@ end module
     assert printed == [["2.0", "4.0", "6.0"]] * 2
 
 
-def test_a_call_in_a_routine_with_a_line_for_openmp_alone_stays(tmp_path):
-    # With OpenMP, the points of the call are the spare ones.
-    walls = """\
+@pytest.mark.parametrize(
+    ("opening", "closing", "flag", "reason"),
+    [
+        (
+            "  !$ associate (points => spare_points)",
+            "  !$ end associate",
+            "-fopenmp",
+            "walls::sample has a line that only OpenMP compiles",
+        ),
+        (
+            "#define points spare_points",
+            "#undef points",
+            "-cpp",
+            "walls::sample has an INCLUDE line or a line of the preprocessor",
+        ),
+    ],
+)
+def test_a_call_in_a_routine_with_a_line_that_no_check_reads_stays(
+    tmp_path, opening, closing, flag, reason
+):
+    # With the compiler's flag, the points of the call are the spare ones.
+    walls = f"""\
 module walls
 use spare, only: point, spare_points => points
 implicit none
@@ -1654,26 +1673,20 @@ end function
 
 subroutine sample()
   integer :: i
-  !$ associate (points => spare_points)
+{opening}
   do i = 1, 3
     w(i) = weighted(points(i), u)
   end do
-  !$ end associate
+{closing}
 end subroutine
 end module
 """
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert _list_reasons(records) == [
-        "walls::sample has a line that only OpenMP compiles"
-    ]
+    assert _list_reasons(records) == [reason]
 
     printed = _run_before_and_after(
-        tmp_path,
-        texts.values(),
-        rewritten.values(),
-        SPARE_MAIN,
-        flags=["-fopenmp"],
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN, flags=[flag]
     )
     assert printed == [["1000.0", "2000.0", "3000.0"]] * 2
 
@@ -1770,6 +1783,18 @@ end function; function unused() result(r)
             "that shares a line with another statement",
             ["2.0", "3.0", "4.0"],
         ),
+        # A line of the preprocessor, after which the points are a local
+        # point.
+        (
+            """\
+  type(point) :: mine
+  mine = point(1, 1, 1, -7d0)
+#define points(k) mine
+  r = p%dist * f(p%xi, p%yj, p%zk) + 0 * mine%dist
+#undef points""",
+            "walls::weighted has an INCLUDE line or a line of the preprocessor",
+            ["2.0", "3.0", "4.0"],
+        ),
         # A statement function whose dummy argument has the dummy's name.
         (
             """\
@@ -1821,7 +1846,7 @@ end module
         texts.values(),
         rewritten.values(),
         SPARE_MAIN,
-        flags=["-fopenmp"],
+        flags=["-fopenmp", "-cpp"],
     )
     assert printed == [expected] * 2
 
