@@ -1387,6 +1387,94 @@ def test_a_call_by_a_name_that_may_mean_another_routine_stays(
     assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
 
 
+# A routine of the name that takes the point without INTENT, written inside
+# another routine: it gets no version.
+INSIDE = """\
+  function weighted(p, f) result(r)
+    type(point) :: p
+    real(8) :: f(:,:,:)
+    real(8) :: r
+    r = -p%dist * f(p%xi, p%yj, p%zk)
+  end function"""
+
+
+@pytest.mark.parametrize(
+    ("routines", "caller"),
+    [
+        # The routine is written inside the caller.
+        (
+            f"""\
+subroutine sample()
+  integer :: i
+  do i = 1, 3
+    w(i) = weighted(points(i), u)
+  end do
+contains
+{INSIDE}
+end subroutine""",
+            "walls::sample",
+        ),
+        # It is written inside the routine that holds the caller.
+        (
+            f"""\
+subroutine sample()
+  call fill()
+contains
+  subroutine fill()
+    integer :: i
+    do i = 1, 3
+      w(i) = weighted(points(i), u)
+    end do
+  end subroutine
+
+{INSIDE}
+end subroutine""",
+            "walls::sample::fill",
+        ),
+    ],
+)
+def test_a_call_of_a_routine_written_inside_the_caller_or_its_host_stays(
+    tmp_path, routines, caller
+):
+    # The module brings a routine of the name from another module, which
+    # would get a version.
+    texts = {
+        "spare": SPARE,
+        "fields": FIELDS,
+        "shapes": f"""\
+module shapes
+use spare, only: point
+use fields, only: points
+implicit none
+contains
+{BOTH}
+end module
+""",
+        "walls": f"""\
+module walls
+use spare, only: point
+use fields, only: points, u, w
+use shapes, only: weighted
+implicit none
+contains
+{routines}
+end module
+""",
+    }
+    rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
+    assert sorted(_list_reasons(records)) == [
+        "p of walls::sample::weighted is not only read: its type declaration "
+        "does not say INTENT(IN), or says another attribute",
+        f"{caller} gives weighted a meaning of its own",
+    ]
+
+    # The calls call the routine written inside.
+    printed = _run_before_and_after(
+        tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
+    )
+    assert printed == [["-1.0", "-2.0", "-3.0"]] * 2
+
+
 # What gives a module the points, with their fields beside them: its own
 # declarations, the same with the points a TARGET, and another module by two
 # names.

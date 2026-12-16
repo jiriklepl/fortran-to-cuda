@@ -62,8 +62,9 @@ the one the call names:
 - neither that routine nor a routine that holds it has a line that no check
   reads;
 - they give ``weighted`` no meaning of their own either: no dummy argument,
-  interface, declaration or statement function of the name, nor a USE
-  statement that brings it where ``weighted`` is of their own module;
+  interface, declaration or statement function of the name, no other routine
+  of the name written inside them, nor a USE statement that brings it where
+  ``weighted`` is of their own module;
 - ``weighted`` is no generic name, of its module or of the module of the
   call;
 - around the call, each name of the call means what it means in the routine
@@ -133,6 +134,7 @@ from compiler.resident.procedures import (
     TypeDeclaration,
     find_line_span,
     list_dummy_names,
+    list_written_in,
     map_actual_arguments,
     normalize,
     read_called_name,
@@ -445,8 +447,8 @@ def _find_reason_in_caller(
 
     One may where ``name`` is one of its dummy arguments, where its
     specification part names it (an interface, a PROCEDURE statement, a
-    declaration), or where its statements define a statement function of the
-    name.
+    declaration), where its statements define a statement function of the
+    name, or where another routine of the name is written inside it.
     A USE statement that brings the name, as ``modules`` show, hides
     ``callee`` where it is of the module of ``scope``.
     Where it is of another module, the nearest scope that brings the name
@@ -470,6 +472,11 @@ def _find_reason_in_caller(
                 if kind_of(statement) != "Use_Stmt"
                 for item in walk(statement, Name)
             } | _list_statement_functions(node)
+            named |= {
+                read_routine_name(written)
+                for written in list_written_in(node)
+                if written is not callee.node
+            }
             if (
                 name in named
                 or name in list_dummy_names(node)
