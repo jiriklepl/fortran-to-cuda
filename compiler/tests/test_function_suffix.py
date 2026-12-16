@@ -26,11 +26,11 @@ from compiler.resident.reductions import lower_reductions
 from compiler.scopes.regions import extract_region
 
 
-class Header(NamedTuple):
+class FunctionHeader(NamedTuple):
     """A header of the function `f`, and the name it gives to the result."""
 
     # What follows the dummy arguments, such as `result(r) bind(c)`.
-    suffix: str
+    function_suffix: str
 
     # The name of the variable that holds the value the function returns.
     # It is `r` with `result(r)`, and `f` without a RESULT clause
@@ -40,39 +40,41 @@ class Header(NamedTuple):
 
 # The headers with `bind(c)` and no RESULT clause.
 BIND_ALONE = (
-    Header("bind(c)", "f"),
-    Header("bind(c, name='x')", "f"),
-    Header("bind(c, name=label)", "f"),
+    FunctionHeader("bind(c)", "f"),
+    FunctionHeader("bind(c, name='x')", "f"),
+    FunctionHeader("bind(c, name=label)", "f"),
 )
 
 HEADERS = (
-    Header("", "f"),
-    Header("result(r)", "r"),
-    Header("result(r) bind(c)", "r"),
-    Header("bind(c) result(r)", "r"),
+    FunctionHeader("", "f"),
+    FunctionHeader("result(r)", "r"),
+    FunctionHeader("result(r) bind(c)", "r"),
+    FunctionHeader("bind(c) result(r)", "r"),
     *BIND_ALONE,
 )
 
 each_header = pytest.mark.parametrize(
-    "header", HEADERS, ids=lambda header: header.suffix or "no suffix"
+    "header", HEADERS, ids=lambda header: header.function_suffix or "no suffix"
 )
 
 each_bind = pytest.mark.parametrize(
     "header",
-    [header for header in HEADERS if "bind" in header.suffix],
-    ids=lambda header: header.suffix,
+    [header for header in HEADERS if "bind" in header.function_suffix],
+    ids=lambda header: header.function_suffix,
 )
 
 each_bind_alone = pytest.mark.parametrize(
-    "header", BIND_ALONE, ids=lambda header: header.suffix
+    "header", BIND_ALONE, ids=lambda header: header.function_suffix
 )
 
 
 @each_header
-def test_the_header_gives_the_name_of_the_result(header: Header) -> None:
+def test_the_header_gives_the_name_of_the_result(
+    header: FunctionHeader,
+) -> None:
     tree = parse_fortran(
         dedent(f"""\
-            REAL(8) FUNCTION F(I) {header.suffix.upper()}
+            REAL(8) FUNCTION F(I) {header.function_suffix.upper()}
             END FUNCTION
             """)
     )
@@ -80,7 +82,7 @@ def test_the_header_gives_the_name_of_the_result(header: Header) -> None:
     assert get_result_name(statement) == header.result_name
 
 
-def write_called_function(tmp_path: Path, header: Header) -> Path:
+def write_called_function(tmp_path: Path, header: FunctionHeader) -> Path:
     """
     Write a file where the subroutine `entry` calls the function `f` through
     the subroutine `middle`, and the subroutine `alone` does not call it.
@@ -103,7 +105,7 @@ def write_called_function(tmp_path: Path, header: Header) -> Path:
                 real(8), intent(out) :: a(:)
                 a(1) = 1
             end subroutine
-            pure real(8) function f(i) {header.suffix}
+            pure real(8) function f(i) {header.function_suffix}
                 integer, intent(in) :: i
                 {header.result_name} = i
             end function
@@ -115,7 +117,7 @@ def write_called_function(tmp_path: Path, header: Header) -> Path:
 
 @each_bind
 def test_lowering_rejects_a_helper_with_bind(
-    tmp_path: Path, header: Header
+    tmp_path: Path, header: FunctionHeader
 ) -> None:
     path = write_called_function(tmp_path, header)
     with pytest.raises(CompilationError) as failure:
@@ -132,7 +134,7 @@ def test_lowering_rejects_a_helper_with_bind(
 
 @each_bind
 def test_discovery_reports_only_the_callers_of_a_helper_with_bind(
-    tmp_path: Path, header: Header
+    tmp_path: Path, header: FunctionHeader
 ) -> None:
     candidates = {
         candidate.name: candidate
@@ -145,7 +147,7 @@ def test_discovery_reports_only_the_callers_of_a_helper_with_bind(
     assert candidates["alone"].lowerable
 
 
-def analyze_function(tmp_path: Path, header: Header) -> SourceEffects:
+def analyze_function(tmp_path: Path, header: FunctionHeader) -> SourceEffects:
     """
     Analyze a module `example` whose function `f` sets its result in a loop.
 
@@ -157,7 +159,7 @@ def analyze_function(tmp_path: Path, header: Header) -> SourceEffects:
             module example
             character(*), parameter :: label = 'x'
             contains
-            real(8) function f(a) {header.suffix}
+            real(8) function f(a) {header.function_suffix}
                 real(8), intent(inout) :: a(:)
                 integer :: k
                 do k = 1, size(a)
@@ -172,7 +174,9 @@ def analyze_function(tmp_path: Path, header: Header) -> SourceEffects:
 
 
 @each_header
-def test_the_header_declares_the_result(tmp_path: Path, header: Header) -> None:
+def test_the_header_declares_the_result(
+    tmp_path: Path, header: FunctionHeader
+) -> None:
     analysis = analyze_function(tmp_path, header)
     bindings = analysis.numerical_helpers["example::f"].scope.bindings
     assert bindings.keys() == {"a", "k", header.result_name}
@@ -188,7 +192,7 @@ def test_the_header_declares_the_result(tmp_path: Path, header: Header) -> None:
 
 @each_header
 def test_a_region_that_sets_the_result_is_rejected(
-    tmp_path: Path, header: Header
+    tmp_path: Path, header: FunctionHeader
 ) -> None:
     analysis = analyze_function(tmp_path, header)
     function = analysis.numerical_helpers["example::f"]
@@ -203,7 +207,7 @@ def test_a_region_that_sets_the_result_is_rejected(
 
 @each_header
 def test_the_copy_of_a_helper_assigns_to_its_own_result(
-    tmp_path: Path, header: Header
+    tmp_path: Path, header: FunctionHeader
 ) -> None:
     path = tmp_path / "example.f90"
     path.write_text(
@@ -218,7 +222,7 @@ def test_the_copy_of_a_helper_assigns_to_its_own_result(
                     a(k) = f(k)
                 end do
             end subroutine
-            pure real(8) function f(i) {header.suffix}
+            pure real(8) function f(i) {header.function_suffix}
                 integer, intent(in) :: i
                 {header.result_name} = i
             end function
@@ -239,10 +243,12 @@ def test_the_copy_of_a_helper_assigns_to_its_own_result(
 
 
 @each_header
-def test_the_result_leaves_the_function_by_its_own_name(header: Header) -> None:
+def test_the_result_leaves_the_function_by_its_own_name(
+    header: FunctionHeader,
+) -> None:
     tree = parse_fortran(
         dedent(f"""\
-            real(8) function f(i) {header.suffix}
+            real(8) function f(i) {header.function_suffix}
                 integer, intent(in) :: i
                 {header.result_name} = i
             end function
@@ -252,7 +258,7 @@ def test_the_result_leaves_the_function_by_its_own_name(header: Header) -> None:
     assert collect_escaping_names(function) == {"i", header.result_name}
 
 
-def write_sum(header: Header) -> str:
+def write_sum(header: FunctionHeader) -> str:
     """
     Write a module `example` whose function `f` sums an array in a loop.
 
@@ -263,7 +269,7 @@ def write_sum(header: Header) -> str:
             character(*), parameter :: label = 'x'
             real(8), allocatable :: mass(:)
         contains
-            real(8) function f() {header.suffix}
+            real(8) function f() {header.function_suffix}
                 integer :: q
                 {header.result_name} = 0
                 !$fort reduction(+: {header.result_name})
@@ -277,23 +283,24 @@ def write_sum(header: Header) -> str:
 
 @each_bind_alone
 def test_a_sum_into_the_result_is_rewritten_as_without_bind(
-    header: Header,
+    header: FunctionHeader,
 ) -> None:
     expected, (expected_record,) = lower_reductions(
-        write_sum(Header("", "f")), ["example::f"]
+        write_sum(FunctionHeader("", "f")), ["example::f"]
     )
     assert expected_record["variables"] == ["f"]
 
     text, (record,) = lower_reductions(write_sum(header), ["example::f"])
     assert record == expected_record
     assert text == expected.replace(
-        "real(8) function f() \n", f"real(8) function f() {header.suffix}\n"
+        "real(8) function f() \n",
+        f"real(8) function f() {header.function_suffix}\n",
     )
 
 
 @each_header
 def test_the_version_of_a_helper_assigns_to_its_own_result(
-    header: Header,
+    header: FunctionHeader,
 ) -> None:
     source = dedent(f"""\
         module example
@@ -306,7 +313,7 @@ def test_the_version_of_a_helper_assigns_to_its_own_result(
         a(k) = f(a(k))
         end do
         end subroutine
-        pure real(8) function f(x, factor) {header.suffix}
+        pure real(8) function f(x, factor) {header.function_suffix}
         real(8), intent(in) :: x
         real(8), intent(in), optional :: factor
         {header.result_name} = x
@@ -322,7 +329,7 @@ def test_the_version_of_a_helper_assigns_to_its_own_result(
         "f_fort_1" if header.result_name == "f" else header.result_name
     )
     version = dedent(f"""\
-        pure real(8) function f_fort_1(x) {header.suffix}
+        pure real(8) function f_fort_1(x) {header.function_suffix}
         real(8), intent(in) :: x
         {result_name} = x
         end function
