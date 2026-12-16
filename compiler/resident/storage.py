@@ -102,15 +102,15 @@ def keep_automatic_arrays(
     constants: IntegerConstants = NO_CONSTANTS,
 ) -> tuple[str, list[KeptArray]]:
     """
-    Keep the automatic arrays that the loops of the selected procedures use from
+    Keep the automatic arrays that the loops of the selected routines use from
     one call to the next.
 
-    An automatic array, an array that a procedure declares for itself with
-    bounds known only when the procedure is called, lives on the stack for one
+    An automatic array, an array that a routine declares for itself with
+    bounds known only when the routine is called, lives on the stack for one
     call. An entry binds an array by where it stands, and what it keeps of it
-    on the device outlives the call: the next call, or another procedure, has
+    on the device outlives the call: the next call, or another routine, has
     something else at that place. Such an array becomes an allocatable array
-    that the procedure saves and allocates with the bounds of the call, anew
+    that the routine saves and allocates with the bounds of the call, anew
     where they differ from those of the call before. The declaration
 
         real :: az(0:n+1)
@@ -119,7 +119,7 @@ def keep_automatic_arrays(
 
         REAL, allocatable, save :: az(:)
 
-    and these statements come to stand before the first of the procedure:
+    and these statements come to stand before the first of the routine:
 
         if (allocated(az)) then
           if (any(lbound(az) /= [0]) .or. any(ubound(az) /= [n + 1])) then
@@ -131,13 +131,13 @@ def keep_automatic_arrays(
 
     An automatic array has no values when a call begins, so keeping some
     changes nothing a program may rely on. Changed are the REAL arrays that a
-    loop of the procedure names, or a loop of one of its internal procedures
+    loop of the routine names, or a loop of one of its internal routines
     that does not declare the name itself, and that no OpenMP directive made
     private.
     ``constants`` are the integer named constants of the sources (see
     ``named_constants.collect_integer_constants``): an array whose bounds name
     nothing but constants that its routine sees is no automatic array. A
-    RECURSIVE, PURE or ELEMENTAL procedure keeps its arrays as they are, since
+    RECURSIVE, PURE or ELEMENTAL routine keeps its arrays as they are, since
     each of its calls needs its own. Returns the new text and a record per
     array.
     """

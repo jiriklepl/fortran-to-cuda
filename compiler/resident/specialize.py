@@ -584,20 +584,20 @@ def specialize(
     Give each of ``procedures`` a specialization, a second body for the case
     that ``conditions`` hold.
 
-    ``procedures`` are ``module::name`` names of procedures of ``text`` (see
+    ``procedures`` are ``module::name`` names of routines of ``text`` (see
     ``procedures.collect_unit_names``). ``conditions`` are Fortran comparisons
     ``<expression> <relation> <integer constant>``, or LOGICAL variables and
-    their negations, that the procedures can evaluate; ``constants`` are the
+    their negations, that the routines can evaluate; ``constants`` are the
     integer named constants of the sources (see
-    ``named_constants.collect_integer_constants``), of which a procedure reads
+    ``named_constants.collect_integer_constants``), of which a routine reads
     those that it sees. An IF branch is folded when the conditions decide it. A
-    procedure tests the conditions once at entry and runs the original body when
+    routine tests the conditions once at entry and runs the original body when
     they do not hold, so nothing it calls may change what they test: that is not
     checked where a callee reaches a tested variable as a module variable.
 
-    Raises ValueError when the conditions decide no branch of a procedure,
-    when a procedure itself assigns to a variable they name or passes one to
-    a call, or when its body cannot be written twice.
+    Raises ValueError when the conditions decide no branch of a routine, when
+    a routine itself assigns to a variable they name or passes one to a call,
+    or when its body cannot be written twice.
     """
     scopes = {
         scope.qualified: scope for scope in list_procedures(parse_fortran(text))

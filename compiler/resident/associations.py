@@ -233,8 +233,8 @@ def expand_associations(
 
     records: list[AssociationRecord] = []
 
-    # The constructs that stay, each by its procedure and its line in the text
-    # as given.
+    # The constructs that stay, each by its routine key and its line in the
+    # text as given.
     kept: set[tuple[str, int]] = set()
 
     # Writing a construct out changes no declaration: the modules are read from
