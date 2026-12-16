@@ -183,8 +183,8 @@ def list_indirect_writes(
     # The arrays whose check reads a scalar that a nest sets.
     stale: set[str] = set()
 
-    # The arrays whose check reads what its answer is not kept by.
-    untracked: set[str] = set()
+    # The arrays whose check reads what it does not key.
+    unkeyed: set[str] = set()
 
     # The arrays whose bounds the checks ask for, by the array checked.
     inquired: dict[str, set[str]] = {}
@@ -350,17 +350,19 @@ def list_indirect_writes(
                 if set_scalars or set_as_written:
                     stale.add(root)
 
-                asked = _find_inquired_arrays(
-                    analysis, routine, (*read, *conditions)
-                )
-                if asked is None or any(
+                evaluated = (*read, *conditions)
+                if not _reads_only_keyed_values(
+                    analysis, routine, evaluated
+                ) or any(
                     _is_declared_by_construct(analysis, routine, name)
-                    for node in (*references, *read, *conditions)
+                    for node in (*references, *evaluated)
                     for name in walk(node, (Name, Intrinsic_Name))
                 ):
-                    untracked.add(root)
-                else:
-                    inquired.setdefault(root, set()).update(asked)
+                    unkeyed.add(root)
+
+                inquired.setdefault(root, set()).update(
+                    _collect_inquired_arrays(analysis, routine, evaluated)
+                )
 
                 loops_text = [
                     write_text_of(statement) for statement in enclosing
@@ -420,8 +422,10 @@ def list_indirect_writes(
         and (
             root in unchecked
             or root in stale
-            or root in untracked
-            or not _keys_bounds(root, requirements, inquired.get(root, ()))
+            or root in unkeyed
+            or not _is_keyed_by_bounds(
+                root, requirements, inquired.get(root, ())
+            )
             or (
                 in_loop
                 and any(
@@ -453,11 +457,13 @@ def refuse_stale_read_checks(
     check reads index values from, and none of them may be what an entry of
     ``writers`` writes (see ``_may_share_storage``).
     """
-    written = [
+    # What the writers write, as storage.
+    written_storage = [
         _read_storage(resource, writer["resources"])
         for writer in writers
         for resource in writer["written_resources"]
     ]
+
     for region in regions:
         requirements = region["injective"]
         with_reads = {
@@ -477,7 +483,7 @@ def refuse_stale_read_checks(
             if not _may_have_another_name(
                 resource, region["resources"]
             ) and not any(
-                _may_share_storage(storage, other) for other in written
+                _may_share_storage(storage, other) for other in written_storage
             ):
                 noticed.add(resource)
 
@@ -793,52 +799,73 @@ def _find_numeric_array(
     return binding
 
 
-def _find_inquired_arrays(
+def _reads_only_keyed_values(
     analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
-) -> set[str] | None:
+) -> bool:
     """
-    Find the arrays whose bounds a check asks for, where all else it reads is
-    integer scalars, constants and index values: elements of numeric arrays and
-    fields of elements.
+    Tell whether a check reads nothing but what its answer is keyed on.
 
-    ``nodes`` are what the check evaluates: its DO statements, the subscripts
-    and the values of forwarded scalars. Returns the resources of the arrays
-    that ``SIZE``, ``LBOUND`` and ``UBOUND`` ask about, and None where
-    ``nodes`` read anything else, which the answer of the check is not kept
-    by: a REAL scalar, a component of a scalar structure, an array named whole,
-    a function that is no intrinsic one.
+    ``nodes`` are what the check evaluates: its DO statements, the subscripts,
+    the values of forwarded scalars and the conditions. They may read integer
+    scalars, constants, index values (elements of numeric arrays and fields of
+    elements) and, through ``SIZE``, ``LBOUND`` and ``UBOUND``, the bounds of
+    arrays. Nothing else is keyed: no REAL scalar, no component of a scalar
+    structure, no array named whole, no function that is no intrinsic one.
 
-    For ``DO i = 1, SIZE(points)`` and ``points(i)%left + k``, with ``k`` an
-    integer, it is ``points``; with ``nint(moved)`` for ``k``, ``moved`` a REAL
-    scalar, it is None.
+    ``points(i)%left + k`` passes with ``k`` an integer scalar, and
+    ``points(i)%left + nint(moved)`` does not, with ``moved`` a REAL scalar.
     """
-    found: set[str] = set()
     for node in nodes:
         others = collect_other_names(node)
-        asked = collect_inquired_arguments(node, _BOUND_INQUIRIES)
+        inquired_names = collect_inquired_arguments(node, _BOUND_INQUIRIES)
 
-        # The names of the arrays whose elements, or fields of elements, the
-        # node reads.
-        indexed = {
+        # The ids of the names of the arrays whose elements, or fields of
+        # elements, the node reads.
+        indexed_names = {
             id(reference.items[0])
             for reference in walk(node, Part_Ref)
             if _find_numeric_array(analysis, routine, reference) is not None
             or _is_field_element(analysis, routine, reference)
         }
+
         for name in walk(node, Name):
-            if id(name) in others or id(name) in indexed:
+            if id(name) in others or id(name) in indexed_names:
                 continue
 
             binding = analysis._find_binding(routine.scope, name)
             if binding is None:
-                return None
+                return False
 
-            if id(name) in asked and binding.rank:
-                found.add(binding.root)
-            elif "parameter" not in binding.attributes and (
+            if id(name) in inquired_names and binding.rank:
+                continue
+
+            if "parameter" not in binding.attributes and (
                 binding.rank or binding.dtype != "integer"
             ):
-                return None
+                return False
+    return True
+
+
+def _collect_inquired_arrays(
+    analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
+) -> set[str]:
+    """
+    Collect the resources of the arrays whose bounds ``nodes`` ask for, through
+    ``SIZE``, ``LBOUND`` and ``UBOUND``.
+
+    For ``DO i = 1, SIZE(points)`` it is ``points``.
+    """
+    found: set[str] = set()
+    for node in nodes:
+        inquired_names = collect_inquired_arguments(node, _BOUND_INQUIRIES)
+        for name in walk(node, Name):
+            binding = (
+                analysis._find_binding(routine.scope, name)
+                if id(name) in inquired_names
+                else None
+            )
+            if binding is not None and binding.rank:
+                found.add(binding.root)
     return found
 
 
@@ -877,14 +904,14 @@ def _is_field_element(
     )
 
 
-def _keys_bounds(
+def _is_keyed_by_bounds(
     root: str, requirements: Iterable[IndexRequirement], arrays: Iterable[str]
 ) -> bool:
     """
-    Tell whether the check of the array ``root`` keeps its answer by the bounds
-    of ``arrays``.
+    Tell whether the answer of the check of the array ``root`` is keyed on the
+    bounds of ``arrays``.
 
-    It keeps it by those of the array, and by those of the arrays whose
+    It is keyed on those of the array, and on those of the arrays whose
     elements, or fields of elements, it reads index values from.
     """
     keyed = {
