@@ -121,7 +121,6 @@ from compiler.resident.procedures import (
     list_names_in,
     read_line_span,
 )
-from compiler.resident.result_functions import ResultFunctions
 
 # The statements by which the body of a construct may give a variable other
 # storage.
@@ -850,16 +849,13 @@ class _Scopes:
         It may by a statement of ``_CALLING_STATEMENTS`` or a reference that
         may call a function (see ``_calls_function``), and where an operator,
         an assignment or a finalization may call one (see
-        ``ResultFunctions.may_redefine``).
+        ``Modules.may_redefine``).
         """
-        routine = self.routine
         return any(
             kind_of(node) in _CALLING_STATEMENTS
             or _calls_function(node, node, self)
             for node in walk(_list_body(construct))
-        ) or ResultFunctions(routine, self.names.modules).may_redefine(
-            (routine.node, *routine.hosts)
-        )
+        ) or self.names.modules.may_redefine(self.routine)
 
     def _find_around(self, name: str, at: Base) -> _Associated | Named | None:
         """

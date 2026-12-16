@@ -113,6 +113,10 @@ ELSEWHERE = frozenset(
 # The statements of ``ELSEWHERE`` that may give a name an array spec.
 _SHAPING = ELSEWHERE - {"Equivalence_Stmt"}
 
+# A generic interface that may give an intrinsic operator, or assignment, a
+# routine of its own.
+_REDEFINING = re.compile(r"(?i)\b(?:operator|assignment)\s*\(")
+
 # The line that opens a module, with the module's name.
 MODULE_LINE = re.compile(r"(?im)^[ \t]*module[ \t]+(\w+)[ \t]*(?:!.*)?$")
 
@@ -333,6 +337,26 @@ def read_access(node: Base) -> Access:
     return Access(public, named)
 
 
+def compute_once[Key, Value](
+    cache: dict[Key, Value],
+    key: Key,
+    *,
+    provisional: Value,
+    compute: Callable[[], Value],
+) -> Value:
+    """
+    Compute the value of ``key`` once, and keep it in ``cache``.
+
+    While ``compute`` runs, ``key`` holds ``provisional``: what a computation
+    that comes back to the same key gets, through a recursive function or a
+    module that uses itself.
+    """
+    if key not in cache:
+        cache[key] = provisional
+        cache[key] = compute()
+    return cache[key]
+
+
 class Unchanged(Exception):
     """Why a statement stays as it is."""
 
@@ -449,6 +473,12 @@ class Modules:
         # The other sources are read only when a name leads out of this one.
         self.own, self.others, self.read, self.access = own, others, {}, {}
 
+        # Whether each routine, by its node, and each module, by its name, the
+        # nature of its USE statement and whether it is accessible, may give an
+        # operator, assignment or finalization a routine.
+        self._redefining: dict[int, bool] = {}
+        self._modules_redefining: dict[tuple[str, str, bool], bool] = {}
+
     @cached_property
     def _opened(self) -> dict[str, list[str]]:
         """
@@ -520,6 +550,85 @@ class Modules:
             return False
 
         return self.access[module].shows(name)
+
+    def may_redefine(self, routine: Procedure) -> bool:
+        """
+        Tell whether a routine that no name shows may be called in ``routine``.
+
+        An intrinsic operator or an assignment may call one where a generic
+        interface for it is accessible: defined in the routine or a host, or
+        brought by their USE statements.
+        A derived type binds such an interface wherever its objects are, so a
+        binding in any module used on the way counts too, and so does a module
+        that the sources do not hold.
+        A FINAL binding counts as well: an assignment calls its routine on the
+        object it replaces, and a return on each local object.
+        """
+        key = id(routine.node)
+        if key not in self._redefining:
+            self._redefining[key] = any(
+                self._redefines(node, accessible=True)
+                for node in (routine.node, *routine.hosts)
+            )
+        return self._redefining[key]
+
+    def _redefines(self, node: Base, accessible: bool) -> bool:
+        """
+        Tell whether a scope gives an operator, assignment or finalization a
+        routine: by a binding of a derived type it defines, by a generic
+        interface for an operator or assignment, or through a module it uses.
+
+        Where the scope is not ``accessible`` from the one asked about, only the
+        bindings of derived types count.
+        """
+        specification = find_part(node, "Specification_Part")
+        for item in walk(specification) if specification is not None else ():
+            kind = kind_of(item)
+            if kind == "Use_Stmt":
+                statement = read_use_statement(item)
+                only = statement.only
+                if (accessible and only and _REDEFINING.search(str(item))) or (
+                    self._module_redefines(
+                        statement.module,
+                        statement.nature,
+                        accessible and not only,
+                    )
+                ):
+                    return True
+            elif kind == "Final_Binding" or (
+                (
+                    kind == "Generic_Binding"
+                    or (kind == "Interface_Stmt" and accessible)
+                )
+                and _REDEFINING.search(str(item))
+            ):
+                return True
+        return False
+
+    def _module_redefines(
+        self, module: str, nature: str, accessible: bool
+    ) -> bool:
+        """
+        Tell whether a module gives an operator, assignment or finalization a
+        routine.
+
+        ``nature`` is that of the USE statement (see ``Import``).
+        """
+
+        def read_redefines() -> bool:
+            node = None if nature == "intrinsic" else self.find_module(module)
+            if node is None:
+                return not is_intrinsic_module(module, nature)
+
+            return self._redefines(node, accessible)
+
+        # A module that uses itself, on the way, is taken to.
+        return compute_once(
+            self._modules_redefining,
+            (module, nature, accessible),
+            provisional=True,
+            compute=read_redefines,
+        )
 
     def holds(self, imports: Iterable[Import], name: str) -> bool:
         """
