@@ -371,7 +371,7 @@ def list_indirect_writes(
                     "array": item["name"],
                     "loops": loops_text,
                     "indices": [
-                        _substitute_forwarded(write_text_of(part), forwarded)
+                        _substitute_forwarded(part, forwarded)
                         for part in subscripts
                     ],
                     "index_resources": sorted({*indexed, *tuple_reach.fields}),
@@ -1156,16 +1156,33 @@ def _is_after(assignment: Base, reference: Base) -> bool:
     )
 
 
-def _substitute_forwarded(text: str, forwarded: Mapping[str, Base]) -> str:
+def _substitute_forwarded(part: Base, forwarded: Mapping[str, Base]) -> str:
     """
     Write a subscript with each forwarded scalar as the value it was set to.
 
-    Where ``k = idx(i)`` is forwarded, ``k`` becomes ``(idx(i))``.
+    Where ``k = idx(i)`` is forwarded, ``k + points(i) % k`` becomes
+    ``(idx(i)) + points(i) % k``: a component or a keyword of the scalar's name
+    is not the scalar.
     """
-    for name, statement in forwarded.items():
-        text = re.sub(
-            rf"(?i)(?<![\w%]){re.escape(name)}(?!\w)",
-            f"({write_text_of(statement.items[2])})",
-            text,
-        )
-    return text
+    # Whether each name with the spelling of a forwarded scalar is the scalar,
+    # in the order of the text.
+    others = collect_other_names(part)
+    spelled: dict[str, list[bool]] = {name: [] for name in forwarded}
+    for name in walk(part, Name):
+        if str(name).lower() in spelled:
+            spelled[str(name).lower()].append(id(name) not in others)
+
+    def write_value(match: re.Match[str]) -> str:
+        """Write the value of the scalar that the match names, if it is one."""
+        name = match.group().lower()
+        if name in spelled and spelled[name].pop(0):
+            return f"({write_text_of(forwarded[name].items[2])})"
+        return match.group()
+
+    # A character literal is matched whole, so that no name is found in it.
+    names = "|".join(map(re.escape, forwarded))
+    return re.sub(
+        rf"""(?i)'[^']*'|"[^"]*"|(?<!\w)(?:{names})(?!\w)""",
+        write_value,
+        write_text_of(part),
+    )

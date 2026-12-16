@@ -432,6 +432,59 @@ def test_a_nest_that_changes_what_its_check_reads_stays_on_the_host(
     assert "possible loop-carried conflict" in rejected["reason"]
 
 
+# Each point sets a scalar that has the name of a field, and names a cell by
+# it.
+NAMESAKE = """module walls
+implicit none
+type point
+  integer :: xi, left
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:), w(:)
+contains
+subroutine fill()
+  integer :: i, left, xi
+  do i = 1, size(points)
+{body}  end do
+end subroutine
+end module
+"""
+
+# The statements of the point, and a tuple of their check that names the field.
+NAMESAKES = {
+    "in a read": (
+        """\
+    left = points(i)%left
+    v(points(i)%xi) = v(left) + v(points(i)%left + 1)
+""",
+        ("v", ["points(i) % left + 1"]),
+    ),
+    "in a write": (
+        """\
+    xi = points(i)%xi
+    w(xi) = 1.0d0
+    v(points(i)%xi) = 2.0d0
+""",
+        ("v", ["points(i) % xi"]),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("body", "named"), NAMESAKES.values(), ids=list(NAMESAKES)
+)
+def test_a_field_of_the_name_of_a_forwarded_scalar_stays_in_the_check(
+    tmp_path, body, named
+):
+    # The scalar stands for its value in the check, and the field for itself.
+    prepare_source(tmp_path, NAMESAKE.format(body=body), "walls::fill")
+    (entry,) = read_entries(tmp_path)
+    assert named in [
+        (requirement["array"], requirement["indices"])
+        for requirement in entry["region"]["injective"]
+    ]
+
+
 # Each point reads 3 cells on from its left, through a private array that it
 # sets.
 PRIVATE_INDEX = """module walls
