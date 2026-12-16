@@ -3,7 +3,8 @@
 How the Python code of the compiler, under `compiler/`, is written. These rules are for a reviewer and for whoever
 writes the code.
 
-Write for a reader who knows Python but is new to this compiler and has limited Fortran knowledge.
+Write for a reader who knows Python, is new to this compiler, and has `GLOSSARY.md` at hand: a glossary term takes the
+place of an explanation.
 
 ## Formatting and lint
 
