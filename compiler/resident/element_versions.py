@@ -368,19 +368,14 @@ def _list_handing(
                 call, callee, read_names(scope), read_names(callee)
             )
         except Unchanged as error:
-            records.append(
-                {
-                    **_make_record(scope, callee, first, []),
-                    "reason": str(error),
-                }
-            )
+            records.append(_make_record(scope, callee, first, [], str(error)))
             continue
         if not handed:
             continue
 
         # The name of the routine must mean it where the call stands, and each
         # other name of the call what it means to the routine that holds it.
-        around = (
+        reason = (
             _find_reason_in_caller(
                 scope, written.lower(), callee, read_names(scope).modules
             )
@@ -393,13 +388,8 @@ def _list_handing(
                 sorted({str(name).lower() for name in walk(call, Name)}),
             )
         )
-        if around is not None:
-            records.append(
-                {
-                    **_make_record(scope, callee, first, handed),
-                    "reason": around,
-                }
-            )
+        if reason is not None:
+            records.append(_make_record(scope, callee, first, handed, reason))
             continue
 
         calls = found.setdefault(
@@ -410,10 +400,13 @@ def _list_handing(
         )
         if before.handed != handed:
             records.append(
-                {
-                    **_make_record(scope, callee, first, handed),
-                    "reason": "one statement hands it different elements",
-                }
+                _make_record(
+                    scope,
+                    callee,
+                    first,
+                    handed,
+                    "one statement hands it different elements",
+                )
             )
             calls[written.lower()] = _Handing(written, callee, [], 0)
         elif not _is_inside_call_of(call, written, statement):
@@ -684,17 +677,22 @@ def _make_record(
     callee: Procedure,
     line: int,
     handed: Iterable[HandedElement],
+    reason: str | None = None,
 ) -> ElementVersionRecord:
     """
-    Make the record of the calls of ``callee`` on a line of ``caller``, before
-    it gets its ``version`` or its ``reason``.
+    Make the record of the calls of ``callee`` on a line of ``caller``.
+
+    It has the ``reason`` that the calls stay, where one is given.
     """
-    return {
+    record: ElementVersionRecord = {
         "caller": caller.qualified,
         "callee": callee.qualified,
         "line": line,
         "handed": {item.dummy: item.given for item in handed},
     }
+    if reason is not None:
+        record["reason"] = reason
+    return record
 
 
 def _version_handing(
