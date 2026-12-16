@@ -1697,7 +1697,7 @@ class _Lowerer:
             if host is None:
                 raise CompilationError(
                     "internal helper requires its lexical host activation",
-                    routine.location,
+                    replace(routine.location, call_stack=inlined_through_chain),
                 )
 
             bindings = {**host.bindings, **bindings}
