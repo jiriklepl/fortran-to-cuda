@@ -900,11 +900,12 @@ class _Scopes:
         Tell whether a BLOCK construct gives ``name`` a meaning of its own: it
         names it itself or brings it by a USE statement.
 
-        A module that no source holds may bring any name, an intrinsic one too.
+        A module that no source holds may bring any name, an intrinsic one too
+        (see ``uses.is_intrinsic_module``).
         """
         modules = self.names.modules
         return self.names.find_named_in(block, name) is not None or any(
-            modules.find_module(brought.module) is None
+            modules.read_used(brought) is None
             for brought in list_brought_from(read_imports(block), name)
         )
 

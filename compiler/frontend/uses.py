@@ -18,6 +18,24 @@ INTRINSIC_MODULES = frozenset(
     {"iso_fortran_env", "iso_c_binding", *IEEE_MODULES, "ieee_features"}
 )
 
+
+def is_intrinsic_module(module: str, nature: str) -> bool:
+    """
+    Tell whether a USE statement of ``module`` that no module of the sources
+    answers means an intrinsic module.
+
+    It does where it says INTRINSIC, and where it names one of
+    ``INTRINSIC_MODULES`` and does not say NON_INTRINSIC; ``nature`` is that of
+    ``UseStatement``.
+    An intrinsic module may bring any name: those that the standard fixes, and
+    the compiler's own.
+    None of them is a variable, and its functions and operators are pure.
+    """
+    return nature == "intrinsic" or (
+        nature == "" and module in INTRINSIC_MODULES
+    )
+
+
 # The public names of the intrinsic IEEE modules (Fortran 2018, 17.10 and
 # 17.11), which a USE of a module brings.
 IEEE_NAMES = frozenset(

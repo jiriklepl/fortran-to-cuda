@@ -34,7 +34,7 @@ from compiler.frontend.syntax import (
     read_reference_name,
     require_part,
 )
-from compiler.frontend.uses import INTRINSIC_MODULES
+from compiler.frontend.uses import is_intrinsic_module, read_use_statement
 from compiler.resident.editing import find_top_level_parts
 from compiler.resident.procedures import (
     Declaration,
@@ -203,16 +203,19 @@ class Entity(NamedTuple):
 class Import(NamedTuple):
     """
     A USE statement: its module, whether it has ONLY, the names it brings, each
-    with its name there, and whether it has INTRINSIC.
+    with its name there, and the module's nature.
 
     For ``use fields, only: u => velocity, p``: ``fields``, True,
-    ``{"u": "velocity", "p": "p"}`` and False.
+    ``{"u": "velocity", "p": "p"}`` and ``""``.
     """
 
     module: str
     only: bool
     names: dict[str, str]
-    intrinsic: bool
+
+    # ``intrinsic`` or ``non_intrinsic`` where the statement says which module
+    # it means, else empty (see ``uses.is_intrinsic_module``).
+    nature: str
 
 
 class DerivedType(NamedTuple):
@@ -423,26 +426,16 @@ def read_imports(node: Base) -> list[Import]:
         if kind_of(statement) != "Use_Stmt":
             continue
 
-        nature, _colons, module, only, listed = statement.items
-        names: dict[str, str] = {}
-        for item in listed.items if listed is not None else ():
-            # Operators and assignments are no names of variables.
-            local, there = (
-                (str(item.items[1]), str(item.items[2]))
-                if kind_of(item) == "Rename"
-                else (str(item), str(item))
-            )
-            if re.fullmatch(r"\w+", local) and re.fullmatch(r"\w+", there):
-                names[local.lower()] = there.lower()
+        use = read_use_statement(statement)
 
-        found.append(
-            Import(
-                str(module).lower(),
-                "ONLY" in str(only or "").upper(),
-                names,
-                str(nature or "").upper() == "INTRINSIC",
-            )
-        )
+        # Operators and assignments are no names of variables.
+        names = {
+            item.local: item.remote
+            for item in use.items
+            if re.fullmatch(r"\w+", item.local)
+            and re.fullmatch(r"\w+", item.remote)
+        }
+        found.append(Import(use.module, use.only, names, use.nature))
     return found
 
 
@@ -512,6 +505,19 @@ class Modules:
                 self.access[module] = read_access(node)
         return self.read[module]
 
+    def read_used(self, brought: Brought) -> _Scope | None:
+        """
+        Read the module of the sources that a USE statement brings a name from
+        (see ``read_module``).
+
+        Returns None where the statement says INTRINSIC, and where no source
+        holds the module.
+        """
+        if brought.nature == "intrinsic":
+            return None
+
+        return self.read_module(brought.module)
+
     def shows(self, module: str, name: str) -> bool:
         """
         Tell whether ``module``, one that the sources hold, lets the scopes that
@@ -542,7 +548,7 @@ class Modules:
         """
         for brought in list_brought_from(imports, name):
             module, original_name = brought.module, brought.original_name
-            offer = self.read_module(module)
+            offer = self.read_used(brought)
             if (
                 offer is None
                 or module in seen
@@ -643,8 +649,12 @@ class Modules:
         are those of ``find_offered``.
         """
         for brought in list_brought_from(imports, name):
-            found = self.find_offered(
-                brought.module, brought.original_name, table, seen
+            found = (
+                None
+                if self.read_used(brought) is None
+                else self.find_offered(
+                    brought.module, brought.original_name, table, seen
+                )
             )
             if found is not None:
                 return found
@@ -792,6 +802,9 @@ class Brought(NamedTuple):
     # Whether the statement lists the name: in its ONLY list, or renamed.
     listed: bool
 
+    # The nature that the statement gives the module (see ``Import``).
+    nature: str
+
 
 def list_brought_from(
     imports: Iterable[Import], name: str
@@ -800,8 +813,8 @@ def list_brought_from(
     List the modules that USE statements may bring a name from.
 
     After ``use grid`` and ``use fields, only: u => velocity``, the name ``u``
-    may come from ``Brought("grid", "u", listed=False)`` and
-    ``Brought("fields", "velocity", listed=True)``.
+    may come from ``Brought("grid", "u", listed=False, nature="")`` and
+    ``Brought("fields", "velocity", listed=True, nature="")``.
     A statement without ONLY brings no name of its module that a statement of
     the same module renames (Fortran 2018, 14.2.2): after
     ``use grid, only: h => dx`` and ``use grid``, ``dx`` comes from no module.
@@ -814,10 +827,11 @@ def list_brought_from(
         if local != there
     }
     for statement in imports:
+        module, nature = statement.module, statement.nature
         if name in statement.names:
-            yield Brought(statement.module, statement.names[name], listed=True)
-        elif not statement.only and (statement.module, name) not in renamed:
-            yield Brought(statement.module, name, listed=False)
+            yield Brought(module, statement.names[name], True, nature)
+        elif not statement.only and (module, name) not in renamed:
+            yield Brought(module, name, False, nature)
 
 
 def read_path(reference: Base) -> list[str] | None:
@@ -1027,9 +1041,9 @@ class Names:
         Unlike ``locate``, a USE statement of a module that no source holds
         decides for every name it may bring, so a function of that module
         hides an array of an outer scope.
-        An intrinsic module is the exception: the standard fixes its names,
-        its arrays are constants and its functions pure, so a name that it may
-        bring is looked for further out.
+        An intrinsic module is the exception: what it may bring is no variable
+        and calls nothing impure (see ``uses.is_intrinsic_module``), so a name
+        that it may bring is looked for further out.
         Returns None where no scope names the name.
         """
         for scope in self.scopes:
@@ -1073,7 +1087,7 @@ class Names:
 
         for brought in list_brought_from(scope.imports, name):
             used, there = brought.module, brought.original_name
-            offer = self.modules.read_module(used)
+            offer = self.modules.read_used(brought)
 
             # A module that includes a file may bring any name, as one that no
             # source holds.
@@ -1085,7 +1099,10 @@ class Names:
 
             if (
                 brought.listed
-                or (offer is None and used not in INTRINSIC_MODULES)
+                or (
+                    offer is None
+                    and not is_intrinsic_module(used, brought.nature)
+                )
                 or (offer is not None and offer.includes)
             ):
                 return Named(None, is_array=False)

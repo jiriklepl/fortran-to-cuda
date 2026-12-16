@@ -2692,7 +2692,11 @@ class _Elsewhere[Source: Hashable]:
 
             for brought in list_brought_from(imports, name):
                 module, original_name = brought.module, brought.original_name
-                source = self.modules.get(module)
+                source = (
+                    None
+                    if brought.nature == "intrinsic"
+                    else self.modules.get(module)
+                )
                 procedure = (
                     self._find_procedure(source, f"{module}::{original_name}")
                     if source is not None

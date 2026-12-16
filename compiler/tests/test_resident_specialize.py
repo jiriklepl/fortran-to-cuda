@@ -183,8 +183,8 @@ def test_a_constant_of_another_module_does_not_decide_a_branch(modules):
         # module that passes its names on.
         "use outside",
         "use passing",
-        # So may an intrinsic module: the compiler may find another module of
-        # its name outside the sources.
+        # So may an intrinsic module: the standard's names, and the
+        # compiler's own.
         "use iso_fortran_env",
         "use ieee_exceptions",
         # An included file may declare any name, and in a module make any name

@@ -265,9 +265,20 @@ class IntegerConstants:
 
         brought: _Values = {}
         unknown = False
-        for module, only, names, intrinsic in imports:
-            # No source holds an intrinsic module.
-            offered = _UNKNOWN if intrinsic else self._find_offered(module)
+        for statement in imports:
+            module, only, names = (
+                statement.module,
+                statement.only,
+                statement.names,
+            )
+
+            # An intrinsic module may bring any name (see
+            # ``uses.is_intrinsic_module``).
+            offered = (
+                _UNKNOWN
+                if statement.nature == "intrinsic"
+                else self._find_offered(module)
+            )
             given = (
                 {}
                 if only

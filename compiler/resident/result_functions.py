@@ -27,7 +27,8 @@ A function written elsewhere cannot see them where they are the routine's own
 dummy arguments or locals and no call is handed the arrays.
 
 A name means what Fortran's host and use association make it.
-A module that the sources do not hold may bring any name.
+A module that the sources do not hold may bring any name, but an intrinsic one
+none of the project's (see ``uses.is_intrinsic_module``).
 Where an operator, an assignment or a return may call a routine that no name
 shows, nothing is taken for a result (see ``ResultFunctions.may_redefine``).
 """
@@ -47,9 +48,10 @@ from compiler.frontend.syntax import (
     read_reference_name,
     read_result_name,
 )
-from compiler.frontend.uses import INTRINSIC_MODULES, read_use_statement
+from compiler.frontend.uses import is_intrinsic_module, read_use_statement
 from compiler.resident.names import (
     DEFINED_OPERATIONS,
+    Brought,
     Import,
     Modules,
     Names,
@@ -145,9 +147,9 @@ class ResultFunctions:
         self.names = Names(scope, modules)
         self._checked: dict[tuple[int, frozenset[str]], bool] = {}
         self._found: dict[tuple[int, str], _Held | None] = {}
-        self._offered: dict[tuple[str, str], _Held | None] = {}
+        self._offered: dict[tuple[str, str, str], _Held | None] = {}
         self._redefining: dict[int, bool] = {}
-        self._modules_redefining: dict[tuple[str, bool], bool] = {}
+        self._modules_redefining: dict[tuple[str, str, bool], bool] = {}
 
     def calls_only_results(
         self,
@@ -384,7 +386,7 @@ class ResultFunctions:
         """
         found: dict[int, _Function] = {}
         for brought in list_brought_from(imports, name):
-            held = self._find_offered(brought.module, brought.original_name)
+            held = self._find_offered(brought)
             if held is None and not brought.listed:
                 continue
             if held is None or held.function is None:
@@ -397,22 +399,30 @@ class ResultFunctions:
 
         return _Held(next(iter(found.values())) if len(found) == 1 else None)
 
-    def _find_offered(self, module: str, name: str) -> _Held | None:
+    def _find_offered(self, brought: Brought) -> _Held | None:
         """
-        Find what ``module`` offers under ``name``: what it holds under the name
-        where it lets the scopes that use it see it.
+        Find what a module offers under the name that a USE statement brings:
+        what it holds under the name where it lets the scopes that use it see
+        it.
 
         An intrinsic module offers none of the project's names, and one that the
         sources do not hold may offer any.
         Returns None where the module offers nothing under the name.
         """
-        if module in INTRINSIC_MODULES:
-            return None
+        module, name = brought.module, brought.original_name
 
         def read_offer() -> _Held | None:
-            node = self.modules.find_module(module)
+            node = (
+                None
+                if brought.nature == "intrinsic"
+                else self.modules.find_module(module)
+            )
             if node is None:
-                return _Held(None)
+                return (
+                    None
+                    if is_intrinsic_module(module, brought.nature)
+                    else _Held(None)
+                )
             if not self.modules.shows(module, name):
                 return None
 
@@ -423,7 +433,7 @@ class ResultFunctions:
         # A module that uses itself, on the way, offers what cannot be told.
         return _compute_once(
             self._offered,
-            (module, name),
+            (module, brought.nature, name),
             provisional=_Held(None),
             compute=read_offer,
         )
@@ -466,7 +476,9 @@ class ResultFunctions:
                 only = statement.only
                 if (accessible and only and _REDEFINING.search(str(item))) or (
                     self._module_redefines(
-                        statement.module, accessible and not only
+                        statement.module,
+                        statement.nature,
+                        accessible and not only,
                     )
                 ):
                     return True
@@ -480,22 +492,31 @@ class ResultFunctions:
                 return True
         return False
 
-    def _module_redefines(self, module: str, accessible: bool) -> bool:
+    def _module_redefines(
+        self, module: str, nature: str, accessible: bool
+    ) -> bool:
         """
         Tell whether a module gives an operator, assignment or finalization a
         routine.
+
+        ``nature`` is that of the USE statement (see ``Import``).
         """
-        if module in INTRINSIC_MODULES:
-            return False
 
         def read_redefines() -> bool:
-            node = self.modules.find_module(module)
-            return node is None or self._redefines(node, accessible)
+            node = (
+                None
+                if nature == "intrinsic"
+                else self.modules.find_module(module)
+            )
+            if node is None:
+                return not is_intrinsic_module(module, nature)
+
+            return self._redefines(node, accessible)
 
         # A module that uses itself, on the way, is taken to.
         return _compute_once(
             self._modules_redefining,
-            (module, accessible),
+            (module, nature, accessible),
             provisional=True,
             compute=read_redefines,
         )

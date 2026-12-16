@@ -1552,8 +1552,8 @@ def test_a_selector_stays_where_a_module_outside_the_sources_may_hide_its_names(
     ]
 
 
-# The standard fixes the names of an intrinsic module, and none of them is a
-# function that a selector could call by mistake.
+# What an intrinsic module may bring is no variable, and its functions are
+# pure: a selector that calls one gives the same value at each use.
 @pytest.mark.parametrize(
     "module", ["iso_fortran_env", "iso_c_binding", "ieee_arithmetic"]
 )
@@ -1564,6 +1564,49 @@ def test_a_use_of_an_intrinsic_module_hides_no_array(module):
     )
     assert "        a(i) = v(i) + v(i)\n" in written
     assert [record["names"] for record in records] == [["p"]]
+
+
+# A USE statement that says INTRINSIC means no module of the sources: ``v`` is
+# the function of ``m``. One that says NON_INTRINSIC means no intrinsic module:
+# the module outside the sources may bring a function ``v``.
+@pytest.mark.parametrize(
+    ("module_line", "routine_line"),
+    [
+        ("use functions", "use, intrinsic :: iso_fortran_env"),
+        ("use arrays", "use, non_intrinsic :: iso_c_binding"),
+    ],
+)
+def test_a_use_statement_means_the_module_of_its_nature(
+    module_line, routine_line
+):
+    environment = """module iso_fortran_env
+  implicit none
+  integer :: v(2) = [10, 20]
+end module
+"""
+    text = f"""module m
+  {module_line}
+  implicit none
+contains
+  subroutine step(a)
+    {routine_line}
+    integer, intent(inout) :: a(2)
+    integer :: i
+    do i = 1, 2
+      associate (p => v(i))
+        a(i) = p + p
+      end associate
+    end do
+  end subroutine
+end module
+"""
+    written, records = expand_associations(
+        text, ["m::step"], [ARRAY_V, FUNCTION_V, environment]
+    )
+    assert written == text
+    assert [record["reason"] for record in records] == [
+        "the selector of p may call a function: v(i)"
+    ]
 
 
 BOUND_X = """module bound
