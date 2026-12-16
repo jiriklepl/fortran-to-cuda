@@ -32,6 +32,12 @@ A copy of a **Routine**, put inside an **Entry** made from a **Selected routine*
 The original stays unchanged, because the **Selected routine** still calls it.
 _Avoid_: helper copy, copied helper, helper clone
 
+**Pruned copy**:
+A copy of a **Routine** without some of its optional **Dummy arguments**, called in place of the original by calls that
+leave those arguments out.
+The compiler writes it next to the original when a **Selected routine** reaches such a call.
+_Avoid_: version, routine version, helper version
+
 **Routine key**:
 What identifies a **Routine**: the name of its module and its own name, both in lower case, such as `flow` and `outer`.
 A routine written inside another one has the outer routine's name in front, such as `outer::scale`. This keeps it
