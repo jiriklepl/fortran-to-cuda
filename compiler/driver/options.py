@@ -27,7 +27,8 @@ class IndependentLoop(NamedTuple):
 
 @dataclass(frozen=True)
 class CompilerOptions:
-    # 0 plans the regions that 1 plans before fusion, and fuses none.
+    # 0 turns fusion and scalar motion off, and still applies distribution or
+    # interchange to a nest where that lets more of it run in parallel.
     # 1 enables checked scalar motion, fusion and addressing.
     opt_level: int = 1
 

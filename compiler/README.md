@@ -53,8 +53,8 @@ independent; inconclusive candidates keep their original passes. A rectangular
 perfect prefix maps to parallel iterations; its remaining ordered body can contain
 assignments, conditionals, and sequential inner loops.
 `--opt-level 0` turns fusion and scalar motion off, and uses source indexing and the source schedule unless `--indexing` or `--schedule` overrides them.
-Automatic axis ordering favors Fortran locality.
 Level 0 still applies distribution or interchange to a nest where that lets more of it run in parallel, and `--verbose` reports each.
+Automatic axis ordering favors Fortran locality.
 Parallelization is strict: a region whose independence is unproved is an
 error.
 
