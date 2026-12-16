@@ -177,8 +177,7 @@ class _Module(NamedTuple):
     imports: list[Import]
     access: Access
 
-    # Whether its specification part includes a file, which may declare any name
-    # and make any name public or private.
+    # Whether it includes a file (see ``names.includes_file``).
     includes: bool
 
 

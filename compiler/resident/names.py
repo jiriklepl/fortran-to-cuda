@@ -270,8 +270,8 @@ class _Scope(NamedTuple):
     # result, which need no type declaration.
     header_names: frozenset[str]
 
-    # Whether its specification part includes a file, which may declare any
-    # name and, in a module, make any name public or private.
+    # Whether it includes a file, which may give any name (see
+    # ``includes_file``).
     includes: bool
 
 
@@ -371,10 +371,21 @@ def list_subscripts(reference: Base) -> list[Base]:
 
 
 def includes_file(node: Base) -> bool:
-    """Tell whether the specification part of a scope has an INCLUDE line."""
+    """
+    Tell whether a scope has an INCLUDE line of its own.
+
+    In its specification part, the file may declare any name and, in a module,
+    make any name public or private.
+    After its CONTAINS, the file may write a routine of any name.
+    """
+    written = (
+        item
+        for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part")
+        for item in list_children(find_part(node, part))
+    )
     return any(
         kind_of(item) == "Include_Stmt"
-        for item in walk(find_part(node, "Specification_Part"))
+        for item in (*walk(find_part(node, "Specification_Part")), *written)
     )
 
 

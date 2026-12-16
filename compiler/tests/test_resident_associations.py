@@ -1483,10 +1483,20 @@ end module
 """
 
 
+INCLUDING_ROUTINES = """module including_routines
+  implicit none
+contains
+  include 'functions.inc'
+end module
+"""
+
+
 # An included file may declare any name, ``v`` a function too: in the routine,
 # or in a module that the routine uses.
+# After the CONTAINS of such a module, it may write a function ``v``.
 @pytest.mark.parametrize(
-    "statement", ["include 'functions.inc'", "use including"]
+    "statement",
+    ["include 'functions.inc'", "use including", "use including_routines"],
 )
 def test_a_selector_stays_where_an_included_file_may_name_its_names(statement):
     text = f"""module m
@@ -1506,8 +1516,34 @@ contains
 end module
 """
     written, records = expand_associations(
-        text, ["m::step"], [ARRAY_V, INCLUDING]
+        text, ["m::step"], [ARRAY_V, INCLUDING, INCLUDING_ROUTINES]
     )
+    assert written == text
+    assert [record["reason"] for record in records] == [
+        "the selector of p may call a function: v(i)"
+    ]
+
+
+def test_a_selector_stays_where_a_file_included_after_contains_may_write_it():
+    # The included file may write an internal function ``v``.
+    text = """module m
+  use arrays
+  implicit none
+contains
+  subroutine step(a)
+    integer, intent(inout) :: a(2)
+    integer :: i
+    do i = 1, 2
+      associate (p => v(i))
+        a(i) = p + p
+      end associate
+    end do
+  contains
+    include 'functions.inc'
+  end subroutine
+end module
+"""
+    written, records = expand_associations(text, ["m::step"], [ARRAY_V])
     assert written == text
     assert [record["reason"] for record in records] == [
         "the selector of p may call a function: v(i)"
