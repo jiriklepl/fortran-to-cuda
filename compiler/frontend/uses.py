@@ -22,18 +22,16 @@ INTRINSIC_MODULES = frozenset(
 def is_intrinsic_module(module: str, nature: str) -> bool:
     """
     Tell whether a USE statement of ``module`` that no module of the sources
-    answers means an intrinsic module.
+    answers means an intrinsic module that the standard defines.
 
-    It does where it says INTRINSIC, and where it names one of
-    ``INTRINSIC_MODULES`` and does not say NON_INTRINSIC; ``nature`` is that of
-    ``UseStatement``.
-    An intrinsic module may bring any name: those that the standard fixes, and
-    the compiler's own.
+    It does where it names one of ``INTRINSIC_MODULES`` and does not say
+    NON_INTRINSIC; ``nature`` is that of ``UseStatement``.
+    Such a module may bring any name: those that the standard fixes, and the
+    compiler's own.
     None of them is a variable, and its functions and operators are pure.
+    Another intrinsic module, such as ``omp_lib``, promises neither.
     """
-    return nature == "intrinsic" or (
-        nature == "" and module in INTRINSIC_MODULES
-    )
+    return module in INTRINSIC_MODULES and nature != "non_intrinsic"
 
 
 # The public names of the intrinsic IEEE modules (Fortran 2018, 17.10 and

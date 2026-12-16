@@ -1597,13 +1597,17 @@ def test_a_use_of_an_intrinsic_module_hides_no_array(module):
 
 
 # A USE statement that says INTRINSIC means no module of the sources: ``v`` is
-# the function of ``m``. One that says NON_INTRINSIC means no intrinsic module:
-# the module outside the sources may bring a function ``v``.
+# the function of ``functions``, which ``m`` uses.
+# One that says NON_INTRINSIC means no intrinsic module: the module outside the
+# sources may bring a function ``v``.
+# So may an intrinsic module that the standard does not define, such as
+# ``omp_lib``, whose functions need not be pure.
 @pytest.mark.parametrize(
     ("module_line", "routine_line"),
     [
         ("use functions", "use, intrinsic :: iso_fortran_env"),
         ("use arrays", "use, non_intrinsic :: iso_c_binding"),
+        ("use arrays", "use, intrinsic :: omp_lib"),
     ],
 )
 def test_a_use_statement_means_the_module_of_its_nature(
