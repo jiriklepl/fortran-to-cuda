@@ -1507,9 +1507,10 @@ class Names:
         Find the declaration of a variable of the procedure's own that lives
         for one call.
 
-        Returns None for any other name.
+        Returns None for any other name, and for one that a statement besides
+        its type declaration shapes or stores (see ``_Scope``).
         """
-        found = self.own.get(name)
+        found = self.scopes[0].variables.get(name)
         lasting = (
             found is None
             or name in self.dummies

@@ -354,3 +354,34 @@ def test_a_dimension_statement_or_save_makes_a_variable_more_than_its_type():
     # A saved k lives beyond one call.
     assert not names.is_private("k")
     assert not names.is_own_scalar("k")
+
+
+STORED = """module host
+implicit none
+contains
+subroutine s(n)
+integer, intent(in) :: n
+real(8) :: t, c, e, u
+target :: t(n)
+common /work/ c(4)
+allocatable :: e(:)
+allocate(e(n))
+t = 0
+c = 0
+e = 0
+u = 0
+end subroutine
+end module
+"""
+
+
+def test_a_variable_that_a_statement_stores_is_none_of_one_call():
+    names = _read_names(STORED, "host::s", [])
+
+    # A pointer may reach t, another routine names the storage of c, and e may
+    # outlive the call: the type declaration shows none of it.
+    for name in ("t", "c", "e"):
+        assert not names.is_private(name)
+        assert not names.is_own_scalar(name)
+
+    assert names.is_own_scalar("u")
