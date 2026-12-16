@@ -1005,9 +1005,11 @@ def list_brought_from(
     for statement in imports:
         module, nature = statement.module, statement.nature
         if name in statement.names:
-            yield Brought(module, statement.names[name], True, nature)
+            yield Brought(
+                module, statement.names[name], listed=True, nature=nature
+            )
         elif not statement.only and (module, name) not in renamed:
-            yield Brought(module, name, False, nature)
+            yield Brought(module, name, listed=False, nature=nature)
 
 
 def list_path_parts(reference: Base) -> Sequence[Base]:

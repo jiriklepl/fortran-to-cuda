@@ -144,7 +144,10 @@ class ResultFunctions:
         self.names = Names(scope, modules)
         self._checked: dict[tuple[int, frozenset[str]], bool] = {}
         self._found: dict[tuple[int, str], _Held | None] = {}
-        self._offered: dict[tuple[str, str, str], _Held | None] = {}
+
+        # What each USE statement brings, by its module, the nature that it
+        # gives the module, and the name there (see ``_find_held_brought``).
+        self._brought: dict[tuple[str, str, str], _Held | None] = {}
 
     def calls_only_results(
         self,
@@ -377,7 +380,7 @@ class ResultFunctions:
         """
         found: dict[int, _Function] = {}
         for brought in list_brought_from(imports, name):
-            held = self._find_offered(brought)
+            held = self._find_held_brought(brought)
             if held is None and not brought.listed:
                 continue
             if held is None or held.function is None:
@@ -390,12 +393,11 @@ class ResultFunctions:
 
         return _Held(next(iter(found.values())) if len(found) == 1 else None)
 
-    def _find_offered(self, brought: Brought) -> _Held | None:
+    def _find_held_brought(self, brought: Brought) -> _Held | None:
         """
-        Find what a module offers under the name that a USE statement brings:
-        what it holds under the name where it lets the scopes that use it see
-        it.
+        Find what a module holds under the name that a USE statement brings.
 
+        The module must let the scopes that use it see the name.
         An intrinsic module offers none of the project's names, and one that the
         sources do not hold may offer any.
         Returns None where the module offers nothing under the name.
@@ -419,7 +421,7 @@ class ResultFunctions:
 
         # A module that uses itself, on the way, offers what cannot be told.
         return compute_once(
-            self._offered,
+            self._brought,
             (module, brought.nature, name),
             provisional=_Held(None),
             compute=read_offer,

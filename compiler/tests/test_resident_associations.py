@@ -992,19 +992,25 @@ def test_an_element_through_a_pointer_is_written_out_where_no_call_runs(
 
 
 def test_the_parent_component_of_an_object_is_no_pointer():
-    # ``h%holder`` is the part of ``h`` that ``holder`` declares, which no call
+    # ``e%holder`` is the part of ``e`` that ``holder`` declares, which no call
     # points elsewhere.
-    text = (
-        POINTERS_HEAD.replace("use pointers", "use pointers\n  use extended")
-        + """    do i = 1, 2
+    text = """module m
+  use pointers
+  use extended
+  implicit none
+contains
+  subroutine step(a)
+    integer, intent(inout) :: a(2)
+    integer :: i
+    do i = 1, 2
       associate (p => e%holder)
         call repoint()
         a(i) = size(p%q)
       end associate
     end do
+  end subroutine
+end module
 """
-        + SHARED_TAIL
-    )
     extended = """module extended
   use pointers
   implicit none
