@@ -218,6 +218,15 @@ def read_designator(reference: Base) -> Base:
     return reference.items[0]
 
 
+def list_reference_parts(reference: Base) -> list[Base]:
+    """
+    List the parts of a component reference.
+
+    ``a(i)``, ``b`` and ``c`` for ``a(i)%b%c``.
+    """
+    return list(reference.items)
+
+
 def list_actual_arguments(reference: Base) -> list[Base]:
     """
     List the actual arguments of a reference with arguments.

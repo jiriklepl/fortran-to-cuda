@@ -20,7 +20,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.call_bindings import find_called_procedure
 from compiler.frontend.component_bindings import find_member
-from compiler.frontend.source_effects import Routine, SourceEffects
+from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     kind_of,
     list_children,
@@ -92,6 +92,61 @@ def find_procedure(analysis: SourceEffects, name: str | None) -> Routine | None:
         if name is not None
         else None
     )
+
+
+def find_first_dummy(analysis: SourceEffects, name: str) -> Binding | None:
+    """
+    Find the first dummy argument of a routine of the sources.
+
+    None where the routine has none, or is not known.
+    """
+    callee = find_procedure(analysis, name)
+    return (
+        callee.scope.bindings.get(callee.arguments[0])
+        if callee is not None and callee.arguments
+        else None
+    )
+
+
+def _takes_type(dummy: Binding, variable: Binding) -> bool:
+    """
+    Tell whether a dummy argument takes a variable of the variable's type, of
+    any rank.
+
+    A ``class(box)`` dummy takes a ``type(box)``.
+    """
+
+    def read_type_spec(binding: Binding) -> str:
+        """Read a **Type spec** as one spelling: ``type(box)`` for ``class(box)``."""
+        return re.sub(
+            r"^class\(", "type(", binding.dtype.replace(" ", "").lower()
+        )
+
+    return read_type_spec(dummy) == read_type_spec(variable) and (
+        None in (dummy.kind, variable.kind) or dummy.kind == variable.kind
+    )
+
+
+def list_assigning_routines(
+    facts: ExportFacts, routine: Routine, target: Binding | None
+) -> list[str]:
+    """
+    List the routines that an assignment to ``target`` in ``routine`` may run as
+    a defined assignment.
+
+    They are the routines of the ``assignment(=)`` interfaces that ``routine``
+    sees, whose first dummy argument takes the type of ``target``, of any
+    rank: an elemental routine takes an array. Where the type of ``target`` is
+    not known (None), every one of them.
+    """
+    analysis = facts.analysis
+    return [
+        name
+        for name in analysis._list_candidates(routine.scope, "assignment(=)")
+        if target is None
+        or (first := find_first_dummy(analysis, name)) is None
+        or _takes_type(first, target)
+    ]
 
 
 def may_be_ours(facts: ExportFacts, routine: Routine, name: str) -> bool:
