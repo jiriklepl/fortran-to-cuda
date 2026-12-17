@@ -188,3 +188,56 @@ def test_a_site_keeps_a_few_shapes_of_lent_storage_that_no_call_has(
     # FORT_RESIDENT_WORK_SHAPES sets another count.
     two = run(reference_domain, tmp_path, LENT, FORT_RESIDENT_WORK_SHAPES="2")
     assert int(two[0]) == 2 * mib + 2 * small + third
+
+
+# The example of #50: one site, 64 loans of a 64 x 64 x 64 REAL32 array, each
+# returned before the next, the first bounds shifted by one each time. It
+# prints the bytes lent storage keeps after the epoch, then for each loan what
+# the runtime says of its handle and whether the domain keeps it.
+SHIFTING = """\
+program shifting
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  interface
+    function fort_scope_layout_get(context, buffer, layout) bind(C) result(status)
+      import c_int, c_int64_t, fort_scope_layout
+      integer(c_int64_t), value :: context, buffer
+      type(fort_scope_layout), intent(out) :: layout
+      integer(c_int) :: status
+    end function
+  end interface
+  type(resident_domain) :: owner
+  type(fort_scope_layout) :: layout
+  real(c_float), pointer, contiguous :: values(:,:,:)
+  integer(c_int64_t) :: handles(64)
+  integer :: k
+  call owner%begin_epoch(0_c_int, 268435456_c_size_t)
+  do k = 1, 64
+    call owner%work(77_c_int64_t, [k, 1, 1], [k + 63, 64, 64], values)
+    values = 1
+    handles(k) = owner%bind_real32(values, lbound(values), .true., persistent=.true.)
+    call owner%work_done(values)
+  enddo
+  call owner%end_epoch()
+  print '(i0)', owner%lent_bytes()
+  do k = 1, 64
+    print '(i0,1x,l1)', fort_scope_layout_get(owner%context, handles(k), layout), owner%kept([handles(k)])
+  enddo
+  call owner%close()
+end program
+"""
+
+
+def test_shifting_bounds_keep_eight_slots_and_retire_registrations_of_others(
+    reference_domain, tmp_path
+):
+    printed = run(reference_domain, tmp_path, SHIFTING)
+    assert int(printed[0]) == 8 * 64 * 64 * 64 * 4
+    answers = list(zip(printed[1::2], printed[2::2], strict=True))
+
+    # The runtime holds no registration of the 56 slots lent first (status
+    # STALE), and the domain does not keep them.
+    assert answers[:56] == [("2", "F")] * 56
+    assert answers[56:] == [("0", "T")] * 8
