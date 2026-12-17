@@ -82,7 +82,7 @@ va = 0
 w = 0
 !$fort enter
 call {entry}()
-{statement}
+{statements}
 call {entry}()
 !$fort leave
 print '(a, 2f8.1)', 'w(4), w(5): ', w(4), w(5)
@@ -274,15 +274,15 @@ TARGETS = WALLS.replace(
 )
 
 # Host statements that set ``xis(5)`` to ``xis(4)``, or ``points(5)%left`` to
-# 8, through a scalar pointer.
-SCALAR_POINTERS = {
+# 8, through a pointer.
+POINTERS = {
     "element of an index array": HostStatement(
         dedent("""\
             ip => xis(5)
             ip = xis(4)"""),
         "ip = xis(4)",
         "add_a",
-        "integer, pointer :: ip",
+        "integer, pointer :: ip => null()",
         TARGETS,
     ),
     "element of an array of points": HostStatement(
@@ -291,7 +291,7 @@ SCALAR_POINTERS = {
             pt%left = 8"""),
         "pt%left = 8",
         "read_f",
-        "type(point), pointer :: pt",
+        "type(point), pointer :: pt => null()",
         TARGETS,
     ),
     "value of a field": HostStatement(
@@ -300,12 +300,77 @@ SCALAR_POINTERS = {
             ip = 8"""),
         "ip = 8",
         "read_f",
-        "integer, pointer :: ip",
+        "integer, pointer :: ip => null()",
+        TARGETS,
+    ),
+    "array at a field": HostStatement(
+        dedent("""\
+            fp => points%left
+            fp(5) = 8"""),
+        "fp(5) = 8",
+        "read_f",
+        "integer, pointer :: fp(:) => null()",
         TARGETS,
     ),
 }
 
-# Every host statement above, which sets ``points(5)%left`` or ``xis(5)``.
+# ``tweak`` sets ``xis(5)`` to ``xis(4)`` through a pointer of its own, and
+# ``holder`` has a pointer component.
+POINTING = TARGETS.replace(
+    "type box",
+    dedent("""\
+        type holder
+          integer, pointer :: a(:) => null()
+        end type
+        type box"""),
+).replace(
+    "end module",
+    dedent("""\
+        subroutine tweak()
+          integer, pointer :: p(:) => null()
+          p => xis
+          p(5) = p(4)
+        end subroutine
+        end module"""),
+)
+
+# Writes through pointers that host code cannot name, or cannot ask where they
+# point: every value comes back.
+UNASKED_POINTERS = {
+    "of a called routine": HostStatement(
+        "call tweak()", "call tweak()", "add_a", module=POINTING
+    ),
+    "component": HostStatement(
+        dedent("""\
+            hp%a => xis
+            hp%a(5) = hp%a(4)"""),
+        "hp%a(5) = hp%a(4)",
+        "add_a",
+        "type(holder) :: hp",
+        POINTING,
+    ),
+    "without status": HostStatement(
+        dedent("""\
+            up => xis
+            up(5) = up(4)"""),
+        "up(5) = up(4)",
+        "add_a",
+        "integer, pointer :: up(:)",
+        POINTING,
+    ),
+}
+
+# A pointer at characters, which no entry keeps.
+CHARACTERS = HostStatement(
+    dedent('''\
+        allocate(cq)
+        cq = "abc"'''),
+    'cq = "abc"',
+    "add_a",
+    "character(len=5), pointer :: cq => null()",
+)
+
+# Every host statement above that sets ``points(5)%left`` or ``xis(5)``.
 CHANGES = {
     f"{group}: {name}": host
     for group, hosts in {
@@ -313,7 +378,7 @@ CHANGES = {
         "field": FIELD_WRITES,
         "associate": {**ASSOCIATED_FIELDS, **ASSOCIATED_INDICES},
         "unnamed": {**UNNAMED_CALLS, **ASSIGNMENTS},
-        "scalar pointer": SCALAR_POINTERS,
+        "pointer": {**POINTERS, **UNASKED_POINTERS},
     }.items()
     for name, host in hosts.items()
 }
@@ -501,8 +566,15 @@ def write_host_writes(host: HostStatement) -> str:
     return HOST_WRITES.format(
         declarations=host.declarations,
         entry=host.entry,
-        statement=host.statements,
+        statements=host.statements,
     )
+
+
+def write_taken(name: str) -> str:
+    """Write the call that has the host take ``name`` from the domain."""
+    return dedent(f"""\
+        if (fort_host1) call resident%host_takes([ &
+                  resident%held({name})])""")
 
 
 def prepare_program(tmp_path, module_text, program_text, routines):
@@ -527,7 +599,7 @@ def prepare_host_writes(tmp_path, host: HostStatement) -> str:
     Prepare the program of ``host``, and find what the preparation writes
     right before the statement that changes bound data.
 
-    That is all between it and the line before it.
+    That is all between it and the line before it, without that line.
     """
     text = prepare_program(
         tmp_path, host.module, write_host_writes(host), ENTRIES
@@ -536,6 +608,7 @@ def prepare_host_writes(tmp_path, host: HostStatement) -> str:
     place = lines.index(host.change)
     before = lines[place - 1] if place else f"call {host.entry}()"
     start = text.index(f"\n{before}\n", text.index(f"\ncall {host.entry}()\n"))
+    start += len(before) + 1
     return text[start : text.index(f"\n{host.change}\n", start)]
 
 
@@ -571,19 +644,13 @@ def test_associate_name_of_array_asks_whether_array_exists(tmp_path):
     # An associate name is not allocatable: whether the array that it stands
     # for is there is asked.
     assert "fort_host1 = allocated(xis)" in access
-    assert (
-        "if (fort_host1) call resident%host_takes([ &\n          resident%held(q)])"
-        in access
-    )
+    assert write_taken("q") in access
 
 
 def test_associate_name_of_section_takes_array(tmp_path):
     access = prepare_host_writes(tmp_path, ASSOCIATED_INDICES["section"])
     assert "fort_host1 = allocated(xis)" in access
-    assert (
-        "if (fort_host1) call resident%host_takes([ &\n          resident%held(xis)])"
-        in access
-    )
+    assert write_taken("xis") in access
 
 
 def test_associate_name_stands_for_selector_over_namesake(tmp_path):
@@ -595,7 +662,7 @@ def test_associate_name_stands_for_selector_over_namesake(tmp_path):
 def test_associate_name_of_hidden_array_publishes(tmp_path):
     access = prepare_host_writes(tmp_path, HIDING)
     assert "call resident%publish()" in access
-    assert "xis" not in access.split("\n", 2)[2]
+    assert "xis" not in access
 
 
 def test_call_through_pointer_at_routine_publishes(tmp_path):
@@ -614,32 +681,36 @@ def test_call_through_pointer_at_routine_publishes(tmp_path):
     ids=["interface", *ASSIGNMENTS],
 )
 def test_defined_assignment_takes_what_its_routine_sets(tmp_path, host):
-    assert (
-        "if (fort_host1) call resident%host_takes([ &\n          resident%held(xis)])"
-        in prepare_host_writes(tmp_path, host)
-    )
+    assert write_taken("xis") in prepare_host_writes(tmp_path, host)
 
 
 def test_assignment_of_other_type_runs_no_routine(tmp_path):
     # ``take`` assigns an integer to a box, not to a cell of ``va``.
     access = prepare_host_writes(tmp_path, write_single("va(1) = 3", "add_a"))
-    assert "xis" not in access.split("call add_a()", 1)[1]
+    assert "xis" not in access
+
+
+@pytest.mark.parametrize("host", POINTERS.values(), ids=list(POINTERS))
+def test_change_through_pointer_takes_what_it_points_at(tmp_path, host):
+    access = prepare_host_writes(tmp_path, host)
+
+    # Whether the domain keeps what the pointer points at is asked where the
+    # statement writes through it: an array, or the copy of a field.
+    assert "fort_host1 = associated(" in access
+    assert "call resident%host_objects(.true." in access
 
 
 @pytest.mark.parametrize(
-    "host", SCALAR_POINTERS.values(), ids=list(SCALAR_POINTERS)
+    "host", UNASKED_POINTERS.values(), ids=list(UNASKED_POINTERS)
 )
-def test_change_through_scalar_pointer_takes_what_it_points_at(tmp_path, host):
+def test_write_through_pointer_that_cannot_be_asked_publishes(tmp_path, host):
     access = prepare_host_writes(tmp_path, host)
-    pointer = host.declarations.split("::")[1].strip()
+    assert "call resident%publish()" in access
+    assert "associated(" not in access
 
-    # Whether the domain keeps what the pointer points at is asked where the
-    # statement writes through it.
-    assert f"associated({pointer})" in access
-    assert (
-        f"call resident%host_objects(.true., c_loc({pointer}), "
-        f"int(storage_size({pointer})/8,c_size_t))"
-    ) in access
+
+def test_pointer_at_characters_gets_no_access(tmp_path):
+    assert "resident" not in prepare_host_writes(tmp_path, CHARACTERS)
 
 
 def test_host_loop_writing_through_pointer_takes_target(tmp_path):
@@ -651,9 +722,7 @@ def test_host_loop_writing_through_pointer_takes_target(tmp_path):
     # loop runs.
     before = shift[: shift.index("do i = 1, size(lp)")]
     assert "fort_host1 = associated(lp)" in before
-    assert (
-        "call resident%host_takes([ &\n          resident%held(lp)])" in before
-    )
+    assert write_taken("lp") in before
 
 
 def test_host_loop_reading_field_of_handed_array_observes_it(tmp_path):

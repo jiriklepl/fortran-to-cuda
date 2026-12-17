@@ -19,6 +19,8 @@ from fparser.two.Fortran2003 import (
     Call_Stmt,
     Intrinsic_Function_Reference,
     Name,
+    Nullify_Stmt,
+    Pointer_Assignment_Stmt,
 )
 from fparser.two.utils import Base, walk
 
@@ -314,6 +316,28 @@ def collect_allocation_shapes(node: Base) -> set[int]:
                     }
                 )
     return found
+
+
+def collect_pointer_objects(node: Base) -> set[int]:
+    """
+    Collect the ids of the pointers that the pointer assignments and NULLIFY
+    statements in ``node`` associate anew, and of the names in them.
+
+    No value is read through such a pointer, nor is what it pointed at used:
+    ``p`` in ``p => xis`` and in ``nullify(p)``.
+    """
+    objects = [
+        *(
+            statement.items[0]
+            for statement in walk(node, Pointer_Assignment_Stmt)
+        ),
+        *(
+            item
+            for statement in walk(node, Nullify_Stmt)
+            for item in statement.items[1].items
+        ),
+    ]
+    return {id(part) for item in objects for part in (item, *walk(item))}
 
 
 def collect_inquired_arguments(

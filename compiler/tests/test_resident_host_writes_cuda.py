@@ -30,17 +30,34 @@ from compiler.tests.test_resident_index_reads_cuda import (
 pytestmark = pytest.mark.cuda
 
 
-@pytest.mark.parametrize("host", CHANGES.values(), ids=list(CHANGES))
-def test_change_by_host_reaches_entry(tmp_path, host):
+# The host statements that change what ``read_f`` reads, and those that change
+# the index array of ``add_a``.
+FIELD_CHANGES, INDEX_CHANGES = (
+    {name: host for name, host in CHANGES.items() if host.entry == entry}
+    for entry in ("read_f", "add_a")
+)
+
+
+@pytest.mark.parametrize(
+    "host", FIELD_CHANGES.values(), ids=list(FIELD_CHANGES)
+)
+def test_change_of_field_reaches_entry(tmp_path, host):
     device, native = build_and_run(
         tmp_path, host.module, write_host_writes(host), *ENTRIES
     )
+    assert "w(4), w(5):      9.0     8.0" in native.output
     assert device.output == native.output
-    if host.entry == "read_f":
-        assert "w(4), w(5):      9.0     8.0" in native.output
-        return
 
+
+@pytest.mark.parametrize(
+    "host", INDEX_CHANGES.values(), ids=list(INDEX_CHANGES)
+)
+def test_change_of_index_array_reaches_check(tmp_path, host):
+    device, native = build_and_run(
+        tmp_path, host.module, write_host_writes(host), *ENTRIES
+    )
     assert "va(8), va(10):      3.0     1.0" in native.output
+    assert device.output == native.output
 
     # The second check finds that points 4 and 5 add to one cell: that call
     # runs on the host.

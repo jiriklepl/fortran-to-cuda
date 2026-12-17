@@ -82,6 +82,7 @@ from compiler.scopes.resident_uses import (
     collect_array_uses,
     collect_structure_fields,
     find_table_uses,
+    is_askable_pointer,
     list_fields_inside,
     list_fields_reached,
     list_same_fields,
@@ -491,6 +492,7 @@ class _ProcedureScan:
             "exists": sorted(
                 EXISTS[name] for name in owner.attributes if name in EXISTS
             ),
+            **({"pointer": True} if is_askable_pointer(owner) else {}),
         }
 
         if root in arrays:

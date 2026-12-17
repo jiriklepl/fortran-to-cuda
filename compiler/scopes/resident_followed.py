@@ -764,12 +764,18 @@ def build_host_procedure_records(
                 released=set(),
                 sections=set(),
                 objects={},
+                through=set(),
             )
 
         calls = uses.calls
 
         outside: dict[str, OutsideArray] = {}
         for root, binding in uses.arrays.items():
+            # A pointer of its own may point at anything: what a write through
+            # it changes, the callers cannot name.
+            if root.startswith(name + "::") and root in uses.through:
+                calls = calls | {OPAQUE}
+
             # An array of an object the procedure is handed is the object's:
             # whoever hands it on names it.
             entity = root.rsplit("::", 1)[-1].split("%", 1)[0]

@@ -322,6 +322,19 @@ def list_declared_names(statement: Base) -> list[str]:
     ]
 
 
+def list_initialized_names(statement: Base) -> list[str]:
+    """
+    List the lower-case names that a type declaration gives initial values.
+
+    ``["p"]`` for ``integer, pointer :: p => null(), q(:)``.
+    """
+    return [
+        str(entity.items[0]).lower()
+        for entity in walk(statement)
+        if kind_of(entity) == "Entity_Decl" and entity.items[3] is not None
+    ]
+
+
 def read_generic_name(block: Base) -> str | None:
     """
     Read the lower-case generic name of an interface block.
