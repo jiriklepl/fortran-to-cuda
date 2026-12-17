@@ -40,13 +40,15 @@ BOLD = re.compile(r"\*\*(?P<text>.+?)\*\*", re.DOTALL)
 
 # The words a definition tells to avoid, such as `_Avoid_: procedure, kernel`,
 # which may continue on the following lines up to an empty line.
-AVOID = re.compile(
+AVOID_LIST = re.compile(
     r"^_Avoid_:(?P<words>.*?)(?=\n[ \t]*\n|\Z)", re.MULTILINE | re.DOTALL
 )
 
 # A word to avoid and the parenthesis after it, if any, such as
 # `version (a **Version** is a copy beside the routine)`.
-AVOIDED = re.compile(r"(?P<word>[^,()\s][^,()]*)(?P<parenthesis>\([^()]*\))?")
+AVOIDED_WORD = re.compile(
+    r"(?P<word>[^,()\s][^,()]*)(?P<parenthesis>\([^()]*\))?"
+)
 
 
 class Entry(NamedTuple):
@@ -153,8 +155,9 @@ def find_avoided_terms(text: str, entries: list[Entry]) -> Iterator[Mistake]:
     """Find the avoided words that are terms, with no parenthesis after them."""
     names = collect_names(entries)
     for entry in entries:
-        for avoid in AVOID.finditer(text, entry.start, entry.end):
-            for avoided in AVOIDED.finditer(text, *avoid.span("words")):
+        for avoid_list in AVOID_LIST.finditer(text, entry.start, entry.end):
+            start, end = avoid_list.span("words")
+            for avoided in AVOIDED_WORD.finditer(text, start, end):
                 word = " ".join(avoided["word"].split())
                 term = names.get(word.lower())
                 if term is not None and avoided["parenthesis"] is None:
