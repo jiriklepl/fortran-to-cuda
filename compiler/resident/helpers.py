@@ -114,6 +114,7 @@ from compiler.frontend.syntax import (
     read_item_span,
     walk_ancestors,
 )
+from compiler.frontend.uses import may_mean_source
 from compiler.resident.editing import (
     INDENT,
     Edit,
@@ -2214,6 +2215,9 @@ class _Step:
     # and its loops without control.
     selected: bool
 
+    # What the modules that the routine's names may come from declare.
+    modules: Modules
+
     @property
     def execution(self) -> Base | None:
         return find_part(self.scope.node, "Execution_Part")
@@ -2268,7 +2272,9 @@ def _try_cases_rule(step: _Step) -> _Rewrite | None:
 def _try_associate_rule(step: _Step) -> _Rewrite | None:
     """Try to write out an ASSOCIATE construct that only names variables."""
     found = (
-        write_out_association(step.execution, step.lines)
+        write_out_association(
+            step.execution, step.lines, step.scope, step.modules
+        )
         if step.execution is not None
         else None
     )
@@ -2539,7 +2545,9 @@ def prepare_helpers(
     # The rewrites of a procedure change its own lines only, and do not change
     # what it calls: one procedure is rewritten after the other, and parsed
     # alone again after each rewrite.
+    # Its hosts and the modules keep the declarations they had.
     scopes, reached = _find_reached(text, selected, also)
+    modules = Modules(text, others)
     moves: list[_Move] = []
     for qualified in sorted(reached):
         first, last = (
@@ -2553,10 +2561,11 @@ def prepare_helpers(
                 node = _parse_alone(lines, first, last)
             made = _rewrite(
                 _Step(
-                    Procedure(qualified, node),
+                    Procedure(qualified, node, scopes[qualified].hosts),
                     lines,
                     text,
                     qualified in selected,
+                    modules,
                 )
             )
             if made is None:
@@ -2684,7 +2693,11 @@ class _Elsewhere[Source: Hashable]:
 
             for brought in list_brought_from(imports, name):
                 module, original_name = brought.module, brought.original_name
-                source = self.modules.get(module)
+                source = (
+                    self.modules.get(module)
+                    if may_mean_source(brought.nature)
+                    else None
+                )
                 procedure = (
                     self._find_procedure(source, f"{module}::{original_name}")
                     if source is not None

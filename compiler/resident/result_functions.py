@@ -27,20 +27,19 @@ A function written elsewhere cannot see them where they are the routine's own
 dummy arguments or locals and no call is handed the arrays.
 
 A name means what Fortran's host and use association make it.
-A module that the sources do not hold may bring any name.
+A module that the sources do not hold may bring any name, but an intrinsic one
+none of the project's (see ``uses.is_intrinsic_module``).
 Where an operator, an assignment or a return may call a routine that no name
-shows, nothing is taken for a result (see ``ResultFunctions._may_redefine``).
+shows, nothing is taken for a result (see ``names.Modules.may_redefine``).
 """
 
 from __future__ import annotations
 
-import re
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.kinds import INTRINSIC_KINDS
 from compiler.frontend.syntax import (
     find_part,
     kind_of,
@@ -48,12 +47,15 @@ from compiler.frontend.syntax import (
     read_reference_name,
     read_result_name,
 )
-from compiler.frontend.uses import IEEE_MODULES, read_use_statement
+from compiler.frontend.uses import is_intrinsic_module
 from compiler.resident.names import (
+    CALL_REFERENCES,
     DEFINED_OPERATIONS,
+    Brought,
     Import,
     Modules,
     Names,
+    compute_once,
     list_brought_from,
     read_imports,
     read_path,
@@ -101,16 +103,6 @@ _SPECIFICATIONS = frozenset(
 # MODULE PROCEDURE line names a routine written elsewhere.
 _NOT_DECLARING = frozenset({"Use_Stmt", "Access_Stmt", "Procedure_Stmt"})
 
-# A generic interface that may give an intrinsic operator, or assignment, a
-# routine of its own.
-_REDEFINING = re.compile(r"(?i)\b(?:operator|assignment)\s*\(")
-
-# The intrinsic modules: they bring none of the names of the project's sources,
-# and redefine no operation.
-_INTRINSIC_MODULES = frozenset(
-    {*INTRINSIC_KINDS, *IEEE_MODULES, "ieee_features"}
-)
-
 # How deep calls are followed from the statement.
 _DEPTH = 4
 
@@ -152,9 +144,10 @@ class ResultFunctions:
         self.names = Names(scope, modules)
         self._checked: dict[tuple[int, frozenset[str]], bool] = {}
         self._found: dict[tuple[int, str], _Held | None] = {}
-        self._offered: dict[tuple[str, str], _Held | None] = {}
-        self._redefining: dict[int, bool] = {}
-        self._modules_redefining: dict[tuple[str, bool], bool] = {}
+
+        # What each USE statement brings, by its module, the nature that it
+        # gives the module, and the name there (see ``_find_held_brought``).
+        self._brought: dict[tuple[str, str, str], _Held | None] = {}
 
     def calls_only_results(
         self,
@@ -171,7 +164,7 @@ class ResultFunctions:
         A call may be handed an unseen one, whose value it reads at the call,
         but not a hidden one.
         """
-        if self._may_redefine((self.scope.node, *self.scope.hosts)):
+        if self.modules.may_redefine(self.scope):
             return False
 
         calls = self._list_calls(statement, self.names, self.scope)
@@ -209,7 +202,7 @@ class ResultFunctions:
 
         # A recursive function is taken for one that does not compute only its
         # result until its body says otherwise.
-        return _compute_once(
+        return compute_once(
             self._checked,
             (id(found.routine.node), frozenset(hidden_in_reach)),
             provisional=False,
@@ -225,7 +218,7 @@ class ResultFunctions:
         if (
             kind_of(header) != "Function_Stmt"
             or hidden & set(list_names_in(node))
-            or self._may_redefine((node, *found.routine.hosts))
+            or self.modules.may_redefine(found.routine)
         ):
             return False
 
@@ -312,11 +305,7 @@ class ResultFunctions:
             ):
                 return None
 
-            if kind in {
-                "Function_Reference",
-                "Structure_Constructor",
-                "Call_Stmt",
-            }:
+            if kind in CALL_REFERENCES or kind == "Call_Stmt":
                 calls.append(_Call(read_reference_name(item), item))
             elif kind == "Intrinsic_Function_Reference":
                 name = read_reference_name(item)
@@ -391,7 +380,7 @@ class ResultFunctions:
         """
         found: dict[int, _Function] = {}
         for brought in list_brought_from(imports, name):
-            held = self._find_offered(brought.module, brought.original_name)
+            held = self._find_held_brought(brought)
             if held is None and not brought.listed:
                 continue
             if held is None or held.function is None:
@@ -404,22 +393,25 @@ class ResultFunctions:
 
         return _Held(next(iter(found.values())) if len(found) == 1 else None)
 
-    def _find_offered(self, module: str, name: str) -> _Held | None:
+    def _find_held_brought(self, brought: Brought) -> _Held | None:
         """
-        Find what ``module`` offers under ``name``: what it holds under the name
-        where it lets the scopes that use it see it.
+        Find what a module holds under the name that a USE statement brings.
 
+        The module must let the scopes that use it see the name.
         An intrinsic module offers none of the project's names, and one that the
         sources do not hold may offer any.
         Returns None where the module offers nothing under the name.
         """
-        if module in _INTRINSIC_MODULES:
-            return None
+        module, name = brought.module, brought.original_name
 
         def read_offer() -> _Held | None:
-            node = self.modules.find_module(module)
+            node = self.modules.find_used(module, brought.nature)
             if node is None:
-                return _Held(None)
+                return (
+                    None
+                    if is_intrinsic_module(module, brought.nature)
+                    else _Held(None)
+                )
             if not self.modules.shows(module, name):
                 return None
 
@@ -428,104 +420,12 @@ class ResultFunctions:
             )
 
         # A module that uses itself, on the way, offers what cannot be told.
-        return _compute_once(
-            self._offered,
-            (module, name),
+        return compute_once(
+            self._brought,
+            (module, brought.nature, name),
             provisional=_Held(None),
             compute=read_offer,
         )
-
-    def _may_redefine(self, chain: Sequence[Base]) -> bool:
-        """
-        Tell whether a routine that no name shows may be called in the scope
-        ``chain[0]``, in the scopes ``chain[1:]``.
-
-        An intrinsic operator or an assignment may call one where a generic
-        interface for it is accessible: defined in a scope of the chain, or
-        brought by its USE statements.
-        A derived type binds such an interface wherever its objects are, so a
-        binding in any module used on the way counts too, and so does a module
-        that the sources do not hold.
-        A FINAL binding counts as well: an assignment calls its routine on the
-        object it replaces, and a return on each local object.
-        """
-        key = id(chain[0])
-        if key not in self._redefining:
-            self._redefining[key] = any(
-                self._redefines(node, accessible=True) for node in chain
-            )
-        return self._redefining[key]
-
-    def _redefines(self, node: Base, accessible: bool) -> bool:
-        """
-        Tell whether a scope gives an operator, assignment or finalization a
-        routine: by a binding of a derived type it defines, by a generic
-        interface for an operator or assignment, or through a module it uses.
-
-        Where the scope is not ``accessible`` from the one asked about, only the
-        bindings of derived types count.
-        """
-        specification = find_part(node, "Specification_Part")
-        for item in walk(specification) if specification is not None else ():
-            kind = kind_of(item)
-            if kind == "Use_Stmt":
-                statement = read_use_statement(item)
-                only = statement.only
-                if (accessible and only and _REDEFINING.search(str(item))) or (
-                    self._module_redefines(
-                        statement.module, accessible and not only
-                    )
-                ):
-                    return True
-            elif kind == "Final_Binding" or (
-                (
-                    kind == "Generic_Binding"
-                    or (kind == "Interface_Stmt" and accessible)
-                )
-                and _REDEFINING.search(str(item))
-            ):
-                return True
-        return False
-
-    def _module_redefines(self, module: str, accessible: bool) -> bool:
-        """
-        Tell whether a module gives an operator, assignment or finalization a
-        routine.
-        """
-        if module in _INTRINSIC_MODULES:
-            return False
-
-        def read_redefines() -> bool:
-            node = self.modules.find_module(module)
-            return node is None or self._redefines(node, accessible)
-
-        # A module that uses itself, on the way, is taken to.
-        return _compute_once(
-            self._modules_redefining,
-            (module, accessible),
-            provisional=True,
-            compute=read_redefines,
-        )
-
-
-def _compute_once[Key, Value](
-    cache: dict[Key, Value],
-    key: Key,
-    *,
-    provisional: Value,
-    compute: Callable[[], Value],
-) -> Value:
-    """
-    Compute the value of ``key`` once, and keep it in ``cache``.
-
-    While ``compute`` runs, ``key`` holds ``provisional``: what a computation
-    that comes back to the same key gets, through a recursive function or a
-    module that uses itself.
-    """
-    if key not in cache:
-        cache[key] = provisional
-        cache[key] = compute()
-    return cache[key]
 
 
 def _list_statements(node: Base) -> Iterable[Base]:

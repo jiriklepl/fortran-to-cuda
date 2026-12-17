@@ -2256,7 +2256,8 @@ def prove_region(
     one that hands a value on to the next element. That is the source's order
     for everything that depends on each other: what two different parallel
     iterations do is independent, and what one of them does keeps the order
-    of the loops that are left.
+    of the loops that are left. Where one of those encloses a loop of the region
+    in the source, the region's ``source_loops`` keep the source's order.
 
     The first loop goes inside only where every other loop is parallel then.
     Otherwise the nest is no region: whoever asked may run that loop itself
@@ -2425,18 +2426,20 @@ def _prove_fewer_loops(
     # Loops that are each independent with the others inside are independent
     # together: no two iterations that depend on each other differ in any of
     # them.
-    nest = (
-        loop
-        if free == list(range(len(free)))
-        else _interchange(loops, body, free)
-    )
+    if free == list(range(len(free))):
+        nest, source_loops = loop, ()
+    else:
+        nest = _interchange(loops, body, free)
+        source_loops = loops[: free[-1] + 1]
     if nest is None:
         return None
 
     try:
-        return build_model(nest, len(free)).require_unconditional()
+        region = build_model(nest, len(free)).require_unconditional()
     except ParallelizationError:
         return None
+
+    return replace(region, source_loops=source_loops)
 
 
 def _prove_promised_loops(

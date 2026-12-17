@@ -8,19 +8,25 @@ from textwrap import dedent
 
 import pytest
 
+from compiler.frontend.syntax import parse_fortran
+from compiler.resident.named_constants import (
+    NO_CONSTANTS,
+    collect_integer_constants,
+)
+from compiler.resident.procedures import list_procedures
 from compiler.resident.project import (
     Assumption,
     ResidentProject,
     Selection,
     prepare,
 )
-from compiler.resident.specialize import collect_integer_parameters, specialize
+from compiler.resident.specialize import specialize
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     require_fortran,
 )
 
-PARAMETERS = """module kinds
+CONSTANTS = """module kinds
   integer, parameter :: WALL = 1, PERIODIC = 3, &  ! boundary kinds
                         INLET = 4
   integer, parameter :: west = 1, east = 2
@@ -71,11 +77,29 @@ end module
 """
 
 
-def test_named_integer_constants_are_collected_unless_their_value_is_ambiguous():
-    constants = collect_integer_parameters([PARAMETERS])
+def find_constant_values(routine, *texts):
+    """
+    Find the values of the named constants that `routine`, of the last of
+    `texts`, sees.
+    """
+    scope = next(
+        scope
+        for scope in list_procedures(parse_fortran(texts[-1]))
+        if scope.qualified == routine
+    )
+    return collect_integer_constants(texts).find_values(scope)
 
-    # east has two values, shifted is not a literal, half is not an integer.
-    assert constants == {"wall": 1, "periodic": 3, "inlet": 4, "west": 1}
+
+def test_a_routine_sees_the_integer_constants_of_the_modules_it_uses():
+    # The module `other` gives east another value, but `faces` does not use it.
+    # shifted is not a literal, half is not an integer.
+    assert find_constant_values("faces::apply", CONSTANTS, SOURCE) == {
+        "wall": 1,
+        "periodic": 3,
+        "inlet": 4,
+        "west": 1,
+        "east": 2,
+    }
 
 
 def test_a_named_constant_is_read_from_its_declaration_whatever_lines_it_spans():
@@ -85,13 +109,231 @@ def test_a_named_constant_is_read_from_its_declaration_whatever_lines_it_spans()
   integer, parameter :: A = 1, &
   ! the masked solver
     B = -4
+contains
+  subroutine solve()
+  end subroutine
 end module
 """
-    assert collect_integer_parameters([modes]) == {"a": 1, "b": -4}
+    assert find_constant_values("modes::solve", modes) == {"a": 1, "b": -4}
+
+
+def write_config(module_line, routine_line=""):
+    """
+    Write the module `config`, whose routine `step` tests `flag`.
+
+    `module_line` comes first in the specification part of `config`, and
+    `routine_line` in that of `step`.
+    """
+    return f"""module config
+  {module_line}
+contains
+  subroutine step(mode, v)
+    {routine_line}
+    integer, intent(in) :: mode
+    integer, intent(out) :: v
+    if (mode == flag) then
+      v = 1
+    else
+      v = 2
+    end if
+  end subroutine
+end module
+"""
+
+
+def fold_step(source):
+    """Write the body of `config::step` that `specialize` folds for mode 1."""
+    text = specialize(
+        source,
+        ["config::step"],
+        ("mode == 1",),
+        collect_integer_constants([source]),
+    )
+    return text[
+        text.index("if ((mode == 1)) then\n") : text.index("    else\n")
+    ]
+
+
+# Two modules give the name `flag` a value; the module of `step` gives it one
+# that is no literal.
+UNRELATED = """module unrelated
+  integer, parameter :: flag = 1
+end module
+"""
+
+CONFIG = write_config("integer, parameter :: flag = 1 + 1")
+
+
+@pytest.mark.parametrize("modules", [(UNRELATED, CONFIG), (CONFIG, UNRELATED)])
+def test_a_constant_of_another_module_does_not_decide_a_branch(modules):
+    with pytest.raises(ValueError, match="decide no branch of config::step"):
+        fold_step("".join(modules))
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "integer :: flag",
+        "integer, parameter :: flag = 1 + 1",
+        "parameter (flag = 2)",
+        "common /shared/ flag",
+        "save :: flag",
+        "use computed",
+        # A module that no source holds may bring any name, also through a
+        # module that passes its names on.
+        "use outside",
+        "use passing",
+        # So may an intrinsic module: the standard's names, and the
+        # compiler's own.
+        "use iso_fortran_env",
+        "use ieee_exceptions",
+        # An included file may declare any name, and in a module make any name
+        # public.
+        "include 'names.inc'",
+        "use including",
+    ],
+)
+def test_a_name_of_no_known_value_hides_the_constant_of_an_outer_scope(
+    statement,
+):
+    modules = """module computed
+  integer, parameter :: flag = 1 + 1
+end module
+module passing
+  use outside
+end module
+module including
+  private
+  include 'names.inc'
+end module
+"""
+    config = write_config("integer, parameter :: flag = 1", statement)
+    with pytest.raises(ValueError, match="decide no branch of config::step"):
+        fold_step(modules + config)
+
+
+def test_a_use_statement_with_intrinsic_uses_no_module_that_a_source_holds():
+    # The intrinsic module, not this one, may bring any name.
+    environment = """module iso_fortran_env
+  integer, parameter :: flag = 1
+end module
+"""
+    config = write_config(
+        "integer, parameter :: flag = 2", "use, intrinsic :: iso_fortran_env"
+    )
+    with pytest.raises(ValueError, match="decide no branch of config::step"):
+        fold_step(environment + config)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "asynchronous :: flag",
+        "bind(c) :: flag",
+        "data flag /5/",
+        "namelist /names/ flag",
+        "protected :: flag",
+        "public :: flag",
+        "save :: flag",
+        "volatile :: flag",
+    ],
+)
+def test_a_variable_that_a_used_module_gives_no_type_hides_an_outer_constant(
+    statement,
+):
+    # Without IMPLICIT NONE, each of these statements makes `flag` a variable.
+    variables = f"""module variables
+  {statement}
+end module
+"""
+    config = write_config("integer, parameter :: flag = 1", "use variables")
+    with pytest.raises(ValueError, match="decide no branch of config::step"):
+        fold_step(variables + config)
+
+
+def test_a_constant_brought_under_another_name_decides_with_its_value():
+    settings = """module settings
+  integer, parameter :: two = 2
+end module
+"""
+    config = write_config("use settings, only: flag => two")
+    assert fold_step(UNRELATED + settings + config).endswith(
+        "then\n      v = 2\n"
+    )
+
+
+# Modules that pass on the `flag` of `unrelated`, or keep a `flag` to
+# themselves.
+ACCESS = """module forwarding
+  use unrelated
+end module
+module public_listed
+  use unrelated
+  private
+  public :: flag
+end module
+module private_default
+  use unrelated
+  private
+end module
+module private_statement
+  private :: flag
+  integer, parameter :: flag = 1
+end module
+module private_attribute
+  integer, parameter, private :: flag = 1
+end module
+module private_outside
+  use outside
+  private
+end module
+"""
+
+
+@pytest.mark.parametrize(
+    ("statement", "assigned"),
+    [
+        # What a USE statement of the routine brings hides its module's name.
+        ("use unrelated", "v = 1"),
+        ("use forwarding", "v = 1"),
+        ("use public_listed", "v = 1"),
+        # A renamed constant comes by the new name alone, also where another USE
+        # statement of its module has no list.
+        ("use unrelated, only: one => flag", "v = 2"),
+        ("use unrelated, one => flag", "v = 2"),
+        ("use unrelated, only: one => flag; use unrelated", "v = 2"),
+        # A private constant stays in its module.
+        ("use private_default", "v = 2"),
+        ("use private_statement", "v = 2"),
+        ("use private_attribute", "v = 2"),
+        # A module that is PRIVATE by default passes on no name that a module no
+        # source holds may bring.
+        ("use private_outside", "v = 2"),
+        # A constant that a DATA statement reads stays one.
+        ("integer :: k; data k /flag/", "v = 2"),
+        ("real :: a(2); data (a(i), i = 1, flag) /flag*0.0/", "v = 2"),
+    ],
+)
+def test_a_routine_sees_the_constant_that_its_scopes_give_the_name(
+    statement, assigned
+):
+    config = write_config("integer, parameter :: flag = 2", statement)
+    assert fold_step(UNRELATED + ACCESS + config).endswith(
+        f"then\n      {assigned}\n"
+    )
+
+
+def test_without_constants_each_module_that_a_routine_uses_may_bring_any_name():
+    # The `flag` of `unrelated` hides that of `config`.
+    config = write_config("integer, parameter :: flag = 2", "use unrelated")
+    with pytest.raises(ValueError, match="decide no branch of config::step"):
+        specialize(
+            UNRELATED + config, ["config::step"], ("mode == 1",), NO_CONSTANTS
+        )
 
 
 def test_decided_branches_are_folded_in_a_copy_of_the_body():
-    constants = collect_integer_parameters([PARAMETERS])
+    constants = collect_integer_constants([CONSTANTS])
     result = specialize(
         SOURCE,
         ["faces::apply"],
@@ -153,7 +395,7 @@ end module
 
 
 def test_an_else_if_that_becomes_the_first_branch_is_an_if():
-    constants = collect_integer_parameters([PARAMETERS])
+    constants = collect_integer_constants([CONSTANTS])
     result = specialize(
         SOURCE, ["faces::apply"], ("bc(west) == WALL",), constants
     )
@@ -190,7 +432,7 @@ def test_an_else_if_that_becomes_the_first_branch_is_an_if():
         SOURCE.replace("mode/=2) then", "mode==9) then"),
         ["faces::apply"],
         ("mode == 2",),
-        collect_integer_parameters([PARAMETERS]),
+        collect_integer_constants([CONSTANTS]),
     )
     folded = result.split("    if ((mode == 2)) then\n")[1].split(
         "    else\n    if (bc(west)==INLET"
@@ -206,7 +448,7 @@ def test_an_order_comparison_of_known_values_is_decided_too():
         "    else if (bc(west)==PERIODIC) then\n",
         "    else if (bc(west) < INLET .or. bc(west) >= 9) then\n",
     )
-    constants = collect_integer_parameters([PARAMETERS])
+    constants = collect_integer_constants([CONSTANTS])
     folded = specialize(
         source, ["faces::apply"], ("bc(west) == PERIODIC",), constants
     ).split("    else\n    if (bc(west)==INLET")[0]
@@ -247,7 +489,7 @@ def test_an_order_comparison_of_known_values_is_decided_too():
             ("mode /= 2",),
             "has the form <expression> <relation> <integer constant>",
         ),
-        (("bc(west) == east",), "no known integer value"),
+        (("bc(west) == shifted",), "no known integer value"),
         (("bc(west) == WALL", "bc(west) == PERIODIC"), "contradict each other"),
         (("n == 5",), "decide no branch of faces::apply"),
     ],
@@ -258,7 +500,7 @@ def test_conditions_that_cannot_be_used_are_refused(conditions, message):
             SOURCE,
             ["faces::apply"],
             conditions,
-            collect_integer_parameters([PARAMETERS]),
+            collect_integer_constants([CONSTANTS]),
         )
 
 
@@ -280,7 +522,7 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             named,
             ["faces::apply"],
             ("bc(west) == PERIODIC",),
-            collect_integer_parameters([PARAMETERS]),
+            collect_integer_constants([CONSTANTS]),
         )
 
     with pytest.raises(
@@ -290,7 +532,7 @@ def test_a_body_that_cannot_be_written_twice_is_refused():
             SOURCE,
             ["faces::missing"],
             ("bc(west) == PERIODIC",),
-            collect_integer_parameters([PARAMETERS]),
+            collect_integer_constants([CONSTANTS]),
         )
 
 
@@ -320,7 +562,7 @@ def test_a_body_that_may_change_what_a_condition_tests_is_refused(statement):
             changing,
             ["faces::apply"],
             conditions,
-            collect_integer_parameters([PARAMETERS]),
+            collect_integer_constants([CONSTANTS]),
         )
 
 
@@ -345,7 +587,7 @@ contains
   end subroutine
 end module
 """
-    text = specialize(source, ["walls::visc"], ("viscosity > 0",), {})
+    text = specialize(source, ["walls::visc"], ("viscosity > 0",), NO_CONSTANTS)
     folded = text[
         text.index("if ((viscosity > 0)) then") : text.index(
             "    else\n    do i"
@@ -392,7 +634,7 @@ contains
   end subroutine
 end module
 """
-    text = specialize(source, ["flags::step"], (".not. buoyant",), {})
+    text = specialize(source, ["flags::step"], (".not. buoyant",), NO_CONSTANTS)
     folded = text[
         text.index("if ((.not. buoyant)) then") : text.index(
             "    else\n    do i"
@@ -417,7 +659,7 @@ def test_a_selection_with_assumed_conditions_names_its_procedure_whichever_modul
     tmp_path,
 ):
     kinds, faces = tmp_path / "kinds.f90", tmp_path / "faces.f90"
-    kinds.write_text(PARAMETERS)
+    kinds.write_text(CONSTANTS)
     faces.write_text(SOURCE)
     conditions = ("bc(west) == PERIODIC", "bc(east) == PERIODIC")
     prepared = prepare(

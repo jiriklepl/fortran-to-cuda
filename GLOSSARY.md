@@ -129,6 +129,11 @@ _Avoid_: sublist
 An array of derived type whose elements hold **Lists**, such as `points` in `points(i)%ip(j)%coef`, or `faces` in
 `faces(i, j)%points(k)%flux`.
 
+**Named constant**:
+A name that the Fortran source gives a value that never changes, with the `parameter` attribute or a PARAMETER
+statement, such as `wall` in `integer, parameter :: wall = 1`. A **Constant array** is one too.
+_Avoid_: parameter (also used for a **Dummy argument**)
+
 ## Arrays of constant size
 
 **Private array**:
@@ -158,3 +163,18 @@ _Avoid_: unrolling (only the loop part of it), flattening
 How an array element, or a section of an array, goes to a **Helper** that may change it: the helper works on a
 scalar copy, and after the call each copy is assigned back to the element it came from.
 _Avoid_: copy-in/copy-out, write-back
+
+## Loop nests
+
+**Distribution**:
+Splitting a loop into loops over the same iterations, one for each part of its body, which run one after another.
+The compiler does it where the iterations of the loop cannot run in parallel and those of each new loop can. In
+`do i = 2, n` around `b(i) = x(i) * 2` and `c(i) = b(i - 1) + 1`, each iteration reads what the one before it wrote;
+distributed, one loop sets every `b(i)` and the next one reads them.
+_Avoid_: fission
+
+**Interchange**:
+Running loops of a nest outside loops that enclose them in the source, such as `do i` outside `do j` where the source
+has `do j` around `do i`. The loops moved outward run their iterations in parallel, and the others run inside each of
+those iterations, in the source's order.
+_Avoid_: axis order (the order in which the schedule runs the parallel loops of a nest over the GPU's threads)

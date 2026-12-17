@@ -91,7 +91,8 @@ def is_graph_group_eligible(
     """
     Tell whether the region's launch may be queued.
 
-    Host-dependent launch geometry stays at its original execution point.
+    Host-dependent launch geometry stays at its original execution point: that
+    of a region whose source loops read an array in their bounds.
     ``protected`` holds, by region id, the scalar inputs that a launch must
     not read early.
     """
@@ -99,7 +100,7 @@ def is_graph_group_eligible(
         return False
     return not any(
         isinstance(node, ArrayAccess)
-        for loop in region.loops
+        for loop in region.list_loops_in_source_order()
         for expression in loop.list_header_expressions()
         for node in walk_expr(expression)
     )

@@ -28,12 +28,15 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.resident.editing import Edit, apply_edits, read_indent
+from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.procedures import (
     LOOP,
     Place,
     Rewrite,
     TypeDeclaration,
     collect_escaping_names,
+    find_entity_bounds,
+    find_entity_initializer,
     find_line_span,
     list_dummy_names,
     list_procedures,
@@ -94,18 +97,20 @@ _NOT_AUTOMATIC = re.compile(
 
 
 def keep_automatic_arrays(
-    text: str, procedures: Iterable[str], constants: Collection[str] = ()
+    text: str,
+    procedures: Iterable[str],
+    constants: IntegerConstants = NO_CONSTANTS,
 ) -> tuple[str, list[KeptArray]]:
     """
-    Keep the automatic arrays that the loops of the selected procedures use from
+    Keep the automatic arrays that the loops of the selected routines use from
     one call to the next.
 
-    An automatic array, an array that a procedure declares for itself with
-    bounds known only when the procedure is called, lives on the stack for one
+    An automatic array, an array that a routine declares for itself with
+    bounds known only when the routine is called, lives on the stack for one
     call. An entry binds an array by where it stands, and what it keeps of it
-    on the device outlives the call: the next call, or another procedure, has
+    on the device outlives the call: the next call, or another routine, has
     something else at that place. Such an array becomes an allocatable array
-    that the procedure saves and allocates with the bounds of the call, anew
+    that the routine saves and allocates with the bounds of the call, anew
     where they differ from those of the call before. The declaration
 
         real :: az(0:n+1)
@@ -114,7 +119,7 @@ def keep_automatic_arrays(
 
         REAL, allocatable, save :: az(:)
 
-    and these statements come to stand before the first of the procedure:
+    and these statements come to stand before the first of the routine:
 
         if (allocated(az)) then
           if (any(lbound(az) /= [0]) .or. any(ubound(az) /= [n + 1])) then
@@ -126,19 +131,20 @@ def keep_automatic_arrays(
 
     An automatic array has no values when a call begins, so keeping some
     changes nothing a program may rely on. Changed are the REAL arrays that a
-    loop of the procedure names, or a loop of one of its internal procedures
+    loop of the routine names, or a loop of one of its internal routines
     that does not declare the name itself, and that no OpenMP directive made
     private.
-    ``constants`` are the names of the integer constants of the sources: an
-    array whose bounds name nothing else is no automatic array. A RECURSIVE,
-    PURE or ELEMENTAL procedure keeps its arrays as they are, since each of
-    its calls needs its own. Returns the new text and a record per array.
+    ``constants`` are the integer named constants of the sources (see
+    ``named_constants.collect_integer_constants``): an array whose bounds name
+    nothing but constants that its routine sees is no automatic array. A
+    RECURSIVE, PURE or ELEMENTAL routine keeps its arrays as they are, since
+    each of its calls needs its own. Returns the new text and a record per
+    array.
     """
     rewrite = Rewrite.begin(text, procedures)
     if rewrite is None:
         return text, []
 
-    known = {name.lower() for name in constants}
     lines, changes = rewrite.lines, rewrite.edits
     records: list[KeptArray] = []
     for scope, execution in rewrite.list_procedures():
@@ -152,6 +158,9 @@ def keep_automatic_arrays(
         # The dummy arguments and the result of a function are the caller's:
         # they stay as they are.
         dummies = collect_escaping_names(scope.node)
+
+        # The named constants that the routine sees.
+        known = constants.find_values(scope)
 
         # The names that an OpenMP directive of the procedure makes private.
         first, last = read_line_span(scope.node)
@@ -207,11 +216,10 @@ def keep_automatic_arrays(
             # of its dimensions as ``lower:upper``.
             moved: list[tuple[str, list[str]]] = []
             for entity in declaration.entities:
-                name = str(entity.items[0]).lower()
+                name = read_entity_name(entity)
+                own = find_entity_bounds(entity)
                 bounds = (
-                    [str(item) for item in entity.items[1].items]
-                    if entity.items[1] is not None
-                    else []
+                    [str(item) for item in own.items] if own is not None else []
                 )
 
                 # Bounds that name nothing but constants are known before the
@@ -224,7 +232,7 @@ def keep_automatic_arrays(
                 if (
                     not bounds
                     or fixed
-                    or entity.items[3] is not None
+                    or find_entity_initializer(entity) is not None
                     or name in dummies
                     or name in private
                     or name not in in_loops

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from enum import Enum
 from functools import cached_property
 from typing import NamedTuple
 
@@ -23,21 +24,28 @@ from compiler.frontend.syntax import (
     list_access_names,
     list_attributes,
     list_children,
-    list_common_objects,
     list_declared_names,
     parse_fortran,
     read_access_spec,
+    read_array_specs,
     read_generic_name,
     read_module_name,
     read_reference_name,
     require_part,
+)
+from compiler.frontend.uses import (
+    is_intrinsic_module,
+    may_mean_source,
+    read_use_statement,
 )
 from compiler.resident.editing import find_top_level_parts
 from compiler.resident.procedures import (
     Declaration,
     Procedure,
     TypeDeclaration,
+    collect_escaping_names,
     list_dummy_names,
+    list_names_in,
     list_written_in,
     normalize,
     read_declarations,
@@ -106,19 +114,43 @@ ELSEWHERE = frozenset(
     }
 )
 
+# The statements of ``ELSEWHERE`` that may give a name an array spec.
+_SHAPING = ELSEWHERE - {"Equivalence_Stmt"}
+
+# A generic interface that may give an intrinsic operator, or assignment, a
+# routine of its own.
+_REDEFINING = re.compile(r"(?i)\b(?:operator|assignment)\s*\(")
+
 # The line that opens a module, with the module's name.
 MODULE_LINE = re.compile(r"(?im)^[ \t]*module[ \t]+(\w+)[ \t]*(?:!.*)?$")
 
-# What makes a variable more than storage of one call of its procedure.
-_LASTING = re.compile(r"\b(allocatable|pointer|target|save)\b")
+# What makes a variable more than storage of one call of its routine, besides
+# keeping its value from call to call (see ``Names.keeps_value``).
+_LASTING = re.compile(r"\b(allocatable|pointer|target)\b")
+
+# What lets a pointer reach a variable.
+_POINTED = re.compile(r"\b(pointer|target)\b")
 
 # The type of an object of a derived type, as a normalized declaration writes
 # it, with the name of the type.
 _DERIVED = re.compile(r"(?:type|class)\((\w+)\)")
 
+# An intrinsic type, as a normalized declaration starts with it.
+_INTRINSIC_TYPE = re.compile(
+    r"(?:integer|real|doubleprecision|complex|doublecomplex|logical|character)"
+    r"(?![a-z0-9_])"
+)
+
 # The expressions of operations that the sources define, such as ``.twice. x``:
 # they call routines that no name in them shows.
 DEFINED_OPERATIONS = frozenset({"Expr", "Level_1_Expr"})
+
+# The references that call a function whatever their names are: those that
+# cannot be an element, such as ``f()``, ``f(x = 1)`` or ``t%f()``.
+CALL_REFERENCES = frozenset({"Structure_Constructor", "Function_Reference"})
+
+# The nodes by which an expression calls a function whatever its names are.
+ALWAYS_CALLING = CALL_REFERENCES | DEFINED_OPERATIONS
 
 
 class Located(NamedTuple):
@@ -129,6 +161,58 @@ class Located(NamedTuple):
     module: str | None
 
     declaration: Declaration
+
+
+def _read_type_name(located: Located) -> str | None:
+    """
+    Read the lower-case name of the derived type of what ``located`` locates.
+
+    ``holder`` for what ``type(holder) :: h`` declares, and None for a variable
+    of an intrinsic type.
+    """
+    typed = _DERIVED.fullmatch(normalize(located.declaration.dtype))
+    return None if typed is None else typed[1]
+
+
+class Named(NamedTuple):
+    """
+    What the innermost scope that names a name makes it: where its type
+    declaration is, and whether it is an array.
+    """
+
+    # The type declaration, and the module that holds it (see ``Located``).
+    # None where no type declaration tells what the name is: a routine, a
+    # variable that another statement shapes or stores, a dummy argument
+    # without one, or a name that a module the sources do not show may bring.
+    located: Located | None
+
+    is_array: bool
+
+    # The type spec of its type declaration, also where ``located`` is None for
+    # a variable that another statement shapes or stores.
+    # None where the scope gives it no type declaration.
+    type_spec: str | None = None
+
+
+class Reach(Enum):
+    """
+    What besides a routine's own statements may change a variable while the
+    routine runs.
+    """
+
+    # Nothing: a named constant, or a dummy argument or a variable of the
+    # routine that lives for one call, which no other name shares and no
+    # internal routine names.
+    NOTHING = "nothing"
+
+    # A call that does not name it: a variable of a module or a host, a saved
+    # one, which a call of the routine itself reaches, or one that an internal
+    # routine names.
+    CALLS = "calls"
+
+    # A call, or another name of its storage: a pointer, a target, a variable
+    # in COMMON or EQUIVALENCE, or one that no type declaration shows.
+    ANYTHING = "anything"
 
 
 class Entity(NamedTuple):
@@ -148,16 +232,20 @@ class Entity(NamedTuple):
 
 class Import(NamedTuple):
     """
-    A USE statement: its module, whether it has ONLY, and the names it brings,
-    each with its name there.
+    A USE statement: its module, whether it has ONLY, the names it brings, each
+    with its name there, and the module's nature.
 
-    For ``use fields, only: u => velocity, p``: ``fields``, True and
-    ``{"u": "velocity", "p": "p"}``.
+    For ``use fields, only: u => velocity, p``: ``fields``, True,
+    ``{"u": "velocity", "p": "p"}`` and ``""``.
     """
 
     module: str
     only: bool
     names: dict[str, str]
+
+    # ``intrinsic`` or ``non_intrinsic`` where the statement says which module
+    # it means, else empty (see ``uses.is_intrinsic_module``).
+    nature: str
 
 
 class DerivedType(NamedTuple):
@@ -184,12 +272,13 @@ class Meaning[Offered: (Declaration, DerivedType)](NamedTuple):
 
 class _Scope(NamedTuple):
     """
-    What a module or a routine declares and brings.
+    What a module, a routine or a BLOCK construct declares and brings.
 
     A variable that a statement other than its type declaration shapes or
     stores is None: nothing is told of it.
-    So is a routine that the scope writes or names, and any other name that it
-    declares (see ``_collect_declared_otherwise``).
+    One that only a DIMENSION statement shapes has the statement's bounds.
+    A routine that the scope writes or names is None too, and so is any other
+    name that it declares (see ``_collect_declared_otherwise``).
     """
 
     variables: dict[str, Declaration | None]
@@ -197,8 +286,24 @@ class _Scope(NamedTuple):
     types: dict[str, DerivedType]
 
     # The name of the module, in lower case.
-    # None for a routine.
+    # None for a routine or a BLOCK construct.
     module: str | None
+
+    # The names it makes arrays: by a type declaration, or by another statement
+    # that gives an array spec, such as ``dimension w(8)``.
+    arrays: frozenset[str]
+
+    # The names of a routine's dummy arguments and, for a function, of its
+    # result, which need no type declaration.
+    header_names: frozenset[str]
+
+    # The type spec that the type declaration of each name gives, also of a
+    # name that ``variables`` tells nothing of.
+    type_specs: dict[str, str]
+
+    # Whether it includes a file, which may give any name (see
+    # ``includes_file``).
+    includes: bool
 
 
 class Access(NamedTuple):
@@ -263,6 +368,26 @@ def read_access(node: Base) -> Access:
     return Access(public, named)
 
 
+def compute_once[Key, Value](
+    cache: dict[Key, Value],
+    key: Key,
+    *,
+    provisional: Value,
+    compute: Callable[[], Value],
+) -> Value:
+    """
+    Compute the value of ``key`` once, and keep it in ``cache``.
+
+    While ``compute`` runs, ``key`` holds ``provisional``: what a computation
+    that comes back to the same key gets, through a recursive function or a
+    module that uses itself.
+    """
+    if key not in cache:
+        cache[key] = provisional
+        cache[key] = compute()
+    return cache[key]
+
+
 class Unchanged(Exception):
     """Why a statement stays as it is."""
 
@@ -276,32 +401,74 @@ def list_subscripts(reference: Base) -> list[Base]:
     )
 
 
-def _collect_shaped_elsewhere(node: Base) -> set[str]:
+def includes_file(node: Base) -> bool:
     """
-    Collect the lower-case names that a scope shapes outside a type declaration.
+    Tell whether a scope has an INCLUDE line of its own.
 
-    They are the names in its statements of the kinds in ``ELSEWHERE``, but for
-    the names of COMMON blocks, which name no variable.
+    In its specification part, the file may declare any name and, in a module,
+    make any name public or private.
+    After its CONTAINS, the file may write a routine of any name.
     """
-    found: set[str] = set()
+    written = (
+        item
+        for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part")
+        for item in list_children(find_part(node, part))
+    )
+    return any(
+        kind_of(item) == "Include_Stmt"
+        for item in (*walk(find_part(node, "Specification_Part")), *written)
+    )
+
+
+def _read_elsewhere(node: Base) -> dict[str, dict[str, Base | None]]:
+    """
+    Read what the statements of ``ELSEWHERE`` in a scope give each name.
+
+    Each lower-case name has the array spec, or None, that a statement of each
+    kind gives it.
+    For ``dimension w(8)`` and ``target :: w, t``::
+
+        {"w": {"Dimension_Stmt": 8, "Target_Stmt": None},
+         "t": {"Target_Stmt": None}}
+
+    Every name in an EQUIVALENCE statement counts, without an array spec.
+    The name of a COMMON block names no variable.
+    """
+    found: dict[str, dict[str, Base | None]] = {}
     for statement in list_children(find_part(node, "Specification_Part")):
         kind = kind_of(statement)
-        if kind not in ELSEWHERE:
+        if kind in _SHAPING:
+            given = read_array_specs(statement)
+        elif kind in ELSEWHERE:
+            given = dict.fromkeys(
+                str(name).lower()
+                for name in walk(statement)
+                if kind_of(name) == "Name"
+            )
+        else:
             continue
 
-        # ``walk`` does not enter the blocks of a COMMON statement.
-        parts = (
-            list_common_objects(statement)
-            if kind == "Common_Stmt"
-            else [statement]
-        )
-        found |= {
-            str(name).lower()
-            for part in parts
-            for name in walk(part)
-            if kind_of(name) == "Name"
-        }
+        for name, spec in given.items():
+            found.setdefault(name, {})[kind] = spec
     return found
+
+
+def _join_elsewhere(
+    declared: Declaration | None, given: Mapping[str, Base | None]
+) -> Declaration | None:
+    """
+    Join what a type declaration says of a name with what the statements of
+    ``ELSEWHERE`` give it (see ``_read_elsewhere``).
+
+    A DIMENSION statement alone adds its bounds: ``real :: w`` and
+    ``dimension w(8)`` say what ``real :: w(8)`` says.
+    Returns None for a name that another statement shapes or stores, and for
+    one without a type declaration: nothing is told of it.
+    """
+    if declared is None or set(given) != {"Dimension_Stmt"}:
+        return None
+
+    return declared._replace(bounds=normalize(given["Dimension_Stmt"]))
 
 
 def read_derived_types(node: Base) -> dict[str, DerivedType]:
@@ -333,23 +500,16 @@ def read_imports(node: Base) -> list[Import]:
         if kind_of(statement) != "Use_Stmt":
             continue
 
-        _nature, _colons, module, only, listed = statement.items
-        names: dict[str, str] = {}
-        for item in listed.items if listed is not None else ():
-            # Operators and assignments are no names of variables.
-            local, there = (
-                (str(item.items[1]), str(item.items[2]))
-                if kind_of(item) == "Rename"
-                else (str(item), str(item))
-            )
-            if re.fullmatch(r"\w+", local) and re.fullmatch(r"\w+", there):
-                names[local.lower()] = there.lower()
+        use = read_use_statement(statement)
 
-        found.append(
-            Import(
-                str(module).lower(), "ONLY" in str(only or "").upper(), names
-            )
-        )
+        # Operators and assignments are no names of variables.
+        names = {
+            item.local: item.remote
+            for item in use.items
+            if re.fullmatch(r"\w+", item.local)
+            and re.fullmatch(r"\w+", item.remote)
+        }
+        found.append(Import(use.module, use.only, names, use.nature))
     return found
 
 
@@ -369,6 +529,12 @@ class Modules:
     def __init__(self, own: str, others: Sequence[str]):
         # The other sources are read only when a name leads out of this one.
         self.own, self.others, self.read, self.access = own, others, {}, {}
+
+        # Whether each routine, by its node, and each module, by its name, the
+        # nature of its USE statement and whether it is accessible, may give an
+        # operator, assignment or finalization a routine.
+        self._redefining: dict[int, bool] = {}
+        self._modules_redefining: dict[tuple[str, str, bool], bool] = {}
 
     @cached_property
     def _opened(self) -> dict[str, list[str]]:
@@ -405,7 +571,7 @@ class Modules:
                     return item
         return None
 
-    def _read_module(self, module: str) -> _Scope | None:
+    def read_module(self, module: str) -> _Scope | None:
         """
         Read what ``module`` declares and brings, and what it lets the scopes
         that use it see, the first time it is looked for.
@@ -419,15 +585,117 @@ class Modules:
                 self.access[module] = read_access(node)
         return self.read[module]
 
+    def find_used(self, module: str, nature: str) -> Base | None:
+        """
+        Find the node of the module of the sources that a USE statement means.
+
+        ``nature`` is that of the statement (see ``Import``).
+        Returns None where the statement says INTRINSIC (see
+        ``uses.may_mean_source``), and where no source holds the module.
+        """
+        return self.find_module(module) if may_mean_source(nature) else None
+
+    def read_used(self, brought: Brought) -> _Scope | None:
+        """
+        Read the module of the sources that a USE statement brings a name from
+        (see ``read_module``).
+
+        Returns None where ``find_used`` finds no module.
+        """
+        if not may_mean_source(brought.nature):
+            return None
+
+        return self.read_module(brought.module)
+
     def shows(self, module: str, name: str) -> bool:
         """
         Tell whether ``module``, one that the sources hold, lets the scopes that
         use it see ``name``.
         """
-        if self._read_module(module) is None:
+        if self.read_module(module) is None:
             return False
 
         return self.access[module].shows(name)
+
+    def may_redefine(self, routine: Procedure) -> bool:
+        """
+        Tell whether a routine that no name shows may be called in ``routine``.
+
+        An intrinsic operator or an assignment may call one where a generic
+        interface for it is accessible: defined in the routine or a host, or
+        brought by their USE statements.
+        A derived type binds such an interface wherever its objects are, so a
+        binding in any module used on the way counts too, and so does a module
+        that the sources do not hold.
+        A FINAL binding counts as well: an assignment calls its routine on the
+        object it replaces, and a return on each local object.
+        """
+        key = id(routine.node)
+        if key not in self._redefining:
+            self._redefining[key] = any(
+                self._redefines(node, accessible=True)
+                for node in (routine.node, *routine.hosts)
+            )
+        return self._redefining[key]
+
+    def _redefines(self, node: Base, accessible: bool) -> bool:
+        """
+        Tell whether a scope gives an operator, assignment or finalization a
+        routine.
+
+        It does by a binding of a derived type it defines, by a generic
+        interface for an operator or assignment, or through a module it uses.
+        Where the scope is not ``accessible`` from the one asked about, only the
+        bindings of derived types count.
+        """
+        specification = find_part(node, "Specification_Part")
+        for item in walk(specification) if specification is not None else ():
+            kind = kind_of(item)
+            if kind == "Use_Stmt":
+                statement = read_use_statement(item)
+                only = statement.only
+                if (accessible and only and _REDEFINING.search(str(item))) or (
+                    self._module_redefines(
+                        statement.module,
+                        statement.nature,
+                        accessible and not only,
+                    )
+                ):
+                    return True
+            elif kind == "Final_Binding" or (
+                (
+                    kind == "Generic_Binding"
+                    or (kind == "Interface_Stmt" and accessible)
+                )
+                and _REDEFINING.search(str(item))
+            ):
+                return True
+        return False
+
+    def _module_redefines(
+        self, module: str, nature: str, accessible: bool
+    ) -> bool:
+        """
+        Tell whether a module gives an operator, assignment or finalization a
+        routine.
+
+        ``nature`` is that of the USE statement (see ``Import``).
+        """
+
+        def read_redefines() -> bool:
+            node = self.find_used(module, nature)
+            if node is None:
+                return not is_intrinsic_module(module, nature)
+
+            return self._redefines(node, accessible)
+
+        # A module that uses itself, on the way, is taken to.
+        return compute_once(
+            self._modules_redefining,
+            (module, nature, accessible),
+            provisional=True,
+            compute=read_redefines,
+        )
 
     def holds(self, imports: Iterable[Import], name: str) -> bool:
         """
@@ -449,7 +717,7 @@ class Modules:
         """
         for brought in list_brought_from(imports, name):
             module, original_name = brought.module, brought.original_name
-            offer = self._read_module(module)
+            offer = self.read_used(brought)
             if (
                 offer is None
                 or module in seen
@@ -500,7 +768,7 @@ class Modules:
         are the modules that were asked on the way.
         Returns None if unknown.
         """
-        offer = self._read_module(module)
+        offer = self.read_module(module)
         if offer is None:
             return None
 
@@ -526,7 +794,7 @@ class Modules:
         bring, as ``Names.find_module_variable`` finds in a routine.
         Returns None where the sources do not say.
         """
-        offer = self._read_module(module)
+        offer = self.read_module(module)
         if offer is None:
             return None
 
@@ -550,6 +818,9 @@ class Modules:
         are those of ``find_offered``.
         """
         for brought in list_brought_from(imports, name):
+            if not may_mean_source(brought.nature):
+                continue
+
             found = self.find_offered(
                 brought.module, brought.original_name, table, seen
             )
@@ -563,7 +834,7 @@ def _collect_routines_named(node: Base) -> set[str]:
     Collect the lower-case names that a scope gives routines it does not write.
 
     They are the generic names and bodies of its interface blocks, and what its
-    PROCEDURE and EXTERNAL statements declare.
+    PROCEDURE, EXTERNAL and INTRINSIC statements declare.
     """
     found: set[str] = set()
     for statement in list_children(find_part(node, "Specification_Part")):
@@ -576,7 +847,11 @@ def _collect_routines_named(node: Base) -> set[str]:
                 for body in statement.content
                 if kind_of(body) in {"Subroutine_Body", "Function_Body"}
             }
-        elif kind in {"Procedure_Declaration_Stmt", "External_Stmt"}:
+        elif kind in {
+            "Procedure_Declaration_Stmt",
+            "External_Stmt",
+            "Intrinsic_Stmt",
+        }:
             found |= set(list_declared_names(statement))
     return found
 
@@ -646,15 +921,21 @@ def _collect_declared_otherwise(node: Base) -> set[str]:
 
 def _read_scope(node: Base) -> _Scope:
     """
-    Read what a module or a routine declares and brings.
+    Read what a module, a routine or a BLOCK construct declares and brings.
 
     The routines that the scope writes or names are among its variables as
     None, and so are the names that it declares otherwise.
     """
+    declared = read_declarations(node)
+    elsewhere = _read_elsewhere(node)
+    kind = kind_of(node)
     return _Scope(
         {
-            **read_declarations(node),
-            **dict.fromkeys(_collect_shaped_elsewhere(node)),
+            **declared,
+            **{
+                name: _join_elsewhere(declared.get(name), given)
+                for name, given in elsewhere.items()
+            },
             **dict.fromkeys(
                 read_routine_name(item) for item in list_written_in(node)
             ),
@@ -663,7 +944,26 @@ def _read_scope(node: Base) -> _Scope:
         },
         read_imports(node),
         read_derived_types(node),
-        read_module_name(node) if kind_of(node) == "Module" else None,
+        read_module_name(node) if kind == "Module" else None,
+        frozenset(
+            {
+                name
+                for name, declaration in declared.items()
+                if declaration.bounds is not None
+            }
+            | {
+                name
+                for name, given in elsewhere.items()
+                if any(spec is not None for spec in given.values())
+            }
+        ),
+        frozenset(
+            collect_escaping_names(node)
+            if kind in {"Subroutine_Subprogram", "Function_Subprogram"}
+            else ()
+        ),
+        {name: declaration.dtype for name, declaration in declared.items()},
+        includes_file(node),
     )
 
 
@@ -679,6 +979,9 @@ class Brought(NamedTuple):
     # Whether the statement lists the name: in its ONLY list, or renamed.
     listed: bool
 
+    # The nature that the statement gives the module (see ``Import``).
+    nature: str
+
 
 def list_brought_from(
     imports: Iterable[Import], name: str
@@ -687,15 +990,39 @@ def list_brought_from(
     List the modules that USE statements may bring a name from.
 
     After ``use grid`` and ``use fields, only: u => velocity``, the name ``u``
-    may come from ``Brought("grid", "u", listed=False)`` and
-    ``Brought("fields", "velocity", listed=True)``.
+    may come from ``Brought("grid", "u", listed=False, nature="")`` and
+    ``Brought("fields", "velocity", listed=True, nature="")``.
+    A statement without ONLY brings no name of its module that a statement of
+    the same module renames (Fortran 2018, 14.2.2): after
+    ``use grid, only: h => dx`` and ``use grid``, ``dx`` comes from no module.
     """
-    for module, only, names in imports:
-        if name in names:
-            yield Brought(module, names[name], listed=True)
-        elif not only and name not in names.values():
-            # Not on the list, or renamed away.
-            yield Brought(module, name, listed=False)
+    imports = list(imports)
+    renamed = {
+        (statement.module, there)
+        for statement in imports
+        for local, there in statement.names.items()
+        if local != there
+    }
+    for statement in imports:
+        module, nature = statement.module, statement.nature
+        if name in statement.names:
+            yield Brought(
+                module, statement.names[name], listed=True, nature=nature
+            )
+        elif not statement.only and (module, name) not in renamed:
+            yield Brought(module, name, listed=False, nature=nature)
+
+
+def list_path_parts(reference: Base) -> Sequence[Base]:
+    """
+    List the parts of a reference, which ``read_path`` names in their order:
+    ``objects(i)`` and ``a`` for ``objects(i)%a``.
+    """
+    return (
+        list_children(reference)
+        if kind_of(reference) == "Data_Ref"
+        else [reference]
+    )
 
 
 def read_path(reference: Base) -> list[str] | None:
@@ -706,11 +1033,7 @@ def read_path(reference: Base) -> list[str] | None:
 
     Returns None where a part is neither a name nor one with subscripts.
     """
-    parts = (
-        list_children(reference)
-        if kind_of(reference) == "Data_Ref"
-        else [reference]
-    )
+    parts = list_path_parts(reference)
     if any(kind_of(part) not in {"Name", "Part_Ref"} for part in parts):
         return None
 
@@ -761,6 +1084,17 @@ class Names:
 
         # A main program has no arguments.
         self.dummies = set(list_dummy_names(scope.node))
+
+        self.node = scope.node
+
+        # Whether a SAVE statement may keep any variable of the routine from
+        # one call to the next.
+        self.saving = any(
+            kind_of(statement) == "Save_Stmt"
+            for statement in list_children(
+                find_part(scope.node, "Specification_Part")
+            )
+        )
 
     def find(self, name: str) -> Declaration | None:
         """
@@ -879,6 +1213,91 @@ class Names:
                 return brought
         return None
 
+    def find_named(self, name: str) -> Named | None:
+        """
+        Find what the innermost scope that names ``name`` makes it.
+
+        The scope is the routine, a host, or a module that their USE statements
+        bring it from.
+
+        A scope names what it declares, shapes or writes, the routines it
+        names, its dummy arguments and result, what its USE statements bring,
+        and, where it includes a file, any name.
+        A USE statement that lists the name decides even where the sources do
+        not show what the name is there: then it is no known array.
+        Unlike ``locate``, a USE statement of a module that no source holds
+        decides for every name it may bring, so a function of that module
+        hides an array of an outer scope.
+        An intrinsic module is the exception: what it may bring is no variable
+        and calls nothing impure (see ``uses.is_intrinsic_module``), so a name
+        that it may bring is looked for further out.
+        Returns None where no scope names the name.
+        """
+        for scope in self.scopes:
+            found = self._find_named_in(scope, name, None, ())
+            if found is not None:
+                return found
+        return None
+
+    def find_named_in(self, block: Base, name: str) -> Named | None:
+        """
+        Find what a BLOCK construct makes ``name``, as ``find_named`` finds it
+        in a scope of the routine; None where the construct does not name it.
+        """
+        return self._find_named_in(_read_scope(block), name, None, ())
+
+    def _find_named_in(
+        self,
+        scope: _Scope,
+        name: str,
+        module: str | None,
+        seen: tuple[str, ...],
+    ) -> Named | None:
+        """
+        Find what ``scope`` makes ``name``: by what it names itself, or else by
+        what its USE statements bring (see ``find_named``).
+
+        ``scope`` is the module ``module``, or a scope of the routine where
+        None; ``seen`` are the modules asked on the way.
+        """
+        if (
+            name in scope.variables
+            or name in scope.types
+            or name in scope.arrays
+            or name in scope.header_names
+        ):
+            declared = scope.variables.get(name)
+            return Named(
+                None if declared is None else Located(module, declared),
+                name in scope.arrays,
+                scope.type_specs.get(name),
+            )
+
+        for brought in list_brought_from(scope.imports, name):
+            used, there = brought.module, brought.original_name
+            offer = self.modules.read_used(brought)
+
+            # A module that includes a file may bring any name, as one that no
+            # source holds.
+            shown = offer is not None and not offer.includes
+            if shown and used not in seen and self.modules.shows(used, there):
+                found = self._find_named_in(offer, there, used, (*seen, used))
+                if found is not None:
+                    return found
+
+            if (
+                brought.listed
+                or (
+                    offer is None
+                    and not is_intrinsic_module(used, brought.nature)
+                )
+                or (offer is not None and offer.includes)
+            ):
+                return Named(None, is_array=False)
+
+        # An included file may name it.
+        return Named(None, is_array=False) if scope.includes else None
+
     def find_entity(self, name: str) -> Entity | None:
         """
         Find the ``Entity`` that ``name`` stands for, as ``locate`` finds it.
@@ -928,17 +1347,95 @@ class Names:
         one, ``("object", "a")`` for ``object%a``. A component is declared where
         its type, or a type that it extends, is defined.
         """
-        found = self.locate(path[0])
-        for name in path[1:]:
-            typed = (
-                _DERIVED.fullmatch(normalize(found.declaration.dtype))
-                if found is not None
-                else None
-            )
-            found = (
-                self._locate_type_component(found.module, typed[1], name)
-                if found is not None and typed is not None
-                else None
+        return self._locate_components(self.locate(path[0]), path[1:])
+
+    def find_component_of(
+        self, found: Named, components: Sequence[str]
+    ) -> Named | None:
+        """
+        Find what a path of components selects of what ``found`` names: ``x``
+        for what names ``one`` and ``["x"]`` in ``one%x``.
+
+        The components are those of the type that the name's declaration gives,
+        as the scope that declares it sees the type (see ``locate_component``).
+        No components select what ``found`` names itself.
+        Returns None where the types do not show the component.
+        """
+        if not components:
+            return found
+
+        located = self._locate_components(found.located, components)
+        if located is None:
+            return None
+
+        declared = located.declaration
+        return Named(located, declared.bounds is not None, declared.dtype)
+
+    def may_be_pointer(self, found: Named, components: Sequence[str]) -> bool:
+        """
+        Tell whether what a path of components selects of what ``found`` names
+        may be a pointer.
+
+        It may where its declaration has the POINTER attribute, or where none
+        tells what it is.
+        A parent component is part of the object, never a pointer.
+        """
+        if components and self._is_parent_component(found, components):
+            return False
+
+        located = self._locate_components(found.located, components)
+        return located is None or "pointer" in located.declaration.attributes
+
+    def may_hold_pointer(self, found: Named, components: Sequence[str]) -> bool:
+        """
+        Tell whether what a path of components selects of what ``found`` names
+        may hold a pointer.
+
+        It may where it is no variable of an intrinsic type: an object of a
+        derived type may have pointers among its components, and of a variable
+        without a type declaration nothing is told.
+        The path is that of ``find_component_of``.
+        """
+        selected = self.find_component_of(found, components)
+        return (
+            selected is None
+            or selected.type_spec is None
+            or not _INTRINSIC_TYPE.match(normalize(selected.type_spec))
+        )
+
+    def _is_parent_component(
+        self, found: Named, components: Sequence[str]
+    ) -> bool:
+        """
+        Tell whether a path of components ends in a parent component.
+
+        ``base`` is one in ``one%base``, for ``one`` of a type that extends
+        ``base``: the part of the object that the parent type declares.
+        No declaration of a component gives it.
+        The path is that of ``find_component_of``.
+        """
+        located = self._locate_components(found.located, components[:-1])
+        type_name = None if located is None else _read_type_name(located)
+        defined = (
+            self._find_derived_type(located.module, type_name)
+            if located is not None and type_name is not None
+            else None
+        )
+        return defined is not None and defined.value.parent == components[-1]
+
+    def _locate_components(
+        self, found: Located | None, components: Sequence[str]
+    ) -> Located | None:
+        """
+        Locate what a path of components selects of the variable that
+        ``found`` locates, as ``locate_component`` does.
+        """
+        for name in components:
+            if found is None:
+                return None
+
+            found = self._locate_type_component(
+                found.module, _read_type_name(found), name
             )
         return found
 
@@ -985,6 +1482,15 @@ class Names:
         return self._find_in_scopes(name, lambda offer: offer.types)
 
     def is_array(self, name: str) -> bool:
+        """
+        Tell whether ``name`` is an array that its type declaration shapes, or
+        a DIMENSION statement alone.
+
+        A name that another statement shapes, such as ``w`` after
+        ``target :: w(8)``, is none here: nothing is told of it (see
+        ``_Scope``).
+        ``find_named`` tells it for an array.
+        """
         found = self.find(name)
         return found is not None and found.bounds is not None
 
@@ -1042,17 +1548,31 @@ class Names:
         Find the declaration of a variable of the procedure's own that lives
         for one call.
 
-        Returns None for any other name.
+        Returns None for any other name, and for one that a statement besides
+        its type declaration shapes or stores (see ``_Scope``).
         """
-        found = self.own.get(name)
+        found = self.scopes[0].variables.get(name)
         lasting = (
             found is None
             or name in self.dummies
-            or self.program
+            or self.keeps_value(found)
             or _LASTING.search(found.attributes)
-            or found.initialized
         )
         return None if lasting else found
+
+    def keeps_value(self, declared: Declaration) -> bool:
+        """
+        Tell whether a variable of the routine's own keeps its value from one
+        call to the next.
+
+        It does in a main program, by SAVE, or by an initial value.
+        """
+        return (
+            self.program
+            or self.saving
+            or declared.initialized
+            or "save" in declared.attributes
+        )
 
     def is_private(self, name: str) -> bool:
         """
@@ -1063,6 +1583,43 @@ class Names:
         nest that assigns it could not become an entry while they read it.
         """
         return self._find_one_call_variable(name.lower()) is not None
+
+    def find_reach(self, name: str) -> Reach:
+        """
+        Find what besides the routine's own statements may change the
+        lower-case ``name`` while the routine runs (see ``Reach``).
+        """
+        found = self.find_named(name)
+        declared = (
+            found.located.declaration
+            if found is not None and found.located is not None
+            else None
+        )
+
+        # A variable that a statement besides its type declaration stores, in
+        # COMMON, by EQUIVALENCE or as a TARGET or a POINTER, has none here.
+        if declared is None or _POINTED.search(declared.attributes):
+            return Reach.ANYTHING
+        if "parameter" in declared.attributes:
+            return Reach.NOTHING
+
+        # A saved variable keeps its value from one call to the next.
+        saved = name not in self.dummies and self.keeps_value(declared)
+        if name in self.own and not saved and name not in self._named_inside:
+            return Reach.NOTHING
+        return Reach.CALLS
+
+    @cached_property
+    def _named_inside(self) -> set[str]:
+        """
+        The names that the routine's internal routines name without declaring
+        them: those of the routine, or of its hosts, that they may change.
+        """
+        found: set[str] = set()
+        for inner in list_written_in(self.node):
+            own = {*read_declarations(inner), *collect_escaping_names(inner)}
+            found |= set(list_names_in(inner)) - own
+        return found
 
     def is_own_scalar(self, name: str) -> bool:
         """

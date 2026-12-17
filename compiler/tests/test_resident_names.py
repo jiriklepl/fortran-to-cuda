@@ -6,7 +6,7 @@ writes a routine of that name or brings it by a USE statement says.
 from collections.abc import Sequence
 
 from compiler.frontend.syntax import parse_fortran
-from compiler.resident.names import Modules, Names
+from compiler.resident.names import Modules, Names, Reach
 from compiler.resident.procedures import list_procedures
 
 
@@ -274,6 +274,33 @@ def test_a_component_is_of_the_type_that_the_module_of_its_object_sees():
     assert names.locate_component(["crate", "w"]).declaration.bounds == "3"
 
 
+RENAMED = """module sizes
+implicit none
+real(8) :: dx(10)
+end module
+module host
+implicit none
+real(8), target :: dx(10)
+contains
+subroutine s()
+use sizes, only: h => dx
+use sizes
+real(8) :: x
+x = h(1) + dx(1)
+end subroutine
+end module
+"""
+
+
+def test_a_name_that_a_use_statement_renames_comes_by_the_new_name_alone():
+    names = _read_names(RENAMED, "host::s", [])
+
+    # The statement without a list brings no dx either: dx is the host's.
+    assert names.locate("h").module == "sizes"
+    assert names.locate("dx").module is None
+    assert "target" in names.locate("dx").declaration.attributes
+
+
 SHARED = """module host
 implicit none
 real(8) :: nx(10)
@@ -299,3 +326,78 @@ def test_a_variable_in_a_common_block_is_one_its_declaration_does_not_tell():
     # A block's name names no variable: nx is the host's array.
     assert names.locate("nx") is not None
     assert names.locate("nx").declaration.bounds == "10"
+
+
+SHAPED = """module host
+implicit none
+contains
+subroutine s()
+real(8) :: w, u
+integer :: k
+dimension w(8)
+save :: k
+w = 0
+u = 0
+k = 1
+end subroutine
+end module
+"""
+
+
+def test_a_dimension_statement_or_save_makes_a_variable_more_than_its_type():
+    names = _read_names(SHAPED, "host::s", [])
+
+    # The DIMENSION statement gives w the bounds that its type declaration
+    # leaves out.
+    assert names.locate("w").declaration.bounds == "8"
+    assert names.is_array("w")
+    assert names.locate("u").declaration.bounds is None
+
+    # A saved k lives beyond one call.
+    assert not names.is_private("k")
+    assert not names.is_own_scalar("k")
+
+
+STORED = """module host
+implicit none
+contains
+subroutine s(n)
+integer, intent(in) :: n
+real(8) :: t, c, e, u, w, v
+target :: t(n)
+common /work/ c(4)
+allocatable :: e(:)
+dimension w(0:n), v(2)
+target :: v
+allocate(e(n))
+t = 0
+c = 0
+e = 0
+u = 0
+w = 0
+v = 0
+end subroutine
+end module
+"""
+
+
+def test_a_variable_that_a_statement_stores_is_none_of_one_call():
+    names = _read_names(STORED, "host::s", [])
+
+    # A pointer may reach t, another routine names the storage of c, and e may
+    # outlive the call: the type declaration shows none of it.
+    for name in ("t", "c", "e"):
+        assert not names.is_private(name)
+        assert not names.is_own_scalar(name)
+
+    assert names.is_own_scalar("u")
+
+    # A DIMENSION statement alone only shapes w, which stays the routine's own.
+    assert names.locate("w").declaration.bounds == "0:n"
+    assert names.is_private("w")
+    assert not names.is_own_scalar("w")
+    assert names.find_reach("w") is Reach.NOTHING
+
+    # With a TARGET statement besides, nothing is told of v.
+    assert names.locate("v") is None
+    assert names.find_reach("v") is Reach.ANYTHING

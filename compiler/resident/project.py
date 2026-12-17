@@ -35,6 +35,10 @@ from compiler.resident.files import make_distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.inlining import InlineRecord, inline_calls
 from compiler.resident.list_gathers import gather_lists
+from compiler.resident.named_constants import (
+    IntegerConstants,
+    collect_integer_constants,
+)
 from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import (
     Selected,
@@ -50,7 +54,7 @@ from compiler.resident.reductions import (
     lower_scattered_sums,
     write_original_marker,
 )
-from compiler.resident.specialize import collect_integer_parameters, specialize
+from compiler.resident.specialize import specialize
 from compiler.resident.storage import (
     keep_automatic_arrays,
     lend_storage,
@@ -740,7 +744,7 @@ def _qualify(
 
 
 def _specialize_procedures(
-    sources: _Sources, assumption: Assumption, constants: Mapping[str, int]
+    sources: _Sources, assumption: Assumption, constants: IntegerConstants
 ) -> None:
     """
     Give the procedures of an assumption their specializations for its
@@ -1157,7 +1161,7 @@ def rewrite_sources(
     out optional arguments or hand elements.
     """
     selected = selection.selected
-    constants = collect_integer_parameters(sources.texts.values())
+    constants = collect_integer_constants(sources.texts.values())
     integers = collect_integer_variables(sources.texts.values())
 
     # Calls are replaced first, so that assumed conditions also fold what the
@@ -1179,7 +1183,9 @@ def rewrite_sources(
     # An associate name in a loop is the variable it stands for, so that the
     # loop's nests can name it.
     associations = sources.rewrite_each(
-        lambda _original, text: expand_associations(text, selected)
+        lambda original, text: expand_associations(
+            text, selected, sources.list_others(original)
+        )
     )
 
     # An automatic array that a loop uses lives from call to call, so that an

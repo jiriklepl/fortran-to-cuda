@@ -5,12 +5,14 @@ each over all iterations.
 """
 
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
 from compiler.analysis import ParallelizationError
+from compiler.driver.options import CompilerOptions
 from compiler.frontend import lower_file
-from compiler.ir import Loop
+from compiler.ir import ExecutionPlan, Loop
 from compiler.transforms import optimize_function
 
 HEAD = """module distribution
@@ -27,26 +29,9 @@ TAIL = """\
 end module
 """
 
-
-def optimize_body(tmp_path: Path, body: str):
-    """
-    Lower and optimize an entry whose statements are `body`.
-
-    Returns the optimized function and its plan.
-    """
-    source = tmp_path / "distribution.f90"
-    source.write_text(HEAD + body + TAIL)
-    return optimize_function(lower_file(source, "entry"))
-
-
-def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
-    tmp_path: Path,
-) -> None:
-    # atax: b(i) is made over j, then every y(j) sums over i.
-    # Split, the sums run with j in parallel, i inside.
-    function, plan = optimize_body(
-        tmp_path,
-        """\
+# atax: b(i) is made over j, then every y(j) sums over i.
+# Split, the sums run with j in parallel, i inside.
+ATAX = """\
     do i = 1, n
       b(i) = 0
       do j = 1, m
@@ -56,8 +41,51 @@ def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
         y(j) = y(j) + a(j, i) * b(i)
       end do
     end do
-""",
+"""
+
+
+def optimize_body(tmp_path: Path, body: str, *, opt_level: int = 1):
+    """
+    Lower an entry whose statements are `body`, and optimize it at the level
+    `opt_level`.
+
+    Its source is `distribution.f90` in `tmp_path`, with `body` from line 9.
+    Returns the optimized function and its plan.
+    """
+    source = tmp_path / "distribution.f90"
+    source.write_text(HEAD + body + TAIL)
+    return optimize_function(
+        lower_file(source, "entry"),
+        options=CompilerOptions(opt_level=opt_level),
     )
+
+
+class RegionLoops(NamedTuple):
+    """The loops of a region, each named by its iterator."""
+
+    # The loops that it runs in parallel.
+    parallel: list[str]
+
+    # Its `source_loops`: for a region that runs `i` in parallel and `j` inside
+    # each of its iterations, of `do j` around `do i`, `["j", "i"]`.
+    source: list[str]
+
+
+def name_region_loops(plan: ExecutionPlan) -> list[RegionLoops]:
+    """Name the loops of each region of the plan by their iterators."""
+    return [
+        RegionLoops(
+            [loop.iterator.name for loop in region.loops],
+            [loop.iterator.name for loop in region.source_loops],
+        )
+        for region in plan.regions
+    ]
+
+
+def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
+    tmp_path: Path,
+) -> None:
+    function, plan = optimize_body(tmp_path, ATAX)
     assert any(
         "distribution" in report and "applied; 3 loops" in report
         for report in plan.reports
@@ -70,6 +98,90 @@ def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
     assert [loop.iterator.name for loop in summed.loops] == ["j"]
     assert all(
         isinstance(statement, Loop) for statement in function.body.statements
+    )
+
+
+@pytest.mark.parametrize(
+    ("opt_level", "region_loops", "fusion_reports"),
+    [
+        (
+            0,
+            [
+                RegionLoops(["i"], []),
+                RegionLoops(["i"], []),
+                RegionLoops(["j"], ["i", "j"]),
+            ],
+            ("fusion: disabled (optimization level 0)",),
+        ),
+        # The setting of b(i) joins its sum again.
+        (
+            1,
+            [RegionLoops(["i"], []), RegionLoops(["j"], ["i", "j"])],
+            (
+                "fusion at {source}:9 and {source}:9: applied; moved 0 scalar "
+                "setup assignment(s)",
+                "fusion at {source}:9 and {source}:9: skipped (different "
+                "domains, runtime strides, or iterator/array-valued bounds)",
+            ),
+        ),
+    ],
+    ids=["opt0", "opt1"],
+)
+def test_the_report_names_a_distribution_before_the_interchange_of_its_loops(
+    tmp_path: Path,
+    opt_level: int,
+    region_loops: list[RegionLoops],
+    fusion_reports: tuple[str, ...],
+) -> None:
+    _function, plan = optimize_body(tmp_path, ATAX, opt_level=opt_level)
+    assert name_region_loops(plan) == region_loops
+
+    source = tmp_path / "distribution.f90"
+    assert plan.reports == (
+        f"distribution at {source}:9: applied; 3 loops",
+        f"interchange at {source}:15: applied; j outside i",
+        *(report.format(source=source) for report in fusion_reports),
+    )
+
+
+@pytest.mark.parametrize(
+    ("opt_level", "fusion_reports"),
+    [
+        (0, ("fusion: disabled (optimization level 0)",)),
+        (
+            1,
+            (
+                "fusion at {source}:9 and {source}:9: skipped (first-region "
+                "bounds reached only inside its sequential loops)",
+            ),
+        ),
+    ],
+    ids=["opt0", "opt1"],
+)
+def test_the_report_names_the_interchange_of_each_part_of_a_distribution(
+    tmp_path: Path, opt_level: int, fusion_reports: tuple[str, ...]
+) -> None:
+    # Each part runs i in parallel, and j inside each of its iterations.
+    _function, plan = optimize_body(
+        tmp_path,
+        """\
+    do j = 2, m
+      do i = 2, n
+        a(i, j) = a(i, j - 1) + 1
+        y(i) = y(i) + a(i - 1, j)
+      end do
+    end do
+""",
+        opt_level=opt_level,
+    )
+    assert name_region_loops(plan) == [RegionLoops(["i"], ["j", "i"])] * 2
+
+    source = tmp_path / "distribution.f90"
+    assert plan.reports == (
+        f"distribution at {source}:9: applied; 2 loops",
+        f"interchange at {source}:11: applied; i outside j",
+        f"interchange at {source}:12: applied; i outside j",
+        *(report.format(source=source) for report in fusion_reports),
     )
 
 
@@ -94,10 +206,23 @@ def test_the_statements_of_an_inner_loop_are_split_first(
     ] == [["i"], ["j"], ["i"]]
 
 
+@pytest.mark.parametrize(
+    ("opt_level", "fusion_start"),
+    [
+        (0, "fusion: disabled (optimization level 0)"),
+        (
+            1,
+            "fusion at {source}:9 and {source}:9: skipped (Cannot "
+            "parallelize: RAW loop-carried conflict",
+        ),
+    ],
+    ids=["opt0", "opt1"],
+)
 def test_a_part_that_reads_what_an_earlier_part_wrote_in_an_earlier_iteration_may_follow_it(
-    tmp_path: Path,
+    tmp_path: Path, opt_level: int, fusion_start: str
 ) -> None:
-    _function, plan = optimize_body(
+    # As one loop, each iteration reads what the one before wrote.
+    function, plan = optimize_body(
         tmp_path,
         """\
     do i = 2, n
@@ -105,8 +230,15 @@ def test_a_part_that_reads_what_an_earlier_part_wrote_in_an_earlier_iteration_ma
       c(i) = b(i - 1) + 1
     end do
 """,
+        opt_level=opt_level,
     )
+    assert len(function.body.statements) == 2
     assert len(plan.regions) == 2
+
+    source = tmp_path / "distribution.f90"
+    distribution, fusion = plan.reports
+    assert distribution == f"distribution at {source}:9: applied; 2 loops"
+    assert fusion.startswith(fusion_start.format(source=source))
 
 
 @pytest.mark.parametrize(

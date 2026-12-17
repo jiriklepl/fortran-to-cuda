@@ -306,6 +306,8 @@ def _plan(
                 else:
                     steps.append(region)
                     statements.append(statement)
+                    if not region.keeps_source_order():
+                        reports.append(_describe_interchange(region))
                 defined = validate_block(Block((statement,)), defined)
                 written = block_writes(Block((statement,)))
 
@@ -353,14 +355,18 @@ def _plan(
         if loops is None:
             return None
 
+        # The distribution goes in the reports before what its loops report.
+        place = len(reports)
+
         try:
             plan, block = build(Block(loops), environment, defined, later)
         except ParallelizationError:
             return None
 
         count = len(block.statements)
-        reports.append(
-            f"distribution at {loop.location}: applied; {count} loop{'s' if count != 1 else ''}"
+        reports.insert(
+            place,
+            f"distribution at {loop.location}: applied; {count} loop{'s' if count != 1 else ''}",
         )
         return plan, block
 
@@ -369,6 +375,37 @@ def _plan(
         function if body is function.body else replace(function, body=body)
     )
     return rewritten, replace(plan, reports=tuple(dict.fromkeys(reports)))
+
+
+def _describe_interchange(region: ParallelRegion) -> str:
+    """
+    Describe a region that runs loops of its nest outside loops that stand
+    before them in the source.
+
+    For this nest of `f.f90`, where the region runs `i` in parallel and `j`
+    inside each of its iterations:
+
+    7   do j = 2, m
+    8     do i = 1, n
+    9       a(i, j) = a(i, j - 1) + 1
+
+    interchange at f.f90:9: applied; i outside j
+    """
+    mapped = {loop.iterator for loop in region.loops}
+    inside = ", ".join(
+        loop.iterator.name
+        for loop in region.source_loops
+        if loop.iterator not in mapped
+    )
+    outside = ", ".join(loop.iterator.name for loop in region.loops)
+
+    # The loops that a distribution makes of one nest all stand at the nest's
+    # line.
+    # The region's first assignment tells them apart.
+    return (
+        f"interchange at {region.assignments[0].location}: applied; "
+        f"{outside} outside {inside}"
+    )
 
 
 def format_plan(plan: ExecutionPlan) -> str:

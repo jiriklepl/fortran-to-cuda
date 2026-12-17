@@ -134,6 +134,7 @@ from compiler.resident.editing import (
     read_indent,
 )
 from compiler.resident.names import (
+    CALL_REFERENCES,
     DEFINED_OPERATIONS,
     Modules,
     Names,
@@ -607,9 +608,7 @@ def _is_call(
     kind = kind_of(item)
     if kind == "Intrinsic_Function_Reference":
         return find_called(scope, read_reference_name(item), scopes) is not None
-    return kind in {"Function_Reference", "Structure_Constructor"} or (
-        names.is_call(item)
-    )
+    return kind in CALL_REFERENCES or names.is_call(item)
 
 
 def _check_called(
