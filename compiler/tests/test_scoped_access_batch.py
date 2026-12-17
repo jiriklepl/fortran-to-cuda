@@ -19,6 +19,7 @@ from compiler.tests.test_scoped_runtime import (
     Layout,
     Scope,
     Stats,
+    Status,
     make_access,
 )
 
@@ -216,7 +217,7 @@ def test_a_batch_that_fails_waits_for_the_downloads_it_queued(
         str(before.uploads + before.downloads + 1),
     )
     bindings = pack(*[(handle, make_access(flags=1)) for _, handle in arrays])
-    assert begin(scope, bindings) == 4
+    assert begin(scope, bindings) == Status.RESOURCE
     monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER")
     after = scope.stats()
     assert after.downloads - before.downloads == 1
@@ -256,7 +257,7 @@ def test_a_failed_batch_whose_wait_fails_fails_the_context(
     )
     monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_WAIT", "1")
     bindings = pack(*[(handle, make_access(flags=1)) for _, handle in arrays])
-    assert begin(scope, bindings) == 6
+    assert begin(scope, bindings) == Status.EXECUTION
     monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER")
     monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_WAIT")
 
@@ -266,10 +267,10 @@ def test_a_failed_batch_whose_wait_fails_fails_the_context(
         acquisition.fort_scope_host_begin(
             scope.handle, first, c.byref(overwrite)
         )
-        == 6
+        == Status.EXECUTION
     )
-    assert begin(scope, bindings) == 6
-    assert acquisition.fort_scope_close(scope.handle) == 6
+    assert begin(scope, bindings) == Status.EXECUTION
+    assert acquisition.fort_scope_close(scope.handle) == Status.EXECUTION
     scope.check(acquisition.fort_scope_dispose_v1(scope.handle))
 
 
