@@ -1923,51 +1923,85 @@ extern "C" int fort_scope_wait(fort_scope_t h) {
 extern "C" int fort_scope_stats_get(fort_scope_t h, fort_scope_stats *out) {
     return with_failed(h, [&](Context &c) { require(out, FORT_SCOPE_ARGUMENT, "missing stats output"); *out = c.stats; });
 }
-extern "C" int fort_scope_dispose_v1(fort_scope_t h) {
+namespace {
+// Take the context out of the registry: its handle is stale from here on.
+std::shared_ptr<Context> take(fort_scope_t handle) {
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    const auto found = contexts.find(handle);
+    require(found != contexts.end(), FORT_SCOPE_STALE, "invalid or stale scope handle");
+    auto c = std::move(found->second);
+    contexts.erase(found);
+    return c;
+}
+// Wait until the device no longer uses the host memory the context borrows.
+// All of that use is on the context's stream.
+// Returns whether its end was seen.
+bool settle(Context &c) noexcept {
+#if defined(FORT_SCOPE_CPU_TEST) || defined(FORT_SCOPE_TEST_FAULTS)
+    if (std::getenv("FORT_SCOPE_TEST_FAIL_WAIT")) return false;
+#endif
+#ifdef FORT_SCOPE_CPU_TEST
+    (void)c;
+    return true;
+#else
+    return cudaStreamSynchronize(c.stream) == cudaSuccess;
+#endif
+}
+// Free what the context keeps, without publishing any value or running any queued work.
+// Each kind of resource goes apart from the others: a failure to free one keeps none of the rest.
+// Returns whether the device's use of the caller's host memory was seen to end.
+bool dispose(Context &c) noexcept {
+    // Work still queued was never submitted, and never runs.
+    c.commands.clear(); c.queued_work = 0; c.queue_stats.pending_tasks = 0;
+#ifdef FORT_SCOPE_CPU_TEST
+    const bool settled = settle(c);
+    for (auto &entry : c.buffers) release(c, *entry.second);
+#else
+    // A context that never used the device keeps nothing on it.
     bool settled = true;
+    if (c.ready) {
+        int previous = c.device;
+        const bool selected = cudaGetDevice(&previous) == cudaSuccess &&
+                              (previous == c.device || cudaSetDevice(c.device) == cudaSuccess);
+        settled = settle(c);
+        (void)c.graphs.clear(c.graph_stats);
+        for (auto &entry : c.buffers) {
+            auto &b = *entry.second;
+            if (!b.device) continue;
+            (void)cudaFree(b.device);
+            b.device = nullptr; c.stats.allocated_bytes -= b.bytes;
+        }
+        for (const auto event : c.completion_events) if (event) (void)cudaEventDestroy(event);
+        c.completion_events.clear(); c.available_completion_events.clear();
+        fort_scoped::cuda_resources::Resources resources{c.stream, c.pool};
+        (void)fort_scoped::cuda_resources::destroy(resources);
+        c.stream = nullptr; c.pool = nullptr; c.ready = false;
+        if (selected && previous != c.device) (void)cudaSetDevice(previous);
+        // A failure to free is not left for the caller's next CUDA call to report.
+        (void)cudaGetLastError();
+    }
+#endif
+    c.completions.clear(); c.unfenced_upload_buffers.clear();
+    // Unfinished accesses and workspace leases go with the context.
+    c.buffers.clear(); c.identities.clear(); c.workspaces.clear(); c.workspace_bytes = 0;
+    c.closed = true;
+    trace(c, "dispose");
+    statistics_trace(c);
+    return settled;
+}
+}
+extern "C" int fort_scope_dispose_v1(fort_scope_t h) {
+    std::shared_ptr<Context> c;
+    bool settled = false;
     const auto status = protect([&]() {
-        const auto c = lookup(h);
+        c = take(h);
         std::lock_guard<std::mutex> lock(c->mutex);
         require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
-        // What is queued never ran, and never will.
-        c->commands.clear(); c->queued_work = 0;
-#ifndef FORT_SCOPE_CPU_TEST
-        if (c->ready) {
-            // Each step goes on where the one before failed: a failed context may refuse some.
-            try {
-                DeviceGuard guard(*c);
-                settled = cudaStreamSynchronize(c->stream) == cudaSuccess;
-                (void)c->graphs.clear(c->graph_stats);
-                for (auto &entry : c->buffers) {
-                    auto &b = *entry.second;
-                    if (!b.device) continue;
-                    (void)cudaFree(b.device);
-                    b.device = nullptr; c->stats.allocated_bytes -= b.bytes;
-                }
-                for (auto &event : c->completion_events) if (event) (void)cudaEventDestroy(event);
-                fort_scoped::cuda_resources::Resources resources{c->stream, c->pool};
-                (void)fort_scoped::cuda_resources::destroy(resources);
-                (void)cudaGetLastError();
-            } catch (...) { settled = false; }
-            c->completion_events.clear(); c->available_completion_events.clear();
-            c->stream = nullptr; c->pool = nullptr; c->ready = false;
-        }
-#else
-        for (auto &entry : c->buffers) release(*c, *entry.second);
-#endif
-        c->completions.clear(); c->unfenced_upload_buffers.clear();
-        c->buffers.clear(); c->identities.clear(); c->workspaces.clear(); c->workspace_bytes = 0;
-        c->closed = true;
-        trace(*c, "dispose");
+        settled = dispose(*c);
     });
-    if (status == FORT_SCOPE_OK) {
-        std::lock_guard<std::mutex> lock(registry_mutex); contexts.erase(h);
-    }
-    if (status != FORT_SCOPE_OK) return status;
-    if (!settled)
-        return fort_scope_report_error(FORT_SCOPE_EXECUTION,
-                                       "the device's use of borrowed host memory could not be seen to end");
-    return FORT_SCOPE_OK;
+    if (status != FORT_SCOPE_OK || settled) return status;
+    return fort_scope_report_error(FORT_SCOPE_EXECUTION,
+                                   "the device's use of borrowed host memory could not be seen to end");
 }
 #ifdef FORT_SCOPE_CPU_TEST
 // For the tests of the reference backend: the bytes of all contexts' device copies.

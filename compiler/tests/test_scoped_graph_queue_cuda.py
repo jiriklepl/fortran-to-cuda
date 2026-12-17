@@ -31,6 +31,14 @@ __global__ void delayed_copy(const double *input,double *output,unsigned long lo
     const auto start=clock64(); while(clock64()-start<cycles) {}
     output[i]=input[i];
 }
+__device__ unsigned long long counted_runs;
+__global__ void count_run() { if(!blockIdx.x && !threadIdx.x) ++counted_runs; }
+unsigned long long runs() {
+    unsigned long long result=0;
+    assert(cudaDeviceSynchronize()==cudaSuccess);
+    assert(cudaMemcpyFromSymbol(&result,counted_runs,sizeof(result))==cudaSuccess);
+    return result;
+}
 fort_scope_graph_queue_stats_v1 queued(Fixture &f) {
     fort_scope_graph_queue_stats_v1 s{}; check(fort_scope_graph_queue_stats_get_v1(f.context,&s)); return s;
 }
@@ -63,6 +71,20 @@ int main(int argc,char **argv) {
             const auto updates=f.graph().parameter_updates;
             assert(updates==(round<3?0u:unsigned(round-2)));
         }
+    } else if(mode=="dispose_queued") {
+        fort_scope_graph_task_v1 counted=f.tasks[0];
+        counted.kernel.function=reinterpret_cast<const void *>(count_run);
+        counted.kernel.arguments=nullptr; counted.kernel.argument_count=0;
+        check(fort_scope_graph_enqueue_v1(f.context,300,&counted,nullptr));
+        check(fort_scope_graph_flush_v1(f.context));
+        assert(runs()==1);
+        // A launch still queued when the context fails never runs.
+        check(fort_scope_graph_enqueue_v1(f.context,300,&counted,nullptr));
+        assert(queued(f).pending_tasks==1);
+        assert(fort_scope_execution_error(f.context,"failed")==FORT_SCOPE_EXECUTION);
+        check(fort_scope_dispose_v1(f.context));
+        assert(runs()==1);
+        return 0;
     } else if(mode=="work_limit" || mode=="work_unlimited" || mode=="work_one") {
         // The queue holds launches back to save host time, but not more device work than a moment's worth.
         if(mode!="work_one") { f.tasks[0].kernel.grid[0]=1u<<11; f.tasks[0].kernel.block[0]=128; }
@@ -399,6 +421,7 @@ def cuda_queue_executable(tmp_path_factory):
         "work_limit",
         "work_unlimited",
         "work_one",
+        "dispose_queued",
         "rollover",
     ],
 )
