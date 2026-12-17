@@ -4786,7 +4786,9 @@ class _Lowerer:
 
 def _parse_file(path: Path) -> Program:
     try:
-        return run_parser(FortranFileReader(str(path), ignore_comments=False))
+        return run_parser(
+            lambda: FortranFileReader(str(path), ignore_comments=False)
+        )
     except OSError as error:
         raise CompilationError(
             f"cannot read source: {error}", SourceLocation(str(path))

@@ -1,0 +1,23 @@
+from fparser.two.utils import Base
+
+class SymbolTable:
+    """The names that one scope declares."""
+
+    @property
+    def name(self) -> str: ...
+    @property
+    def parent(self) -> SymbolTable | None: ...
+    def add_data_symbol(self, name: str, primitive_type: str) -> None: ...
+
+class SymbolTables:
+    """The symbol tables of the units parsed, and the scope a parse is in."""
+
+    _symbol_tables: dict[str, SymbolTable]
+    _current_scope: SymbolTable | None
+    @property
+    def current_scope(self) -> SymbolTable | None: ...
+    def clear(self) -> None: ...
+    def enter_scope(self, name: str, node: Base | None = None) -> None: ...
+    def lookup(self, name: str) -> SymbolTable: ...
+
+SYMBOL_TABLES: SymbolTables

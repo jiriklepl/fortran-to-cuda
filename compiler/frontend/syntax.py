@@ -11,16 +11,21 @@ and must not be changed.
 
 from __future__ import annotations
 
-from collections import OrderedDict
-from collections.abc import Collection, Iterator, Sequence
+import re
+from collections import OrderedDict, defaultdict
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import cache
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from fparser.common.readfortran import FortranReaderBase, FortranStringReader
+from fparser.common.readfortran import (
+    FortranReaderBase,
+    FortranStringReader,
+    Line,
+)
 from fparser.two.Fortran2003 import Program
 from fparser.two.parser import ParserFactory
-from fparser.two.symbol_table import SYMBOL_TABLES
+from fparser.two.symbol_table import SYMBOL_TABLES, SymbolTable
 from fparser.two.utils import Base, walk
 
 from compiler.ir.kinds import CHARACTER_KIND, DEFAULT_KIND, DOUBLE_KIND
@@ -90,20 +95,149 @@ def parse_fortran_once(text: str) -> Program:
     The tree takes no place among the kept trees. For a piece of a source or a
     made-up unit around an expression, whose tree nothing asks for again.
     """
-    return run_parser(FortranStringReader(text, ignore_comments=False))
+    return run_parser(lambda: FortranStringReader(text, ignore_comments=False))
 
 
-def run_parser(reader: FortranReaderBase) -> Program:
+def run_parser(open_reader: Callable[[], FortranReaderBase]) -> Program:
     """
-    Parse what ``reader`` reads with the process's one parser, as a fresh
-    process would.
+    Parse the text that ``open_reader``'s readers read with the process's one
+    parser, as a fresh process would.
+
+    ``open_reader`` opens a new reader of the text at each call. The text is
+    read twice: once for the routines it defines or declares, and once by the
+    parser. A reference to such a routine reads as one, also where an
+    intrinsic function has its name and takes other arguments: ``scale(x)``
+    in a module that defines ``scale``.
 
     The parse leaves fparser's symbol tables as it found them, also where it
     fails. Raises ``FortranSyntaxError`` where the text is no valid Fortran.
     """
     parser = load_parser()
-    with _set_symbol_tables_aside():
-        return parser(reader)
+    routines = _find_routines_by_scope(open_reader())
+    with _set_symbol_tables_aside(), _declare_routines(routines):
+        return parser(open_reader())
+
+
+# A FUNCTION or SUBROUTINE statement, after the words before the keyword:
+# ``pure real(8) function scale(x)`` gives ``scale``.
+_HEADER = re.compile(r"(?:[\w*(),=:\s]*\s)?(?:function|subroutine)\s+(\w+)")
+
+# A statement that ends a unit, a routine or an interface block: ``end``,
+# ``end module flow``, ``endfunction``.
+# ``end do`` and ``end type`` end constructs, which have no scope.
+_END = re.compile(
+    r"end\s*(?:(module|submodule|program|function|subroutine|procedure"
+    r"|interface|block\s*data)\b.*)?"
+)
+
+# The statements that open a scope, with the name fparser gives it.
+_MODULE = re.compile(r"module\s+(\w+)")
+_SUBMODULE = re.compile(r"submodule\s*\(.*\)\s*(\w+)")
+_PROGRAM = re.compile(r"program\s+(\w+)")
+
+# The statements that open a unit or a block without a scope of its own: an
+# interface block, BLOCK DATA, and the body of a separate module procedure.
+_INTERFACE = re.compile(r"(?:abstract\s+)?interface\b.*")
+_BLOCK_DATA = re.compile(r"block\s*data\b.*")
+_MODULE_PROCEDURE = re.compile(r"module\s+procedure\b.*")
+
+# An EXTERNAL statement: ``external :: scale, step`` declares its names.
+_EXTERNAL = re.compile(r"external\b\s*(?:::)?\s*(\w+(?:\s*,\s*\w+)*)")
+
+
+def _find_routines_by_scope(
+    reader: FortranReaderBase,
+) -> dict[tuple[str, ...], set[str]]:
+    """
+    Find the routines that each scope of a text defines or declares, by the
+    names of the scopes from the outermost, as fparser names them.
+
+    ``{("flow",): {"step", "scale"}, ("flow", "step"): {"inner"}}`` for a
+    module ``flow`` whose routines are ``step`` and ``scale``, where ``step``
+    has a routine ``inner`` of its own. A routine is declared by an interface
+    body or an EXTERNAL statement.
+
+    Empty where the statements that open and end the units, routines and
+    interface blocks do not pair up, as in a main program without a PROGRAM
+    statement.
+    """
+    # Each open unit, routine or block: the name of its scope, or None for
+    # one without a scope of its own.
+    open_scopes: list[str | None] = []
+    routines: dict[tuple[str, ...], set[str]] = defaultdict(set)
+    for item in reader:
+        if not isinstance(item, Line):
+            continue
+
+        statement = item.line.lower()
+        scope = tuple(name for name in open_scopes if name is not None)
+        if _END.fullmatch(statement):
+            if not open_scopes:
+                return {}
+            open_scopes.pop()
+        elif header := _HEADER.match(statement):
+            routines[scope].add(header[1])
+            open_scopes.append(header[1])
+        elif external := _EXTERNAL.fullmatch(statement):
+            routines[scope].update(re.split(r"\s*,\s*", external[1]))
+        elif opened := (
+            _MODULE.fullmatch(statement)
+            or _SUBMODULE.fullmatch(statement)
+            or _PROGRAM.fullmatch(statement)
+        ):
+            open_scopes.append(opened[1])
+        elif (
+            _INTERFACE.fullmatch(statement)
+            or _BLOCK_DATA.fullmatch(statement)
+            # A MODULE PROCEDURE statement inside a generic interface block
+            # opens nothing.
+            or _MODULE_PROCEDURE.fullmatch(statement)
+            and not (open_scopes and open_scopes[-1] is None)
+        ):
+            open_scopes.append(None)
+
+    return {} if open_scopes else dict(routines)
+
+
+@contextmanager
+def _declare_routines(
+    routines: Mapping[tuple[str, ...], Collection[str]],
+) -> Iterator[None]:
+    """
+    Declare in each scope that fparser enters while the block runs the
+    routines that ``routines`` gives for it, by the names of the scopes from
+    the outermost.
+
+    fparser reads a reference as one to an intrinsic function where no scope
+    it stands in declares the name. Of its own, it declares the names of
+    variables and of what USE statements bring, but no routines.
+    """
+    enter_scope = SYMBOL_TABLES.enter_scope
+
+    def enter_declaring(name: str, node: Base | None = None) -> None:
+        enter_scope(name, node)
+        scope = SYMBOL_TABLES.current_scope
+        assert scope is not None
+        for routine in routines.get(_read_scope_names(scope), ()):
+            scope.add_data_symbol(routine, "routine")
+
+    SYMBOL_TABLES.enter_scope = enter_declaring
+    try:
+        yield
+    finally:
+        del SYMBOL_TABLES.enter_scope
+
+
+def _read_scope_names(scope: SymbolTable | None) -> tuple[str, ...]:
+    """
+    Read the names of a scope and the scopes it stands in, from the outermost:
+    ``("flow", "step")`` for a routine ``step`` of a module ``flow``.
+    """
+    names: list[str] = []
+    while scope is not None:
+        names.append(scope.name)
+        scope = scope.parent
+    return tuple(reversed(names))
 
 
 def parse_alone[Node: Base](

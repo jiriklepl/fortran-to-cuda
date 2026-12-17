@@ -127,6 +127,28 @@ FAILING = _write_source("failing", "a(i) = scale(a(i))", "real(8) :: sum")
 # A module that calls the intrinsic of that name.
 SUMMING = _write_source("summing", "a(i) = sum(a)", "")
 
+# A function named like the intrinsic SCALE, which takes two arguments where
+# this one takes one.
+SCALE = dedent("""\
+    pure real(8) function scale(x)
+    real(8), intent(in) :: x
+    scale = 2 * x
+    end function
+    """)
+
+
+def _write_scaling_source(module: str, place: str) -> str:
+    """
+    Write a module whose routine `step` calls the intrinsic `min` and the
+    module's own function `scale`.
+
+    `scale` is written after the line `place`: `contains` puts it before
+    `step`, `end subroutine` after it.
+    """
+    source = _write_source(module, "a(i) = scale(min(a(i), 1d0))", "")
+    line = " " * 6 + place + "\n"
+    return source.replace(line, line + indent(SCALE, " " * 6))
+
 
 def _list_intrinsics(tree: Program) -> list[str]:
     return [
@@ -211,6 +233,16 @@ def test_parse_beside_library_reads_as_fresh_process(
     assert SYMBOL_TABLES.lookup("library_unit") is library_scope
     with pytest.raises(KeyError):
         SYMBOL_TABLES.lookup(module)
+
+
+@pytest.mark.parametrize("place", ["contains", "end subroutine"])
+@pytest.mark.parametrize("read", PATHS)
+def test_own_function_named_like_intrinsic_is_no_intrinsic(
+    read: _Read, place: str, tmp_path: Path
+):
+    # A text that no other path has parsed, so that none keeps its tree.
+    module = "scaling" + read.__name__
+    assert read(_write_scaling_source(module, place), tmp_path) == ["min"]
 
 
 @pytest.mark.parametrize("read", PATHS)

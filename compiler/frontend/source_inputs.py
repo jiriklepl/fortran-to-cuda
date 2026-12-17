@@ -59,10 +59,15 @@ class SourceInputs:
             if path.suffix.lower() in _FREE_FORM:
                 return take_fortran_tree(text)
 
-            source = StringIO(text)
-            source.name = str(path)
-            return run_parser(FortranFileReader(source, ignore_comments=False))
+            return run_parser(lambda: _open_file_reader(text, path))
         except FortranSyntaxError as error:
             raise CompilationError(
                 f"invalid Fortran syntax: {error}", SourceLocation(str(path))
             ) from error
+
+
+def _open_file_reader(text: str, path: Path) -> FortranFileReader:
+    """Open a reader of ``text`` as the file ``path`` would be read."""
+    source = StringIO(text)
+    source.name = str(path)
+    return FortranFileReader(source, ignore_comments=False)
