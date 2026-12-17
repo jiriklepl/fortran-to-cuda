@@ -43,8 +43,8 @@ while read -r local_ref local_object _remote_ref remote_object; do
     # The commit on the remote that the push changes:
     # the ref's commit there,
     # or for a new ref, where the pushed commit leaves the remote's main.
-    # It stays empty without a remote, as GitHub's workflow runs the hook,
-    # or when this repository does not have that commit.
+    # It stays empty when this repository does not have that commit,
+    # and without a remote, which is how GitHub's workflow runs the hook.
     # Git gives a ref that the remote does not have as a row of zeros.
     base=
     if [ -n "$remote" ]; then
