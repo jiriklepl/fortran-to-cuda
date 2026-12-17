@@ -518,8 +518,8 @@ def test_array_without_element_holds_nothing(reference_domain, tmp_path):
 # Storage lent for 2**31 REAL32 elements, which a default INTEGER counts as
 # -2**31: 8 GiB of address space that nothing touches.
 # Without that much, the program says so and stops.
-LOAN = """\
-program loan
+LARGE_SLOT = """\
+program large_slot
   use iso_c_binding
   use fort_scoped_memory
   use fort_resident_domain
@@ -547,7 +547,7 @@ end program
 def test_storage_lent_past_default_integer_count_is_returned(
     reference_domain, tmp_path
 ):
-    printed = run(reference_domain, tmp_path, LOAN)
+    printed = run(reference_domain, tmp_path, LARGE_SLOT)
     if printed == ["unreserved"]:
         pytest.skip("8 GiB of address space cannot be reserved here")
 
