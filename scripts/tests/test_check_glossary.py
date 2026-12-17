@@ -260,3 +260,26 @@ def test_line_starting_with_hash_is_no_section(tmp_path):
 
     assert result.returncode == 1
     assert result.stdout == f"{glossary}:5: **Nonterm** names no entry\n"
+
+
+def test_parenthesis_holding_parenthesis_passes(tmp_path):
+    glossary = write_glossary(
+        tmp_path,
+        """\
+        # Words
+
+        **Version**:
+        A copy of a routine.
+
+        **Nest**:
+        A loop.
+
+        **Specialization**:
+        A second body of a routine.
+        _Avoid_: version (a copy (not a body), nest), kernel
+        """,
+    )
+
+    result = run_check(glossary)
+
+    assert result.returncode == 0, result.stdout

@@ -48,8 +48,9 @@ AVOID_LIST = re.compile(
 
 # A word to avoid and the parenthesis after it, if any, such as
 # `version (a **Version** is a copy beside the routine)`.
+# The parenthesis may hold parentheses of its own, one level deep.
 AVOIDED_WORD = re.compile(
-    r"(?P<word>[^,()\s][^,()]*)(?P<parenthesis>\([^()]*\))?"
+    r"(?P<word>[^,()\s][^,()]*)(?P<parenthesis>\((?:[^()]|\([^()]*\))*\))?"
 )
 
 
