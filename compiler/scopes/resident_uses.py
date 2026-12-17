@@ -45,7 +45,7 @@ from compiler.frontend.syntax import (
     find_part,
     kind_of,
     list_children,
-    list_initialized_names,
+    list_names_given_values,
     list_reference_parts,
     read_assignment_target,
     read_designator,
@@ -827,6 +827,7 @@ class _ArrayUses:
             )
             if member is None:
                 return False
+
             if "pointer" in member.flags and not member.dtype.startswith(
                 "character"
             ):
@@ -1072,23 +1073,25 @@ def is_askable_pointer(binding: Binding) -> bool:
     Tell whether a pointer may point at values that entries keep, and can be
     asked where it points wherever host code names it.
 
-    It can where it is a dummy argument, or its declaration associates it, as
-    ``p => null()`` does. Any other may be undefined: ``associated`` cannot be
-    asked of it.
+    It can where it is a dummy argument that is not INTENT(OUT), or where its
+    declaration associates it, as ``p => null()`` does. Any other may be
+    undefined: ``associated`` cannot be asked of it.
     """
     scope = binding.declaring_scope
     return may_point_at_kept(binding) and (
-        binding.root.startswith("argument::")
-        or scope is not None
-        and binding.root.rsplit("::", 1)[-1]
-        in {
-            name
-            for statement in walk(
-                find_part(scope.node, "Specification_Part"),
-                Type_Declaration_Stmt,
-            )
-            for name in list_initialized_names(statement)
-        }
+        (binding.root.startswith("argument::") and binding.intent != "out")
+        or (
+            scope is not None
+            and binding.root.rsplit("::", 1)[-1]
+            in {
+                name
+                for statement in walk(
+                    find_part(scope.node, "Specification_Part"),
+                    Type_Declaration_Stmt,
+                )
+                for name in list_names_given_values(statement)
+            }
+        )
     )
 
 

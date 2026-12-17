@@ -322,9 +322,10 @@ def list_declared_names(statement: Base) -> list[str]:
     ]
 
 
-def list_initialized_names(statement: Base) -> list[str]:
+def list_names_given_values(statement: Base) -> list[str]:
     """
-    List the lower-case names that a type declaration gives initial values.
+    List the lower-case names that a type declaration gives a value after
+    ``=`` or a target after ``=>``.
 
     ``["p"]`` for ``integer, pointer :: p => null(), q(:)``.
     """

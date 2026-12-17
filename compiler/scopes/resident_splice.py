@@ -1596,7 +1596,8 @@ def _write_precise_block(
         for item in fields
         if item["access"] == "read" and item["rank"] == 1
     ]
-    # The arrays and scalars that are no fields.
+
+    # The arrays and scalars that are not fields.
     plain = (*touched.read, *touched.write, *touched.release)
     objects = [item for item in fields if item not in observed] + [
         item for item in plain if _is_derived(item) and item["rank"]
@@ -1610,7 +1611,10 @@ def _write_precise_block(
         for item in plain
         if item.get("pointer") and item["rank"] and not _is_derived(item)
     ]
+
+    # A scalar comes back by its bytes.
     scalars = [item for item in plain if not item["rank"]]
+
     read, write, release = (
         [item for item in items if not _is_derived(item)]
         for items in (touched.read, touched.write, touched.release)

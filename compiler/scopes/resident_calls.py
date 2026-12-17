@@ -109,7 +109,10 @@ def find_first_dummy(analysis: SourceEffects, name: str) -> Binding | None:
 
 
 def _read_type_spec(binding: Binding) -> str:
-    """Read the **Type spec** of a variable as one spelling: ``type(box)``."""
+    """
+    Read the **Type spec** of a variable without spaces, in lower case:
+    ``type(box)`` for ``TYPE (Box)``.
+    """
     return binding.dtype.replace(" ", "").lower()
 
 
