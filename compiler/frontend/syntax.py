@@ -315,8 +315,8 @@ def list_declared_names(statement: Base) -> list[str]:
 
 def list_constant_names(statement: Base) -> list[str]:
     """
-    List the lower-case names of the constants that a PARAMETER statement
-    defines: ``["m"]`` for ``parameter (m = n + 1)``.
+    List the lower-case names of the named constants that a PARAMETER
+    statement defines: ``["m"]`` for ``parameter (m = n + 1)``.
     """
     _keyword, definitions = statement.items
     return [

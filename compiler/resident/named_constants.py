@@ -125,9 +125,9 @@ class IntegerConstants:
 
     def list_seen(self, chain: Sequence[Base]) -> Iterator[str]:
         """
-        List the names that the first scope of ``chain`` may see a constant by:
-        those that the scopes name, and those that their USE statements may
-        bring.
+        List the names that the first scope of ``chain`` may see a named
+        constant by: those that the scopes name, and those that their USE
+        statements may bring.
         """
         for node in chain:
             names = self.resolver.find_scope_names(node)
