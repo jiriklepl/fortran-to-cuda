@@ -15,11 +15,12 @@ from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from textwrap import dedent
 
+from fparser.two.Fortran2003 import Expr
 from fparser.two.utils import Base, NoMatchError, walk
 
 from compiler.frontend.syntax import (
     kind_of,
-    parse_expression_alone,
+    parse_alone,
     parse_fortran_once,
 )
 from compiler.resident.names import Unchanged
@@ -248,7 +249,7 @@ def parse_strict_form(text: str) -> Form | None:
     Returns None where it has none, as ``size(a)`` has none.
     """
     try:
-        return read_form(parse_expression_alone(text), strict=True)
+        return read_form(parse_alone(Expr, text), strict=True)
     except (NoMatchError, Unchanged):
         return None
 
