@@ -328,13 +328,19 @@ int fort_scope_wait(fort_scope_t context);
 int fort_scope_stats_get(fort_scope_t context, fort_scope_stats *stats);
 int fort_scope_unregister(fort_scope_t context, fort_buffer_t buffer);
 int fort_scope_close(fort_scope_t context);
-/* Free a context without publishing any value: one with an execution failure,
- * which close refuses, or one whose values may be dropped. Queued work is
- * dropped. The device's use of host memory that the context borrows is waited
- * for where the device allows it, and the device copies, graphs, events, pool
- * and stream are freed, each apart from the others. The handle is stale
- * afterwards, whatever the result. Returns FORT_SCOPE_EXECUTION where that use
- * of host memory could not be seen to end: the memory must not be reused. */
+/* Free a context without publishing any value of its device copies.
+ * It takes a context with an execution failure, which close refuses, and also
+ * one without.
+ * Work still queued was never submitted, and never runs.
+ * Unfinished accesses and outstanding workspace leases go with the context.
+ * The device's use of the host memory that the context borrows is waited for
+ * where the device allows it.
+ * The device copies, graphs, events, pool and stream are freed each apart from
+ * the others.
+ * The handle, and with it the leases, are stale afterwards, whatever the
+ * result.
+ * Returns FORT_SCOPE_EXECUTION where the end of that use of host memory could
+ * not be seen: the memory must not be reused then. */
 int fort_scope_dispose_v1(fort_scope_t context);
 
 #ifdef __cplusplus
