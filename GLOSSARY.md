@@ -1,6 +1,6 @@
 # Fortran on the GPU
 
-A source-to-source compiler that moves the loop nests of a Fortran application to a GPU. These are the words it
+A source-to-source compiler that moves the nests of loops of a Fortran application to a GPU. These are the words it
 uses for what it reads and what it makes of it.
 
 ## Routines
@@ -10,14 +10,14 @@ A Fortran subroutine or function. An **Entry** and a **Helper** are both routine
 _Avoid_: procedure, kernel
 
 **Entry**:
-A subroutine that the compiler tries to replace with generated code, so that its loop nests run on the GPU.
+A subroutine that the compiler tries to replace with generated code, so that its **Nests** run on the GPU.
 It is a module subroutine of the application, or a new subroutine that the compiler makes from loops of a
 **Selected routine**.
 The application calls the generated code in place of the original.
 _Avoid_: kernel (a CUDA kernel is one device function that an **Entry** launches)
 
 **Selected routine**:
-A **Routine** in which the compiler looks for loop nests and tries to turn them into **Entries**.
+A **Routine** in which the compiler looks for **Nests** and tries to turn them into **Entries**.
 The application's TOML description selects it for a resident build.
 _Avoid_: selected procedure, marked routine
 
@@ -86,12 +86,6 @@ A second body that a **Routine** gets for the case that the conditions of an `[[
 branches they decide. The routine tests the conditions at every call, and runs the specialization where they hold
 and its body as written otherwise.
 _Avoid_: version (a **Version** is a copy beside the routine)
-
-**Parallel region**:
-A loop nest reachable from an **Entry**, whose iterations the compiler has proved independent.
-The compiler may reshape the regions, and each resulting region becomes a CUDA kernel.
-Not OpenMP's parallel region (`!$omp parallel`).
-_Avoid_: kernel (the CUDA code made from it)
 
 ## Fortran source
 
@@ -163,7 +157,26 @@ How an array element, or a section of an array, goes to a **Helper** that may ch
 scalar copy, and after the call each copy is assigned back to the element it came from.
 _Avoid_: copy-in/copy-out, write-back
 
-## Loop nests
+## Nests
+
+**Nest**:
+A DO loop with everything inside it, standing among the statements that the host runs. The compiler tries to run each
+nest as one or more **Parallel regions**.
+_Avoid_: loop nest, kernel
+
+**Parallel region**:
+A part of a **Nest** that becomes one CUDA kernel: its **Mapped loops** run their iterations at the same time, which
+the compiler has proved safe, made safe by a check when it runs, or taken from an OpenMP directive.
+Not OpenMP's parallel region (`!$omp parallel`).
+_Avoid_: kernel (the CUDA code made from it)
+
+**Mapped loop**:
+A loop of a **Parallel region** whose iterations run at the same time, each on its own GPU threads.
+_Avoid_: parallel loop, axis (a loop's place in the schedule), mapped prefix (the loops a **Nest** offers to map)
+
+**Sequential loop**:
+A loop inside the **Mapped loops** of a **Parallel region**, whose iterations each GPU thread runs one after another.
+_Avoid_: serial loop (serial also means outside OpenMP), retained loop
 
 **Distribution**:
 Splitting a loop into loops over the same iterations, one for each part of its body, which run one after another.
