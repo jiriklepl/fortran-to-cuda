@@ -65,8 +65,8 @@ end module
 class Answers(NamedTuple):
     """What `x` means in `s`, as each of the three users answers."""
 
-    # The module of the constant that `Names.locate` finds, "host" for the
-    # host's; None where it finds no declaration.
+    # The module of the named constant that `Names.locate` finds, "host" for
+    # the host's; None where it finds no declaration.
     located: str | None
 
     # The value that the reader of named constants gives `x`.
@@ -123,7 +123,7 @@ NOTHING_KNOWN = Answers(None, None, None)
         ("use used, only: z => x\nuse used", HOSTS),
         ("use used, z => x\nuse used", HOSTS),
         ("use used\nuse used, z => x", HOSTS),
-        # Another name of the same constant.
+        # Another name of the same named constant.
         ("use used, only: x\nuse used, only: z => x", USED),
         # PRIVATE and PUBLIC.
         ("use kept", HOSTS),
@@ -236,11 +236,21 @@ def test_generic_name_is_no_function_that_only_computes_its_result():
     assert not functions.calls_only_results(statement, (), ())
 
 
-# A kind constant of a module, and the host's of the same name.
+# A named constant of a module for kinds, and the host's of the same name.
 KINDS = dedent("""\
     module kinds
     implicit none
     integer, parameter :: wp = 4
+    end module
+
+    module including
+    implicit none
+    integer, parameter :: wp = 4
+    include 'access.inc'
+    contains
+    real function f()
+      f = 1
+    end function
     end module
     """)
 
@@ -282,6 +292,8 @@ def _read_kind(tmp_path: Path, host: str) -> int | None:
         ("use kinds, other => wp\nuse kinds", 8),
         ("use outside", None),
         ("include 'kinds.inc'", None),
+        # The included file may make `wp` private.
+        ("use including", None),
     ],
 )
 def test_kind_constant_means_what_resolver_says(tmp_path, statements, kind):
@@ -290,11 +302,11 @@ def test_kind_constant_means_what_resolver_says(tmp_path, statements, kind):
 
 
 def test_constant_of_inner_parameter_statement_hides_host_kind(tmp_path):
-    # Without IMPLICIT NONE, the statement makes `wp` a constant of `s`.
+    # Without IMPLICIT NONE, the statement makes `wp` a named constant of `s`.
     host = KIND_HOST.replace("implicit none\n", "").format(
         statements="parameter (wp = 4)"
     )
-    # The frontend may read the constant, or know only that it is the
+    # The frontend may read the named constant, or know only that it is the
     # routine's own.
     assert _read_kind(tmp_path, host) in {4, None}
 
@@ -392,3 +404,15 @@ def test_renamed_ieee_routine_leaves_host_routine_to_its_name(tmp_path):
     assert analysis._list_candidates(scope, "ieee_is_nan") == [
         "host::ieee_is_nan"
     ]
+
+
+def test_routine_of_module_that_includes_file_is_no_known_routine(tmp_path):
+    host = KIND_HOST.format(statements="use including").replace(
+        "a = 1", "a = f()"
+    )
+    paths = [tmp_path / "kinds.f90", tmp_path / "host.f90"]
+    paths[0].write_text(KINDS)
+    paths[1].write_text(host)
+    analysis = SourceEffects(paths)
+    scope = analysis.routines["host::s"].scope
+    assert analysis._list_candidates(scope, "f") == []

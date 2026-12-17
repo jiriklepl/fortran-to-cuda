@@ -201,6 +201,9 @@ class KindImports:
             target = self.analysis.modules.get(brought.module)
             if target is None:
                 blocked |= self.analysis.resolver.may_bring_any_name(brought)
+            elif self.analysis.resolver.find_scope_names(target.node).includes:
+                # An included file may make the name private, or declare it.
+                blocked = True
             elif is_exported(target, brought.original_name):
                 child = self._lookup(
                     target, brought.original_name, active, done

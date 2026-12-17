@@ -1027,6 +1027,12 @@ class SourceEffects:
                 found.append(module + "::" + remote)
                 continue
 
+            # An included file may make the name private, or declare it.
+            if self.resolver.find_scope_names(
+                self.modules[module].node
+            ).includes:
+                return []
+
             if not is_exported(self.modules[module], remote):
                 if brought.listed:
                     return []
@@ -1068,14 +1074,15 @@ class SourceEffects:
         return None
 
     def _has_unknown_exports(self, scope: Scope | None) -> bool:
-        # An unavailable wildcard USE can supply a procedure with the same
-        # spelling as an intrinsic.
+        # A USE statement or an INCLUDE line may bring a routine of an
+        # intrinsic's name that the sources do not show.
         # A known local argument says nothing about which implementation of
         # SUM/SIZE/etc. was invoked.
         while scope is not None:
-            if self.resolver.find_scope_names(
-                scope.node
-            ).includes or self.resolver.may_bring_unknown_names(scope.imports):
+            names = self.resolver.find_scope_names(scope.node)
+            if names.includes or self.resolver.may_bring_unknown_names(
+                scope.imports
+            ):
                 return True
             scope = scope.parent
         return False
