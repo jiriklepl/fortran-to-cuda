@@ -1,9 +1,6 @@
 """
-The tests read the files they mean, whatever order a file system lists a
-directory in.
-
-To see another order on a workstation, run pytest with `--basetemp` on a tmpfs,
-such as `/dev/shm/ftc-tests`.
+No test takes the first file a directory lists, as
+`next(path.glob("*.f90"))` does.
 """
 
 import ast
@@ -14,7 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 # The names of the functions and methods that list a directory.
-# A call counts by its name, whatever it is called on.
+# A call counts by its name, so `os.listdir(path)`, `path.glob("*.f90")` and
+# `glob.glob("*.f90")` all count.
 _LISTING_CALLS = {"glob", "rglob", "iterdir", "listdir", "scandir"}
 
 
@@ -44,7 +42,7 @@ def find_lines_taking_the_first_listed(source: str) -> list[int]:
     """
     Find the lines of a module that take the first file a directory lists.
 
-    It finds only `next(...)` and `[0]` applied right to a listing, also
+    It finds only `next(...)` and `[0]` applied directly to a listing, also
     through `list(...)`.
 
     For `first = next(path.glob("*.f90"))` on line 3 of the module: `[3]`.
@@ -60,8 +58,8 @@ def test_no_test_takes_the_first_file_that_a_directory_lists():
     # Which file a directory lists first is up to its file system, so it differs
     # from one host to another.
     #
-    # Read the file that a report names, unpack the only match with
-    # `(path,) = directory.glob(...)`, or sort the listing.
+    # Read an **Entry**'s source with `read_entry_source`, unpack the only match
+    # with `(path,) = directory.glob(...)`, or sort the listing.
     found = [
         f"{path.relative_to(ROOT)}:{line}"
         for directory in ("compiler/tests", "containers/tests")
@@ -83,5 +81,7 @@ def test_no_test_takes_the_first_file_that_a_directory_lists():
         ('(only,) = path.glob("*.f90")', []),
     ],
 )
-def test_only_a_first_file_taken_right_from_a_listing_is_found(source, lines):
+def test_only_the_first_file_taken_directly_from_a_listing_is_found(
+    source, lines
+):
     assert find_lines_taking_the_first_listed(source) == lines
