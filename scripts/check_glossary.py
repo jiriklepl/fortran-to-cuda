@@ -23,11 +23,10 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-# The heading of an entry, such as `**Routine**:`, or of a section, such as
-# `## Nests`, on a line of its own.
-HEADING = re.compile(
-    r"^(?:\*\*(?P<term>[^*\n]+)\*\*:|#.*)[ \t]*$", re.MULTILINE
-)
+# The heading of an entry, such as `**Routine**:` at the start of a line,
+# or the line of a section's heading, such as `## Nests`.
+# An entry's definition follows on the same line or the next.
+HEADING = re.compile(r"^(?:\*\*(?P<term>[^*\n]+)\*\*:|#.*)", re.MULTILINE)
 
 # Inline code, such as `x**2`, which may hold `**` or parentheses.
 CODE = re.compile(r"`[^`]*`")

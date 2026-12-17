@@ -58,6 +58,28 @@ def test_term_defined_twice_fails(tmp_path):
     )
 
 
+def test_one_line_entry_is_entry(tmp_path):
+    glossary = write_glossary(
+        tmp_path,
+        """\
+        # Words
+
+        **Nest**: A loop of an **Entryy**.
+
+        **Nest**:
+        A loop with everything inside it.
+        """,
+    )
+
+    result = run_check(glossary)
+
+    assert result.returncode == 1
+    assert result.stdout == (
+        f"{glossary}:3: **Entryy** names no entry\n"
+        f"{glossary}:5: **Nest** is defined again (first at line 3)\n"
+    )
+
+
 def test_reference_to_no_entry_fails(tmp_path):
     glossary = write_glossary(
         tmp_path,
