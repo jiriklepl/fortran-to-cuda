@@ -270,11 +270,12 @@ def _write_tuple_check(
         endif
         END DO
     """
-    loops, ways = requirement["loops"], requirement.get("ways", [])
+    array, loops = requirement["array"], requirement["loops"]
     guards = requirement.get("guards", [[] for _ in loops])
+    ways = requirement.get("ways", [])
     tuple_text = "[" + ", ".join(requirement["indices"]) + "]"
     test = dedent(f"""\
-        if (any({tuple_text} < lbound({requirement["array"]})) .or. any({tuple_text} > ubound({requirement["array"]}))) then
+        if (any({tuple_text} < lbound({array})) .or. any({tuple_text} > ubound({array}))) then
           {_ANSWER} = .false.""").split("\n")
 
     lines: list[str] = []
