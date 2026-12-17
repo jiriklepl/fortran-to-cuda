@@ -26,6 +26,8 @@ from compiler.frontend.component_bindings import (
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_part,
+    get_routine_name,
+    has_result_clause,
     kind_of,
     list_children,
     require_part,
@@ -1173,12 +1175,12 @@ class Rewriter:
         ``fort_region_constant_0``, or the capture that the entry is given for
         it. A default INTEGER constant that is neither becomes its value, and
         so does a kind of an intrinsic module, such as ``real32``. The name of
-        a helper function, which stands for its result, becomes the name of
-        the helper's copy.
+        a helper function without a RESULT clause, which stands for its
+        result, becomes the name of its embedded helper, such as
+        ``fort_helper_0``.
         """
-        # In a helper function, its name stands for its result, which takes the
-        # helper's new name; in the region's own function it is the result
-        # variable, a scalar like any other.
+        # In the region's own function, its name is the result variable, a
+        # scalar like any other.
         statement = (
             find_part(owner.scope.node, "Function_Stmt")
             if owner is not self.routine
@@ -1186,8 +1188,8 @@ class Rewriter:
         )
         if (
             statement is not None
-            and statement.items[3] is None
-            and str(value).lower() == str(statement.items[1]).lower()
+            and not has_result_clause(statement)
+            and str(value).lower() == get_routine_name(statement)
         ):
             return F.Name(self.interface.helper_names[owner.qualified])
 

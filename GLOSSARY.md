@@ -10,17 +10,36 @@ A Fortran subroutine or function. An **Entry** and a **Helper** are both routine
 _Avoid_: procedure, kernel
 
 **Entry**:
-A Fortran module subroutine that the compiler replaces with generated code. The application calls the generated
-code in place of the original, from the host, and the loop nests of the entry run on the GPU.
+A subroutine that the compiler tries to replace with generated code, so that its loop nests run on the GPU.
+It is a module subroutine of the application, or a new subroutine that the compiler makes from loops of a
+**Selected routine**.
+The application calls the generated code in place of the original.
 _Avoid_: kernel (a CUDA kernel is one device function that an **Entry** launches)
 
+**Selected routine**:
+A **Routine** in which the compiler looks for loop nests and tries to turn them into **Entries**.
+The application's TOML description selects it for a resident build.
+_Avoid_: selected procedure, marked routine
+
 **Helper**:
-A routine of the same module that an **Entry** calls, directly or through other **Helpers**. It is never called in
+A **Routine** of the same module that an **Entry** calls, directly or through other **Helpers**. It is never called in
 the generated code: **Inlining** puts its body in the **Entry**.
 _Avoid_: subprocedure
 
+**Embedded helper**:
+A copy of a **Routine**, put inside an **Entry** made from a **Selected routine**, so that the entry can call it as a
+**Helper**.
+The original stays unchanged, because the **Selected routine** still calls it.
+_Avoid_: helper copy, copied helper, helper clone
+
+**Pruned copy**:
+A copy of a **Routine** without some of its optional **Dummy arguments**, called in place of the original by calls that
+leave those arguments out.
+The compiler writes it next to the original when a **Selected routine** reaches such a call.
+_Avoid_: version, routine version, helper version
+
 **Routine key**:
-What identifies a routine: the name of its module and its own name, both in lower case, such as `flow` and `outer`.
+What identifies a **Routine**: the name of its module and its own name, both in lower case, such as `flow` and `outer`.
 A routine written inside another one has the outer routine's name in front, such as `outer::scale`. This keeps it
 apart from a routine `scale` written directly in the module.
 Fortran allows only one such nesting level (e.g. `(flow, outer::scale)`).
@@ -34,15 +53,20 @@ _Avoid_: heading, declaration (in Fortran, it gives a variable its type)
 **Dummy argument**:
 A name in the **Header** of a **Routine** that stands for what the caller passes, such as `arr` in
 `subroutine scale(arr, val, n)`.
-_Avoid_: parameter (in Fortran, a constant), formal argument
+_Avoid_: parameter (in Fortran, a **Named constant**), formal argument
 
 **Actual argument**:
 What a call passes for a **Dummy argument**, such as `a` in `call scale(a, half, n)`.
 _Avoid_: passed value
 
+**Function suffix**:
+What follows the **Dummy arguments** in the **Header** of a function: a RESULT clause, a BIND clause, or both, such
+as `result(r) bind(c)` in `real(8) function f(i) result(r) bind(c)`. A RESULT clause gives the variable that holds the
+result a name of its own; without one, that variable has the name of the function.
+
 **Inlining**:
-Replacing a call to a **Helper** with the helper's statements. Inside them, each argument name of the helper means
-the caller's own variable, not a copy of it, except where **Copy-back** applies.
+Replacing a call to a **Helper** with the helper's statements. Inside them, each **Dummy argument** of the helper
+means the caller's own variable, not a copy of it, except where **Copy-back** applies.
 _Avoid_: expansion
 
 **Inlined-through chain**:
@@ -63,12 +87,23 @@ branches they decide. The routine tests the conditions at every call, and runs t
 and its body as written otherwise.
 _Avoid_: version (a **Version** is a copy beside the routine)
 
+**Parallel region**:
+A loop nest reachable from an **Entry**, whose iterations the compiler has proved independent.
+The compiler may reshape the regions, and each resulting region becomes a CUDA kernel.
+Not OpenMP's parallel region (`!$omp parallel`).
+_Avoid_: kernel (the CUDA code made from it)
+
 ## Fortran source
 
 **Type spec**:
 A type as the Fortran source writes it, such as `integer`, `real(kind=8)` or `double precision`. Several type specs
 can mean one type: `real(8)`, `real*8` and `double precision` all mean a REAL of kind 8.
 _Avoid_: spelling
+
+**Named constant**:
+A name for a value that never changes, declared with the Fortran `parameter` attribute, such as `label` in
+`character(*), parameter :: label = 'x'`. Assigning to it is an error.
+_Avoid_: parameter, constant (a literal such as `'x'` is one too)
 
 **Scalar**:
 A single value, not an array: a variable such as `integer :: x`, one element of an array, or a computed value such as `x + 1`.
@@ -87,15 +122,15 @@ _Avoid_: component array (an array component of one object, such as `flow%u`)
 ## Arrays of constant size
 
 **Private array**:
-An array of constant bounds that an **Entry** or a **Helper** declares locally. A **Helper**'s argument of constant
-bounds is one too: the caller gives it a **Private array**, or an array expression that the compiler first copies into
-a new one. The compiler keeps it as one scalar variable per element, so each GPU thread has its own copy.
+An array of constant bounds that an **Entry** or a **Helper** declares locally. A **Dummy argument** of a **Helper**
+with constant bounds is one too: the caller gives it a **Private array**, or an array expression that the compiler first
+copies into a new one. The compiler keeps it as one scalar variable per element, so each GPU thread has its own copy.
 _Avoid_: local array, fixed array
 
 **Constant array**:
-A one-dimensional array of constant bounds that an **Entry** or a **Helper** declares with the Fortran `parameter`
-attribute, such as `real(8), parameter :: c(2) = (/ 0.5d0, 2.0d0 /)`. Its elements never change.
-_Avoid_: PARAMETER array, PARAMETER vector, parameter (also used for a **Dummy argument**)
+A **Named constant** that is a one-dimensional array of constant bounds, declared in an **Entry** or a **Helper**,
+such as `real(8), parameter :: c(2) = (/ 0.5d0, 2.0d0 /)`. Its elements never change.
+_Avoid_: PARAMETER array, PARAMETER vector, parameter
 
 **Fixed vector**:
 The value of an array expression whose length is known when the compiler runs, such as `a(i, 1:3)`, `(/ x, y, z /)`

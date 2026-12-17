@@ -101,6 +101,7 @@ from fparser.two.utils import Base, NoMatchError, walk
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
+    get_result_name,
     is_inside,
     kind_of,
     list_children,
@@ -324,11 +325,6 @@ def _find_declaration(name: str, scope: Base) -> _Declared | None:
     """
     statement = find_part(scope, "Function_Stmt")
     if statement is not None:
-        result = str(
-            statement.items[3].items[0]
-            if statement.items[3] is not None
-            else statement.items[1]
-        ).lower()
         prefix = statement.items[0]
         typed = next(
             (
@@ -340,7 +336,7 @@ def _find_declaration(name: str, scope: Base) -> _Declared | None:
         )
         if typed is None and kind_of(prefix) == "Intrinsic_Type_Spec":
             typed = prefix
-        if result == name and typed is not None:
+        if get_result_name(statement) == name and typed is not None:
             return _Declared(str(typed), "", False)
 
     for declaration in list_type_declarations(scope):

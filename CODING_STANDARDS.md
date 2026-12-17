@@ -3,7 +3,8 @@
 How the Python code of the compiler, under `compiler/`, is written. These rules are for a reviewer and for whoever
 writes the code.
 
-Write for a reader who knows Python but is new to this compiler and has limited Fortran knowledge.
+Write for a reader who knows Python, is new to this compiler, and has `GLOSSARY.md` at hand: a glossary term takes the
+place of an explanation.
 
 ## Formatting and lint
 
@@ -175,6 +176,34 @@ Why: one word for one idea lets a reader trust that two places with the same wor
 
 For example, a Fortran type as written is a **Type spec**, so a variable that holds one is `type_spec`, not
 `spelling`.
+
+## Leave out words that carry nothing
+
+Names, comments and docstrings leave out words the meaning does not need, such as most articles ("a", "the") and
+phrases like "Check that". Keep a word where the meaning would change without it.
+
+Why: the fact comes first and takes fewer words to read.
+
+```python
+# Not this:
+def test_the_header_gives_the_name_of_the_result(): ...
+
+
+# This:
+def test_header_gives_result_name(): ...
+```
+
+```python
+# Not this:
+"""
+Check that a loop that sets the result of `f` cannot become an entry.
+"""
+
+# This:
+"""
+A loop setting `f`'s result cannot become an entry.
+"""
+```
 
 ## Comments
 

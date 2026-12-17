@@ -19,6 +19,8 @@ from fparser.two.utils import Base
 
 from compiler.frontend.syntax import (
     find_part,
+    get_result_name,
+    has_result_clause,
     kind_of,
     list_actual_arguments,
     list_children,
@@ -252,11 +254,7 @@ def collect_escaping_names(node: Base) -> set[str]:
     names = set(list_dummy_names(node))
     heading = read_heading(node)
     if kind_of(heading) == "Function_Stmt":
-        result = str(heading.items[1]).lower()
-        for item in getattr(heading.items[3], "items", None) or ():
-            if item is not None and kind_of(item) == "Name":
-                result = str(item).lower()
-        names.add(result)
+        names.add(get_result_name(heading))
     return names
 
 
@@ -964,9 +962,8 @@ def rename_in_copy(copy: Sequence[str], routine: Base, name: str) -> list[str]:
         copy[-1],
     )
     renamed = [*copy[:-1], ending]
-    if kind_of(read_heading(routine)) != "Function_Stmt" or re.search(
-        r"(?i)\bresult\s*\(", copy[0]
-    ):
+    heading = read_heading(routine)
+    if kind_of(heading) != "Function_Stmt" or has_result_clause(heading):
         return renamed
 
     return [renamed[0], *rename_in_lines(renamed[1:], {original: name})]

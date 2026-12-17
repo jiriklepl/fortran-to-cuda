@@ -288,6 +288,54 @@ def read_result_name(header: Base) -> str:
     return str(name).lower()
 
 
+def get_routine_name(statement: Base) -> str:
+    """
+    Get a routine's lower-case name from its ``Subroutine_Stmt`` or
+    ``Function_Stmt``.
+
+    For ``subroutine Scale(arr, val)``: ``scale``.
+    """
+    return str(statement.items[1]).lower()
+
+
+def get_header_suffix(statement: Base) -> Base | None:
+    """
+    Get what follows dummy arguments in a ``Subroutine_Stmt`` or
+    ``Function_Stmt``.
+
+    For ``function f(x) result(y) bind(c)``: ``result(y) bind(c)``, a
+    ``Suffix``. For ``function f(x) bind(c)``: ``bind(c)``, a
+    ``Language_Binding_Spec``. None where nothing follows.
+    """
+    return statement.items[3]
+
+
+def get_result_name(statement: Base) -> str:
+    """
+    Get a function's lower-case result name from its ``Function_Stmt``.
+
+    For ``function f(x) result(y)``: ``y``. Without a RESULT clause: ``f``,
+    also for ``function f(x) bind(c)``.
+    """
+    suffix = get_header_suffix(statement)
+
+    # Only a header with a RESULT clause has a ``Suffix``.
+    if suffix is not None and kind_of(suffix) == "Suffix":
+        return str(require_part(suffix, "Name")).lower()
+    return get_routine_name(statement)
+
+
+def has_result_clause(statement: Base) -> bool:
+    """
+    Tell whether a ``Function_Stmt`` has a RESULT clause.
+
+    True for ``function f(x) result(y)``. False for ``function f(x)`` and
+    ``function f(x) bind(c)``, where ``f`` holds the result.
+    """
+    # Fortran forbids ``result(f)`` in ``function f``.
+    return get_result_name(statement) != get_routine_name(statement)
+
+
 def read_item_span(node: Base) -> tuple[int, int]:
     """
     Read the first and last source line of a statement or comment.
