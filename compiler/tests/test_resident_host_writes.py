@@ -227,7 +227,9 @@ end subroutine
 end module
 """
 
-# Natively the sum is 4000052000210.
+# Natively each call of ``fill`` adds ``lefts(i)`` to ``v(2 * i)``: first
+# ``2 * i + 4``, then ``2 * i + 7``.
+# The sum is 2000013000000.
 SHIFTING = """program shifting
 use walls
 implicit none
@@ -279,7 +281,9 @@ end subroutine
 end module
 """
 
-# Natively the sum is 1250039500210.
+# Natively the first call of ``fill`` sets ``v(2 * i)`` to ``2 * i + 5``, and
+# the second to ``2 * i + 8``; the other cells keep their numbers.
+# The sum is 2000041000136.
 HANDING = """program handing
 use walls
 implicit none
