@@ -173,3 +173,21 @@ Running loops of a nest outside loops that enclose them in the source, such as `
 has `do j` around `do i`. The loops moved outward run their iterations in parallel, and the others run inside each of
 those iterations, in the source's order.
 _Avoid_: axis order (the order in which the schedule runs the parallel loops of a nest over the GPU's threads)
+
+## Lent storage
+
+**Lent storage**:
+Host and device storage that the resident domain keeps from one call of a **Selected routine** to the next, for a
+temporary array that the routine allocates and deallocates in each call.
+The array is given it in place of an allocation of its own while values are kept on the device.
+_Avoid_: loan
+
+**Site**:
+A statement of the generated code that borrows **Lent storage**, where a **Selected routine** allocated a temporary
+array. Each site keeps **Slots** of its own.
+_Avoid_: place
+
+**Slot**:
+One allocation of **Lent storage**, of one shape, that a **Site** keeps. A call borrows it until the array's
+DEALLOCATE; a slot that no call has is idle.
+_Avoid_: piece, loan
