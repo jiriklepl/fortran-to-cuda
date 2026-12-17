@@ -70,8 +70,8 @@ class Mistake(NamedTuple):
     message: str
 
 
-def count_line(text: str, offset: int) -> int:
-    """Count the line of `text` that holds `offset`, from 1."""
+def find_line_number(text: str, offset: int) -> int:
+    """Find the number of the line of `text` that holds `offset`, from 1."""
     return text.count("\n", 0, offset) + 1
 
 
@@ -87,7 +87,7 @@ def read_entries(text: str) -> list[Entry]:
     for heading, following in zip(headings, [*headings[1:], None], strict=True):
         if heading["term"] is not None:
             end = following.start() if following else len(text)
-            line = count_line(text, heading.start())
+            line = find_line_number(text, heading.start())
             entries.append(Entry(heading["term"], line, heading.end(), end))
 
     return entries
@@ -140,7 +140,7 @@ def find_unknown_references(
         for bold in BOLD.finditer(text, entry.start, entry.end):
             name = " ".join(bold["text"].split())
             if name.lower() not in names:
-                line = count_line(text, bold.start())
+                line = find_line_number(text, bold.start())
                 yield Mistake(line, f"**{name}** names no entry")
 
 
@@ -154,7 +154,7 @@ def find_avoided_terms(text: str, entries: list[Entry]) -> Iterator[Mistake]:
                 term = names.get(word.lower())
                 if term is not None and avoided["parenthesis"] is None:
                     yield Mistake(
-                        count_line(text, avoided.start()),
+                        find_line_number(text, avoided.start()),
                         f'_Avoid_ word "{word}" is the term **{term}**,'
                         " with no parenthesis that says how they differ",
                     )
