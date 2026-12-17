@@ -20,7 +20,7 @@ cd "$root" || exit 1
 unset $(git rev-parse --local-env-vars)
 
 # The paths that the tests check.
-tested_paths="compiler benchmarks pyproject.toml scripts"
+tested_paths="compiler benchmarks containers run_on_node.sh pyproject.toml scripts"
 
 # The memory in MB that one test worker may take.
 # The most a worker took, with the compilers and programs it ran, was 1.3 GB on 2026-12-17.

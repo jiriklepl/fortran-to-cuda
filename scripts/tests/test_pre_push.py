@@ -256,6 +256,8 @@ def test_skips_ref_changing_no_tested_file(repository):
     [
         "compiler/other.py",
         "benchmarks/a.toml",
+        "containers/runs.py",
+        "run_on_node.sh",
         "pyproject.toml",
         "scripts/pre-push",
     ],
