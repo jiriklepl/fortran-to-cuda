@@ -262,6 +262,62 @@ def test_piece_alone_reads_module_function():
     assert _list_intrinsics(parse_alone(Expr, "scale(min(x, 1d0))")) == ["min"]
 
 
+def test_function_inside_routine_hides_intrinsic_there_only():
+    text = dedent("""\
+        module nesting
+        implicit none
+        contains
+        subroutine outer(a)
+        real(8), intent(inout) :: a(:)
+        a(1) = scale(a(1))
+        contains
+        pure real(8) function scale(x)
+        real(8), intent(in) :: x
+        scale = 2 * x
+        end function
+        end subroutine
+        subroutine other(a)
+        real(8), intent(inout) :: a(:)
+        a(1) = scale(a(1), 2)
+        end subroutine
+        end module
+        """)
+    assert _list_intrinsics(parse_fortran_once(text)) == ["scale"]
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        pytest.param(
+            dedent("""\
+                interface
+                pure real(8) function scale(x)
+                real(8), intent(in) :: x
+                end function
+                end interface"""),
+            id="interface_body",
+        ),
+        pytest.param("external :: scale", id="external"),
+    ],
+)
+def test_declared_routine_named_like_intrinsic_is_no_intrinsic(
+    declaration: str,
+):
+    # Without IMPLICIT NONE, so that an EXTERNAL statement gives `scale` no
+    # type.
+    text = dedent("""\
+        module declaring
+        contains
+        subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        {declaration}
+        a(1) = scale(min(a(1), 1d0))
+        end subroutine
+        end module
+        """).replace("{declaration}", declaration)
+    assert _list_intrinsics(parse_fortran_once(text)) == ["min"]
+
+
 @pytest.mark.parametrize("read", PATHS)
 def test_failed_parse_leaves_library_scope(
     read: _Read, library_scope: SymbolTable, tmp_path: Path
