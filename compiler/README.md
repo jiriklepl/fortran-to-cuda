@@ -967,6 +967,11 @@ when it ends. The count the application starts with is left alone, because it
 can decide results (a parallel random initialization does). An epoch during
 which the host still does its parallel work is begun with `keep_team=.true.`.
 
+With `FORT_RESIDENT_WORK_SHAPES=<n>` in the environment each site of lent
+storage keeps at most `n` idle slots, in place of eight (see the temporary
+arrays below). A value that is not a positive integer stops the run when the
+domain is created.
+
 `prepare` also gives the host statements of the selected procedures their
 access to arrays on the device. A statement there that stays host code and
 names an array some entry binds would read values that are newer on the
