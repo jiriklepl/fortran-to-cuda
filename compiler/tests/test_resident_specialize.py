@@ -213,11 +213,13 @@ end module
     ["use iso_fortran_env", "use ieee_exceptions", "use iso_c_binding"],
 )
 def test_intrinsic_module_brings_only_its_own_names(statement):
-    # `flag` is no name of an intrinsic module, and `int32` one of
-    # `iso_fortran_env`.
+    # `flag` is no name of an intrinsic module.
     config = write_config("integer, parameter :: flag = 2", statement)
     assert fold_step(config).endswith("then\n      v = 2\n")
 
+
+def test_name_of_intrinsic_module_hides_outer_constant():
+    # `int32` is a name of `iso_fortran_env`.
     kinds = write_config(
         "integer, parameter :: int32 = 1", "use iso_fortran_env"
     ).replace("mode == flag", "mode == int32")
