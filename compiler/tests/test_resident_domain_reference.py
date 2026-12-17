@@ -268,3 +268,47 @@ def test_invalid_count_of_idle_shapes_stops_with_message(
     assert (
         "FORT_RESIDENT_WORK_SHAPES must be a positive integer" in result.stderr
     )
+
+
+# A site called with eight shapes in turn, four rounds: it prints how many
+# loans after the first round got another slot than the first round's.
+CYCLING = """\
+program cycling
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  type(resident_domain) :: owner
+  real(c_float), pointer, contiguous :: values(:,:,:)
+  integer(c_int64_t) :: first(8), handle
+  integer :: round, k, others
+  others = 0
+  call owner%begin_epoch(0_c_int, 268435456_c_size_t)
+  do round = 1, 4
+    do k = 1, 8
+      call owner%work(80_c_int64_t, [1, 1, 1], [k, 4, 4], values)
+      handle = owner%bind_real32(values, lbound(values), .false., persistent=.true.)
+      if (round == 1) first(k) = handle
+      if (handle /= first(k)) others = others + 1
+      call owner%work_done(values)
+    enddo
+  enddo
+  print '(i0)', others
+  call owner%close()
+end program
+"""
+
+
+def test_site_with_no_more_shapes_than_limit_reuses_its_slots(
+    reference_domain, tmp_path
+):
+    executable = compiled(reference_domain, tmp_path, CYCLING)
+    reused = outcome(executable)
+    assert reused.returncode == 0, reused.stderr
+    assert reused.stdout.split() == ["0"]
+
+    # With one shape more than it keeps, each loan of the later rounds finds
+    # its shape retired, and gets a new slot.
+    churning = outcome(executable, FORT_RESIDENT_WORK_SHAPES="7")
+    assert churning.returncode == 0, churning.stderr
+    assert churning.stdout.split() == [str(3 * 8)]
