@@ -1160,8 +1160,9 @@ ask the domain: while values are kept on the device it hands out
 host and device storage that stays from call to call, one piece per place in
 the source and shape; otherwise the array is allocated as before. A place
 keeps at most eight pieces that no call has (`FORT_RESIDENT_WORK_SHAPES` sets
-another count): before it gets another, the one it lent longest ago goes, so a
-place whose bounds change from call to call keeps no piece for each. The exchange
+another count): before it gets another, the ones idle longest go, so a place
+whose bounds change from call to call keeps no piece for each. Pieces that calls
+still have stay, however many a recursive procedure asks for. The exchange
 is made only where a pointer behaves like the allocatable did: the array is
 used by its elements, sections and bounds, or passed whole to a procedure that
 takes an ordinary array, the procedure has no RETURN, and no internal
