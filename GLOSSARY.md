@@ -1,6 +1,6 @@
 # Fortran on the GPU
 
-A source-to-source compiler that moves the loop nests of a Fortran application to a GPU. These are the words it
+A source-to-source compiler that moves the nests of loops of a Fortran application to a GPU. These are the words it
 uses for what it reads and what it makes of it.
 
 ## Routines
@@ -10,14 +10,18 @@ A Fortran subroutine or function. An **Entry** and a **Helper** are both routine
 _Avoid_: procedure, kernel
 
 **Entry**:
-A subroutine that the compiler tries to replace with generated code, so that its loop nests run on the GPU.
+A subroutine that the compiler tries to replace with generated code, so that its **Nests** run on the GPU.
 It is a module subroutine of the application, or a new subroutine that the compiler makes from loops of a
 **Selected routine**.
 The application calls the generated code in place of the original.
 _Avoid_: kernel (a CUDA kernel is one device function that an **Entry** launches)
 
+**Entry nests**:
+The adjacent **Nests** of one statement sequence that one **Entry** replaces.
+_Avoid_: region (only a **Parallel region** keeps the word)
+
 **Selected routine**:
-A **Routine** in which the compiler looks for loop nests and tries to turn them into **Entries**.
+A **Routine** in which the compiler looks for **Nests** and tries to turn them into **Entries**.
 The application's TOML description selects it for a resident build.
 _Avoid_: selected procedure, marked routine
 
@@ -87,18 +91,16 @@ branches they decide. The routine tests the conditions at every call, and runs t
 and its body as written otherwise.
 _Avoid_: version (a **Version** is a copy beside the routine)
 
-**Parallel region**:
-A loop nest reachable from an **Entry**, whose iterations the compiler has proved independent.
-The compiler may reshape the regions, and each resulting region becomes a CUDA kernel.
-Not OpenMP's parallel region (`!$omp parallel`).
-_Avoid_: kernel (the CUDA code made from it)
-
 ## Fortran source
 
 **Type spec**:
 A type as the Fortran source writes it, such as `integer`, `real(kind=8)` or `double precision`. Several type specs
 can mean one type: `real(8)`, `real*8` and `double precision` all mean a REAL of kind 8.
 _Avoid_: spelling
+
+**Initializer**:
+The expression after `=` that gives a **Constant** its value, such as `0.5d0` in `real(8), parameter :: h = 0.5d0`.
+_Avoid_: initial value, initialization (Fortran's name for `= 0.5d0`), constant expression
 
 **Named constant**:
 A name that the Fortran source gives a value that never changes, with the `parameter` attribute or a PARAMETER
@@ -159,7 +161,26 @@ How an array element, or a section of an array, goes to a **Helper** that may ch
 scalar copy, and after the call each copy is assigned back to the element it came from.
 _Avoid_: copy-in/copy-out, write-back
 
-## Loop nests
+## Nests
+
+**Nest**:
+A DO loop with everything inside it, standing among the statements that the host runs. The compiler tries to run each
+nest as one or more **Parallel regions**.
+_Avoid_: loop nest, kernel
+
+**Parallel region**:
+A part of a **Nest** that becomes one CUDA kernel: its **Mapped loops** run their iterations at the same time, which
+the compiler has proved safe, made safe by a check when it runs, or taken from an OpenMP directive.
+Not OpenMP's parallel region (`!$omp parallel`).
+_Avoid_: kernel (the CUDA code made from it)
+
+**Mapped loop**:
+A loop of a **Parallel region** whose iterations run at the same time, each on its own GPU threads.
+_Avoid_: parallel loop, axis (a loop's place in the schedule), mapped prefix (the loops a **Nest** offers to map)
+
+**Sequential loop**:
+A loop inside the **Mapped loops** of a **Parallel region**, whose iterations each GPU thread runs one after another.
+_Avoid_: serial loop (serial also means outside OpenMP), retained loop
 
 **Distribution**:
 Splitting a loop into loops over the same iterations, one for each part of its body, which run one after another.
@@ -173,6 +194,31 @@ Running loops of a nest outside loops that enclose them in the source, such as `
 has `do j` around `do i`. The loops moved outward run their iterations in parallel, and the others run inside each of
 those iterations, in the source's order.
 _Avoid_: axis order (the order in which the schedule runs the parallel loops of a nest over the GPU's threads)
+
+## Index arrays
+
+**Index array**:
+An array or **Element field** that a subscript reads, such as `idx` in `a(idx(i))` or `points%xi` in
+`v(points(i)%xi)`.
+
+**Subscript tuple**:
+The subscripts of one reference of an array, such as `(idx(i))` in `a(idx(i))`.
+
+**Checked tuple**:
+A **Subscript tuple** through which a **Nest** writes or reads an array, with the loops and condition around it, that
+the **Index check** covers.
+_Avoid_: requirement, injective (reads are no injectivity condition)
+
+**Index check**:
+The test that the call of an **Entry** makes before it runs: that the **Checked tuples** of its **Nests** let their
+iterations run at the same time. Where it fails, the original statements run on the host.
+_Avoid_: distinct check, injectivity check
+
+## The host and the GPU
+
+**Host access**:
+What the generated Fortran announces to the resident runtime before a host statement that reads or changes data that
+**Entries** keep on the GPU, so that the host and device copies stay in step.
 
 ## Lent storage
 
