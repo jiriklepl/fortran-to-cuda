@@ -4,6 +4,9 @@ announces it in its **Host access**: the device's copy, and the kept answer of
 an **Index check**, see the change.
 """
 
+from textwrap import dedent
+from typing import NamedTuple
+
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
@@ -122,14 +125,60 @@ ASSOCIATED_INDICES = {
     "section": "associate (q => xis(2:6))\nq(4) = q(3)\nend associate",
 }
 
+
+class HostStatement(NamedTuple):
+    """A host statement, and the declarations that the program needs for it."""
+
+    statement: str
+    declarations: str = ""
+
+
 # Host statements that run ``set_xis`` or ``take``, which set ``xis(5)`` to
 # ``xis(4)``, through a procedure pointer or a defined assignment.
 UNNAMED_CALLS = {
-    "procedure pointer": (
+    "procedure pointer": HostStatement(
         "pp => set_xis\ncall pp()",
         "procedure(set_xis), pointer :: pp => null()",
     ),
-    "defined assignment": ("b = 3", "type(box) :: b"),
+    "defined assignment": HostStatement("b = 3", "type(box) :: b"),
+}
+
+# ``bigbox`` extends ``box``, which ``take`` takes as ``class(box)``.
+# ``tbox`` binds ``take_bound`` to ``assignment(=)``.
+# Both set ``xis(5)`` to ``xis(4)``.
+ASSIGNING = (
+    WALLS.replace(
+        "type(point), allocatable",
+        dedent("""\
+            type, extends(box) :: bigbox
+              integer :: more = 0
+            end type
+            type tbox
+              integer :: held = 0
+            contains
+              procedure :: take_bound
+              generic :: assignment(=) => take_bound
+            end type
+            type(point), allocatable"""),
+    )
+    .replace("type(box), intent(out) :: to", "class(box), intent(inout) :: to")
+    .replace(
+        "end module",
+        dedent("""\
+            subroutine take_bound(to, from)
+              class(tbox), intent(inout) :: to
+              integer, intent(in) :: from
+              to%held = from
+              xis(5) = xis(4)
+            end subroutine
+            end module"""),
+    )
+)
+
+# Defined assignments that the routines of ``ASSIGNING`` run.
+ASSIGNMENTS = {
+    "bound to the type": HostStatement("tb = 3", "type(tbox) :: tb"),
+    "of an extending type": HostStatement("bb = 3", "type(bigbox) :: bb"),
 }
 
 # A function of another module reads an element field that an entry changes,
@@ -471,6 +520,26 @@ def test_defined_assignment_takes_what_its_routine_sets(tmp_path):
     assert (
         "if (fort_host1) call resident%host_takes([ &\n          resident%held(xis)])"
         in find_access(text, statement, "add_a")
+    )
+
+
+@pytest.mark.parametrize(
+    "assignment", ASSIGNMENTS.values(), ids=list(ASSIGNMENTS)
+)
+def test_defined_assignment_of_derived_type_takes_what_it_sets(
+    tmp_path, assignment
+):
+    text = prepare_program(
+        tmp_path,
+        ASSIGNING,
+        write_host_writes(
+            assignment.statement, "add_a", assignment.declarations
+        ),
+        ENTRIES,
+    )
+    assert (
+        "if (fort_host1) call resident%host_takes([ &\n          resident%held(xis)])"
+        in find_access(text, assignment.statement, "add_a")
     )
 
 

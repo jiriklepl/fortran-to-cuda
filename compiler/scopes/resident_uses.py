@@ -756,12 +756,13 @@ class _ArrayUses:
                 self.calls.update((UNRESOLVED, OPAQUE))
 
         for statement in walk(node, Assignment_Stmt):
+            assigning = list_assigning_routines(
+                self.facts,
+                self.routine,
+                self.find_target_binding(read_assignment_target(statement)),
+            )
             self.calls.update(
-                list_assigning_routines(
-                    self.facts,
-                    self.routine,
-                    self.find_target_binding(read_assignment_target(statement)),
-                )
+                assigning if assigning is not None else (UNRESOLVED, OPAQUE)
             )
 
     def find_target_binding(self, target: Base) -> Binding | None:

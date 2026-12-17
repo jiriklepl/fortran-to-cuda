@@ -7,6 +7,8 @@ import pytest
 
 from compiler.tests.test_resident_components import ASSOCIATING
 from compiler.tests.test_resident_host_writes import (
+    ASSIGNING,
+    ASSIGNMENTS,
     ASSOCIATED_FIELDS,
     ASSOCIATED_INDICES,
     BUOYANT,
@@ -92,6 +94,24 @@ def test_index_array_set_by_unnamed_call_reaches_check(
         tmp_path,
         WALLS,
         write_host_writes(statement, "add_a", declarations),
+        *ENTRIES,
+    )
+    assert "va(8), va(10):      3.0     1.0" in native.output
+    assert device.output == native.output
+
+
+@pytest.mark.parametrize(
+    "assignment", ASSIGNMENTS.values(), ids=list(ASSIGNMENTS)
+)
+def test_index_array_set_by_defined_assignment_reaches_check(
+    tmp_path, assignment
+):
+    device, native = build_and_run(
+        tmp_path,
+        ASSIGNING,
+        write_host_writes(
+            assignment.statement, "add_a", assignment.declarations
+        ),
         *ENTRIES,
     )
     assert "va(8), va(10):      3.0     1.0" in native.output

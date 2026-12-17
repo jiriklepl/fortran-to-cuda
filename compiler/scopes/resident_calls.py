@@ -108,44 +108,67 @@ def find_first_dummy(analysis: SourceEffects, name: str) -> Binding | None:
     )
 
 
-def _takes_type(dummy: Binding, variable: Binding) -> bool:
+def _takes_type(facts: ExportFacts, dummy: Binding, variable: Binding) -> bool:
     """
     Tell whether a dummy argument takes a variable of the variable's type, of
     any rank.
 
-    A ``class(box)`` dummy takes a ``type(box)``.
+    A ``class(box)`` dummy takes a ``box`` and every type that extends it, and
+    a ``class(*)`` dummy takes any.
     """
-
-    def read_type_spec(binding: Binding) -> str:
-        """Read a **Type spec** as one spelling: ``type(box)`` for ``class(box)``."""
-        return re.sub(
-            r"^class\(", "type(", binding.dtype.replace(" ", "").lower()
+    taking, given = (
+        binding.dtype.replace(" ", "").lower() for binding in (dummy, variable)
+    )
+    taken, found = DERIVED_TYPE.fullmatch(taking), DERIVED_TYPE.fullmatch(given)
+    if taking == "class(*)":
+        return True
+    if taken is None or found is None:
+        return taking == given and (
+            None in (dummy.kind, variable.kind) or dummy.kind == variable.kind
         )
 
-    return read_type_spec(dummy) == read_type_spec(variable) and (
-        None in (dummy.kind, variable.kind) or dummy.kind == variable.kind
+    if taking.startswith("type("):
+        return taken[1] == found[1]
+
+    parents = facts.bound_procedures["parents"]
+    return taken[1] in compute_closure(
+        [found[1]], lambda owner: parents.get(owner, ())
     )
 
 
 def list_assigning_routines(
     facts: ExportFacts, routine: Routine, target: Binding | None
-) -> list[str]:
+) -> list[str] | None:
     """
     List the routines that an assignment to ``target`` in ``routine`` may run as
     a defined assignment.
 
     They are the routines of the ``assignment(=)`` interfaces that ``routine``
-    sees, whose first dummy argument takes the type of ``target``, of any
-    rank: an elemental routine takes an array. Where the type of ``target`` is
-    not known (None), every one of them.
+    sees, and those that the type of ``target`` or a type it extends binds to
+    ``assignment(=)``. Of them, those count whose first dummy argument takes
+    the type of ``target``, of any rank: an elemental routine takes an array.
+    Where the type of ``target`` is not known (None), every routine of the
+    interfaces counts. None where what the type binds is not known.
     """
     analysis = facts.analysis
+    candidates = list(analysis._list_candidates(routine.scope, "assignment(=)"))
+    declared = (
+        DERIVED_TYPE.fullmatch(target.dtype.replace(" ", "").lower())
+        if target is not None
+        else None
+    )
+    if declared is not None:
+        bound = find_bound_targets(facts, declared[1], "assignment(=)")
+        if bound is None:
+            return None
+        candidates += sorted(name for name, _object_first in bound)
+
     return [
         name
-        for name in analysis._list_candidates(routine.scope, "assignment(=)")
+        for name in candidates
         if target is None
         or (first := find_first_dummy(analysis, name)) is None
-        or _takes_type(first, target)
+        or _takes_type(facts, first, target)
     ]
 
 
