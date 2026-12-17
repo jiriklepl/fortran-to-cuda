@@ -947,3 +947,12 @@ def test_call_with_mask_keeps_answer(masked, indices, ran):
     assert (
         calls[-1] == run_masked(masked.native, "large", indices, "2", "2")[-1]
     )
+
+
+# A call that cannot have the mask keeps no answer: a later call with the same
+# n checks again, and one with the n of the kept answer takes that answer.
+def test_call_after_missing_mask_checks_again(masked):
+    arguments = ("large", "distinct", "2h", "2", "1h", "2h")
+    calls = run_masked(masked.checked, *arguments, limit=262144)
+    assert calls[:-1] == ["host -1", "entry 2", "host 2", "entry 2"]
+    assert calls[-1] == run_masked(masked.native, *arguments, limit=262144)[-1]

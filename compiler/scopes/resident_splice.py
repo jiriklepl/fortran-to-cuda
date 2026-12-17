@@ -42,11 +42,16 @@ _RESIDENT = GENERATED + "resident"
 # The entry's answer.
 _STATUS = GENERATED + "status"
 
-# Whether index values name each element once.
+# Whether index values name each element once, as the last check that was made
+# found.
 _DISTINCT = GENERATED + "distinct"
 
 # The state in which the answer of ``_DISTINCT`` was found.
 _CHECKED = GENERATED + "checked"
+
+# The answer of the check that a call makes, kept in ``_DISTINCT`` once the
+# check is made.
+_ANSWER = GENERATED + "answer"
 
 # Whether a mask could not be had, and the status of its allocation: the check
 # was not made, and the call runs on the host.
@@ -213,7 +218,7 @@ def _write_tuple_check(
 
         DO i = 1, n
         if (any([cell(i)] < lbound(q)) .or. any([cell(i)] > ubound(q))) then
-          fort_distinct = .false.
+          fort_answer = .false.
         <branches>
         endif
         END DO
@@ -222,7 +227,7 @@ def _write_tuple_check(
     tuple_text = "[" + ", ".join(requirement["indices"]) + "]"
     test = dedent(f"""\
         if (any({tuple_text} < lbound({array})) .or. any({tuple_text} > ubound({array}))) then
-          {_DISTINCT} = .false.""").split("\n")
+          {_ANSWER} = .false.""").split("\n")
     return [
         *requirement["loops"],
         *counting,
@@ -242,7 +247,7 @@ def _write_distinct_check(
     Write the check that the subscript tuples of one array name each element
     once.
 
-    The Fortran clears the ``distinct`` flag where two tuples name one element,
+    The Fortran clears the ``answer`` flag where two tuples name one element,
     or where a tuple is outside the array. ``requirements`` are all those of
     the array: its tuples are marked in one mask, so an element that two of
     them name, in any nests, is found too. ``number`` tells the mask of this
@@ -257,9 +262,9 @@ def _write_distinct_check(
         fort_seen_1 = .false.
         DO i = 1, n
         if (any([cell(i)] < lbound(q)) .or. any([cell(i)] > ubound(q))) then
-          fort_distinct = .false.
+          fort_answer = .false.
         else if (fort_seen_1(cell(i))) then
-          fort_distinct = .false.
+          fort_answer = .false.
         else
           fort_seen_1(cell(i)) = .true.
         endif
@@ -275,7 +280,7 @@ def _write_distinct_check(
             (),
             dedent(f"""\
                 else if ({element}) then
-                  {_DISTINCT} = .false.
+                  {_ANSWER} = .false.
                 else
                   {element} = .true.""").split("\n"),
         )
@@ -322,7 +327,7 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     loops' own, so that the read and the write of one iteration have one number.
     A read of the element that its own iteration writes keeps to the order of
     the iteration's statements; a read of one that another iteration writes
-    clears ``distinct``.
+    clears ``answer``.
     A read in loops that no write stands in may meet no write at all.
     ``split`` has at least one read.
     ``_write_with_mask`` guards the allocation of the mask.
@@ -336,9 +341,9 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
         DO i = 1, n
         fort_count = fort_count + 1
         if (any([cell(i)] < lbound(q)) .or. any([cell(i)] > ubound(q))) then
-          fort_distinct = .false.
+          fort_answer = .false.
         else if (fort_seen_1(cell(i)) /= 0) then
-          fort_distinct = .false.
+          fort_answer = .false.
         else
           fort_seen_1(cell(i)) = fort_count
         endif
@@ -347,9 +352,9 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
         DO i = 1, n
         fort_count = fort_count + 1
         if (any([left(i)] < lbound(q)) .or. any([left(i)] > ubound(q))) then
-          fort_distinct = .false.
+          fort_answer = .false.
         else if (fort_seen_1(left(i)) /= 0 .and. fort_seen_1(left(i)) /= fort_count) then
-          fort_distinct = .false.
+          fort_answer = .false.
         endif
         END DO
         deallocate(fort_seen_1)
@@ -370,7 +375,7 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
                 counting,
                 dedent(f"""\
                     else if ({element} /= 0) then
-                      {_DISTINCT} = .false.
+                      {_ANSWER} = .false.
                     else
                       {element} = {_COUNT}""").split("\n"),
             )
@@ -387,7 +392,7 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
             counting,
             dedent(f"""\
                 else if ({element} /= 0{by_another_iteration}) then
-                  {_DISTINCT} = .false.""").split("\n"),
+                  {_ANSWER} = .false.""").split("\n"),
         )
     lines.append(f"deallocate({seen})")
     return _write_with_mask(seen, split.reads[0], lines)
@@ -930,7 +935,7 @@ def _write_distinct_block(
             f"      integer :: {_STARTS}{number}({len(split.writes)})"
             for number, split in numbered.items()
         ),
-        f"      logical :: {_UNCHECKED}",
+        f"      logical :: {_ANSWER}, {_UNCHECKED}",
         f"      integer :: {_MASK_STATUS}",
     ]
     since = (
@@ -955,7 +960,7 @@ def _write_distinct_block(
             "          call resident%observe([" + ", ".join(indices) + "])"
         )
     code += [
-        f"          {_DISTINCT} = .true.",
+        f"          {_ANSWER} = .true.",
         f"          {_UNCHECKED} = .false.",
     ]
     for number, group in enumerate(checked_arrays.values(), 1):
@@ -966,15 +971,18 @@ def _write_distinct_block(
         )
         code += ["          " + line for line in lines]
 
-    # A check that was not made is no answer: the next call makes it again.
+    # A check that was not made is no answer: the call runs on the host, and the
+    # answer kept and the state it was found in stay as they were.
+    # A later call in this state makes the check again.
     code.append(f"""\
           if ({_UNCHECKED}) then
-            {_DISTINCT} = .false.
+            {_RESIDENT} = .false.
           else
+            {_DISTINCT} = {_ANSWER}
             {_CHECKED} = [{check_key}]
           endif
         endif
-        {_RESIDENT} = {_DISTINCT}
+        if ({_RESIDENT}) {_RESIDENT} = {_DISTINCT}
       endif""")
     return _DistinctBlock(declarations, code)
 
