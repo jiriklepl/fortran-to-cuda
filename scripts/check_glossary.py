@@ -1,6 +1,13 @@
 """
 Check a glossary in the format of GLOSSARY.md for mistakes an edit can leave.
 
+It finds:
+- a term with two entries, such as two `**Named constant**:` headings;
+- a bold reference that names no term, singular or plural, such as `**Nests**`;
+- a word to avoid that is a term, singular or plural, without a parenthesis
+  after it that says how the two differ, such as
+  `_Avoid_: version (a **Version** is a copy beside the routine)`.
+
 The pre-commit hook runs it from the repository root:
 
 python scripts/check_glossary.py GLOSSARY.md
