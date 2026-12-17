@@ -42,16 +42,30 @@ _RESIDENT = GENERATED + "resident"
 # The entry's answer.
 _STATUS = GENERATED + "status"
 
-# Whether index values name each element once.
+# Whether index values name each element once, as the last check that was made
+# found.
 _DISTINCT = GENERATED + "distinct"
 
 # The state in which the answer of ``_DISTINCT`` was found.
 _CHECKED = GENERATED + "checked"
 
+# The answer of the check that a call makes, kept in ``_DISTINCT`` once the
+# check is made.
+_ANSWER = GENERATED + "answer"
+
 # Whether a mask could not be had, and the status of its allocation: the check
 # was not made, and the call runs on the host.
 _UNCHECKED = GENERATED + "unchecked"
 _MASK_STATUS = GENERATED + "mask_status"
+
+# The bytes of a mask, counted before it is allocated, and the axis they are
+# counted to.
+_MASK_BYTES = GENERATED + "mask_bytes"
+_AXIS = GENERATED + "axis"
+
+# The most bytes that a mask may take: as many as an integer(c_size_t) counts.
+# Below that, the status of its ALLOCATE says whether the host has them.
+_MASK_LIMIT = "huge(0_c_size_t)"
 
 # The names of what a block declares for one dummy argument of the entry or
 # for one checked array, before the argument's name or the array's number.
@@ -150,30 +164,59 @@ def _require_kind(binding: Mapping[str, Any], what: str) -> _Kind:
     return kind
 
 
-def _write_mask_allocation(seen: str, requirement: Mapping[str, Any]) -> str:
+def _write_mask_allocation(
+    seen: str, requirement: Mapping[str, Any]
+) -> list[str]:
     """
-    Write the ALLOCATE statement of a check's mask, with the bounds of the
-    requirement's array, such as
-    ``allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=fort_mask_status)``.
+    Write the allocation of a check's mask, with the bounds of the
+    requirement's array, where its bytes stay within ``_MASK_LIMIT``.
+
+    The bytes are counted in integer(c_size_t), axis by axis, and the count
+    stops before it would pass the limit, so it cannot overflow.
+    A mask past the limit leaves a status that is not 0, as a failed ALLOCATE
+    does. For ``q(cell(i))``:
+
+        fort_mask_status = 0
+        fort_mask_bytes = storage_size(fort_seen_1, c_size_t) / 8
+        do fort_axis = 1, 1
+          if (fort_mask_bytes > huge(0_c_size_t) / max(1_c_size_t, size(q, fort_axis, c_size_t))) then
+            fort_mask_status = 1
+            exit
+          endif
+          fort_mask_bytes = fort_mask_bytes * size(q, fort_axis, c_size_t)
+        end do
+        if (fort_mask_status == 0) allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=fort_mask_status)
     """
-    array = requirement["array"]
+    array, rank = requirement["array"], len(requirement["indices"])
     bounds = ",".join(
         f"lbound({array},{axis}):ubound({array},{axis})"
-        for axis in range(1, len(requirement["indices"]) + 1)
+        for axis in range(1, rank + 1)
     )
-    return f"allocate({seen}({bounds}), stat={_MASK_STATUS})"
+    extent = f"size({array}, {_AXIS}, c_size_t)"
+    allocation = dedent(f"""\
+        {_MASK_STATUS} = 0
+        {_MASK_BYTES} = storage_size({seen}, c_size_t) / 8
+        do {_AXIS} = 1, {rank}
+          if ({_MASK_BYTES} > {_MASK_LIMIT} / max(1_c_size_t, {extent})) then
+            {_MASK_STATUS} = 1
+            exit
+          endif
+          {_MASK_BYTES} = {_MASK_BYTES} * {extent}
+        end do
+        if ({_MASK_STATUS} == 0) allocate({seen}({bounds}), stat={_MASK_STATUS})""")
+    return allocation.split("\n")
 
 
 def _write_with_mask(
     seen: str, requirement: Mapping[str, Any], lines: Sequence[str]
 ) -> list[str]:
     """
-    Write a check's ``lines`` for where its mask can be allocated.
+    Write a check's ``lines`` for where its mask can be had.
 
     Where it cannot, the ``unchecked`` flag says so instead, and the call runs
     the original statements on the host:
 
-        allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=fort_mask_status)
+        <the mask's allocation>
         if (fort_mask_status /= 0) then
           fort_unchecked = .true.
         else
@@ -181,7 +224,7 @@ def _write_with_mask(
         endif
     """
     return [
-        _write_mask_allocation(seen, requirement),
+        *_write_mask_allocation(seen, requirement),
         f"if ({_MASK_STATUS} /= 0) then",
         f"  {_UNCHECKED} = .true.",
         "else",
@@ -213,7 +256,7 @@ def _write_tuple_check(
 
         DO i = 1, n
         if (any([cell(i)] < lbound(q)) .or. any([cell(i)] > ubound(q))) then
-          fort_distinct = .false.
+          fort_answer = .false.
         <branches>
         endif
         END DO
@@ -222,7 +265,7 @@ def _write_tuple_check(
     tuple_text = "[" + ", ".join(requirement["indices"]) + "]"
     test = dedent(f"""\
         if (any({tuple_text} < lbound({array})) .or. any({tuple_text} > ubound({array}))) then
-          {_DISTINCT} = .false.""").split("\n")
+          {_ANSWER} = .false.""").split("\n")
     return [
         *requirement["loops"],
         *counting,
@@ -242,7 +285,7 @@ def _write_distinct_check(
     Write the check that the subscript tuples of one array name each element
     once.
 
-    The Fortran clears the ``distinct`` flag where two tuples name one element,
+    The Fortran clears the ``answer`` flag where two tuples name one element,
     or where a tuple is outside the array. ``requirements`` are all those of
     the array: its tuples are marked in one mask, so an element that two of
     them name, in any nests, is found too. ``number`` tells the mask of this
@@ -257,9 +300,9 @@ def _write_distinct_check(
         fort_seen_1 = .false.
         DO i = 1, n
         if (any([cell(i)] < lbound(q)) .or. any([cell(i)] > ubound(q))) then
-          fort_distinct = .false.
+          fort_answer = .false.
         else if (fort_seen_1(cell(i))) then
-          fort_distinct = .false.
+          fort_answer = .false.
         else
           fort_seen_1(cell(i)) = .true.
         endif
@@ -275,7 +318,7 @@ def _write_distinct_check(
             (),
             dedent(f"""\
                 else if ({element}) then
-                  {_DISTINCT} = .false.
+                  {_ANSWER} = .false.
                 else
                   {element} = .true.""").split("\n"),
         )
@@ -322,7 +365,7 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     loops' own, so that the read and the write of one iteration have one number.
     A read of the element that its own iteration writes keeps to the order of
     the iteration's statements; a read of one that another iteration writes
-    clears ``distinct``.
+    clears ``answer``.
     A read in loops that no write stands in may meet no write at all.
     ``split`` has at least one read.
     ``_write_with_mask`` guards the allocation of the mask.
@@ -336,9 +379,9 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
         DO i = 1, n
         fort_count = fort_count + 1
         if (any([cell(i)] < lbound(q)) .or. any([cell(i)] > ubound(q))) then
-          fort_distinct = .false.
+          fort_answer = .false.
         else if (fort_seen_1(cell(i)) /= 0) then
-          fort_distinct = .false.
+          fort_answer = .false.
         else
           fort_seen_1(cell(i)) = fort_count
         endif
@@ -347,9 +390,9 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
         DO i = 1, n
         fort_count = fort_count + 1
         if (any([left(i)] < lbound(q)) .or. any([left(i)] > ubound(q))) then
-          fort_distinct = .false.
+          fort_answer = .false.
         else if (fort_seen_1(left(i)) /= 0 .and. fort_seen_1(left(i)) /= fort_count) then
-          fort_distinct = .false.
+          fort_answer = .false.
         endif
         END DO
         deallocate(fort_seen_1)
@@ -370,7 +413,7 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
                 counting,
                 dedent(f"""\
                     else if ({element} /= 0) then
-                      {_DISTINCT} = .false.
+                      {_ANSWER} = .false.
                     else
                       {element} = {_COUNT}""").split("\n"),
             )
@@ -387,7 +430,7 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
             counting,
             dedent(f"""\
                 else if ({element} /= 0{by_another_iteration}) then
-                  {_DISTINCT} = .false.""").split("\n"),
+                  {_ANSWER} = .false.""").split("\n"),
         )
     lines.append(f"deallocate({seen})")
     return _write_with_mask(seen, split.reads[0], lines)
@@ -932,8 +975,9 @@ def _write_distinct_block(
             f"      integer :: {_STARTS}{number}({len(split.writes)})"
             for number, split in numbered.items()
         ),
-        f"      logical :: {_UNCHECKED}",
-        f"      integer :: {_MASK_STATUS}",
+        f"      logical :: {_ANSWER}, {_UNCHECKED}",
+        f"      integer :: {_MASK_STATUS}, {_AXIS}",
+        f"      integer(c_size_t) :: {_MASK_BYTES}",
     ]
     since = (
         "resident%changed([" + ", ".join(indices) + "])"
@@ -957,7 +1001,7 @@ def _write_distinct_block(
             "          call resident%observe([" + ", ".join(indices) + "])"
         )
     code += [
-        f"          {_DISTINCT} = .true.",
+        f"          {_ANSWER} = .true.",
         f"          {_UNCHECKED} = .false.",
     ]
     for number, group in enumerate(checked_arrays.values(), 1):
@@ -968,15 +1012,18 @@ def _write_distinct_block(
         )
         code += ["          " + line for line in lines]
 
-    # A check that was not made is no answer: the next call makes it again.
+    # A check that was not made is no answer: the call runs on the host, and the
+    # answer kept and the state it was found in stay as they were.
+    # A later call in this state makes the check again.
     code.append(f"""\
           if ({_UNCHECKED}) then
-            {_DISTINCT} = .false.
+            {_RESIDENT} = .false.
           else
+            {_DISTINCT} = {_ANSWER}
             {_CHECKED} = [{check_key}]
           endif
         endif
-        {_RESIDENT} = {_DISTINCT}
+        if ({_RESIDENT}) {_RESIDENT} = {_DISTINCT}
       endif""")
     return _DistinctBlock(declarations, code)
 
@@ -1032,6 +1079,8 @@ def write_entry_call_block(
     - where the entry writes through index values and the subscript tuples of
       such an array do not name every element at most once, across all its
       nests, which the block checks first, once per publication;
+    - where that check cannot have its mask, which has an element for each
+      element of the array;
     - where an entry that was compiled for some values of its scalars only
       (its ``conditions``) says that it was called with others;
     - where an array cannot be kept as it is bound here: an array is bound by
