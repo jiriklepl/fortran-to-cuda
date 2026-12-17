@@ -137,10 +137,9 @@ def list_indirect_writes(
     marked ``read_only``: it may address no element that another iteration
     writes, as in ``v(points(i)%xi) = v(points(i)%left)``. Only by that check
     does such a nest run, so the rules for it hold for every array of the nest
-    that has requirements. Their requirements key all that the check reads,
-    and write a forwarded scalar as its assignment converts it. An array with
-    such a tuple gets no requirements where the check of an array of its
-    nest:
+    that has requirements. Their requirements key all that the check reads.
+    An array with such a tuple gets no requirements where the check of an
+    array of its nest:
 
     - reads what it does not key (see ``_reads_only_keyed_values`` and
       ``_is_keyed_by_bounds``);
@@ -179,8 +178,7 @@ def list_indirect_writes(
 
     # The requirements as the rules for reads have them, by the array: they
     # key all that the check reads, also what its DO statements and its
-    # conditions read as the source writes them, and their subscripts convert
-    # the value of a forwarded scalar as its assignment does.
+    # conditions read as the source writes them.
     keyed: dict[str, list[IndexRequirement]] = {}
 
     # The arrays with requirements, by the nest.
@@ -418,10 +416,6 @@ def list_indirect_writes(
 
                 all_keyed: IndexRequirement = {
                     **requirement,
-                    "indices": [
-                        _substitute_forwarded(part, forwarded, converted=True)
-                        for part in subscripts
-                    ],
                     "index_resources": sorted(
                         {*requirement["index_resources"], *beside}
                     ),
@@ -1262,16 +1256,14 @@ def _is_after(assignment: Base, reference: Base) -> bool:
     )
 
 
-def _substitute_forwarded(
-    part: Base, forwarded: Mapping[str, Base], *, converted: bool = False
-) -> str:
+def _substitute_forwarded(part: Base, forwarded: Mapping[str, Base]) -> str:
     """
-    Write a subscript with each forwarded scalar as the value it was set to.
+    Write a subscript with each forwarded scalar as the value it was set to,
+    converted as the assignment to an integer scalar converts it.
 
     Where ``k = idx(i)`` is forwarded, ``k + points(i) % k`` becomes
-    ``(idx(i)) + points(i) % k``: a component or a keyword of the scalar's name
-    is not the scalar. With ``converted``, the value is written as the
-    assignment to an integer converts it, ``int(idx(i), kind(k))``.
+    ``int(idx(i), kind(k)) + points(i) % k``: a component or a keyword of the
+    scalar's name is not the scalar.
     """
     # Whether each name with the spelling of a forwarded scalar is the scalar,
     # in the order of the text.
@@ -1288,9 +1280,7 @@ def _substitute_forwarded(
             return match.group()
 
         value = write_text_of(forwarded[name].items[2])
-        if converted:
-            return f"int({value}, kind({match.group()}))"
-        return f"({value})"
+        return f"int({value}, kind({match.group()}))"
 
     # A character literal is matched whole, so that no name is found in it.
     names = "|".join(map(re.escape, forwarded))

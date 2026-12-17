@@ -797,6 +797,18 @@ def test_each_nest_of_a_split_checks_only_its_own_elements(tmp_path):
         [requirement["indices"] for requirement in region["injective"]]
         for region in regions
     ] == [
-        [["(up(i) % xi)", "(up(i) % yj)", "(up(i) % zk)"]],
-        [["(up(i) % xi) + 1", "(up(i) % yj)", "(up(i) % zk)"]],
+        [
+            [
+                "int(up(i) % xi, kind(xi))",
+                "int(up(i) % yj, kind(yj))",
+                "int(up(i) % zk, kind(zk))",
+            ]
+        ],
+        [
+            [
+                "int(up(i) % xi, kind(xi)) + 1",
+                "int(up(i) % yj, kind(yj))",
+                "int(up(i) % zk, kind(zk))",
+            ]
+        ],
     ]

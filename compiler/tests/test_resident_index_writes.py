@@ -239,3 +239,54 @@ def test_nest_leaving_what_its_check_reads_is_checked(tmp_path, kept):
     assert [
         requirement["indices"] for requirement in entry["region"]["injective"]
     ] == [kept.indices]
+
+
+# Each point adds to the cells that its fields name, where the nest only writes
+# through index values.
+WALLS = """module walls
+implicit none
+type point
+  integer :: xi, left, many
+  integer :: flags(2)
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:)
+real(8), parameter :: half = 0.5d0
+integer :: sel
+real(8) :: reach
+contains
+pure subroutine halve(k)
+  integer, intent(inout) :: k
+  k = (k + 1) / 2
+end subroutine
+subroutine fill()
+  integer :: i, j, k
+{body}end subroutine
+end module
+"""
+
+
+def write_walls(body):
+    """Write ``WALLS`` with ``body``."""
+    return WALLS.format(body=body)
+
+
+# The point adds to twice the half of its left, which an integer scalar keeps
+# the whole part of.
+HALVED = write_walls("""\
+  do i = 1, size(points)
+    k = points(i)%left * half
+    v(2 * k) = v(2 * k) + 1.0d0
+  end do
+""")
+
+
+def test_forwarded_scalar_of_write_is_checked_as_its_assignment_converts_it(
+    tmp_path,
+):
+    # The check marks the cells that the nest writes.
+    prepare_source(tmp_path, HALVED, "walls::fill")
+    (entry,) = read_entries(tmp_path)
+    assert [
+        requirement["indices"] for requirement in entry["region"]["injective"]
+    ] == [["2 * int(points(i) % left * half, kind(k))"]]
