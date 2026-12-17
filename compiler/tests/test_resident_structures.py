@@ -285,11 +285,15 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
         for item in list_entries(exported, "coloured")[0]["injective"]
     ] == [(["DO c = 1, 2", "DO l = 1, n"], ["(cells(l, c))"], ["n"])]
 
-    # A tuple that is only read, or one that does not go through index values,
-    # cannot be checked.
+    # A tuple that the nest only reads through index values is a requirement
+    # too, marked so; one that does not go through index values cannot be
+    # checked.
     # Nor can a subscript the nest computes from what an earlier iteration left
     # (see the rejection below).
-    assert list_entries(exported, "shifted")[0]["injective"] == []
+    assert [
+        (requirement["indices"], requirement.get("read_only", False))
+        for requirement in list_entries(exported, "shifted")[0]["injective"]
+    ] == [(["cell(i)"], False), (["cell(i) + 1"], True)]
     assert list_entries(exported, "mixed")[0]["injective"] == []
 
 
@@ -318,16 +322,31 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
         for region in report["scoped"]["region_execution"]
     )
 
-    # The assumption covers the tuples the array is written through: a second
-    # tuple that is only read conflicts.
+    # It covers a tuple that the array is only read through where the caller
+    # checks the reads too: none names an element another iteration writes.
     shifted = by_procedure["shifted"]
-    with pytest.raises(CompilationError, match="Cannot parallelize"):
-        compile_resident_entry(
-            shifted["input_path"],
-            shifted["entry"],
-            tmp_path / "shifted",
-            injective=["a"],
-        )
+    for name, arguments in (
+        ("shifted-unchecked", {}),
+        ("shifted-writes", {"injective": ["a"]}),
+    ):
+        with pytest.raises(CompilationError, match="Cannot parallelize"):
+            compile_resident_entry(
+                shifted["input_path"],
+                shifted["entry"],
+                tmp_path / name,
+                **arguments,
+            )
+    report = compile_resident_entry(
+        shifted["input_path"],
+        shifted["entry"],
+        tmp_path / "shifted",
+        injective=["a"],
+        checked_reads=["a"],
+    )
+    assert all(
+        region["gpu_available"]
+        for region in report["scoped"]["region_execution"]
+    )
 
     # It makes two nests over the same iterations independent of each other:
     # they become one region.
@@ -359,9 +378,10 @@ def test_the_check_is_what_lets_the_scatter_run_on_the_device(
         "walls::pair",
         "walls::computed",
         "walls::coloured",
+        "walls::shifted",
     } <= compiled
     rejected = {item["procedure"] for item in package["rejected"]}
-    assert {"walls::shifted", "walls::mixed", "walls::accumulated"} <= rejected
+    assert {"walls::mixed", "walls::accumulated"} <= rejected
 
 
 def test_the_call_block_binds_fields_and_checks_before_it_runs(

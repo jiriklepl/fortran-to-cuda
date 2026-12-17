@@ -358,7 +358,7 @@ def _count_collapsed_loops(loop: Base) -> int:
     )
 
 
-class _Promise(NamedTuple):
+class Promise(NamedTuple):
     """
     What a loop's OpenMP directive promised: that the iterations of ``loops``
     loops are independent.
@@ -372,7 +372,7 @@ class _Promise(NamedTuple):
     private: tuple[str, ...]
 
 
-def _read_promise(loop: Base) -> _Promise | None:
+def read_promise(loop: Base) -> Promise | None:
     """
     Read what a loop's OpenMP directive promised from the comment of its DO
     statement.
@@ -386,14 +386,14 @@ def _read_promise(loop: Base) -> _Promise | None:
     return (
         None
         if found is None
-        else _Promise(
+        else Promise(
             int(found.group(1)), tuple(sorted(read_private_names(text)))
         )
     )
 
 
 def _locate_promised_loops(
-    source: str, promises: Sequence[_Promise | None]
+    source: str, promises: Sequence[Promise | None]
 ) -> tuple[IndependentLoop, ...]:
     """
     Locate the loops with a promise in an entry's ``source``, by their lines.
@@ -2330,7 +2330,7 @@ def extract_region(
     # A tile nest made a nest through the cells is no loop of the directive's:
     # what it promised is not taken.
     promises = [
-        _read_promise(original) if loop is original else None
+        read_promise(original) if loop is original else None
         for (loop, _), original in zip(normalized, loops, strict=True)
     ]
 
