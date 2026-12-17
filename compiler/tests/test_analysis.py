@@ -775,6 +775,75 @@ def test_condition_reads_value_as_assignments_convert_it(
     assert assigned.assumptions == converted.assumptions
 
 
+def lower_scalar_after_inner_loop(
+    tmp_path, upper="2", assignment="t = i + j", before=""
+):
+    """
+    Lower a nest whose iterations set `a(i)` to `t` after an inner loop
+    `do j = 1, upper` around `assignment`, with `before` ahead of the nest.
+
+    As written by default, the nest sets `a` to `[3, 4, 5, 6]`.
+    """
+    return lower_step(
+        tmp_path,
+        "integer, intent(in) :: n\ninteger :: i, j, t",
+        dedent(f"""\
+            {before}
+            do i = 1, 4
+            do j = 1, {upper}
+            {assignment}
+            end do
+            a(i) = t
+            end do"""),
+        "a, n",
+    )
+
+
+@pytest.mark.parametrize("level", [None, 0, 1])
+def test_scalar_set_in_nonempty_inner_loop_is_defined_after_it(tmp_path, level):
+    (region,) = plan_at(lower_scalar_after_inner_loop(tmp_path), level).regions
+    assert [loop.iterator.name for loop in region.loops] == ["i"]
+    assert not region.assumptions
+
+
+# Inner loops that may leave `t` as it was: one may have no iteration, the
+# other assigns `t` on one path only.
+SOMETIMES_SET = pytest.mark.parametrize(
+    ("upper", "assignment"),
+    [("n", "t = i + j"), ("2", "if (j > 1) t = i + j")],
+    ids=["may be empty", "under condition"],
+)
+
+
+@pytest.mark.parametrize("level", [None, 0, 1])
+@SOMETIMES_SET
+def test_scalar_sometimes_set_in_inner_loop_fails_semantic_check(
+    tmp_path, upper, assignment, level
+):
+    function = lower_scalar_after_inner_loop(tmp_path, upper, assignment)
+    with pytest.raises(
+        CompilationError,
+        match="Scalar 't' is read before its per-iteration definition; loop-written scalar is live after the region but its loop may be empty",
+    ):
+        plan_at(function, level)
+
+
+@pytest.mark.parametrize("level", [None, 0, 1])
+@SOMETIMES_SET
+def test_scalar_sometimes_set_in_inner_loop_is_not_defined_after_it(
+    tmp_path, upper, assignment, level
+):
+    # With `t` set before the nest, the semantic check passes it.
+    function = lower_scalar_after_inner_loop(
+        tmp_path, upper, assignment, before="t = 0"
+    )
+    with pytest.raises(
+        ParallelizationError,
+        match="Scalar 't' is read before its per-iteration definition",
+    ):
+        plan_at(function, level)
+
+
 def test_readonly_indirect_gather_can_be_parallel(tmp_path):
     plan = plan_entry(
         tmp_path,

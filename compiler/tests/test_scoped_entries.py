@@ -167,6 +167,21 @@ endif
 end subroutine
 end module
 """,
+    # Each iteration reads t after an inner loop that always assigns it.
+    "inner_loop_scalar": """module source_inner_loop_scalar
+contains
+subroutine inner_loop_scalar(a)
+integer,intent(inout)::a(:)
+integer::i,j,t
+do i=1,4
+  do j=1,2
+    t=i+j
+  enddo
+  a(i)=t
+enddo
+end subroutine
+end module
+""",
 }
 
 # What an entry returns where its conditions do not hold: FORT_SCOPE_DECLINED.
@@ -902,6 +917,32 @@ for mode in [0,1]:
         directory=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
     )
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("mode", [0, 1])
+def test_entry_reads_scalar_that_nonempty_inner_loop_sets(generated, mode):
+    _, lib, reports, _ = generated
+    if mode:
+        require_gpu(lib)
+
+    # `Scope.register` registers REAL64 arrays only: `a` is an INTEGER array
+    # with the lower bound 1.
+    scope = Scope(lib)
+    a = (c.c_int * 4)()
+    extents, lower = (SIZE * 1)(4), (c.c_int64 * 1)(1)
+    layout = Layout(1, 3, 4, c.cast(a, c.c_void_p), extents, lower, 1)
+    handle = TOKEN()
+    scope.check(
+        lib.fort_scope_register(
+            scope.handle, 1, 1, c.byref(layout), 1, c.byref(handle)
+        )
+    )
+    invoke(scope, reports, "inner_loop_scalar", [handle], [], mode)
+    scope.check(lib.fort_scope_wait(scope.handle))
+    assert scope.stats().launches == mode
+    scope.close()
+    assert list(a) == [3, 4, 5, 6]
 
 
 @pytest.mark.cuda
