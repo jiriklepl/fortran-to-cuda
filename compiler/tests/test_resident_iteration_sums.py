@@ -1,11 +1,11 @@
 """What each iteration of a loop sums into a scalar is summed in parts."""
 
-import json
-from pathlib import Path
-
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_iteration_sums
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    read_compiler_report,
+    require_fortran,
+)
 
 # The profile of a field: its sum over each plane, and with it the number of
 # points that count.
@@ -190,9 +190,7 @@ def test_the_planes_of_a_profile_are_summed_by_many_threads_each(tmp_path):
         ["fort_acc1", "fort_acc2"]
     ]
     plans = [
-        json.loads((Path(entry) / "compiler-report.json").read_text())[
-            "execution_plan"
-        ]
+        read_compiler_report(entry)["execution_plan"]
         for entry in result["entries"]
     ]
 

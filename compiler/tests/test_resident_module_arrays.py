@@ -575,6 +575,80 @@ def test_a_component_of_a_module_object_that_a_called_procedure_changes_is_hande
     ) < step.index("call bump(k)")
 
 
+# A function of the nest reads an element field of an array of another module,
+# which the routine that holds the nest does not use.
+GASES = """module gases
+implicit none
+type gas
+  real(8) :: eps
+end type
+type(gas), allocatable :: species(:)
+logical :: enabled = .false.
+end module
+module forces
+implicit none
+real(8), allocatable :: w(:), scalar(:)
+contains
+subroutine buoyancy()
+  use gases, only: enabled
+  if (enabled) then
+    call apply(1)
+    call apply(2)
+  end if
+contains
+  subroutine apply(start)
+    integer, intent(in) :: start
+    integer :: i
+    do i = start, size(w), 2
+      w(i) = w(i) + theta(i)
+    end do
+  end subroutine
+
+  real(8) function theta(i)
+    use gases
+    integer, intent(in) :: i
+    integer :: n
+    theta = 0
+    do n = 1, size(species)
+      theta = theta + species(n)%eps * scalar(i)
+    end do
+  end function
+end subroutine
+end module
+"""
+
+
+def test_host_code_names_an_element_field_of_another_module_through_its_array(
+    tmp_path,
+):
+    source = tmp_path / "forces.f90"
+    source.write_text(GASES)
+    prepared = prepare(
+        ResidentProject(
+            (source,),
+            Selection(("forces::buoyancy", "forces::buoyancy::apply")),
+        ),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["selection"]["entries"] == 1
+
+    # The loop runs on the host where the entry does not: before it, the
+    # field of the gases comes back, named through the array.
+    # It is asked for by where its first value stands, as a field of the
+    # routine's own module is: a section of the array would be handed on as a
+    # copy.
+    text = (tmp_path / "prepared/sources/forces.f90").read_text()
+    host = text[text.index("      else\n") :]
+    assert "use gases, only: fort_gases_species => species\n" in host
+    assert "fort_host3 = allocated(fort_gases_species)\n" in host
+    assert (
+        "if (size(fort_gases_species) > 0) call resident%observe_field(c_loc(fort_gases_species(lbound(fort_gases_species, 1))%eps), size(fort_gases_species))"
+        in host
+    )
+    assert "resident%held(fort_gases_species%eps)" not in host
+
+
 def test_a_branch_decided_by_an_element_given_as_a_value_is_not_taken_out(
     tmp_path,
 ):

@@ -1,0 +1,692 @@
+"""
+A nest that reads the lists of the elements of a table where it chooses the
+element reads gathered copies of them.
+"""
+
+import subprocess
+from textwrap import dedent
+
+import pytest
+
+from compiler.resident.list_gathers import gather_lists
+from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import require_fortran
+
+# Each point interpolates from the points of its own list.
+WALLS = """module walls
+implicit none
+type stencil_point
+  integer :: xi
+  real(8) :: coef
+end type
+type point
+  integer :: n
+  type(stencil_point), allocatable :: ip(:)
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: u(:), w(:)
+contains
+subroutine interpolate()
+  integer :: i, j
+  real(8) :: s
+  do i = 1, size(points)
+    s = 0
+    do j = 1, points(i)%n
+      s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+    end do
+    w(i) = s
+  end do
+end subroutine
+end module
+"""
+
+
+# Lists of several lengths, one of which starts at zero, with an element the
+# nest does not read; then the host gives a point a longer list, and in the
+# same stay on the device changes a coefficient and an index.
+INTERPOLATING = dedent("""\
+    program interpolating
+    use walls
+    implicit none
+    integer :: i, j, first
+    allocate(points(6), u(12), w(6))
+    u = [(0.5d0 * i, i = 1, 12)]
+    do i = 1, 6
+      first = merge(0, 1, i == 4)
+      points(i)%n = mod(i, 3) + 1
+      allocate(points(i)%ip(first:points(i)%n))
+      do j = first, points(i)%n
+        points(i)%ip(j) = stencil_point(1 + mod(i + 2 * j, 12), 0.25d0 * (i + j))
+      end do
+    end do
+    !$fort enter
+    call interpolate()
+    !$fort leave
+    print '(6f10.4)', w
+    deallocate(points(5)%ip)
+    allocate(points(5)%ip(4))
+    points(5)%n = 4
+    points(5)%ip = [(stencil_point(j + 6, 0.125d0 * j), j = 1, 4)]
+    !$fort enter
+    call interpolate()
+    !$fort observe(w)
+    print '(6f10.4)', w
+    points(2)%ip(1)%coef = 4
+    points(3)%ip(1)%xi = 12
+    call interpolate()
+    !$fort leave
+    print '(6f10.4)', w
+    !$fort close
+    end program
+    """)
+
+
+def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
+    tmp_path,
+):
+    source = tmp_path / "walls.f90"
+    source.write_text(WALLS)
+    prepared = prepare(
+        ResidentProject((source,), Selection(("walls::interpolate",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+
+    # The original nest, which runs only where the nest that reads the copies
+    # does not compile, is no rejected nest.
+    assert (
+        prepared["selection"]["entries"],
+        prepared["selection"]["nests"],
+        prepared["selection"]["rejected"],
+    ) == (1, 1, [])
+
+    # The line is that of the source as the pass reads it.
+    assert [
+        {
+            key: value
+            for key, value in record.items()
+            if key not in {"source", "line"}
+        }
+        for record in prepared["gathered_lists"]
+    ] == [
+        {
+            "procedure": "walls::interpolate",
+            "lists": ["points%ip"],
+            "compiled": True,
+        }
+    ]
+
+    # The nest reads the copies, which the routine allocates and the routines
+    # written inside it count and fill right before.
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert (
+        "      s = s + fort_gath1_1_coef(fort_gath1_start1(i) + (j)) * "
+        "u(fort_gath1_1_xi(fort_gath1_start1(i) + (j)))\n"
+    ) in text
+    assert text.index("call fort_gath1_count(fort_gath1_n1)") < text.index(
+        "allocate(fort_gath1_1_coef(max(fort_gath1_n1, 1)))"
+    )
+    assert text.index("call fort_gath1()") < text.index(
+        "do i = 1, size(points)"
+    )
+    assert (
+        "fort_gath1_1_coef(fort_gath1_n) = "
+        "points(fort_gath1_e)%ip(fort_gath1_k)%coef"
+    ) in text
+
+
+def test_a_nest_whose_gathered_copies_do_not_compile_reads_its_lists(
+    tmp_path,
+):
+    # No entry takes a BLOCK construct.
+    blocked = WALLS.replace(
+        "    w(i) = s\n",
+        dedent("""\
+            w(i) = s
+            block
+              real(8), parameter :: half = 0.5d0
+              w(i) = w(i) * half
+            end block
+        """),
+    )
+    source = tmp_path / "walls.f90"
+    source.write_text(blocked)
+    prepared = prepare(
+        ResidentProject((source,), Selection(("walls::interpolate",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert prepared["selection"]["entries"] == 0
+    assert [
+        (record["lists"], record["compiled"], record["reason"])
+        for record in prepared["gathered_lists"]
+    ] == [
+        (
+            ["points%ip"],
+            False,
+            "the nest that reads gathered copies does not compile: "
+            "unsupported inline numerical statement: Block_Construct",
+        )
+    ]
+
+    # The original statements run, and the original nest is the one that the
+    # selection rejects.
+    text = (tmp_path / "prepared/sources/walls.f90").read_text()
+    assert "logical, parameter :: fort_gath1_compiled = .false.\n" in text
+    assert len(prepared["selection"]["rejected"]) == 1
+
+
+# Routines that the nests of the cases below call.
+CALLED = dedent("""\
+    subroutine touch(i)
+      integer :: i
+    end subroutine
+    impure elemental real(8) function f(x)
+      real(8), intent(in) :: x
+      f = x
+    end function
+    pure real(8) function first_coef(k)
+      integer, intent(in) :: k
+      first_coef = points(k)%ip(1)%coef
+    end function
+    pure real(8) function twice_first_coef(k)
+      integer, intent(in) :: k
+      twice_first_coef = 2 * first_coef(k)
+    end function
+    """)
+
+# A type whose sum with a number and whose assignment to one are routines of the
+# module, which a nest calls without naming them.
+VECTORS = {
+    "real(8), allocatable :: u(:), w(:)\n": dedent("""\
+        real(8), allocatable :: u(:), w(:)
+        type vec
+          real(8) :: x = 0
+        end type
+        type(vec) :: v
+        interface operator(+)
+          module procedure add
+        end interface
+        interface assignment(=)
+          module procedure set
+        end interface
+        """),
+    "end module": dedent("""\
+        real(8) function add(a, b)
+          type(vec), intent(in) :: a
+          real(8), intent(in) :: b
+          add = a%x + b
+        end function
+        subroutine set(r, a)
+          real(8), intent(out) :: r
+          type(vec), intent(in) :: a
+          r = a%x
+        end subroutine
+        pure type(vec) function make(x)
+          real(8), intent(in) :: x
+          make%x = x
+        end function
+        end module"""),
+}
+
+
+@pytest.mark.parametrize(
+    ("edits", "reason"),
+    [
+        # The nest changes an element: the copies would not see it.
+        (
+            {
+                "w(i) = s\n": dedent("""\
+                    w(i) = s
+                    points(i)%n = 0
+                    """)
+            },
+            "the nest assigns the table of the lists: points",
+        ),
+        # A pointer to the elements of a list writes one of them.
+        (
+            {
+                "real(8), allocatable :: u(:), w(:)\n": dedent("""\
+                    real(8), allocatable :: u(:), w(:)
+                    type(stencil_point), pointer :: last(:)
+                    """),
+                "w(i) = s\n": dedent("""\
+                    w(i) = s
+                    last(1)%coef = s
+                    """),
+            },
+            "the nest may write the lists through another name: last(1)",
+        ),
+        # So may a pointer to a field of one, where the table is a TARGET.
+        (
+            {
+                "type(point), allocatable :: points(:)\n": dedent("""\
+                    type(point), allocatable, target :: points(:)
+                    real(8), pointer :: coef
+                    """),
+                "w(i) = s\n": dedent("""\
+                    w(i) = s
+                    coef = s
+                    """),
+            },
+            "the table points is a TARGET",
+        ),
+        # A READ statement writes what it names.
+        (
+            {
+                "s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)": (
+                    "read(*, *) points(i)%ip(j)%coef"
+                )
+            },
+            "the nest does input or output",
+        ),
+        # A routine may change the lists.
+        (
+            {
+                "w(i) = s\n": dedent("""\
+                    w(i) = s
+                    call touch(i)
+                    """)
+            },
+            "the nest may change what the lists hold: CALL touch(i)",
+        ),
+        # An ELEMENTAL function that says it is IMPURE may too.
+        (
+            {"w(i) = s": "w(i) = f(s)"},
+            "the nest calls a function that may change what the lists hold: f",
+        ),
+        # So may one that has the name of an intrinsic function.
+        (
+            {
+                "w(i) = s": "w(i) = fraction(s)",
+                "end module": dedent("""\
+                    real(8) function fraction(x)
+                      real(8), intent(in) :: x
+                      fraction = x
+                    end function
+                    end module"""),
+            },
+            "the nest calls a function that may change what the lists hold: "
+            "fraction",
+        ),
+        # So may one that a type binds or an operator stands for.
+        (
+            {
+                "real(8), allocatable :: u(:), w(:)\n": dedent("""\
+                    real(8), allocatable :: u(:), w(:)
+                    type counter
+                      integer :: k = 0
+                    contains
+                      procedure :: next
+                    end type
+                    type(counter) :: tally
+                    """),
+                "w(i) = s": "w(i) = s + tally%next(i)",
+                "end module": dedent("""\
+                    integer function next(self, i)
+                      class(counter), intent(inout) :: self
+                      integer, intent(in) :: i
+                      self%k = self%k + i
+                      next = self%k
+                    end function
+                    end module"""),
+            },
+            "the nest names what the sources do not declare: tally % next(i)",
+        ),
+        (
+            {
+                "real(8), allocatable :: u(:), w(:)\n": dedent("""\
+                    real(8), allocatable :: u(:), w(:)
+                    interface operator(.twice.)
+                      module procedure f
+                    end interface
+                    """),
+                "w(i) = s": "w(i) = .twice. s",
+            },
+            "the nest calls a function through an operator: .TWICE. s",
+        ),
+        # So may an intrinsic operator or an assignment, for an object or a
+        # function result of derived type.
+        (
+            {**VECTORS, "w(i) = s": "w(i) = v + s"},
+            "the nest uses an object of derived type: v",
+        ),
+        (
+            {**VECTORS, "w(i) = s": "s = v"},
+            "the nest uses an object of derived type: v",
+        ),
+        (
+            {**VECTORS, "w(i) = s": "w(i) = make(s) + s"},
+            "the nest calls a function whose result is of derived type: make",
+        ),
+        # A function may read a list too, itself or through another, which an
+        # entry would read as one list for all the calls.
+        (
+            {"w(i) = s": "w(i) = s + first_coef(i)"},
+            "the nest calls a function that may read a list: first_coef",
+        ),
+        (
+            {"w(i) = s": "w(i) = s + twice_first_coef(i)"},
+            "the nest calls a function that may read a list: twice_first_coef",
+        ),
+        # The list is named for its size.
+        (
+            {"do j = 1, points(i)%n": "do j = 1, size(points(i)%ip)"},
+            "the nest names a list in another way",
+        ),
+        # A section of a list is no element of it.
+        (
+            {"w(i) = s": "w(i) = s + sum(points(i)%ip(:)%coef)"},
+            "the nest names a list in another way",
+        ),
+        # The read goes on over two lines.
+        (
+            {
+                "s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)\n": (
+                    dedent("""\
+                        s = s + points(i)%ip(j)%coef * u(points(i)%ip(j) &
+                                                         %xi)
+                        """)
+                )
+            },
+            "a read of a list does not stand on one line",
+        ),
+        # A read in the subscript of another would be written as it stands.
+        (
+            {
+                "s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)": (
+                    "s = s + points(points(i)%ip(1)%xi)%ip(j)%coef"
+                )
+            },
+            "a read of a list stands in a subscript of another: "
+            "points(i)%ip(1)%xi",
+        ),
+        # An entry binds INTEGER only of the default kind, by number or by a
+        # name that the module gives the number.
+        (
+            {"  integer :: xi\n": "  integer(8) :: xi\n"},
+            "the field xi of points%ip is INTEGER(KIND = 8), of a kind that "
+            "an entry does not bind",
+        ),
+        (
+            {
+                "implicit none\n": dedent("""\
+                    implicit none
+                    integer, parameter :: wide = 8
+                    """),
+                "  integer :: xi\n": "  integer(wide) :: xi\n",
+            },
+            "the field xi of points%ip is INTEGER(KIND = wide), of a kind "
+            "that an entry does not bind",
+        ),
+        # The original nest beside the one that reads the copies would repeat
+        # a label or a construct name.
+        (
+            {"  do i = 1, size(points)": "10 do i = 1, size(points)"},
+            "the nest has a label or a construct name: 10",
+        ),
+        (
+            {
+                "    do j = 1, points(i)%n\n": (
+                    "    inner: do j = 1, points(i)%n\n"
+                ),
+                "    end do\n": "    end do inner\n",
+            },
+            "the nest has a label or a construct name: inner",
+        ),
+        # Fortran allows no routines inside a routine written inside another.
+        (
+            {
+                "subroutine interpolate()\n": dedent("""\
+                    subroutine outer()
+                      call interpolate()
+                    contains
+                    subroutine interpolate()
+                    """),
+                "end subroutine\n": dedent("""\
+                    end subroutine
+                    end subroutine
+                    """),
+            },
+            "walls::outer::interpolate is written inside another routine",
+        ),
+    ],
+)
+def test_a_nest_that_may_do_more_than_read_its_lists_reads_them_as_they_are(
+    edits, reason
+):
+    text = WALLS
+    for old, new in edits.items():
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    text = text.replace("end module", CALLED + "end module")
+    changed, records = gather_lists(
+        text, ["walls::interpolate", "walls::outer::interpolate"]
+    )
+    assert changed == text
+    (record,) = records
+    assert record["reason"].startswith(reason)
+
+
+# The types of WALLS in a module of their own, with a kind of its own.
+TYPES = dedent("""\
+    module types
+    implicit none
+    integer, parameter :: wp = 8
+    type stencil_point
+      integer :: xi
+      real(wp) :: coef
+    end type
+    type point
+      integer :: n
+      type(stencil_point), allocatable :: ip(:)
+    end type
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("declaration", "type_spec"),
+    [
+        ("real(wp) :: coef", "REAL(KIND = wp)"),
+        # A literal constant of the kind names it too.
+        ("real(kind(0.0_wp)) :: coef", "REAL(KIND = KIND(0.0_wp))"),
+    ],
+)
+def test_a_copy_is_declared_where_its_kind_is_that_of_its_field(
+    declaration, type_spec
+):
+    # The copy is declared with the field's type spec in the routine.
+    types = TYPES.replace("real(wp) :: coef", declaration)
+    using = (
+        WALLS[: WALLS.index("type stencil_point")].replace(
+            "implicit none\n",
+            dedent("""\
+                use types
+                implicit none
+                """),
+        )
+        + WALLS[WALLS.index("type(point), allocatable") :]
+    )
+    changed, records = gather_lists(using, ["walls::interpolate"], [types])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert (
+        f"{type_spec}, allocatable, save :: fort_gath1_1_coef(:)\n" in changed
+    )
+
+    # Where the routine's module gives wp a constant of its own, that copy
+    # would be single precision.
+    shadowing = using.replace(
+        dedent("""\
+            use types
+            implicit none
+            """),
+        dedent("""\
+            use types, only: point, stencil_point
+            implicit none
+            integer, parameter :: wp = 4
+            """),
+    )
+    changed, records = gather_lists(shadowing, ["walls::interpolate"], [types])
+    assert changed == shadowing
+    assert [record.get("reason") for record in records] == [
+        "the kind wp of the field coef is another constant in "
+        "walls::interpolate than in types"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("brought", "declaration", "replacement"),
+    [
+        ("", "real(8) :: coef", "real(kind(1.0d0)) :: coef"),
+        ("", "real(8) :: coef", "real(kind=selected_real_kind(15)) :: coef"),
+        ("", "real(8) :: coef", "real(selected_real_kind(p=15)) :: coef"),
+        (
+            "use iso_fortran_env, only: real64\n",
+            "real(8) :: coef",
+            "real(real64) :: coef",
+        ),
+        ("use iso_c_binding\n", "real(8) :: coef", "real(c_double) :: coef"),
+        ("use iso_fortran_env\n", "integer :: xi", "integer(int32) :: xi"),
+    ],
+)
+def test_a_field_of_a_kind_that_no_name_of_the_sources_gives_is_gathered(
+    brought, declaration, replacement
+):
+    # An intrinsic function or module gives the kind.
+    text = WALLS.replace("implicit none\n", brought + "implicit none\n")
+    text = text.replace(declaration, replacement)
+    changed, records = gather_lists(text, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+
+
+def test_a_field_whose_kind_an_enumerator_of_the_routine_hides_is_left_alone():
+    # The copy would be declared in the routine, where wp is 4.
+    hiding = (
+        WALLS.replace(
+            "implicit none\n",
+            dedent("""\
+                use iso_fortran_env, only: wp => real64
+                implicit none
+                """),
+        )
+        .replace("real(8) :: coef", "real(wp) :: coef")
+        .replace(
+            "integer :: i, j\n",
+            dedent("""\
+                integer :: i, j
+                  enum, bind(c)
+                    enumerator :: wp = 4
+                  end enum
+                """),
+        )
+    )
+    changed, records = gather_lists(hiding, ["walls::interpolate"])
+    assert changed == hiding
+    assert [record.get("reason") for record in records] == [
+        "the kind wp of the field coef is another constant in "
+        "walls::interpolate than in walls"
+    ]
+
+
+def test_a_character_constant_holds_no_read():
+    named = WALLS.replace(
+        "real(8) :: s\n",
+        dedent("""\
+            real(8) :: s
+            character(32) :: note
+            """),
+    ).replace(
+        "w(i) = s\n",
+        dedent("""\
+            w(i) = s
+            note = 'points(i)%ip(j)%coef'
+            """),
+    )
+    changed, records = gather_lists(named, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["points%ip"]]
+    assert "note = 'points(i)%ip(j)%coef'\n" in changed
+
+
+def test_a_list_whose_element_the_nest_does_not_choose_is_left_alone():
+    # The element is the same in every iteration: it is bound as it is.
+    fixed = WALLS.replace(
+        "subroutine interpolate()\n",
+        dedent("""\
+            subroutine interpolate(m)
+              integer, intent(in) :: m
+            """),
+    ).replace("points(i)%ip(j)", "points(m)%ip(j)")
+    assert gather_lists(fixed, ["walls::interpolate"]) == (fixed, [])
+
+
+def test_a_list_that_a_pointer_component_holds_is_left_alone():
+    # Gathering asks every element whether its list is there, and a pointer
+    # whose target went has no answer.
+    pointed = WALLS.replace(
+        "type(stencil_point), allocatable :: ip(:)",
+        "type(stencil_point), pointer :: ip(:) => null()",
+    )
+    assert gather_lists(pointed, ["walls::interpolate"]) == (pointed, [])
+
+
+def test_a_table_of_assumed_size_is_left_alone():
+    # Gathering goes to the last element, which such a table does not know.
+    assumed = WALLS.replace(
+        "subroutine interpolate()\n",
+        dedent("""\
+            subroutine interpolate(points, m)
+              type(point), intent(in) :: points(*)
+              integer, intent(in) :: m
+            """),
+    ).replace("do i = 1, size(points)", "do i = 1, m")
+    assert gather_lists(assumed, ["walls::interpolate"]) == (assumed, [])
+
+
+def test_a_gathering_nest_computes_what_the_original_did(tmp_path):
+    # The table has the name of a variable that the routines which gather could
+    # declare, the fields have the names of the variables that say where each
+    # list stands in the copies, and one field is DOUBLE PRECISION.
+    renames = {"points": "e", "xi": "n", "coef": "start"}
+    original, program = WALLS, INTERPOLATING
+    for old, new in renames.items():
+        original, program = (
+            original.replace(old, new),
+            program.replace(old, new),
+        )
+    original = original.replace("real(8) :: start", "double precision :: start")
+    gathered, records = gather_lists(original, ["walls::interpolate"])
+    assert [record.get("lists") for record in records] == [["e%ip"]]
+
+    fortran = require_fortran()
+    printed = []
+    for name, text in (("original", original), ("gathered", gathered)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "walls.f90").write_text(text)
+        (tmp_path / name / "interpolating.f90").write_text(program)
+        subprocess.run(
+            [
+                fortran,
+                "-O0",
+                "-fcheck=all",
+                "walls.f90",
+                "interpolating.f90",
+                "-o",
+                "interpolating",
+            ],
+            cwd=tmp_path / name,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        result = subprocess.run(
+            ["./interpolating"],
+            cwd=tmp_path / name,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        printed.append(result.stdout)
+    assert printed[0] == printed[1]
+    assert len(printed[0].splitlines()) == 3

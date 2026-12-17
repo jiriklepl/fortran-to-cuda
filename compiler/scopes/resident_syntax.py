@@ -9,8 +9,9 @@ readings of a loop, a reference or a list of statements that they share.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from hashlib import sha256
+from typing import NamedTuple
 
 from fparser.two.Fortran2003 import (
     Allocate_Stmt,
@@ -202,6 +203,37 @@ def list_subscripts_of(reference: Base) -> tuple[Base, ...]:
     return tuple(listed.items) if kind_of(listed) == SUBSCRIPTS else (listed,)
 
 
+def list_actual_arguments(reference: Base) -> list[Base]:
+    """
+    List the actual arguments of a reference with arguments.
+
+    ``[a, n=3]`` for ``call scale(a, n=3)``; ``[]`` for ``call step``.
+    """
+    return list(getattr(reference.items[1], "items", ()))
+
+
+class KeywordArgument(NamedTuple):
+    """An actual argument given by keyword: ``n=3``."""
+
+    # The keyword, in lower case: ``n``.
+    name: str
+
+    value: Base
+
+
+def read_keyword_argument(argument: Base) -> KeywordArgument | None:
+    """
+    Read an actual argument given by keyword.
+
+    ``KeywordArgument("n", 3)`` for ``n=3``; None for one given by position.
+    """
+    # fparser reads ``f(n=3)`` as a structure constructor where it does not
+    # know ``f``.
+    if kind_of(argument) not in {"Actual_Arg_Spec", "Component_Spec"}:
+        return None
+    return KeywordArgument(str(argument.items[0]).lower(), argument.items[1])
+
+
 def collect_other_names(node: Base) -> set[int]:
     """
     Collect the ids of the names in ``node`` that are no variables of the
@@ -284,17 +316,19 @@ def collect_allocation_shapes(node: Base) -> set[int]:
     return found
 
 
-def collect_inquired_arguments(node: Base) -> set[int]:
+def collect_inquired_arguments(
+    node: Base, inquiries: Collection[str] = INQUIRIES
+) -> set[int]:
     """
     Collect the ids of the first arguments of the inquiry functions in
-    ``node``.
+    ``node``, of those named in ``inquiries``.
 
     They are asked about, not read: ``a`` in ``size(a, 1)``.
     """
     return {
         id(reference.items[1].items[0])
         for reference in walk(node, Intrinsic_Function_Reference)
-        if str(reference.items[0]).lower() in INQUIRIES
+        if str(reference.items[0]).lower() in inquiries
         and reference.items[1] is not None
         and reference.items[1].items
     }

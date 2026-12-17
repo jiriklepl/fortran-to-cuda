@@ -61,22 +61,32 @@ class Structure(TypedDict):
 class IndexRequirement(TypedDict):
     """
     One subscript tuple of an array written through index values, for the check
-    the caller makes.
+    the caller makes: one that the nest writes the array through, or one that
+    it only reads the array through.
     """
 
     resource: str
     array: str
     loops: list[str]
     indices: list[str]
+
+    # The arrays and fields that the check reads index values from: those of
+    # the subscripts and the fields that ``where`` compares, and for an array
+    # that is also read, all those of the loops and of ``where``.
     index_resources: list[str]
 
-    # The integer scalars that the loops' bounds and the subscripts read: the
-    # answer holds while they do.
+    # The integer scalars that the loops' bounds and the subscripts read, and
+    # for an array that is also read, those that ``where`` reads: the answer
+    # holds while they do.
     values: list[str]
 
     # The condition on the fields of the loop's element under which an iteration
     # reaches the array at all.
     where: NotRequired[str]
+
+    # Whether the nest only reads the array through the tuple: it may name no
+    # element that another iteration writes.
+    read_only: NotRequired[bool]
 
 
 class StatementForm(TypedDict):

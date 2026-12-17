@@ -34,6 +34,11 @@ from compiler.resident.directives import expand_directives, find_stay_holders
 from compiler.resident.files import make_distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.inlining import InlineRecord, inline_calls
+from compiler.resident.list_gathers import gather_lists
+from compiler.resident.named_constants import (
+    IntegerConstants,
+    collect_integer_constants,
+)
 from compiler.resident.private_arrays import expand_private_arrays
 from compiler.resident.procedures import (
     Selected,
@@ -48,14 +53,14 @@ from compiler.resident.reductions import (
     lower_reductions,
     lower_scattered_sums,
     write_original_marker,
-    write_switch,
 )
-from compiler.resident.specialize import collect_integer_parameters, specialize
+from compiler.resident.specialize import specialize
 from compiler.resident.storage import (
     keep_automatic_arrays,
     lend_storage,
     make_arrays_addressable,
 )
+from compiler.resident.switches import find_switch_branches, write_switch
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
@@ -174,6 +179,7 @@ class PreparedProject(TypedDict):
     element_accumulators: list[dict[str, Any]]
     private_arrays: list[dict[str, Any]]
     constant_arrays: list[dict[str, Any]]
+    gathered_lists: list[dict[str, Any]]
     strips: list[dict[str, Any]]
     automatic: list[dict[str, Any]]
     followed: list[str]
@@ -188,7 +194,7 @@ class Assumption:
 
     ``conditions`` are comparisons ``<expression> <relation> <integer
     constant>``, or LOGICAL variables and their negations. Each of the
-    ``procedures`` (exact names) gets a second version of its body with the
+    ``procedures`` (exact names) gets a specialization, a second body with the
     branches they decide folded away, used while they hold, so that loop nests
     the branches kept apart can share an entry and a launch (see
     ``compiler.resident.specialize``). The procedures are selected with the
@@ -738,10 +744,11 @@ def _qualify(
 
 
 def _specialize_procedures(
-    sources: _Sources, assumption: Assumption, constants: Mapping[str, int]
+    sources: _Sources, assumption: Assumption, constants: IntegerConstants
 ) -> None:
     """
-    Give the procedures of an assumption their versions for its conditions.
+    Give the procedures of an assumption their specializations for its
+    conditions.
 
     Raises ``ValueError`` for a name that does not name exactly one procedure.
     """
@@ -975,6 +982,83 @@ def _settle_array_statements(
     return package
 
 
+def _settle_gathers(
+    package: dict[str, Any],
+    gathered: Iterable[dict[str, Any]],
+    sources: _Sources,
+) -> dict[str, Any]:
+    """
+    Keep the nest that reads gathered copies of lists where all of it
+    compiled, else the original nest beside it.
+
+    The two stand in the branches of a switch (see
+    ``compiler.resident.switches``), so only one of them runs.
+    What the export found, also of the loops inside a nest, belongs to the
+    branch whose lines it stands in.
+    Returns the package without what it found of the branch that does not run.
+    Each record of ``gathered`` is marked ``compiled``, or gets the ``reason``
+    it is not.
+    """
+    for record in gathered:
+        routine = record["procedure"]
+        branches = find_switch_branches(
+            sources.texts[record["source"]], record["tag"]
+        )
+        failed = [
+            item
+            for key in ("rejected", "descended")
+            for item in package.get(key, ())
+            if _stands_in(item, routine, branches.rewritten)
+        ]
+        record["compiled"] = not failed and any(
+            _stands_in(item["region"], routine, branches.rewritten)
+            for item in package["entries"]
+        )
+        if not record["compiled"]:
+            record["reason"] = (
+                "the nest that reads gathered copies does not compile: "
+                + (
+                    "; ".join(sorted({item["reason"] for item in failed}))
+                    or "it was not exported"
+                )
+            )
+
+        idle = branches.original if record["compiled"] else branches.rewritten
+        package = {
+            **package,
+            **{
+                key: [
+                    item
+                    for item in package[key]
+                    if not _stands_in(item.get("region", item), routine, idle)
+                ]
+                for key in (
+                    "entries",
+                    "rejected",
+                    "descended",
+                    "host_statements",
+                )
+                if key in package
+            },
+        }
+    return package
+
+
+def _stands_in(
+    item: Mapping[str, Any], routine: str, span: tuple[int, int]
+) -> bool:
+    """
+    Tell whether what the export found of the routine ``routine`` stands
+    within the first and last lines of ``span``.
+    """
+    first, last = span
+    return (
+        item["procedure"] == routine
+        and first <= item["first_line"]
+        and item["last_line"] <= last
+    )
+
+
 def _compile(
     selected: Selected,
     extracted: Mapping[str, Any],
@@ -1054,6 +1138,7 @@ class PassRecords:
     private_arrays: list[dict[str, Any]]
     strips: list[dict[str, Any]]
     helpers: list[dict[str, Any]]
+    gathered_lists: list[dict[str, Any]]
     constant_arrays: list[dict[str, Any]]
     section_operations: list[dict[str, Any]]
     array_statements: list[dict[str, Any]]
@@ -1073,10 +1158,10 @@ def rewrite_sources(
 
     Returns their records, and the selection with the procedures the passes
     added to it: the versions of selected procedures for calls that leave
-    out optional arguments.
+    out optional arguments or hand elements.
     """
     selected = selection.selected
-    constants = collect_integer_parameters(sources.texts.values())
+    constants = collect_integer_constants(sources.texts.values())
     integers = collect_integer_variables(sources.texts.values())
 
     # Calls are replaced first, so that assumed conditions also fold what the
@@ -1098,7 +1183,9 @@ def rewrite_sources(
     # An associate name in a loop is the variable it stands for, so that the
     # loop's nests can name it.
     associations = sources.rewrite_each(
-        lambda _original, text: expand_associations(text, selected)
+        lambda original, text: expand_associations(
+            text, selected, sources.list_others(original)
+        )
     )
 
     # An automatic array that a loop uses lives from call to call, so that an
@@ -1146,10 +1233,10 @@ def rewrite_sources(
         sources.update(original, text)
     helpers = [{**record, "source": original} for original, record in found]
 
-    # A call that leaves out optional arguments now calls a version of its
-    # procedure without them.
-    # The version of a selected procedure is selected with it: its nests are
-    # those of the procedure, and become entries too.
+    # A call that leaves out optional arguments, or hands an element, now calls
+    # a version of its routine.
+    # The version of a selected routine is selected with it: its nests are
+    # those of the routine, and become entries too.
     selection = replace(
         selection,
         procedures=(
@@ -1166,6 +1253,14 @@ def rewrite_sources(
         ),
     )
     selected = selection.selected
+
+    # A nest that goes from element to element of a table reads gathered
+    # copies of the lists the elements hold.
+    gathered_lists = sources.rewrite_each(
+        lambda original, text: gather_lists(
+            text, selected, sources.list_others(original)
+        )
+    )
 
     # An array that every assignment gives one constant is read as the constant:
     # a version without an optional argument is left with such an array where
@@ -1237,8 +1332,11 @@ def rewrite_sources(
     # Nests that only accumulate scalars get a form whose partial results the
     # device can store.
     reductions = sources.rewrite_each(
-        lambda _original, text: lower_reductions(
-            text, selected, unordered=unordered
+        lambda original, text: lower_reductions(
+            text,
+            selected,
+            unordered=unordered,
+            sources=sources.list_others(original),
         )
     )
     return PassRecords(
@@ -1248,6 +1346,7 @@ def rewrite_sources(
         private_arrays,
         strips,
         helpers,
+        gathered_lists,
         constant_arrays,
         section_operations,
         array_statements,
@@ -1321,6 +1420,11 @@ def prepare(
       ``compiler.resident.private_arrays``), ``forwarded`` to where it is read
       (see ``compiler.resident.cache_forms``) or with the ``reason`` it stays as
       it is;
+    - ``gathered_lists``: the nests that read the lists of the elements of a
+      table where they choose the element, each with the ``lists`` it reads
+      gathered copies of and whether that nest ``compiled``, and with the
+      ``reason`` it reads them as they are where it does not (see
+      ``compiler.resident.list_gathers``);
     - ``constant_arrays``: the arrays that every assignment gives one constant,
       each read as that ``constant`` or with the ``reason`` it stays (see
       ``compiler.resident.constant_arrays``);
@@ -1364,6 +1468,7 @@ def prepare(
     passes, selection = rewrite_sources(sources, project.selection)
     selected = selection.selected
     lowered = [record for record in passes.reductions if "tag" in record]
+    gathered = [record for record in passes.gathered_lists if "tag" in record]
 
     extracted = export_resident_entries(
         list(sources.files.values()),
@@ -1387,6 +1492,7 @@ def prepare(
         package = _settle_array_statements(
             package, passes.array_statements, selected, sources, host_nests
         )
+        package = _settle_gathers(package, gathered, sources)
         if _count_nests(package) < selection.minimum_nests:
             raise ValueError(
                 f"Entries cover {_count_nests(package)} loop nests; at least {selection.minimum_nests} are required"
@@ -1418,7 +1524,11 @@ def prepare(
             kept=host.kept,
         )
         texts, touched, added = _build_final_texts(
-            project, sources, spliced, host.temporaries, lowered
+            project,
+            sources,
+            spliced,
+            host.temporaries,
+            [*lowered, *gathered],
         )
 
         # What stands in for the copies that calls would hand procedures that
@@ -1464,6 +1574,7 @@ def prepare(
         ),
         "private_arrays": _make_report_records(passes.private_arrays, ()),
         "constant_arrays": _make_report_records(passes.constant_arrays, ()),
+        "gathered_lists": _make_report_records(passes.gathered_lists, {"tag"}),
         "strips": _make_report_records(passes.strips, ()),
         "automatic": _make_report_records(passes.automatic, ()),
         "followed": followed,
@@ -1615,14 +1726,14 @@ def _build_final_texts(
     sources: _Sources,
     spliced: Mapping[str, Any],
     temporaries: Iterable[Mapping[str, Any]],
-    lowered: Iterable[Mapping[str, Any]],
+    switched: Iterable[Mapping[str, Any]],
 ) -> _FinalTexts:
     """
     Build the text of each source with the entry calls in place.
 
-    The texts take the spliced sources, lend the storage of the temporaries, run
-    the original nest of each rewritten reduction that did not compile, and get
-    the project's edit.
+    The texts take the spliced sources, lend the storage of the temporaries,
+    turn off the switch of each rewrite that did not compile (see
+    ``compiler.resident.switches``), and get the project's edit.
     """
     replaced = {
         item["original"]["path"]: Path(item["replacement"]["path"])
@@ -1654,13 +1765,12 @@ def _build_final_texts(
             texts[original] = lend_storage(texts[original], names)
             touched.add(original)
 
-    for record in lowered:
+    for record in switched:
         if not record.get("compiled"):
-            # Its original nest runs instead, after the device values are
-            # published.
+            # Its original nest runs instead, as host code.
             if texts[record["source"]].count(write_switch(record["tag"])) != 1:
                 raise ValueError(
-                    "Lost the switch of the rewritten reduction in "
+                    "Lost the switch of the rewritten nest in "
                     + record["procedure"]
                 )
 

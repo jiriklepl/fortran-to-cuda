@@ -13,6 +13,7 @@ from compiler.resident.helpers import prepare_helpers, prepare_helpers_across
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
+    read_entry_source,
     require_fortran,
 )
 
@@ -597,22 +598,21 @@ def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_proc
         in text
     )
     assert "lbound(points(lbound(points,1))%mean,1)" in text
-    entry = Path(prepared["entries"][0]).parent.parent / "extracted"
-    region = next(entry.glob("*.f90")).read_text()
+    entry_source = read_entry_source(prepared["entries"][0])
 
     # The entry takes the field as an array of two axes, and the whole vector as
     # a section along the first.
-    assert region.count("(:,:)") == 1
+    assert entry_source.count("(:,:)") == 1
 
     # The LOGICAL field is the words it is stored in: a flag of the entry's own
     # stands for it in the call that may set it, and an assignment stores one or
     # zero.
-    compact = region.replace("&", "").replace(" ", "").replace("\n", "")
-    assert "logical :: fort_region_flag_0\n" in region
+    compact = entry_source.replace("&", "").replace(" ", "").replace("\n", "")
+    assert "logical :: fort_region_flag_0\n" in entry_source
     assert compact.count("ELSEfort_region_field_") == 2
 
     # The line may be continued anywhere: compare without its layout.
-    assert "(3)-fort_region_lb_fort_region_field_" in region.replace(
+    assert "(3)-fort_region_lb_fort_region_field_" in entry_source.replace(
         "&", ""
     ).replace(" ", "").replace("\n", "")
 
@@ -640,9 +640,8 @@ def test_a_flag_stands_for_a_logical_field_that_a_call_hands_with_the_dummys_key
         1,
         [],
     )
-    entry = Path(prepared["entries"][0]).parent.parent / "extracted"
-    region = next(entry.glob("*.f90")).read_text()
-    assert "seen=fort_region_flag_0" in region.replace("&", "").replace(
+    entry_source = read_entry_source(prepared["entries"][0])
+    assert "seen=fort_region_flag_0" in entry_source.replace("&", "").replace(
         " ", ""
     ).replace("\n", "")
 
@@ -1176,6 +1175,51 @@ end module
     )
 
 
+def test_an_associate_construct_whose_selector_calls_a_function_stays():
+    # Each use of the name would call the function again.
+    source = """module m
+integer :: hits = 0
+contains
+integer function get(i)
+integer, intent(in) :: i
+hits = hits + 1
+get = hits
+end function
+subroutine s(a, b)
+integer, intent(inout) :: a(2), b(2)
+associate (p => get(1))
+a(1) = p
+b(1) = p
+end associate
+end subroutine
+end module
+"""
+    assert prepare_helpers(source, ["m::s"]) == (source, [])
+
+
+def test_an_element_of_an_array_of_another_source_is_written_out():
+    tables = """module tables
+real(8) :: weights(8)
+end module
+"""
+    scaled = """module scaled
+use tables
+contains
+subroutine s(a)
+real(8), intent(inout) :: a(8)
+associate (w => weights(1))
+a(1) = w * a(1)
+end associate
+end subroutine
+end module
+"""
+    texts, records = prepare_helpers_across(
+        {"tables": tables, "scaled": scaled}, ["scaled::s"]
+    )
+    assert "a(1) = weights(1) * a(1)\n" in texts["scaled"]
+    assert records == [("scaled", {"procedure": "scaled::s", "associate": 6})]
+
+
 CHANGES_THROUGH_A_CALL = """module tally
 real(8) :: total(4)
 contains
@@ -1401,7 +1445,7 @@ def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_
     assert [
         record["reason"] for _source, record in found if "caller" in record
     ] == [
-        "the procedure is selected, in another source: the edits of a description name it there"
+        "the routine is selected, in another source: the edits of a description name it there"
     ]
 
     fortran = require_fortran()
@@ -1448,6 +1492,121 @@ def test_a_name_that_more_than_one_module_may_bring_and_one_the_caller_declares_
     assert "law::speed" not in {
         record.get("procedure") for _source, record in records
     }
+
+
+# A flat law, and two sources that call it without its optional argument.
+# The first has a flat law of its own, which it calls so too.
+FLAT = """\
+module shapes
+implicit none
+contains
+subroutine flat(a, b)
+  real(8), intent(inout) :: a(:)
+  real(8), intent(in), optional :: b
+  integer :: i
+  do i = 1, size(a)
+    if (present(b)) then
+      a(i) = a(i) + b
+    else
+      a(i) = a(i) + 1
+    end if
+  end do
+end subroutine
+end module
+"""
+OWN_FLAT = """\
+module user1
+use shapes, only: sflat => flat
+implicit none
+real(8), allocatable :: v(:)
+contains
+subroutine flat(x, y)
+  real(8), intent(inout) :: x(:)
+  real(8), intent(in), optional :: y
+  integer :: i
+  do i = 1, size(x)
+    if (present(y)) then
+      x(i) = x(i) * y
+    else
+      x(i) = x(i) * 2
+    end if
+  end do
+end subroutine
+
+subroutine run1()
+  call flat(v)
+  call sflat(v)
+end subroutine
+end module
+"""
+FLAT_USER = """\
+module user2
+use shapes, only: flat
+implicit none
+real(8), allocatable :: q(:)
+contains
+subroutine run2()
+  call flat(q)
+end subroutine
+end module
+"""
+FLAT_MAIN = """\
+program main
+use user1, only: v, run1
+use user2, only: q, run2
+implicit none
+allocate(v(3), q(3))
+v = [1d0, 2d0, 3d0]
+q = [10d0, 20d0, 30d0]
+call run1()
+call run2()
+print '(6f8.1)', v, q
+end program
+"""
+
+
+def test_a_version_for_callers_in_other_sources_takes_a_name_that_no_source_has(
+    tmp_path,
+):
+    texts = {"shapes": FLAT, "user1": OWN_FLAT, "user2": FLAT_USER}
+    rewritten, records = prepare_helpers_across(
+        texts, ["user1::run1", "user2::run2"]
+    )
+
+    # The first source's own version has the first name.
+    assert sorted(
+        (record["caller"], record["callee"], record.get("version"))
+        for _source, record in records
+        if "caller" in record
+    ) == [
+        ("user1::run1", "shapes::flat", "flat_fort_2"),
+        ("user1::run1", "user1::flat", "flat_fort_1"),
+        ("user2::run2", "shapes::flat", "flat_fort_2"),
+    ]
+
+    fortran = require_fortran()
+    printed = []
+    for name, sources in (("before", texts), ("after", rewritten)):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "all.f90").write_text(
+            "".join((*sources.values(), FLAT_MAIN))
+        )
+        subprocess.run(
+            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
+        )
+        printed.append(
+            subprocess.run(
+                ["./run"],
+                cwd=directory,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )
+    assert [item.split() for item in printed] == [
+        ["3.0", "5.0", "7.0", "11.0", "21.0", "31.0"]
+    ] * 2
 
 
 # A SELECT CASE on a field of the point that a loop is at.

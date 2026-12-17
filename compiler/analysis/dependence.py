@@ -1758,59 +1758,86 @@ def _find_signed_axis(
     )
 
 
+class _CertifiedTuples(NamedTuple):
+    """
+    The subscript tuples of an array whose accesses the caller's check covers.
+    """
+
+    tuples: list[tuple[Expr, ...]]
+
+    # Those of ``tuples`` that the region only reads through.
+    read_only: frozenset[tuple[Expr, ...]]
+
+
 def _collect_certified_tuples(
     accesses: Sequence[_Access],
     events: Sequence[_Event],
+    *,
     injective: AbstractSet[str],
-) -> dict[Symbol, list[tuple[Expr, ...]]]:
+    checked_reads: AbstractSet[str],
+) -> dict[Symbol, _CertifiedTuples]:
     """
     Collect the subscript tuples of the arrays whose accesses the caller's
     check covers.
 
     A caller may check, before the region runs, that the subscript tuples an
-    array is written through address a different element in every iteration,
-    and different elements from one another. When every access to that array
-    in the region goes through such a tuple at the same loop depth, two
-    accesses touch the same element exactly when they use the same tuple in
-    the same iteration, whatever the index values are. A tuple that is only
-    read is not covered: nothing was checked about the elements it names.
+    array is written through address a different element in every iteration, and
+    different elements from one another, and that those it is only read through
+    address no element that another iteration writes.
+    When every access to that array in the region goes through such a tuple at
+    the same loop depth, two writes touch the same element exactly when they use
+    the same tuple in the same iteration, and a read meets a write of its own
+    iteration only, whatever the index values are.
 
-    ``injective`` are the names of the arrays that the caller checks, in lower
+    The check covers the region's own statements, as the source writes them: an
+    array that the statements of an inlined helper access is not certified.
+    Nor is one that the region also only reads through a tuple, unless the
+    caller checks its reads too: a region may join a nest that writes the array
+    to one that only reads it.
+
+    ``injective`` and ``checked_reads`` are as ``prove_region`` says, in lower
     case.
     """
     by_symbol: dict[Symbol, list[_Access]] = {}
     for access in accesses:
         by_symbol.setdefault(access.symbol, []).append(access)
 
-    certified: dict[Symbol, list[tuple[Expr, ...]]] = {}
-    for symbol, entries in by_symbol.items():
-        coordinates = events[entries[0].event].frame.coordinates
+    certified: dict[Symbol, _CertifiedTuples] = {}
+    for symbol, symbol_accesses in by_symbol.items():
+        # The tuples are certified where each access stands in the region's own
+        # statements, has a subscript that the model cannot decide and one
+        # that reads index values, and stands at the first one's loop depth.
+        coordinates = events[symbol_accesses[0].event].frame.coordinates
         if (
             symbol.name.lower() in injective
             and coordinates
             and all(
-                any(value is None for value in entry.values)
+                not events[access.event].origin.location.call_stack
+                and any(value is None for value in access.values)
                 and any(
                     isinstance(node, ArrayAccess)
-                    for expression in entry.subscripts
+                    for expression in access.subscripts
                     for node in walk_expr(expression)
                 )
-                and events[entry.event].frame.coordinates == coordinates
-                for entry in entries
+                and events[access.event].frame.coordinates == coordinates
+                for access in symbol_accesses
             )
         ):
             tuples: list[tuple[Expr, ...]] = []
-            for entry in entries:
-                if entry.subscripts not in tuples:
-                    tuples.append(entry.subscripts)
-            if all(
-                any(
-                    entry.kind == "write" and entry.subscripts == item
-                    for entry in entries
-                )
-                for item in tuples
+            for access in symbol_accesses:
+                if access.subscripts not in tuples:
+                    tuples.append(access.subscripts)
+
+            written = {
+                access.subscripts
+                for access in symbol_accesses
+                if access.kind == "write"
+            }
+            read_only = frozenset(tuples) - written
+            if written and (
+                not read_only or symbol.name.lower() in checked_reads
             ):
-                certified[symbol] = tuples
+                certified[symbol] = _CertifiedTuples(tuples, read_only)
     return certified
 
 
@@ -1921,7 +1948,7 @@ def _build_access_relation(
     accesses: Sequence[_Access],
     space: _Space,
     squares: Mapping[tuple[Symbol, int], Mapping[int, str]],
-    certified: Mapping[Symbol, Sequence[tuple[Expr, ...]]],
+    certified: Mapping[Symbol, _CertifiedTuples],
     known: Mapping[Symbol, tuple[_Known, ...]],
 ) -> _Accessed:
     """
@@ -1948,10 +1975,14 @@ def _build_access_relation(
         if symbol in certified:
             # The coordinates and the tuple stand for the element; they are not
             # its physical position.
+            # A tuple that is only read may name the element of any write of its
+            # iteration.
             conservative = True
             outputs = [
                 *event.frame.coordinates,
-                str(certified[symbol].index(access.subscripts)),
+                f"{_ANY}{len(event.frame.coordinates)}"
+                if access.subscripts in certified[symbol].read_only
+                else str(certified[symbol].tuples.index(access.subscripts)),
             ]
         else:
             outputs = []
@@ -2045,6 +2076,7 @@ def _region_model(
     live: AbstractSet[Symbol],
     *,
     injective: AbstractSet[str] = frozenset(),
+    checked_reads: AbstractSet[str] = frozenset(),
     depth: int,
 ) -> _AffineRegionModel:
     """
@@ -2054,7 +2086,7 @@ def _region_model(
     ``environment`` gives the affine values of the integers before the nest,
     and ``defined`` are the scalars that have a value there. ``live`` are the
     symbols that the statements after the nest read before they assign them.
-    ``injective`` is as ``prove_region`` says.
+    ``injective`` and ``checked_reads`` are as ``prove_region`` says.
     """
     scope = _build_scope(loop, live, depth)
     model = _EventModel(region_id, scope, defined)
@@ -2067,7 +2099,12 @@ def _region_model(
     accesses = model.list_accesses(start_values)
     space = _Space.make(model.parameters, model.events)
     squares = _find_injective_squares(accesses, space)
-    certified = _collect_certified_tuples(accesses, model.events, injective)
+    certified = _collect_certified_tuples(
+        accesses,
+        model.events,
+        injective=injective,
+        checked_reads=checked_reads,
+    )
     known = _collect_known_values(accesses, model.events, set(certified))
 
     read = _build_access_relation(
@@ -2201,6 +2238,7 @@ def prove_region(
     later: Block,
     *,
     injective: AbstractSet[str] = frozenset(),
+    checked_reads: AbstractSet[str] = frozenset(),
     promises: Mapping[int, IndependentLoop] = NO_PROMISES,
 ) -> ParallelRegion:
     """
@@ -2218,7 +2256,8 @@ def prove_region(
     one that hands a value on to the next element. That is the source's order
     for everything that depends on each other: what two different parallel
     iterations do is independent, and what one of them does keeps the order
-    of the loops that are left.
+    of the loops that are left. Where one of those encloses a loop of the region
+    in the source, the region's ``source_loops`` keep the source's order.
 
     The first loop goes inside only where every other loop is parallel then.
     Otherwise the nest is no region: whoever asked may run that loop itself
@@ -2233,6 +2272,9 @@ def prove_region(
     ``later`` holds the statements that follow the nest.
     ``injective`` names arrays whose subscript tuple the caller guarantees to
     address a different element in every iteration of a nest that uses it.
+    ``checked_reads`` names those of them that the caller also guarantees to be
+    read through their other tuples only at elements that no other iteration
+    writes.
     ``promises`` are the loops whose OpenMP directive promised their
     iterations independent, by the line of their DO statement: where the
     nest's loop is one, the promise answers for the conflicts the model
@@ -2254,6 +2296,7 @@ def prove_region(
             defined,
             live,
             injective=injective,
+            checked_reads=checked_reads,
             depth=depth,
         )
 
@@ -2383,18 +2426,20 @@ def _prove_fewer_loops(
     # Loops that are each independent with the others inside are independent
     # together: no two iterations that depend on each other differ in any of
     # them.
-    nest = (
-        loop
-        if free == list(range(len(free)))
-        else _interchange(loops, body, free)
-    )
+    if free == list(range(len(free))):
+        nest, source_loops = loop, ()
+    else:
+        nest = _interchange(loops, body, free)
+        source_loops = loops[: free[-1] + 1]
     if nest is None:
         return None
 
     try:
-        return build_model(nest, len(free)).require_unconditional()
+        region = build_model(nest, len(free)).require_unconditional()
     except ParallelizationError:
         return None
+
+    return replace(region, source_loops=source_loops)
 
 
 def _prove_promised_loops(
@@ -2514,6 +2559,7 @@ def distribute_loop(
     later: Block,
     *,
     injective: AbstractSet[str] = frozenset(),
+    checked_reads: AbstractSet[str] = frozenset(),
 ) -> tuple[Loop, ...] | None:
     """
     Distribute a loop into loops that do in order what it does, each the loop
@@ -2549,6 +2595,8 @@ def distribute_loop(
     A loop whose header reads what its body writes is not split: each part
     would read the header anew. No sum is reordered: what touches an element
     keeps its order, whatever part does it.
+
+    ``injective`` and ``checked_reads`` are as ``prove_region`` says.
     """
     models: dict[int, _Places | None] = {}
 
@@ -2559,7 +2607,11 @@ def distribute_loop(
         """
         if id(nest) not in models:
             models[id(nest)] = _build_model_and_places(
-                nest, environment, defined, injective
+                nest,
+                environment,
+                defined,
+                injective=injective,
+                checked_reads=checked_reads,
             )
         return models[id(nest)]
 
@@ -2593,7 +2645,9 @@ def _build_model_and_places(
     loop: Loop,
     environment: Mapping[Symbol, Affine],
     defined: AbstractSet[Symbol],
+    *,
     injective: AbstractSet[str],
+    checked_reads: AbstractSet[str],
 ) -> _Places | None:
     """
     Build the model of the loop and the places of the statements of its body.
@@ -2614,6 +2668,7 @@ def _build_model_and_places(
             defined,
             frozenset(),
             injective=injective,
+            checked_reads=checked_reads,
             depth=1,
         )
     except (ParallelizationError, CompilationError):

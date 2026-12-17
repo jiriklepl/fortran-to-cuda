@@ -6,25 +6,44 @@ before the nests run.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from itertools import chain
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
-from fparser.two.Fortran2003 import Assignment_Stmt, Name, Part_Ref
+from fparser.two.Fortran2003 import (
+    Assignment_Stmt,
+    Call_Stmt,
+    Intrinsic_Name,
+    Name,
+    Part_Ref,
+)
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.source_effects import Routine, SourceEffects
+from compiler.frontend.component_bindings import find_source_scope
+from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_index_of,
     kind_of,
     list_children,
+    require_part,
     walk_ancestors,
 )
-from compiler.scopes.resident_records import IndexRequirement
+from compiler.scopes.numerical import ARRAY_INQUIRIES
+from compiler.scopes.regions import read_promise
+from compiler.scopes.resident_records import (
+    EntryRegion,
+    IndexRequirement,
+    ResourceRecord,
+)
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
+    collect_inquired_arguments,
     collect_other_names,
+    list_actual_arguments,
+    list_subscripts_of,
+    read_counted_loop,
     read_do_statement,
+    read_keyword_argument,
     write_text_of,
 )
 from compiler.scopes.resident_uses import collect_structure_fields
@@ -34,20 +53,56 @@ from compiler.scopes.segments import list_loop_body
 class _Accesses(TypedDict):
     """
     How a nest addresses one array: its name, its references by subscript tuple,
-    and the tuples it assigns.
+    the tuples it assigns and those it passes to a routine.
     """
 
     name: str
 
-    # The first reference with each subscript tuple, by the text of the tuple
-    # in lower case, such as ``idx(i)`` for ``a(idx(i))``.
-    tuples: dict[str, Base]
+    # The references with each subscript tuple, by its text (see
+    # ``_write_tuple_text``).
+    tuples: dict[str, list[Base]]
 
     # The texts of the subscript tuples that the nest assigns.
     written: set[str]
 
+    # The texts of the subscript tuples of the elements that a CALL statement
+    # passes as they are: the **Helper** may change them by **Copy-back**.
+    passed: set[str]
+
     # Every reference to the array.
     references: list[Base]
+
+
+class _IndexedTuple(NamedTuple):
+    """A subscript tuple of an array, and the index values it reads."""
+
+    # The text of the tuple in lower case, as ``_Accesses.tuples`` keys it.
+    text: str
+
+    # The references with the tuple, in source order: the first gives its
+    # subscripts and loops.
+    references: list[Base]
+
+    # The resources of the arrays and fields that the subscripts read index
+    # values from.
+    indexed: set[str]
+
+
+class _Reach(NamedTuple):
+    """
+    The condition on the element's fields under which a nest reaches
+    references.
+    """
+
+    # In source text, and None where the nest reaches a reference whatever the
+    # fields are.
+    where: str | None
+
+    # The resources of the fields that the conditions compare.
+    fields: set[str]
+
+    # The conditions that ``where`` is written from.
+    conditions: list[Base]
 
 
 def list_indirect_writes(
@@ -63,45 +118,96 @@ def list_indirect_writes(
     caller makes: each requirement names the array, the DO statements around
     one subscript tuple and its subscripts, all in original source text.
 
-    The caller checks all requirements of an array together: no two tuples,
-    in any iterations of any of the nests, may address the same element. Then
-    the nests are also independent of each other. An array gets requirements
-    only when every nest that writes it is checkable: it is written through
-    each of its subscript tuples, all of which go through index values, with
-    no scalar the nest itself computes.
+    The caller checks all requirements of an array together: no two tuples that
+    write it, in any iterations of any of the nests, may address the same
+    element. Then the nests are also independent of each other. An array gets
+    requirements only when every nest that writes it is checkable: each of its
+    subscript tuples goes through index values, with no scalar the nest itself
+    computes, and the nest assigns each tuple that it passes to a CALL
+    statement, whose **Helper** may change the element by **Copy-back**.
+
+    A tuple that a nest only reads the array through is a requirement too,
+    marked ``read_only``: it may address no element that another iteration
+    writes, as in ``v(points(i)%xi) = v(points(i)%left)``. Only by that check
+    does such a nest run, so the rules for it hold for every array of the nest
+    that has requirements. Their requirements key all that the check reads,
+    and write a forwarded scalar as its assignment converts it. An array with
+    such a tuple gets no requirements where the check of an array of its
+    nest:
+
+    - reads what it does not key (see ``_reads_only_keyed_values`` and
+      ``_is_keyed_by_bounds``);
+    - reads a name that a BLOCK or ASSOCIATE construct declares;
+    - reads a scalar that the nests set, other than a forwarded scalar in a
+      subscript (see ``_find_forwarded_scalars``);
+    - reads a scalar variable while the nests stand in a loop: the loop may
+      set it, and the check would run again at each of its iterations.
+
+    Nor does it get any where:
+
+    - a nest reads it through index values without writing it;
+    - the nest's OpenMP directive promised its iterations independent: the
+      promise decides, whether or not the proof takes it.
+
+    ``refuse_stale_read_checks`` refuses more of them across the preparation.
 
     Where every reference to the array stands under conditions on the fields
     of the element that the loop is at, as in a loop over points of which
     each changes the array of its own ``component``, the requirement says so
     (``where``): only the iterations that reach a reference have to address
     different elements, and the caller checks those.
+    The requirement of a read has the conditions of its own references: in the
+    iterations that do not reach it, its index values may name no element.
     """
     found: dict[str, list[IndexRequirement]] = {}
     refused: set[str] = set()
+
+    # The arrays that a nest reads through a tuple of their requirements.
+    with_reads: set[str] = set()
+
+    # The requirements as the rules for reads have them, by the array: they
+    # key all that the check reads, also what its DO statements and its
+    # conditions read as the source writes them, and their subscripts convert
+    # the value of a forwarded scalar as its assignment does.
+    keyed: dict[str, list[IndexRequirement]] = {}
+
+    # The arrays with requirements, by the nest.
+    by_nest: list[set[str]] = []
+
+    # The arrays that a nest reads through index values without writing them.
+    unchecked: set[str] = set()
+
+    # The arrays whose check reads a scalar that a nest sets.
+    stale: set[str] = set()
+
+    # The arrays whose check reads what it does not key.
+    unkeyed: set[str] = set()
+
+    # The arrays whose bounds the checks ask for, by the array checked.
+    inquired: dict[str, set[str]] = {}
+
+    # Whether the nests stand in a loop, which the host runs around them.
+    in_loop = any(
+        kind_of(node) == DO_CONSTRUCT
+        for loop in loops
+        for node in walk_ancestors(loop)
+    )
+
     for loop in loops:
+        promised = read_promise(loop) is not None
         computed = {
             str(statement.items[0]).lower()
             for statement in walk(loop, Assignment_Stmt)
             if kind_of(statement.items[0]) == "Name"
         }
         forwarded = _find_forwarded_scalars(analysis, routine, loop, computed)
+        set_otherwise = _list_names_set_otherwise(loop)
 
+        by_nest.append(set())
         accesses: dict[str, _Accesses] = {}
         for reference in walk(loop, Part_Ref):
-            if (
-                kind_of(reference.parent) == "Data_Ref"
-                and reference.parent.items[0] is reference
-            ):
-                # Objects(i)%field: the element, not an access to a numeric
-                # array.
-                continue
-
-            binding = analysis._find_binding(routine.scope, reference.items[0])
-            if (
-                binding is None
-                or not binding.rank
-                or str(binding.dtype).lower().startswith("type")
-            ):
+            binding = _find_numeric_array(analysis, routine, reference)
+            if binding is None:
                 continue
 
             item = accesses.setdefault(
@@ -110,13 +216,15 @@ def list_indirect_writes(
                     "name": binding.name,
                     "tuples": {},
                     "written": set(),
+                    "passed": set(),
                     "references": [],
                 },
             )
-            item["tuples"].setdefault(
-                write_text_of(reference.items[1]).lower(), reference
-            )
+            text = _write_tuple_text(reference)
+            item["tuples"].setdefault(text, []).append(reference)
             item["references"].append(reference)
+            if _is_passed_to_call(reference):
+                item["passed"].add(text)
 
         for statement in walk(loop, Assignment_Stmt):
             target = statement.items[0]
@@ -126,19 +234,14 @@ def list_indirect_writes(
                 else None
             )
             if binding is not None and binding.root in accesses:
-                accesses[binding.root]["written"].add(
-                    write_text_of(target.items[1]).lower()
-                )
+                accesses[binding.root]["written"].add(_write_tuple_text(target))
 
         for root, item in accesses.items():
-            if not item["written"]:
-                continue
-
             uses_computed = False
-            by_tuple: list[tuple[Base, dict[str, str]]] = []
-            for reference in item["tuples"].values():
-                subscripts = list_children(reference.items[1])
-                indexed: dict[str, str] = {}
+            by_tuple: list[_IndexedTuple] = []
+            for text, references in item["tuples"].items():
+                reference = references[0]
+                subscripts = list_subscripts_of(reference)
                 named = {
                     str(name).lower()
                     for part in subscripts
@@ -153,65 +256,62 @@ def list_indirect_writes(
                     for name in named
                 )
 
-                for part in (
-                    *subscripts,
-                    *(
-                        forwarded[name].items[2]
-                        for name in named
-                        if name in forwarded
+                indexed = _collect_index_resources(
+                    analysis,
+                    routine,
+                    (
+                        *subscripts,
+                        *(
+                            forwarded[name].items[2]
+                            for name in named
+                            if name in forwarded
+                        ),
                     ),
-                ):
-                    indexed.update(
-                        (root_, access.binding.name)
-                        for root_, access in collect_structure_fields(
-                            analysis, routine.scope, part
-                        ).items()
-                    )
-                    for inner in walk(part, Part_Ref):
-                        index = analysis._find_binding(
-                            routine.scope, inner.items[0]
-                        )
-                        if (
-                            index is not None
-                            and index.rank
-                            and not str(index.dtype).lower().startswith("type")
-                            and not (
-                                kind_of(inner.parent) == "Data_Ref"
-                                and inner.parent.items[0] is inner
-                            )
-                        ):
-                            indexed[index.root] = index.name
-
-                by_tuple.append((reference, indexed))
+                )
+                by_tuple.append(_IndexedTuple(text, references, indexed))
 
             if (
-                not any(indexed for _, indexed in by_tuple)
+                not any(indexed_tuple.indexed for indexed_tuple in by_tuple)
                 and not uses_computed
             ):
                 # Subscripts of loop variables only: the ordinary dependence
                 # proof decides.
                 continue
 
-            if (
-                uses_computed
-                or not all(indexed for _, indexed in by_tuple)
-                or set(item["tuples"]) != item["written"]
-            ):
-                # A tuple that is only read names elements the check says
-                # nothing about.
+            if item["passed"] - item["written"]:
                 refused.add(root)
                 continue
 
-            where, fields = _write_where_condition(
+            if not item["written"]:
+                unchecked.add(root)
+                continue
+
+            if (
+                uses_computed
+                or not all(indexed_tuple.indexed for indexed_tuple in by_tuple)
+                or (promised and set(item["tuples"]) != item["written"])
+            ):
+                refused.add(root)
+                continue
+
+            reach = _write_where_condition(
                 analysis, routine, item["references"], loop
             )
-            for reference, indexed in by_tuple:
+            for text, references, indexed in by_tuple:
+                read_only = text not in item["written"]
+                tuple_reach = (
+                    _write_where_condition(analysis, routine, references, loop)
+                    if read_only
+                    else reach
+                )
+
+                reference = references[0]
                 enclosing = [
                     read_do_statement(node)
                     for node in chain((reference,), walk_ancestors(reference))
                     if kind_of(node) == DO_CONSTRUCT and _is_inside(node, loop)
                 ][::-1]
-                subscripts = list_children(reference.items[1])
+                subscripts = list_subscripts_of(reference)
                 read = (
                     *enclosing,
                     *subscripts,
@@ -225,36 +325,323 @@ def list_indirect_writes(
                         )
                     ),
                 )
+                scalars = _list_integer_scalars(
+                    analysis, routine, read, enclosing
+                )
+                conditions = tuple_reach.conditions
+                condition_scalars = _list_integer_scalars(
+                    analysis, routine, conditions, enclosing
+                )
+
+                # The nest may set the scalars only by the assignment of a
+                # forwarded scalar, which the check writes out in the
+                # subscripts but not in the DO statements and the conditions.
+                as_written = _list_integer_scalars(
+                    analysis, routine, (*enclosing, *conditions), enclosing
+                )
+                set_scalars = {
+                    name.lower() for name in (*scalars, *condition_scalars)
+                } & set_otherwise
+                set_as_written = {
+                    name.lower() for name in as_written
+                } & computed
+                if set_scalars or set_as_written:
+                    stale.add(root)
+
+                evaluated = (*read, *conditions)
+                if not _reads_only_keyed_values(
+                    analysis, routine, evaluated
+                ) or any(
+                    _is_declared_by_construct(analysis, routine, name)
+                    for node in (*references, *evaluated)
+                    for name in walk(node, (Name, Intrinsic_Name))
+                ):
+                    unkeyed.add(root)
+
+                inquired.setdefault(root, set()).update(
+                    _collect_inquired_arrays(analysis, routine, evaluated)
+                )
+
+                loops_text = [
+                    write_text_of(statement) for statement in enclosing
+                ]
+                if read_only:
+                    with_reads.add(root)
+
                 requirement: IndexRequirement = {
                     "resource": root,
                     "array": item["name"],
-                    "loops": [
-                        write_text_of(statement) for statement in enclosing
-                    ],
+                    "loops": loops_text,
                     "indices": [
-                        _substitute_forwarded(write_text_of(part), forwarded)
+                        _substitute_forwarded(part, forwarded)
                         for part in subscripts
                     ],
-                    "index_resources": sorted(
-                        {*indexed, *fields} if where else indexed
-                    ),
+                    "index_resources": sorted({*indexed, *tuple_reach.fields}),
                     "values": [
                         name
-                        for name in _list_integer_scalars(
-                            analysis, routine, read, enclosing
-                        )
+                        for name in scalars
                         if name.lower() not in forwarded
                     ],
-                    **({"where": where} if where else {}),
+                    **(
+                        {"where": tuple_reach.where}
+                        if tuple_reach.where
+                        else {}
+                    ),
+                    **({"read_only": True} if read_only else {}),
                 }
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
+
+                beside = _collect_index_resources(
+                    analysis, routine, (*enclosing, *conditions)
+                )
+                all_keyed: IndexRequirement = {
+                    **requirement,
+                    "indices": [
+                        _substitute_forwarded(part, forwarded, converted=True)
+                        for part in subscripts
+                    ],
+                    "index_resources": sorted(
+                        {*requirement["index_resources"], *beside}
+                    ),
+                    "values": sorted(
+                        {*requirement["values"], *condition_scalars}
+                    ),
+                }
+                if all_keyed not in keyed.setdefault(root, []):
+                    keyed[root].append(all_keyed)
+
+                by_nest[-1].add(root)
+
+    def list_sharing_a_nest(arrays: Collection[str]) -> set[str]:
+        """List the arrays of the nests that have one of ``arrays``."""
+        return {
+            root
+            for roots in by_nest
+            if not roots.isdisjoint(arrays)
+            for root in roots
+        }
+
+    # A nest with an array that is also read runs only by the check of the
+    # reads, so the rules for reads hold for all its arrays. Where one of them
+    # fails, the arrays that are also read lose their requirements, which
+    # takes their keys from the others: those are looked at again.
+    refused |= with_reads & unchecked
+    while True:
+        by_rules_for_reads = list_sharing_a_nest(with_reads - refused) - refused
+        key = [
+            requirement
+            for root in by_rules_for_reads
+            for requirement in keyed[root]
+        ]
+        failed = {
+            root
+            for root in by_rules_for_reads
+            if root in stale
+            or root in unkeyed
+            or not _is_keyed_by_bounds(
+                by_rules_for_reads, key, inquired.get(root, ())
+            )
+            or (
+                in_loop
+                and any(
+                    not _is_constant(analysis, routine, name)
+                    for requirement in keyed[root]
+                    for name in requirement["values"]
+                )
+            )
+        }
+        if not failed:
+            break
+
+        refused |= with_reads & list_sharing_a_nest(failed)
+
     return [
         requirement
-        for root, requirements in sorted(found.items())
+        for root in sorted(found)
         if root not in refused
-        for requirement in requirements
+        for requirement in (keyed if root in by_rules_for_reads else found)[
+            root
+        ]
     ]
+
+
+def refuse_stale_read_checks(
+    regions: Iterable[EntryRegion], writers: Iterable[EntryRegion]
+) -> None:
+    """
+    Refuse the requirements of the arrays that entries also read through index
+    values, where their check may keep an answer that no longer holds.
+
+    The entry makes one check for all its arrays, and makes it again after a
+    host access that announces a change of an array or field that the entry
+    binds. So an entry keeps the requirements of the arrays that it also reads
+    only where it binds every array and field that the check reads index
+    values from, and where none of them may be:
+
+    - what an entry of ``writers`` writes (see ``_may_share_storage``);
+    - what a pointer is associated with (see ``_Storage.pointed``): no host
+      access announces a change through a pointer.
+
+    A host statement that changes index values without a host access is not
+    seen here: the check keeps its answer past it.
+    """
+    # What the writers write, as storage.
+    written_storage = [
+        _read_storage(resource, writer["resources"])
+        for writer in writers
+        for resource in writer["written_resources"]
+    ]
+
+    for region in regions:
+        requirements = region["injective"]
+        with_reads = {
+            requirement["resource"]
+            for requirement in requirements
+            if requirement.get("read_only")
+        }
+
+        # The arrays and fields that the entry binds, and those of them whose
+        # every change the check notices.
+        bound = {
+            dummy["resource"] for dummy in region["parameters"] if dummy["rank"]
+        }
+        noticed: set[str] = set()
+        for resource in bound:
+            storage = _read_storage(resource, region["resources"])
+            if not storage.pointed and not any(
+                _may_share_storage(storage, other) for other in written_storage
+            ):
+                noticed.add(resource)
+
+        # The entry has one check, whose answer it keeps for all its arrays.
+        refused = (
+            with_reads
+            if any(
+                not noticed.issuperset(requirement["index_resources"])
+                for requirement in requirements
+            )
+            else set()
+        )
+
+        region["injective"] = [
+            requirement
+            for requirement in requirements
+            if requirement["resource"] not in refused
+        ]
+
+
+class _Storage(NamedTuple):
+    """
+    What tells an array that an entry binds from others: the resources it is
+    known by, and its type and kind where its name does not tell its storage.
+    """
+
+    # Its own resource, and those of the arrays that it may be or is a part of.
+    resources: frozenset[str]
+
+    # Whether it is a dummy argument's or a pointer's array.
+    associated: bool
+
+    # Whether a pointer may be associated with it: it has the TARGET or POINTER
+    # attribute, or it is a dummy argument's array, whose actual argument may
+    # have either.
+    pointed: bool
+
+    # Its type, such as "integer" or "type(point)", and its kind.
+    # None where they are not known.
+    dtype: str | None
+    kind: int | None
+
+    # For a field of the elements of an array of derived type, ``type%field``.
+    # None for an array that is no field.
+    field: str | None
+
+
+def _read_storage(resource: str, records: Iterable[ResourceRecord]) -> _Storage:
+    """
+    Read what tells the array ``resource`` from others, from the records of
+    what its entry binds.
+
+    An array without a record may be any.
+    """
+    record = next(
+        (item for item in records if item["resource"] == resource), None
+    )
+    if record is None:
+        return _Storage(
+            resources=frozenset({resource}),
+            associated=True,
+            pointed=True,
+            dtype=None,
+            kind=None,
+            field=None,
+        )
+
+    parts = [record["part"]["resource"]] if "part" in record else []
+    associated = (
+        resource.startswith("argument::") or "pointer" in record["attributes"]
+    )
+    return _Storage(
+        resources=frozenset({resource, *record.get("may_be", ()), *parts}),
+        associated=associated,
+        pointed=associated or "target" in record["attributes"],
+        dtype=record["type"],
+        kind=record["kind"],
+        field=record.get("of"),
+    )
+
+
+def _may_share_storage(first: _Storage, second: _Storage) -> bool:
+    """
+    Tell whether two arrays that entries bind may be one storage.
+
+    Arrays of modules and routines are told apart by their resources, an
+    array and its fields alike. A dummy argument or a pointer is known by its
+    name only (see ``may_be_kept``): it may be any array of its type and kind,
+    or where it is a field, the same field of any array. One that is no field
+    may also be a field of its type and kind.
+    """
+    if any(
+        one == other
+        or one.startswith(other + "%")
+        or other.startswith(one + "%")
+        for one in first.resources
+        for other in second.resources
+    ):
+        return True
+
+    if not (first.associated or second.associated) or _differ_in_type(
+        first, second
+    ):
+        return False
+
+    if first.field is not None and second.field is not None:
+        return first.field == second.field
+
+    # A field is the storage of an array that is no field only where that array
+    # is a dummy argument's or a pointer's.
+    return any(
+        item.field is None and item.associated for item in (first, second)
+    )
+
+
+def _differ_in_type(first: _Storage, second: _Storage) -> bool:
+    """
+    Tell whether two arrays have elements of different intrinsic types or kinds.
+
+    They do not where the type of either is derived or not known.
+    """
+    if any(
+        item.dtype is None or item.dtype.lower().startswith(("type", "class"))
+        for item in (first, second)
+    ):
+        return False
+    return first.dtype != second.dtype or (
+        first.kind is not None
+        and second.kind is not None
+        and first.kind != second.kind
+    )
 
 
 def _list_reach_conditions(
@@ -315,8 +702,9 @@ def _find_element_fields(
 
     The condition reads nothing but literal constants and fields of the
     elements at the loop variables, as ``points(i) % component == 2`` does
-    for the variable ``i``. Returns the resources of the fields, and None
-    for any other condition.
+    for the variable ``i``. The subscripts of a field itself may read
+    anything, as ``chosen`` in ``points(i) % flags(chosen) == 1``. Returns the
+    resources of the fields, and None for any other condition.
     """
     fields: set[str] = set()
     inside: set[int] = set()
@@ -354,15 +742,14 @@ def _write_where_condition(
     routine: Routine,
     references: Sequence[Base],
     loop: Base,
-) -> tuple[str | None, set[str]]:
+) -> _Reach:
     """
     Write the condition on the element's fields under which the nest reaches any
     of the references.
 
-    Returns the condition in source text and the fields it reads. For
-    references that all stand in ``if (points(i) % component == 2) ...``,
-    the condition is ``((points(i) % component == 2))``. Returns None and no
-    fields where one of the references is reached whatever the fields are.
+    For references that all stand in ``if (points(i) % component == 2) ...``,
+    the condition is ``((points(i) % component == 2))``. It is None, with no
+    fields, where one of the references is reached whatever the fields are.
 
     A condition that reads anything else is left out, which leaves more
     iterations to be checked than reach the reference.
@@ -372,12 +759,14 @@ def _write_where_condition(
     variables = {str(read_do_statement(loop).items[1].items[1][0]).lower()}
     alternatives: list[str] = []
     fields: set[str] = set()
+    conditions: list[Base] = []
     for reference in references:
         terms: list[str] = []
         for condition, holds in _list_reach_conditions(reference, loop):
             read = _find_element_fields(analysis, routine, condition, variables)
             if read is not None:
                 fields |= read
+                conditions.append(condition)
                 terms.append(
                     f"({write_text_of(condition)})"
                     if holds
@@ -385,12 +774,247 @@ def _write_where_condition(
                 )
 
         if not terms:
-            return None, set()
+            return _Reach(where=None, fields=set(), conditions=[])
 
         text = " .and. ".join(terms)
         if text not in alternatives:
             alternatives.append(text)
-    return " .or. ".join(f"({text})" for text in alternatives), fields
+    return _Reach(
+        where=" .or. ".join(f"({text})" for text in alternatives),
+        fields=fields,
+        conditions=conditions,
+    )
+
+
+def _collect_index_resources(
+    analysis: SourceEffects, routine: Routine, parts: Iterable[Base]
+) -> set[str]:
+    """
+    Collect the resources of the arrays and fields that expressions read index
+    values from.
+
+    For ``points(i) % left + idx(j)`` they are the field ``left`` of ``points``
+    and the array ``idx``.
+    """
+    found: set[str] = set()
+    for part in parts:
+        found.update(collect_structure_fields(analysis, routine.scope, part))
+        for reference in walk(part, Part_Ref):
+            binding = _find_numeric_array(analysis, routine, reference)
+            if binding is not None:
+                found.add(binding.root)
+    return found
+
+
+def _find_numeric_array(
+    analysis: SourceEffects, routine: Routine, reference: Base
+) -> Binding | None:
+    """
+    Find the numeric array whose element or section a ``Part_Ref`` names.
+
+    Returns None for an array of derived type, for the element before a ``%``,
+    as ``points(i)`` in ``points(i)%left``, and for a name of no array.
+    """
+    binding = analysis._find_binding(
+        routine.scope, require_part(reference, "Name")
+    )
+    if (
+        binding is None
+        or not binding.rank
+        or str(binding.dtype).lower().startswith("type")
+        or _stands_before_field(reference)
+    ):
+        return None
+    return binding
+
+
+def _stands_before_field(reference: Base) -> bool:
+    """
+    Tell whether a ``Part_Ref`` is the element before a ``%``, as ``points(i)``
+    in ``points(i)%left``.
+    """
+    return (
+        kind_of(reference.parent) == "Data_Ref"
+        and list_children(reference.parent)[0] is reference
+    )
+
+
+def _reads_only_keyed_values(
+    analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
+) -> bool:
+    """
+    Tell whether a check reads nothing but what its answer is keyed on.
+
+    ``nodes`` are what the check evaluates: its DO statements, the subscripts,
+    the values of forwarded scalars and the conditions. They may read integer
+    scalars, constants, index values (elements of numeric arrays and fields of
+    elements) and, through ``SIZE``, ``LBOUND`` and ``UBOUND``, the bounds of
+    arrays. Nothing else is keyed: no REAL scalar, no component of a scalar
+    structure, no array named whole, no function that is no intrinsic one.
+
+    ``points(i)%left + k`` passes with ``k`` an integer scalar, and
+    ``points(i)%left + nint(moved)`` does not, with ``moved`` a REAL scalar.
+    """
+    for node in nodes:
+        others = collect_other_names(node)
+        inquired_names = collect_inquired_arguments(node, ARRAY_INQUIRIES)
+
+        # The ids of the names of the arrays whose elements, or fields of
+        # elements, the node reads.
+        indexed_names = {
+            id(require_part(reference, "Name"))
+            for reference in walk(node, Part_Ref)
+            if _find_numeric_array(analysis, routine, reference) is not None
+            or _is_field_element(analysis, routine, reference)
+        }
+
+        for name in walk(node, Name):
+            if id(name) in others or id(name) in indexed_names:
+                continue
+
+            binding = analysis._find_binding(routine.scope, name)
+            if binding is None:
+                return False
+
+            if id(name) in inquired_names and binding.rank:
+                continue
+
+            if "parameter" not in binding.attributes and (
+                binding.rank or binding.dtype != "integer"
+            ):
+                return False
+    return True
+
+
+def _collect_inquired_arrays(
+    analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
+) -> set[str]:
+    """
+    Collect the resources of the arrays whose bounds ``nodes`` ask for, through
+    ``SIZE``, ``LBOUND`` and ``UBOUND``.
+
+    For ``DO i = 1, SIZE(points)`` it is ``points``.
+    """
+    found: set[str] = set()
+    for node in nodes:
+        inquired_names = collect_inquired_arguments(node, ARRAY_INQUIRIES)
+        for name in walk(node, Name):
+            binding = (
+                analysis._find_binding(routine.scope, name)
+                if id(name) in inquired_names
+                else None
+            )
+            if binding is not None and binding.rank:
+                found.add(binding.root)
+    return found
+
+
+def _is_declared_by_construct(
+    analysis: SourceEffects, routine: Routine, name: Base
+) -> bool:
+    """
+    Tell whether a BLOCK or ASSOCIATE construct around a name declares it, so
+    that it means something else there than in the scope of its routine.
+
+    A name whose scope is not known counts as one that a construct declares.
+    """
+    scope = find_source_scope(analysis, name)
+    return scope is None or analysis._find_binding(
+        scope, name
+    ) is not analysis._find_binding(routine.scope, name)
+
+
+def _is_constant(analysis: SourceEffects, routine: Routine, name: str) -> bool:
+    """Tell whether a name of the routine's scope is a named constant."""
+    binding = analysis._find_binding(routine.scope, name)
+    return binding is not None and "parameter" in binding.attributes
+
+
+def _is_field_element(
+    analysis: SourceEffects, routine: Routine, reference: Base
+) -> bool:
+    """
+    Tell whether a ``Part_Ref`` is the element of an array of derived type whose
+    field a ``%`` reads, as ``points(i)`` in ``points(i)%left``.
+    """
+    return _stands_before_field(reference) and bool(
+        collect_structure_fields(analysis, routine.scope, reference.parent)
+    )
+
+
+def _is_keyed_by_bounds(
+    checked: Iterable[str],
+    requirements: Iterable[IndexRequirement],
+    arrays: Iterable[str],
+) -> bool:
+    """
+    Tell whether the answer of an entry's check is keyed on the bounds of
+    ``arrays``.
+
+    It is keyed on those of the arrays ``checked``, and on those of the arrays
+    whose elements, or fields of elements, the ``requirements`` read index
+    values from.
+    """
+    keyed = {
+        *checked,
+        *(
+            resource
+            for requirement in requirements
+            for resource in requirement["index_resources"]
+        ),
+    }
+    return all(
+        any(item == array or item.startswith(array + "%") for item in keyed)
+        for array in arrays
+    )
+
+
+def _write_tuple_text(reference: Base) -> str:
+    """
+    Write the subscript tuple of a reference in lower case, such as ``idx(i)``
+    for ``a(idx(i))``.
+    """
+    return write_text_of(reference.items[1]).lower()
+
+
+def _is_passed_to_call(reference: Base) -> bool:
+    """
+    Tell whether a CALL statement passes the element that a reference names as
+    it is, as ``call put(v(k))`` and ``call put(x=v(k))`` do.
+
+    ``call put(v(k) + 1)`` passes a value instead.
+    """
+    argument = reference.parent
+    if kind_of(argument) == "Actual_Arg_Spec":
+        argument = argument.parent
+    return (
+        kind_of(argument) == "Actual_Arg_Spec_List"
+        and kind_of(argument.parent) == "Call_Stmt"
+    )
+
+
+def _list_names_set_otherwise(loop: Base) -> set[str]:
+    """
+    List the names, in lower case, that a nest may set other than by an
+    assignment: the variables of its DO loops, and the variables that its CALL
+    statements pass.
+
+    For ``call shift(k, idx(i) + 1)`` in ``do i = 1, n``, they are ``i`` and
+    ``k``.
+    """
+    variables = (
+        read_counted_loop(node)[0]
+        for node in walk(loop)
+        if kind_of(node) == DO_CONSTRUCT
+    )
+    found = {name for name in variables if name is not None}
+    for call in walk(loop, Call_Stmt):
+        for argument in list_actual_arguments(call):
+            keyword = read_keyword_argument(argument)
+            value = argument if keyword is None else keyword.value
+            if kind_of(value) == "Name":
+                found.add(str(value).lower())
+    return found
 
 
 def _is_inside(node: Base, loop: Base) -> bool:
@@ -542,16 +1166,40 @@ def _is_after(assignment: Base, reference: Base) -> bool:
     )
 
 
-def _substitute_forwarded(text: str, forwarded: Mapping[str, Base]) -> str:
+def _substitute_forwarded(
+    part: Base, forwarded: Mapping[str, Base], *, converted: bool = False
+) -> str:
     """
     Write a subscript with each forwarded scalar as the value it was set to.
 
-    Where ``k = idx(i)`` is forwarded, ``k`` becomes ``(idx(i))``.
+    Where ``k = idx(i)`` is forwarded, ``k + points(i) % k`` becomes
+    ``(idx(i)) + points(i) % k``: a component or a keyword of the scalar's name
+    is not the scalar. With ``converted``, the value is written as the
+    assignment to an integer converts it, ``int(idx(i), kind(k))``.
     """
-    for name, statement in forwarded.items():
-        text = re.sub(
-            rf"(?i)(?<![\w%]){re.escape(name)}(?!\w)",
-            f"({write_text_of(statement.items[2])})",
-            text,
-        )
-    return text
+    # Whether each name with the spelling of a forwarded scalar is the scalar,
+    # in the order of the text.
+    others = collect_other_names(part)
+    spelled: dict[str, list[bool]] = {name: [] for name in forwarded}
+    for name in walk(part, Name):
+        if str(name).lower() in spelled:
+            spelled[str(name).lower()].append(id(name) not in others)
+
+    def write_value(match: re.Match[str]) -> str:
+        """Write the value of the scalar that the match names, if it is one."""
+        name = match.group().lower()
+        if name not in spelled or not spelled[name].pop(0):
+            return match.group()
+
+        value = write_text_of(forwarded[name].items[2])
+        if converted:
+            return f"int({value}, kind({match.group()}))"
+        return f"({value})"
+
+    # A character literal is matched whole, so that no name is found in it.
+    names = "|".join(map(re.escape, forwarded))
+    return re.sub(
+        rf"""(?i)'[^']*'|"[^"]*"|(?<!\w)(?:{names})(?!\w)""",
+        write_value,
+        write_text_of(part),
+    )

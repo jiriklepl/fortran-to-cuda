@@ -23,7 +23,7 @@ from compiler.frontend.component_bindings import (
     register_associates,
 )
 from compiler.frontend.source_effects import SourceEffects
-from compiler.frontend.syntax import parse_fortran
+from compiler.frontend.syntax import is_declared_pure, parse_fortran
 from compiler.ir import (
     Assignment,
     CompilationError,
@@ -48,10 +48,13 @@ from compiler.resident.helpers import (
     _rewrite_select_case,
 )
 from compiler.resident.inlining import inline_calls
+from compiler.resident.named_constants import (
+    NO_CONSTANTS,
+    collect_integer_constants,
+)
 from compiler.resident.procedures import list_procedures, read_declarations
 from compiler.resident.reductions import lower_reductions
-from compiler.resident.specialize import collect_integer_parameters, specialize
-from compiler.scopes.helper_closure import is_declared_pure
+from compiler.resident.specialize import specialize
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.transforms.fusion import optimize_function
 
@@ -503,7 +506,7 @@ contains
   end subroutine
 end module
 """
-    out = specialize(src, ["m::s"], ("flag == 1",), {})
+    out = specialize(src, ["m::s"], ("flag == 1",), NO_CONSTANTS)
     then_part = out[out.index("if ((flag == 1)) then") : out.index("else\n")]
     assert then_part.count("x = x + 1.0") == 1
     assert then_part.count("x = x + 2.0; x = x + 3.0") == 1
@@ -529,7 +532,7 @@ contains
   end subroutine
 end module
 """
-    constants = collect_integer_parameters([src])
+    constants = collect_integer_constants([src])
     out = specialize(src, ["m2::step"], ("flag == 1",), constants)
     then_part = out[
         out.index("if ((flag == 1)) then") : out.index("\n    else\n")
@@ -587,7 +590,7 @@ contains
   end subroutine
 end module
 """
-    out, records = inline_calls(src, ["m::caller"], ["m::callee"], {})
+    out, records = inline_calls(src, ["m::caller"], ["m::callee"])
     assert [record.get("inlined") for record in records] == [True]
     assert "if (nx.gt.0) a(1) = 1.0" in out
 
@@ -711,7 +714,7 @@ end module
 """
     )
     se = SourceEffects([p])
-    assert is_declared_pure(se.routines["m::f"]) is False
+    assert is_declared_pure(se.routines["m::f"].scope.node) is False
 
 
 # Section 4: emission, offload and the build.
@@ -851,7 +854,7 @@ contains
   end subroutine
 end module
 """
-    out = specialize(src, ["m::s"], ("flag == 1",), {})
+    out = specialize(src, ["m::s"], ("flag == 1",), NO_CONSTANTS)
     version = out[
         out.index("if ((flag == 1)) then") : out.index("\n    else\n")
     ]
@@ -871,7 +874,7 @@ end module
             ),
             ["m::s"],
             ("flag == 1",),
-            {},
+            NO_CONSTANTS,
         )
 
 
@@ -907,25 +910,37 @@ end module
     )
 
 
-def test_specialize_does_not_fold_a_host_variable_that_shadows_a_parameter():
+def test_specialize_does_not_fold_a_host_variable_that_shadows_a_named_constant():
     src = """module m2
-  integer :: mode
+  integer, parameter :: mode = 1
 contains
-  subroutine step(flag, x)
-    integer, intent(in) :: flag
+  subroutine outer(x)
     real, intent(inout) :: x
-    if (flag == 1) then
-      if (mode == 1) then
-        x = 2.0
+    integer :: mode
+    mode = 0
+    call step(1, x)
+  contains
+    subroutine step(flag, x)
+      integer, intent(in) :: flag
+      real, intent(inout) :: x
+      if (flag == 1) then
+        if (mode == 1) then
+          x = 2.0
+        end if
       end if
-    end if
+    end subroutine
   end subroutine
 end module
 """
-    out = specialize(src, ["m2::step"], ("flag == 1",), {"mode": 1})
+    out = specialize(
+        src,
+        ["m2::outer::step"],
+        ("flag == 1",),
+        collect_integer_constants([src]),
+    )
     assert (
         "if (mode == 1) then"
-        in out[out.index("if ((flag == 1)) then") : out.index("\n    else\n")]
+        in out[out.index("if ((flag == 1)) then") : out.index("\n      else\n")]
     )
 
 
@@ -946,7 +961,7 @@ contains
   end subroutine
 end module
 """
-    out, records = inline_calls(src, ["m::caller"], ["m::callee"], {})
+    out, records = inline_calls(src, ["m::caller"], ["m::callee"])
     assert [record.get("inlined") for record in records] == [True]
 
     # k holds x * 2 truncated: substituted, a(1) would be x itself.

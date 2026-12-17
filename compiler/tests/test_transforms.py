@@ -1,4 +1,4 @@
-"""Check fusion legality rather than particular emitted string formatting."""
+"""Check fusion legality, and that the report of each level matches its plan."""
 
 from pathlib import Path
 from textwrap import dedent
@@ -502,6 +502,43 @@ def test_escaping_or_carried_scalar_does_not_become_private(
         optimize_function(function, options=CompilerOptions())
 
 
+@pytest.mark.parametrize(
+    ("opt_level", "fusion_reports"),
+    [(0, ("fusion: disabled (optimization level 0)",)), (1, ())],
+    ids=["opt0", "opt1"],
+)
+def test_both_levels_report_a_nest_whose_inner_loop_runs_outside(
+    tmp_path: Path, opt_level: int, fusion_reports: tuple[str, ...]
+) -> None:
+    # The loop over j carries the values of the nest, and the one over i does
+    # not: the region runs i in parallel, and j inside each of its iterations.
+    source = tmp_path / "swap.f90"
+    source.write_text("""module swap
+contains
+subroutine entry(a, n, m)
+real(8), intent(inout) :: a(:,:)
+integer, intent(in) :: n, m
+integer :: i, j
+do j = 2, m
+  do i = 1, n
+    a(i,j) = a(i,j-1) + 1
+  end do
+end do
+end subroutine
+end module
+""")
+    _, plan = optimize_function(
+        lower_file(source, "entry"),
+        options=CompilerOptions(opt_level=opt_level),
+    )
+    (region,) = plan.regions
+    assert [loop.iterator.name for loop in region.loops] == ["i"]
+    assert plan.reports == (
+        f"interchange at {source}:9: applied; i outside j",
+        *fusion_reports,
+    )
+
+
 def test_a_nest_whose_parallel_loop_moved_outward_fuses_like_any_other(
     tmp_path: Path,
 ) -> None:
@@ -531,8 +568,51 @@ end module
 """)
     _, plan = optimize_function(lower_file(source, "entry"))
     assert len(plan.regions) == 1
+
+    # The nest that the first fusion makes starts with the loop over i of line
+    # 8, which the interchange put outside.
+    assert plan.reports == (
+        f"interchange at {source}:9: applied; i outside j",
+        f"fusion at {source}:7 and {source}:12: applied; moved 0 scalar setup "
+        "assignment(s)",
+        f"fusion at {source}:8 and {source}:15: applied; moved 0 scalar setup "
+        "assignment(s)",
+    )
+
+
+def test_nests_whose_bounds_the_source_reaches_only_inside_a_loop_stay_apart(
+    tmp_path: Path,
+) -> None:
+    # Each nest runs its loop over j in parallel outside the one over i that
+    # carries its values.
+    # The source evaluates 4/n only where the loop over i has an iteration: the
+    # fused nest would evaluate it wherever the first nest stands.
+    source = tmp_path / "reach.f90"
+    source.write_text("""module reach
+contains
+subroutine entry(a, b, n)
+integer, intent(inout) :: a(:), b(:)
+integer, intent(in) :: n
+integer :: i, j
+do i = 1, n
+  do j = 1, 4/n
+    a(j) = a(j) + i
+  end do
+end do
+do i = 1, n
+  do j = 1, 4/n
+    b(j) = b(j) + i
+  end do
+end do
+end subroutine
+end module
+""")
+    _, plan = optimize_function(lower_file(source, "entry"))
     assert [
-        report.rsplit(": ", 1)[1]
+        [loop.iterator.name for loop in region.source_loops]
+        for region in plan.regions
+    ] == [["i", "j"], ["i", "j"]]
+    assert any(
+        "reached only inside its sequential loops" in report
         for report in plan.reports
-        if report.startswith("fusion")
-    ] == ["applied; moved 0 scalar setup assignment(s)"] * 2
+    )

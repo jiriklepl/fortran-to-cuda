@@ -21,6 +21,7 @@ from compiler.analysis import (
 )
 from compiler.analysis.dependence import convert_to_free_affine
 from compiler.analysis.planning import ProofCache
+from compiler.analysis.semantics import validate_function
 from compiler.driver.options import DEFAULT_OPTIONS, CompilerOptions
 from compiler.ir import (
     ArrayAccess,
@@ -161,6 +162,26 @@ def _find_domain_bindings(
             "+", b.lower, Binary("-", Reference(a.iterator), a.lower)
         )
     return bindings
+
+
+def _can_fuse_bounds(left: ParallelRegion, right: ParallelRegion) -> bool:
+    """
+    Tell whether the nest that fuses the regions may evaluate the bounds of the
+    first wherever the first nest stands.
+
+    The source does where the first region keeps the order of its nest, and
+    otherwise evaluates some of them only where the region's sequential loops
+    have an iteration. The second region makes up for that where it keeps the
+    order of its nest too and has the same bounds, which the source evaluates
+    wherever the second nest stands.
+    """
+    return left.keeps_source_order() or (
+        right.keeps_source_order()
+        and all(
+            a.lower == b.lower and a.upper == b.upper
+            for a, b in zip(left.loops, right.loops, strict=True)
+        )
+    )
 
 
 def _can_hoist(assignments: Sequence[Statement], crossed: Statement) -> bool:
@@ -323,8 +344,14 @@ def optimize_function(
     Dead assignments are dropped, and the nests that are no region are split.
     At optimization level 1, two regions of equal domains that follow each
     other are then fused where the fused nest is proved independent.
+
+    Raises a CompilationError where the function as written is not valid, its
+    dead assignments included.
     """
     proofs = ProofCache()
+
+    # Planning checks only what is left once the dead assignments go.
+    validate_function(function)
     function = drop_dead_assignments(function)
 
     # The nests that are no region as they stand are split first: the passes
@@ -334,12 +361,10 @@ def optimize_function(
     if not options.opt_level:
         return function, replace(
             plan,
-            reports=(
-                *plan.reports,
-                "optimization: disabled (source regions retained)",
-            ),
+            reports=(*plan.reports, "fusion: disabled (optimization level 0)"),
         )
 
+    # Planning's reports come first, then fusion's.
     # Only parallel-proof failures are optimization skip reasons.
     reports: list[str] = list(plan.reports)
     while True:
@@ -359,6 +384,12 @@ def optimize_function(
             if bindings is None:
                 reports.append(
                     f"{label}: skipped (different domains, runtime strides, or iterator/array-valued bounds)"
+                )
+                continue
+
+            if not _can_fuse_bounds(left, right):
+                reports.append(
+                    f"{label}: skipped (first-region bounds reached only inside its sequential loops)"
                 )
                 continue
 
@@ -456,6 +487,10 @@ def optimize_function(
             break
 
         if not changed:
+            # The last plan's own reports add only those that planning did not
+            # make.
+            # Fusion tries a skipped pair again after each fusion: its report is
+            # kept once.
             return function, replace(
-                plan, reports=tuple(dict.fromkeys((*plan.reports, *reports)))
+                plan, reports=tuple(dict.fromkeys((*reports, *plan.reports)))
             )

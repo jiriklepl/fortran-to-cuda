@@ -65,6 +65,14 @@ _SOME = GENERATED + "some_"
 # The mask of the elements that index values name.
 _SEEN = GENERATED + "seen_"
 
+# The number of the iteration that the check of an array also read through
+# index values is at.
+_COUNT = GENERATED + "count"
+
+# Where the numbers of each group of loops of that check start, before the
+# array's number.
+_STARTS = GENERATED + "starts_"
+
 # The names of a block around host statements.
 # This one says whether the domain is asked.
 _HOST = GENERATED + "host"
@@ -137,6 +145,65 @@ def _require_kind(binding: Mapping[str, Any], what: str) -> _Kind:
     return kind
 
 
+def _write_mask_allocation(seen: str, requirement: Mapping[str, Any]) -> str:
+    """
+    Write the ALLOCATE statement of a check's mask, with the bounds of the
+    requirement's array, such as
+    ``allocate(fort_seen_1(lbound(q,1):ubound(q,1)))``.
+    """
+    array = requirement["array"]
+    bounds = ",".join(
+        f"lbound({array},{axis}):ubound({array},{axis})"
+        for axis in range(1, len(requirement["indices"]) + 1)
+    )
+    return f"allocate({seen}({bounds}))"
+
+
+def _write_mask_element(seen: str, requirement: Mapping[str, Any]) -> str:
+    """
+    Write the element of a check's mask that a requirement's tuple names, such
+    as ``fort_seen_1(cell(i))``.
+    """
+    return f"{seen}({', '.join(requirement['indices'])})"
+
+
+def _write_tuple_check(
+    requirement: Mapping[str, Any],
+    counting: Sequence[str],
+    branches: Sequence[str],
+) -> list[str]:
+    """
+    Write the loops around one subscript tuple of a check, with the test that
+    the tuple names an element of the array and the ``branches`` after it.
+
+    ``counting`` stands first in the innermost loop. Only the iterations that
+    reach the tuple, as its ``where`` says, are checked. For ``q(cell(i))`` in
+    ``DO i = 1, n``:
+
+        DO i = 1, n
+        if (any([cell(i)] < lbound(q)) .or. any([cell(i)] > ubound(q))) then
+          fort_distinct = .false.
+        <branches>
+        endif
+        END DO
+    """
+    array, where = requirement["array"], requirement.get("where")
+    tuple_text = "[" + ", ".join(requirement["indices"]) + "]"
+    test = dedent(f"""\
+        if (any({tuple_text} < lbound({array})) .or. any({tuple_text} > ubound({array}))) then
+          {_DISTINCT} = .false.""").split("\n")
+    return [
+        *requirement["loops"],
+        *counting,
+        *([f"if ({where}) then"] if where else []),
+        *test,
+        *branches,
+        "endif",
+        *(["endif"] if where else []),
+        *["END DO"] * len(requirement["loops"]),
+    ]
+
+
 def _write_distinct_check(
     requirements: Sequence[Mapping[str, Any]], number: int
 ) -> list[str]:
@@ -151,7 +218,7 @@ def _write_distinct_check(
     array from the masks of the others.
 
     For the array ``q`` that a nest writes as ``q(cell(i))`` in the loop
-    ``DO i = 1, n``, each line after ten blanks:
+    ``DO i = 1, n``:
 
         allocate(fort_seen_1(lbound(q,1):ubound(q,1)))
         fort_seen_1 = .false.
@@ -166,38 +233,135 @@ def _write_distinct_check(
         END DO
         deallocate(fort_seen_1)
     """
-    array, rank = requirements[0]["array"], len(requirements[0]["indices"])
     seen = f"{_SEEN}{number}"
-    lines = [
-        f"allocate({seen}("
-        + ",".join(
-            f"lbound({array},{axis}):ubound({array},{axis})"
-            for axis in range(1, rank + 1)
-        )
-        + "))",
-        f"{seen} = .false.",
-    ]
+    lines = [_write_mask_allocation(seen, requirements[0]), f"{seen} = .false."]
     for requirement in requirements:
-        subscripts = ", ".join(requirement["indices"])
-        tuple_text = f"[{subscripts}]"
-        lines += requirement["loops"]
-
-        # Only the iterations that reach the array at all have to name different
-        # elements.
-        where = requirement.get("where")
-        lines += [f"if ({where}) then"] if where else []
-        lines += dedent(f"""\
-            if (any({tuple_text} < lbound({array})) .or. any({tuple_text} > ubound({array}))) then
-              {_DISTINCT} = .false.
-            else if ({seen}({subscripts})) then
-              {_DISTINCT} = .false.
-            else
-              {seen}({subscripts}) = .true.
-            endif""").split("\n")
-        lines += ["endif"] if where else []
-        lines += ["END DO"] * len(requirement["loops"])
+        element = _write_mask_element(seen, requirement)
+        lines += _write_tuple_check(
+            requirement,
+            (),
+            dedent(f"""\
+                else if ({element}) then
+                  {_DISTINCT} = .false.
+                else
+                  {element} = .true.""").split("\n"),
+        )
     lines.append(f"deallocate({seen})")
-    return ["          " + line for line in lines]
+    return lines
+
+
+class _SplitRequirements(NamedTuple):
+    """The requirements of one array, split into those of writes and reads."""
+
+    # Those of the tuples that write the array, by the loops around them, in
+    # the order of the requirements.
+    writes: dict[tuple[str, ...], list[Mapping[str, Any]]]
+
+    # Those of the tuples that only read it.
+    reads: list[Mapping[str, Any]]
+
+
+def _split_requirements(
+    requirements: Sequence[Mapping[str, Any]],
+) -> _SplitRequirements:
+    """
+    Split the requirements of one array into those of its writes and its reads.
+    """
+    split = _SplitRequirements(writes={}, reads=[])
+    for requirement in requirements:
+        if requirement.get("read_only"):
+            split.reads.append(requirement)
+        else:
+            split.writes.setdefault(tuple(requirement["loops"]), []).append(
+                requirement
+            )
+    return split
+
+
+def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
+    """
+    Write the check that the tuples an array is written through name each
+    element once, and that those it is only read through name no element that
+    another iteration writes.
+
+    The mask holds the number of the iteration that writes each element.
+    The iterations of the loops around a tuple are counted from a start of those
+    loops' own, so that the read and the write of one iteration have one number.
+    A read of the element that its own iteration writes keeps to the order of
+    the iteration's statements; a read of one that another iteration writes
+    clears ``distinct``.
+    A read in loops that no write stands in may meet no write at all.
+    ``split`` has at least one read.
+
+    For ``q(cell(i)) = q(left(i))`` in ``DO i = 1, n``:
+
+        allocate(fort_seen_1(lbound(q,1):ubound(q,1)))
+        fort_seen_1 = 0
+        fort_count = 0
+        fort_starts_1(1) = fort_count
+        fort_count = fort_starts_1(1)
+        DO i = 1, n
+        fort_count = fort_count + 1
+        if (any([cell(i)] < lbound(q)) .or. any([cell(i)] > ubound(q))) then
+          fort_distinct = .false.
+        else if (fort_seen_1(cell(i)) /= 0) then
+          fort_distinct = .false.
+        else
+          fort_seen_1(cell(i)) = fort_count
+        endif
+        END DO
+        fort_count = fort_starts_1(1)
+        DO i = 1, n
+        fort_count = fort_count + 1
+        if (any([left(i)] < lbound(q)) .or. any([left(i)] > ubound(q))) then
+          fort_distinct = .false.
+        else if (fort_seen_1(left(i)) /= 0 .and. fort_seen_1(left(i)) /= fort_count) then
+          fort_distinct = .false.
+        endif
+        END DO
+        deallocate(fort_seen_1)
+    """
+    seen, starts = f"{_SEEN}{number}", f"{_STARTS}{number}"
+    counting = [f"{_COUNT} = {_COUNT} + 1"]
+    lines = [
+        _write_mask_allocation(seen, split.reads[0]),
+        f"{seen} = 0",
+        f"{_COUNT} = 0",
+    ]
+
+    places: dict[tuple[str, ...], int] = {}
+    for place, (loops, writes) in enumerate(split.writes.items(), 1):
+        places[loops] = place
+        lines.append(f"{starts}({place}) = {_COUNT}")
+        for requirement in writes:
+            element = _write_mask_element(seen, requirement)
+            lines.append(f"{_COUNT} = {starts}({place})")
+            lines += _write_tuple_check(
+                requirement,
+                counting,
+                dedent(f"""\
+                    else if ({element} /= 0) then
+                      {_DISTINCT} = .false.
+                    else
+                      {element} = {_COUNT}""").split("\n"),
+            )
+
+    for requirement in split.reads:
+        element = _write_mask_element(seen, requirement)
+        place = places.get(tuple(requirement["loops"]))
+        by_another_iteration = ""
+        if place is not None:
+            lines.append(f"{_COUNT} = {starts}({place})")
+            by_another_iteration = f" .and. {element} /= {_COUNT}"
+        lines += _write_tuple_check(
+            requirement,
+            counting,
+            dedent(f"""\
+                else if ({element} /= 0{by_another_iteration}) then
+                  {_DISTINCT} = .false.""").split("\n"),
+        )
+    lines.append(f"deallocate({seen})")
+    return lines
 
 
 class _StandIns(NamedTuple):
@@ -717,12 +881,25 @@ def _write_distinct_block(
         }
     )
     values = _list_checked_values(checks)
+
+    # An array that is also read through index values has a mask of numbers.
+    numbered = {
+        number: split
+        for number, group in enumerate(checked_arrays.values(), 1)
+        if (split := _split_requirements(group)).reads
+    }
+
     declarations = [
         f"      logical, save :: {_DISTINCT} = .false.",
         f"      integer(c_int64_t), save :: {_CHECKED}({2 + len(indices) + len(values)}) = -1_c_int64_t",
         *(
-            f"      logical, allocatable :: {_SEEN}{number}({','.join(':' * len(group[0]['indices']))})"
+            f"      {'integer' if number in numbered else 'logical'}, allocatable :: {_SEEN}{number}({','.join(':' * len(group[0]['indices']))})"
             for number, group in enumerate(checked_arrays.values(), 1)
+        ),
+        *([f"      integer :: {_COUNT}"] if numbered else []),
+        *(
+            f"      integer :: {_STARTS}{number}({len(split.writes)})"
+            for number, split in numbered.items()
         ),
     ]
     since = (
@@ -748,7 +925,12 @@ def _write_distinct_block(
         )
     code.append(f"          {_DISTINCT} = .true.")
     for number, group in enumerate(checked_arrays.values(), 1):
-        code += _write_distinct_check(group, number)
+        lines = (
+            _write_numbered_check(numbered[number], number)
+            if number in numbered
+            else _write_distinct_check(group, number)
+        )
+        code += ["          " + line for line in lines]
 
     code.append(f"""\
           {_CHECKED} = [{check_key}]

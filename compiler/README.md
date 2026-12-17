@@ -51,9 +51,10 @@ Proved scalar motion and loop fusion are enabled by default. Equal rectangular
 loop domains fuse only when fresh dependence analysis proves the combined region
 independent; inconclusive candidates keep their original passes. A rectangular
 perfect prefix maps to parallel iterations; its remaining ordered body can contain
-assignments, conditionals, and sequential inner loops. `--opt-level 0` retains the
-source regions, source indexing, and source axis order unless overridden by
-`--indexing` or `--schedule`. Automatic axis ordering favors Fortran locality.
+assignments, conditionals, and sequential inner loops.
+`--opt-level 0` turns fusion and scalar motion off, and uses source indexing and the source schedule unless `--indexing` or `--schedule` overrides them.
+Level 0 still applies distribution or interchange to a nest where that lets more of it run in parallel, and `--verbose` reports each.
+Automatic axis ordering favors Fortran locality.
 Parallelization is strict: a region whose independence is unproved is an
 error.
 
@@ -777,8 +778,12 @@ Forms beyond plain array loops that are supported in selected procedures:
   `faces(i, j)%points(k)%flux`, with a rank-one pointer or allocatable
   `points` in each element of `faces`. The list is bound as the array it is
   when the entry is called. The subscripts of the table are therefore names
-  or constants that the nest leaves alone; a loop that goes from list to
-  list is the host's, and what stands in it is an entry per list. A list
+  or constants that the nest leaves alone. A nest of a selected routine that
+  goes from element to element of a rank-one table, and only reads REAL or
+  default INTEGER fields of their allocatable lists, runs on the device too;
+  `prepared.json` lists such nests under `gathered_lists`. Any other loop
+  that goes from list to list is the host's, and what stands in it is an
+  entry per list. A list
   that is not associated, that is empty, or whose elements stand apart
   (`points => all(1:n:2)`) leaves the statements to the host. A list may be
   an array that also has a name of its own, or a part of one. A nest that
@@ -865,12 +870,27 @@ Forms beyond plain array loops that are supported in selected procedures:
   become one launch. A scalar that the iteration sets once, at the top of
   the loop's body and before it is used, from index values and other values
   the nest does not change (`xi = points(i)%xi`) stands for those values. A
-  tuple that is only read, or a subscript the nest computes otherwise, is
-  rejected as before. Where every reference to the array stands under
-  conditions on the fields of the element the loop is at, as in a loop over
-  points each of which changes the velocity component that its `component`
-  names, only the iterations that those conditions let through are checked:
-  two points of different components may stand at one place.
+  subscript the nest computes otherwise, or an element that a CALL statement
+  may change without the nest assigning it, keeps the nest on the host. A
+  tuple that the nest only reads is checked too: it may name the element that
+  its own iteration writes, but none that another iteration writes. Such
+  reads are checked only where the checks of the nest, those of its other
+  arrays too, read nothing but integer scalars, constants, and elements and
+  fields of arrays that the entry binds. No entry may write those arrays
+  under any name, and none may be a dummy argument or have the TARGET or
+  POINTER attribute. A check may also ask for the bounds of those arrays and
+  of the arrays checked. Otherwise the nest stays on the host. It also stays
+  there where such a read stands in other loops than the writes or in a
+  helper, where a BLOCK or ASSOCIATE construct declares a name that a check
+  reads, where the nest sets a scalar that a check reads, and where the nest
+  stands in a loop and a check reads a scalar variable. A nest that only
+  reads the array runs in a launch of its own. In a loop that an OpenMP
+  directive calls parallel, the promise covers the reads.
+  Where every reference to the array stands under conditions on the fields of
+  the element the loop is at, as in a loop over points each of which changes
+  the velocity component that its `component` names, only the iterations that
+  those conditions let through are checked: two points of different
+  components may stand at one place.
 - **Loops that an OpenMP directive calls parallel.** A PARALLEL DO promises
   that the iterations of its loops are independent. The promise is taken
   where the compiler's own model cannot decide, through subscripts it does
@@ -896,11 +916,11 @@ Selection(
 )
 ```
 
-Each procedure of the selection then gets a second version of its body with
-the branches these conditions decide folded away, in loops as well. The procedure tests the
-conditions once at entry, in every call, and runs that version where they hold
-and its original body otherwise: a run in which they do not hold is still
-right, and slower. The nests
+Each procedure of the selection then gets a specialization, a second body with
+the branches these conditions decide folded away, in loops as well. The
+procedure tests the conditions once at entry, in every call, and runs the
+specialization where they hold and its body as written otherwise: a run in
+which they do not hold is still right, and slower. The nests
 that end up next to each other share an entry, and those that write different
 sections of one array, such as the ghost layers of opposite faces, share a
 launch. A procedure that assigns to a variable the conditions name, or passes

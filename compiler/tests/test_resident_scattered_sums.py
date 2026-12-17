@@ -549,6 +549,108 @@ end module
 """
 
 
+# The same, with functions that a nest may call and a loop bound to change: the
+# functions are written inside the routine, as ELMM writes the velocity of a
+# face, and one of them calls a function of another module.
+WITH_FUNCTIONS = SOURCES.replace(
+    "real(8), allocatable :: dx(:)\n",
+    """\
+real(8), allocatable :: dx(:)
+integer :: last = 0
+""",
+).replace(
+    """\
+end subroutine
+end module
+""",
+    """contains
+integer function first(i)
+integer, intent(in) :: i
+first = up(i)%xi
+end function
+integer function counted(i)
+integer, intent(in) :: i
+last = last + 1
+counted = up(i)%xi
+end function
+real(8) function peek(i)
+integer, intent(in) :: i
+peek = q(i,1,1)
+end function
+integer function depth(i)
+integer, intent(in) :: i
+depth = zk + i
+end function
+real(8) function face(i, j, k)
+integer, intent(in) :: i, j, k
+face = merge(0d0, u(i,j,k), closed(i))
+end function
+end subroutine
+end module
+""",
+)
+
+# The module of the function that the face calls.
+WALLS = """module walls
+implicit none
+integer :: wall = 0
+contains
+logical function closed(i) result(res)
+integer, intent(in) :: i
+res = i == wall
+end function
+end module
+"""
+
+
+def test_a_split_nest_may_call_functions_that_only_compute_their_results():
+    with_face = WITH_FUNCTIONS.replace(
+        """\
+module forcing
+implicit none
+""",
+        """\
+module forcing
+use walls
+implicit none
+""",
+    ).replace("u(xi,yj,zk) / dx(xi+1)", "face(xi,yj,zk) / dx(xi+1)")
+    assert "face(xi,yj,zk)" in with_face
+    assert "use walls" in with_face
+    text, records = lower_scattered_sums(
+        with_face, ["forcing::sources"], unordered=["*"], sources=[WALLS]
+    )
+    assert records[0]["split"] == 2
+
+    # The assignments of the scalars, which every nest repeats, may call a
+    # function that only computes its result too.
+    first = with_face.replace("  xi = up(i)%xi\n", "  xi = first(i)\n")
+    assert "xi = first(i)" in first
+    assert (
+        lower_scattered_sums(
+            first, ["forcing::sources"], unordered=["*"], sources=[WALLS]
+        )[1][0]["split"]
+        == 2
+    )
+
+    # Without the source of the module, the function it calls is unknown.
+    assert lower_scattered_sums(
+        with_face, ["forcing::sources"], unordered=["*"]
+    ) == (with_face, [])
+
+    # A function that changes a variable does more than compute its result.
+    changing = WALLS.replace(
+        "res = i == wall\n",
+        """\
+res = i == wall
+wall = wall + 1
+""",
+    )
+    assert lower_scattered_sums(
+        with_face, ["forcing::sources"], unordered=["*"], sources=[changing]
+    ) == (with_face, [])
+
+
 def test_a_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest_for_each():
     text, records = lower_scattered_sums(
         SOURCES, ["forcing::sources"], unordered=["*"]
@@ -594,14 +696,80 @@ def test_a_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest
         ("q(xi,yj,zk) + u(xi,yj,zk) / dx(xi)", "u(xi,yj,zk) / dx(xi)"),
         # Two additions to one element: one entry checks that tuple alone.
         ("q(xi+1,yj,zk) = q(xi+1,yj,zk)", "q(xi,yj,zk) = q(xi,yj,zk)"),
+        # Elements that the loop's own variable chooses: the proof takes the
+        # nest as it is, in one entry.
+        (
+            "q(xi+1,yj,zk) = q(xi+1,yj,zk) - u(xi,yj,zk) / dx(xi+1)",
+            "q(i+1,1,1) = q(i+1,1,1) - u(xi,yj,zk) / dx(xi+1)",
+        ),
+        # A copy of the loop would count from the bound the first nest left,
+        # begin from where it left the loop's variable, or call a function
+        # that counts its calls again.
+        (
+            "do i = 1, ubound(up, 1)  !$fort private(xi, yj, zk)\n",
+            """\
+do i = 1, last  !$fort private(xi, yj, zk)
+  last = 1
+""",
+        ),
+        ("do i = 1, ubound(up, 1)", "do i = i, ubound(up, 1)"),
+        ("do i = 1, ubound(up, 1)", "do i = 1, counted(1)"),
+        # The function reads zk before the iteration assigns it: the second
+        # nest would begin with the zk that the first one left.
+        ("  xi = up(i)%xi\n", "  xi = up(i)%xi + depth(i)\n"),
+        # Another name may reach q.
+        (
+            "real(8), intent(inout) :: q(0:,0:,0:)",
+            "real(8), intent(inout), target :: q(0:,0:,0:)",
+        ),
+        # Every nest repeats the assignments of the scalars, and their calls:
+        # one that counts its calls would count each twice.
+        ("  xi = up(i)%xi\n", "  xi = counted(i)\n"),
+        # The second nest's function would read what the first nest added.
+        ("u(xi,yj,zk) / dx(xi+1)", "peek(xi) / dx(xi+1)"),
     ],
 )
 def test_a_nest_whose_additions_depend_on_each_other_is_not_split(old, new):
-    assert old in SOURCES
-    changed = SOURCES.replace(old, new)
+    assert old in WITH_FUNCTIONS
+    changed = WITH_FUNCTIONS.replace(old, new)
     assert lower_scattered_sums(
         changed, ["forcing::sources"], unordered=["*"]
     ) == (changed, [])
+
+
+def test_a_nest_whose_bound_another_name_changes_is_not_split():
+    # p is another name for last: the first nest leaves last at 1, and the
+    # second would count to that.
+    changed = WITH_FUNCTIONS
+    for old, new in [
+        ("integer :: last = 0\n", "integer, target :: last = 0\n"),
+        (
+            "integer :: i, xi, yj, zk\n",
+            """\
+integer :: i, xi, yj, zk
+integer, pointer :: p
+""",
+        ),
+        (
+            "do i = 1, ubound(up, 1)  !$fort private(xi, yj, zk)\n",
+            """\
+p => last
+do i = 1, last  !$fort private(xi, yj, zk)
+  p = 1
+""",
+        ),
+    ]:
+        assert changed.count(old) == 1
+        changed = changed.replace(old, new)
+    assert lower_scattered_sums(
+        changed, ["forcing::sources"], unordered=["*"]
+    ) == (changed, [])
+
+    # Through its own name, as the bound reads it, the change shows.
+    plain = changed.replace("  p = 1\n", "  last = 1\n")
+    assert lower_scattered_sums(
+        plain, ["forcing::sources"], unordered=["*"]
+    ) == (plain, [])
 
 
 @pytest.mark.skipif(

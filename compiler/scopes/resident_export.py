@@ -461,27 +461,35 @@ class _ProcedureScan:
         """
         Build the record of an array that called host procedures reach.
 
-        The record gives the name the array has in this procedure. A component
-        of an object of a module goes by the name the object has here.
+        The record gives the name the array has in this routine.
+        A component of an object of a module, or an element field of an array
+        of one, goes by the name the object or the array has here.
+
+        An element field is recorded as a field of its array, as
+        ``list_touched_arrays`` records one, so that the block asks for it by
+        where its first value stands. Written as a section of the array, it
+        would be handed to the domain as a copy, which the domain does not
+        know.
         """
         entity = root.rsplit("::", 1)[-1]
         module = root.split("::", 1)[0]
-        variable, separator, component = (
-            entity.partition("%")
-            if "element_field" not in binding.attributes
-            else (entity, "", "")
-        )
+        variable, separator, component = entity.partition("%")
         here = self.analysis._find_binding(self.routine.scope, variable)
+
+        # An element field is there where its array is.
+        element = "element_field" in binding.attributes
+        owner = binding.component_object if element else binding
+
         item: ArrayItem = {
             "name": entity,
             "resource": root,
             "type": binding.dtype,
             "kind": binding.kind,
             "rank": binding.rank,
-            "field": False,
+            "field": element,
             "handed": False,
             "exists": sorted(
-                EXISTS[name] for name in binding.attributes if name in EXISTS
+                EXISTS[name] for name in owner.attributes if name in EXISTS
             ),
         }
 
@@ -505,6 +513,10 @@ class _ProcedureScan:
             # A private array, or one a local name hides: it cannot be named
             # here.
             item["unnameable"] = True
+
+        if element:
+            # The array is all that stands before the field.
+            item["object"] = item["name"].rsplit("%", 1)[0]
         return item
 
     def collect_uses(self, nodes: Sequence[Base]) -> HostUses:

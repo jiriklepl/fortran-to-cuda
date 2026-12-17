@@ -3,10 +3,11 @@ The small applications the resident build is tested on, and the tools a test
 that builds one needs.
 """
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -67,6 +68,34 @@ def require_fortran():
         pytest.skip("GNU Fortran is required for preprocessing")
 
     return fortran
+
+
+def read_compiler_report(directory: str | Path) -> dict[str, Any]:
+    """
+    Read the compiler report of an **Entry** of a preparation.
+
+    `directory` is one that the preparation's result lists under `entries`.
+    """
+    return json.loads((Path(directory) / "compiler-report.json").read_text())
+
+
+def read_entry_source(directory: str | Path) -> str:
+    """
+    Read the source that an **Entry** of a preparation was compiled from.
+
+    `directory` is one that the preparation's result lists under `entries`.
+    The source is the one that the entry's compiler report names, such as
+    `.../prepared/extracted/fort_inline_c4dac517a7f2.f90`.
+    Fails the test when the report names no source that exists.
+    """
+    # The directory of the source may hold others, and its file system decides
+    # which of them it lists first.
+    report = Path(directory) / "compiler-report.json"
+    source = read_compiler_report(directory).get("scoped", {}).get("source")
+    if source is None or not Path(source).is_file():
+        pytest.fail(f"{report} names no source that exists: {source!r}")
+
+    return Path(source).read_text()
 
 
 class CudaToolchain(NamedTuple):

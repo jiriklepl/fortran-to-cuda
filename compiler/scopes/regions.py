@@ -32,6 +32,7 @@ from compiler.frontend.component_bindings import (
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_part,
+    get_result_name,
     kind_of,
     list_children,
     parse_fortran,
@@ -358,7 +359,7 @@ def _count_collapsed_loops(loop: Base) -> int:
     )
 
 
-class _Promise(NamedTuple):
+class Promise(NamedTuple):
     """
     What a loop's OpenMP directive promised: that the iterations of ``loops``
     loops are independent.
@@ -372,7 +373,7 @@ class _Promise(NamedTuple):
     private: tuple[str, ...]
 
 
-def _read_promise(loop: Base) -> _Promise | None:
+def read_promise(loop: Base) -> Promise | None:
     """
     Read what a loop's OpenMP directive promised from the comment of its DO
     statement.
@@ -386,14 +387,14 @@ def _read_promise(loop: Base) -> _Promise | None:
     return (
         None
         if found is None
-        else _Promise(
+        else Promise(
             int(found.group(1)), tuple(sorted(read_private_names(text)))
         )
     )
 
 
 def _locate_promised_loops(
-    source: str, promises: Sequence[_Promise | None]
+    source: str, promises: Sequence[Promise | None]
 ) -> tuple[IndependentLoop, ...]:
     """
     Locate the loops with a promise in an entry's ``source``, by their lines.
@@ -1475,15 +1476,7 @@ def _find_result_roots(analysis: SourceEffects, routine: Routine) -> set[str]:
     if statement is None:
         return set()
 
-    suffix = statement.items[3]
-    result = (
-        next((item for item in walk(suffix, F.Name)), None)
-        if suffix is not None
-        else None
-    )
-    binding = analysis._find_binding(
-        routine.scope, result if result is not None else statement.items[1]
-    )
+    binding = analysis._find_binding(routine.scope, get_result_name(statement))
     return {binding.root} if binding is not None else set()
 
 
@@ -2330,7 +2323,7 @@ def extract_region(
     # A tile nest made a nest through the cells is no loop of the directive's:
     # what it promised is not taken.
     promises = [
-        _read_promise(original) if loop is original else None
+        read_promise(original) if loop is original else None
         for (loop, _), original in zip(normalized, loops, strict=True)
     ]
 

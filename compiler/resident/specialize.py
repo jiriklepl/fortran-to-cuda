@@ -1,6 +1,6 @@
 """
-A second version of a procedure's body for the case that declared conditions
-hold.
+The specialization of a routine: a second body for the case that declared
+conditions hold.
 
 Branches on run-time configuration keep loop nests apart that one launch could
 run together: each branch is its own entry, and the host decides between them
@@ -41,20 +41,14 @@ from compiler.resident.editing import (
     read_indent,
     shares_lines,
 )
+from compiler.resident.named_constants import IntegerConstants
 from compiler.resident.procedures import (
     LOOP,
-    Declaration,
-    TypeDeclaration,
     collapse_blanks,
     list_procedures,
     normalize,
-    read_entity_name,
-    read_visible_declarations,
 )
 from compiler.scopes.segments import read_statement_span
-
-# A source that may declare a named constant.
-_PARAMETER = re.compile(r"(?i)\bparameter\b")
 
 # Every comparison of two known integers is decided, not only the equalities a
 # condition may state.
@@ -72,51 +66,6 @@ _RELATIONS: dict[str, Callable[[int, int], bool]] = {
     ">=": operator.ge,
     ".GE.": operator.ge,
 }
-
-
-def collect_integer_parameters(texts: Iterable[str]) -> dict[str, int]:
-    """
-    Collect the integer named constants that ``texts`` give one literal value.
-
-    For ``integer, parameter :: A = 1, B = -4``: ``{"a": 1, "b": -4}``, by
-    lower-case name. A constant whose value is no literal, such as
-    ``WALL + 1``, is left out. So is a name that is given different values in
-    different places: without scoping, its value at a use is not known.
-    """
-    values: dict[str, int] = {}
-    conflicting: set[str] = set()
-    for text in texts:
-        if not _PARAMETER.search(text):
-            continue
-
-        for statement in walk(
-            parse_fortran(text), Fortran2003.Type_Declaration_Stmt
-        ):
-            declaration = TypeDeclaration.read(statement)
-            if not declaration.dtype.lower().startswith(
-                "integer"
-            ) or "parameter" not in (
-                attribute.lower() for attribute in declaration.attributes
-            ):
-                continue
-
-            for entity in declaration.entities:
-                value = (
-                    ""
-                    if entity.items[3] is None
-                    else str(entity.items[3].items[1]).replace(" ", "")
-                )
-                if (
-                    entity.items[1] is None
-                    and INTEGER_LITERAL.match(value)
-                    and values.setdefault(read_entity_name(entity), int(value))
-                    != int(value)
-                ):
-                    conflicting.add(read_entity_name(entity))
-
-    return {
-        name: value for name, value in values.items() if name not in conflicting
-    }
 
 
 # The symbol of each relation that is written with letters.
@@ -625,47 +574,30 @@ class Folder:
         return output
 
 
-def select_visible_constants(
-    constants: Mapping[str, int], declared: Mapping[str, Declaration]
-) -> dict[str, int]:
-    """
-    Select the named constants that no variable among ``declared`` hides.
-
-    A name that ``declared`` gives a variable is not a constant there.
-    """
-    shadowed = {
-        name
-        for name, found in declared.items()
-        if "parameter" not in found.attributes
-    }
-    return {
-        name: value for name, value in constants.items() if name not in shadowed
-    }
-
-
 def specialize(
     text: str,
     procedures: Iterable[str],
     conditions: Sequence[str],
-    constants: Mapping[str, int],
+    constants: IntegerConstants,
 ) -> str:
     """
-    Give each of ``procedures`` a version of its body for the case that
-    ``conditions`` hold.
+    Give each of ``procedures`` a specialization, a second body for the case
+    that ``conditions`` hold.
 
-    ``procedures`` are ``module::name`` names of procedures of ``text`` (see
+    ``procedures`` are routine keys of ``text``, written ``module::name`` (see
     ``procedures.collect_unit_names``). ``conditions`` are Fortran comparisons
     ``<expression> <relation> <integer constant>``, or LOGICAL variables and
-    their negations, that the procedures can evaluate; ``constants`` maps named
-    constants to their values (see ``collect_integer_parameters``). An IF
-    branch is folded when the conditions decide it. A procedure tests the
-    conditions once at entry and runs the original body when they do not hold,
-    so nothing it calls may change what they test: that is not checked where a
-    callee reaches a tested variable as a module variable.
+    their negations, that the routines can evaluate; ``constants`` are the
+    integer named constants of the sources (see
+    ``named_constants.collect_integer_constants``), of which a routine reads
+    those that it sees. An IF branch is folded when the conditions decide it. A
+    routine tests the conditions once at entry and runs the original body when
+    they do not hold, so nothing it calls may change what they test: that is not
+    checked where a callee reaches a tested variable as a module variable.
 
-    Raises ValueError when the conditions decide no branch of a procedure,
-    when a procedure itself assigns to a variable they name or passes one to
-    a call, or when its body cannot be written twice.
+    Raises ValueError when the conditions decide no branch of a routine, when
+    a routine itself assigns to a variable they name or passes one to a call,
+    or when its body cannot be written twice.
     """
     scopes = {
         scope.qualified: scope for scope in list_procedures(parse_fortran(text))
@@ -677,14 +609,7 @@ def specialize(
         if scope is None:
             raise ValueError(f"Expected the procedure {name} to specialize")
 
-        # A variable of the procedure or of a host, the innermost declaration
-        # first, is not a constant.
-        known = Conditions(
-            conditions,
-            select_visible_constants(
-                constants, read_visible_declarations(scope)
-            ),
-        )
+        known = Conditions(conditions, constants.find_values(scope))
         edits.append(
             _specialize_procedure(scope.node, name, lines, conditions, known)
         )
@@ -700,7 +625,7 @@ def _specialize_procedure(
     known: Conditions,
 ) -> Edit:
     """
-    Give one procedure its version for the case that ``known`` holds.
+    Give one routine its specialization for the case that ``known`` holds.
 
     Returns the edit that writes the body twice, as the module shows:
     ``conditions`` are the texts that the IF tests, and ``known`` is what

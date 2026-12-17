@@ -72,6 +72,7 @@ class ProofCache:
         later: Block,
         *,
         injective: AbstractSet[str] = frozenset(),
+        checked_reads: AbstractSet[str] = frozenset(),
         promises: Mapping[int, IndependentLoop] = NO_PROMISES,
     ) -> ParallelRegion:
         """
@@ -92,6 +93,7 @@ class ProofCache:
             frozenset(defined),
             live,
             frozenset(injective),
+            frozenset(checked_reads),
             frozenset(promises.values()),
         )
         known = self._proofs.get(key)
@@ -107,6 +109,7 @@ class ProofCache:
                     defined,
                     later,
                     injective=injective,
+                    checked_reads=checked_reads,
                     promises=promises,
                 )
             except ParallelizationError as error:
@@ -177,6 +180,7 @@ def _plan(
 
     proofs = proofs or ProofCache()
     injective = frozenset(name.lower() for name in options.injective_arrays)
+    checked_reads = frozenset(name.lower() for name in options.checked_reads)
     promises = {loop.first: loop for loop in options.independent_loops}
     environment = {
         symbol: Affine.make_variable(name_value(symbol))
@@ -284,6 +288,7 @@ def _plan(
                         defined,
                         later,
                         injective=injective,
+                        checked_reads=checked_reads,
                         promises=promises,
                     )
                 except ParallelizationError:
@@ -301,6 +306,8 @@ def _plan(
                 else:
                     steps.append(region)
                     statements.append(statement)
+                    if not region.keeps_source_order():
+                        reports.append(_describe_interchange(region))
                 defined = validate_block(Block((statement,)), defined)
                 written = block_writes(Block((statement,)))
 
@@ -338,10 +345,18 @@ def _plan(
         allows no split or one of the loops is no region.
         """
         loops = distribute_loop(
-            loop, environment, defined, later, injective=injective
+            loop,
+            environment,
+            defined,
+            later,
+            injective=injective,
+            checked_reads=checked_reads,
         )
         if loops is None:
             return None
+
+        # The distribution goes in the reports before what its loops report.
+        place = len(reports)
 
         try:
             plan, block = build(Block(loops), environment, defined, later)
@@ -349,8 +364,9 @@ def _plan(
             return None
 
         count = len(block.statements)
-        reports.append(
-            f"distribution at {loop.location}: applied; {count} loop{'s' if count != 1 else ''}"
+        reports.insert(
+            place,
+            f"distribution at {loop.location}: applied; {count} loop{'s' if count != 1 else ''}",
         )
         return plan, block
 
@@ -359,6 +375,37 @@ def _plan(
         function if body is function.body else replace(function, body=body)
     )
     return rewritten, replace(plan, reports=tuple(dict.fromkeys(reports)))
+
+
+def _describe_interchange(region: ParallelRegion) -> str:
+    """
+    Describe a region that runs loops of its nest outside loops that stand
+    before them in the source.
+
+    For this nest of `f.f90`, where the region runs `i` in parallel and `j`
+    inside each of its iterations:
+
+    7   do j = 2, m
+    8     do i = 1, n
+    9       a(i, j) = a(i, j - 1) + 1
+
+    interchange at f.f90:9: applied; i outside j
+    """
+    mapped = {loop.iterator for loop in region.loops}
+    inside = ", ".join(
+        loop.iterator.name
+        for loop in region.source_loops
+        if loop.iterator not in mapped
+    )
+    outside = ", ".join(loop.iterator.name for loop in region.loops)
+
+    # The loops that a distribution makes of one nest all stand at the nest's
+    # line.
+    # The region's first assignment tells them apart.
+    return (
+        f"interchange at {region.assignments[0].location}: applied; "
+        f"{outside} outside {inside}"
+    )
 
 
 def format_plan(plan: ExecutionPlan) -> str:

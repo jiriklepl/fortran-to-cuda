@@ -4,7 +4,10 @@ it declares for them.
 """
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    read_entry_source,
+    require_fortran,
+)
 from compiler.tests.resident_helper_arrays_support import GRADS
 
 
@@ -19,20 +22,20 @@ def test_a_helper_shifts_its_dummy_by_its_own_bounds_and_hands_it_on_as_it_came(
         fortran=require_fortran(),
     )
     assert prepared["selection"]["rejected"] == []
-    entry = next((tmp_path / "prepared/extracted").glob("*.f90")).read_text()
+    entry_source = read_entry_source(prepared["entries"][0])
 
     # The nest reads its own array by the bounds it has there, and hands the
     # helpers another.
     assert (
         "u((i + 3) - fort_region_lb_u_1 + 1, (j + 3) - fort_region_lb_u_2 + 1)"
-        in entry
+        in entry_source
     )
 
     # The function names its dummy argument like the nest names an array of its
     # own: the element it reads is the one its declaration says, and the array
     # goes on to the procedure it calls as it came.
-    function = entry[
-        entry.index("PURE FUNCTION fort_helper_0") : entry.index(
+    function = entry_source[
+        entry_source.index("PURE FUNCTION fort_helper_0") : entry_source.index(
             "PURE SUBROUTINE fort_helper_1"
         )
     ]
@@ -40,5 +43,5 @@ def test_a_helper_shifts_its_dummy_by_its_own_bounds_and_hands_it_on_as_it_came(
     assert "u((i) - (- 1) + 1, (j) - (- 1) + 1)" in function
     assert (
         "fort_region_lb_u"
-        not in entry[entry.index("PURE FUNCTION fort_helper_0") :]
+        not in entry_source[entry_source.index("PURE FUNCTION fort_helper_0") :]
     )

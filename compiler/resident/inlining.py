@@ -80,6 +80,7 @@ from compiler.resident.editing import (
     read_indent,
     rename_in_lines,
 )
+from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.procedures import (
     Declaration,
     Loop,
@@ -101,9 +102,8 @@ from compiler.scopes.segments import read_private_names
 
 from .configure import serialize_openmp
 from .names import Unchanged, list_subscripts
-from .specialize import Conditions, Folder, select_visible_constants
+from .specialize import Conditions, Folder
 
-_NO_CONSTANTS: Mapping[str, int] = MappingProxyType({})
 _NO_INTEGERS: Mapping[str, str] = MappingProxyType({})
 
 # A name in the bounds of an array: a variable, an inquiry or a named constant.
@@ -538,9 +538,10 @@ def _converts_nothing(
     It does when ``value`` is integer literals and scalars of the local's own
     type under + - * / and parentheses: substituted for the local, it then has
     the local's value. A name is the callee's or its hosts', else one of the
-    module variables ``integers`` (see ``collect_integer_variables``), else a
-    named constant of ``constants`` for a default integer. A real, a call, an
-    element or another kind would lose the conversion of the assignment.
+    module variables ``integers`` (see ``collect_integer_variables``), else one
+    of the named constants that the callee sees, ``constants``, for a default
+    integer. A real, a call, an element or another kind would lose the
+    conversion of the assignment.
     """
     wanted = normalize(dtype)
     if not wanted.startswith("integer"):
@@ -755,7 +756,7 @@ def _write_statements(
     number: int,
     indent: str,
     lines: Sequence[str],
-    constants: Mapping[str, int],
+    constants: IntegerConstants,
     integers: Mapping[str, str],
 ) -> _Taken:
     """
@@ -770,13 +771,9 @@ def _write_statements(
     away.
     """
     execution = require_part(callee.scope.node, "Execution_Part")
+    known = constants.find_values(callee.scope)
     if given.facts:
-        folder = Folder(
-            lines,
-            Conditions(
-                given.facts, select_visible_constants(constants, callee.visible)
-            ),
-        )
+        folder = Folder(lines, Conditions(given.facts, known))
         body_lines = folder.fold(list(execution.content))
     else:
         start, stop = read_line_span(execution)
@@ -787,7 +784,7 @@ def _write_statements(
     serialize_openmp(body_lines, 0, len(body_lines))
 
     body_lines, gone = _substitute_locals(
-        body_lines, callee, indent, integers, constants
+        body_lines, callee, indent, integers, known
     )
     fresh = {
         name: f"{Prefix.INLINED}{number}_{name}"
@@ -819,7 +816,7 @@ def _keeps_nest_on_host(
     target: Procedure,
     scope: Procedure,
     lines: Sequence[str],
-    constants: Mapping[str, int],
+    constants: IntegerConstants,
 ) -> bool:
     """
     Check whether a call of ``scope`` keeps its nest on the host, so that it is
@@ -833,11 +830,7 @@ def _keeps_nest_on_host(
     ``target`` is the procedure called and ``arguments`` are the actual
     arguments of the call.
     """
-    if (
-        not target.hosts
-        or kind_of(target.hosts[0]) == "Module"
-        or target.node is scope.node
-    ):
+    if not target.is_internal() or target.node is scope.node:
         return False
 
     loops = [
@@ -861,11 +854,9 @@ def _keeps_nest_on_host(
         list_dummy_names(scope.node),
     )
 
-    # A bound that names nothing but constants, which no variable of the
-    # caller's hides, is the source's.
-    known = select_visible_constants(
-        constants, read_visible_declarations(scope)
-    )
+    # A bound that names nothing but constants that the caller sees is the
+    # source's.
+    known = constants.find_values(scope)
     for dummy, actual in zip(
         list_dummy_names(target.node), arguments, strict=False
     ):
@@ -905,7 +896,7 @@ def inline_calls(
     text: str,
     callers: Iterable[str],
     callees: Iterable[str],
-    constants: Mapping[str, int] = _NO_CONSTANTS,
+    constants: IntegerConstants = NO_CONSTANTS,
     integers: Mapping[str, str] = _NO_INTEGERS,
 ) -> tuple[str, list[InlineRecord]]:
     """
@@ -914,11 +905,11 @@ def inline_calls(
 
     Both are ``module::name`` values or globs of them. A call that keeps its
     nest on the host is replaced too, named or not (see the module's
-    description). ``constants`` maps named integer constants to their values,
-    for folding the branches a constant argument decides and for telling the
-    arrays of run-time size; ``integers`` gives the types of the integer
-    variables of modules (see ``collect_integer_variables``), for taking a
-    local's value in its place.
+    description). ``constants`` are the integer named constants of the sources
+    (see ``named_constants.collect_integer_constants``), for folding the
+    branches a constant argument decides and for telling the arrays of run-time
+    size; ``integers`` gives the types of the integer variables of modules (see
+    ``collect_integer_variables``), for taking a local's value in its place.
 
     Returns the new text and one record per call: ``caller``, ``callee``,
     ``line`` and either ``inlined`` or the ``reason`` the call stays.

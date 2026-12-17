@@ -100,12 +100,12 @@ compiler makes of them, with the selected loop nests as entries that run on
 the device and keep their arrays there.
 
 An ``[[assume]]`` table lists procedures and conditions that are expected to
-hold when they run. Each of the procedures gets a second version of its body
-without the IF branches the conditions decide. It tests the conditions in
-every call and runs that version where they hold, and its body as written
-otherwise: a run in which they do not hold is still right, and slower. What
-is refused, and what is not checked (a called procedure that changes a tested
-module variable during the call), is in ``compiler.resident.specialize``.
+hold when they run. Each of the procedures gets a specialization, a second
+body without the IF branches the conditions decide. It tests the conditions in
+every call and runs the specialization where they hold, and its body as
+written otherwise: a run in which they do not hold is still right, and slower.
+What is refused, and what is not checked (a called routine that changes a
+tested module variable during the call), is in ``compiler.resident.specialize``.
 
 A procedure is named by its name alone (``Step``: the procedure of that name
 in whichever module it stands, or in the main program), an internal procedure
@@ -2486,7 +2486,7 @@ def _collect_source_options(
     """
     Collect the compile options of single sources, by the paths of the sources.
 
-    A source that has a resident version gives it the same options.
+    The resident source made from one of them gets the same options.
     """
     resident_by_original = {
         Path(row["original"]).resolve(): Path(row["resident"]).resolve()

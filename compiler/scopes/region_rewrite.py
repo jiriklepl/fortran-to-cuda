@@ -26,8 +26,12 @@ from compiler.frontend.component_bindings import (
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_part,
+    get_routine_name,
+    has_result_clause,
+    is_declared_pure,
     kind_of,
     list_children,
+    read_header_prefix,
     require_part,
 )
 from compiler.ir import CompilationError
@@ -37,7 +41,6 @@ from compiler.scopes.constant_parameters import (
     evaluate_integer_constant,
 )
 from compiler.scopes.helper_closure import (
-    is_declared_pure,
     is_intrinsic_shadowed,
     is_same_named,
     resolve_helper_actuals,
@@ -490,8 +493,8 @@ class Rewriter:
             helper.scope.node, "Subroutine_Stmt"
         ) or require_part(helper.scope.node, "Function_Stmt")
         header = copy.copy(statement)
-        prefix = self.rewrite(statement.items[0], helper)
-        if not is_declared_pure(helper):
+        prefix = self.rewrite(read_header_prefix(statement), helper)
+        if not is_declared_pure(helper.scope.node):
             # The analysis found it pure; the entry's own copy says so.
             prefix = F.Prefix(
                 ("pure " + str(prefix)) if prefix is not None else "pure"
@@ -1173,12 +1176,12 @@ class Rewriter:
         ``fort_region_constant_0``, or the capture that the entry is given for
         it. A default INTEGER constant that is neither becomes its value, and
         so does a kind of an intrinsic module, such as ``real32``. The name of
-        a helper function, which stands for its result, becomes the name of
-        the helper's copy.
+        a helper function without a RESULT clause, which stands for its
+        result, becomes the name of its embedded helper, such as
+        ``fort_helper_0``.
         """
-        # In a helper function, its name stands for its result, which takes the
-        # helper's new name; in the region's own function it is the result
-        # variable, a scalar like any other.
+        # In the region's own function, its name is the result variable, a
+        # scalar like any other.
         statement = (
             find_part(owner.scope.node, "Function_Stmt")
             if owner is not self.routine
@@ -1186,8 +1189,8 @@ class Rewriter:
         )
         if (
             statement is not None
-            and statement.items[3] is None
-            and str(value).lower() == str(statement.items[1]).lower()
+            and not has_result_clause(statement)
+            and str(value).lower() == get_routine_name(statement)
         ):
             return F.Name(self.interface.helper_names[owner.qualified])
 

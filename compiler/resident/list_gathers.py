@@ -1,0 +1,1390 @@
+"""
+Gather the lists that the elements of a table hold, for a nest that goes from
+element to element.
+
+An element of a table, an array of derived type, may hold a list: an
+allocatable component that is an array of derived type, allocated for that
+element alone.
+A nest of a selected routine that reads a list where its own loop chooses the
+element,
+
+    do i = 1, size(points)
+      s = 0
+      do j = 1, points(i)%n
+        s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
+      end do
+      w(i) = s
+    end do
+
+reads another allocation in every iteration, which no binding of an entry
+covers.
+It reads gathered copies instead.
+Right before the nest, a routine written inside the selected one counts the
+elements of the lists.
+The selected routine then allocates the copies where their shapes no longer
+fit, so that an entry finds them where it bound them before.
+Another routine copies each field that the nest reads into an array of its
+own, the lists of all the elements one after the other, and where each
+element's list starts, less its lower bound, into one more array.
+The original nest stays beside the one that reads the copies:
+
+    if (fort_gath1_compiled) then
+      call fort_gath1_count(fort_gath1_n1)
+      if (allocated(points)) then
+        ...  ! fort_gath1_start1, fort_gath1_1_coef and fort_gath1_1_xi
+      end if
+      call fort_gath1()
+    do i = 1, size(points)
+      s = 0
+      do j = 1, points(i)%n
+        s = s + fort_gath1_1_coef(fort_gath1_start1(i) + (j)) * &
+            u(fort_gath1_1_xi(fort_gath1_start1(i) + (j)))
+      end do
+      w(i) = s
+    end do
+    else
+    do i = 1, size(points)
+      ...  ! as it was
+    end do
+    end if
+
+Where the nest that reads the copies does not compile into an entry, the
+preparation turns the switch off (see ``compiler.resident.switches``), and the
+original nest runs as it was, without gathering.
+
+The copies are made anew whenever the nest runs, so they hold what the lists
+hold then, on the host as on the device.
+They are SAVE allocatable variables of the selected routine, which an entry
+binds like any array of its own.
+Every call of the routine shares them, as a selected routine runs on one
+thread at a time.
+
+The copies are exact where the nest only reads the lists while it runs:
+
+- it assigns nothing of the table, and nothing that the sources do not declare
+  or that may be an element of a list under another name;
+- it allocates, frees and points nothing, and does no input or output;
+- it calls no subroutine, and no function but one of its source that says it
+  is PURE, whose result is not of derived type, and which reads no list,
+  itself or through the routines it calls, since an entry would read such a
+  list as one list for all the calls;
+- it uses an object of derived type only to read its fields or to ask its
+  bounds, since an operator or an assignment may call a routine for one;
+- it names a list only to read a field of one of its elements on one line,
+  ``points(i)%ip(j)%coef``.
+
+The table is of rank one, and not of assumed size.
+It is neither a pointer nor a TARGET, whose lists a pointer or a dummy argument
+could write under another name.
+The list is a rank-one allocatable component of derived type
+(``is_derived_array_of_rank_one``); gathering a polymorphic one is not tried
+yet.
+The field is a scalar of a type that an entry binds: REAL of kind 4 or 8, or
+INTEGER of the default kind.
+A kind that a module the routine uses names is taken for one of those.
+Its copy is declared with its type spec, so the selected routine must read
+each name of its kind as the module that defines the field's type does,
+``wp`` of ``kind(0.0_wp)`` too.
+That routine is not PURE, since a PURE routine could hold no SAVE variable.
+It is not written inside another routine, since Fortran would allow no
+routines inside it.
+The nest has no label and no construct name, which the original nest beside
+it would repeat.
+A list whose element the nest does not choose itself is bound as it is
+(``component_bindings._bind_list``), and is left alone here.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from textwrap import dedent, indent
+from typing import NamedTuple, NotRequired, TypedDict
+
+from fparser.two.Fortran2003 import Intrinsic_Type_Spec
+from fparser.two.utils import Base, walk
+
+from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
+from compiler.frontend.syntax import (
+    find_kind_selector,
+    find_part,
+    get_result_name,
+    is_declared_pure,
+    is_inside,
+    kind_of,
+    list_children,
+    read_assignment_target,
+    read_construct_name,
+    read_header_prefix,
+    read_intrinsic_type_spec,
+    read_keyword_argument,
+    read_label,
+    read_literal_kind,
+    read_module_name,
+    read_reference_name,
+)
+from compiler.ir import CompilationError, SourceLocation
+from compiler.ir.intrinsics import ARRAY_INQUIRIES
+from compiler.resident.editing import (
+    Code,
+    Edit,
+    Numbered,
+    Prefix,
+    compile_name_pattern,
+    read_indent,
+)
+from compiler.resident.names import (
+    CALL_REFERENCES,
+    DEFINED_OPERATIONS,
+    Modules,
+    Names,
+    Unchanged,
+    list_subscripts,
+    read_path,
+)
+from compiler.resident.procedures import (
+    LOOP,
+    Declaration,
+    Procedure,
+    Rewrite,
+    find_called,
+    find_do_variable,
+    is_derived_array_of_rank_one,
+    list_names_in,
+    list_procedures,
+    normalize,
+    read_declarations,
+    read_heading,
+    read_line_span,
+)
+from compiler.resident.storage import write_allocation_lines
+from compiler.resident.switches import write_switch, write_switch_construct
+
+
+class GatherRecord(TypedDict):
+    """
+    A nest that reads lists of the elements of a table where it chooses the
+    element: the ``lists`` that the nest written beside it reads gathered
+    copies of, or the ``reason`` it reads them as it did.
+    """
+
+    procedure: str
+    line: int
+    lists: NotRequired[list[str]]
+    reason: NotRequired[str]
+
+    # The gathering's tag, ``fort_gath1_`` (see ``_Gathering.tag``).
+    tag: NotRequired[str]
+
+
+class _Lists(NamedTuple):
+    """The lists of the elements of a table: ``points%ip``."""
+
+    # The table and the component, in lower case.
+    table: str
+    component: str
+
+    # Whether the table is allocatable, and whether it is a TARGET.
+    allocatable: bool
+    target: bool
+
+    def __str__(self) -> str:
+        return f"{self.table}%{self.component}"
+
+    def is_selected_by(self, path: Sequence[str]) -> bool:
+        """
+        Tell whether a path of names selects these lists or what they hold:
+        ``["points", "ip", "coef"]`` does for ``points%ip``.
+        """
+        return [*path[:2]] == [self.table, self.component]
+
+
+class _Read(NamedTuple):
+    """
+    A field that a nest reads of the elements of lists, with its declaration in
+    the lists' type.
+    """
+
+    lists: _Lists
+    field: str
+    declaration: Declaration
+
+    # The module that defines the type which declares the field.
+    # None for a type of the selected routine or of the module around it.
+    module: str | None
+
+
+class _FieldCopy(NamedTuple):
+    """The copy of one field of lists, and the field's type spec."""
+
+    # The array that holds the field of the elements of all the lists, one list
+    # after the other: ``fort_gath1_1_coef``.
+    copy: str
+
+    type_spec: str
+
+
+class _Copies(NamedTuple):
+    """
+    The copies of the lists of a table, and the variables that say where each
+    element's list stands in them (see ``_name_copies``).
+    """
+
+    # The variable that holds how many elements the lists have together:
+    # ``fort_gath1_n1``.
+    total: str
+
+    # The array that holds where the list of each element of the table starts
+    # in the copies, less the list's lower bound: ``fort_gath1_start1``.
+    start: str
+
+    # The copy of each field, by the field's name.
+    fields: dict[str, _FieldCopy]
+
+    def write_read(self, field: str, reference: _Reference) -> str:
+        """
+        Write the read of a field's copy that stands for a read of the field:
+        ``fort_gath1_1_coef(fort_gath1_start1(i) + (j))`` for
+        ``points(i)%ip(j)%coef``.
+        """
+        start = f"{self.start}({reference.element_subscript})"
+        return (
+            f"{self.fields[field].copy}({start} + ({reference.list_subscript}))"
+        )
+
+
+class _Gathering(NamedTuple):
+    """A routine that gathers lists, and the copies it gathers them into."""
+
+    # The name of the routine, ``fort_gath1``, which the names of the copies and
+    # of the variables of the routines that count and gather begin with.
+    routine: str
+
+    copies: dict[_Lists, _Copies]
+
+    @property
+    def tag(self) -> str:
+        """
+        The prefix of the names of the copies and of the switch between the
+        nest that reads them and the original nest: ``fort_gath1_``.
+        """
+        return f"{self.routine}_"
+
+    @property
+    def element(self) -> str:
+        """
+        The variable of the loops of the routines that count and gather, which
+        goes through the elements of a table: ``fort_gath1_e``.
+        """
+        return f"{self.routine}_e"
+
+    @property
+    def totals(self) -> str:
+        """
+        The totals of the elements of all the lists, in the order in which the
+        routine that counts them takes them: ``fort_gath1_n1, fort_gath1_n2``.
+        """
+        return ", ".join(
+            list_copies.total for list_copies in self.copies.values()
+        )
+
+    def write_list(self, lists: _Lists) -> str:
+        """
+        Write the list of the element that the loops of the routines that count
+        and gather are at: ``points(fort_gath1_e)%ip``.
+        """
+        return f"{lists.table}({self.element})%{lists.component}"
+
+
+class _Reference(NamedTuple):
+    """
+    A read of a field of an element of a list as the code writes it: where it
+    ends, and the subscripts of the element and of the list.
+    """
+
+    end: int
+
+    # The text of the subscripts: ``i`` and ``j`` of ``points(i)%ip(j)%coef``.
+    element_subscript: str
+    list_subscript: str
+
+
+# The statements that may change what a table or its lists hold, besides an
+# assignment: a nest with one of them reads the lists as they are.
+_CHANGING_STATEMENTS = frozenset(
+    {
+        "Call_Stmt",
+        "Allocate_Stmt",
+        "Deallocate_Stmt",
+        "Nullify_Stmt",
+        "Pointer_Assignment_Stmt",
+    }
+)
+
+# The statements of input and output.
+# They may write what they name, such as the items of a READ, and an entry
+# takes none of them.
+_INPUT_OUTPUT_STATEMENTS = frozenset(
+    {
+        "Read_Stmt",
+        "Write_Stmt",
+        "Print_Stmt",
+        "Open_Stmt",
+        "Close_Stmt",
+        "Inquire_Stmt",
+        "Backspace_Stmt",
+        "Endfile_Stmt",
+        "Rewind_Stmt",
+        "Flush_Stmt",
+        "Wait_Stmt",
+    }
+)
+
+# The type specs of the fields that are gathered, of whichever kind (see
+# ``_is_entry_kind``).
+_GATHERED_TYPE_SPEC = re.compile(r"(?i)(real|integer|double\s*precision)\b")
+
+# The type spec of a derived type, as a declaration or a function's header
+# writes it.
+_DERIVED_TYPE_SPEC = re.compile(r"(?i)\b(?:type|class)\s*\(")
+
+# The references that a name is a part of without naming an object of its own,
+# such as ``points`` in ``points(i)%n`` and ``f`` in ``f(x)``.
+_REFERENCES = frozenset({"Data_Ref", "Part_Ref"})
+
+# A line of directives that stands before a loop and goes with it.
+_DIRECTIVE = re.compile(r"(?i)^\s*!\$(fort|omp)\b")
+
+
+def gather_lists(
+    text: str, routines: Iterable[str], others: Sequence[str] = ()
+) -> tuple[str, list[GatherRecord]]:
+    """
+    Make the nests that choose an element read gathered copies of its lists
+    (see the module's description).
+
+    ``text`` is configured (see ``configure.configure_sources``): statements
+    that shared a line stand on lines of their own, and the selected routines'
+    OpenMP directives are blanked.
+    ``routines`` are the selected ``module::name`` patterns, ``others`` the
+    other sources of the project, where the modules that the routines use are
+    found.
+    Returns the new text and one record per nest that reads such lists.
+    """
+    rewrite = Rewrite.begin(text, routines)
+    if rewrite is None:
+        return text, []
+
+    lines = rewrite.lines
+    scopes = {scope.qualified: scope for scope in list_procedures(rewrite.tree)}
+    modules = Modules(text, others)
+    numbers = Numbered(Prefix.GATHER)
+    records: list[GatherRecord] = []
+    for scope, execution in rewrite.list_procedures():
+        names = Names(scope, modules)
+        gatherings: list[_Gathering] = []
+        for nest in _list_outer_loops(execution):
+            reads = _find_list_reads(nest, names)
+            if not reads:
+                continue
+
+            first, last = read_line_span(nest)
+            record: GatherRecord = {"procedure": scope.qualified, "line": first}
+            try:
+                _check_place(scope, nest)
+                _check_only_reads(nest, reads, scope, scopes, names)
+                gathering = _name_copies(
+                    f"{Prefix.GATHER}{numbers.next}", reads.values()
+                )
+                rewritten = _write_reads(
+                    lines[first - 1 : last], nest, reads, gathering.copies
+                )
+            except Unchanged as error:
+                records.append({**record, "reason": str(error)})
+                continue
+
+            numbers.take()
+            rewrite.edits.append(
+                _write_switch(gathering, lines, first, last, rewritten)
+            )
+            gatherings.append(gathering)
+            records.append(
+                {
+                    **record,
+                    "lists": sorted(map(str, gathering.copies)),
+                    "tag": gathering.tag,
+                }
+            )
+
+        if gatherings:
+            rewrite.declare(scope.node, _write_copy_declarations(gatherings))
+            rewrite.edits.append(_write_gatherers(scope, gatherings))
+    return rewrite.write_result(), records
+
+
+def _list_outer_loops(execution: Base) -> Iterator[Base]:
+    """List the loops of a routine's statements that no loop stands in."""
+    for item in walk(execution):
+        if kind_of(item) == LOOP and not is_inside(item, {LOOP}, execution):
+            yield item
+
+
+def _find_list_reads(nest: Base, names: Names) -> dict[str, _Read]:
+    """
+    Find the fields of elements of lists that a nest reads where it chooses the
+    element, by the text that names them: ``points(i)%ip(j)%coef``.
+
+    The element is chosen where its subscript names a variable of the nest's
+    loops or one that the nest assigns.
+    """
+    varying = {
+        variable
+        for item in walk(nest)
+        if kind_of(item) == "Nonlabel_Do_Stmt"
+        and (variable := find_do_variable(item)) is not None
+    } | {
+        str(read_assignment_target(item)).lower()
+        for item in walk(nest)
+        if kind_of(item) == "Assignment_Stmt"
+        and kind_of(read_assignment_target(item)) == "Name"
+    }
+
+    reads: dict[str, _Read] = {}
+    for item in walk(nest):
+        if kind_of(item) != "Data_Ref" or len(list_children(item)) != 3:
+            continue
+
+        element_reference, list_reference, field = list_children(item)
+        if (
+            kind_of(element_reference) != "Part_Ref"
+            or kind_of(list_reference) != "Part_Ref"
+            or kind_of(field) != "Name"
+        ):
+            continue
+
+        # The element is one of a rank-one table that the nest chooses.
+        subscript, *more = list_subscripts(element_reference)
+        if more or not set(list_names_in(subscript)) & varying:
+            continue
+
+        # A section of a list is no element of it.
+        list_subscript, *more = list_subscripts(list_reference)
+        if more or kind_of(list_subscript) == "Subscript_Triplet":
+            continue
+
+        # The table, the list and the field are as the module's description
+        # asks.
+        table = read_reference_name(element_reference)
+        component = read_reference_name(list_reference)
+        table_declaration = names.find(table)
+        list_declaration = names.find_component([table, component])
+        field_located = names.locate_component(
+            [table, component, str(field).lower()]
+        )
+        if (
+            table_declaration is None
+            or "pointer" in table_declaration.attributes
+            or "*" in (table_declaration.bounds or "")
+            or list_declaration is None
+            or field_located is None
+            or "allocatable" not in list_declaration.attributes
+            or not is_derived_array_of_rank_one(list_declaration)
+        ):
+            continue
+
+        reads[normalize(item)] = _Read(
+            _Lists(
+                table,
+                component,
+                "allocatable" in table_declaration.attributes,
+                "target" in table_declaration.attributes,
+            ),
+            str(field).lower(),
+            field_located.declaration,
+            field_located.module,
+        )
+    return reads
+
+
+def _check_place(scope: Procedure, nest: Base) -> None:
+    """
+    Check that the gathering, and the switch between the nests, can be written
+    for a nest (see the module's description).
+
+    Raises ``Unchanged`` with the reason where they cannot.
+    """
+    if is_declared_pure(scope.node):
+        raise Unchanged(f"{scope.qualified} is PURE: it can keep no copies")
+
+    if scope.is_internal():
+        raise Unchanged(
+            f"{scope.qualified} is written inside another routine: it can "
+            "hold no routines that gather"
+        )
+
+    for item in walk(nest):
+        name = read_label(item) or read_construct_name(item)
+        if name:
+            raise Unchanged(f"the nest has a label or a construct name: {name}")
+
+
+def _check_only_reads(
+    nest: Base,
+    reads: Mapping[str, _Read],
+    scope: Procedure,
+    scopes: Mapping[str, Procedure],
+    names: Names,
+) -> None:
+    """
+    Check that a nest only reads the lists while it runs, and reads them only
+    as fields of their elements of a type that is gathered.
+
+    Raises ``Unchanged`` with the reason where it may do more.
+    """
+    for read in reads.values():
+        if read.lists.target:
+            raise Unchanged(
+                f"the table {read.lists.table} is a TARGET: another name may "
+                "write its lists"
+            )
+
+    for item in walk(nest):
+        kind = kind_of(item)
+        if kind in _CHANGING_STATEMENTS:
+            raise Unchanged(
+                "the nest may change what the lists hold: "
+                + _read_first_line(item)
+            )
+
+        if kind in _INPUT_OUTPUT_STATEMENTS:
+            raise Unchanged(
+                "the nest does input or output: " + _read_first_line(item)
+            )
+
+        if kind == "Assignment_Stmt":
+            _check_assigned(read_assignment_target(item), reads, names)
+
+        if kind in DEFINED_OPERATIONS:
+            raise Unchanged(
+                f"the nest calls a function through an operator: {item}"
+            )
+
+        if _is_whole_reference(item):
+            _check_object(item, reads, names)
+
+        if _is_call(item, scope, scopes, names):
+            _check_called(read_reference_name(item), scope, scopes, names)
+
+    kinds = _read_kinds(scope)
+    for read in reads.values():
+        type_spec = read.declaration.dtype
+        scalar = read.declaration.bounds is None
+        if not scalar or not _GATHERED_TYPE_SPEC.match(type_spec):
+            raise Unchanged(
+                f"the field {read.field} of {read.lists} is no REAL or INTEGER "
+                "scalar"
+            )
+
+        spec = Intrinsic_Type_Spec(type_spec)
+        _check_kind_names(read, spec, scope, names, kinds)
+        if not _is_entry_kind(spec, scope, kinds):
+            raise Unchanged(
+                f"the field {read.field} of {read.lists} is {type_spec}, "
+                "of a kind that an entry does not bind"
+            )
+
+
+def _is_call(
+    item: Base, scope: Procedure, scopes: Mapping[str, Procedure], names: Names
+) -> bool:
+    """
+    Tell whether a node of the routine ``scope`` calls a function.
+
+    ``f(x)`` does where ``f`` is no array (see ``Names.is_call``), as does what
+    the parser takes for a function reference or a structure constructor.
+    What it takes for a reference to an intrinsic function does where a scope
+    of the routine holds a function of that name.
+    """
+    kind = kind_of(item)
+    if kind == "Intrinsic_Function_Reference":
+        return find_called(scope, read_reference_name(item), scopes) is not None
+    return kind in CALL_REFERENCES or names.is_call(item)
+
+
+def _check_called(
+    name: str, scope: Procedure, scopes: Mapping[str, Procedure], names: Names
+) -> None:
+    """
+    Check that a function that a nest calls by ``name`` changes nothing and
+    reads no list (see the module's description).
+
+    Raises ``Unchanged`` where it may do more.
+    """
+    called = find_called(scope, name, scopes)
+    if called is None or not is_declared_pure(called.node):
+        raise Unchanged(
+            "the nest calls a function that may change what the lists hold: "
+            + name
+        )
+
+    if _returns_derived(called.node):
+        raise Unchanged(
+            f"the nest calls a function whose result is of derived type: {name}"
+        )
+
+    if _may_read_lists(called, scopes, names.modules):
+        raise Unchanged(
+            f"the nest calls a function that may read a list: {name}"
+        )
+
+
+def _may_read_lists(
+    function: Procedure, scopes: Mapping[str, Procedure], modules: Modules
+) -> bool:
+    """
+    Tell whether a function may read a list, itself or through the routines it
+    calls.
+
+    It may where it names a list or what the sources do not declare, and where
+    it calls a routine that the source does not hold, or one through an
+    operator.
+    """
+    pending, seen = [function], set[str]()
+    while pending:
+        routine = pending.pop()
+        if routine.qualified in seen:
+            continue
+
+        seen.add(routine.qualified)
+        names = Names(routine, modules)
+        for item in walk(routine.node):
+            kind = kind_of(item)
+            if kind in DEFINED_OPERATIONS or (
+                kind == "Data_Ref" and _may_name_list(item, names)
+            ):
+                return True
+
+            if kind == "Call_Stmt" or _is_call(item, routine, scopes, names):
+                called = find_called(routine, read_reference_name(item), scopes)
+                if called is None:
+                    return True
+                pending.append(called)
+    return False
+
+
+def _may_name_list(reference: Base, names: Names) -> bool:
+    """
+    Tell whether a reference to a component may name a list: where it selects
+    one on its way, as ``points(k)%ip(1)%coef`` does, or where the sources do
+    not declare what it selects.
+    """
+    path = read_path(reference)
+    if path is None or names.find_component(path) is None:
+        return True
+
+    return any(
+        _is_list(names.find_component(path[:end]))
+        for end in range(2, len(path) + 1)
+    )
+
+
+def _is_list(declaration: Declaration | None) -> bool:
+    """
+    Tell whether a declaration declares a list: an allocatable or pointer array
+    of derived type.
+    """
+    return (
+        declaration is not None
+        and declaration.bounds is not None
+        and _is_derived(declaration)
+        and any(
+            attribute in declaration.attributes
+            for attribute in ("allocatable", "pointer")
+        )
+    )
+
+
+def _read_first_line(statement: Base) -> str:
+    """
+    Read the first line of a statement as fparser writes it, for a reason:
+    ``CALL touch(i)``.
+    """
+    return str(statement).split("\n", 1)[0].strip()
+
+
+def _check_kind_names(
+    read: _Read,
+    spec: Base,
+    scope: Procedure,
+    names: Names,
+    routine_kinds: KindScope,
+) -> None:
+    """
+    Check that the selected routine reads the names of a field's kind as the
+    module that defines the field's type does (see the module's description).
+
+    ``spec`` is the field's type spec, and ``routine_kinds`` are the constants
+    that the routine and its hosts give names.
+    Raises ``Unchanged`` where the routine may read one of them otherwise.
+    """
+    module = read.module or next(
+        (
+            read_module_name(host)
+            for host in scope.hosts
+            if kind_of(host) == "Module"
+        ),
+        None,
+    )
+    selector = find_kind_selector(spec)
+    if module is None or selector is None:
+        # The routine defines the type itself, or the field is of the default
+        # kind.
+        return
+
+    module_kinds = KindScope(
+        find_part(names.modules.find_module(module), "Specification_Part")
+    )
+    for name in _list_kind_names(selector):
+        routine_variable = names.find_module_variable(name)
+        module_variable = names.modules.find_variable_within(module, name)
+        if routine_variable is None and module_variable is None:
+            # A name that the sources do not declare, such as a kind of an
+            # intrinsic module, is read alike where both give it one value.
+            values = {
+                _evaluate_kind(name, scope, kinds)
+                for kinds in (routine_kinds, module_kinds)
+            }
+
+            # The constants hold no enumerator: where one of the routine
+            # hides the name, they give the value of the hidden name.
+            hidden = (
+                names.find(name) is None and names.find_entity(name) is not None
+            )
+            alike = None not in values and len(values) == 1 and not hidden
+        else:
+            alike = routine_variable == module_variable
+
+        if not alike:
+            raise Unchanged(
+                f"the kind {name} of the field {read.field} is another "
+                f"constant in {scope.qualified} than in {module}"
+            )
+
+
+def _list_kind_names(selector: Base) -> list[str]:
+    """
+    List the lower-case names that a kind selector reads.
+
+    ``wp`` for ``wp``, and for ``kind(0.0_wp)``, whose literal constant gives
+    its kind by that name; none for ``selected_real_kind(p=15)``, whose ``p``
+    names an argument.
+    """
+    literal_kind = read_literal_kind(selector)
+    if literal_kind is not None:
+        return [] if literal_kind.isdigit() else [literal_kind.lower()]
+
+    keyword = read_keyword_argument(selector)
+    if keyword is not None:
+        return _list_kind_names(keyword.value)
+
+    if kind_of(selector) in {"Name", "Data_Ref"}:
+        return list_names_in(selector)
+
+    return [
+        name
+        for child in list_children(selector)
+        if isinstance(child, Base)
+        for name in _list_kind_names(child)
+    ]
+
+
+def _read_kinds(scope: Procedure) -> KindScope:
+    """
+    Read the INTEGER constants that a routine and its hosts give the names of
+    kinds.
+    """
+    kinds = KindScope()
+    for node in (*reversed(scope.hosts), scope.node):
+        kinds = KindScope(find_part(node, "Specification_Part"), kinds)
+    return kinds
+
+
+def _evaluate_kind(name: str, scope: Procedure, kinds: KindScope) -> int | None:
+    """
+    Evaluate the name of a kind as ``kinds`` give it; None where they do not.
+    """
+    try:
+        return kinds.evaluate_constant(name, SourceLocation(scope.qualified))
+    except CompilationError:
+        return None
+
+
+def _is_entry_kind(spec: Base, scope: Procedure, kinds: KindScope) -> bool:
+    """
+    Tell whether an entry binds an array of a REAL or INTEGER type spec, as the
+    constants ``kinds`` of the selected routine give its kind (see the module's
+    description).
+    """
+    try:
+        type_and_kind = read_intrinsic_type_spec(
+            spec, kinds, SourceLocation(scope.qualified)
+        )
+    except CompilationError:
+        return True
+    return type_and_kind in NUMERIC_TYPES
+
+
+def _check_assigned(
+    target: Base, reads: Mapping[str, _Read], names: Names
+) -> None:
+    """
+    Check that an assignment to ``target`` writes nothing of the lists that a
+    nest reads, ``reads``.
+
+    It may write them where it assigns the table of the lists, what the
+    sources do not declare, or an element of a list under another name, such
+    as ``last(1)%coef`` after ``last => points(4)%ip``.
+    Raises ``Unchanged`` there.
+    """
+    path = read_path(target)
+    if path is None or names.find_component(path) is None:
+        raise Unchanged(
+            f"the nest assigns what the sources do not declare: {target}"
+        )
+
+    if path[0] in {read.lists.table for read in reads.values()}:
+        raise Unchanged(f"the nest assigns the table of the lists: {path[0]}")
+
+    # An object on the way to the target, from the variable on, may stand for an
+    # element of a list where it is of the list's type, which declares the
+    # same field, or for an element of the table where it is of the table's
+    # type, which declares the same list.
+    for end in range(1, len(path) + 1):
+        for read in reads.values():
+            if read.declaration in (
+                names.find_component([*path[:end], read.field]),
+                names.find_component(
+                    [*path[:end], read.lists.component, read.field]
+                ),
+            ):
+                raise Unchanged(
+                    f"the nest may write the lists through another name: {target}"
+                )
+
+
+def _is_whole_reference(item: Base) -> bool:
+    """
+    Tell whether a node is a whole reference: one that no other reference
+    holds.
+
+    ``points(i)%n``, ``i``, ``v`` and the call ``f(t)`` are; ``points(i)`` and
+    ``n`` in ``points(i)%n`` are not.
+    """
+    kind = kind_of(item)
+    return (
+        kind == "Data_Ref"
+        or (kind == "Part_Ref" and kind_of(item.parent) != "Data_Ref")
+        or (kind == "Name" and kind_of(item.parent) not in _REFERENCES)
+    )
+
+
+def _check_object(
+    reference: Base, reads: Mapping[str, _Read], names: Names
+) -> None:
+    """
+    Check that a nest reads what a reference to a variable or a component
+    selects, and names a list only to read a field of one of its elements.
+
+    Raises ``Unchanged`` where the nest may do more with it.
+    """
+    path = read_path(reference)
+    located = None if path is None else names.locate_component(path)
+
+    # A component that the sources do not declare is a function that a type
+    # binds.
+    if kind_of(reference) == "Data_Ref" and located is None:
+        raise Unchanged(
+            f"the nest names what the sources do not declare: {reference}"
+        )
+
+    # An operator or an assignment may call a routine for an object of derived
+    # type, and the end of such a value its final routine.
+    if (
+        located is not None
+        and _is_derived(located.declaration)
+        and not _is_inquired(reference)
+    ):
+        raise Unchanged(f"the nest uses an object of derived type: {reference}")
+
+    if (
+        path is not None
+        and any(read.lists.is_selected_by(path) for read in reads.values())
+        and normalize(reference) not in reads
+    ):
+        raise Unchanged(f"the nest names a list in another way: {reference}")
+
+
+def _is_inquired(item: Base) -> bool:
+    """
+    Tell whether an object is an argument of an inquiry about bounds:
+    ``points`` in ``size(points)`` or in ``ubound(points, 1)``.
+    """
+    holder = item.parent
+    while kind_of(holder) in {"Actual_Arg_Spec", "Actual_Arg_Spec_List"}:
+        holder = holder.parent
+    return (
+        kind_of(holder) == "Intrinsic_Function_Reference"
+        and read_reference_name(holder) in ARRAY_INQUIRIES
+    )
+
+
+def _returns_derived(function: Base) -> bool:
+    """
+    Tell whether a function's result is of derived type, as its header or the
+    declaration of its result says.
+    """
+    header = read_heading(function)
+    if _DERIVED_TYPE_SPEC.search(str(read_header_prefix(header) or "")):
+        return True
+
+    declaration = read_declarations(function).get(get_result_name(header))
+    return declaration is not None and _is_derived(declaration)
+
+
+def _is_derived(declaration: Declaration) -> bool:
+    """Tell whether a declaration declares an object of derived type."""
+    return _DERIVED_TYPE_SPEC.match(normalize(declaration.dtype)) is not None
+
+
+def _name_copies(routine: str, reads: Collection[_Read]) -> _Gathering:
+    """
+    Name the copies that the gathering routine ``routine`` makes.
+
+    For the first lists of ``fort_gath1``: ``fort_gath1_n1`` for the count of
+    their elements, ``fort_gath1_start1`` and, for the field ``coef``,
+    ``fort_gath1_1_coef``, so that no field's copy has the name of a count or
+    a start.
+    """
+    places = {
+        lists: place
+        for place, lists in enumerate(
+            dict.fromkeys(read.lists for read in reads), 1
+        )
+    }
+    copies = {
+        lists: _Copies(f"{routine}_n{place}", f"{routine}_start{place}", {})
+        for lists, place in places.items()
+    }
+    for read in reads:
+        copies[read.lists].fields.setdefault(
+            read.field,
+            _FieldCopy(
+                f"{routine}_{places[read.lists]}_{read.field}",
+                read.declaration.dtype,
+            ),
+        )
+    return _Gathering(routine, copies)
+
+
+def _write_reads(
+    lines: Sequence[str],
+    nest: Base,
+    reads: Mapping[str, _Read],
+    copies: Mapping[_Lists, _Copies],
+) -> list[str]:
+    """
+    Write the lines of a nest with each read of a field of an element of a
+    list reading its copy.
+
+    ``points(i)%ip(j)%coef`` becomes
+    ``fort_gath1_1_coef(fort_gath1_start1(i) + (j))``.
+    Raises ``Unchanged`` where such a read does not stand on one line, or
+    stands in a subscript of another.
+    """
+    code = Code(lines)
+    pattern = compile_name_pattern(
+        sorted({read.lists.table for read in reads.values()}), r"\s*\("
+    )
+    count = cursor = 0
+    for match in pattern.finditer(code.masked):
+        reference = _find_reference(code, match.end() - 1)
+        if reference is None:
+            continue
+
+        written = code.text[match.start() : reference.end]
+        read = reads.get(normalize(written))
+        if read is None:
+            continue
+
+        # A read in a subscript of one that is written already stays as it is.
+        if match.start() < cursor:
+            raise Unchanged(
+                f"a read of a list stands in a subscript of another: {written}"
+            )
+
+        code.change(
+            match.start(),
+            reference.end,
+            copies[read.lists].write_read(read.field, reference),
+        )
+        cursor = reference.end
+        count += 1
+
+    if count != sum(
+        1
+        for item in walk(nest)
+        if kind_of(item) == "Data_Ref" and normalize(item) in reads
+    ):
+        raise Unchanged("a read of a list does not stand on one line")
+
+    return code.write_lines()
+
+
+def _find_reference(code: Code, opening: int) -> _Reference | None:
+    """
+    Find the read of a field of an element of a list whose first subscript
+    opens at ``opening``: ``(i)%ip(j)%coef`` of ``points(i)%ip(j)%coef``.
+
+    None where no component with a subscript and a field follow, or where the
+    read goes on in the next line.
+    """
+    closing = code.find_closing(opening)
+    component = re.match(r"\s*%\s*\w+\s*\(", code.masked[closing + 1 :])
+    if component is None:
+        return None
+
+    list_opening = closing + component.end()
+    list_closing = code.find_closing(list_opening)
+    field = re.match(
+        r"\s*%\s*\w+\b(?!\s*[(%])", code.masked[list_closing + 1 :]
+    )
+    if field is None:
+        return None
+
+    end = list_closing + 1 + field.end()
+    if "\n" in code.masked[opening:end]:
+        return None
+
+    return _Reference(
+        end,
+        code.text[opening + 1 : closing].strip(),
+        code.text[list_opening + 1 : list_closing].strip(),
+    )
+
+
+def _find_directives_start(lines: Sequence[str], first: int) -> int:
+    """
+    Find the line where the directives that go with the loop at line
+    ``first`` begin: the loop itself where none stands before it.
+    """
+    start = first
+    while start > 1 and _DIRECTIVE.match(lines[start - 2]):
+        start -= 1
+    return start
+
+
+def _write_switch(
+    gathering: _Gathering,
+    lines: Sequence[str],
+    first: int,
+    last: int,
+    rewritten: Sequence[str],
+) -> Edit:
+    """
+    Write the switch between the nest that reads the copies and the original
+    one, in place of the nest at lines ``first`` to ``last``.
+
+    The nest that reads the copies runs after what gathers them.
+    For the lists ``points%ip``:
+
+        if (fort_gath1_compiled) then
+          call fort_gath1_count(fort_gath1_n1)
+          ...
+          call fort_gath1()
+        do i = 1, size(points)  ! reads fort_gath1_1_coef
+          ...
+        end do
+        else
+        do i = 1, size(points)  ! reads points(i)%ip(j)%coef
+          ...
+        end do
+        end if
+
+    The directives that stand before the nest stand before each of the two.
+    """
+    start = _find_directives_start(lines, first)
+    margin = read_indent(lines[first - 1])
+    directives = lines[start - 1 : first - 1]
+    preparation = indent(_write_preparation(gathering), margin + "  ")
+    return Edit(
+        start,
+        last,
+        write_switch_construct(
+            gathering.tag,
+            margin,
+            [f"{preparation}\n", *directives, *rewritten],
+            [*directives, *lines[first - 1 : last]],
+        ),
+    )
+
+
+def _write_preparation(gathering: _Gathering) -> str:
+    """
+    Write what stands before a nest: the count of the elements of the lists,
+    the allocation of the copies where their shapes no longer fit, and the
+    gathering.
+
+    For the lists ``points%ip``:
+
+        call fort_gath1_count(fort_gath1_n1)
+        if (allocated(points)) then
+          ...
+        end if
+        call fort_gath1()
+    """
+    allocations = "\n".join(
+        _guard(lists, _write_allocations(lists, list_copies))
+        for lists, list_copies in gathering.copies.items()
+    )
+    return dedent("""\
+        call {routine}_count({totals})
+        {allocations}
+        call {routine}()""").format(
+        routine=gathering.routine,
+        totals=gathering.totals,
+        allocations=allocations,
+    )
+
+
+def _write_allocations(lists: _Lists, list_copies: _Copies) -> str:
+    """
+    Write the allocation of the copies of the lists where their shapes no
+    longer fit (see ``storage.write_allocation_lines``).
+    """
+    start, table, total = list_copies.start, lists.table, list_copies.total
+    lines = write_allocation_lines(
+        start,
+        stale=f"lbound({start}, 1) /= lbound({table}, 1) .or. "
+        f"ubound({start}, 1) /= ubound({table}, 1)",
+        shape=f"lbound({table}, 1):ubound({table}, 1)",
+    )
+
+    # A copy of a field has one element at least: the domain keeps no empty
+    # array, so the nest would run on the host where all the lists are empty.
+    for field_copy in list_copies.fields.values():
+        lines += write_allocation_lines(
+            field_copy.copy,
+            stale=f"size({field_copy.copy}) /= max({total}, 1)",
+            shape=f"max({total}, 1)",
+        )
+    return "\n".join(lines)
+
+
+def _guard(lists: _Lists, block: str) -> str:
+    """
+    Guard a block that goes through the elements of the lists' table, so that
+    it runs only where an allocatable table is allocated.
+    """
+    if not lists.allocatable:
+        return block
+
+    return dedent("""\
+        if (allocated({table})) then
+        {block}
+        end if""").format(table=lists.table, block=indent(block, "  "))
+
+
+def _write_copy_declarations(gatherings: Iterable[_Gathering]) -> list[str]:
+    """
+    Write the declarations of a selected routine's switches, copies and totals.
+
+    The copies are SAVE allocatable variables of the routine.
+    For the lists ``points%ip`` and their field ``coef``:
+
+        logical, parameter :: fort_gath1_compiled = .true.
+        integer :: fort_gath1_n1
+        integer, allocatable, save :: fort_gath1_start1(:)
+        REAL(KIND = 8), allocatable, save :: fort_gath1_1_coef(:)
+    """
+    declarations: list[str] = []
+    for gathering in gatherings:
+        declarations.append(write_switch(gathering.tag))
+        for list_copies in gathering.copies.values():
+            declarations += [
+                f"integer :: {list_copies.total}",
+                f"integer, allocatable, save :: {list_copies.start}(:)",
+                *(
+                    f"{type_spec}, allocatable, save :: {copy}(:)"
+                    for copy, type_spec in list_copies.fields.values()
+                ),
+            ]
+    return declarations
+
+
+def _write_gatherers(
+    scope: Procedure, gatherings: Sequence[_Gathering]
+) -> Edit:
+    """
+    Write the routines that count and gather, as routines written inside the
+    selected routine, before its END statement.
+    """
+    _first, last = read_line_span(scope.node)
+    routines = [
+        routine
+        for gathering in gatherings
+        for routine in (_write_counter(gathering), _write_gatherer(gathering))
+    ]
+
+    # They are the first routines that the selected routine holds.
+    if find_part(scope.node, "Internal_Subprogram_Part") is None:
+        routines.insert(0, "contains")
+    return Edit.insert_before(
+        last,
+        [line + "\n" for routine in routines for line in routine.splitlines()],
+    )
+
+
+def _write_counter(gathering: _Gathering) -> str:
+    """
+    Write the routine that counts the elements of the lists of the elements of
+    each table.
+
+    For the lists ``points%ip``, with ``e`` and ``t`` short for ``fort_gath1_e``
+    and ``fort_gath1_n1``:
+
+        subroutine fort_gath1_count(t)
+          integer, intent(out) :: t
+          integer :: e
+          t = 0
+          if (allocated(points)) then
+            do e = lbound(points, 1), ubound(points, 1)
+              if (allocated(points(e)%ip)) t = t + size(points(e)%ip)
+            end do
+          end if
+        end subroutine fort_gath1_count
+    """
+    counts: list[str] = []
+    for lists, list_copies in gathering.copies.items():
+        element_list = gathering.write_list(lists)
+        total = list_copies.total
+        counting = (
+            f"if (allocated({element_list})) "
+            f"{total} = {total} + size({element_list})"
+        )
+        counts.append(
+            dedent("""\
+                {total} = 0
+                {loop}""").format(
+                total=total,
+                loop=_guard(
+                    lists, _write_element_loop(gathering, lists, counting)
+                ),
+            )
+        )
+    return dedent("""\
+        subroutine {routine}_count({totals})
+          integer, intent(out) :: {totals}
+          integer :: {element}
+        {counts}
+        end subroutine {routine}_count""").format(
+        routine=gathering.routine,
+        totals=gathering.totals,
+        element=gathering.element,
+        counts=indent("\n".join(counts), "  "),
+    )
+
+
+def _write_gatherer(gathering: _Gathering) -> str:
+    """
+    Write the routine that gathers the fields of the lists of the elements of
+    tables into their copies, which the selected routine has allocated.
+
+    For the lists ``points%ip`` and their field ``coef``, with ``e``, ``k`` and
+    ``n`` short for ``fort_gath1_e``, ``fort_gath1_k`` and ``fort_gath1_n``:
+
+        subroutine fort_gath1()
+          integer :: e, k, n
+          if (allocated(points)) then
+            n = 0
+            do e = lbound(points, 1), ubound(points, 1)
+              if (allocated(points(e)%ip)) then
+                fort_gath1_start1(e) = n + 1 - lbound(points(e)%ip, 1)
+                do k = lbound(points(e)%ip, 1), ubound(points(e)%ip, 1)
+                  n = n + 1
+                  fort_gath1_1_coef(n) = points(e)%ip(k)%coef
+                end do
+              else
+                fort_gath1_start1(e) = 0
+              end if
+            end do
+          end if
+        end subroutine fort_gath1
+    """
+    element = gathering.element
+    index = f"{gathering.routine}_k"
+    copied = f"{gathering.routine}_n"
+    gathered: list[str] = []
+    for lists, list_copies in gathering.copies.items():
+        element_list = gathering.write_list(lists)
+        fields = "\n".join(
+            f"{field_copy.copy}({copied}) = {element_list}({index})%{field}"
+            for field, field_copy in list_copies.fields.items()
+        )
+        copying = dedent("""\
+            if (allocated({element_list})) then
+              {start}({element}) = {copied} + 1 - lbound({element_list}, 1)
+              do {index} = lbound({element_list}, 1), ubound({element_list}, 1)
+                {copied} = {copied} + 1
+            {fields}
+              end do
+            else
+              {start}({element}) = 0
+            end if""").format(
+            element_list=element_list,
+            start=list_copies.start,
+            element=element,
+            index=index,
+            copied=copied,
+            fields=indent(fields, "    "),
+        )
+        gathered.append(
+            _guard(
+                lists,
+                dedent("""\
+                    {copied} = 0
+                    {loop}""").format(
+                    copied=copied,
+                    loop=_write_element_loop(gathering, lists, copying),
+                ),
+            )
+        )
+    return dedent("""\
+        subroutine {routine}()
+          integer :: {element}, {index}, {copied}
+        {gathered}
+        end subroutine {routine}""").format(
+        routine=gathering.routine,
+        element=element,
+        index=index,
+        copied=copied,
+        gathered=indent("\n".join(gathered), "  "),
+    )
+
+
+def _write_element_loop(gathering: _Gathering, lists: _Lists, body: str) -> str:
+    """
+    Write a loop of the routines that count and gather, which goes through the
+    elements of the lists' table, around ``body``.
+
+    For the lists ``points%ip``, with ``e`` short for ``fort_gath1_e``:
+
+        do e = lbound(points, 1), ubound(points, 1)
+          ...
+        end do
+    """
+    return dedent("""\
+        do {element} = lbound({table}, 1), ubound({table}, 1)
+        {body}
+        end do""").format(
+        element=gathering.element, table=lists.table, body=indent(body, "  ")
+    )

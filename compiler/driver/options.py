@@ -27,7 +27,8 @@ class IndependentLoop(NamedTuple):
 
 @dataclass(frozen=True)
 class CompilerOptions:
-    # 0 retains the passes of the source.
+    # 0 turns fusion and scalar motion off, and still applies distribution or
+    # interchange to a nest where that lets more of it run in parallel.
     # 1 enables checked scalar motion, fusion and addressing.
     opt_level: int = 1
 
@@ -43,6 +44,10 @@ class CompilerOptions:
     # Arrays whose subscript tuple the caller checks, before the entry runs, to
     # address a different element in every iteration of each nest that uses it.
     injective_arrays: tuple[str, ...] = ()
+
+    # Arrays of ``injective_arrays`` whose other subscript tuples the caller
+    # checks too, to read no element that another iteration writes.
+    checked_reads: tuple[str, ...] = ()
 
     # Loops whose iterations the source promises independent: the dependence
     # proof takes the promise for the conflicts its model cannot decide (see
@@ -61,10 +66,10 @@ class CompilerOptions:
 
         if any(
             not isinstance(name, str) or not name
-            for name in self.injective_arrays
+            for name in (*self.injective_arrays, *self.checked_reads)
         ):
             raise CompilationError(
-                "injective arrays are named by their entry arguments"
+                "checked arrays are named by their entry arguments"
             )
 
         if any(

@@ -295,6 +295,41 @@ def test_every_loop_that_carries_nothing_is_parallel_wherever_it_stands_in_the_n
         )
 
 
+@pytest.mark.parametrize(
+    ("read", "mapped", "source"),
+    [
+        # Along the innermost loop: the region's loops keep the source's order.
+        ("a(i-1,j,k)", ["k", "j"], []),
+        # Along the middle loop: it runs inside, and stands between the others
+        # in the source.
+        ("a(i,j-1,k)", ["k", "i"], ["k", "j", "i"]),
+        # Along the outermost loop: it runs inside the others.
+        ("a(i,j,k-1)", ["j", "i"], ["k", "j", "i"]),
+    ],
+)
+def test_a_region_that_runs_a_loop_inside_keeps_the_source_order_of_the_nest(
+    tmp_path, read, mapped, source
+):
+    plan = plan_entry(
+        tmp_path,
+        dedent("""\
+            real(knd),intent(inout)::a(:,:,:)
+            integer,intent(in)::n
+            integer::i,j,k"""),
+        dedent(f"""\
+            do k=2,n
+            do j=2,n
+            do i=2,n
+            a(i,j,k)={read}
+            enddo
+            enddo
+            enddo"""),
+    )
+    (region,) = plan.regions
+    assert [loop.iterator.name for loop in region.loops] == mapped
+    assert [loop.iterator.name for loop in region.source_loops] == source
+
+
 def test_unknown_indirect_write_and_undefined_bound_are_rejected():
     def make_body(arr, i, temp):
         return [

@@ -40,6 +40,7 @@ from compiler.frontend.source_scopes import (
 from compiler.frontend.syntax import (
     find_kind_selector,
     find_part,
+    get_result_name,
     kind_of,
     list_children,
     read_intrinsic_type_spec,
@@ -638,11 +639,7 @@ class SourceEffects:
             ),
             None,
         )
-        result = str(
-            stmt.items[3].items[0]
-            if stmt.items[3] is not None
-            else stmt.items[1]
-        ).lower()
+        result = get_result_name(stmt)
         if prefix_type is None or result in scope.bindings:
             return
 
