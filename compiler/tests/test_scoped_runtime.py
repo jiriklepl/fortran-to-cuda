@@ -299,12 +299,18 @@ def runtime(tmp_path_factory):
         "cancel_access": [TOKEN, TOKEN],
         "unregister": [TOKEN, TOKEN],
         "close": [TOKEN],
+        "dispose_v1": [TOKEN],
         "wait": [TOKEN],
         "note_launch": [TOKEN],
         "stats_get": [TOKEN, c.POINTER(Stats)],
+        "execution_error": [TOKEN, c.c_char_p],
+        "domain_workspace_reserve_v1": [TOKEN, SIZE, c.POINTER(TOKEN)],
+        "domain_workspace_release_v1": [TOKEN, TOKEN],
+        "test_reference_bytes": [],
     }
     for name, signature in signatures.items():
         getattr(lib, "fort_scope_" + name).argtypes = signature
+    lib.fort_scope_test_reference_bytes.restype = SIZE
     return lib
 
 
@@ -669,6 +675,40 @@ def test_a_failed_context_is_disposed_of_without_publishing(runtime):
         assert host[0] == 0
         assert runtime.fort_scope_dispose_v1(scope.handle) == 2
         assert runtime.fort_scope_close(scope.handle) == 2
+
+
+@pytest.mark.native
+def test_disposal_takes_unfinished_accesses_and_outstanding_leases(runtime):
+    before = runtime.fort_scope_test_reference_bytes()
+    scope = Scope(runtime)
+    on_device = (c.c_double * 8)(*range(8))
+    status, device_buffer = scope.register(on_device, [8], identity=1)
+    scope.check(status)
+    on_host = (c.c_double * 8)(*range(8))
+    status, host_buffer = scope.register(on_host, [8], identity=2)
+    scope.check(status)
+    lease = TOKEN()
+    scope.check(
+        runtime.fort_scope_domain_workspace_reserve_v1(
+            scope.handle, 64, c.byref(lease)
+        )
+    )
+
+    # Both accesses begin and never end.
+    gpu = scope.gpu_begin(device_buffer, make_access(flags=3))
+    gpu[0] = 100
+    scope.cpu_begin(host_buffer, make_access(flags=3))
+    assert runtime.fort_scope_execution_error(scope.handle, b"failed") == 6
+
+    assert runtime.fort_scope_dispose_v1(scope.handle) == 0
+    assert runtime.fort_scope_test_reference_bytes() == before
+    assert list(on_device) == list(range(8))
+
+    # Their claims went with the context.
+    release = runtime.fort_scope_domain_workspace_release_v1
+    assert release(scope.handle, lease) == 2
+    assert runtime.fort_scope_device_end(scope.handle, device_buffer) == 2
+    assert runtime.fort_scope_host_end(scope.handle, host_buffer) == 2
 
 
 @pytest.mark.native
