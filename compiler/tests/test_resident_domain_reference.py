@@ -191,3 +191,39 @@ def test_a_site_keeps_a_few_shapes_of_lent_storage_that_no_call_has(
     # FORT_RESIDENT_WORK_SHAPES sets another count.
     two = run(reference_domain, tmp_path, LENT, FORT_RESIDENT_WORK_SHAPES="2")
     assert int(two[0]) == 2 * mib + 2 * small + third
+
+
+# An array without an element whose address is that of a kept one, and storage
+# lent without an element.
+EMPTY = """\
+program empty
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  type(resident_domain) :: owner
+  real(c_float), target :: a(8)
+  real(c_float), pointer :: e(:,:,:)
+  real(c_float), pointer, contiguous :: values(:,:,:)
+  integer(c_int64_t) :: handle
+  a = 0
+  call c_f_pointer(c_loc(a), e, [2048, 0, 1024])
+  call owner%begin_epoch(0_c_int, 1048576_c_size_t)
+  handle = owner%bind_real32(a, lbound(a), .true.)
+  print '(l1)', owner%bind_real32(e, lbound(e), .true., tolerant=.true.) == 0
+  print '(i0)', size(owner%held(e))
+  call owner%release(e)
+  print '(l1)', owner%kept([handle])
+  call owner%work(77_c_int64_t, [1, 1, 1], [2048, 0, 1024], values)
+  print '(i0)', owner%lent_bytes()
+  call owner%work_done(values)
+  call owner%close()
+end program
+"""
+
+
+def test_array_without_element_holds_nothing(reference_domain, tmp_path):
+    # A tolerant binding keeps none of it, host statements that ask for it get
+    # no handle, and its release retires nothing.
+    # Storage without an element is no loan, and its return frees it.
+    assert run(reference_domain, tmp_path, EMPTY) == ["T", "0", "T", "0"]
