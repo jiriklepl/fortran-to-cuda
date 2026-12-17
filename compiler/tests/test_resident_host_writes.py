@@ -119,13 +119,14 @@ ASSOCIATED_INDICES = {
     "section": "associate (q => xis(2:6))\nq(4) = q(3)\nend associate",
 }
 
-# Host statements that run ``set_xis``, which sets ``xis(5)`` to ``xis(4)``,
-# through a procedure pointer.
+# Host statements that run ``set_xis`` or ``take``, which set ``xis(5)`` to
+# ``xis(4)``, through a procedure pointer or a defined assignment.
 UNNAMED_CALLS = {
     "procedure pointer": (
         "pp => set_xis\ncall pp()",
         "procedure(set_xis), pointer :: pp => null()",
     ),
+    "defined assignment": ("b = 3", "type(box) :: b"),
 }
 
 # A function of another module reads an element field that an entry changes,
@@ -340,6 +341,32 @@ def test_call_through_procedure_pointer_publishes(tmp_path):
     # The routine cannot be told: every value comes back, and the domain lets
     # go of its copies.
     assert "call resident%publish()" in find_access(text, "call pp()", "add_a")
+
+
+def test_defined_assignment_takes_what_its_routine_sets(tmp_path):
+    statement, declarations = UNNAMED_CALLS["defined assignment"]
+    text = prepare_program(
+        tmp_path,
+        WALLS,
+        write_host_writes(statement, "add_a", declarations),
+        ENTRIES,
+    )
+    assert (
+        "if (fort_host1) call resident%host_takes([ &\n          resident%held(xis)])"
+        in find_access(text, statement, "add_a")
+    )
+
+
+def test_assignment_of_other_type_calls_no_routine(tmp_path):
+    # ``take`` assigns an integer to a box, not to a cell of ``va``.
+    statement = "va(1) = 3"
+    text = prepare_program(
+        tmp_path, WALLS, write_host_writes(statement, "add_a"), ENTRIES
+    )
+    assert (
+        "xis"
+        not in find_access(text, statement, "add_a").split("call add_a()", 1)[1]
+    )
 
 
 def test_host_loop_reaching_function_that_reads_field_observes_it(tmp_path):

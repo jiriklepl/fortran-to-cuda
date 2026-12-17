@@ -45,6 +45,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     parse_alone,
+    read_assignment_target,
     walk_ancestors,
 )
 from compiler.ir import CompilationError
@@ -761,6 +762,50 @@ class _ArrayUses:
                 # be told.
                 self.calls.update((UNRESOLVED, OPAQUE))
 
+        for statement in walk(node, Assignment_Stmt):
+            for procedure in self.list_assigning_routines(statement):
+                self.calls.add(procedure)
+
+    def list_assigning_routines(self, statement: Base) -> list[str]:
+        """
+        List the routines that an assignment may call as a defined assignment.
+
+        They are the routines of the ``assignment(=)`` interfaces of the scope
+        whose first dummy argument has the type of the target, of any rank: an
+        elemental routine takes an array. Where the type of the target is not
+        known, every one of them.
+        """
+        analysis = self.analysis
+        candidates = analysis._list_candidates(
+            self.routine.scope, "assignment(=)"
+        )
+        if not candidates:
+            return []
+
+        target = read_assignment_target(statement)
+        lead = _find_leading_name(target)
+        binding = (
+            access.binding
+            if (access := self.find_access(target)) is not None
+            else self.find_binding(lead)
+            if kind_of(lead) == "Name"
+            else None
+        )
+        if binding is None:
+            return candidates
+
+        found: list[str] = []
+        for procedure in candidates:
+            callee = find_procedure(analysis, procedure)
+            first = (
+                callee.scope.bindings.get(callee.arguments[0])
+                if callee is not None and callee.arguments
+                else None
+            )
+            if first is None or _is_of_type(first, binding):
+                found.append(procedure)
+        return found
+
     def note_writes_in(self, node: Base) -> None:
         """Note the arrays that ``node`` assigns, reads into and deallocates."""
         for statement in walk(node, Assignment_Stmt):
@@ -920,6 +965,23 @@ class _ArrayUses:
                 if root in named
             },
         )
+
+
+def _is_of_type(dummy: Binding, binding: Binding) -> bool:
+    """
+    Tell whether a variable has the type of a dummy argument, of any rank.
+
+    A polymorphic dummy, ``class(box)``, takes a ``type(box)``.
+    """
+
+    def write_type(variable: Binding) -> str:
+        return re.sub(
+            r"^class\(", "type(", variable.dtype.replace(" ", "").lower()
+        )
+
+    return write_type(dummy) == write_type(binding) and (
+        None in (dummy.kind, binding.kind) or dummy.kind == binding.kind
+    )
 
 
 def _associate_arguments(
