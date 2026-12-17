@@ -16,6 +16,10 @@ It is a module subroutine of the application, or a new subroutine that the compi
 The application calls the generated code in place of the original.
 _Avoid_: kernel (a CUDA kernel is one device function that an **Entry** launches)
 
+**Entry nests**:
+The adjacent **Nests** of one statement sequence that one **Entry** replaces.
+_Avoid_: region (only a **Parallel region** keeps the word)
+
 **Selected routine**:
 A **Routine** in which the compiler looks for **Nests** and tries to turn them into **Entries**.
 The application's TOML description selects it for a resident build.
