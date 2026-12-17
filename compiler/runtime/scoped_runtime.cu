@@ -1952,7 +1952,7 @@ cudaError_t free_device_resources(Context &c) noexcept {
 }
 #endif
 // Take the context out of the registry: its handle is stale from here on.
-std::shared_ptr<Context> take(fort_scope_t handle) {
+std::shared_ptr<Context> take_from_registry(fort_scope_t handle) {
     std::lock_guard<std::mutex> lock(registry_mutex);
     const auto found = contexts.find(handle);
     require(found != contexts.end(), FORT_SCOPE_STALE, "invalid or stale scope handle");
@@ -2018,7 +2018,7 @@ extern "C" int fort_scope_dispose_v1(fort_scope_t h) {
     std::shared_ptr<Context> c;
     bool settled = false;
     const auto status = protect([&]() {
-        c = take(h);
+        c = take_from_registry(h);
         std::lock_guard<std::mutex> lock(c->mutex);
         require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
         settled = dispose(*c);
