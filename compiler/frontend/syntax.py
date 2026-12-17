@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Collection, Iterator, Sequence
+from contextlib import contextmanager
 from functools import cache
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -44,7 +45,9 @@ def load_parser() -> type[Program]:
 
     It is created once: creating one registers all its syntax classes.
     """
-    return ParserFactory().create(std="f2008")
+    # Creating a parser clears fparser's symbol tables.
+    with _set_symbol_tables_aside():
+        return ParserFactory().create(std="f2008")
 
 
 # The trees of the texts parsed last, by their text; the one used last comes
@@ -107,6 +110,32 @@ def run_parser(reader: FortranReaderBase) -> Program:
         return load_parser()(reader)
     finally:
         SYMBOL_TABLES.clear()
+
+
+@contextmanager
+def _set_symbol_tables_aside() -> Iterator[None]:
+    """
+    Give fparser empty symbol tables while the block runs, and put back the
+    ones it had afterwards, also where the block raises.
+
+    fparser keeps its symbol tables in a global of the process. They hold the
+    nodes of the trees parsed, and fparser reads their declarations to tell an
+    array from a function: a parse of a unit adds to the symbol table of a
+    unit of the same name parsed before, where ``abs(x)`` reads as an element
+    of an array ``abs`` that the earlier text declared. A parse that fails can
+    leave its scope current, and a later parse then nests in it.
+
+    The symbol tables put back may belong to another user of fparser in the
+    process, in the middle of a parse of its own. fparser has no method that
+    puts back symbol tables or a current scope, so this sets its attributes.
+    """
+    tables, scope = SYMBOL_TABLES._symbol_tables, SYMBOL_TABLES.current_scope
+    SYMBOL_TABLES.clear()
+    try:
+        yield
+    finally:
+        SYMBOL_TABLES._symbol_tables = tables
+        SYMBOL_TABLES._current_scope = scope
 
 
 def kind_of(node: object) -> str:

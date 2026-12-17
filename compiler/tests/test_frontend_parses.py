@@ -7,13 +7,15 @@ from __future__ import annotations
 
 import gc
 import weakref
+from collections.abc import Iterator
 from pathlib import Path
 
-from fparser.two.symbol_table import SYMBOL_TABLES
+import pytest
+from fparser.two.symbol_table import SYMBOL_TABLES, SymbolTable
 from fparser.two.utils import walk
 
 from compiler.frontend import lower_file
-from compiler.frontend.syntax import kind_of, parse_fortran_once
+from compiler.frontend.syntax import kind_of, load_parser, parse_fortran_once
 
 # A module that declares an array named as an intrinsic function.
 SHADOWING = """module m
@@ -37,6 +39,28 @@ x = abs(x)
 end subroutine
 end module
 """
+
+
+@pytest.fixture
+def library_scope() -> Iterator[SymbolTable]:
+    """
+    Leave a scope current in fparser's symbol tables, with `min` declared in
+    it, as another user of fparser in the process would in the middle of a
+    parse of its own.
+    """
+    SYMBOL_TABLES.enter_scope("library_unit")
+    scope = SYMBOL_TABLES.current_scope
+    scope.add_data_symbol("min", "real")
+    yield scope
+    SYMBOL_TABLES.clear()
+
+
+def test_creating_parser_keeps_library_scope(library_scope: SymbolTable):
+    load_parser.cache_clear()
+    load_parser()
+
+    assert SYMBOL_TABLES.current_scope is library_scope
+    assert SYMBOL_TABLES.lookup("library_unit") is library_scope
 
 
 def _references(text: str) -> list[str]:
