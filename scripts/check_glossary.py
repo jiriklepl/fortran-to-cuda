@@ -28,7 +28,8 @@ from typing import NamedTuple
 # The heading of an entry, such as `**Routine**:` at the start of a line,
 # or the line of a section's heading, such as `## Nests`.
 # An entry's definition follows on the same line or the next.
-HEADING = re.compile(r"^(?:\*\*(?P<term>[^*\n]+)\*\*:|#.*)", re.MULTILINE)
+# A line such as `#ifdef`, with no space after the hashes, is no heading.
+HEADING = re.compile(r"^(?:\*\*(?P<term>[^*\n]+)\*\*:|#+[ \t].*)", re.MULTILINE)
 
 # Inline code, such as `x**2`, which may hold `**` or parentheses.
 # It ends on its line, so that a stray backtick hides no later line.
