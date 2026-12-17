@@ -99,7 +99,7 @@ can mean one type: `real(8)`, `real*8` and `double precision` all mean a REAL of
 _Avoid_: spelling
 
 **Initializer**:
-The expression after `=` that gives a **Constant** its value, such as `0.5d0` in `real(8), parameter :: h = 0.5d0`.
+The expression after `=` that gives a **Named constant** its value, such as `0.5d0` in `real(8), parameter :: h = 0.5d0`.
 _Avoid_: initial value, initialization (Fortran's name for `= 0.5d0`), constant expression
 
 **Named constant**:
