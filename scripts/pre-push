@@ -91,14 +91,23 @@ trap 'rm -rf "$exports"' EXIT
 trap 'exit 1' HUP INT TERM
 
 for commit in $commits; do
-    mkdir "$exports/$commit"
-    git archive "$commit" | tar -x -C "$exports/$commit"
+    folder="$exports/$commit"
+
+    # A partial export would pass the tests it lacks.
+    if ! { git archive -o "$folder.tar" "$commit" &&
+        mkdir "$folder" &&
+        tar -x -f "$folder.tar" -C "$folder"; }; then
+        echo "pre-push: could not export $commit, nothing was pushed." >&2
+        exit 1
+    fi
 
     echo "pre-push: testing $commit." >&2
 
     # `-rfE` lists failures and errors only, not the many skipped CUDA tests.
-    if ! (cd "$exports/$commit" && "$python" -m pytest -n auto $limit -q -rfE); then
+    if ! (cd "$folder" && "$python" -m pytest -n auto $limit -q -rfE); then
         echo "pre-push: the tests of $commit failed, nothing was pushed." >&2
         exit 1
     fi
+
+    rm -rf "$folder" "$folder.tar"
 done
