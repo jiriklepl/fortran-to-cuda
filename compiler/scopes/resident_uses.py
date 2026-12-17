@@ -438,7 +438,7 @@ class _ArrayUses:
     def collect_named_arrays(self, node: Base) -> set[str]:
         """
         Collect the resources of the arrays that the names in ``node`` name or
-        hold.
+        hold, and of the pointers it names (see ``_may_hold_kept``).
         """
         found = (
             self.find_binding(name)
@@ -448,7 +448,7 @@ class _ArrayUses:
         return {
             binding.root
             for binding in found
-            if binding is not None and binding.rank
+            if binding is not None and _may_hold_kept(binding)
         } | {
             binding.root
             for name in walk(node, Name)
@@ -873,8 +873,8 @@ class _ArrayUses:
 
     def note_names_in(self, node: Base, inquired: Collection[int]) -> None:
         """
-        Note the arrays that ``node`` names, and those of the objects it names
-        or assigns whole.
+        Note the arrays and the pointers that ``node`` names, and the arrays of
+        the objects it names or assigns whole.
 
         ``inquired`` is as in ``note_components_in``.
         """
@@ -883,7 +883,11 @@ class _ArrayUses:
             binding = (
                 self.find_binding(name) if id(name) not in self.others else None
             )
-            if binding is not None and binding.rank and id(name) not in skipped:
+            if (
+                binding is not None
+                and _may_hold_kept(binding)
+                and id(name) not in skipped
+            ):
                 self.arrays[binding.root] = self.note_name_as_written(
                     binding, name
                 )
@@ -936,6 +940,16 @@ class _ArrayUses:
                 if root in named
             },
         )
+
+
+def _may_hold_kept(binding: Binding) -> bool:
+    """
+    Tell whether a variable may hold values that entries keep on the device.
+
+    An array may, and so may a scalar pointer: it may point at an element of
+    an array, or at one value of an element field.
+    """
+    return bool(binding.rank) or "pointer" in binding.attributes
 
 
 def _associate_arguments(

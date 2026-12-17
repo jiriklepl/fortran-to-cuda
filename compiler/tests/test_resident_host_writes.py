@@ -127,9 +127,13 @@ ASSOCIATED_INDICES = {
 
 
 class HostStatement(NamedTuple):
-    """A host statement, and the declarations that the program needs for it."""
+    """
+    A host statement, the entry it stands between two calls of, and the
+    declarations that the program needs for it.
+    """
 
     statement: str
+    entry: str = "read_f"
     declarations: str = ""
 
 
@@ -138,9 +142,10 @@ class HostStatement(NamedTuple):
 UNNAMED_CALLS = {
     "procedure pointer": HostStatement(
         "pp => set_xis\ncall pp()",
+        "add_a",
         "procedure(set_xis), pointer :: pp => null()",
     ),
-    "defined assignment": HostStatement("b = 3", "type(box) :: b"),
+    "defined assignment": HostStatement("b = 3", "add_a", "type(box) :: b"),
 }
 
 # ``bigbox`` extends ``box``, which ``take`` takes as ``class(box)``.
@@ -177,8 +182,32 @@ ASSIGNING = (
 
 # Defined assignments that the routines of ``ASSIGNING`` run.
 ASSIGNMENTS = {
-    "bound to the type": HostStatement("tb = 3", "type(tbox) :: tb"),
-    "of an extending type": HostStatement("bb = 3", "type(bigbox) :: bb"),
+    "bound to the type": HostStatement("tb = 3", "add_a", "type(tbox) :: tb"),
+    "of an extending type": HostStatement(
+        "bb = 3", "add_a", "type(bigbox) :: bb"
+    ),
+}
+
+# The arrays of ``WALLS`` as targets of pointers.
+TARGETS = WALLS.replace(
+    "type(point), allocatable :: points(:)",
+    "type(point), allocatable, target :: points(:)",
+).replace(
+    "integer, allocatable :: xis(:)", "integer, allocatable, target :: xis(:)"
+)
+
+# Host statements that set ``xis(5)`` to ``xis(4)``, or ``points(5)%left`` to
+# 8, through a scalar pointer.
+SCALAR_POINTERS = {
+    "element of an index array": HostStatement(
+        "ip => xis(5)\nip = xis(4)", "add_a", "integer, pointer :: ip"
+    ),
+    "element of an array of points": HostStatement(
+        "pt => points(5)\npt%left = 8", "read_f", "type(point), pointer :: pt"
+    ),
+    "value of a field": HostStatement(
+        "ip => points(5)%left\nip = 8", "read_f", "integer, pointer :: ip"
+    ),
 }
 
 # A function of another module reads an element field that an entry changes,
@@ -363,6 +392,11 @@ def write_host_writes(statement, entry="read_f", declarations=""):
     )
 
 
+def write_host_statement(host: HostStatement) -> str:
+    """Write the program around a ``HostStatement``."""
+    return write_host_writes(host.statement, host.entry, host.declarations)
+
+
 def prepare_program(tmp_path, module_text, program_text, routines):
     """
     Prepare a module and a program with ``routines`` selected.
@@ -496,11 +530,10 @@ def test_statement_through_associate_name_of_hidden_array_publishes(tmp_path):
 
 
 def test_call_through_procedure_pointer_publishes(tmp_path):
-    statement, declarations = UNNAMED_CALLS["procedure pointer"]
     text = prepare_program(
         tmp_path,
         WALLS,
-        write_host_writes(statement, "add_a", declarations),
+        write_host_statement(UNNAMED_CALLS["procedure pointer"]),
         ENTRIES,
     )
 
@@ -510,11 +543,11 @@ def test_call_through_procedure_pointer_publishes(tmp_path):
 
 
 def test_defined_assignment_takes_what_its_routine_sets(tmp_path):
-    statement, declarations = UNNAMED_CALLS["defined assignment"]
+    statement = UNNAMED_CALLS["defined assignment"].statement
     text = prepare_program(
         tmp_path,
         WALLS,
-        write_host_writes(statement, "add_a", declarations),
+        write_host_statement(UNNAMED_CALLS["defined assignment"]),
         ENTRIES,
     )
     assert (
@@ -530,17 +563,34 @@ def test_defined_assignment_of_derived_type_takes_what_it_sets(
     tmp_path, assignment
 ):
     text = prepare_program(
-        tmp_path,
-        ASSIGNING,
-        write_host_writes(
-            assignment.statement, "add_a", assignment.declarations
-        ),
-        ENTRIES,
+        tmp_path, ASSIGNING, write_host_statement(assignment), ENTRIES
     )
     assert (
         "if (fort_host1) call resident%host_takes([ &\n          resident%held(xis)])"
         in find_access(text, assignment.statement, "add_a")
     )
+
+
+@pytest.mark.parametrize(
+    "pointed", SCALAR_POINTERS.values(), ids=list(SCALAR_POINTERS)
+)
+def test_write_through_scalar_pointer_takes_what_it_points_at(
+    tmp_path, pointed
+):
+    text = prepare_program(
+        tmp_path, TARGETS, write_host_statement(pointed), ENTRIES
+    )
+    association, write = pointed.statement.splitlines()
+    pointer = pointed.declarations.split("::")[1].strip()
+    access = find_access(text, write, pointed.entry).rsplit(association, 1)[1]
+
+    # Whether the domain keeps what the pointer points at is asked where the
+    # statement writes through it.
+    assert f"associated({pointer})" in access
+    assert (
+        f"call resident%host_objects(.true., c_loc({pointer}), "
+        f"int(storage_size({pointer})/8,c_size_t))"
+    ) in access
 
 
 def test_assignment_of_other_type_calls_no_routine(tmp_path):

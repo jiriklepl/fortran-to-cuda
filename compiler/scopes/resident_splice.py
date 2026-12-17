@@ -1469,6 +1469,30 @@ def _write_objects_taken(
     ).split("\n")
 
 
+def _write_scalar_taken(
+    margin: str, condition: str, scalar: Mapping[str, Any]
+) -> list[str]:
+    """
+    Write the statement that brings back what the domain keeps of the fields
+    that stand in the bytes of a scalar, where ``condition`` holds.
+
+    With a change the domain forgets it. The bytes of a polymorphic scalar
+    cannot be asked for: every copy comes back. For ``integer, pointer :: ip``
+    that a statement assigns:
+
+        if (fort_host1) call resident%host_objects(.true., c_loc(ip), int(storage_size(ip)/8,c_size_t))
+    """
+    flag = ".false." if scalar["access"] == "read" else ".true."
+    name = scalar["name"]
+    if str(scalar["type"]).replace(" ", "").lower().startswith("class("):
+        return [f"{margin}if ({condition}) call resident%host_objects({flag})"]
+
+    return [
+        f"{margin}if ({condition}) call resident%host_objects({flag}, c_loc({name}), "
+        f"int(storage_size({name})/{_BYTE},c_size_t))"
+    ]
+
+
 def _write_precise_block(
     arrays: Sequence[Mapping[str, Any]],
     touched: _Touched,
@@ -1568,7 +1592,15 @@ def _write_precise_block(
     objects = [item for item in fields if item not in observed] + [
         item
         for item in (*touched.read, *touched.write, *touched.release)
-        if _is_derived(item)
+        if _is_derived(item) and item["rank"]
+    ]
+
+    # A scalar pointer may point at an element of an array of derived type, or
+    # at one value of a field of its elements.
+    scalars = [
+        item
+        for item in (*touched.read, *touched.write, *touched.release)
+        if not item["rank"]
     ]
     read, write, release = (
         [item for item in items if not _is_derived(item)]
@@ -1580,7 +1612,7 @@ def _write_precise_block(
             [
                 f"{margin}  use, intrinsic :: iso_c_binding, only: c_loc, c_size_t"
             ]
-            if through or fields or objects
+            if through or fields or objects or scalars
             else []
         ),
         f"{margin}  use fort_resident_application, only: resident",
@@ -1636,6 +1668,9 @@ def _write_precise_block(
             item["access"] != "read",
             item["field"] or _holds_fields(item["resource"], bound),
         )
+
+    for item in scalars:
+        body += _write_scalar_taken(margin + "  ", find_flag(item), item)
 
     body += _write_lists_observed(through, margin + "  ")
     body += [] if opening else [ORIGINAL]

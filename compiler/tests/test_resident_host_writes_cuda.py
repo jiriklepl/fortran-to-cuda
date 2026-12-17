@@ -20,10 +20,13 @@ from compiler.tests.test_resident_host_writes import (
     HANDING,
     POINTED,
     REACHING,
+    SCALAR_POINTERS,
     SHIFTING,
     SHIFTING_ENTRIES,
+    TARGETS,
     UNNAMED_CALLS,
     WALLS,
+    write_host_statement,
     write_host_writes,
 )
 from compiler.tests.test_resident_index_reads_cuda import (
@@ -83,18 +86,11 @@ def test_index_array_set_through_associate_name_reaches_check(
 
 
 @pytest.mark.parametrize(
-    ("statement", "declarations"),
-    UNNAMED_CALLS.values(),
-    ids=list(UNNAMED_CALLS),
+    "call", UNNAMED_CALLS.values(), ids=list(UNNAMED_CALLS)
 )
-def test_index_array_set_by_unnamed_call_reaches_check(
-    tmp_path, statement, declarations
-):
+def test_index_array_set_by_unnamed_call_reaches_check(tmp_path, call):
     device, native = build_and_run(
-        tmp_path,
-        WALLS,
-        write_host_writes(statement, "add_a", declarations),
-        *ENTRIES,
+        tmp_path, WALLS, write_host_statement(call), *ENTRIES
     )
     assert "va(8), va(10):      3.0     1.0" in native.output
     assert device.output == native.output
@@ -107,14 +103,24 @@ def test_index_array_set_by_defined_assignment_reaches_check(
     tmp_path, assignment
 ):
     device, native = build_and_run(
-        tmp_path,
-        ASSIGNING,
-        write_host_writes(
-            assignment.statement, "add_a", assignment.declarations
-        ),
-        *ENTRIES,
+        tmp_path, ASSIGNING, write_host_statement(assignment), *ENTRIES
     )
     assert "va(8), va(10):      3.0     1.0" in native.output
+    assert device.output == native.output
+
+
+@pytest.mark.parametrize(
+    "pointed", SCALAR_POINTERS.values(), ids=list(SCALAR_POINTERS)
+)
+def test_write_through_scalar_pointer_reaches_entry(tmp_path, pointed):
+    device, native = build_and_run(
+        tmp_path, TARGETS, write_host_statement(pointed), *ENTRIES
+    )
+    assert (
+        "va(8), va(10):      3.0     1.0"
+        if pointed.entry == "add_a"
+        else "w(4), w(5):      9.0     8.0"
+    ) in native.output
     assert device.output == native.output
 
 
