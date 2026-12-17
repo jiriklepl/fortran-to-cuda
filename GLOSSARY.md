@@ -213,3 +213,9 @@ _Avoid_: requirement, injective (reads are no injectivity condition)
 The test that the call of an **Entry** makes before it runs: that the **Checked tuples** of its **Nests** let their
 iterations run at the same time. Where it fails, the original statements run on the host.
 _Avoid_: distinct check, injectivity check
+
+## The host and the GPU
+
+**Host access**:
+What the generated Fortran announces to the resident runtime before a host statement that reads or changes data that
+**Entries** keep on the GPU, so that the host and device copies stay in step.
