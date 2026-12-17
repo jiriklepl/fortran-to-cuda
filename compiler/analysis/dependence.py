@@ -1577,10 +1577,10 @@ class _EventModel:
         """
         Make the value of the parameter that stands for the expression, whose
         one value while the region runs is not known.
+
+        The first such parameter is ``v0``.
         """
-        name = self.unknown.setdefault(
-            expression, f"v{self.region_id}_{len(self.unknown)}"
-        )
+        name = self.unknown.setdefault(expression, f"v{len(self.unknown)}")
         self.parameters.add(name)
         return Affine.make_variable(name)
 

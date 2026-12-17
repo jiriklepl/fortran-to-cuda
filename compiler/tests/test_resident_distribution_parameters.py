@@ -32,11 +32,12 @@ pytestmark = pytest.mark.skipif(
 WALLS = """module walls
 implicit none
 integer, allocatable :: lefts(:)
-real(8), allocatable :: v(:), w(:)
+real(8), allocatable :: u(:), v(:), w(:)
 real(8) :: reach
 integer :: steps
 contains
-subroutine fill()
+subroutine fill(n, m)
+  integer, intent(in) :: n, m
   integer :: i, j
   do i = 1, size(lefts)
 {nest}
@@ -64,6 +65,8 @@ NESTS = {
     do j = 1, steps
       w(i) = w(i) + 1.0d0
     end do""",
+    # A subscript that is no affine expression of the dummy arguments.
+    "unknown_subscript": "    w(i) = w(i) + u(n * m)",
 }
 
 DEPENDENCE = (
