@@ -712,6 +712,30 @@ def test_disposal_takes_unfinished_accesses_and_outstanding_leases(runtime):
 
 
 @pytest.mark.native
+def test_disposal_unable_to_settle_host_memory_says_so(runtime, monkeypatch):
+    before = runtime.fort_scope_test_reference_bytes()
+    scope = Scope(runtime)
+    host = (c.c_double * 8)(*range(8))
+    status, buffer = scope.register(host, [8])
+    scope.check(status)
+    gpu = scope.gpu_begin(buffer, make_access(flags=3))
+    gpu[0] = 100
+    scope.gpu_end(buffer)
+    assert runtime.fort_scope_execution_error(scope.handle, b"failed") == 6
+
+    # The wait for the device's use of host memory fails.
+    monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_WAIT", "1")
+    assert runtime.fort_scope_dispose_v1(scope.handle) == 6
+    assert b"host memory" in runtime.fort_scope_error()
+    monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_WAIT")
+
+    # What could be freed is gone, and so is the handle.
+    assert runtime.fort_scope_test_reference_bytes() == before
+    assert list(host) == list(range(8))
+    assert runtime.fort_scope_dispose_v1(scope.handle) == 2
+
+
+@pytest.mark.native
 def test_independent_concurrent_contexts(runtime):
     from concurrent.futures import ThreadPoolExecutor
 
