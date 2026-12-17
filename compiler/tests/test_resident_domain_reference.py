@@ -193,20 +193,20 @@ end program
 def test_site_keeps_eight_idle_slots_of_lent_storage(
     reference_domain, tmp_path
 ):
-    mib, small = 64 * 64 * 64 * 4, 8 * 8 * 8 * 4
+    first, second = 64 * 64 * 64 * 4, 8 * 8 * 8 * 4
     third = 16 * 16 * 16 * 4 + 4 * 4 * 4 * 4
     during, after, next_epoch = map(int, run(reference_domain, tmp_path, LENT))
 
     # Of the 64 shapes of the first site, the 8 lent last; both of the second,
     # which two calls had at once; and both of the third.
-    assert during == 8 * mib + 2 * small + third
+    assert during == 8 * first + 2 * second + third
 
     # The end of an epoch takes nothing: the next one may ask for all of them.
     assert after == next_epoch == during
 
     # FORT_RESIDENT_WORK_SHAPES sets another count.
     two = run(reference_domain, tmp_path, LENT, FORT_RESIDENT_WORK_SHAPES="2")
-    assert int(two[0]) == 2 * mib + 2 * small + third
+    assert int(two[0]) == 2 * first + 2 * second + third
 
 
 # The example of #50: one site, 64 loans of a 64 x 64 x 64 REAL32 array, each
@@ -374,7 +374,7 @@ program recursive
 end program
 """
 
-# The bytes of a slot of the recursive site whose first extent is n.
+# The bytes of a slot of the recursive site per unit of its first extent.
 PLANE = 8 * 8 * 4
 
 
