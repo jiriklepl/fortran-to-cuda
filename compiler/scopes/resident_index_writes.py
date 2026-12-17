@@ -850,9 +850,8 @@ def _find_reach(
 
     Returns None where the check cannot test the conditions as the nest does:
     where one stands in a loop that the first reference does not stand in, or
-    reads the variable of a loop inside its own; or where the ways part before
-    a loop whose DO statement reads index values, which the check would then
-    read in iterations that the nest does not.
+    where the ways part before a loop whose DO statement reads index values,
+    which the check would then read in iterations that the nest does not.
     """
     loops = _list_enclosing_loops(references[0], loop)
     statements = [write_text_of(read_do_statement(node)) for node in loops]
@@ -878,12 +877,7 @@ def _find_reach(
         way: list[_Guard] = []
         for condition, holds in _list_reach_conditions(reference, loop):
             level = len(_list_enclosing_loops(condition, loop)) - 1
-            inner = _list_loop_variables(
-                read_do_statement(node) for node in loops[level + 1 :]
-            )
-            if level >= shared or any(
-                str(name).lower() in inner for name in walk(condition, Name)
-            ):
+            if level >= shared:
                 return None
 
             text = _write_condition(analysis, routine, forwarded, condition)
