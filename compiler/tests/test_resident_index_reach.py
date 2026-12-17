@@ -61,6 +61,10 @@ implicit none
 real(8) :: level
 logical :: enabled
 contains
+pure subroutine halve(k)
+  integer, intent(inout) :: k
+  k = (k + 1) / 2
+end subroutine
 subroutine step(a, idx, jdx)
   real(8), intent(inout) :: a(:)
   integer, intent(inout) :: idx(:), jdx(:)
@@ -285,6 +289,13 @@ UNREACHABLE = {
     k = 0
     if (jdx(i) > 1) k = 1
     if (k > 0) a(idx(i)) = a(idx(i)) + 1
+  end do
+"""),
+    "a forwarded scalar that a CALL changes": write_step("""\
+  do i = 1, 4
+    k = jdx(i)
+    call halve(k)
+    if (k > 1) a(idx(i)) = a(idx(i)) + 1
   end do
 """),
     "an array that the nest writes": write_step("""\

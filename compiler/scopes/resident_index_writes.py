@@ -237,6 +237,14 @@ def list_indirect_writes(
         forwarded = _find_forwarded_scalars(analysis, routine, loop, computed)
         set_otherwise = _list_names_set_otherwise(loop)
 
+        # The forwarded scalars that a condition may stand for: those that no
+        # CALL statement may change after their assignment.
+        unchanged = {
+            name: assignment
+            for name, assignment in forwarded.items()
+            if name not in set_otherwise
+        }
+
         by_nest.append(set())
         accesses: dict[str, _Accesses] = {}
         for reference in walk(loop, Part_Ref):
@@ -331,7 +339,7 @@ def list_indirect_writes(
             for text, references, indexed in by_tuple:
                 read_only = text not in item["written"]
                 reach = _find_reach(
-                    analysis, routine, references, loop, forwarded
+                    analysis, routine, references, loop, unchanged
                 )
                 if reach is None:
                     refused.add(root)
@@ -367,7 +375,7 @@ def list_indirect_writes(
                 condition_scalars: set[str] = set()
                 for condition in reach.conditions:
                     before = _list_forwarded_before(
-                        analysis, routine, forwarded, condition
+                        analysis, routine, unchanged, condition
                     )
                     evaluated_condition = (
                         condition,
@@ -839,8 +847,8 @@ def _find_reach(
 
     they are ``i <= m`` in the loop over ``i`` and ``b(j) > 0`` in the one over
     ``j``. ``forwarded`` are the scalars that the nest sets once from values it
-    does not change (see ``_find_forwarded_scalars``): the check writes out
-    their values (see ``_write_condition``).
+    does not change (see ``_find_forwarded_scalars``), and changes no other
+    way: the check writes out their values (see ``_write_condition``).
 
     Each reference is a way to the tuple. A way whose conditions include all of
     another's reaches it in no other iteration, and one without conditions
