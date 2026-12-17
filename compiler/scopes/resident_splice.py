@@ -1077,6 +1077,8 @@ def write_entry_call_block(
     - where the entry writes through index values and the subscript tuples of
       such an array do not name every element at most once, across all its
       nests, which the block checks first, once per publication;
+    - where that check cannot have its mask, which has an element for each
+      element of the array;
     - where an entry that was compiled for some values of its scalars only
       (its ``conditions``) says that it was called with others;
     - where an array cannot be kept as it is bound here: an array is bound by
