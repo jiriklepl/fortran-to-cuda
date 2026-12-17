@@ -92,12 +92,13 @@ end program
 
 def test_nest_changing_its_loop_bound_keeps_native_values(tmp_path):
     # A check before the nest would see the cells of each point apart.
-    # The loop over the cells of a point runs as an entry of its own, at each
-    # point, after the host has changed its bound.
+    # The loop over the cells of a point stays on the host too: as an entry of
+    # its own, its check would run again at each point.
     device, native = build_and_run(
         tmp_path, CHANGES["the field of a loop bound"], BOUNDING, "m::step"
     )
     assert device.output == native.output
+    assert not list_launches(device.trace)
 
 
 # Points 2m - 1 and 2m add to cell m + 2.
