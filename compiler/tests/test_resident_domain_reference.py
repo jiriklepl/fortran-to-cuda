@@ -15,6 +15,7 @@ import pytest
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_absent_support import HEAT, PROCEDURES
 from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.test_scoped_runtime import Status
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
@@ -253,12 +254,15 @@ def test_shifting_bounds_keep_eight_slots_and_retire_registrations_of_others(
 ):
     printed = run(reference_domain, tmp_path, SHIFTING)
     assert int(printed[0]) == 8 * 64 * 64 * 64 * 4
-    answers = list(zip(printed[1::2], printed[2::2], strict=True))
+    answers = [
+        (Status(int(status)), kept)
+        for status, kept in zip(printed[1::2], printed[2::2], strict=True)
+    ]
 
-    # The runtime holds no registration of the 56 slots lent first (status
-    # STALE), and the domain does not keep them.
-    assert answers[:56] == [("2", "F")] * 56
-    assert answers[56:] == [("0", "T")] * 8
+    # The runtime holds no registration of the 56 slots lent first, and the
+    # domain does not keep them.
+    assert answers[:56] == [(Status.STALE, "F")] * 56
+    assert answers[56:] == [(Status.OK, "T")] * 8
 
 
 @pytest.mark.parametrize("value", ["eight", "0", "-3", ""])
