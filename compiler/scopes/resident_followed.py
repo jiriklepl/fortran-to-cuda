@@ -756,7 +756,16 @@ def build_host_procedure_records(
                 facts, routine, tuple(list_children(routine.execution))
             )
         except CompilationError:
-            uses = ArrayUses({}, {OPAQUE}, set(), set(), set(), set(), {})
+            uses = ArrayUses(
+                arrays={},
+                calls={OPAQUE},
+                elsewhere=set(),
+                written=set(),
+                released=set(),
+                sections=set(),
+                objects={},
+            )
+
         calls = uses.calls
 
         outside: dict[str, OutsideArray] = {}
@@ -773,7 +782,7 @@ def build_host_procedure_records(
             # A variable of a module is everyone's, and so is an array
             # component of one object of a module, or an element field of an
             # array of a module.
-            # Any other is the host procedure's.
+            # Any other is the host routine's.
             variable = root.split("%", 1)[0]
             host = (
                 None

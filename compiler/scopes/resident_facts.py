@@ -14,7 +14,12 @@ from typing import NamedTuple, TypedDict, cast
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import SourceEffects
-from compiler.frontend.syntax import kind_of, list_children
+from compiler.frontend.syntax import (
+    kind_of,
+    list_attributes,
+    list_children,
+    list_declared_names,
+)
 
 
 class BoundProcedures(TypedDict):
@@ -111,12 +116,12 @@ class ExportFacts:
         return _collect_bound_procedures(self.analysis)
 
     @cached_property
-    def procedure_pointers(self) -> set[str]:
+    def routine_pointers(self) -> set[str]:
         """
-        List the names of the procedure pointers of the sources
-        (``_collect_procedure_pointers``).
+        List the names of the pointers at routines of the sources
+        (``_collect_routine_pointers``).
         """
-        return _collect_procedure_pointers(self.analysis)
+        return _collect_routine_pointers(self.analysis)
 
     @cached_property
     def procedure_names(self) -> set[str]:
@@ -134,16 +139,14 @@ class ExportFacts:
         }
 
 
-def _collect_procedure_pointers(analysis: SourceEffects) -> set[str]:
+def _collect_routine_pointers(analysis: SourceEffects) -> set[str]:
     """
-    Collect the names of the procedure pointers that the sources declare.
+    Collect the names of the pointers at routines that the sources declare.
 
     ``procedure(step), pointer :: advance => null()`` declares ``advance``.
     """
     return {
-        str(
-            entity.items[0] if kind_of(entity) == "Proc_Decl" else entity
-        ).lower()
+        name
         for scope in (
             *analysis.modules.values(),
             *(routine.scope for routine in analysis.routines.values()),
@@ -151,11 +154,8 @@ def _collect_procedure_pointers(analysis: SourceEffects) -> set[str]:
         for declaration in walk(scope.node)
         if kind_of(declaration) == "Procedure_Declaration_Stmt"
         and "pointer"
-        in {
-            str(attribute).lower()
-            for attribute in list_children(declaration.items[1])
-        }
-        for entity in list_children(declaration.items[2])
+        in {attribute.lower() for attribute in list_attributes(declaration)}
+        for name in list_declared_names(declaration)
     }
 
 

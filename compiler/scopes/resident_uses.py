@@ -44,6 +44,8 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     read_assignment_target,
+    read_designator,
+    read_reference_name,
 )
 from compiler.ir import CompilationError
 from compiler.scopes.associate_names import (
@@ -715,7 +717,8 @@ class _ArrayUses:
 
     def note_calls_in(self, node: Base) -> None:
         """
-        Note what the CALL statements and function references of ``node`` reach.
+        Note what the CALL statements, function references and defined
+        assignments of ``node`` reach.
         """
         analysis, scope = self.analysis, self.routine.scope
         for call in walk(node, Call_Stmt):
@@ -747,12 +750,13 @@ class _ArrayUses:
                 self.note_written_arguments(candidates[0], reference.items[1])
             elif (
                 not candidates
-                and str(reference.items[0]).lower()
-                in self.facts.procedure_pointers
-                and analysis._find_binding(scope, reference.items[0]) is None
+                and read_reference_name(reference)
+                in self.facts.routine_pointers
+                and analysis._find_binding(scope, read_designator(reference))
+                is None
             ):
-                # A function that a procedure pointer points at, which cannot
-                # be told.
+                # A function that a pointer at a routine points at, which
+                # cannot be told.
                 self.calls.update((UNRESOLVED, OPAQUE))
 
         for statement in walk(node, Assignment_Stmt):
@@ -928,15 +932,15 @@ class _ArrayUses:
     def build_uses(self) -> ArrayUses:
         named = set(self.arrays)
         return ArrayUses(
-            self.arrays,
-            self.calls,
-            self.elsewhere,
-            self.written & named,
-            self.released & named,
-            self.sections & named,
-            {
-                root: owner
-                for root, owner in self.objects.items()
+            arrays=self.arrays,
+            calls=self.calls,
+            elsewhere=self.elsewhere,
+            written=self.written & named,
+            released=self.released & named,
+            sections=self.sections & named,
+            objects={
+                root: name
+                for root, name in self.objects.items()
                 if root in named
             },
         )
