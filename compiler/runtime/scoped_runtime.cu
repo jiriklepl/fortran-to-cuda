@@ -795,21 +795,26 @@ AccessPreparation prepare_access(Buffer &b, const fort_scope_access *access, boo
                                  AccessContract contract=AccessContract::Defined) {
     return prepare_effects(b,effects(b,access),device,contract);
 }
-void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepared,
-                               bool device, void **devices) {
-    const size_t count=prepared.size();
+// Run queue, which queues downloads into memory that the caller lends.
+// Where it fails, the downloads it queued finish before the failure is reported, so that no later host access
+// overtakes them: no completion follows them.
+// A wait that fails reports an execution failure instead, and the context then replays nothing.
+template<class Queue> void settle_downloads_on_failure(Context &c, Queue &&queue) {
     const auto downloads=c.stats.downloads;
-    try {
-        for (auto &item : prepared)
-            for (const auto &parts : item.copies) copy_region(c, *item.resource, parts, device);
-        seal_uploads(c);
-    } catch (...) {
-        // The downloads queued so far write into memory that the caller lends, and no completion follows them.
-        // They finish before the failure is reported, so that no later host access overtakes them.
-        // A wait that fails reports an execution failure instead, and the context then replays nothing.
+    try { queue(); }
+    catch (...) {
         if (c.stats.downloads!=downloads) wait(c);
         throw;
     }
+}
+void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepared,
+                               bool device, void **devices) {
+    const size_t count=prepared.size();
+    settle_downloads_on_failure(c, [&]() {
+        for (auto &item : prepared)
+            for (const auto &parts : item.copies) copy_region(c, *item.resource, parts, device);
+        seal_uploads(c);
+    });
     if (!device && count) {
         const bool downloads = std::any_of(prepared.begin(),prepared.end(),[](const auto &item) {
             return !item.copies.empty();
@@ -2042,18 +2047,12 @@ extern "C" int fort_scope_close(fort_scope_t h) {
         // Close has no intervening host consumer. Queue every publication and
         // retirement on the same stream before its one completion wait. Keep
         // immediate publication for the synchronous allocator/reference path.
-        const auto downloads = c.stats.download_bytes;
-        try {
+        settle_downloads_on_failure(c, [&]() {
             for (auto &entry : c.buffers) {
                 if (ordered_release) queue_publication(c, *entry.second);
                 else publish(c, *entry.second);
             }
-        } catch (...) {
-            if (ordered_release && c.stats.download_bytes != downloads) {
-                try { wait(c); } catch (...) {}
-            }
-            throw;
-        }
+        });
         for (auto &entry : c.buffers) release(c, *entry.second);
         wait(c);
 #ifndef FORT_SCOPE_CPU_TEST
