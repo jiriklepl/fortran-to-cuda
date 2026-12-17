@@ -1,0 +1,219 @@
+"""
+The pre-push hook `scripts/pre-push`, run on pushes from a temporary repository.
+
+The repository's `.venv/bin/python` stands in for the tests: it records where
+and how the hook ran them, and the code it found there.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import NamedTuple
+
+import pytest
+
+HOOK = Path(__file__).resolve().parents[1] / "pre-push"
+
+# The object of a ref that the remote does not have, in git's push lines.
+ABSENT = "0" * 40
+
+# Records one run of the tests as a line of JSON, then exits with `status`.
+STAND_IN = """\
+#!{python}
+import json
+import os
+import sys
+from pathlib import Path
+
+record = {{
+    "folder": os.getcwd(),
+    "arguments": sys.argv[1:],
+    "code": Path("compiler/code.py").read_text(),
+}}
+with open({log!r}, "a") as log:
+    log.write(json.dumps(record) + "\\n")
+sys.exit({status})
+"""
+
+
+class Run(NamedTuple):
+    """One run of the tests, as the stand-in recorded it."""
+
+    # The folder the tests ran in.
+    folder: str
+
+    # The arguments of `python`, such as `["-m", "pytest", "-n", "4"]`.
+    arguments: list[str]
+
+    # The text of `compiler/code.py` in `folder`.
+    code: str
+
+
+class Repository:
+    """A repository whose `.venv/bin/python` stands in for the tests."""
+
+    def __init__(self, folder: Path, log: Path):
+        self.folder = folder
+        self.log = log
+
+    def run_git(self, *arguments: str) -> str:
+        """Run git in the repository and return what it printed."""
+        return subprocess.run(
+            ["git", "-C", str(self.folder), *arguments],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=read_environment(),
+        ).stdout.strip()
+
+    def commit(self, path: str, text: str) -> str:
+        """Write `text` to the file `path`, commit it and return the commit."""
+        file = self.folder / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        self.run_git("add", path)
+        self.run_git("commit", "-q", "-m", f"Change {path}")
+        return self.run_git("rev-parse", "HEAD")
+
+    def write_stand_in(self, status: int) -> None:
+        """Make the tests that the stand-in runs exit with `status`."""
+        python = self.folder / ".venv/bin/python"
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.write_text(
+            STAND_IN.format(
+                python=sys.executable, log=str(self.log), status=status
+            )
+        )
+        python.chmod(0o755)
+
+    def push(
+        self, *lines: str, remote: str | None = "origin"
+    ) -> subprocess.CompletedProcess[str]:
+        """
+        Run the hook as git does for a push of `lines` to `remote`.
+
+        A line names a ref and its commit here and on the remote:
+        `refs/heads/topic 1a2b... refs/heads/topic 0000...`.
+        Without `remote`, the hook runs as GitHub's workflow runs it.
+        """
+        arguments = [str(HOOK)]
+        if remote is not None:
+            arguments += [remote, f"https://example.invalid/{remote}.git"]
+
+        return subprocess.run(
+            arguments,
+            cwd=self.folder,
+            input="".join(f"{line}\n" for line in lines),
+            capture_output=True,
+            text=True,
+            check=False,
+            env=read_environment(),
+            timeout=60,
+        )
+
+    def read_runs(self) -> list[Run]:
+        """Read the runs of the tests that the stand-in recorded."""
+        if not self.log.exists():
+            return []
+
+        return [
+            Run(**json.loads(line))
+            for line in self.log.read_text().splitlines()
+        ]
+
+
+def read_environment() -> dict[str, str]:
+    """
+    Read this process's environment without git's variables.
+
+    The suite itself may run inside a hook, where GIT_DIR names another
+    repository.
+    """
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("GIT_")
+    }
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Repository:
+    """A repository on `main`, whose tests pass."""
+    folder = tmp_path / "repository"
+    subprocess.run(
+        ["git", "init", "-q", "-b", "main", str(folder)],
+        check=True,
+        env=read_environment(),
+    )
+
+    repository = Repository(folder, tmp_path / "runs.jsonl")
+    repository.run_git("config", "user.name", "Test")
+    repository.run_git("config", "user.email", "test@example.com")
+    repository.run_git("config", "commit.gpgsign", "false")
+    repository.run_git("config", "tag.gpgsign", "false")
+    repository.write_stand_in(status=0)
+    repository.commit("compiler/code.py", "first")
+    return repository
+
+
+def test_tests_pushed_commit_not_working_folder(repository):
+    repository.run_git("switch", "-q", "-c", "topic")
+    pushed = repository.commit("compiler/code.py", "pushed")
+    repository.run_git("switch", "-q", "main")
+    (repository.folder / "compiler/code.py").write_text("uncommitted")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    (run,) = repository.read_runs()
+    assert run.code == "pushed"
+
+
+def test_removes_export_after_tests(repository):
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    repository.push(f"refs/heads/main {pushed} refs/heads/main {ABSENT}")
+
+    (run,) = repository.read_runs()
+    assert not Path(run.folder).exists()
+
+
+def test_failing_tests_stop_push(repository):
+    repository.write_stand_in(status=1)
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+    )
+
+    assert result.returncode != 0
+    assert f"pre-push: the tests of {pushed} failed" in result.stderr
+    (run,) = repository.read_runs()
+    assert not Path(run.folder).exists()
+
+
+def test_tests_commit_of_two_refs_once(repository):
+    pushed = repository.run_git("rev-parse", "HEAD")
+    repository.run_git("tag", "-a", "-m", "Release", "release")
+    tag = repository.run_git("rev-parse", "release")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}",
+        f"refs/tags/release {tag} refs/tags/release {ABSENT}",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(repository.read_runs()) == 1
+
+
+def test_deleting_branch_runs_no_tests(repository):
+    deleted = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(f"(delete) {ABSENT} refs/heads/topic {deleted}")
+
+    assert result.returncode == 0, result.stderr
+    assert repository.read_runs() == []

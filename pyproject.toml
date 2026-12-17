@@ -25,7 +25,8 @@ dev = [
 minversion = "8.3"
 testpaths = [
     "compiler/tests",
-    "containers/tests"
+    "containers/tests",
+    "scripts/tests"
 ]
 # Python looks for imported modules here
 pythonpath = ["."]

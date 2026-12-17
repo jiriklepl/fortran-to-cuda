@@ -1,8 +1,8 @@
 #!/bin/sh
 # Stops a push when a test fails.
 #
-# The tests run on the files in the working folder, not on the pushed commits.
-# The hook warns when the two may differ.
+# The tests run on an export of each pushed commit, not on the working folder.
+# The folder stays free to edit during the run, and uncommitted changes do not count.
 
 root=$(git rev-parse --show-toplevel) || exit 1
 python="$root/.venv/bin/python"
@@ -14,8 +14,7 @@ cd "$root" || exit 1
 # and with GIT_DIR set their `git commit` would go to this repository instead.
 unset $(git rev-parse --local-env-vars)
 
-head=$(git rev-parse --verify --quiet HEAD)
-sends_commits=false
+commits=
 
 # Git writes one line per pushed ref to standard input.
 while read -r local_ref local_object _remote_ref _remote_object; do
@@ -23,16 +22,18 @@ while read -r local_ref local_object _remote_ref _remote_object; do
     if [ "$local_ref" = "(delete)" ]; then
         continue
     fi
-    sends_commits=true
 
     # An annotated tag is an object of its own; `^{commit}` follows it.
     commit=$(git rev-parse --verify --quiet "$local_object^{commit}")
-    if [ "$commit" != "$head" ]; then
-        echo "pre-push: warning: you are pushing $local_ref, but the tests run on the checked-out commit." >&2
-    fi
+
+    # A commit that two refs push is tested once.
+    case " $commits " in
+    *" $commit "*) ;;
+    *) commits="$commits $commit" ;;
+    esac
 done
 
-if [ "$sends_commits" = false ]; then
+if [ -z "$commits" ]; then
     exit 0
 fi
 
@@ -41,12 +42,21 @@ if [ ! -x "$python" ]; then
     exit 1
 fi
 
-if [ -n "$(git status --porcelain)" ]; then
-    echo "pre-push: warning: the tests include your uncommitted changes, which are not pushed." >&2
-fi
+exports=$(mktemp -d) || exit 1
+trap 'rm -rf "$exports"' EXIT
 
-# `-rfE` lists failures and errors only, not the many skipped CUDA tests.
-if ! "$python" -m pytest -n auto -q -rfE; then
-    echo "pre-push: the tests failed, nothing was pushed." >&2
-    exit 1
-fi
+# A signal, such as Ctrl-C, ends the hook through the EXIT trap, which removes the exports.
+trap 'exit 1' HUP INT TERM
+
+for commit in $commits; do
+    mkdir "$exports/$commit"
+    git archive "$commit" | tar -x -C "$exports/$commit"
+
+    echo "pre-push: testing $commit." >&2
+
+    # `-rfE` lists failures and errors only, not the many skipped CUDA tests.
+    if ! (cd "$exports/$commit" && "$python" -m pytest -n auto -q -rfE); then
+        echo "pre-push: the tests of $commit failed, nothing was pushed." >&2
+        exit 1
+    fi
+done
