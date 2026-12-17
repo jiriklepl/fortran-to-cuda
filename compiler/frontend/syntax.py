@@ -107,9 +107,16 @@ def take_fortran_tree(text: str) -> Program:
     return tree if tree is not None else _parse_source(text)
 
 
-def _parse_source(text: str) -> Program:
-    """Parse the free-form Fortran text of a source, comments kept."""
-    return run_parser(lambda: FortranStringReader(text, ignore_comments=False))
+def _parse_source(text: str, cut_from_module: bool = False) -> Program:
+    """
+    Parse free-form Fortran text, comments kept.
+
+    ``cut_from_module`` is ``run_parser``'s.
+    """
+    return run_parser(
+        lambda: FortranStringReader(text, ignore_comments=False),
+        cut_from_module,
+    )
 
 
 def parse_fortran_once(text: str) -> Program:
@@ -120,10 +127,7 @@ def parse_fortran_once(text: str) -> Program:
     made-up unit around an expression, whose tree nothing asks for again. A
     routine at the top level of the text may be cut from its module.
     """
-    return run_parser(
-        lambda: FortranStringReader(text, ignore_comments=False),
-        cut_from_module=True,
-    )
+    return _parse_source(text, cut_from_module=True)
 
 
 def run_parser(
@@ -176,7 +180,10 @@ class _Declarations:
 
 
 class _Block(Enum):
-    """A block of statements that the text scan follows, but no routine."""
+    """
+    A block of statements, other than a routine, that ``_read_declarations``
+    follows.
+    """
 
     # An interface block, whose bodies declare routines of the scope around.
     INTERFACE = auto()
@@ -204,7 +211,7 @@ _HEADER = re.compile(
 _END = re.compile(
     r"end\s*(?:(?:module|submodule|program|function|subroutine|procedure"
     r"|block\s*data|block|type)(?:\s+\w+)?"
-    r"|interface(?:\s+\w+|\s*(?:operator|assignment)\s*\(.*\))?)?"
+    r"|interface(?:\s+\w+|\s*(?:operator|assignment|read|write)\s*\(.*\))?)?"
 )
 
 # The statements that open a unit with a scope, and give its name.
@@ -214,12 +221,17 @@ _UNITS = [
     re.compile(r"program\s+(\w+)"),
 ]
 
-# An INTERFACE statement, which gives the name of a generic interface.
-_INTERFACE = re.compile(r"(?:abstract\s+)?interface(?:\s+(\w+))?.*")
+# An INTERFACE statement, which gives the name of a generic interface:
+# ``scale`` of ``interface scale``, none of ``interface operator(+)``.
+_INTERFACE = re.compile(
+    r"(?:abstract\s+)?interface"
+    r"(?:\s+(\w+)|\s*(?:operator|assignment|read|write)\s*\(.*\))?"
+)
 
 # The statements that open a hiding block: a derived-type definition, a
-# BLOCK construct and BLOCK DATA. ``type(point) :: p`` declares a variable,
-# and ``type is (real)`` opens a branch of a SELECT TYPE construct.
+# BLOCK construct and BLOCK DATA.
+# ``type(point) :: p`` declares a variable, and ``type is (real)`` opens a
+# branch of a SELECT TYPE construct.
 _HIDING = re.compile(
     r"type(?:\s*,[^:]*::|\s*::|\s+(?!is\b))\s*\w+(?:\s*\(.*\))?"
     r"|block|block\s*data(?:\s+\w+)?"
@@ -236,7 +248,8 @@ _MODULE_PROCEDURE = re.compile(r"module\s+procedure\b.*")
 _ROUTINE_DECLARATIONS = [
     re.compile(r"external\b\s*(?:::)?\s*(\w.*)"),
     re.compile(
-        r"procedure\s*\((?:[^()]|\([^()]*\))*\)\s*(?:,[^:]*)?(?:::)?\s*(\w.*)"
+        r"procedure\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
+        r"\s*(?:,[^:]*)?(?:::)?\s*(\w.*)"
     ),
 ]
 
@@ -287,7 +300,7 @@ def _read_declarations(
             if header:
                 declarations[scope_names].routines.add(header[1])
             else:
-                _read_declaration(statement, declarations[scope_names])
+                _add_declarations(statement, declarations[scope_names])
 
         if opened is not None:
             open_blocks.append(opened)
@@ -306,9 +319,10 @@ def _read_opened(
         if opened := unit.fullmatch(statement):
             return opened[1]
 
-    in_interface = bool(open_blocks) and open_blocks[-1] is _Block.INTERFACE
     if _INTERFACE.fullmatch(statement):
         return _Block.INTERFACE
+
+    in_interface = bool(open_blocks) and open_blocks[-1] is _Block.INTERFACE
     if _HIDING.fullmatch(statement) or (
         _MODULE_PROCEDURE.fullmatch(statement) and not in_interface
     ):
@@ -316,7 +330,7 @@ def _read_opened(
     return None
 
 
-def _read_declaration(statement: str, declarations: _Declarations) -> None:
+def _add_declarations(statement: str, declarations: _Declarations) -> None:
     """
     Add what a statement other than a routine's header declares to the
     declarations of its scope: the routines of an EXTERNAL statement or a
@@ -360,7 +374,7 @@ def _declare_in_scopes(
         extends = bool(declared.generics & _INTRINSIC_FUNCTIONS)
         top_routine = scope.parent is None and kind_of(node) in _ROUTINE_HEADERS
         if extends or (cut_from_module and top_routine):
-            _read_wrong_counts_as_routines(scope)
+            _use_unknown_module(scope)
 
     SYMBOL_TABLES.enter_scope = enter_declaring
     try:
@@ -379,15 +393,14 @@ def _read_scope_names(scope: SymbolTable) -> _ScopeNames:
     return tuple(reversed(names))
 
 
-def _read_wrong_counts_as_routines(scope: SymbolTable) -> None:
+def _use_unknown_module(scope: SymbolTable) -> None:
     """
-    Read a reference in a scope that the intrinsic function of its name cannot
-    take as a reference to a routine: ``scale(x)``, as SCALE takes two
-    arguments.
+    Let a scope use all of the module ``_ELSEWHERE``, which fparser does not
+    know.
 
-    fparser reads it so where the scope uses all of a module, whose routines
-    it cannot see, as of ``_ELSEWHERE``, and in a submodule, whose host it
-    cannot see.
+    fparser then reads a reference in the scope that the intrinsic function
+    of its name cannot take as one to a routine of the module, as it does in
+    a submodule, whose host it cannot see.
     """
     scope.add_use_symbols(_ELSEWHERE)
 
@@ -407,7 +420,7 @@ def parse_alone[Node: Base](
     # The syntax classes exist once a parser has been created.
     load_parser()
     with _set_symbol_tables_aside():
-        _read_wrong_counts_as_routines(SYMBOL_TABLES.add(_PIECE))
+        _use_unknown_module(SYMBOL_TABLES.add(_PIECE))
         SYMBOL_TABLES.enter_scope(_PIECE)
 
         return syntax(source)

@@ -318,6 +318,43 @@ def test_function_of_any_header_is_no_intrinsic(
         ),
         pytest.param(
             dedent("""\
+                module counts
+                contains
+                subroutine count_interfaces(n)
+                integer, intent(out) :: n
+                integer :: interface_count
+                interface_count = 1
+                n = interface_count
+                end subroutine
+                end module
+                """),
+            id="variable_named_like_interface",
+        ),
+        pytest.param(
+            dedent("""\
+                module printing
+                type point
+                integer :: k
+                end type
+                interface write(formatted)
+                module procedure write_point
+                end interface write(formatted)
+                contains
+                subroutine write_point(p, unit, iotype, vlist, iostat, iomsg)
+                class(point), intent(in) :: p
+                integer, intent(in) :: unit
+                character(*), intent(in) :: iotype
+                integer, intent(in) :: vlist(:)
+                integer, intent(out) :: iostat
+                character(*), intent(inout) :: iomsg
+                iostat = 0
+                end subroutine
+                end module
+                """),
+            id="interface_of_input_output",
+        ),
+        pytest.param(
+            dedent("""\
                 module points
                 type point
                 integer :: k
@@ -385,7 +422,7 @@ def test_routine_of_whole_source_reads_intrinsic():
 
 
 @pytest.mark.parametrize(
-    ("syntax", "piece"),
+    ("node_class", "piece"),
     [
         pytest.param(Expr, "scale(min(x, 1d0))", id="expression"),
         pytest.param(
@@ -402,9 +439,9 @@ def test_routine_of_whole_source_reads_intrinsic():
     ],
 )
 def test_piece_alone_reads_module_function(
-    syntax: type[Base], piece: str | FortranStringReader
+    node_class: type[Base], piece: str | FortranStringReader
 ):
-    assert _list_intrinsics(parse_alone(syntax, piece)) == ["min"]
+    assert _list_intrinsics(parse_alone(node_class, piece)) == ["min"]
 
 
 def test_function_inside_routine_hides_intrinsic_there_only():
@@ -446,6 +483,10 @@ def test_function_inside_routine_hides_intrinsic_there_only():
         pytest.param(
             "procedure(unary), pointer :: scale => null()",
             id="procedure_pointer",
+        ),
+        pytest.param(
+            "procedure(type(vector(3))), pointer :: scale",
+            id="procedure_pointer_of_type",
         ),
     ],
 )
