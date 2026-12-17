@@ -7,6 +7,7 @@ and how the hook ran them, and the code it found there.
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +20,11 @@ HOOK = Path(__file__).resolve().parents[1] / "pre-push"
 # The object of a ref that the remote does not have, in git's push lines.
 ABSENT = "0" * 40
 
+# The hook's line on the test workers that the available memory holds.
+WORKERS = re.compile(
+    r"pre-push: (\d+) MB available hold (\d+) test workers of (\d+) MB\."
+)
+
 # Records one run of the tests as a line of JSON, then exits with `status`.
 STAND_IN = """\
 #!{python}
@@ -30,6 +36,7 @@ from pathlib import Path
 record = {{
     "folder": os.getcwd(),
     "arguments": sys.argv[1:],
+    "auto_workers": os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"),
     "code": Path("compiler/code.py").read_text(),
 }}
 with open({log!r}, "a") as log:
@@ -44,8 +51,11 @@ class Run(NamedTuple):
     # The folder the tests ran in.
     folder: str
 
-    # The arguments of `python`, such as `["-m", "pytest", "-n", "4"]`.
+    # The arguments of `python`, such as `["-m", "pytest", "-n", "auto"]`.
     arguments: list[str]
+
+    # PYTEST_XDIST_AUTO_NUM_WORKERS, or None when it was not set.
+    auto_workers: str | None
 
     # The text of `compiler/code.py` in `folder`.
     code: str
@@ -89,7 +99,10 @@ class Repository:
         python.chmod(0o755)
 
     def push(
-        self, *lines: str, remote: str | None = "origin"
+        self,
+        *lines: str,
+        remote: str | None = "origin",
+        auto_workers: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """
         Run the hook as git does for a push of `lines` to `remote`.
@@ -97,10 +110,15 @@ class Repository:
         A line names a ref and its commit here and on the remote:
         `refs/heads/topic 1a2b... refs/heads/topic 0000...`.
         Without `remote`, the hook runs as GitHub's workflow runs it.
+        `auto_workers` sets PYTEST_XDIST_AUTO_NUM_WORKERS.
         """
         arguments = [str(HOOK)]
         if remote is not None:
             arguments += [remote, f"https://example.invalid/{remote}.git"]
+
+        environment = read_environment()
+        if auto_workers is not None:
+            environment["PYTEST_XDIST_AUTO_NUM_WORKERS"] = auto_workers
 
         return subprocess.run(
             arguments,
@@ -109,7 +127,7 @@ class Repository:
             capture_output=True,
             text=True,
             check=False,
-            env=read_environment(),
+            env=environment,
             timeout=60,
         )
 
@@ -126,15 +144,16 @@ class Repository:
 
 def read_environment() -> dict[str, str]:
     """
-    Read this process's environment without git's variables.
+    Read this process's environment without the variables the hook reads.
 
-    The suite itself may run inside a hook, where GIT_DIR names another
-    repository.
+    The suite itself may run inside the hook, where GIT_DIR names another
+    repository and PYTEST_XDIST_AUTO_NUM_WORKERS may be set.
     """
     return {
         name: value
         for name, value in os.environ.items()
         if not name.startswith("GIT_")
+        and name != "PYTEST_XDIST_AUTO_NUM_WORKERS"
     }
 
 
@@ -305,3 +324,42 @@ def test_tests_new_branch_when_remote_main_is_unknown(repository):
 
     assert result.returncode == 0, result.stderr
     assert len(repository.read_runs()) == 1
+
+
+def test_available_memory_limits_workers(repository):
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    match = WORKERS.search(result.stderr)
+    assert match, result.stderr
+    available, workers, each = map(int, match.groups())
+
+    # As many workers as fit, and one when none does.
+    assert workers == 1 or workers * each <= available
+    assert (workers + 1) * each > available
+
+    # pytest-xdist starts one per CPU, but no more than the hook allows.
+    (run,) = repository.read_runs()
+    assert run.arguments[:4] == ["-m", "pytest", "-n", "auto"]
+    assert f"--maxprocesses={workers}" in run.arguments
+
+
+def test_auto_workers_variable_sets_workers(repository):
+    pushed = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}", auto_workers="3"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert not WORKERS.search(result.stderr)
+    (run,) = repository.read_runs()
+    assert run.auto_workers == "3"
+    assert run.arguments[:4] == ["-m", "pytest", "-n", "auto"]
+    assert not any(
+        argument.startswith("--maxprocesses") for argument in run.arguments
+    )

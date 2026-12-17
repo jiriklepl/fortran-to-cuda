@@ -22,6 +22,10 @@ unset $(git rev-parse --local-env-vars)
 # The paths that the tests check.
 tested_paths="compiler benchmarks pyproject.toml scripts"
 
+# The memory in MB that one test worker may take.
+# The most a worker took, with the compilers and programs it ran, was 1.3 GB on 2026-12-17.
+worker_memory=1500
+
 commits=
 
 # Git writes one line per pushed ref to standard input.
@@ -67,7 +71,20 @@ if [ ! -x "$python" ]; then
     exit 1
 fi
 
-exports=$(mktemp -d) || exit 1
+# `-n auto` starts one test worker per CPU, or as many as PYTEST_XDIST_AUTO_NUM_WORKERS says.
+# Without that variable, the hook starts no more than the available memory holds, and at least one.
+limit=
+if [ -z "$PYTEST_XDIST_AUTO_NUM_WORKERS" ]; then
+    available=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
+    workers=$((available / worker_memory))
+    if [ "$workers" -lt 1 ]; then
+        workers=1
+    fi
+    limit="--maxprocesses=$workers"
+    echo "pre-push: $available MB available hold $workers test workers of $worker_memory MB." >&2
+fi
+
+exports=$(mktemp -d -t pre-push.XXXXXX) || exit 1
 trap 'rm -rf "$exports"' EXIT
 
 # A signal, such as Ctrl-C, ends the hook through the EXIT trap, which removes the exports.
@@ -80,7 +97,7 @@ for commit in $commits; do
     echo "pre-push: testing $commit." >&2
 
     # `-rfE` lists failures and errors only, not the many skipped CUDA tests.
-    if ! (cd "$exports/$commit" && "$python" -m pytest -n auto -q -rfE); then
+    if ! (cd "$exports/$commit" && "$python" -m pytest -n auto $limit -q -rfE); then
         echo "pre-push: the tests of $commit failed, nothing was pushed." >&2
         exit 1
     fi
