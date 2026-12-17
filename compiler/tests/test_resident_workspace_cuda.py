@@ -142,8 +142,10 @@ end program
 """
 
 
-@pytest.mark.cuda
-def test_domain_owned_workspace(tmp_path):
+@pytest.fixture(scope="module")
+def workspace_program(tmp_path_factory) -> Path:
+    """Build the program of the domain's lent storage; return it."""
+    tmp_path = tmp_path_factory.mktemp("workspace")
     nvcc = shutil.which("nvcc")
     host = shutil.which("g++-14") or shutil.which("g++")
     fc = shutil.which("gfortran-15") or shutil.which("gfortran")
@@ -198,6 +200,12 @@ def test_domain_owned_workspace(tmp_path):
         objects.append(str(obj))
     binary = tmp_path / "run"
     run([nvcc, "-ccbin", host, *objects, "-lgfortran", "-o", str(binary)])
+    return binary
+
+
+@pytest.mark.cuda
+def test_domain_owned_workspace(workspace_program):
+    binary = workspace_program
     env = {**os.environ, "FORT_RUNTIME_TRACE": "1"}
     result = subprocess.run(
         [str(binary)], env=env, text=True, capture_output=True, timeout=30
