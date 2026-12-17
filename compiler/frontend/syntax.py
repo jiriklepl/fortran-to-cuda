@@ -297,8 +297,8 @@ def list_declared_names(statement: Base) -> list[str]:
     List the lower-case names that a declaration declares.
 
     ``["hook"]`` for ``procedure(shape), pointer :: hook => null()``.
-    Reads a PROCEDURE, EXTERNAL or INTRINSIC statement, or a derived type's
-    TYPE statement.
+    Reads a type declaration, a PROCEDURE, EXTERNAL or INTRINSIC statement, or
+    a derived type's TYPE statement.
     """
     kind = kind_of(statement)
     if kind == "Derived_Type_Stmt":
@@ -311,6 +311,96 @@ def list_declared_names(statement: Base) -> list[str]:
         str(item if kind_of(item) == "Name" else item.items[0]).lower()
         for item in statement.items[2].items
     ]
+
+
+def list_constant_names(statement: Base) -> list[str]:
+    """
+    List the lower-case names of the constants that a PARAMETER statement
+    defines: ``["m"]`` for ``parameter (m = n + 1)``.
+    """
+    _keyword, definitions = statement.items
+    return [
+        str(require_part(definition, "Name")).lower()
+        for definition in list_children(definitions)
+    ]
+
+
+def list_entity_names(statement: Base) -> list[str]:
+    """
+    List the lower-case names that the list of an attribute statement holds
+    as names alone, such as SAVE, BIND, VOLATILE or INTENT.
+
+    ``["a"]`` for ``save :: a, /work/``: the name of a COMMON block names no
+    variable.
+    """
+    return [
+        str(item).lower()
+        for item in list_children(statement.items[-1])
+        if kind_of(item) == "Name"
+    ]
+
+
+def list_equivalence_objects(statement: Base) -> list[Base]:
+    """
+    List the objects that an EQUIVALENCE statement makes share storage:
+    ``[u, t(1), v]`` for ``equivalence (u, t(1)), (v, u)``, in order.
+    """
+    _keyword, sets = statement.items
+    return [
+        item
+        for equivalence in list_children(sets)
+        for item in (
+            equivalence.items[0],
+            *list_children(equivalence.items[1]),
+        )
+    ]
+
+
+class NamelistGroup(NamedTuple):
+    """A group of a NAMELIST statement and the nodes of its objects."""
+
+    name: str
+    objects: list[Base]
+
+
+def list_namelist_groups(statement: Base) -> list[NamelistGroup]:
+    """
+    List the groups of a NAMELIST statement: ``settings`` with ``k`` and
+    ``x`` for ``namelist /settings/ k, x``.
+    """
+    return [
+        NamelistGroup(str(group).lower(), list(list_children(objects)))
+        for group, objects in statement.items
+    ]
+
+
+def list_entry_names(statement: Base) -> list[str]:
+    """
+    List the lower-case names that an ENTRY statement gives: its own, those of
+    its dummy arguments and that of its RESULT clause.
+
+    ``["e", "b", "z"]`` for ``entry e(b) result(z)``.
+    """
+    name, dummies, suffix = statement.items
+    result = (
+        [str(require_part(suffix, "Name")).lower()]
+        if kind_of(suffix) == "Suffix"
+        else []
+    )
+    return [
+        str(name).lower(),
+        *(str(item).lower() for item in list_children(dummies)),
+        *result,
+    ]
+
+
+def list_dummy_argument_names(statement: Base) -> list[str]:
+    """
+    List the lower-case names of the **Dummy arguments** that a
+    ``Subroutine_Stmt`` or ``Function_Stmt`` gives: ``["arr", "val"]`` for
+    ``subroutine scale(Arr, val)``.
+    """
+    return [str(item).lower() for item in list_children(statement.items[2])]
 
 
 def read_generic_name(block: Base) -> str | None:
