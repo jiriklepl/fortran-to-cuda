@@ -1,7 +1,7 @@
 """
-A nest that planning tries to distribute gives ISL a model it can read, whatever
-its loop bounds and subscripts: a nest that cannot run in parallel is rejected,
-and the other selected routines still become entries.
+A nest that planning tries to distribute gives ISL a model it can read, also
+where a loop bound or a subscript is not affine: a nest that cannot run in
+parallel is rejected, and the other selected routines still become entries.
 """
 
 import json
