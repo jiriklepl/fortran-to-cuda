@@ -63,6 +63,18 @@ def run(
     Compile a program with the domain, run it with these variables in its
     environment, and return what it prints.
     """
+    result = run_to_end(reference_domain, directory, program, **environment)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.split()
+
+
+def run_to_end(
+    reference_domain, directory: Path, program: str, **environment: str
+) -> subprocess.CompletedProcess[str]:
+    """
+    Compile a program with the domain and run it with these variables in its
+    environment, however it ends.
+    """
     fortran, built = reference_domain
     source = directory / "program.f90"
     source.write_text(program)
@@ -90,15 +102,13 @@ def run(
         capture_output=True,
         timeout=300,
     )
-    result = subprocess.run(
+    return subprocess.run(
         [str(executable)],
         capture_output=True,
         text=True,
         timeout=300,
         env={**os.environ, **environment},
     )
-    assert result.returncode == 0, result.stderr
-    return result.stdout.split()
 
 
 # A REAL32 array of a shape that it takes from a pointer over one element.
@@ -267,3 +277,29 @@ def test_storage_lent_past_default_integer_count_is_returned(
 
     # The slot takes the storage back, and the domain closes with none lent.
     assert printed == [str(2**33), "F"]
+
+
+# Storage lent for 2**63 REAL32 elements, whose bytes wrap to none in 64 bits.
+OVERFLOW = """\
+program overflow
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  type(resident_domain) :: owner
+  real(c_float), pointer, contiguous :: values(:,:,:)
+  call owner%begin_epoch(0_c_int, 1048576_c_size_t)
+  call owner%work(77_c_int64_t, [1, 1, 1], [2097152, 2097152, 2097152], values)
+  print '(i0)', owner%lent_bytes()
+  call owner%work_done(values)
+  call owner%close()
+end program
+"""
+
+
+def test_storage_past_byte_count_is_refused(reference_domain, tmp_path):
+    # The domain stops with a message instead of lending less.
+    result = run_to_end(reference_domain, tmp_path, OVERFLOW)
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "workspace size overflows" in result.stderr
