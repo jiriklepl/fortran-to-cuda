@@ -124,7 +124,7 @@ def test_a_nest_that_chooses_the_element_reads_gathered_copies_of_its_list(
         "u(fort_gath1_1_xi(fort_gath1_start1(i) + (j)))\n"
     ) in text
     assert text.index("call fort_gath1_count(fort_gath1_n1)") < text.index(
-        "allocate(fort_gath1_1_coef(max(fort_gath1_n1, 1)))"
+        "allocate(fort_gath1_1_coef(max(fort_gath1_n1, 1_c_size_t)))"
     )
     assert text.index("call fort_gath1()") < text.index(
         "do i = 1, size(points)"
@@ -641,6 +641,25 @@ def test_a_table_of_assumed_size_is_left_alone():
             """),
     ).replace("do i = 1, size(points)", "do i = 1, m")
     assert gather_lists(assumed, ["walls::interpolate"]) == (assumed, [])
+
+
+def test_lists_are_counted_in_wide_kind():
+    # A default INTEGER counts 2**31 elements as fewer than none.
+    changed, _ = gather_lists(WALLS, ["walls::interpolate"])
+    assert (
+        "subroutine interpolate()\n"
+        "  use, intrinsic :: iso_c_binding, only: c_size_t\n"
+    ) in changed
+    assert "  integer(c_size_t) :: fort_gath1_n1\n" in changed
+    assert "integer(c_size_t), intent(out) :: fort_gath1_n1\n" in changed
+    assert (
+        "fort_gath1_n1 = fort_gath1_n1 + "
+        "size(points(fort_gath1_e)%ip, kind=c_size_t)\n"
+    ) in changed
+    assert (
+        "if (size(fort_gath1_1_coef, kind=c_size_t) /= "
+        "max(fort_gath1_n1, 1_c_size_t)) then\n"
+    ) in changed
 
 
 def test_a_gathering_nest_computes_what_the_original_did(tmp_path):
