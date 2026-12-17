@@ -185,7 +185,7 @@ public:
         const auto value = std::strtoull(text,&end,10);
         if (!*end && value) capacity_ = value;
     }
-    // How many sequences the cache keeps, with or without a graph.
+    // How many sequences the cache keeps, with or without a graph: for the tests.
     size_t size() const noexcept { return entries_.size(); }
     // One-shot groups execute directly. Retain only ordered function/argument
     // count metadata on first reach; never retain caller argument pointers.
