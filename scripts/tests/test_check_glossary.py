@@ -56,3 +56,55 @@ def test_term_defined_twice_fails(tmp_path):
     assert result.stdout == (
         f"{glossary}:6: **Named constant** is defined again (first at line 3)\n"
     )
+
+
+def test_reference_to_no_entry_fails(tmp_path):
+    glossary = write_glossary(
+        tmp_path,
+        """\
+        # Words
+
+        **Initializer**:
+        The expression that gives a **Constant** its value.
+        _Avoid_: initial value (a **Named value** has one)
+
+        **Named constant**:
+        A name whose value never changes.
+        """,
+    )
+
+    result = run_check(glossary)
+
+    assert result.returncode == 1
+    assert result.stdout == (
+        f"{glossary}:4: **Constant** names no entry\n"
+        f"{glossary}:5: **Named value** names no entry\n"
+    )
+
+
+def test_reference_to_plural_of_term_passes(tmp_path):
+    glossary = write_glossary(
+        tmp_path,
+        """\
+        # Words
+
+        **Entry**:
+        A subroutine that runs its **Nests** and calls **Helpers**.
+
+        **Nest**:
+        A loop that **Entries** run.
+
+        **Helper**:
+        A routine with **Dummy arguments** that reads **Lists**.
+
+        **Dummy argument**:
+        A name in a header.
+
+        **List**:
+        An array component.
+        """,
+    )
+
+    result = run_check(glossary)
+
+    assert result.returncode == 0, result.stdout
