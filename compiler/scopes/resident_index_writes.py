@@ -236,6 +236,7 @@ def list_indirect_writes(
         }
         forwarded = _find_forwarded_scalars(analysis, routine, loop, computed)
         set_otherwise = _list_names_set_otherwise(loop)
+        arrays_set = _list_arrays_set(loop)
 
         # The forwarded scalars that a condition may stand for: those that no
         # CALL statement may change after their assignment.
@@ -411,7 +412,7 @@ def list_indirect_writes(
 
                 evaluated = (*read, *conditions)
                 passed = _list_passed_elements(
-                    analysis, routine, evaluated, enclosing, bound
+                    analysis, routine, evaluated, enclosing, bound, arrays_set
                 )
                 if (
                     passed is None
@@ -1126,6 +1127,7 @@ def _list_passed_elements(
     nodes: Iterable[Base],
     loops: Sequence[Base],
     bound: Collection[str],
+    changed: Collection[str],
 ) -> list[str] | None:
     """
     List the elements, in source text, that a check reads of arrays that its
@@ -1136,8 +1138,10 @@ def _list_passed_elements(
     it is ``counts(1)``. A named constant needs no key. ``bound`` holds the
     resources of what the entry binds, and ``loops`` are the DO statements of
     the check. Returns None where no value keys such an element: it is no
-    integer, its subscripts read a variable of ``loops``, or it is a field,
-    such as ``origin(1) % many``.
+    integer, its subscripts read a variable of ``loops``, it is a field, such
+    as ``origin(1) % many``, or its array is one of ``changed``, the names of
+    the arrays that the nest may set, such as a private array whose element
+    the iteration sets before it reads it.
     """
     variables = _list_loop_variables(loops)
     found: list[str] = []
@@ -1157,9 +1161,13 @@ def _list_passed_elements(
             ):
                 continue
 
-            if binding.dtype != "integer" or any(
-                str(name).lower() in variables
-                for name in walk(list_subscripts_of(reference), Name)
+            if (
+                binding.dtype != "integer"
+                or str(reference.items[0]).lower() in changed
+                or any(
+                    str(name).lower() in variables
+                    for name in walk(list_subscripts_of(reference), Name)
+                )
             ):
                 return None
 
@@ -1295,6 +1303,29 @@ def _list_names_set_otherwise(loop: Base) -> set[str]:
             value = argument if keyword is None else keyword.value
             if kind_of(value) == "Name":
                 found.add(str(value).lower())
+    return found
+
+
+def _list_arrays_set(loop: Base) -> set[str]:
+    """
+    List the names, in lower case, of the arrays whose elements a nest may set:
+    those that it assigns an element of, and those that its CALL statements
+    pass an element or a section of.
+
+    For ``idx(1) = k`` and ``call shift(jdx(i))``, they are ``idx`` and
+    ``jdx``.
+    """
+    found = {
+        str(statement.items[0].items[0]).lower()
+        for statement in walk(loop, Assignment_Stmt)
+        if kind_of(statement.items[0]) == "Part_Ref"
+    }
+    for call in walk(loop, Call_Stmt):
+        for argument in list_actual_arguments(call):
+            keyword = read_keyword_argument(argument)
+            value = argument if keyword is None else keyword.value
+            if kind_of(value) == "Part_Ref":
+                found.add(str(value.items[0]).lower())
     return found
 
 
