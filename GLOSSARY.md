@@ -194,3 +194,22 @@ Running loops of a nest outside loops that enclose them in the source, such as `
 has `do j` around `do i`. The loops moved outward run their iterations in parallel, and the others run inside each of
 those iterations, in the source's order.
 _Avoid_: axis order (the order in which the schedule runs the parallel loops of a nest over the GPU's threads)
+
+## Index arrays
+
+**Index array**:
+An array or **Element field** that a subscript reads, such as `idx` in `a(idx(i))` or `points%xi` in
+`v(points(i)%xi)`.
+
+**Subscript tuple**:
+The subscripts of one reference of an array, such as `(idx(i))` in `a(idx(i))`.
+
+**Checked tuple**:
+A **Subscript tuple** through which a **Nest** writes or reads an array, with the loops and condition around it, that
+the **Index check** covers.
+_Avoid_: requirement, injective (reads are no injectivity condition)
+
+**Index check**:
+The test that the call of an **Entry** makes before it runs: that the **Checked tuples** of its **Nests** let their
+iterations run at the same time. Where it fails, the original statements run on the host.
+_Avoid_: distinct check, injectivity check
