@@ -1054,10 +1054,8 @@ class _EventModel:
     region are stated in, and notes where the model is wider than the source.
     """
 
-    def __init__(
-        self, region_id: int, scope: _Scope, defined: AbstractSet[Symbol]
-    ) -> None:
-        self.region_id, self.scope, self.defined = region_id, scope, defined
+    def __init__(self, scope: _Scope, defined: AbstractSet[Symbol]) -> None:
+        self.scope, self.defined = scope, defined
         self.events: list[_Event] = []
 
         # The symbols that the region takes from outside.
@@ -2090,7 +2088,7 @@ def _region_model(
     ``injective`` and ``checked_reads`` are as ``prove_region`` says.
     """
     scope = _build_scope(loop, live, depth)
-    model = _EventModel(region_id, scope, defined)
+    model = _EventModel(scope, defined)
     iteration, available = model.build_iteration_frame(environment)
     model.visit(
         scope.body, _Scalars(dict(environment), {}, available), iteration
