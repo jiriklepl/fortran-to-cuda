@@ -775,6 +775,37 @@ def test_condition_reads_value_as_assignments_convert_it(
     assert assigned.assumptions == converted.assumptions
 
 
+def lower_scalar_after_inner_loop(
+    tmp_path, upper="2", assignment="t = i + j", before=""
+):
+    """
+    Lower a nest whose iterations set `a(i)` to `t` after an inner loop
+    `do j = 1, upper` around `assignment`, with `before` ahead of the nest.
+
+    As written by default, the nest sets `a` to `[3, 4, 5, 6]`.
+    """
+    return lower_step(
+        tmp_path,
+        "integer, intent(in) :: n\ninteger :: i, j, t",
+        dedent(f"""\
+            {before}
+            do i = 1, 4
+            do j = 1, {upper}
+            {assignment}
+            end do
+            a(i) = t
+            end do"""),
+        "a, n",
+    )
+
+
+@pytest.mark.parametrize("level", [None, 0, 1])
+def test_scalar_set_in_nonempty_inner_loop_is_defined_after_it(tmp_path, level):
+    (region,) = plan_at(lower_scalar_after_inner_loop(tmp_path), level).regions
+    assert [loop.iterator.name for loop in region.loops] == ["i"]
+    assert not region.assumptions
+
+
 def test_readonly_indirect_gather_can_be_parallel(tmp_path):
     plan = plan_entry(
         tmp_path,

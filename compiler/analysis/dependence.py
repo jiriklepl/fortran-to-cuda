@@ -1515,16 +1515,20 @@ class _EventModel:
             )
 
         axis = self.make_axis(statement, scalars.values, frame.active, False)
-        self.visit(
+        body_available = self.visit(
             statement.body,
             scalars.enter_loop(statement),
             frame.descend_to("1").enter_loop(statement.iterator, axis),
         )
 
+        # A loop with an iteration defines what its body defines on every path.
         # A zero-trip body cannot define a scalar.
-        # Its iterator is still assigned the initial value, but its final affine
-        # value is unknown.
+        # Either way its iterator is assigned the initial value.
+        if effects.has_iteration(statement):
+            scalars.available.update(body_available)
         scalars.available.add(statement.iterator)
+
+        # The final affine values of what the loop assigns are unknown.
         scalars.forget(block_writes(statement.body) | {statement.iterator})
 
     def list_accesses(self, start_values: AbstractSet[Symbol]) -> list[_Access]:
