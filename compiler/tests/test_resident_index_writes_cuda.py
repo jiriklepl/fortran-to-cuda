@@ -12,7 +12,10 @@ from compiler.tests.test_resident_index_reads_cuda import (
 )
 from compiler.tests.test_resident_index_writes import (
     CHANGES,
+    HALVED,
+    HALVED_BY_CALL,
     KEPT,
+    SELECTED,
     SET_BEFORE,
 )
 
@@ -94,3 +97,117 @@ def test_nest_changing_its_loop_bound_keeps_native_values(tmp_path):
         tmp_path, CHANGES["the field of a loop bound"], BOUNDING, "m::step"
     )
     assert device.output == native.output
+
+
+# Points 2m - 1 and 2m add to cell m + 2.
+# The first flag is set for the even points only, so that each point that it
+# chooses has a cell of its own; the second for all, so that two points add to
+# each cell.
+SELECTING = """program selecting
+use walls
+implicit none
+integer :: i, n
+n = 1000000
+allocate(points(n), v(n / 2 + 2))
+do i = 1, n
+  points(i)%xi = (i + 1) / 2 + 2
+  points(i)%left = 0
+  points(i)%many = 0
+  points(i)%flags = [merge(1, 0, mod(i, 2) == 0), 1]
+end do
+v = 0
+!$fort enter
+sel = 1
+call fill()
+sel = 2
+call fill()
+!$fort leave
+print '(a, f24.1)', 'sum of v: ', sum(v)
+print '(a, f8.1)', 'v(3): ', v(3)
+!$fort close
+end program
+"""
+
+
+def test_check_of_writes_runs_again_where_scalar_of_condition_changes(
+    tmp_path,
+):
+    # The first call runs on the device, and the second, whose points share
+    # cells, on the host.
+    device, native = build_and_run(tmp_path, SELECTED, SELECTING, "walls::fill")
+    assert device.output == native.output
+    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+
+
+# In the first call point i has the left 2i + 1, whose half the nest makes i:
+# it adds to cell 2i.
+# In the second call it has the left i + 1: points 2m - 1 and 2m add to cell
+# 2m.
+HALVING = """program halving
+use walls
+implicit none
+integer :: i, n
+n = 1000000
+allocate(points(n), v(2 * n))
+do i = 1, n
+  points(i)%xi = 0
+  points(i)%left = 2 * i + 1
+  points(i)%many = 0
+  points(i)%flags = 0
+end do
+v = 0
+!$fort enter
+call fill()
+!$fort leave
+points%left = [(i + 1, i = 1, n)]
+!$fort enter
+call fill()
+!$fort leave
+print '(a, f24.1)', 'sum of v: ', sum(v)
+print '(a, f8.1)', 'v(2): ', v(2)
+!$fort close
+end program
+"""
+
+
+def test_check_of_writes_marks_cells_of_converted_forwarded_scalar(tmp_path):
+    # A check of the unconverted values would find the left 2n + 1 past the end
+    # of the cells in the first call, and no two points sharing a cell in the
+    # second.
+    device, native = build_and_run(tmp_path, HALVED, HALVING, "walls::fill")
+    assert device.output == native.output
+    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+
+
+# Point i has the cell i, which the nest halves: points 2m - 1 and 2m add to
+# cell m.
+SHARING = """program sharing
+use walls
+implicit none
+integer :: i, n
+n = 1000000
+allocate(points(n), v(n))
+do i = 1, n
+  points(i)%xi = i
+  points(i)%left = 0
+  points(i)%many = 0
+  points(i)%flags = 0
+end do
+v = 0
+!$fort enter
+call fill()
+!$fort leave
+print '(a, f24.1)', 'sum of v: ', sum(v)
+print '(a, f8.1)', 'v(1): ', v(1)
+!$fort close
+end program
+"""
+
+
+def test_nest_changing_forwarded_scalar_by_call_keeps_native_values(tmp_path):
+    # A check of the cells before the CALL would see each point apart.
+    device, native = build_and_run(
+        tmp_path, HALVED_BY_CALL, SHARING, "walls::fill"
+    )
+    assert device.output == native.output
+    assert not list_launches(device.trace)
