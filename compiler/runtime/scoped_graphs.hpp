@@ -171,13 +171,14 @@ class Cache {
         return cudaSuccess;
     }
 public:
-    // FORT_SCOPE_GRAPH_CACHE sets another positive count of sequences to keep.
+    // FORT_SCOPE_GRAPH_CACHE sets another count of sequences to keep.
+    // A value that is not a positive integer leaves the default: strtoull would also take a sign or spaces.
     Cache() {
-        if (const auto *text = std::getenv("FORT_SCOPE_GRAPH_CACHE")) {
-            char *end = nullptr;
-            const auto value = std::strtoull(text,&end,10);
-            if (end != text && !*end && value) capacity_ = value;
-        }
+        const auto *text = std::getenv("FORT_SCOPE_GRAPH_CACHE");
+        if (!text || *text < '0' || *text > '9') return;
+        char *end = nullptr;
+        const auto value = std::strtoull(text,&end,10);
+        if (!*end && value) capacity_ = value;
     }
     // How many sequences the cache keeps, with or without a graph.
     size_t size() const noexcept { return entries_.size(); }

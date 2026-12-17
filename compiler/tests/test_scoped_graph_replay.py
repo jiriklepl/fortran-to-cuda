@@ -489,7 +489,7 @@ int main(int argc,char **argv) {
         }
         assert(cache.size()==32 && stats.live_graphs==32 && stats.creations==129);
     } else if(mode=="default") {
-        // Without FORT_SCOPE_GRAPH_CACHE: 1,025 sequences, each reached twice, leave the 1,024 reached last.
+        // With the default count: 1,025 sequences, each reached twice, leave the 1,024 reached last.
         for(uint64_t key=1;key<=1025;++key) { reach(key); reach(key); }
         assert(cache.size()==1024 && stats.live_graphs==1024 && stats.destructions==1);
     } else if(mode=="eviction_failure") {
@@ -600,6 +600,21 @@ def test_graph_cache_keeps_sequences_reached_last(
         capture_output=True,
         text=True,
         env=environment,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.native
+@pytest.mark.parametrize("capacity", ["-5", "0", "eight", "32 sequences"])
+def test_graph_cache_keeps_default_count_for_invalid_count(
+    simulated_cuda, capacity
+):
+    result = subprocess.run(
+        [str(simulated_cuda), "default"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "FORT_SCOPE_GRAPH_CACHE": capacity},
         timeout=10,
     )
     assert result.returncode == 0, result.stdout + result.stderr
