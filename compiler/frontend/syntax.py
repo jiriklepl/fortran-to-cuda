@@ -95,21 +95,15 @@ def parse_fortran_once(text: str) -> Program:
 
 def run_parser(reader: FortranReaderBase) -> Program:
     """
-    Parse what ``reader`` reads with the process's one parser, each parse on
-    its own.
+    Parse what ``reader`` reads with the process's one parser, as a fresh
+    process would.
 
-    fparser keeps the symbol tables of what it parses in a global, which it
-    clears only where a parser is created. A parse adds to the table of every
-    unit of the same name that came before: a declaration of an earlier text
-    changes how a later one reads (``abs(x)`` an element of an array), and the
-    tables keep every tree alive. They are cleared before and after each
-    parse.
+    The parse leaves fparser's symbol tables as it found them, also where it
+    fails. Raises ``FortranSyntaxError`` where the text is no valid Fortran.
     """
-    SYMBOL_TABLES.clear()
-    try:
-        return load_parser()(reader)
-    finally:
-        SYMBOL_TABLES.clear()
+    parser = load_parser()
+    with _set_symbol_tables_aside():
+        return parser(reader)
 
 
 @contextmanager
