@@ -140,8 +140,12 @@ int fort_scope_layout_get(fort_scope_t context, fort_buffer_t buffer, fort_scope
  * read mirrors and disjoint host writes execute without waiting on unrelated
  * GPU work. Completion events are shared across each transfer batch.
  * On failure no access is prepared and no numerical write is committed;
- * successful allocation/transfer caches may remain. Device pointer outputs
- * are written only on success and are required for nonempty device batches.
+ * successful allocation/transfer caches may remain.
+ * A failed batch leaves no download in flight: it waits for those it queued,
+ * and where that wait fails it returns FORT_SCOPE_EXECUTION and fails the
+ * context.
+ * Device pointer outputs are written only on success and are required for
+ * nonempty device batches.
  * An empty batch does not initialize CUDA or wait for unrelated device work.
  * Existing end/cancel calls complete each acquired resource. */
 int fort_scope_access_begin_v1(fort_scope_t context, const fort_scope_plan_binding *bindings,

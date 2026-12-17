@@ -140,6 +140,30 @@ int main(int argc,char **argv) {
         assert(f.completions().event_waits<=before.event_waits+1);
         assert(f.completions().stream_waits==before.stream_waits);
         check(fort_scope_host_end(f.context,f.a)); check(fort_scope_host_end(f.context,f.x));
+    } else if(!std::strcmp(mode,"failed_download")) {
+        // The download of x queues behind the delay and the marker, and the copy of a after it fails.
+        f.start_delay();
+        auto read=read_all(),write=overwrite_all();
+        check(fort_scope_device_begin(f.context,f.x,&write,reinterpret_cast<void **>(&f.px)));
+        delayed<<<1,1,0,f.stream>>>(f.px,22,0); cuda(cudaGetLastError());
+        check(fort_scope_note_launch(f.context)); check(fort_scope_device_end(f.context,f.x));
+        f.mark(); const auto before=f.stats();
+        char copies[32]; std::snprintf(copies,sizeof copies,"%llu",
+                                       static_cast<unsigned long long>(before.uploads+before.downloads+1));
+        setenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER",copies,1);
+        fort_scope_plan_binding bindings[2]={{f.x,read},{f.a,read}};
+        assert(fort_scope_access_begin_v1(f.context,bindings,2,0,nullptr)==FORT_SCOPE_RESOURCE);
+        unsetenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER");
+        assert(f.stats().downloads==before.downloads+1);
+        check(fort_scope_host_begin(f.context,f.x,&write));
+        // The overwrite is granted only after everything queued ahead of the download has run.
+        assert(cudaEventQuery(f.marker)==cudaSuccess);
+        assert(f.host_x[0]==22);
+        f.host_x[0]=99; check(fort_scope_host_end(f.context,f.x));
+        check(fort_scope_wait(f.context)); assert(f.host_x[0]==99);
+        check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
+        check(fort_scope_device_end(f.context,f.x)); check(fort_scope_wait(f.context));
+        double copied=0; cuda(cudaMemcpy(&copied,f.px,sizeof(double),cudaMemcpyDeviceToHost)); assert(copied==99);
     } else if(!std::strcmp(mode,"observe_all")) {
         auto read=read_all();
         check(fort_scope_device_begin(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
@@ -229,6 +253,7 @@ def cuda_completion_executable(tmp_path_factory):
         "disjoint",
         "read_mirror",
         "downloads",
+        "failed_download",
         "observe_all",
         "reuse",
     ],
