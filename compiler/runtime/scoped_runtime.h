@@ -296,6 +296,9 @@ typedef struct fort_scope_graph_queue_stats_v1 {
  * The queue also submits itself once the launches it holds start 2^18 device
  * threads or more, so that the device does not wait for work of that size;
  * FORT_SCOPE_GRAPH_QUEUE_WORK sets another count, and 0 none.
+ * A context keeps the 1,024 sequences of launches it submitted last, with
+ * their graphs, and builds again one that comes back after that;
+ * FORT_SCOPE_GRAPH_CACHE sets another positive count.
  * Context policies are captured at create: FORT_SCOPE_GRAPH_QUEUE=0 submits
  * each accepted task immediately; FORT_SCOPE_CUDA_GRAPHS=0 uses ordered direct
  * launches. Recoverable prelaunch graph resource failures also use direct
