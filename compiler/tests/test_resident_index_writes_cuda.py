@@ -15,6 +15,7 @@ from compiler.tests.test_resident_index_writes import (
     HALVED,
     HALVED_BY_CALL,
     KEPT,
+    KEYED,
     SELECTED,
     SET_BEFORE,
 )
@@ -211,3 +212,46 @@ def test_nest_changing_forwarded_scalar_by_call_keeps_native_values(tmp_path):
     )
     assert device.output == native.output
     assert not list_launches(device.trace)
+
+
+# Point i adds to the cells from 2i + 1 on, as many as the first count says: in
+# the first call to one, and in the second to three, so that each two points
+# next to each other add to one cell.
+COUNTING = """program counting
+use walls
+implicit none
+integer :: i, n
+n = 1000000
+allocate(points(n), v(2 * n + 8))
+do i = 1, n
+  points(i)%xi = 2 * i
+  points(i)%left = 0
+  points(i)%many = 0
+  points(i)%flags = 0
+end do
+v = 0
+!$fort enter
+counts = 1
+call fill()
+counts(1) = 3
+call fill()
+!$fort leave
+print '(a, f24.1)', 'sum of v: ', sum(v)
+print '(a, f8.1)', 'v(5): ', v(5)
+!$fort close
+end program
+"""
+
+
+def test_check_of_writes_runs_again_where_element_passed_as_value_changes(
+    tmp_path,
+):
+    # The first call runs on the device, and the second on the host.
+    device, native = build_and_run(
+        tmp_path,
+        KEYED["an element in a loop bound"].source,
+        COUNTING,
+        "walls::fill",
+    )
+    assert device.output == native.output
+    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
