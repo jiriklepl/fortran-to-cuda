@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.build import build
+from compiler.resident.build import FORTRAN_OPTIONS, build
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_cuda_toolchain
 from compiler.tests.test_resident_index_reads import (
@@ -359,10 +359,16 @@ def run_program(binary: Path, **variables) -> Run:
     return Run(result.stdout, result.stderr.splitlines())
 
 
-def build_and_run(tmp_path, module_text, program_text, *routines):
+def build_and_run(
+    tmp_path,
+    module_text,
+    program_text,
+    *routines,
+    fortran_options=FORTRAN_OPTIONS,
+):
     """
-    Build the program, with ``routines`` selected, and its native twin, and run
-    both.
+    Build the program, with ``routines`` selected, and its native twin, with
+    the ``fortran_options``, and run both.
 
     Returns the runs of both.
     """
@@ -385,6 +391,7 @@ def build_and_run(tmp_path, module_text, program_text, *routines):
         nvcc=nvcc,
         architecture=architecture,
         jobs=min(8, os.cpu_count() or 2),
+        fortran_options=fortran_options,
     )
     return Runs(
         device=run_program(binaries["program"], FORT_RUNTIME_TRACE="1"),
