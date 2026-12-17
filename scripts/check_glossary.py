@@ -123,12 +123,15 @@ def find_repeated_terms(entries: list[Entry]) -> Iterator[Mistake]:
     """Find the entries whose term an earlier entry defines."""
     first_lines: dict[str, int] = {}
     for entry in entries:
-        first_line = first_lines.setdefault(entry.term.lower(), entry.line)
-        if first_line != entry.line:
+        name = entry.term.lower()
+        if name in first_lines:
             yield Mistake(
                 entry.line,
-                f"**{entry.term}** is defined again (first at line {first_line})",
+                f"**{entry.term}** is defined again"
+                f" (first at line {first_lines[name]})",
             )
+        else:
+            first_lines[name] = entry.line
 
 
 def find_unknown_references(
