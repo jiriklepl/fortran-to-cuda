@@ -117,16 +117,16 @@ def read_parsed_lists(scope):
     return ParsedLists(hashes.value, lists.value)
 
 
-def reserve(scope, identity, *, initialized=False):
+def reserve(scope, identity, *, initialized=False, size=8):
     """
-    Register an array of the eight values 0 to 7 under the identity
+    Register an array of the `size` values 0 to `size` - 1 under the identity
     `identity`, and reserve its device storage.
 
     Return the host values and the handle.
     """
-    values = (c.c_double * 8)(*range(8))
+    values = (c.c_double * size)(*range(size))
     status, handle = scope.register(
-        values, [8], identity=identity, initialized=initialized
+        values, [size], identity=identity, initialized=initialized
     )
     scope.check(status)
     pointer = c.c_void_p()
@@ -461,18 +461,17 @@ def test_invalid_enqueue_preserves_previously_accepted_tasks(queue):
     scope.close()
 
 
+@pytest.mark.native
 def test_rejected_section_lists_are_not_kept_parsed(queue):
     scope = Scope(queue)
+    _, a = reserve(scope, 1, initialized=True, size=1)
 
-    def kept():
-        return read_parsed_lists(scope).hashes
-
-    # Each list reads past the end of the eight values, and is rejected.
-    _, a = reserve(scope, 1, initialized=True)
-    for upper in range(9, 1009):
+    # 10,000 lists, each reading past the end of the one value its own way:
+    # each is rejected as an invalid argument.
+    for upper in range(2, 10002):
         access = make_access(read=[([0], [upper])])
         assert enqueue(scope, 1, pack((a, access))) == 1
-    assert kept() == 0
+    assert read_parsed_lists(scope) == ParsedLists(hashes=0, lists=0)
 
     scope.close()
 
