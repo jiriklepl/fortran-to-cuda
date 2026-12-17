@@ -3,10 +3,12 @@ Check a glossary in the format of GLOSSARY.md for mistakes an edit can leave.
 
 It finds:
 - a term with two entries, such as two `**Named constant**:` headings;
-- a bold reference that names no term, singular or plural, such as `**Nests**`;
-- a word to avoid that is a term, singular or plural, without a parenthesis
-  after it that says how the two differ, such as
-  `_Avoid_: version (a **Version** is a copy beside the routine)`.
+- a bold reference that names no term, such as `**Constant**` with no entry
+  for **Constant**, while a plural such as `**Nests**` names its term;
+- a word to avoid that is a term, singular or plural, with no parenthesis
+  after it that says how the two differ, such as `_Avoid_: version` beside an
+  entry for **Version**;
+- a glossary with no entry at all.
 
 The pre-commit hook runs it from the repository root:
 
@@ -92,7 +94,7 @@ def read_entries(text: str) -> list[Entry]:
 
 
 def pluralize(name: str) -> str:
-    """Write the English plural of `name`, such as `entries` for `entry`."""
+    """Write the English plural of `name`, such as `copies` for `copy`."""
     if re.search(r"[^aeiou]y$", name):
         return name[:-1] + "ies"
 
@@ -106,7 +108,7 @@ def collect_names(entries: list[Entry]) -> dict[str, str]:
     """
     Collect the names of the terms, singular and plural, each with its term.
 
-    The names are in lower case: `entry` and `entries` both give `Entry`.
+    The names are in lower case: `nest` and `nests` both give `Nest`.
     """
     names = {}
     for entry in entries:
@@ -143,12 +145,7 @@ def find_unknown_references(
 
 
 def find_avoided_terms(text: str, entries: list[Entry]) -> Iterator[Mistake]:
-    """
-    Find the words to avoid that are terms, without a parenthesis after them.
-
-    The parenthesis says how the word differs from the term, such as
-    `_Avoid_: version (a **Version** is a copy beside the routine)`.
-    """
+    """Find the avoided words that are terms, with no parenthesis after them."""
     names = collect_names(entries)
     for entry in entries:
         for avoid in AVOID.finditer(text, entry.start, entry.end):
