@@ -124,6 +124,7 @@ extern "C" int entry_export(fort_scope_t context, fort_buffer_t handle, fort_sco
         "cancel_access": [TOKEN, TOKEN],
         "unregister": [TOKEN, TOKEN],
         "close": [TOKEN],
+        "dispose_v1": [TOKEN],
         "wait": [TOKEN],
         "stats_get": [TOKEN, c.POINTER(Stats)],
         "access_begin_v1": [
@@ -269,6 +270,7 @@ def test_a_failed_batch_whose_wait_fails_fails_the_context(
     )
     assert begin(scope, bindings) == 6
     assert acquisition.fort_scope_close(scope.handle) == 6
+    scope.check(acquisition.fort_scope_dispose_v1(scope.handle))
 
 
 @pytest.mark.native
