@@ -20,6 +20,7 @@ from fparser.two.utils import Base
 from compiler.frontend.syntax import (
     find_part,
     get_result_name,
+    get_routine_name,
     has_result_clause,
     kind_of,
     list_actual_arguments,
@@ -260,7 +261,7 @@ def read_routine_name(node: Base) -> str:
     """
     Read the lower-case name of a routine: ``step`` for ``subroutine step(a)``.
     """
-    return str(read_heading(node).items[1]).lower()
+    return get_routine_name(read_heading(node))
 
 
 def list_dummy_names(node: Base) -> tuple[str, ...]:
@@ -1009,7 +1010,8 @@ def rename_in_copy(copy: Sequence[str], routine: Base, name: str) -> list[str]:
           f_fort_1 = 2 * x
         end function f_fort_1
     """
-    original = read_routine_name(routine)
+    header = read_heading(routine)
+    original = get_routine_name(header)
     ending = re.sub(
         r"(?i)(\bend\s*(?:subroutine|function)\s+)"
         + re.escape(original)
@@ -1018,8 +1020,7 @@ def rename_in_copy(copy: Sequence[str], routine: Base, name: str) -> list[str]:
         copy[-1],
     )
     renamed = [*copy[:-1], ending]
-    heading = read_heading(routine)
-    if kind_of(heading) != "Function_Stmt" or has_result_clause(heading):
+    if kind_of(header) != "Function_Stmt" or has_result_clause(header):
         return renamed
 
     return [renamed[0], *rename_in_lines(renamed[1:], {original: name})]
