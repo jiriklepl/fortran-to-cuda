@@ -190,7 +190,7 @@ end program
 """
 
 
-def test_a_site_keeps_a_few_shapes_of_lent_storage_that_no_call_has(
+def test_site_keeps_eight_idle_slots_of_lent_storage(
     reference_domain, tmp_path
 ):
     mib, small = 64 * 64 * 64 * 4, 8 * 8 * 8 * 4
@@ -378,7 +378,7 @@ end program
 PLANE = 8 * 8 * 4
 
 
-def test_simultaneous_loans_beyond_limit_are_served_and_kept_while_borrowed(
+def test_simultaneous_slots_beyond_limit_are_served_and_kept_while_borrowed(
     reference_domain, tmp_path
 ):
     intact, after, _ = run(
