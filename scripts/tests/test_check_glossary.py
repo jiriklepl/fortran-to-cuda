@@ -1,6 +1,6 @@
 """
 `scripts/check_glossary.py` as the pre-commit hook runs it: on GLOSSARY.md, and
-on small glossaries with one mistake each.
+on small glossaries, each with one kind of mistake or none.
 """
 
 import subprocess
@@ -9,13 +9,13 @@ from pathlib import Path
 from textwrap import dedent
 
 ROOT = Path(__file__).resolve().parents[2]
-CHECK = ROOT / "scripts" / "check_glossary.py"
+CHECK_SCRIPT = ROOT / "scripts" / "check_glossary.py"
 
 
 def run_check(path: Path) -> subprocess.CompletedProcess[str]:
     """Run the check on the glossary at `path`."""
     return subprocess.run(
-        [sys.executable, CHECK, path],
+        [sys.executable, CHECK_SCRIPT, path],
         capture_output=True,
         text=True,
         check=False,
