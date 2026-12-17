@@ -686,6 +686,23 @@ def test_disposed_handle_is_stale(runtime):
 
 
 @pytest.mark.native
+def test_context_without_failure_is_disposed_of_without_publishing(runtime):
+    before = runtime.fort_scope_test_reference_bytes()
+    scope = Scope(runtime)
+    host = (c.c_double * 8)(*range(8))
+    status, buffer = scope.register(host, [8])
+    scope.check(status)
+    gpu = scope.gpu_begin(buffer, make_access(flags=3))
+    gpu[0] = 100
+    scope.gpu_end(buffer)
+
+    scope.check(runtime.fort_scope_dispose_v1(scope.handle))
+    assert runtime.fort_scope_test_reference_bytes() == before
+    assert list(host) == list(range(8))
+    assert runtime.fort_scope_close(scope.handle) == 2
+
+
+@pytest.mark.native
 def test_disposal_takes_unfinished_accesses_and_outstanding_leases(runtime):
     before = runtime.fort_scope_test_reference_bytes()
     scope = Scope(runtime)
