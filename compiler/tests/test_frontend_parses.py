@@ -6,6 +6,9 @@ leaves those of other users of fparser as it found them.
 
 from __future__ import annotations
 
+import pickle
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from textwrap import dedent, indent
@@ -27,6 +30,8 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError
 from compiler.ir.nodes import IntrinsicCall, walk_expr, walk_read_expressions
+
+ROOT = Path(__file__).resolve().parents[2]
 
 # A module that declares an array named as an intrinsic function.
 SHADOWING = """module m
@@ -50,6 +55,32 @@ x = abs(x)
 end subroutine
 end module
 """
+
+# A text of a module of that name that lowers, which calls the intrinsic.
+LOWERED = """module m
+implicit none
+contains
+subroutine s(x)
+real, intent(inout) :: x(:)
+integer :: i
+do i = 1, 10
+x(i) = abs(x(i))
+end do
+end subroutine
+end module
+"""
+
+# Parses and lowers a file in a process of its own, and writes the tree's text
+# and the IR of routine `s` to its output.
+FRESH_PROCESS = dedent("""\
+    import pickle, sys
+    from pathlib import Path
+    from compiler.frontend import lower_file
+    from compiler.frontend.syntax import parse_fortran_once
+    path = Path(sys.argv[1])
+    tree = parse_fortran_once(path.read_text())
+    sys.stdout.buffer.write(pickle.dumps((repr(tree), lower_file(path, "s"))))
+    """)
 
 
 def _write_source(module: str, statements: str, declarations: str) -> str:
@@ -213,3 +244,22 @@ def test_lowering_again_leaves_no_symbol_table_of_module(tmp_path: Path):
         lower_file(source, "step")
         with pytest.raises(KeyError):
             SYMBOL_TABLES.lookup("lowered")
+
+
+def test_module_of_reused_name_reads_as_in_fresh_process(tmp_path: Path):
+    source = tmp_path / "lowered.f90"
+    source.write_text(LOWERED)
+    fresh = subprocess.run(
+        [sys.executable, "-c", FRESH_PROCESS, str(source)],
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+        timeout=60,
+    )
+    tree, function = pickle.loads(fresh.stdout)
+
+    parse_fortran_once(SHADOWING)
+    assert repr(parse_fortran_once(LOWERED)) == tree
+
+    parse_fortran_once(SHADOWING)
+    assert lower_file(source, "s") == function
