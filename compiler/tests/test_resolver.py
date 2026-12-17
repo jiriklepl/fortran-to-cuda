@@ -230,6 +230,66 @@ def test_generic_name_is_no_function_that_only_computes_its_result():
     assert not functions.calls_only_results(statement, (), ())
 
 
+# A kind constant of a module, and the host's of the same name.
+KINDS = dedent("""\
+    module kinds
+    implicit none
+    integer, parameter :: wp = 4
+    end module
+    """)
+
+KIND_HOST = dedent("""\
+    module host
+    implicit none
+    integer, parameter :: wp = 8
+    contains
+    subroutine s()
+    {statements}
+    real(wp) :: a
+    a = 1
+    end subroutine
+    end module
+    """)
+
+
+def _read_kind(tmp_path: Path, host: str) -> int | None:
+    """Read the kind that the frontend gives `a` of `host::s` in ``host``."""
+    paths = [tmp_path / "kinds.f90", tmp_path / "host.f90"]
+    paths[0].write_text(KINDS)
+    paths[1].write_text(host)
+    analysis = SourceEffects(paths)
+    binding = analysis.variables.resolve(
+        analysis.routines["host::s"].scope, "a"
+    )
+    assert binding is not None
+    return binding.kind
+
+
+@pytest.mark.parametrize(
+    ("statements", "kind"),
+    [
+        ("use kinds", 4),
+        ("use kinds, only: wp", 4),
+        ("use kinds, only: other => wp", 8),
+        ("use kinds, only: other => wp\nuse kinds", 8),
+        ("use kinds, other => wp\nuse kinds", 8),
+        ("use outside", None),
+        ("include 'kinds.inc'", None),
+    ],
+)
+def test_kind_constant_means_what_resolver_says(tmp_path, statements, kind):
+    host = KIND_HOST.format(statements=statements)
+    assert _read_kind(tmp_path, host) == kind
+
+
+def test_constant_of_inner_parameter_statement_hides_host_kind(tmp_path):
+    # Without IMPLICIT NONE, the statement makes `wp` a constant of `s`.
+    host = KIND_HOST.replace("implicit none\n", "").format(
+        statements="parameter (wp = 4)"
+    )
+    assert _read_kind(tmp_path, host) in {4, None}
+
+
 def test_name_that_namelist_lists_means_nothing_known(tmp_path):
     # The group may read the variable of the module, or one of the routine.
     host = HOST.replace("implicit none\n", "").format(

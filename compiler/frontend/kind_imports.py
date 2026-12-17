@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.kinds import IntrinsicKind, read_intrinsic_kind_imports
+from compiler.frontend.resolver import list_listed_names, list_whole_uses
 from compiler.frontend.source_scopes import (
     Binding,
     Scope,
@@ -175,17 +176,24 @@ class KindImports:
         Intrinsic kinds have no ordinary storage Binding. Follow their
         exact original module exports without inventing a PARAMETER or
         selecting one of several distinct/unknown declarations.
+        Which scope gives the name its meaning is the resolver's rule (see
+        ``resolver.Resolver.find_in_scope``): a name that the scope names
+        without a binding, a module that no source holds, and an INCLUDE line
+        block the name.
         """
         binding = owner.bindings.get(name)
         if binding is not None:
             return _Found({id(binding)}, False)
 
+        names = self.analysis.resolver.find_scope_names(owner.node)
         if (
             name in owner.ambiguous_imports
             or name in owner.procedures
             or name in owner.generics
             or name in owner.externals
             or name in owner.procedure_arguments
+            or name in names.named
+            or name in names.attached
         ):
             return _Found(set(), True)
 
@@ -200,7 +208,7 @@ class KindImports:
         for brought in sources:
             target = self.analysis.modules.get(brought.module)
             if target is None:
-                blocked = True
+                blocked |= self.analysis.resolver.may_bring_any_name(brought)
             elif is_exported(target, brought.original_name):
                 child = self._lookup(
                     target, brought.original_name, active, done
@@ -209,6 +217,9 @@ class KindImports:
                 blocked |= child.blocked
             elif brought.listed:
                 blocked = True
+
+        # An included file may declare the name.
+        blocked |= not identities and names.includes
 
         # A USE-associated entity shadows a host-associated entity.
         # Consult the host only after proving no local entity exists.
@@ -258,14 +269,11 @@ class KindImports:
 
         names = (
             set(target.bindings)
-            | {local for item in target.uses for local in item.names}
+            | set(list_listed_names(target.uses))
             | set(self.collect_direct_kinds(target))
         )
-        for item in target.uses:
-            if not item.only:
-                names.update(
-                    self.collect_exports(item.module, visited | {module})
-                )
+        for used in list_whole_uses(target.uses):
+            names.update(self.collect_exports(used, visited | {module}))
         result = {name for name in names if is_exported(target, name)}
         if len(self._exports) < _KEPT_EXPORTS:
             self._exports[lookup_key] = result
