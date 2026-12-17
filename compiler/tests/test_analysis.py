@@ -9,7 +9,11 @@ from typing import NamedTuple
 import islpy as isl
 import pytest
 
-from compiler.analysis import build_execution_plan, find_ordered_conflicts
+from compiler.analysis import (
+    ParallelizationError,
+    build_execution_plan,
+    find_ordered_conflicts,
+)
 from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
 from compiler.frontend import lower_file
@@ -716,6 +720,20 @@ def test_square_through_integer_scalars_is_one_region(tmp_path, level):
     plan = plan_at(function, level)
     assert len(plan.regions) == 1
     assert not plan.regions[0].assumptions
+
+
+@pytest.mark.parametrize("level", [None, 0, 1])
+@pytest.mark.parametrize(
+    ("r_value", "k_value"),
+    [("16777216 + i", "r"), ("real(16777216 + i, 4)", "int(r)")],
+    ids=["by assignment", "by intrinsics"],
+)
+def test_square_through_real_scalar_keeps_rounding(
+    tmp_path, r_value, k_value, level
+):
+    function = lower_square_through_r(tmp_path, "real(4)", r_value, k_value)
+    with pytest.raises(ParallelizationError, match="WAW"):
+        plan_at(function, level)
 
 
 def test_readonly_indirect_gather_can_be_parallel(tmp_path):
