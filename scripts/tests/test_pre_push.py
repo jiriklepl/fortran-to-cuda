@@ -21,7 +21,7 @@ HOOK = Path(__file__).resolve().parents[1] / "pre-push"
 ABSENT = "0" * 40
 
 # The hook's line on the test workers that the available memory holds.
-WORKERS = re.compile(
+WORKERS_LINE = re.compile(
     r"pre-push: (\d+) MB available hold (\d+) test workers of (\d+) MB\."
 )
 
@@ -195,8 +195,11 @@ def test_tests_pushed_commit_not_working_folder(repository):
 def test_removes_export_after_tests(repository):
     pushed = repository.run_git("rev-parse", "HEAD")
 
-    repository.push(f"refs/heads/main {pushed} refs/heads/main {ABSENT}")
+    result = repository.push(
+        f"refs/heads/main {pushed} refs/heads/main {ABSENT}"
+    )
 
+    assert result.returncode == 0, result.stderr
     (run,) = repository.read_runs()
     assert not Path(run.folder).exists()
 
@@ -286,7 +289,7 @@ def test_tests_ref_whose_remote_commit_is_unknown(repository):
     assert len(repository.read_runs()) == 1
 
 
-def test_new_branch_compares_with_where_it_leaves_remote_main(repository):
+def test_new_branch_compares_with_merge_base_of_remote_main(repository):
     start = repository.run_git("rev-parse", "HEAD")
     remote_main = repository.commit("compiler/code.py", "later on main")
     repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
@@ -336,13 +339,13 @@ def test_available_memory_limits_workers(repository):
     )
 
     assert result.returncode == 0, result.stderr
-    match = WORKERS.search(result.stderr)
+    match = WORKERS_LINE.search(result.stderr)
     assert match, result.stderr
-    available, workers, each = map(int, match.groups())
+    available, workers, worker_memory = map(int, match.groups())
 
     # As many workers as fit, and one when none does.
-    assert workers == 1 or workers * each <= available
-    assert (workers + 1) * each > available
+    assert workers == 1 or workers * worker_memory <= available
+    assert (workers + 1) * worker_memory > available
 
     # pytest-xdist starts one per CPU, but no more than the hook allows.
     (run,) = repository.read_runs()
@@ -358,7 +361,7 @@ def test_auto_workers_variable_sets_workers(repository):
     )
 
     assert result.returncode == 0, result.stderr
-    assert not WORKERS.search(result.stderr)
+    assert not WORKERS_LINE.search(result.stderr)
     (run,) = repository.read_runs()
     assert run.auto_workers == "3"
     assert run.arguments[:4] == ["-m", "pytest", "-n", "auto"]
