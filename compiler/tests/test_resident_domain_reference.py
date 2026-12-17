@@ -379,3 +379,14 @@ def test_simultaneous_loans_beyond_limit_are_served_and_kept_while_borrowed(
 
     # The five slots of the calls, and the last two of the deepest call's own.
     assert int(after) == (1 + 2 + 3 + 4 + 4 + 13 + 14) * PLANE
+
+
+def test_site_back_from_recursion_keeps_limit_once_it_needs_another_slot(
+    reference_domain, tmp_path
+):
+    *_, next_shape = run(
+        reference_domain, tmp_path, RECURSIVE, FORT_RESIDENT_WORK_SHAPES="2"
+    )
+
+    # The outermost call returned its slot last: it and the new one stay.
+    assert int(next_shape) == (1 + 20) * PLANE
