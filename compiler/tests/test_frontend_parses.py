@@ -6,9 +6,12 @@ leaves those of other users of fparser as it found them.
 
 from __future__ import annotations
 
+import gc
 import pickle
 import subprocess
 import sys
+import weakref
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from textwrap import dedent, indent
@@ -18,7 +21,7 @@ from fparser.two.Fortran2003 import Program
 from fparser.two.symbol_table import SYMBOL_TABLES, SymbolTable
 from fparser.two.utils import FortranSyntaxError, walk
 
-from compiler.frontend import lower_file
+from compiler.frontend import lower_file, syntax
 from compiler.frontend.source_inputs import SourceInputs
 from compiler.frontend.syntax import (
     kind_of,
@@ -263,3 +266,18 @@ def test_module_of_reused_name_reads_as_in_fresh_process(tmp_path: Path):
 
     parse_fortran_once(SHADOWING)
     assert lower_file(source, "s") == function
+
+
+def test_trees_that_cache_lets_go_are_collectable(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(syntax, "_TREES", OrderedDict())
+    monkeypatch.setattr(syntax, "_KEPT_TREES", 2)
+    trees = [
+        weakref.ref(parse_fortran(_write_calling_min(f"kept_{index}")))
+        for index in range(5)
+    ]
+
+    gc.collect()
+    alive = [tree() is not None for tree in trees]
+    assert alive == [False, False, False, True, True]
