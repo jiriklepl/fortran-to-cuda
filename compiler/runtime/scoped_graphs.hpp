@@ -151,8 +151,16 @@ class Cache {
         }
     }
 public:
+    // FORT_SCOPE_GRAPH_CACHE sets another positive count of sequences to keep.
+    Cache() {
+        if (const auto *text = std::getenv("FORT_SCOPE_GRAPH_CACHE")) {
+            char *end = nullptr;
+            const auto value = std::strtoull(text,&end,10);
+            if (end != text && !*end && value) capacity_ = value;
+        }
+    }
     // How many sequences the cache keeps, with or without a graph.
-    void set_capacity(size_t capacity) noexcept { capacity_ = capacity ? capacity : 1; }
+    size_t size() const noexcept { return entries_.size(); }
     // One-shot groups execute directly. Retain only ordered function/argument
     // count metadata on first reach; never retain caller argument pointers.
     // A second matching reach can amortize construction through later replay.
