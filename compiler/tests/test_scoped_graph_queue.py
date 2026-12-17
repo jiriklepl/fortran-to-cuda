@@ -492,30 +492,37 @@ def test_repeated_section_list_is_parsed_once(queue):
     scope.close()
 
 
-def test_section_lists_past_cache_bound(queue):
+@pytest.mark.native
+def test_queued_tasks_keep_their_section_lists_across_cache_rollover(queue):
     scope = Scope(queue)
-
-    def kept():
-        return read_parsed_lists(scope).hashes
-
     _, a = reserve(scope, 1, initialized=True)
-    scope.check(enqueue(scope, 1, pack((a, make_access(read=[([0], [4])])))))
+    lower, upper = ([0], [4]), ([4], [8])
+    written = make_access(write=[lower], overwrite=[lower])
+    scope.check(enqueue(scope, 1, pack((a, written))))
 
-    # Past 4,096 lists the context begins anew; the queued tasks keep theirs.
-    values = (c.c_double * 4200)()
-    status, wide = scope.register(values, [4200], identity=2, initialized=True)
-    scope.check(status)
-    pointer = c.c_void_p()
-    scope.check(
-        queue.fort_scope_device_reserve_many_v1(
-            scope.handle, c.byref(wide), 1, c.byref(pointer)
+    # 4,200 new lists more: the cache begins anew at the 4,097th list of all.
+    _, wide = reserve(scope, 2, initialized=True, size=4200)
+    for end in range(1, 4201):
+        access = make_access(read=[([0], [end])])
+        scope.check(enqueue(scope, 2, pack((wide, access))))
+    assert read_parsed_lists(scope) == ParsedLists(hashes=105, lists=105)
+    assert read_queue_stats(scope).pending_tasks == 4201
+
+    # The first task still holds what it writes.
+    # Reading the other half leaves it queued.
+    # Reading its half needs it run first, which the reference backend cannot
+    # do.
+    scope.cpu_begin(a, make_access(read=[upper]))
+    scope.cpu_end(a)
+    assert read_queue_stats(scope).pending_tasks == 4201
+    assert (
+        queue.fort_scope_host_begin(
+            scope.handle, a, c.byref(make_access(read=[lower]))
         )
+        == 4
     )
-    for upper in range(1, 4201):
-        access = make_access(read=[([0], [upper])])
-        scope.check(enqueue(scope, 4, pack((wide, access))))
-    # Of 4,201 lists in all, the first 4,096 went.
-    assert kept() == 4201 - 4096
+    assert read_queue_stats(scope).pending_tasks == 4201
+
     scope.check(queue.fort_scope_graph_queue_cancel_v1(scope.handle))
     scope.close()
 
