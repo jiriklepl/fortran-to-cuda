@@ -71,13 +71,12 @@ class IndexRequirement(TypedDict):
     indices: list[str]
 
     # The arrays and fields that the check reads index values from: those of
-    # the subscripts and the fields that ``where`` compares, and for an array
-    # that is also read, all those of the loops and of ``where``.
+    # the subscripts, of the loops and of ``where``.
     index_resources: list[str]
 
-    # The integer scalars that the loops' bounds and the subscripts read, and
-    # for an array that is also read, those that ``where`` reads: the answer
-    # holds while they do.
+    # The integer scalars that the loops' bounds, the subscripts and ``where``
+    # read, and the elements that the entry is passed as values, such as
+    # ``counts(1)``: the answer holds while they do.
     values: list[str]
 
     # The condition on the fields of the loop's element under which an iteration

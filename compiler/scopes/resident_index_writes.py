@@ -135,20 +135,25 @@ def list_indirect_writes(
 
     A tuple that a nest only reads the array through is a requirement too,
     marked ``read_only``: it may address no element that another iteration
-    writes, as in ``v(points(i)%xi) = v(points(i)%left)``. Only by that check
-    does such a nest run, so the rules for it hold for every array of the nest
-    that has requirements. Their requirements key all that the check reads,
-    and write a forwarded scalar as its assignment converts it. An array with
-    such a tuple gets no requirements where the check of an array of its
-    nest:
+    writes, as in ``v(points(i)%xi) = v(points(i)%left)``.
 
-    - reads what it does not key (see ``_reads_only_keyed_values`` and
-      ``_is_keyed_by_bounds``);
+    The requirements key all that their check reads, also what its DO
+    statements and its conditions read, and the elements that the entry is
+    passed as values (see ``_list_passed_elements``). They write a forwarded
+    scalar as its assignment converts it. An array gets no requirements where
+    its check:
+
+    - reads what it does not key (see ``_reads_only_keyed_values``,
+      ``_list_passed_elements`` and ``_is_keyed_by_bounds``);
     - reads a name that a BLOCK or ASSOCIATE construct declares;
     - reads a scalar that the nests set, other than a forwarded scalar in a
       subscript (see ``_find_forwarded_scalars``);
     - reads a scalar variable while the nests stand in a loop: the loop may
       set it, and the check would run again at each of its iterations.
+
+    A nest that reads an array through a tuple of its requirements runs only by
+    the check, so the array gets none either where the check of another array
+    of the nest does one of these.
 
     Nor does it get any where:
 
@@ -177,12 +182,6 @@ def list_indirect_writes(
     # The arrays that a nest reads through a tuple of their requirements.
     with_reads: set[str] = set()
 
-    # The requirements as the rules for reads have them, by the array: they
-    # key all that the check reads, also what its DO statements and its
-    # conditions read as the source writes them, and their subscripts convert
-    # the value of a forwarded scalar as its assignment does.
-    keyed: dict[str, list[IndexRequirement]] = {}
-
     # The arrays with requirements, by the nest.
     by_nest: list[set[str]] = []
 
@@ -201,6 +200,9 @@ def list_indirect_writes(
     # The arrays and fields that the check of the tuples that the nests write an
     # array through reads, by the array.
     read_by_writes: dict[str, set[str]] = {}
+
+    # The arrays and fields that the entry binds.
+    bound = {record["resource"] for record in region["resources"]}
 
     # Whether the nests stand in a loop, which the host runs around them.
     in_loop = any(
@@ -365,12 +367,19 @@ def list_indirect_writes(
                     stale.add(root)
 
                 evaluated = (*read, *conditions)
-                if not _reads_only_keyed_values(
-                    analysis, routine, evaluated
-                ) or any(
-                    _is_declared_by_construct(analysis, routine, name)
-                    for node in (*references, *evaluated)
-                    for name in walk(node, (Name, Intrinsic_Name))
+                passed = _list_passed_elements(
+                    analysis, routine, evaluated, enclosing, bound
+                )
+                if (
+                    passed is None
+                    or not _reads_only_keyed_values(
+                        analysis, routine, evaluated
+                    )
+                    or any(
+                        _is_declared_by_construct(analysis, routine, name)
+                        for node in (*references, *evaluated)
+                        for name in walk(node, (Name, Intrinsic_Name))
+                    )
                 ):
                     unkeyed.add(root)
 
@@ -400,12 +409,20 @@ def list_indirect_writes(
                         _substitute_forwarded(part, forwarded)
                         for part in subscripts
                     ],
-                    "index_resources": sorted({*indexed, *tuple_reach.fields}),
-                    "values": [
-                        name
-                        for name in scalars
-                        if name.lower() not in forwarded
-                    ],
+                    "index_resources": sorted(
+                        {*indexed, *tuple_reach.fields, *beside}
+                    ),
+                    "values": sorted(
+                        {
+                            *(
+                                name
+                                for name in scalars
+                                if name.lower() not in forwarded
+                            ),
+                            *condition_scalars,
+                            *(passed or ()),
+                        }
+                    ),
                     **(
                         {"where": tuple_reach.where}
                         if tuple_reach.where
@@ -415,22 +432,6 @@ def list_indirect_writes(
                 }
                 if requirement not in found.setdefault(root, []):
                     found[root].append(requirement)
-
-                all_keyed: IndexRequirement = {
-                    **requirement,
-                    "indices": [
-                        _substitute_forwarded(part, forwarded, converted=True)
-                        for part in subscripts
-                    ],
-                    "index_resources": sorted(
-                        {*requirement["index_resources"], *beside}
-                    ),
-                    "values": sorted(
-                        {*requirement["values"], *condition_scalars}
-                    ),
-                }
-                if all_keyed not in keyed.setdefault(root, []):
-                    keyed[root].append(all_keyed)
 
                 by_nest[-1].add(root)
 
@@ -445,31 +446,24 @@ def list_indirect_writes(
 
     refused |= _find_changed_checks(read_by_writes, region)
 
-    # A nest with an array that is also read runs only by the check of the
-    # reads, so the rules for reads hold for all its arrays. Where one of them
-    # fails, the arrays that are also read lose their requirements, which
-    # takes their keys from the others: those are looked at again.
+    # Where the check of an array fails the rules, the array loses its
+    # requirements, and so do the arrays that its nest also reads. That takes
+    # their keys from the others: those are looked at again.
     refused |= with_reads & unchecked
     while True:
-        by_rules_for_reads = list_sharing_a_nest(with_reads - refused) - refused
-        key = [
-            requirement
-            for root in by_rules_for_reads
-            for requirement in keyed[root]
-        ]
+        checked = set(found) - refused
+        key = [requirement for root in checked for requirement in found[root]]
         failed = {
             root
-            for root in by_rules_for_reads
+            for root in checked
             if root in stale
             or root in unkeyed
-            or not _is_keyed_by_bounds(
-                by_rules_for_reads, key, inquired.get(root, ())
-            )
+            or not _is_keyed_by_bounds(checked, key, inquired.get(root, ()))
             or (
                 in_loop
                 and any(
                     not _is_constant(analysis, routine, name)
-                    for requirement in keyed[root]
+                    for requirement in found[root]
                     for name in requirement["values"]
                 )
             )
@@ -477,15 +471,13 @@ def list_indirect_writes(
         if not failed:
             break
 
-        refused |= with_reads & list_sharing_a_nest(failed)
+        refused |= failed | (with_reads & list_sharing_a_nest(failed))
 
     return [
         requirement
         for root in sorted(found)
         if root not in refused
-        for requirement in (keyed if root in by_rules_for_reads else found)[
-            root
-        ]
+        for requirement in found[root]
     ]
 
 
@@ -982,6 +974,53 @@ def _reads_only_keyed_values(
     return True
 
 
+def _list_passed_elements(
+    analysis: SourceEffects,
+    routine: Routine,
+    nodes: Iterable[Base],
+    loops: Sequence[Base],
+    bound: Collection[str],
+) -> list[str] | None:
+    """
+    List the elements, in source text, that a check reads of arrays that its
+    entry does not bind: the entry is passed each as a value, so no handle of
+    the entry keys it, and the key holds its value.
+
+    For ``do j = 1, counts(1)``, where the entry binds no part of ``counts``,
+    it is ``counts(1)``. A named constant needs no key. ``bound`` holds the
+    resources of what the entry binds, and ``loops`` are the DO statements of
+    the check. Returns None where no value keys such an element: it is no
+    integer, its subscripts read a variable of ``loops``, or it is a field,
+    such as ``origin(1) % many``.
+    """
+    variables = _list_loop_variables(loops)
+    found: list[str] = []
+    for node in nodes:
+        if any(
+            field not in bound
+            for field in collect_structure_fields(analysis, routine.scope, node)
+        ):
+            return None
+
+        for reference in walk(node, Part_Ref):
+            binding = _find_numeric_array(analysis, routine, reference)
+            if (
+                binding is None
+                or binding.root in bound
+                or "parameter" in binding.attributes
+            ):
+                continue
+
+            if binding.dtype != "integer" or any(
+                str(name).lower() in variables
+                for name in walk(list_subscripts_of(reference), Name)
+            ):
+                return None
+
+            found.append(write_text_of(reference))
+    return found
+
+
 def _collect_inquired_arrays(
     analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
 ) -> set[str]:
@@ -1130,9 +1169,7 @@ def _list_integer_scalars(
     The variables of ``loops``, which are DO statements, are left out.
     Returns the names, sorted.
     """
-    variables = {
-        str(statement.items[1].items[1][0]).lower() for statement in loops
-    }
+    variables = _list_loop_variables(loops)
     found: set[str] = set()
     for node in nodes:
         for name in walk(node, Name):
@@ -1149,6 +1186,14 @@ def _list_integer_scalars(
             ):
                 found.add(binding.name)
     return sorted(found)
+
+
+def _list_loop_variables(loops: Iterable[Base]) -> set[str]:
+    """
+    List the variables, in lower case, of DO statements: ``i`` for
+    ``DO i = 1, n``.
+    """
+    return {str(statement.items[1].items[1][0]).lower() for statement in loops}
 
 
 def _find_forwarded_scalars(
@@ -1262,16 +1307,14 @@ def _is_after(assignment: Base, reference: Base) -> bool:
     )
 
 
-def _substitute_forwarded(
-    part: Base, forwarded: Mapping[str, Base], *, converted: bool = False
-) -> str:
+def _substitute_forwarded(part: Base, forwarded: Mapping[str, Base]) -> str:
     """
-    Write a subscript with each forwarded scalar as the value it was set to.
+    Write a subscript with each forwarded scalar as the value it was set to,
+    converted as the assignment to an integer scalar converts it.
 
     Where ``k = idx(i)`` is forwarded, ``k + points(i) % k`` becomes
-    ``(idx(i)) + points(i) % k``: a component or a keyword of the scalar's name
-    is not the scalar. With ``converted``, the value is written as the
-    assignment to an integer converts it, ``int(idx(i), kind(k))``.
+    ``int(idx(i), kind(k)) + points(i) % k``: a component or a keyword of the
+    scalar's name is not the scalar.
     """
     # Whether each name with the spelling of a forwarded scalar is the scalar,
     # in the order of the text.
@@ -1288,9 +1331,7 @@ def _substitute_forwarded(
             return match.group()
 
         value = write_text_of(forwarded[name].items[2])
-        if converted:
-            return f"int({value}, kind({match.group()}))"
-        return f"({value})"
+        return f"int({value}, kind({match.group()}))"
 
     # A character literal is matched whole, so that no name is found in it.
     names = "|".join(map(re.escape, forwarded))

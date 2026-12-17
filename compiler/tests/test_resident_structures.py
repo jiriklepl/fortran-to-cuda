@@ -278,18 +278,20 @@ def test_a_write_through_indices_names_what_the_caller_must_check(exported):
     ]
 
     # A scalar the iteration sets once from index values, before it uses it,
-    # stands for those values.
+    # stands for those values, as its assignment converts them.
     assert [
         (item["indices"], item["index_resources"])
         for item in list_entries(exported, "computed")[0]["injective"]
-    ] == [(["(cell(i))"], ["walls::cell"])]
+    ] == [(["int(cell(i), kind(k))"], ["walls::cell"])]
 
     # So does one that an inner loop sets at the top of its own iteration; the
     # check covers the loops around it.
     assert [
         (item["loops"], item["indices"], item["values"])
         for item in list_entries(exported, "coloured")[0]["injective"]
-    ] == [(["DO c = 1, 2", "DO l = 1, n"], ["(cells(l, c))"], ["n"])]
+    ] == [
+        (["DO c = 1, 2", "DO l = 1, n"], ["int(cells(l, c), kind(k))"], ["n"])
+    ]
 
     # A tuple that the nest only reads through index values is a requirement
     # too, marked so; one that does not go through index values cannot be
