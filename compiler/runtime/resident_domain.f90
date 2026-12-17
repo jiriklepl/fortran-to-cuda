@@ -1265,7 +1265,7 @@ contains
     if (status /= 0 .or. limit < 1) error stop 'FORT_RESIDENT_WORK_SHAPES must be a positive integer'
   end function
 
-  ! The bytes of the storage that the domain keeps to lend.
+  ! The bytes of the storage that the domain keeps to lend: for the tests.
   function lent_bytes(self) result(bytes)
     class(resident_domain), intent(in) :: self
     integer(c_int64_t) :: bytes
