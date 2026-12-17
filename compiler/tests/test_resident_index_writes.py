@@ -252,8 +252,8 @@ end type
 type(point), allocatable :: points(:)
 real(8), allocatable :: v(:)
 real(8), parameter :: half = 0.5d0
-integer :: sel
-real(8) :: reach
+integer :: sel, counts(2)
+real(8) :: reach, reaches(2)
 contains
 pure subroutine halve(k)
   integer, intent(inout) :: k
@@ -325,6 +325,19 @@ KEYED = {
         [],
         ["walls::points%many", "walls::points%xi"],
     ),
+    # The entry is passed the element as a value, and binds no part of
+    # ``counts``.
+    "an element in a loop bound": Keyed(
+        write_walls("""\
+  do i = 1, size(points)
+    do j = 1, counts(1)
+      v(points(i)%xi + j) = v(points(i)%xi + j) + 1.0d0
+    end do
+  end do
+"""),
+        ["counts(1)"],
+        ["walls::counts", "walls::points%xi"],
+    ),
 }
 
 
@@ -345,6 +358,13 @@ UNCHECKED = {
     "a real scalar in a loop bound": write_walls("""\
   do i = 1, size(points)
     do j = 1, nint(reach)
+      v(points(i)%xi + j) = v(points(i)%xi + j) + 1.0d0
+    end do
+  end do
+"""),
+    "a real element in a loop bound": write_walls("""\
+  do i = 1, size(points)
+    do j = 1, nint(reaches(1))
       v(points(i)%xi + j) = v(points(i)%xi + j) + 1.0d0
     end do
   end do

@@ -138,11 +138,13 @@ def list_indirect_writes(
     writes, as in ``v(points(i)%xi) = v(points(i)%left)``.
 
     The requirements key all that their check reads, also what its DO
-    statements and its conditions read, and write a forwarded scalar as its
-    assignment converts it. An array gets no requirements where its check:
+    statements and its conditions read, and the elements that the entry is
+    passed as values (see ``_list_passed_elements``). They write a forwarded
+    scalar as its assignment converts it. An array gets no requirements where
+    its check:
 
-    - reads what it does not key (see ``_reads_only_keyed_values`` and
-      ``_is_keyed_by_bounds``);
+    - reads what it does not key (see ``_reads_only_keyed_values``,
+      ``_list_passed_elements`` and ``_is_keyed_by_bounds``);
     - reads a name that a BLOCK or ASSOCIATE construct declares;
     - reads a scalar that the nests set, other than a forwarded scalar in a
       subscript (see ``_find_forwarded_scalars``);
@@ -198,6 +200,9 @@ def list_indirect_writes(
     # The arrays and fields that the check of the tuples that the nests write an
     # array through reads, by the array.
     read_by_writes: dict[str, set[str]] = {}
+
+    # The arrays and fields that the entry binds.
+    bound = {record["resource"] for record in region["resources"]}
 
     # Whether the nests stand in a loop, which the host runs around them.
     in_loop = any(
@@ -362,12 +367,19 @@ def list_indirect_writes(
                     stale.add(root)
 
                 evaluated = (*read, *conditions)
-                if not _reads_only_keyed_values(
-                    analysis, routine, evaluated
-                ) or any(
-                    _is_declared_by_construct(analysis, routine, name)
-                    for node in (*references, *evaluated)
-                    for name in walk(node, (Name, Intrinsic_Name))
+                passed = _list_passed_elements(
+                    analysis, routine, evaluated, enclosing, bound
+                )
+                if (
+                    passed is None
+                    or not _reads_only_keyed_values(
+                        analysis, routine, evaluated
+                    )
+                    or any(
+                        _is_declared_by_construct(analysis, routine, name)
+                        for node in (*references, *evaluated)
+                        for name in walk(node, (Name, Intrinsic_Name))
+                    )
                 ):
                     unkeyed.add(root)
 
@@ -408,6 +420,7 @@ def list_indirect_writes(
                                 if name.lower() not in forwarded
                             ),
                             *condition_scalars,
+                            *(passed or ()),
                         }
                     ),
                     **(
@@ -961,6 +974,53 @@ def _reads_only_keyed_values(
     return True
 
 
+def _list_passed_elements(
+    analysis: SourceEffects,
+    routine: Routine,
+    nodes: Iterable[Base],
+    loops: Sequence[Base],
+    bound: Collection[str],
+) -> list[str] | None:
+    """
+    List the elements, in source text, that a check reads of arrays that its
+    entry does not bind: the entry is passed each as a value, so no handle of
+    the entry keys it, and the key holds its value.
+
+    For ``do j = 1, counts(1)``, where the entry binds no part of ``counts``,
+    it is ``counts(1)``. A named constant needs no key. ``bound`` holds the
+    resources of what the entry binds, and ``loops`` are the DO statements of
+    the check. Returns None where no value keys such an element: it is no
+    integer, its subscripts read a variable of ``loops``, or it is a field,
+    such as ``origin(1) % many``.
+    """
+    variables = _list_loop_variables(loops)
+    found: list[str] = []
+    for node in nodes:
+        if any(
+            field not in bound
+            for field in collect_structure_fields(analysis, routine.scope, node)
+        ):
+            return None
+
+        for reference in walk(node, Part_Ref):
+            binding = _find_numeric_array(analysis, routine, reference)
+            if (
+                binding is None
+                or binding.root in bound
+                or "parameter" in binding.attributes
+            ):
+                continue
+
+            if binding.dtype != "integer" or any(
+                str(name).lower() in variables
+                for name in walk(list_subscripts_of(reference), Name)
+            ):
+                return None
+
+            found.append(write_text_of(reference))
+    return found
+
+
 def _collect_inquired_arrays(
     analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
 ) -> set[str]:
@@ -1109,9 +1169,7 @@ def _list_integer_scalars(
     The variables of ``loops``, which are DO statements, are left out.
     Returns the names, sorted.
     """
-    variables = {
-        str(statement.items[1].items[1][0]).lower() for statement in loops
-    }
+    variables = _list_loop_variables(loops)
     found: set[str] = set()
     for node in nodes:
         for name in walk(node, Name):
@@ -1128,6 +1186,14 @@ def _list_integer_scalars(
             ):
                 found.add(binding.name)
     return sorted(found)
+
+
+def _list_loop_variables(loops: Iterable[Base]) -> set[str]:
+    """
+    List the variables, in lower case, of DO statements: ``i`` for
+    ``DO i = 1, n``.
+    """
+    return {str(statement.items[1].items[1][0]).lower() for statement in loops}
 
 
 def _find_forwarded_scalars(

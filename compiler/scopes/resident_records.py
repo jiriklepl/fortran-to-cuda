@@ -75,7 +75,8 @@ class IndexRequirement(TypedDict):
     index_resources: list[str]
 
     # The integer scalars that the loops' bounds, the subscripts and ``where``
-    # read: the answer holds while they do.
+    # read, and the elements that the entry is passed as values, such as
+    # ``counts(1)``: the answer holds while they do.
     values: list[str]
 
     # The condition on the fields of the loop's element under which an iteration
