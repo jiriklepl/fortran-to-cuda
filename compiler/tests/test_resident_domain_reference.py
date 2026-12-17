@@ -386,11 +386,12 @@ def test_simultaneous_loans_beyond_limit_are_served_and_kept_while_borrowed(
     )
     assert intact == "T"
 
-    # The five slots of the calls, and the last two of the deepest call's own.
-    assert int(after) == (1 + 2 + 3 + 4 + 4 + 13 + 14) * PLANE
+    # Each slot past the limit went as it came back: those of the two outermost
+    # calls, which came back last, stay.
+    assert int(after) == (1 + 2) * PLANE
 
 
-def test_site_back_from_recursion_keeps_limit_once_it_needs_another_slot(
+def test_new_shape_after_recursion_retires_slot_idle_longest(
     reference_domain, tmp_path
 ):
     *_, next_shape = run(

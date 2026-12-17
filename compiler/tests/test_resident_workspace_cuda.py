@@ -139,13 +139,17 @@ program test
     call owner%work_done(work)
     call resident_require(fort_scope_stats_get(owner%context,stats))
     waits=stats%waits; downloads=stats%downloads
-    ! A shape of as many elements: the site retires the slot that the held kernels use.
+    ! A shape of as many elements: when its slot comes back, the site retires the slot that the held kernels use.
     call owner%work(19_c_int64_t,[1,1,1],[13,257,3],other)
+    if (held(owner%context)/=2) error stop 'slot retired before the site was over its limit'
+    call owner%work_done(other)
     if (held(owner%context)/=0) error stop 'slot retired before its kernels were submitted'
     call resident_require(fort_scope_stats_get(owner%context,stats))
     if (stats%waits/=waits+1) error stop 'slot retired without waiting for its kernels'
     if (stats%downloads/=downloads) error stop 'dead values of a retired slot downloaded'
     if (owner%kept([handle])) error stop 'retired slot still kept'
+    ! The slot that stays is lent again.
+    call owner%work(19_c_int64_t,[1,1,1],[13,257,3],other)
     other_handle=owner%bind_real64(other,lbound(other),.false.,persistent=.true.)
     call resident_require(enqueue_held(owner%context,other_handle,result_handle,4.0_c_double))
     call owner%work_done(other)

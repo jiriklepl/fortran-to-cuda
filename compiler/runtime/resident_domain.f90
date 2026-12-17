@@ -40,7 +40,7 @@ module fort_resident_domain
   end type
 
   ! Compiler-owned temporaries. The domain owns their backing allocation until
-  ! it retires the slot (see make_room_for_slot) or closes; a source invocation
+  ! it retires the slot (see retire_idle_slots) or closes; a source invocation
   ! borrows a slot, not its storage lifetime. Replica
   ! validity and queued users remain exclusively in the scoped runtime. The
   ! storage is allocated in words, which suit the elements of every type the
@@ -1079,7 +1079,7 @@ contains
   ! it is through, and an ordinary allocation otherwise. site names the place
   ! in the source; each shape asked for there has storage of its own, of
   ! which it keeps a few when calls stop asking for them (see
-  ! make_room_for_slot).
+  ! retire_idle_slots).
   !
   ! In place of the DEALLOCATE of such an array stands work_done: lent storage
   ! goes back to the domain with its values dead, anything else is deallocated.
@@ -1210,7 +1210,6 @@ contains
       if (extents(i) > (huge(bytes)-word_bytes)/bytes) error stop 'workspace size overflows'
       bytes=bytes*extents(i)
     enddo
-    call make_room_for_slot(self,site,element_type)
     slot%site=site; slot%element_type=element_type; slot%lower=lower; slot%upper=upper
     allocate(slot%words((bytes+word_bytes-1)/word_bytes))
     storage=c_loc(slot%words)
@@ -1220,22 +1219,26 @@ contains
   end function
 
   ! The storage of a slot comes back: the slot is idle from now on.
+  ! Past its site's limit, the slots idle longest go right away.
   subroutine take_back(self, slot)
     class(resident_domain), intent(inout) :: self
     integer, intent(in) :: slot
+    integer(c_int64_t) :: site
+    integer(c_int) :: element_type
     self%return_clock=self%return_clock+1
     self%work_slots(slot)%returned_at=self%return_clock
     self%work_slots(slot)%borrowed=.false.
+    site=self%work_slots(slot)%site
+    element_type=self%work_slots(slot)%element_type
+    call retire_idle_slots(self,site,element_type)
   end subroutine
 
-  ! Room for a site to get another slot: it keeps fewer than idle_shape_limit slots that no call has, so that it
-  ! has at most idle_shape_limit when the new one comes back.
-  ! The ones idle longest go.
+  ! A site keeps at most idle_shape_limit slots that no call has: the ones idle longest go.
   ! A site whose bounds change from call to call would otherwise keep a slot for each.
   ! One that comes back to a few shapes keeps them all, and waits for nothing.
   ! Slots that calls still have stay, so the calls of a recursive procedure get as many as they ask for.
   ! The runtime waits for the queued users of a retired slot before its storage is freed.
-  subroutine make_room_for_slot(self, site, element_type)
+  subroutine retire_idle_slots(self, site, element_type)
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: site
     integer(c_int), intent(in) :: element_type
@@ -1244,7 +1247,7 @@ contains
     do
       idle=self%work_slots%site==site .and. self%work_slots%element_type==element_type .and. &
            .not. self%work_slots%borrowed
-      if (count(idle) < self%idle_shape_limit) return
+      if (count(idle) <= self%idle_shape_limit) return
       oldest=minloc(self%work_slots%returned_at,1,mask=idle)
       call retire_registrations(self,self%storage%handle==self%work_slots(oldest)%handle)
       deallocate(self%work_slots(oldest)%words)
