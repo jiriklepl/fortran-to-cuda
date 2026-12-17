@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_absent_support import HEAT, PROCEDURES
 from compiler.tests.resident_application_support import require_fortran
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
@@ -303,3 +305,60 @@ def test_storage_past_byte_count_is_refused(reference_domain, tmp_path):
     assert result.returncode != 0
     assert result.stdout == ""
     assert "workspace size overflows" in result.stderr
+
+
+# The registration that a preparation of HEAT writes for ``t`` in ``step``,
+# where ``t`` has 2**32 REAL64 elements over one: of none, it would bind the
+# stand-in.
+# The element is on the heap, above the stand-in, so that neither stands in
+# the memory of the other.
+REGISTRATION = """\
+program registration
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  type(resident_domain) :: resident
+  real(c_double), save, target :: fort_none_t(1,1) = 0
+  integer :: fort_low_t(2)
+  integer(c_int64_t) :: fort_handle_t
+  real(c_double), pointer :: one(:)
+  real(c_double), pointer, contiguous :: t(:,:)
+  allocate(one(1))
+  call c_f_pointer(c_loc(one), t, [65536, 65536])
+  call resident%begin_epoch(0_c_int, 1048576_c_size_t)
+{registration}
+  print '(l1)', fort_handle_t /= 0
+  print '(i0)', size(resident%held(t))
+  print '(i0)', size(resident%held(fort_none_t))
+  call resident%close()
+end program
+"""
+
+
+def test_stand_in_registration_binds_array_past_default_integer_count(
+    reference_domain, tmp_path
+):
+    module = tmp_path / "heat.f90"
+    module.write_text(HEAT)
+    prepare(
+        ResidentProject((module,), Selection(PROCEDURES)),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    text = (tmp_path / "prepared/sources/heat.f90").read_text()
+    step = text[text.index("subroutine step") :].split("end subroutine", 1)[0]
+    lines = step.splitlines()
+
+    # From the test of whether t has an element to the end of the stand-in's
+    # branch.
+    first = lines.index("          fort_low_t = lbound(t)") - 1
+    last = next(
+        number
+        for number in range(first, len(lines))
+        if lines[number].strip() == "endif"
+    )
+    registration = "\n".join(lines[first : last + 1])
+
+    program = REGISTRATION.format(registration=registration)
+    assert run(reference_domain, tmp_path, program) == ["T", "1", "0"]
