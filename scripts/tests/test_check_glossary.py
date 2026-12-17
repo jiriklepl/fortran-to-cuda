@@ -139,3 +139,21 @@ def test_avoided_term_without_parenthesis_fails(tmp_path):
         f'{glossary}:13: _Avoid_ word "Versions" is the term **Version**,'
         " with no parenthesis that says how they differ\n"
     )
+
+
+def test_inline_code_is_no_bold_nor_parenthesis(tmp_path):
+    glossary = write_glossary(
+        tmp_path,
+        """\
+        # Words
+
+        **Version**:
+        A copy of a routine that computes `x**2`, in a **Nestt**.
+        _Avoid_: variant, version (as in `f(g(x))`, a copy)
+        """,
+    )
+
+    result = run_check(glossary)
+
+    assert result.returncode == 1
+    assert result.stdout == f"{glossary}:4: **Nestt** names no entry\n"

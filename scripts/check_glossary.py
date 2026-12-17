@@ -29,6 +29,9 @@ HEADING = re.compile(
     r"^(?:\*\*(?P<term>[^*\n]+)\*\*:|#.*)[ \t]*$", re.MULTILINE
 )
 
+# Inline code, such as `x**2`, which may hold `**` or parentheses.
+CODE = re.compile(r"`[^`]*`")
+
 # Bold text, such as `**Entry**`, which may continue on the next line.
 BOLD = re.compile(r"\*\*(?P<text>.+?)\*\*", re.DOTALL)
 
@@ -40,10 +43,7 @@ AVOID = re.compile(
 
 # A word to avoid and the parenthesis after it, if any, such as
 # `version (a **Version** is a copy beside the routine)`.
-# The parenthesis may hold parentheses of its own, one level deep.
-AVOIDED = re.compile(
-    r"(?P<word>[^,()\s][^,()]*)(?P<parenthesis>\((?:[^()]|\([^()]*\))*\))?"
-)
+AVOIDED = re.compile(r"(?P<word>[^,()\s][^,()]*)(?P<parenthesis>\([^()]*\))?")
 
 
 class Entry(NamedTuple):
@@ -72,6 +72,11 @@ class Mistake(NamedTuple):
 def count_line(text: str, offset: int) -> int:
     """Count the line of `text` that holds `offset`, from 1."""
     return text.count("\n", 0, offset) + 1
+
+
+def blank_code(text: str) -> str:
+    """Blank out the inline code of `text`, keeping its offsets and lines."""
+    return CODE.sub(lambda code: re.sub(r"[^\n]", " ", code[0]), text)
 
 
 def read_entries(text: str) -> list[Entry]:
@@ -161,6 +166,7 @@ def find_avoided_terms(text: str, entries: list[Entry]) -> Iterator[Mistake]:
 
 def find_mistakes(text: str) -> list[Mistake]:
     """Find the mistakes in the glossary `text`, ordered by line."""
+    text = blank_code(text)
     entries = read_entries(text)
     return sorted(
         [
