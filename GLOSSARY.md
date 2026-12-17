@@ -33,10 +33,10 @@ The original stays unchanged, because the **Selected routine** still calls it.
 _Avoid_: helper copy, copied helper, helper clone
 
 **Pruned copy**:
-A copy of a **Routine** without some of its optional **Dummy arguments**, called in place of the original by calls that
-leave those arguments out.
+A **Version** of a **Routine** without some of its optional **Dummy arguments**, called in place of the original by
+calls that leave those arguments out.
 The compiler writes it next to the original when a **Selected routine** reaches such a call.
-_Avoid_: version, routine version, helper version
+_Avoid_: routine version, helper version
 
 **Routine key**:
 What identifies a **Routine**: the name of its module and its own name, both in lower case, such as `flow` and `outer`.
@@ -76,8 +76,8 @@ _Avoid_: provenance (the runtime trace records of generated code), stack trace (
 
 **Version**:
 A copy of a **Routine** that the compiler writes beside it for calls that **Inlining** cannot take in as they are,
-such as `weighted_fort_1` for `weighted`. A call that leaves out optional **Dummy arguments** calls a version without
-them; one that hands an element of an array of derived type calls a version that takes the element's index.
+such as `weighted_fort_1` for `weighted`. A call that leaves out optional **Dummy arguments** calls a **Pruned copy**;
+one that hands an element of an array of derived type calls a version that takes the element's index.
 _Avoid_: variant (a build of a description, such as `sp`), specialization (a **Specialization** is a second body
 inside the routine)
 
