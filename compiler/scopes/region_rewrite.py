@@ -31,6 +31,7 @@ from compiler.frontend.syntax import (
     is_declared_pure,
     kind_of,
     list_children,
+    parse_alone,
     read_header_prefix,
     require_part,
 )
@@ -246,7 +247,7 @@ def _build_truth(word: str) -> Base:
     """
     Build the LOGICAL value that a stored word stands for: ``(word /= 0)``.
     """
-    return F.Parenthesis("(" + word + " /= 0)")
+    return parse_alone(F.Parenthesis, "(" + word + " /= 0)")
 
 
 def _write_store(condition: object, word: str) -> str:
@@ -270,7 +271,7 @@ def _build_last_index(lower: str, name: str, axis: int) -> Base:
     For the first axis of ``a`` it is
     ``(fort_region_lb_a_1 + (SIZE(a, 1) - 1))``.
     """
-    return F.Level_2_Expr(f"({lower} + (SIZE({name},{axis}) - 1))")
+    return parse_alone(F.Level_2_Expr, f"({lower} + (SIZE({name},{axis}) - 1))")
 
 
 class _Flag(NamedTuple):
@@ -895,7 +896,7 @@ class Rewriter:
         return (
             _build_truth(element)
             if is_logical_field(binding)
-            else F.Part_Ref(element)
+            else parse_alone(F.Part_Ref, element)
         )
 
     def _keep(self, value: Base, owner: Routine) -> object:
@@ -944,7 +945,7 @@ class Rewriter:
             folded = operands[0]
             for operand in operands[1:]:
                 folded = f"{intrinsic.upper()}({folded}, {operand})"
-            return F.Intrinsic_Function_Reference(folded)
+            return parse_alone(F.Intrinsic_Function_Reference, folded)
 
         return (
             self._rewrite_inquiry(value, owner, intrinsic)
@@ -994,8 +995,9 @@ class Rewriter:
 
             name, rank = fields[0]
             if intrinsic == "size":
-                return F.Intrinsic_Function_Reference(
-                    f"SIZE({name})" if rank == 1 else f"SIZE({name},{rank})"
+                return parse_alone(
+                    F.Intrinsic_Function_Reference,
+                    f"SIZE({name})" if rank == 1 else f"SIZE({name},{rank})",
                 )
 
             # The field is given the bounds of its array along that axis.
@@ -1128,7 +1130,7 @@ class Rewriter:
                 operand = str(
                     self.rewrite(list_children(value.items[1])[0], owner)
                 )
-                return F.Expr(f"(({operand}) /= ({operand}))")
+                return parse_alone(F.Expr, f"(({operand}) /= ({operand}))")
 
             if is_intrinsic_shadowed(self.analysis, owner, name):
                 raise CompilationError(
@@ -1142,7 +1144,7 @@ class Rewriter:
                 name, self.rewrite_indices(name, indices, owner)
             )
             if not has_logical_words(binding):
-                return F.Part_Ref(element)
+                return parse_alone(F.Part_Ref, element)
 
             if any(kind_of(index) == "Subscript_Triplet" for index in indices):
                 raise CompilationError(
@@ -1164,7 +1166,9 @@ class Rewriter:
                     indices, interface.helper_lowers[id(binding)], strict=True
                 )
             ]
-            return F.Part_Ref(_write_reference(str(value.items[0]), rendered))
+            return parse_alone(
+                F.Part_Ref, _write_reference(str(value.items[0]), rendered)
+            )
         return None
 
     def _rewrite_name(self, value: Base, owner: Routine) -> object | None:

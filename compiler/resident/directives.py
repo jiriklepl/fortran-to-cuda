@@ -55,6 +55,7 @@ from typing import NamedTuple, TypedDict
 from compiler.frontend.syntax import parse_fortran
 from compiler.resident.procedures import list_procedures, read_line_span
 from compiler.scopes.resident_followed import Stays
+from compiler.scopes.resident_splice import write_observe_field
 from compiler.scopes.segments import FORT_LINE, parse_license
 
 # An array as a directive names it: a variable or a component of one, such as
@@ -314,9 +315,7 @@ def _generate(
     for objects, member in (
         field.groups() for item in names if (field := _FIELD.match(item))
     ):
-        binds.append(
-            f"  if (size({objects},kind=c_size_t) > 0) call {this}%observe_field(c_loc({objects}(lbound({objects},1))%{member}), size({objects},kind=c_size_t))"
-        )
+        binds.append("  " + write_observe_field(this, objects, member))
 
     declaration = (
         [f"integer(c_int64_t) :: {handles}({len(arrays)})"] if arrays else []

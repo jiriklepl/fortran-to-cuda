@@ -15,6 +15,7 @@ import pytest
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_absent_support import HEAT, PROCEDURES
 from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.test_scoped_runtime import Status
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
@@ -58,7 +59,7 @@ def reference_domain(tmp_path_factory):
     return fortran, directory
 
 
-def compiled(reference_domain, directory: Path, program: str) -> Path:
+def compile_program(reference_domain, directory: Path, program: str) -> Path:
     """Compile a program with the domain; return the executable."""
     fortran, built = reference_domain
     source = directory / "program.f90"
@@ -90,7 +91,7 @@ def compiled(reference_domain, directory: Path, program: str) -> Path:
     return executable
 
 
-def outcome(
+def run_executable(
     executable: Path, **environment: str
 ) -> subprocess.CompletedProcess[str]:
     """Run the program with these variables in its environment."""
@@ -110,8 +111,8 @@ def run(
     Compile a program with the domain, run it with these variables in its
     environment, and return what it prints.
     """
-    executable = compiled(reference_domain, directory, program)
-    result = outcome(executable, **environment)
+    executable = compile_program(reference_domain, directory, program)
+    result = run_executable(executable, **environment)
     assert result.returncode == 0, result.stderr
     return result.stdout.split()
 
@@ -189,29 +190,29 @@ end program
 """
 
 
-def test_a_site_keeps_a_few_shapes_of_lent_storage_that_no_call_has(
+def test_site_keeps_eight_idle_slots_of_lent_storage(
     reference_domain, tmp_path
 ):
-    mib, small = 64 * 64 * 64 * 4, 8 * 8 * 8 * 4
+    first, second = 64 * 64 * 64 * 4, 8 * 8 * 8 * 4
     third = 16 * 16 * 16 * 4 + 4 * 4 * 4 * 4
     during, after, next_epoch = map(int, run(reference_domain, tmp_path, LENT))
 
     # Of the 64 shapes of the first site, the 8 lent last; both of the second,
     # which two calls had at once; and both of the third.
-    assert during == 8 * mib + 2 * small + third
+    assert during == 8 * first + 2 * second + third
 
     # The end of an epoch takes nothing: the next one may ask for all of them.
     assert after == next_epoch == during
 
     # FORT_RESIDENT_WORK_SHAPES sets another count.
     two = run(reference_domain, tmp_path, LENT, FORT_RESIDENT_WORK_SHAPES="2")
-    assert int(two[0]) == 2 * mib + 2 * small + third
+    assert int(two[0]) == 2 * first + 2 * second + third
 
 
-# The example of #50: one site, 64 loans of a 64 x 64 x 64 REAL32 array, each
-# returned before the next, the first bounds shifted by one each time. It
-# prints the bytes lent storage keeps after the epoch, then for each loan what
-# the runtime says of its handle and whether the domain keeps it.
+# The example of #50: one site borrows a 64 x 64 x 64 REAL32 slot 64 times,
+# each returned before the next, the first bounds shifted by one each time.
+# It prints the bytes lent storage keeps after the epoch, then for each slot
+# what the runtime says of its handle and whether the domain keeps it.
 SHIFTING = """\
 program shifting
   use iso_c_binding
@@ -253,20 +254,23 @@ def test_shifting_bounds_keep_eight_slots_and_retire_registrations_of_others(
 ):
     printed = run(reference_domain, tmp_path, SHIFTING)
     assert int(printed[0]) == 8 * 64 * 64 * 64 * 4
-    answers = list(zip(printed[1::2], printed[2::2], strict=True))
+    answers = [
+        (Status(int(status)), kept)
+        for status, kept in zip(printed[1::2], printed[2::2], strict=True)
+    ]
 
-    # The runtime holds no registration of the 56 slots lent first (status
-    # STALE), and the domain does not keep them.
-    assert answers[:56] == [("2", "F")] * 56
-    assert answers[56:] == [("0", "T")] * 8
+    # The runtime holds no registration of the 56 slots lent first, and the
+    # domain does not keep them.
+    assert answers[:56] == [(Status.STALE, "F")] * 56
+    assert answers[56:] == [(Status.OK, "T")] * 8
 
 
 @pytest.mark.parametrize("value", ["eight", "0", "-3", ""])
 def test_invalid_count_of_idle_shapes_stops_with_message(
     reference_domain, tmp_path, value
 ):
-    result = outcome(
-        compiled(reference_domain, tmp_path, LENT),
+    result = run_executable(
+        compile_program(reference_domain, tmp_path, LENT),
         FORT_RESIDENT_WORK_SHAPES=value,
     )
     assert result.returncode != 0
@@ -276,7 +280,7 @@ def test_invalid_count_of_idle_shapes_stops_with_message(
 
 
 # A site called with eight shapes in turn, four rounds: it prints how many
-# loans after the first round got another slot than the first round's.
+# calls after the first round got another slot than the first round's.
 CYCLING = """\
 program cycling
   use iso_c_binding
@@ -307,23 +311,24 @@ end program
 def test_site_with_no_more_shapes_than_limit_reuses_its_slots(
     reference_domain, tmp_path
 ):
-    executable = compiled(reference_domain, tmp_path, CYCLING)
-    reused = outcome(executable)
+    executable = compile_program(reference_domain, tmp_path, CYCLING)
+    reused = run_executable(executable)
     assert reused.returncode == 0, reused.stderr
     assert reused.stdout.split() == ["0"]
 
-    # With one shape more than it keeps, each loan of the later rounds finds
+    # With one shape more than it keeps, each call of the later rounds finds
     # its shape retired, and gets a new slot.
-    churning = outcome(executable, FORT_RESIDENT_WORK_SHAPES="7")
+    churning = run_executable(executable, FORT_RESIDENT_WORK_SHAPES="7")
     assert churning.returncode == 0, churning.stderr
     assert churning.stdout.split() == [str(3 * 8)]
 
 
 # A recursive routine five calls deep borrows at one site at each depth, the
 # last two of the same shape, and the deepest call then borrows and returns
-# four shapes more, one after another. Each call checks that its storage kept
-# its values and its registration. The program prints whether all did, and the
-# bytes lent storage keeps after the calls and after one more shape.
+# four shapes more, one after another.
+# Each call checks that its storage kept its values and its registration.
+# The program prints whether all did, and the bytes lent storage keeps after
+# the calls and after one more shape.
 RECURSIVE = """\
 module recursion
   use iso_c_binding
@@ -370,11 +375,11 @@ program recursive
 end program
 """
 
-# The bytes of a slot of the recursive site whose first extent is n.
+# The bytes of a slot of the recursive site per unit of its first extent.
 PLANE = 8 * 8 * 4
 
 
-def test_simultaneous_loans_beyond_limit_are_served_and_kept_while_borrowed(
+def test_simultaneous_slots_beyond_limit_are_served_and_kept_while_borrowed(
     reference_domain, tmp_path
 ):
     intact, after, _ = run(
@@ -382,11 +387,12 @@ def test_simultaneous_loans_beyond_limit_are_served_and_kept_while_borrowed(
     )
     assert intact == "T"
 
-    # The five slots of the calls, and the last two of the deepest call's own.
-    assert int(after) == (1 + 2 + 3 + 4 + 4 + 13 + 14) * PLANE
+    # Each slot past the limit went as it came back: those of the two outermost
+    # calls, which came back last, stay.
+    assert int(after) == (1 + 2) * PLANE
 
 
-def test_site_back_from_recursion_keeps_limit_once_it_needs_another_slot(
+def test_new_shape_after_recursion_retires_slot_idle_longest(
     reference_domain, tmp_path
 ):
     *_, next_shape = run(
@@ -397,10 +403,11 @@ def test_site_back_from_recursion_keeps_limit_once_it_needs_another_slot(
     assert int(next_shape) == (1 + 20) * PLANE
 
 
-# The example of #50 with a device copy of each loan, written whole on the
-# device. The program prints the bytes of device copies the context counts
-# after the epoch, the bytes the reference backend holds then, and the bytes it
-# holds after close.
+# The example of #50 with a device copy of each slot, written whole on the
+# device.
+# The program prints the bytes of device copies the context counts after the
+# epoch, the bytes the reference backend holds then, and the bytes it holds
+# after close.
 DEVICE_COPIES = """\
 program device_copies
   use iso_c_binding
@@ -458,7 +465,7 @@ def test_close_leaves_no_lent_storage_allocated(
     valgrind = shutil.which("valgrind")
     if not valgrind:
         pytest.skip("valgrind unavailable")
-    executable = compiled(reference_domain, tmp_path, program)
+    executable = compile_program(reference_domain, tmp_path, program)
     result = subprocess.run(
         [valgrind, "--leak-check=full", "--error-exitcode=99", str(executable)],
         capture_output=True,
@@ -504,15 +511,15 @@ end program
 def test_array_without_element_holds_nothing(reference_domain, tmp_path):
     # A tolerant binding keeps none of it, host statements that ask for it get
     # no handle, and its release retires nothing.
-    # Storage without an element is no loan, and its return frees it.
+    # Storage without an element takes no slot, and its return frees it.
     assert run(reference_domain, tmp_path, EMPTY) == ["T", "0", "T", "0"]
 
 
 # Storage lent for 2**31 REAL32 elements, which a default INTEGER counts as
 # -2**31: 8 GiB of address space that nothing touches.
 # Without that much, the program says so and stops.
-LOAN = """\
-program loan
+LARGE_SLOT = """\
+program large_slot
   use iso_c_binding
   use fort_scoped_memory
   use fort_resident_domain
@@ -540,7 +547,7 @@ end program
 def test_storage_lent_past_default_integer_count_is_returned(
     reference_domain, tmp_path
 ):
-    printed = run(reference_domain, tmp_path, LOAN)
+    printed = run(reference_domain, tmp_path, LARGE_SLOT)
     if printed == ["unreserved"]:
         pytest.skip("8 GiB of address space cannot be reserved here")
 
@@ -568,7 +575,9 @@ end program
 
 def test_storage_past_byte_count_is_refused(reference_domain, tmp_path):
     # The domain stops with a message instead of lending less.
-    result = outcome(compiled(reference_domain, tmp_path, OVERFLOW))
+    result = run_executable(
+        compile_program(reference_domain, tmp_path, OVERFLOW)
+    )
     assert result.returncode != 0
     assert result.stdout == ""
     assert "workspace size overflows" in result.stderr

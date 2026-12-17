@@ -99,7 +99,7 @@ can mean one type: `real(8)`, `real*8` and `double precision` all mean a REAL of
 _Avoid_: spelling
 
 **Initializer**:
-The expression after `=` that gives a **Constant** its value, such as `0.5d0` in `real(8), parameter :: h = 0.5d0`.
+The expression after `=` that gives a **Named constant** its value, such as `0.5d0` in `real(8), parameter :: h = 0.5d0`.
 _Avoid_: initial value, initialization (Fortran's name for `= 0.5d0`), constant expression
 
 **Named constant**:
@@ -219,3 +219,21 @@ _Avoid_: distinct check, injectivity check
 **Host access**:
 What the generated Fortran announces to the resident runtime before a host statement that reads or changes data that
 **Entries** keep on the GPU, so that the host and device copies stay in step.
+
+## Lent storage
+
+**Lent storage**:
+Host and device storage that the resident domain keeps from one call of a **Selected routine** to the next, for a
+temporary array that the routine allocates and deallocates in each call.
+The array is given it in place of an allocation of its own while values are kept on the device.
+_Avoid_: loan
+
+**Site**:
+A statement of the generated code that borrows **Lent storage**, where a **Selected routine** allocated a temporary
+array. Each site keeps **Slots** of its own.
+_Avoid_: place
+
+**Slot**:
+One allocation of **Lent storage**, of one shape, that a **Site** keeps. A call borrows it until the array's
+DEALLOCATE; a slot that no call has is idle.
+_Avoid_: piece, loan

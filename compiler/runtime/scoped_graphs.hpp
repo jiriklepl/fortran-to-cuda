@@ -135,6 +135,13 @@ inline cudaError_t destroy(Entry &entry, fort_scope_graph_stats_v1 &stats) noexc
     }
     return status;
 }
+// Destroy the entry's graph, which counts as live until its destruction succeeds.
+inline cudaError_t drop_graph(Entry &entry, fort_scope_graph_stats_v1 &stats) noexcept {
+    const bool had_graph = entry.graph != nullptr;
+    const auto status = destroy(entry,stats);
+    if (had_graph && status == cudaSuccess) --stats.live_graphs;
+    return status;
+}
 class Cache {
     std::unordered_map<uint64_t, Entry> entries_;
     // The keys of the entries, from the sequence reached longest ago to the one reached last.
@@ -162,24 +169,23 @@ class Cache {
     cudaError_t make_room(fort_scope_graph_stats_v1 &stats) noexcept {
         while (!entries_.empty() && entries_.size() >= capacity_) {
             const auto oldest = entries_.find(order_.front());
-            const bool had_graph = oldest->second.graph != nullptr;
-            const auto status = destroy(oldest->second,stats);
-            if (had_graph) --stats.live_graphs;
+            const auto status = drop_graph(oldest->second,stats);
             entries_.erase(oldest); order_.pop_front();
             if (status != cudaSuccess) return status;
         }
         return cudaSuccess;
     }
 public:
-    // FORT_SCOPE_GRAPH_CACHE sets another positive count of sequences to keep.
+    // FORT_SCOPE_GRAPH_CACHE sets another count of sequences to keep.
+    // A value that is not a positive integer leaves the default: strtoull would also take a sign or spaces.
     Cache() {
-        if (const auto *text = std::getenv("FORT_SCOPE_GRAPH_CACHE")) {
-            char *end = nullptr;
-            const auto value = std::strtoull(text,&end,10);
-            if (end != text && !*end && value) capacity_ = value;
-        }
+        const auto *text = std::getenv("FORT_SCOPE_GRAPH_CACHE");
+        if (!text || *text < '0' || *text > '9') return;
+        char *end = nullptr;
+        const auto value = std::strtoull(text,&end,10);
+        if (!*end && value) capacity_ = value;
     }
-    // How many sequences the cache keeps, with or without a graph.
+    // How many sequences the cache keeps, with or without a graph: for the tests.
     size_t size() const noexcept { return entries_.size(); }
     // One-shot groups execute directly. Retain only ordered function/argument
     // count metadata on first reach; never retain caller argument pointers.
@@ -201,11 +207,9 @@ public:
             if (status != cudaSuccess) return status;
             insert(key,std::move(replacement));
         } else {
-            const bool had_graph = found->second.graph != nullptr;
-            replacement.replaces_graph = had_graph || found->second.replaces_graph;
-            const auto status = destroy(found->second,stats);
+            replacement.replaces_graph = found->second.graph || found->second.replaces_graph;
+            const auto status = drop_graph(found->second,stats);
             if (status != cudaSuccess) return status;
-            if (had_graph) --stats.live_graphs;
             replace(found->second,std::move(replacement));
             reach(found->second);
         }
@@ -247,20 +251,19 @@ public:
             status = cudaGraphInstantiate(&replacement.executable,replacement.graph,nullptr,nullptr,0);
             if (status != cudaSuccess) { (void)destroy(replacement,stats); return status; }
             ++stats.instantiations;
-            const bool had_graph = found != entries_.end() && found->second.graph;
-            const bool rebuild = had_graph || (found != entries_.end() && found->second.replaces_graph);
+            const bool rebuild = found != entries_.end() && (found->second.graph || found->second.replaces_graph);
             if (found == entries_.end()) {
                 status = make_room(stats);
                 if (status != cudaSuccess) { (void)destroy(replacement,stats); return status; }
                 try { found = insert(key,std::move(replacement)); }
                 catch (...) { (void)destroy(replacement,stats); throw; }
             } else {
-                status = destroy(found->second,stats);
+                status = drop_graph(found->second,stats);
                 if (status != cudaSuccess) { (void)destroy(replacement,stats); return status; }
                 replace(found->second,std::move(replacement));
                 if (rebuild) ++stats.rebuilds;
             }
-            if (!had_graph) ++stats.live_graphs;
+            ++stats.live_graphs;
         } else {
 #ifdef FORT_SCOPE_TEST_FAULTS
             if (std::getenv("FORT_SCOPE_TEST_FAIL_GRAPH_UPDATE")) return cudaErrorNotSupported;

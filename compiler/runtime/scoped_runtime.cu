@@ -566,11 +566,6 @@ void statistics_trace(const Context &c) noexcept {
             {"dirty_download_bytes",r.dirty_download_bytes}, {"pressure_flushes",r.pressure_flushes}});
 }
 void copy(Context &c, Buffer &b, const Box &box, bool upload) {
-#ifdef FORT_SCOPE_TEST_FAULTS
-    // A copy that cannot be planned, once as many copies as the variable says are made.
-    if (const char *after = std::getenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER"))
-        if (c.stats.uploads + c.stats.downloads >= std::strtoull(after, nullptr, 10)) throw std::bad_alloc();
-#endif
     const fort_physical::CopyPlan plan(b.element_bytes, b.extents, box.lo, box.hi);
     require(plan.valid, FORT_SCOPE_ARGUMENT, "invalid physical transfer layout");
     if (!plan.bytes) return;
@@ -582,6 +577,11 @@ void copy(Context &c, Buffer &b, const Box &box, bool upload) {
     const auto direction = upload ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToHost;
 #endif
     plan.visit([&](const fort_physical::CopyOperation &op) {
+#ifdef FORT_SCOPE_TEST_FAULTS
+        // An operation that cannot be queued, once as many as the variable says are queued.
+        if (const char *after = std::getenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER"))
+            if (c.stats.uploads + c.stats.downloads >= std::strtoull(after, nullptr, 10)) throw std::bad_alloc();
+#endif
         auto *to = upload ? device+op.offset : host+op.offset;
         const auto *from = upload ? host+op.offset : device+op.offset;
 #ifdef FORT_SCOPE_CPU_TEST
@@ -608,10 +608,11 @@ void copy(Context &c, Buffer &b, const Box &box, bool upload) {
         }
 #endif
         if (upload) ++c.stats.uploads; else ++c.stats.downloads;
+        // A wait from here on waits for the operation, also where the next one fails.
+        mark_context_pending(c);
         return true;
     });
     if (upload) c.stats.upload_bytes += plan.bytes; else c.stats.download_bytes += plan.bytes;
-    mark_context_pending(c);
     trace(c, upload ? "upload" : "download", &b, plan.bytes);
 }
 void copy_region(Context &c, Buffer &b, const Region &parts, bool upload) {
@@ -794,21 +795,26 @@ AccessPreparation prepare_access(Buffer &b, const fort_scope_access *access, boo
                                  AccessContract contract=AccessContract::Defined) {
     return prepare_effects(b,effects(b,access),device,contract);
 }
+// Run queue, which queues downloads into memory that the caller lends.
+// Where it fails, the downloads it queued finish before the failure is reported, so that no later host access
+// overtakes them: no completion follows them.
+// A wait that fails reports an execution failure instead, and the context then replays nothing.
+template<class Queue> void settle_downloads_on_failure(Context &c, Queue &&queue) {
+    const auto downloads=c.stats.downloads;
+    try { queue(); }
+    catch (...) {
+        if (c.stats.downloads!=downloads) wait(c);
+        throw;
+    }
+}
 void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepared,
                                bool device, void **devices) {
     const size_t count=prepared.size();
-    const auto downloaded=c.stats.download_bytes;
-    try {
+    settle_downloads_on_failure(c, [&]() {
         for (auto &item : prepared)
             for (const auto &parts : item.copies) copy_region(c, *item.resource, parts, device);
         seal_uploads(c);
-    } catch (...) {
-        // The downloads queued so far write into memory that the caller lends, and no completion follows them.
-        // They finish before the failure is reported, so that no later host access overtakes them.
-        // A wait that fails reports an execution failure instead, and the context then replays nothing.
-        if (c.stats.download_bytes!=downloaded) wait(c);
-        throw;
-    }
+    });
     if (!device && count) {
         const bool downloads = std::any_of(prepared.begin(),prepared.end(),[](const auto &item) {
             return !item.copies.empty();
@@ -1035,6 +1041,11 @@ void unqueue(const QueuedTask &task) noexcept {
         auto &b=*binding.resource;
         --b.queued; b.queued_changes-=binding.changes; b.after_fresh=false;
     }
+}
+// Give up every task that the queue holds: none of them runs.
+void drop_queued_commands(Context &c) noexcept {
+    for (const auto &task : c.commands) unqueue(*task);
+    c.commands.clear(); c.queue_stats.pending_tasks=0; c.queued_work=0;
 }
 void forget_buffer(Context &c,fort_buffer_t handle) {
     c.identities.erase(buffer(c,handle).identity);
@@ -1883,9 +1894,7 @@ extern "C" int fort_scope_graph_flush_v1(fort_scope_t h) {
 }
 extern "C" int fort_scope_graph_queue_cancel_v1(fort_scope_t h) {
     return with(h,[&](Context &c) {
-        for (const auto &task : c.commands) unqueue(*task);
-        c.commands.clear(); c.queue_stats.pending_tasks=0;
-        c.queued_work=0;
+        drop_queued_commands(c);
         trace(c,"queue_cancel");
     });
 }
@@ -1924,8 +1933,26 @@ extern "C" int fort_scope_stats_get(fort_scope_t h, fort_scope_stats *out) {
     return with_failed(h, [&](Context &c) { require(out, FORT_SCOPE_ARGUMENT, "missing stats output"); *out = c.stats; });
 }
 namespace {
+#ifndef FORT_SCOPE_CPU_TEST
+// Destroy the completion events, the pool and the stream of a context whose device is selected.
+// Each goes even where another fails to; returns the first failure.
+cudaError_t free_device_resources(Context &c) noexcept {
+    cudaError_t status = cudaSuccess;
+    for (auto &event : c.completion_events) {
+        const auto next = event ? cudaEventDestroy(event) : cudaSuccess;
+        if (status == cudaSuccess) status = next;
+        event = nullptr;
+    }
+    c.completion_events.clear(); c.available_completion_events.clear();
+    fort_scoped::cuda_resources::Resources resources{c.stream, c.pool};
+    const auto next = fort_scoped::cuda_resources::destroy(resources);
+    if (status == cudaSuccess) status = next;
+    c.stream = resources.stream; c.pool = resources.pool;
+    return status;
+}
+#endif
 // Take the context out of the registry: its handle is stale from here on.
-std::shared_ptr<Context> take(fort_scope_t handle) {
+std::shared_ptr<Context> take_from_registry(fort_scope_t handle) {
     std::lock_guard<std::mutex> lock(registry_mutex);
     const auto found = contexts.find(handle);
     require(found != contexts.end(), FORT_SCOPE_STALE, "invalid or stale scope handle");
@@ -1952,7 +1979,7 @@ bool settle(Context &c) noexcept {
 // Returns whether the device's use of the caller's host memory was seen to end.
 bool dispose(Context &c) noexcept {
     // Work still queued was never submitted, and never runs.
-    c.commands.clear(); c.queued_work = 0; c.queue_stats.pending_tasks = 0;
+    drop_queued_commands(c);
 #ifdef FORT_SCOPE_CPU_TEST
     const bool settled = settle(c);
     for (auto &entry : c.buffers) release(c, *entry.second);
@@ -1971,10 +1998,7 @@ bool dispose(Context &c) noexcept {
             (void)cudaFree(b.device);
             b.device = nullptr; c.stats.allocated_bytes -= b.bytes;
         }
-        for (const auto event : c.completion_events) if (event) (void)cudaEventDestroy(event);
-        c.completion_events.clear(); c.available_completion_events.clear();
-        fort_scoped::cuda_resources::Resources resources{c.stream, c.pool};
-        (void)fort_scoped::cuda_resources::destroy(resources);
+        (void)free_device_resources(c);
         c.stream = nullptr; c.pool = nullptr; c.ready = false;
         if (selected && previous != c.device) (void)cudaSetDevice(previous);
         // A failure to free is not left for the caller's next CUDA call to report.
@@ -1994,7 +2018,7 @@ extern "C" int fort_scope_dispose_v1(fort_scope_t h) {
     std::shared_ptr<Context> c;
     bool settled = false;
     const auto status = protect([&]() {
-        c = take(h);
+        c = take_from_registry(h);
         std::lock_guard<std::mutex> lock(c->mutex);
         require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
         settled = dispose(*c);
@@ -2041,32 +2065,18 @@ extern "C" int fort_scope_close(fort_scope_t h) {
         // Close has no intervening host consumer. Queue every publication and
         // retirement on the same stream before its one completion wait. Keep
         // immediate publication for the synchronous allocator/reference path.
-        const auto downloads = c.stats.download_bytes;
-        try {
+        settle_downloads_on_failure(c, [&]() {
             for (auto &entry : c.buffers) {
                 if (ordered_release) queue_publication(c, *entry.second);
                 else publish(c, *entry.second);
             }
-        } catch (...) {
-            if (ordered_release && c.stats.download_bytes != downloads) {
-                try { wait(c); } catch (...) {}
-            }
-            throw;
-        }
+        });
         for (auto &entry : c.buffers) release(c, *entry.second);
         wait(c);
 #ifndef FORT_SCOPE_CPU_TEST
         if (c.ready) {
             DeviceGuard guard(c);
-            for (auto &event : c.completion_events) {
-                if (event) cuda_check(c,cudaEventDestroy(event));
-                event = nullptr;
-            }
-            c.completion_events.clear(); c.available_completion_events.clear();
-            fort_scoped::cuda_resources::Resources resources{c.stream, c.pool};
-            const auto status = fort_scoped::cuda_resources::destroy(resources);
-            c.stream = resources.stream; c.pool = resources.pool;
-            cuda_check(c, status);
+            cuda_check(c, free_device_resources(c));
             c.ready = false;
         }
 #endif

@@ -35,6 +35,7 @@ from compiler.frontend.syntax import (
     get_result_name,
     kind_of,
     list_children,
+    parse_alone,
     parse_fortran,
     read_item_span,
     require_part,
@@ -569,7 +570,7 @@ def _untile(
 
         arguments = list_children(ceiling.items[1])
         expected = {
-            str(F.Level_2_Expr(f"{tile_name}+{step}-1")).lower(),
+            str(parse_alone(F.Level_2_Expr, f"{tile_name}+{step}-1")).lower(),
             str(upper).lower(),
         }
         if (
@@ -647,8 +648,9 @@ def _untile(
             for child in list_children(cells)
             if kind_of(child) == "End_Do_Stmt"
         )
-        replacement = F.Nonlabel_Do_Stmt(
-            f"do {domain.iterator}={domain.lower},{domain.upper}"
+        replacement = parse_alone(
+            F.Nonlabel_Do_Stmt,
+            f"do {domain.iterator}={domain.lower},{domain.upper}",
         )
         replacement.item = header.item
         clone.content = [replacement, *result, ending]

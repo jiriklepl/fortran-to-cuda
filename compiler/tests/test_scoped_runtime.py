@@ -7,6 +7,7 @@ from __future__ import annotations
 import ctypes as c
 import shutil
 import subprocess
+from enum import IntEnum
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,20 @@ RECTANGLE_LIMIT = read_scoped_runtime()[1]["rectangle_limit"]
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 SIZE = c.c_size_t
 TOKEN = c.c_uint64
+
+
+class Status(IntEnum):
+    """What a call of the runtime returns, as `scoped_runtime.h` numbers it."""
+
+    OK = 0
+    ARGUMENT = 1
+    STALE = 2
+    ALIAS = 3
+    RESOURCE = 4
+    BOUNDARY = 5
+    EXECUTION = 6
+    UNINITIALIZED = 7
+    STATE = 8
 
 
 class Section(c.Structure):
@@ -650,12 +665,15 @@ def test_failed_contexts_disposed_of_leave_nothing_allocated(runtime):
         scope.gpu_end(buffer)
         assert runtime.fort_scope_test_reference_bytes() - before == 4096
 
-        assert runtime.fort_scope_execution_error(scope.handle, b"failed") == 6
-        assert runtime.fort_scope_close(scope.handle) == 6
+        assert (
+            runtime.fort_scope_execution_error(scope.handle, b"failed")
+            == Status.EXECUTION
+        )
+        assert runtime.fort_scope_close(scope.handle) == Status.EXECUTION
         assert runtime.fort_scope_test_reference_bytes() - before == 4096
 
         # The copy goes, and nothing of it reaches the host.
-        assert runtime.fort_scope_dispose_v1(scope.handle) == 0
+        assert runtime.fort_scope_dispose_v1(scope.handle) == Status.OK
         assert runtime.fort_scope_test_reference_bytes() == before
         assert list(host) == list(range(512))
 
@@ -666,7 +684,10 @@ def test_disposed_handle_is_stale(runtime):
     host = (c.c_double * 8)(*range(8))
     status, buffer = scope.register(host, [8])
     scope.check(status)
-    assert runtime.fort_scope_execution_error(scope.handle, b"failed") == 6
+    assert (
+        runtime.fort_scope_execution_error(scope.handle, b"failed")
+        == Status.EXECUTION
+    )
     scope.check(runtime.fort_scope_dispose_v1(scope.handle))
 
     handle = scope.handle
@@ -682,7 +703,7 @@ def test_disposed_handle_is_stale(runtime):
         runtime.fort_scope_unregister(handle, buffer),
         scope.register(host, [8], identity=2)[0],
     ]
-    assert statuses == [2] * len(statuses)
+    assert statuses == [Status.STALE] * len(statuses)
 
 
 @pytest.mark.native
@@ -699,7 +720,7 @@ def test_context_without_failure_is_disposed_of_without_publishing(runtime):
     scope.check(runtime.fort_scope_dispose_v1(scope.handle))
     assert runtime.fort_scope_test_reference_bytes() == before
     assert list(host) == list(range(8))
-    assert runtime.fort_scope_close(scope.handle) == 2
+    assert runtime.fort_scope_close(scope.handle) == Status.STALE
 
 
 @pytest.mark.native
@@ -723,17 +744,25 @@ def test_disposal_takes_unfinished_accesses_and_outstanding_leases(runtime):
     gpu = scope.gpu_begin(device_buffer, make_access(flags=3))
     gpu[0] = 100
     scope.cpu_begin(host_buffer, make_access(flags=3))
-    assert runtime.fort_scope_execution_error(scope.handle, b"failed") == 6
+    assert (
+        runtime.fort_scope_execution_error(scope.handle, b"failed")
+        == Status.EXECUTION
+    )
 
-    assert runtime.fort_scope_dispose_v1(scope.handle) == 0
+    assert runtime.fort_scope_dispose_v1(scope.handle) == Status.OK
     assert runtime.fort_scope_test_reference_bytes() == before
     assert list(on_device) == list(range(8))
 
     # Their claims went with the context.
     release = runtime.fort_scope_domain_workspace_release_v1
-    assert release(scope.handle, lease) == 2
-    assert runtime.fort_scope_device_end(scope.handle, device_buffer) == 2
-    assert runtime.fort_scope_host_end(scope.handle, host_buffer) == 2
+    assert release(scope.handle, lease) == Status.STALE
+    assert (
+        runtime.fort_scope_device_end(scope.handle, device_buffer)
+        == Status.STALE
+    )
+    assert (
+        runtime.fort_scope_host_end(scope.handle, host_buffer) == Status.STALE
+    )
 
 
 @pytest.mark.native
@@ -746,18 +775,21 @@ def test_disposal_unable_to_settle_host_memory_says_so(runtime, monkeypatch):
     gpu = scope.gpu_begin(buffer, make_access(flags=3))
     gpu[0] = 100
     scope.gpu_end(buffer)
-    assert runtime.fort_scope_execution_error(scope.handle, b"failed") == 6
+    assert (
+        runtime.fort_scope_execution_error(scope.handle, b"failed")
+        == Status.EXECUTION
+    )
 
     # The wait for the device's use of host memory fails.
     monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_WAIT", "1")
-    assert runtime.fort_scope_dispose_v1(scope.handle) == 6
+    assert runtime.fort_scope_dispose_v1(scope.handle) == Status.EXECUTION
     assert b"host memory" in runtime.fort_scope_error()
     monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_WAIT")
 
     # What could be freed is gone, and so is the handle.
     assert runtime.fort_scope_test_reference_bytes() == before
     assert list(host) == list(range(8))
-    assert runtime.fort_scope_dispose_v1(scope.handle) == 2
+    assert runtime.fort_scope_dispose_v1(scope.handle) == Status.STALE
 
 
 @pytest.mark.native

@@ -148,6 +148,7 @@ from compiler.resident.procedures import (
     Procedure,
     Rewrite,
     find_called,
+    find_declarations_end,
     find_do_variable,
     is_derived_array_of_rank_one,
     list_names_in,
@@ -155,6 +156,7 @@ from compiler.resident.procedures import (
     normalize,
     read_declarations,
     read_heading,
+    read_heading_margin,
     read_line_span,
 )
 from compiler.resident.storage import write_allocation_lines
@@ -355,6 +357,10 @@ _REFERENCES = frozenset({"Data_Ref", "Part_Ref"})
 # A line of directives that stands before a loop and goes with it.
 _DIRECTIVE = re.compile(r"(?i)^\s*!\$(fort|omp)\b")
 
+# The USE statement that gives the counts of the elements of lists their kind:
+# a default INTEGER counts 2**31 elements as fewer than none.
+_SIZE_KIND = "use, intrinsic :: iso_c_binding, only: c_size_t"
+
 
 def gather_lists(
     text: str, routines: Iterable[str], others: Sequence[str] = ()
@@ -417,7 +423,7 @@ def gather_lists(
             )
 
         if gatherings:
-            rewrite.declare(scope.node, _write_copy_declarations(gatherings))
+            _declare_copies(rewrite, scope, gatherings)
             rewrite.edits.append(_write_gatherers(scope, gatherings))
     return rewrite.write_result(), records
 
@@ -1174,8 +1180,9 @@ def _write_allocations(lists: _Lists, list_copies: _Copies) -> str:
     for field_copy in list_copies.fields.values():
         lines += write_allocation_lines(
             field_copy.copy,
-            stale=f"size({field_copy.copy}) /= max({total}, 1)",
-            shape=f"max({total}, 1)",
+            stale=f"size({field_copy.copy}, kind=c_size_t) /= "
+            f"max({total}, 1_c_size_t)",
+            shape=f"max({total}, 1_c_size_t)",
         )
     return "\n".join(lines)
 
@@ -1194,6 +1201,29 @@ def _guard(lists: _Lists, block: str) -> str:
         end if""").format(table=lists.table, block=indent(block, "  "))
 
 
+def _declare_copies(
+    rewrite: Rewrite, scope: Procedure, gatherings: Iterable[_Gathering]
+) -> None:
+    """
+    Declare a selected routine's switches, copies and totals, after the USE
+    statement that gives the totals their kind.
+    """
+    heading = read_line_span(read_heading(scope.node))[1]
+    uses = [_SIZE_KIND]
+    declarations = _write_copy_declarations(gatherings)
+
+    # A routine without specifications has its declarations after the heading
+    # too, where they follow the USE statement.
+    if find_declarations_end(scope.node) == heading:
+        uses, declarations = uses + declarations, []
+
+    margin = read_heading_margin(scope.node, rewrite.lines)
+    rewrite.edits.append(
+        Edit.insert_after(heading, [margin + line + "\n" for line in uses])
+    )
+    rewrite.declare(scope.node, declarations)
+
+
 def _write_copy_declarations(gatherings: Iterable[_Gathering]) -> list[str]:
     """
     Write the declarations of a selected routine's switches, copies and totals.
@@ -1202,7 +1232,7 @@ def _write_copy_declarations(gatherings: Iterable[_Gathering]) -> list[str]:
     For the lists ``points%ip`` and their field ``coef``:
 
         logical, parameter :: fort_gath1_compiled = .true.
-        integer :: fort_gath1_n1
+        integer(c_size_t) :: fort_gath1_n1
         integer, allocatable, save :: fort_gath1_start1(:)
         REAL(KIND = 8), allocatable, save :: fort_gath1_1_coef(:)
     """
@@ -1211,7 +1241,7 @@ def _write_copy_declarations(gatherings: Iterable[_Gathering]) -> list[str]:
         declarations.append(write_switch(gathering.tag))
         for list_copies in gathering.copies.values():
             declarations += [
-                f"integer :: {list_copies.total}",
+                f"integer(c_size_t) :: {list_copies.total}",
                 f"integer, allocatable, save :: {list_copies.start}(:)",
                 *(
                     f"{type_spec}, allocatable, save :: {copy}(:)"
@@ -1249,16 +1279,16 @@ def _write_counter(gathering: _Gathering) -> str:
     Write the routine that counts the elements of the lists of the elements of
     each table.
 
-    For the lists ``points%ip``, with ``e`` and ``t`` short for ``fort_gath1_e``
-    and ``fort_gath1_n1``:
+    For the lists ``p%ip``, with ``e`` and ``t`` short for ``fort_gath1_e`` and
+    ``fort_gath1_n1``:
 
         subroutine fort_gath1_count(t)
-          integer, intent(out) :: t
+          integer(c_size_t), intent(out) :: t
           integer :: e
           t = 0
-          if (allocated(points)) then
-            do e = lbound(points, 1), ubound(points, 1)
-              if (allocated(points(e)%ip)) t = t + size(points(e)%ip)
+          if (allocated(p)) then
+            do e = lbound(p, 1), ubound(p, 1)
+              if (allocated(p(e)%ip)) t = t + size(p(e)%ip, kind=c_size_t)
             end do
           end if
         end subroutine fort_gath1_count
@@ -1269,7 +1299,7 @@ def _write_counter(gathering: _Gathering) -> str:
         total = list_copies.total
         counting = (
             f"if (allocated({element_list})) "
-            f"{total} = {total} + size({element_list})"
+            f"{total} = {total} + size({element_list}, kind=c_size_t)"
         )
         counts.append(
             dedent("""\
@@ -1283,7 +1313,7 @@ def _write_counter(gathering: _Gathering) -> str:
         )
     return dedent("""\
         subroutine {routine}_count({totals})
-          integer, intent(out) :: {totals}
+          integer(c_size_t), intent(out) :: {totals}
           integer :: {element}
         {counts}
         end subroutine {routine}_count""").format(

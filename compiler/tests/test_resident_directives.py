@@ -195,7 +195,7 @@ def test_observe_brings_one_field_of_an_array_of_derived_type_back():
           if (resident%active .and. (ready)) then
             fort_observed(1) = resident%bind(u, lbound(u), .true., origin='unit::u')
             call resident%observe(fort_observed)
-            if (size(points,kind=c_size_t) > 0) call resident%observe_field(c_loc(points(lbound(points,1))%seen), size(points,kind=c_size_t))
+            if (size(points,kind=c_size_t) > 0) call resident%observe_field(c_loc(points(lbound(points, 1))%seen), size(points,kind=c_size_t))
           endif
         end block
         """)

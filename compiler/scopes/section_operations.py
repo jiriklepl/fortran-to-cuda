@@ -16,7 +16,7 @@ from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base
 
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
-from compiler.frontend.syntax import kind_of, list_children
+from compiler.frontend.syntax import kind_of, list_children, parse_alone
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import ARRAY_INQUIRIES, GUARD_KIND
 
@@ -209,7 +209,7 @@ def expand_full_sections(
                     f"size({name},{axis},kind={GUARD_KIND}) == size({base},{output_axis},kind={GUARD_KIND})"
                 )
             coordinates.append(coordinate)
-        return F.Part_Ref(name + "(" + ",".join(coordinates) + ")")
+        return parse_alone(F.Part_Ref, name + "(" + ",".join(coordinates) + ")")
 
     def rewrite_expression(item: object) -> object:
         """Copy an expression with each array in it replaced by its element."""
@@ -275,6 +275,7 @@ def expand_full_sections(
         for axis, iterator in reversed(tuple(zip(axes, iterators, strict=True)))
     ]
     body += [assignment, *("enddo" for _ in axes)]
-    return F.Block_Nonlabel_Do_Construct(
-        FortranStringReader("\n".join(body) + "\n")
+    return parse_alone(
+        F.Block_Nonlabel_Do_Construct,
+        FortranStringReader("\n".join(body) + "\n"),
     )

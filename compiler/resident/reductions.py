@@ -105,6 +105,7 @@ from compiler.frontend.syntax import (
     is_inside,
     kind_of,
     list_children,
+    parse_alone,
     parse_fortran_once,
     read_assignment_target,
     read_assignment_value,
@@ -2904,7 +2905,7 @@ def _rewrite_at_place(
 
     kind = kind_of(value)
     if kind == "Name" and str(value).lower() == name:
-        return Fortran2003.Part_Ref(f"{name}({place})")
+        return parse_alone(Fortran2003.Part_Ref, f"{name}({place})")
 
     if kind == "Array_Constructor":
         listed = value.items[1]
@@ -2917,7 +2918,7 @@ def _rewrite_at_place(
             _is_one_value(item, names) for item in values
         ):
             raise _NotElementwise
-        return Fortran2003.Parenthesis(f"({values[index]})")
+        return parse_alone(Fortran2003.Parenthesis, f"({values[index]})")
 
     if _is_one_value(value, names):
         return value
@@ -2966,7 +2967,7 @@ def _accumulates(statement: str, name: str, element: str) -> bool:
         return False
 
     try:
-        probe = Fortran2003.Assignment_Stmt(replaced[0].strip())
+        probe = parse_alone(Fortran2003.Assignment_Stmt, replaced[0].strip())
     except NoMatchError:
         return False
 

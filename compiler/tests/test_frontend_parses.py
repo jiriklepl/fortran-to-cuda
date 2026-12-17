@@ -35,6 +35,7 @@ from compiler.ir import CompilationError
 from compiler.ir.nodes import IntrinsicCall, walk_expr, walk_read_expressions
 from compiler.resident.forms import parse_strict_form
 from compiler.resident.specialize import Conditions
+from compiler.scopes.resident_entries import export_resident_entries
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -251,6 +252,51 @@ def test_strict_form_beside_library_reads_as_fresh_process(
     assert (form.terms, form.constant) == ({"rows": 2}, -1)
 
     assert SYMBOL_TABLES.current_scope is library_scope
+
+
+# A module whose nests the export rewrites through parses of pieces of
+# Fortran: a MIN of three operands is taken one operand after another, and a
+# whole section in a loop becomes a loop over its elements.
+EXPORTED = """module exported
+implicit none
+contains
+subroutine s(a, b, c, n)
+real(8), intent(inout) :: a(:), b(:, :)
+real(8), intent(in) :: c(:, :)
+integer, intent(in) :: n
+integer :: i
+do i = 1, n
+a(i) = min(a(i), 1d0, 2d0) + ubound(a, 1)
+end do
+do i = 1, n
+b(:, i) = min(c(:, i), 1d0)
+end do
+end subroutine
+end module
+"""
+
+
+def _export_entries(source: Path, directory: Path) -> dict[str, str]:
+    """Export the entries of `s` of a source; return their files' texts."""
+    export_resident_entries([source], ["exported::s"], directory)
+    return {path.name: path.read_text() for path in directory.glob("*.f90")}
+
+
+def test_export_beside_library_reads_as_fresh_process(
+    library_scope: SymbolTable, tmp_path: Path
+):
+    source = tmp_path / "exported.f90"
+    source.write_text(EXPORTED)
+
+    # The library's unit declares the inquiries that the pieces call too.
+    for name in ("size", "lbound", "ubound"):
+        library_scope.add_data_symbol(name, "integer")
+    beside = _export_entries(source, tmp_path / "beside")
+    assert beside
+    assert SYMBOL_TABLES.current_scope is library_scope
+
+    SYMBOL_TABLES.clear()
+    assert _export_entries(source, tmp_path / "alone") == beside
 
 
 def test_parse_does_not_read_declarations_of_earlier_one():
