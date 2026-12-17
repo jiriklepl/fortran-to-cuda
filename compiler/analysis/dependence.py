@@ -1054,10 +1054,8 @@ class _EventModel:
     region are stated in, and notes where the model is wider than the source.
     """
 
-    def __init__(
-        self, region_id: int, scope: _Scope, defined: AbstractSet[Symbol]
-    ) -> None:
-        self.region_id, self.scope, self.defined = region_id, scope, defined
+    def __init__(self, scope: _Scope, defined: AbstractSet[Symbol]) -> None:
+        self.scope, self.defined = scope, defined
         self.events: list[_Event] = []
 
         # The symbols that the region takes from outside.
@@ -1211,6 +1209,8 @@ class _EventModel:
         A bound of a parallel loop that is not affine is a parameter: it is
         evaluated once, before the region. So is one of a loop inside an
         iteration that reads nothing the iteration computes.
+
+        Such an upper bound of axis ``q1`` is the parameter ``bq1_upper``.
         """
         axis = f"{_AXIS}{self._axes}"
         order_axis = f"{_ORDER}{self._axes}"
@@ -1231,7 +1231,7 @@ class _EventModel:
                     & (set(active) | self.scope.private)
                 )
             ):
-                name = f"b{self.region_id}_{axis}_{suffix}"
+                name = f"b{axis}_{suffix}"
                 self.parameters.add(name)
                 value = Affine.make_variable(name)
             bounds.append(value)
@@ -1576,10 +1576,10 @@ class _EventModel:
         """
         Make the value of the parameter that stands for the expression, whose
         one value while the region runs is not known.
+
+        The first such parameter is ``v0``.
         """
-        name = self.unknown.setdefault(
-            expression, f"v{self.region_id}_{len(self.unknown)}"
-        )
+        name = self.unknown.setdefault(expression, f"v{len(self.unknown)}")
         self.parameters.add(name)
         return Affine.make_variable(name)
 
@@ -2089,7 +2089,7 @@ def _region_model(
     ``injective`` and ``checked_reads`` are as ``prove_region`` says.
     """
     scope = _build_scope(loop, live, depth)
-    model = _EventModel(region_id, scope, defined)
+    model = _EventModel(scope, defined)
     iteration, available = model.build_iteration_frame(environment)
     model.visit(
         scope.body, _Scalars(dict(environment), {}, available), iteration
