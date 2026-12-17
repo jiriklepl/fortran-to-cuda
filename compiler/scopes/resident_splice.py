@@ -1345,12 +1345,15 @@ def may_be_kept(resource: str, bound: Collection[str]) -> bool:
     ``bound`` holds the resources entries bind. A dummy argument is known by
     its name only, and the array it is associated with may be bound under any
     other: whether the domain holds it is asked when the statement runs. An
-    array of derived type counts when entries bind one of its fields.
+    array of derived type counts when entries bind one of its fields, and a
+    field or a component counts when its array or object is bound whole, as
+    one handed to a dummy argument whose fields an entry binds.
     """
     return (
         resource in bound
         or resource.startswith("argument::")
         or _holds_fields(resource, bound)
+        or resource.split("%", 1)[0] in bound
     )
 
 

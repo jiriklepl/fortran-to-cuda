@@ -14,6 +14,8 @@ from compiler.tests.test_resident_host_writes import (
     ENTRIES,
     FIELD_WRITES,
     GASES,
+    HANDED,
+    HANDING,
     POINTED,
     REACHING,
     SHIFTING,
@@ -130,6 +132,12 @@ def test_write_through_pointer_reaches_entry(tmp_path):
         tmp_path, POINTED, SHIFTING, *SHIFTING_ENTRIES
     )
     assert native.output == "sum: 4000052000210\n"
+    assert device.output == native.output
+
+
+def test_field_written_through_dummy_reaches_host_loop(tmp_path):
+    device, native = build_and_run(tmp_path, HANDED, HANDING, *SHIFTING_ENTRIES)
+    assert native.output == "sum: 1250039500210\n"
     assert device.output == native.output
 
 

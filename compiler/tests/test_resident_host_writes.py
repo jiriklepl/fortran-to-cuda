@@ -252,6 +252,54 @@ end program
 SHIFTING_ENTRIES = ("walls::shift", "walls::fill")
 
 
+# ``shift`` is an entry that writes the field ``left`` of the points it is
+# handed. ``fill`` stays on the host, for a read of ``v`` that the write of
+# another iteration may meet: it reads the field by the name of the array.
+HANDED = """module walls
+implicit none
+type point
+  integer :: xi, left
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:)
+contains
+subroutine shift(pts)
+  type(point), intent(inout) :: pts(:)
+  integer :: i
+  do i = 1, size(pts)
+    pts(i)%left = pts(i)%left + 3
+  end do
+end subroutine
+subroutine fill()
+  integer :: i
+  do i = 1, size(points)
+    v(points(i)%xi) = v(points(i)%left) + 1.0d0
+  end do
+end subroutine
+end module
+"""
+
+# Natively the sum is 1250039500210.
+HANDING = """program handing
+use walls
+implicit none
+integer :: k, n
+n = 1000000
+allocate(points(n), v(2 * n + 16))
+points = [(point(2 * k, 2 * k + 1), k = 1, n)]
+v = [(dble(k), k = 1, 2 * n + 16)]
+!$fort enter
+call shift(points)
+call fill()
+call shift(points)
+call fill()
+!$fort leave
+print '(a, i0)', 'sum: ', nint(sum(v), 8)
+!$fort close
+end program
+"""
+
+
 def write_host_writes(statement, entry="read_f", declarations=""):
     """Write the program with ``statement`` between two calls of ``entry``."""
     return HOST_WRITES.format(
@@ -429,6 +477,19 @@ def test_host_loop_writing_through_pointer_takes_its_target(tmp_path):
     assert "fort_host1 = associated(lp)" in before
     assert (
         "call resident%host_takes([ &\n          resident%held(lp)])" in before
+    )
+
+
+def test_host_loop_reading_field_of_handed_array_observes_it(tmp_path):
+    prepare_program(tmp_path, HANDED, HANDING, SHIFTING_ENTRIES)
+    text = (tmp_path / "prepared/sources/module.f90").read_text()
+    fill = text[text.index("subroutine fill") :]
+
+    # The entry binds the field as its dummy argument's: the loop asks for it
+    # by where it stands in the array.
+    assert (
+        "call resident%observe_field(c_loc(points(lbound(points, 1))%left)"
+        in fill[: fill.index("do i = 1, size(points)")]
     )
 
 
