@@ -1,0 +1,58 @@
+"""
+`scripts/check_glossary.py` as the pre-commit hook runs it: on GLOSSARY.md, and
+on small glossaries with one mistake each.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+from textwrap import dedent
+
+ROOT = Path(__file__).resolve().parents[2]
+CHECK = ROOT / "scripts" / "check_glossary.py"
+
+
+def run_check(path: Path) -> subprocess.CompletedProcess[str]:
+    """Run the check on the glossary at `path`."""
+    return subprocess.run(
+        [sys.executable, CHECK, path],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def write_glossary(tmp_path: Path, text: str) -> Path:
+    """Write the glossary `text` to a file and return its path."""
+    path = tmp_path / "GLOSSARY.md"
+    path.write_text(dedent(text))
+    return path
+
+
+def test_repository_glossary_passes():
+    result = run_check(ROOT / "GLOSSARY.md")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == ""
+
+
+def test_term_defined_twice_fails(tmp_path):
+    glossary = write_glossary(
+        tmp_path,
+        """\
+        # Words
+
+        **Named constant**:
+        A name that the source gives a value that never changes.
+
+        **Named constant**:
+        A name with the `parameter` attribute.
+        """,
+    )
+
+    result = run_check(glossary)
+
+    assert result.returncode == 1
+    assert result.stdout == (
+        f"{glossary}:6: **Named constant** is defined again (first at line 3)\n"
+    )
