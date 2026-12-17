@@ -15,15 +15,19 @@ import re
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, field
+from enum import Enum, auto
 from functools import cache
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from fparser.common.readfortran import (
+    CppDirective,
     FortranReaderBase,
     FortranStringReader,
     Line,
 )
 from fparser.two.Fortran2003 import Program
+from fparser.two.Fortran2008.intrinsics_f08 import Intrinsic_Name
 from fparser.two.parser import ParserFactory
 from fparser.two.symbol_table import SYMBOL_TABLES, SymbolTable
 from fparser.two.utils import Base, walk
@@ -41,6 +45,21 @@ _KEPT_TREES = 256
 
 # The types of double precision, by the names they are declared with.
 _DOUBLE = {"double precision": "real", "double complex": "complex"}
+
+# The names of the intrinsic functions, in lower case.
+_INTRINSIC_FUNCTIONS = frozenset(
+    name.lower() for name in cast("list[str]", Intrinsic_Name.function_names)
+)
+
+# The statements that open a routine.
+_ROUTINE_HEADERS = frozenset({"Function_Stmt", "Subroutine_Stmt"})
+
+# The name of a module that fparser does not know.
+# The ':' keeps it apart from every Fortran name.
+_ELSEWHERE = "fort:elsewhere"
+
+# The name of the scope that a piece parsed alone stands in.
+_PIECE = "fort:piece"
 
 
 @cache
@@ -62,13 +81,13 @@ _TREES: OrderedDict[str, Program] = OrderedDict()
 
 def parse_fortran(text: str) -> Program:
     """
-    Parse free-form Fortran text into a tree, comments kept.
+    Parse the free-form Fortran text of a source into a tree, comments kept.
 
     The tree is shared, so it must not be changed.
     """
     tree = _TREES.get(text)
     if tree is None:
-        tree = _TREES[text] = parse_fortran_once(text)
+        tree = _TREES[text] = _parse_source(text)
         if len(_TREES) > _KEPT_TREES:
             _TREES.popitem(last=False)
     else:
@@ -78,14 +97,19 @@ def parse_fortran(text: str) -> Program:
 
 def take_fortran_tree(text: str) -> Program:
     """
-    Parse free-form Fortran text into a tree for the caller alone, comments
-    kept: the caller may change it.
+    Parse the free-form Fortran text of a source into a tree for the caller
+    alone, comments kept: the caller may change it.
 
     A tree that the text's last parse left among the shared ones is taken
     from them, which saves parsing the text again.
     """
     tree = _TREES.pop(text, None)
-    return tree if tree is not None else parse_fortran_once(text)
+    return tree if tree is not None else _parse_source(text)
+
+
+def _parse_source(text: str) -> Program:
+    """Parse the free-form Fortran text of a source, comments kept."""
+    return run_parser(lambda: FortranStringReader(text, ignore_comments=False))
 
 
 def parse_fortran_once(text: str) -> Program:
@@ -93,127 +117,231 @@ def parse_fortran_once(text: str) -> Program:
     Parse free-form Fortran text that is read once, comments kept.
 
     The tree takes no place among the kept trees. For a piece of a source or a
-    made-up unit around an expression, whose tree nothing asks for again.
+    made-up unit around an expression, whose tree nothing asks for again. A
+    routine at the top level of the text may be cut from its module.
     """
-    return run_parser(lambda: FortranStringReader(text, ignore_comments=False))
+    return run_parser(
+        lambda: FortranStringReader(text, ignore_comments=False),
+        cut_from_module=True,
+    )
 
 
-def run_parser(open_reader: Callable[[], FortranReaderBase]) -> Program:
+def run_parser(
+    open_reader: Callable[[], FortranReaderBase], cut_from_module: bool = False
+) -> Program:
     """
     Parse the text that ``open_reader``'s readers read with the process's one
     parser, as a fresh process would.
 
     ``open_reader`` opens a new reader of the text at each call: the text is
-    read once for the routines it defines or declares, and once by the
-    parser. A reference to such a routine reads as one, also where an
-    intrinsic function has its name: ``scale(x)`` in a module that defines
-    ``scale``. In a routine at the top level of the text, which may be cut
-    from its module, so does a reference that the intrinsic function of its
-    name cannot take.
+    read once for the routines that it declares, and once by the parser. A
+    reference to such a routine reads as one, also where an intrinsic
+    function has its name: ``scale(x)`` in a module whose routine ``scale``
+    takes one argument, where the intrinsic SCALE takes two.
+
+    ``cut_from_module`` says that a routine at the top level of the text may
+    be cut from its module, whose routines the text leaves out: a reference in
+    it that the intrinsic function of its name cannot take reads as one to
+    such a routine.
 
     The parse leaves fparser's symbol tables as it found them, also where it
     fails. Raises ``FortranSyntaxError`` where the text is no valid Fortran.
     """
     parser = load_parser()
-    routines = _find_routines_by_scope(open_reader())
-    with _set_symbol_tables_aside(), _declare_names(routines):
+    declarations = _read_declarations(open_reader())
+    with (
+        _set_symbol_tables_aside(),
+        _declare_in_scopes(declarations, cut_from_module),
+    ):
         return parser(open_reader())
 
 
-# A FUNCTION or SUBROUTINE statement, after the words before the keyword:
-# ``pure real(8) function scale(x)`` gives ``scale``.
-_HEADER = re.compile(r"(?:[\w*(),=:\s]*\s)?(?:function|subroutine)\s+(\w+)")
+# The names of a scope and of the scopes it stands in, from the outermost, as
+# fparser names them: ``("flow", "step")`` for a routine ``step`` of a module
+# ``flow``.
+_ScopeNames = tuple[str, ...]
 
-# A statement that ends a unit, a routine or an interface block: ``end``,
-# ``end module flow``, ``endfunction``.
-# ``end do`` and ``end type`` end constructs, which have no scope.
-_END = re.compile(
-    r"end\s*(?:(module|submodule|program|function|subroutine|procedure"
-    r"|interface|block\s*data)\b.*)?"
+
+@dataclass
+class _Declarations:
+    """The routines and generic interfaces that one scope declares."""
+
+    # The lower-case names of the routines that it defines, or that an
+    # interface body, an EXTERNAL statement or a PROCEDURE declaration
+    # declares.
+    routines: set[str] = field(default_factory=set[str])
+
+    # The names of its generic interfaces: ``scale`` for ``interface scale``.
+    generics: set[str] = field(default_factory=set[str])
+
+
+class _Block(Enum):
+    """A block of statements that the text scan follows, but no routine."""
+
+    # An interface block, whose bodies declare routines of the scope around.
+    INTERFACE = auto()
+
+    # A block whose declarations bind no routine to the scope around, or
+    # whose scope fparser names by a count: a derived-type definition, a
+    # BLOCK construct, BLOCK DATA, and the body that a MODULE PROCEDURE
+    # statement opens in a submodule.
+    HIDING = auto()
+
+
+# The name that fparser gives the scope of a main program without a PROGRAM
+# statement.
+_MAIN_PROGRAM = "fparser2:main_program"
+
+# A FUNCTION or SUBROUTINE statement, after the words and type spec before
+# the keyword: ``pure real(kind(1d0)) function scale(x)`` gives ``scale``.
+_HEADER = re.compile(
+    r"(?:\w+\s*(?:\*\s*(?:\d+|\(.*\))|\(.*\))?\s+)*"
+    r"(?:function|subroutine)\s+(\w+)"
 )
 
-# The statements that open a scope, with the name fparser gives it.
-_MODULE = re.compile(r"module\s+(\w+)")
-_SUBMODULE = re.compile(r"submodule\s*\(.*\)\s*(\w+)")
-_PROGRAM = re.compile(r"program\s+(\w+)")
+# A statement that ends a unit, a routine or a block: ``end``,
+# ``end module flow``, ``endfunction``, ``end interface operator(+)``.
+_END = re.compile(
+    r"end\s*(?:(?:module|submodule|program|function|subroutine|procedure"
+    r"|block\s*data|block|type)(?:\s+\w+)?"
+    r"|interface(?:\s+\w+|\s*(?:operator|assignment)\s*\(.*\))?)?"
+)
 
-# The statements that open a unit or a block without a scope of its own: an
-# interface block, BLOCK DATA, and the body of a separate module procedure.
-_INTERFACE = re.compile(r"(?:abstract\s+)?interface\b.*")
-_BLOCK_DATA = re.compile(r"block\s*data\b.*")
+# The statements that open a unit with a scope, and give its name.
+_UNITS = [
+    re.compile(r"module\s+(\w+)"),
+    re.compile(r"submodule\s*\(.*\)\s*(\w+)"),
+    re.compile(r"program\s+(\w+)"),
+]
+
+# An INTERFACE statement, which gives the name of a generic interface.
+_INTERFACE = re.compile(r"(?:abstract\s+)?interface(?:\s+(\w+))?.*")
+
+# The statements that open a hiding block: a derived-type definition, a
+# BLOCK construct and BLOCK DATA. ``type(point) :: p`` declares a variable,
+# and ``type is (real)`` opens a branch of a SELECT TYPE construct.
+_HIDING = re.compile(
+    r"type(?:\s*,[^:]*::|\s*::|\s+(?!is\b))\s*\w+(?:\s*\(.*\))?"
+    r"|block|block\s*data(?:\s+\w+)?"
+)
+
+# A MODULE PROCEDURE statement: in a submodule it opens the body of a
+# routine, and in a generic interface block it names the routines of the
+# interface.
 _MODULE_PROCEDURE = re.compile(r"module\s+procedure\b.*")
 
-# An EXTERNAL statement: ``external :: scale, step`` declares its names.
-_EXTERNAL = re.compile(r"external\b\s*(?:::)?\s*(\w+(?:\s*,\s*\w+)*)")
+# An EXTERNAL statement or a PROCEDURE declaration, which gives the names it
+# declares: ``p => null(), q`` of ``procedure(shape), pointer :: p => null(),
+# q``.
+_ROUTINE_DECLARATIONS = [
+    re.compile(r"external\b\s*(?:::)?\s*(\w.*)"),
+    re.compile(
+        r"procedure\s*\((?:[^()]|\([^()]*\))*\)\s*(?:,[^:]*)?(?:::)?\s*(\w.*)"
+    ),
+]
 
 
-def _find_routines_by_scope(
+def _read_declarations(
     reader: FortranReaderBase,
-) -> dict[tuple[str, ...], set[str]]:
+) -> dict[_ScopeNames, _Declarations]:
     """
-    Find the routines that each scope of a text defines or declares, by the
-    names of the scopes from the outermost, as fparser names them.
+    Read the routines and generic interfaces that each scope of a text
+    declares.
 
-    ``{("flow",): {"step", "scale"}, ("flow", "step"): {"inner"}}`` for a
-    module ``flow`` whose routines are ``step`` and ``scale``, where ``step``
-    has a routine ``inner`` of its own. A routine is declared by an interface
-    body or an EXTERNAL statement.
+    For a module ``flow`` whose routines are ``step`` and ``scale``, where
+    ``step`` has a routine ``inner`` of its own: ``step`` and ``scale`` for
+    ``("flow",)``, and ``inner`` for ``("flow", "step")``.
 
-    Empty where the statements that open and end the units, routines and
-    interface blocks do not pair up, as in a main program without a PROGRAM
-    statement.
+    Empty where the statements that open and end units, routines and blocks
+    do not pair up.
     """
-    # Each open unit, routine or block: the name of its scope, or None for
-    # one without a scope of its own.
-    open_scopes: list[str | None] = []
-    routines: dict[tuple[str, ...], set[str]] = defaultdict(set)
+    # The units, routines and blocks open at a statement, from the outermost:
+    # for each one with a scope, the name of the scope.
+    open_blocks: list[str | _Block] = []
+
+    declarations: defaultdict[_ScopeNames, _Declarations] = defaultdict(
+        _Declarations
+    )
     for item in reader:
-        if not isinstance(item, Line):
+        if not isinstance(item, Line) or isinstance(item, CppDirective):
             continue
 
         statement = item.line.lower()
-        scope = tuple(name for name in open_scopes if name is not None)
         if _END.fullmatch(statement):
-            if not open_scopes:
+            if not open_blocks:
                 return {}
-            open_scopes.pop()
-        elif header := _HEADER.match(statement):
-            routines[scope].add(header[1])
-            open_scopes.append(header[1])
-        elif external := _EXTERNAL.fullmatch(statement):
-            routines[scope].update(re.split(r"\s*,\s*", external[1]))
-        elif opened := (
-            _MODULE.fullmatch(statement)
-            or _SUBMODULE.fullmatch(statement)
-            or _PROGRAM.fullmatch(statement)
-        ):
-            open_scopes.append(opened[1])
-        elif (
-            _INTERFACE.fullmatch(statement)
-            or _BLOCK_DATA.fullmatch(statement)
-            # A MODULE PROCEDURE statement inside a generic interface block
-            # opens nothing.
-            or _MODULE_PROCEDURE.fullmatch(statement)
-            and not (open_scopes and open_scopes[-1] is None)
-        ):
-            open_scopes.append(None)
+            open_blocks.pop()
+            continue
 
-    return {} if open_scopes else dict(routines)
+        header = _HEADER.match(statement)
+        opened = header[1] if header else _read_opened(statement, open_blocks)
+
+        # A main program may begin without a PROGRAM statement.
+        if not open_blocks and opened is None:
+            open_blocks.append(_MAIN_PROGRAM)
+
+        if _Block.HIDING not in open_blocks:
+            scope = tuple(name for name in open_blocks if isinstance(name, str))
+            if header:
+                declarations[scope].routines.add(header[1])
+            else:
+                _read_declaration(statement, declarations[scope])
+
+        if opened is not None:
+            open_blocks.append(opened)
+
+    return {} if open_blocks else dict(declarations)
+
+
+def _read_opened(
+    statement: str, open_blocks: Sequence[str | _Block]
+) -> str | _Block | None:
+    """
+    Read what a statement other than a routine's header opens: the name of a
+    unit's scope, a block, or None for nothing.
+    """
+    for unit in _UNITS:
+        if opened := unit.fullmatch(statement):
+            return opened[1]
+
+    in_interface = bool(open_blocks) and open_blocks[-1] is _Block.INTERFACE
+    if _INTERFACE.fullmatch(statement):
+        return _Block.INTERFACE
+    if _HIDING.fullmatch(statement) or (
+        _MODULE_PROCEDURE.fullmatch(statement) and not in_interface
+    ):
+        return _Block.HIDING
+    return None
+
+
+def _read_declaration(statement: str, declarations: _Declarations) -> None:
+    """
+    Add what a statement other than a routine's header declares to the
+    declarations of its scope: the routines of an EXTERNAL statement or a
+    PROCEDURE declaration, or the name of a generic interface.
+    """
+    if (interface := _INTERFACE.fullmatch(statement)) and interface[1]:
+        declarations.generics.add(interface[1])
+
+    for declaration in _ROUTINE_DECLARATIONS:
+        if declared := declaration.fullmatch(statement):
+            declarations.routines.update(
+                name.split("=>")[0].strip() for name in declared[1].split(",")
+            )
 
 
 @contextmanager
-def _declare_names(
-    routines: Mapping[tuple[str, ...], Collection[str]],
+def _declare_in_scopes(
+    declarations: Mapping[_ScopeNames, _Declarations], cut_from_module: bool
 ) -> Iterator[None]:
     """
-    Declare in each scope that fparser enters while the block runs the names
-    it cannot read in the text: the routines that ``routines`` gives for the
-    scope, by the names of the scopes from the outermost, and for a routine at
-    the top level of the text, those of a host that the text leaves out.
+    Declare in each scope that fparser enters while the block runs what
+    ``declarations`` gives for it.
 
     fparser reads a reference as one to an intrinsic function where no scope
     it stands in declares the name. Of its own, it declares the names of
     variables and of what USE statements bring, but no routines.
+    ``cut_from_module`` is ``run_parser``'s.
     """
     enter_scope = SYMBOL_TABLES.enter_scope
 
@@ -221,12 +349,16 @@ def _declare_names(
         enter_scope(name, node)
         scope = SYMBOL_TABLES.current_scope
         assert scope is not None
-        for routine in routines.get(_read_scope_names(scope), ()):
+        declared = declarations.get(_read_scope_names(scope), _Declarations())
+        for routine in declared.routines:
             scope.add_data_symbol(routine, "routine")
 
-        # The compiler parses a routine of a source alone, without its module.
-        if scope.parent is None and kind_of(node) in _ROUTINE_HEADERS:
-            _use_left_out_host(scope)
+        # A generic interface with the name of an intrinsic function extends
+        # the intrinsic.
+        extends = bool(declared.generics & _INTRINSIC_FUNCTIONS)
+        top_routine = scope.parent is None and kind_of(node) in _ROUTINE_HEADERS
+        if extends or (cut_from_module and top_routine):
+            _read_wrong_counts_as_routines(scope)
 
     SYMBOL_TABLES.enter_scope = enter_declaring
     try:
@@ -235,35 +367,27 @@ def _declare_names(
         del SYMBOL_TABLES.enter_scope
 
 
-# The statements that open a routine.
-_ROUTINE_HEADERS = frozenset({"Function_Stmt", "Subroutine_Stmt"})
-
-# The name of a module that stands for a host that a text leaves out.
-# The ':' keeps it apart from every Fortran name.
-_LEFT_OUT_HOST = "fort:host"
-
-
-def _use_left_out_host(scope: SymbolTable) -> None:
-    """
-    Let a scope use every name of a host that the text leaves out.
-
-    fparser then reads a reference that the intrinsic function of its name
-    cannot take, such as ``scale(x)``, as one to a routine of the host, as it
-    does in a submodule, whose host is in another text.
-    """
-    scope.add_use_symbols(_LEFT_OUT_HOST)
-
-
-def _read_scope_names(scope: SymbolTable | None) -> tuple[str, ...]:
-    """
-    Read the names of a scope and the scopes it stands in, from the outermost:
-    ``("flow", "step")`` for a routine ``step`` of a module ``flow``.
-    """
+def _read_scope_names(scope: SymbolTable) -> _ScopeNames:
+    """Read the names of a scope and of the scopes it stands in."""
     names: list[str] = []
-    while scope is not None:
-        names.append(scope.name)
-        scope = scope.parent
+    table: SymbolTable | None = scope
+    while table is not None:
+        names.append(table.name)
+        table = table.parent
     return tuple(reversed(names))
+
+
+def _read_wrong_counts_as_routines(scope: SymbolTable) -> None:
+    """
+    Read a reference in a scope that the intrinsic function of its name cannot
+    take as a reference to a routine: ``scale(x)``, as SCALE takes two
+    arguments.
+
+    fparser reads it so where the scope uses all of a module, whose routines
+    it cannot see, as of ``_ELSEWHERE``, and in a submodule, whose host it
+    cannot see.
+    """
+    scope.add_use_symbols(_ELSEWHERE)
 
 
 def parse_alone[Node: Base](
@@ -273,17 +397,17 @@ def parse_alone[Node: Base](
     Parse a piece of Fortran with no unit around it as the node ``syntax``,
     such as an ``Expr`` or a ``Part_Ref``, as a fresh process would.
 
-    ``parse_alone(Expr, "min(n, 2)")`` reads the intrinsic, and
-    ``parse_alone(Expr, "scale(x)")`` a reference to a routine: the intrinsic
-    SCALE takes two arguments. Raises ``NoMatchError`` where the text is no
-    such node.
+    ``parse_alone(Expr, "min(n, 2)")`` reads the intrinsic. The piece may name
+    routines of the source it is cut from: ``parse_alone(Expr, "scale(x)")``
+    reads a reference to a routine, as the intrinsic SCALE takes two
+    arguments. Raises ``NoMatchError`` where the text is no such node.
     """
     # The syntax classes exist once a parser has been created.
     load_parser()
     with _set_symbol_tables_aside():
-        # The piece stands in a scope of a host that it leaves out.
-        _use_left_out_host(SYMBOL_TABLES.add(_LEFT_OUT_HOST))
-        SYMBOL_TABLES.enter_scope(_LEFT_OUT_HOST)
+        _read_wrong_counts_as_routines(SYMBOL_TABLES.add(_PIECE))
+        SYMBOL_TABLES.enter_scope(_PIECE)
+
         return syntax(source)
 
 

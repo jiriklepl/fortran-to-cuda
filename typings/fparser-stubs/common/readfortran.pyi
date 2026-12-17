@@ -8,6 +8,9 @@ class Line:
     label: int | None
     name: str | None
 
+class CppDirective(Line):
+    """A line of the C preprocessor: ``#ifdef DEBUG``."""
+
 class Comment:
     """A comment line or block."""
 

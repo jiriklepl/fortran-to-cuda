@@ -17,9 +17,10 @@ from pathlib import Path
 from textwrap import dedent, indent
 
 import pytest
-from fparser.two.Fortran2003 import Expr, Program
+from fparser.common.readfortran import FortranStringReader
+from fparser.two.Fortran2003 import Block_Nonlabel_Do_Construct, Expr
 from fparser.two.symbol_table import SYMBOL_TABLES, SymbolTable
-from fparser.two.utils import FortranSyntaxError, walk
+from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend import lower_file, syntax
 from compiler.frontend.source_inputs import SourceInputs
@@ -90,6 +91,10 @@ FRESH_PROCESS = dedent("""\
     """)
 
 
+# Where each line of a text starts, so that it reads in free and in fixed form.
+_COLUMN_7 = " " * 6
+
+
 def _write_source(module: str, statements: str, declarations: str) -> str:
     """
     Write a module whose routine `step` runs `statements` over an array `a`.
@@ -111,7 +116,7 @@ def _write_source(module: str, statements: str, declarations: str) -> str:
             end subroutine
             end module
             """),
-        " " * 6,
+        _COLUMN_7,
     )
 
 
@@ -138,20 +143,40 @@ SCALE = dedent("""\
     """)
 
 
-def _write_scaling_source(module: str, place: str) -> str:
+def _write_scaling_source(module: str, after_line: str) -> str:
     """
     Write a module whose routine `step` calls the intrinsic `min` and the
-    module's own function `scale`.
+    module's own function `scale`, written after the line `after_line`.
 
-    `scale` is written after the line `place`: `contains` puts it before
-    `step`, `end subroutine` after it.
+    `contains` puts `scale` before `step`, `end subroutine` after it.
     """
     source = _write_source(module, "a(i) = scale(min(a(i), 1d0))", "")
-    line = " " * 6 + place + "\n"
-    return source.replace(line, line + indent(SCALE, " " * 6))
+    line = _COLUMN_7 + after_line + "\n"
+    return source.replace(line, line + indent(SCALE, _COLUMN_7))
 
 
-def _list_intrinsics(tree: Program) -> list[str]:
+def _write_scaling_module(header: str) -> str:
+    """
+    Write a module whose routine `step` calls the intrinsic `min` and the
+    module's own function `scale`, whose header is `header`.
+    """
+    return dedent(f"""\
+        module scaling
+        implicit none
+        contains
+        subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        a(1) = scale(min(a(1), 1d0))
+        end subroutine
+        {header}
+        real(8), intent(in) :: x
+        scale = 2 * x
+        end function
+        end module
+        """)
+
+
+def _list_intrinsics(tree: Base) -> list[str]:
     return [
         read_reference_name(node)
         for node in walk(tree)
@@ -236,17 +261,105 @@ def test_parse_beside_library_reads_as_fresh_process(
         SYMBOL_TABLES.lookup(module)
 
 
-@pytest.mark.parametrize("place", ["contains", "end subroutine"])
+@pytest.mark.parametrize("after_line", ["contains", "end subroutine"])
 @pytest.mark.parametrize("read", PATHS)
 def test_own_function_named_like_intrinsic_is_no_intrinsic(
-    read: _Read, place: str, tmp_path: Path
+    read: _Read, after_line: str, tmp_path: Path
 ):
     # A text that no other path has parsed, so that none keeps its tree.
     module = "scaling" + read.__name__
-    assert read(_write_scaling_source(module, place), tmp_path) == ["min"]
+    text = _write_scaling_source(module, after_line)
+    assert read(text, tmp_path) == ["min"]
 
 
-def test_routine_cut_from_its_module_reads_module_function():
+@pytest.mark.parametrize(
+    ("header", "intrinsics"),
+    [
+        ("pure real(kind(1.d0)) function scale(x)", ["min", "kind"]),
+        ("real*8 function scale(x)", ["min"]),
+        ("pure double precision function scale(x)", ["min"]),
+    ],
+)
+def test_function_of_any_header_is_no_intrinsic(
+    header: str, intrinsics: list[str]
+):
+    text = _write_scaling_module(header)
+    assert _list_intrinsics(parse_fortran(text)) == intrinsics
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        pytest.param(
+            dedent("""\
+                module labels
+                contains
+                character(len=2+1) function label(n)
+                integer, intent(in) :: n
+                label = "abc"
+                end function
+                end module
+                """),
+            id="length_expression",
+        ),
+        pytest.param(
+            dedent("""\
+                module ends
+                contains
+                subroutine count_ends(n)
+                integer, intent(out) :: n
+                integer :: endfunction
+                endfunction = 1
+                n = endfunction
+                end subroutine
+                end module
+                """),
+            id="variable_named_like_end",
+        ),
+        pytest.param(
+            dedent("""\
+                module points
+                type point
+                integer :: k
+                end type
+                end module
+                """),
+            id="type_definition",
+        ),
+        pytest.param(
+            dedent("""\
+                module blocks
+                contains
+                subroutine count_once(n)
+                integer, intent(out) :: n
+                block
+                integer :: k
+                k = 1
+                n = k
+                end block
+                end subroutine
+                end module
+                """),
+            id="block_construct",
+        ),
+    ],
+)
+def test_units_after_module_keep_its_function(after: str):
+    text = _write_scaling_module("pure real(8) function scale(x)") + after
+    assert _list_intrinsics(parse_fortran(text)) == ["min"]
+
+
+def test_main_program_without_program_statement_reads_own_function():
+    text = f"""implicit none
+real(8) :: y(1)
+y(1) = scale(min(y(1), 1d0))
+contains
+{SCALE}end
+"""
+    assert _list_intrinsics(parse_fortran(text)) == ["min"]
+
+
+def test_routine_cut_from_module_reads_module_function():
     # The compiler parses a routine of a source alone, without the module
     # that defines `scale`.
     routine = dedent("""\
@@ -258,8 +371,40 @@ def test_routine_cut_from_its_module_reads_module_function():
     assert _list_intrinsics(parse_fortran_once(routine)) == ["min"]
 
 
-def test_piece_alone_reads_module_function():
-    assert _list_intrinsics(parse_alone(Expr, "scale(min(x, 1d0))")) == ["min"]
+def test_routine_of_whole_source_reads_intrinsic():
+    # Fortran reads `scale` as the intrinsic in an external subroutine that
+    # declares no other.
+    routine = dedent("""\
+        subroutine external_step(a)
+        real(8), intent(inout) :: a(:)
+        a(1) = scale(a(1))
+        end subroutine
+        """)
+    with pytest.raises(FortranSyntaxError):
+        parse_fortran(routine)
+
+
+@pytest.mark.parametrize(
+    ("syntax", "piece"),
+    [
+        pytest.param(Expr, "scale(min(x, 1d0))", id="expression"),
+        pytest.param(
+            Block_Nonlabel_Do_Construct,
+            FortranStringReader(
+                dedent("""\
+                    do i = 1, 10
+                    a(i) = scale(min(a(i), 1d0))
+                    end do
+                    """)
+            ),
+            id="loop",
+        ),
+    ],
+)
+def test_piece_alone_reads_module_function(
+    syntax: type[Base], piece: str | FortranStringReader
+):
+    assert _list_intrinsics(parse_alone(syntax, piece)) == ["min"]
 
 
 def test_function_inside_routine_hides_intrinsic_there_only():
@@ -282,7 +427,7 @@ def test_function_inside_routine_hides_intrinsic_there_only():
         end subroutine
         end module
         """)
-    assert _list_intrinsics(parse_fortran_once(text)) == ["scale"]
+    assert _list_intrinsics(parse_fortran(text)) == ["scale"]
 
 
 @pytest.mark.parametrize(
@@ -298,6 +443,10 @@ def test_function_inside_routine_hides_intrinsic_there_only():
             id="interface_body",
         ),
         pytest.param("external :: scale", id="external"),
+        pytest.param(
+            "procedure(unary), pointer :: scale => null()",
+            id="procedure_pointer",
+        ),
     ],
 )
 def test_declared_routine_named_like_intrinsic_is_no_intrinsic(
@@ -305,17 +454,67 @@ def test_declared_routine_named_like_intrinsic_is_no_intrinsic(
 ):
     # Without IMPLICIT NONE, so that an EXTERNAL statement gives `scale` no
     # type.
-    text = dedent("""\
-        module declaring
-        contains
-        subroutine step(a)
-        real(8), intent(inout) :: a(:)
-        {declaration}
-        a(1) = scale(min(a(1), 1d0))
-        end subroutine
-        end module
-        """).replace("{declaration}", declaration)
-    assert _list_intrinsics(parse_fortran_once(text)) == ["min"]
+    text = f"""module declaring
+contains
+subroutine step(a)
+real(8), intent(inout) :: a(:)
+{declaration}
+a(1) = scale(min(a(1), 1d0))
+end subroutine
+end module
+"""
+    assert _list_intrinsics(parse_fortran(text)) == ["min"]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        pytest.param(
+            dedent("""\
+                block
+                external :: scale
+                end block"""),
+            id="block_construct",
+        ),
+        pytest.param(
+            dedent("""\
+                type, abstract :: shape
+                contains
+                procedure(unary), deferred :: scale
+                end type"""),
+            id="type_definition",
+        ),
+    ],
+)
+def test_declaration_inside_block_leaves_intrinsic_outside(block: str):
+    text = f"""module blocks
+contains
+subroutine step(a)
+real(8), intent(inout) :: a(:)
+{block}
+a(1) = scale(a(1), 2)
+end subroutine
+end module
+"""
+    assert _list_intrinsics(parse_fortran(text)) == ["scale"]
+
+
+def test_generic_interface_takes_what_intrinsic_cannot():
+    # The generic interface extends the intrinsic: `scale(a(1), 2)` is the
+    # intrinsic, and `scale(a(1))` the module's function.
+    text = f"""module generic
+implicit none
+interface scale
+module procedure scale_one
+end interface
+contains
+subroutine step(a)
+real(8), intent(inout) :: a(:)
+a(1) = scale(a(1)) + scale(a(1), 2)
+end subroutine
+{SCALE.replace("scale", "scale_one")}end module
+"""
+    assert _list_intrinsics(parse_fortran(text)) == ["scale"]
 
 
 @pytest.mark.parametrize("read", PATHS)
