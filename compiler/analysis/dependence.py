@@ -1211,6 +1211,7 @@ class _EventModel:
         A bound of a parallel loop that is not affine is a parameter: it is
         evaluated once, before the region. So is one of a loop inside an
         iteration that reads nothing the iteration computes.
+        The parameter of the upper bound of the axis ``q1`` is ``bq1_upper``.
         """
         axis = f"{_AXIS}{self._axes}"
         order_axis = f"{_ORDER}{self._axes}"
@@ -1231,7 +1232,7 @@ class _EventModel:
                     & (set(active) | self.scope.private)
                 )
             ):
-                name = f"b{self.region_id}_{axis}_{suffix}"
+                name = f"b{axis}_{suffix}"
                 self.parameters.add(name)
                 value = Affine.make_variable(name)
             bounds.append(value)
