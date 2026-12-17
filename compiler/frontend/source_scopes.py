@@ -379,9 +379,14 @@ class Lookup[Found]:
         *,
         closed: Callable[[Scope, str], bool] = lambda scope, name: False,
         visit: Callable[[int], None] = lambda depth: None,
+        type_names: bool = False,
     ):
         self.resolver, self.modules, self.local = resolver, modules, local
         self.closed, self.visit = closed, visit
+
+        # Whether the names are of derived types (see
+        # ``resolver.Resolver.find_in_scope``).
+        self.type_names = type_names
 
         # What the names of modules mean, kept from ``remember`` on.
         # None before that.
@@ -447,7 +452,9 @@ class Lookup[Found]:
         if self.closed(scope, name):
             return None
 
-        found = self.resolver.find_in_scope(scope.node, name)
+        found = self.resolver.find_in_scope(
+            scope.node, name, type_name=self.type_names
+        )
         if found is None:
             return (
                 self.resolve(scope.parent, name, active)
@@ -473,4 +480,5 @@ def make_schema_lookup(
         modules,
         lambda scope, name: scope.component_types.get(name),
         visit=visit,
+        type_names=True,
     )

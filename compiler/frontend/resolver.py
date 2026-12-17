@@ -468,6 +468,9 @@ class ScopeNames(NamedTuple):
     # Those of ``not_variables`` that its generic interfaces give.
     generics: frozenset[str]
 
+    # The derived types that it defines.
+    types: frozenset[str]
+
     # Those of ``named`` that a statement other than a type declaration or a
     # DIMENSION statement gives an attribute, a value or storage, such as
     # ``k`` after ``save :: k`` or ``data k /1/``.
@@ -555,6 +558,12 @@ def _read_scope_names(node: Base) -> ScopeNames:
         named=frozenset(named),
         not_variables=frozenset(not_variables),
         generics=frozenset(generics),
+        types=frozenset(
+            name
+            for statement in _list_specification_statements(node)
+            if kind_of(statement) == "Derived_Type_Def"
+            for name in _list_named_by(statement)
+        ),
         attributed=frozenset(attributed & named),
         undecided=frozenset(undecided - named),
         imports=read_imports(node),
@@ -680,7 +689,7 @@ class Resolver:
 
         # What a USE statement of each module brings as each name, and whether
         # it may bring names that the sources do not show, once asked.
-        self._offered: dict[tuple[str, str], Resolution] = {}
+        self._offered: dict[tuple[str, str, bool], Resolution] = {}
         self._unknown: dict[str, bool] = {}
 
     @classmethod
@@ -780,7 +789,9 @@ class Resolver:
             )
         return self._modules[module]
 
-    def find_meaning(self, chain: Iterable[Base], name: str) -> Resolution:
+    def find_meaning(
+        self, chain: Iterable[Base], name: str, *, type_name: bool = False
+    ) -> Resolution:
         """
         Find what the lower-case ``name`` means in the first scope of
         ``chain``, which the scopes after it hold: a routine, then the routine
@@ -790,13 +801,13 @@ class Resolver:
         ``find_in_scope``).
         """
         for node in chain:
-            found = self.find_in_scope(node, name)
+            found = self.find_in_scope(node, name, type_name=type_name)
             if found is not None:
                 return found
         return None
 
     def find_declared(
-        self, chain: Iterable[Base], name: str
+        self, chain: Iterable[Base], name: str, *, type_name: bool = False
     ) -> Declared | None:
         """
         Find where the lower-case ``name`` is declared in the first scope of
@@ -805,10 +816,12 @@ class Resolver:
         Returns None where no scope names the name, and where the sources do
         not show what it means.
         """
-        found = self.find_meaning(chain, name)
+        found = self.find_meaning(chain, name, type_name=type_name)
         return found if isinstance(found, Declared) else None
 
-    def find_in_scope(self, node: Base, name: str) -> Resolution:
+    def find_in_scope(
+        self, node: Base, name: str, *, type_name: bool = False
+    ) -> Resolution:
         """
         Find what a scope makes ``name``: what it names itself, else what its
         USE statements bring, else, where it includes a file, a meaning that
@@ -816,26 +829,38 @@ class Resolver:
 
         Returns None where the scope does not name the name: it means what an
         outer scope means by it.
+        A ``type_name`` is looked for past a generic interface of its name,
+        which may give a derived type of another scope its constructor
+        (Fortran 2018, 15.4.3.4.1).
         """
         return self._find_named_or_brought(
             self.find_scope_names(node),
             name,
             Declared(module=None, name=name, node=node),
+            type_name=type_name,
         )
 
     def _find_named_or_brought(
-        self, names: ScopeNames, name: str, own: Declared
+        self,
+        names: ScopeNames,
+        name: str,
+        own: Declared,
+        *,
+        type_name: bool,
     ) -> Resolution:
         """
         Find what a scope of ``names`` makes ``name``, as ``find_in_scope``
         does; ``own`` is the name declared in that scope.
         """
-        if name in names.named:
+        constructor = (
+            type_name and name in names.generics and name not in names.types
+        )
+        if name in names.named and not constructor:
             return own
         if name in names.undecided:
             return UNKNOWN
 
-        found = self.find_brought(names.imports, name)
+        found = self.find_brought(names.imports, name, type_name=type_name)
         if found is None and names.includes:
             return UNKNOWN
         return found
@@ -903,7 +928,9 @@ class Resolver:
             )
         return self._unknown[module]
 
-    def find_brought(self, imports: Iterable[Import], name: str) -> Resolution:
+    def find_brought(
+        self, imports: Iterable[Import], name: str, *, type_name: bool = False
+    ) -> Resolution:
         """
         Find what USE statements bring as ``name``.
 
@@ -919,7 +946,7 @@ class Resolver:
         """
         found: dict[tuple[str | None, str], Declared] = {}
         for brought in list_brought_from(imports, name):
-            meaning = self._find_brought_by(brought)
+            meaning = self._find_brought_by(brought, type_name=type_name)
             if meaning is UNKNOWN or (meaning is None and brought.listed):
                 return UNKNOWN
             if meaning is not None:
@@ -931,19 +958,23 @@ class Resolver:
             return UNKNOWN
         return next(iter(found.values()), None)
 
-    def _find_brought_by(self, brought: Brought) -> Resolution:
+    def _find_brought_by(
+        self, brought: Brought, *, type_name: bool
+    ) -> Resolution:
         """
         Find what one USE statement brings as a name, as ``find_brought``
         does.
         """
         module, name = brought.module, brought.original_name
         if self._uses_held(brought):
-            return self._find_offered(module, name)
+            return self._find_offered(module, name, type_name=type_name)
         if not self.means_intrinsic_module(brought):
             return UNKNOWN
         return UNKNOWN if may_bring_intrinsic_name(module, name) else None
 
-    def _find_offered(self, module: str, name: str) -> Resolution:
+    def _find_offered(
+        self, module: str, name: str, *, type_name: bool
+    ) -> Resolution:
         """
         Find what a USE statement of ``module``, one that the sources hold,
         brings as ``name``: what the module means by the name, where it lets
@@ -951,15 +982,19 @@ class Resolver:
 
         A module that includes a file may bring any name.
         """
-        key = module, name
+        key = module, name, type_name
         if key not in self._offered:
             # A cycle of USE statements, which no valid source has, brings
             # nothing.
             self._offered[key] = None
-            self._offered[key] = self._read_offered(module, name)
+            self._offered[key] = self._read_offered(
+                module, name, type_name=type_name
+            )
         return self._offered[key]
 
-    def _read_offered(self, module: str, name: str) -> Resolution:
+    def _read_offered(
+        self, module: str, name: str, *, type_name: bool
+    ) -> Resolution:
         """Read what ``_find_offered`` finds, the first time it is asked."""
         read = self._read_module(module)
         if read is None:
@@ -968,9 +1003,11 @@ class Resolver:
             return UNKNOWN
         if not read.access.shows(name):
             return None
-        return self.find_within(module, name)
+        return self.find_within(module, name, type_name=type_name)
 
-    def find_within(self, module: str, name: str) -> Resolution:
+    def find_within(
+        self, module: str, name: str, *, type_name: bool = False
+    ) -> Resolution:
         """
         Find what ``module`` itself means by ``name``, public or not: what it
         names, or what its USE statements bring.
@@ -985,7 +1022,9 @@ class Resolver:
             return None
 
         own = Declared(module=module, name=name)
-        found = self._find_named_or_brought(read.names, name, own)
+        found = self._find_named_or_brought(
+            read.names, name, own, type_name=type_name
+        )
         if found is None and name in read.access.named:
             # Only a PUBLIC or PRIVATE statement names it.
             return own

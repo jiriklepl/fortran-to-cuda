@@ -577,15 +577,18 @@ class Modules:
         module: str,
         name: str,
         table: Callable[[_Scope], Mapping[str, Offered | None]],
+        *,
+        type_name: bool = False,
     ) -> Meaning[Offered] | None:
         """
         Find what ``module`` itself means by ``name`` in ``table``, public or
         not: what it declares, or what its USE statements bring.
 
-        ``table`` gives the variables or the derived types of a module.
+        ``table`` gives the variables or the derived types of a module, and
+        ``type_name`` tells which (see ``resolver.Resolver.find_in_scope``).
         Returns None if unknown.
         """
-        found = self.resolver.find_within(module, name)
+        found = self.resolver.find_within(module, name, type_name=type_name)
         if not isinstance(found, Declared):
             return None
         return self.read_meaning(found, table)
@@ -765,15 +768,20 @@ class Names:
         self,
         name: str,
         table: Callable[[_Scope], Mapping[str, Offered | None]],
+        *,
+        type_name: bool = False,
     ) -> Meaning[Offered] | None:
         """
         Find what the routine means by ``name`` in ``table``.
 
         The name means what ``resolver.Resolver.find_meaning`` says.
-        ``table`` gives the variables or the derived types of a scope.
+        ``table`` gives the variables or the derived types of a scope, and
+        ``type_name`` tells which.
         Returns None if unknown.
         """
-        found = self._find_declared(name)
+        found = self.resolver.find_declared(
+            self.chain, name, type_name=type_name
+        )
         return (
             None if found is None else self.modules.read_meaning(found, table)
         )
@@ -992,10 +1000,12 @@ class Names:
         """
         if module is not None:
             return self.modules.find_within(
-                module, name, lambda offer: offer.types
+                module, name, lambda offer: offer.types, type_name=True
             )
 
-        return self._find_in_scopes(name, lambda offer: offer.types)
+        return self._find_in_scopes(
+            name, lambda offer: offer.types, type_name=True
+        )
 
     def is_array(self, name: str) -> bool:
         """

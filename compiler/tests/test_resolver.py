@@ -416,3 +416,47 @@ def test_routine_of_module_that_includes_file_is_no_known_routine(tmp_path):
     analysis = SourceEffects(paths)
     scope = analysis.routines["host::s"].scope
     assert analysis._list_candidates(scope, "f") == []
+
+
+# A module that gives a derived type of another module a generic constructor
+# of the type's name (Fortran 2018, 15.4.3.4.1).
+CONSTRUCTED = dedent("""\
+    module shapes
+    implicit none
+    type box
+      real(8), allocatable :: w(:)
+    end type
+    end module
+
+    module boxes
+    use shapes
+    implicit none
+    interface box
+      module procedure make_box
+    end interface
+    contains
+    function make_box(n) result(b)
+      integer, intent(in) :: n
+      type(box) :: b
+      allocate(b%w(n))
+    end function
+    subroutine fill(b)
+      type(box), intent(inout) :: b
+      b%w = 1
+    end subroutine
+    end module
+    """)
+
+
+def test_generic_constructor_leaves_type_to_its_name(tmp_path):
+    routine = _find_routine(CONSTRUCTED, "boxes::fill")
+    names = Names(routine, Modules(CONSTRUCTED, []))
+    assert names.locate_component(["b", "w"]).module == "shapes"
+
+    path = tmp_path / "boxes.f90"
+    path.write_text(CONSTRUCTED)
+    analysis = SourceEffects([path])
+    scope = analysis.routines["boxes::fill"].scope
+    schema = analysis.derived_types.resolve(scope, "box")
+    assert schema is not None
+    assert schema.scope.module == "shapes"
