@@ -414,6 +414,19 @@ def test_statement_through_associate_name_of_section_takes_array(tmp_path):
     )
 
 
+def test_associate_name_of_variable_name_stands_for_its_selector(tmp_path):
+    # In the construct ``xis`` names ``va``.
+    statement = "associate (xis => va)\nxis(1) = 3\nend associate"
+    text = prepare_program(
+        tmp_path, WALLS, write_host_writes(statement, "add_a"), ENTRIES
+    )
+    inside = find_access(text, "xis(1) = 3", "add_a").rsplit("\nassociate ", 1)[
+        1
+    ]
+    assert "fort_host1 = allocated(va)" in inside
+    assert "allocated(xis)" not in inside
+
+
 def test_statement_through_associate_name_of_hidden_array_publishes(tmp_path):
     # Inside the construct ``xis`` names another array: the access cannot name
     # the array that ``q`` is a section of.

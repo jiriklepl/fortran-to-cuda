@@ -136,7 +136,6 @@ def _follow_selectors(
     selector = (
         _find_selector(str(name).lower(), name)
         if kind_of(name) == "Name"
-        and analysis._find_binding(routine.scope, name) is None
         else None
     )
     if kind_of(selector) not in {"Name", "Part_Ref", "Data_Ref"}:
@@ -184,7 +183,9 @@ def find_stand_in(
         end associate
 
     ``p%left`` stands for ``points%left`` and ``q`` for ``xis``, neither of them
-    whole, and ``r`` for all of ``xis``. None where the reference begins with no associate name, and where the
+    whole, and ``r`` for all of ``xis``. An associate name means what the
+    construct gives it, also where a variable of the routine has its name.
+    None where the reference begins with no associate name, and where the
     selector is no variable, such as ``a + 1``.
     """
     followed = _follow_selectors(analysis, routine, reference)

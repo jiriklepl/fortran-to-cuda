@@ -347,7 +347,8 @@ class _ArrayUses:
         An associate name stands for what its selector names, under the name
         the selector gives it (see ``associate_names.find_stand_in``): the array
         of an element or a section, an array component, or an element field.
-        None for a name that the routine does not know.
+        It does so also where a variable of the routine has its name. None for
+        a name that the routine does not know.
         """
         stand_in = self.note_stand_in(name) if kind_of(name) == "Name" else None
         if stand_in is None:
@@ -878,13 +879,10 @@ class _ArrayUses:
         """
         skipped = {*inquired, *self.moved}
         for name in walk(node, Name):
-            binding = self.find_binding(name)
-            if (
-                binding is not None
-                and binding.rank
-                and id(name) not in skipped
-                and id(name) not in self.others
-            ):
+            binding = (
+                self.find_binding(name) if id(name) not in self.others else None
+            )
+            if binding is not None and binding.rank and id(name) not in skipped:
                 self.arrays[binding.root] = self.note_name_as_written(
                     binding, name
                 )
