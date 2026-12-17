@@ -15,10 +15,13 @@ from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from textwrap import dedent
 
-from fparser.two import Fortran2003
 from fparser.two.utils import Base, NoMatchError, walk
 
-from compiler.frontend.syntax import kind_of, load_parser, parse_fortran_once
+from compiler.frontend.syntax import (
+    kind_of,
+    parse_expression_alone,
+    parse_fortran_once,
+)
 from compiler.resident.names import Unchanged
 from compiler.resident.procedures import list_names_in, normalize
 
@@ -244,10 +247,8 @@ def parse_strict_form(text: str) -> Form | None:
 
     Returns None where it has none, as ``size(a)`` has none.
     """
-    # The expression classes exist once a parser has been created.
-    load_parser()
     try:
-        return read_form(Fortran2003.Expr(text), strict=True)
+        return read_form(parse_expression_alone(text), strict=True)
     except (NoMatchError, Unchanged):
         return None
 

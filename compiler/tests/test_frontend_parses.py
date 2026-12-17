@@ -33,6 +33,8 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError
 from compiler.ir.nodes import IntrinsicCall, walk_expr, walk_read_expressions
+from compiler.resident.forms import parse_strict_form
+from compiler.resident.specialize import Conditions
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -230,6 +232,25 @@ def test_parse_after_failed_one_reads_intrinsic(read: _Read, tmp_path: Path):
 
     assert SYMBOL_TABLES.current_scope is scope
     assert _read_with_parse_fortran_once(SUMMING, tmp_path) == ["sum"]
+
+
+def test_conditions_beside_library_read_as_fresh_process(
+    library_scope: SymbolTable,
+):
+    conditions = Conditions(["min(rows, 2) > 0"], {})
+    assert conditions.names == {"rows"}
+
+    assert SYMBOL_TABLES.current_scope is library_scope
+
+
+def test_strict_form_beside_library_reads_as_fresh_process(
+    library_scope: SymbolTable,
+):
+    form = parse_strict_form("2*rows - 1")
+    assert form is not None
+    assert (form.terms, form.constant) == ({"rows": 2}, -1)
+
+    assert SYMBOL_TABLES.current_scope is library_scope
 
 
 def test_parse_does_not_read_declarations_of_earlier_one():

@@ -18,7 +18,7 @@ from functools import cache
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fparser.common.readfortran import FortranReaderBase, FortranStringReader
-from fparser.two.Fortran2003 import Program
+from fparser.two.Fortran2003 import Expr, Program
 from fparser.two.parser import ParserFactory
 from fparser.two.symbol_table import SYMBOL_TABLES
 from fparser.two.utils import Base, walk
@@ -104,6 +104,20 @@ def run_parser(reader: FortranReaderBase) -> Program:
     parser = load_parser()
     with _set_symbol_tables_aside():
         return parser(reader)
+
+
+def parse_expression_alone(text: str) -> Base:
+    """
+    Parse the text of an expression with no unit around it, as a fresh process
+    would.
+
+    ``min(n, 2)`` reads as the intrinsic. Raises ``NoMatchError`` where the
+    text is no expression.
+    """
+    # The expression classes exist once a parser has been created.
+    load_parser()
+    with _set_symbol_tables_aside():
+        return Expr(text)
 
 
 @contextmanager
