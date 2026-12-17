@@ -428,33 +428,6 @@ def runtime_switches(stated: Sequence[str]) -> dict[str, str]:
     return switches
 
 
-# The runtime's switches that the runner sets itself, each with what sets it.
-OWN_SWITCHES = {"FORT_RUNTIME_TRACE": "the traced diagnostic run", "FORT_RESIDENT_HOST_THREADS": "--gpu-threads",
-                "FORT_RESIDENT_DEVICE_BUDGET": "--gpu-budget"}
-
-
-def runtime_switches(stated: Sequence[str]) -> dict[str, str]:
-    """The switches of the runtime that ``--gpu-env NAME=VALUE`` states, by name.
-
-    A switch is an environment variable of the compiler's runtime (``FORT_...``), such as
-    ``FORT_SCOPE_CUDA_GRAPHS=0`` for launches without CUDA graphs. Nothing else of the environment
-    can be set this way, nor a switch that an option of the runner sets. Raises ``ValueError`` for
-    anything else, and for a switch stated twice.
-    """
-    switches: dict[str, str] = {}
-    for item in stated:
-        found = re.fullmatch(r"(FORT_[A-Z0-9_]+)=([A-Za-z0-9_.,:+-]*)", item)
-        if found is None:
-            raise ValueError(f"gpu-env takes a switch of the runtime as FORT_NAME=VALUE, not {item!r}")
-        name, value = found.groups()
-        if name in OWN_SWITCHES:
-            raise ValueError(f"{name} is set by {OWN_SWITCHES[name]}")
-        if name in switches:
-            raise ValueError(f"{name} is stated twice")
-        switches[name] = value
-    return switches
-
-
 def application_environment(threads: int, gpu: str, cache: Path | None, *, traced: bool,
                             resident_threads: int | None = None, device_budget: str | None = None,
                             repeatable: bool = False, switches: Mapping[str, str] | None = None
