@@ -56,13 +56,8 @@ def reference_domain(tmp_path_factory):
     return fortran, directory
 
 
-def run(
-    reference_domain, directory: Path, program: str, **environment: str
-) -> list[str]:
-    """
-    Compile a program with the domain, run it with these variables in its
-    environment, and return what it prints.
-    """
+def compiled(reference_domain, directory: Path, program: str) -> Path:
+    """Compile a program with the domain; return the executable."""
     fortran, built = reference_domain
     source = directory / "program.f90"
     source.write_text(program)
@@ -90,13 +85,31 @@ def run(
         capture_output=True,
         timeout=300,
     )
-    result = subprocess.run(
+    return executable
+
+
+def outcome(
+    executable: Path, **environment: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the program with these variables in its environment."""
+    return subprocess.run(
         [str(executable)],
         capture_output=True,
         text=True,
         timeout=300,
         env={**os.environ, **environment},
     )
+
+
+def run(
+    reference_domain, directory: Path, program: str, **environment: str
+) -> list[str]:
+    """
+    Compile a program with the domain, run it with these variables in its
+    environment, and return what it prints.
+    """
+    executable = compiled(reference_domain, directory, program)
+    result = outcome(executable, **environment)
     assert result.returncode == 0, result.stderr
     return result.stdout.split()
 
@@ -241,3 +254,17 @@ def test_shifting_bounds_keep_eight_slots_and_retire_registrations_of_others(
     # STALE), and the domain does not keep them.
     assert answers[:56] == [("2", "F")] * 56
     assert answers[56:] == [("0", "T")] * 8
+
+
+@pytest.mark.parametrize("value", ["eight", "0", "-3", ""])
+def test_invalid_count_of_idle_shapes_stops_with_message(
+    reference_domain, tmp_path, value
+):
+    result = outcome(
+        compiled(reference_domain, tmp_path, LENT),
+        FORT_RESIDENT_WORK_SHAPES=value,
+    )
+    assert result.returncode != 0
+    assert (
+        "FORT_RESIDENT_WORK_SHAPES must be a positive integer" in result.stderr
+    )
