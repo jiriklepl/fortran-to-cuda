@@ -3,8 +3,10 @@ Fields of arrays of derived type as entry resources, and writes through index
 values.
 """
 
+import resource
 import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -735,8 +737,14 @@ def test_only_the_iterations_that_reach_an_array_have_to_name_different_elements
     assert ["where" in item for item in plain["injective"]] == [False]
 
 
-# A host program around the check of one array that a nest writes through
-# index values, with the domain's stamps standing in.
+# A host program around the check of the array ``q`` that a nest writes through
+# index values, with stand-ins for the domain's stamps.
+# Its arguments: the shape of ``q``; whether the nest's two tuples are
+# ``distinct`` or ``repeated``; then one per call, the count ``n`` of the
+# iterations, followed by ``h`` where the call holds all the memory that the
+# process may still take.
+# Each call reports where it ran, and the program ends with the values of the
+# two elements of ``q`` that the nest writes.
 MASKED = """\
 program masked
 use iso_c_binding
@@ -744,35 +752,105 @@ implicit none
 type :: stand_in
   integer(c_int64_t) :: generation = 1, stamp = 1
 end type
+type :: chunk
+  character, allocatable :: bytes(:)
+end type
 type(stand_in) :: resident
-real(c_double), target :: one(1)
+type(chunk) :: held(4096)
+real(c_double), allocatable, target :: storage(:)
 real(c_double), pointer :: q(:,:,:)
-integer :: cx(2) = [1, 2], cy(2) = 1, cz(2) = 1
-integer :: i, n = 2
-character(8) :: size_of_q
+integer :: cx(2), cy(2) = 1, cz(2) = 1
+integer :: i, n, call_number
+character(16) :: argument
+character(8) :: ran
 logical :: fort_resident
 {declarations}
-call get_command_argument(1, size_of_q)
-! Only the bounds of q are read: its shape is all that it needs.
-if (size_of_q == 'huge') then
-  call c_f_pointer(c_loc(one), q, [2**20, 2**20, 2**10])
-else
-  call c_f_pointer(c_loc(one), q, [4, 1, 1])
-endif
-fort_resident = .true.
-{code}
-print '(l1,1x,i0)', fort_resident, fort_checked(1)
+call get_command_argument(1, argument)
+! Only the elements that the nest writes are there where q is huge or overflowing: the check reads only its bounds.
+select case (argument)
+case ('huge')
+  allocate(storage(2))
+  call c_f_pointer(c_loc(storage), q, [2**20, 2**20, 2**10])
+case ('overflowing')
+  allocate(storage(2))
+  call c_f_pointer(c_loc(storage), q, [2**30, 2**30, 2**30])
+case default
+  allocate(storage(8388608))
+  call c_f_pointer(c_loc(storage), q, [size(storage), 1, 1])
+end select
+storage = 1
+call get_command_argument(2, argument)
+cx = merge([1, 1], [1, 2], argument == 'repeated')
+do call_number = 3, command_argument_count()
+  call get_command_argument(call_number, argument)
+  read(argument(1:1), *) n
+  if (argument(2:2) == 'h') call hold()
+{call}
+  call release()
+{report}
+end do
+print '(2f12.1)', storage(1:2)
+contains
+subroutine hold()
+  integer :: k, status
+  do k = 1, size(held)
+    allocate(held(k)%bytes(1048576), stat=status)
+    if (status /= 0) exit
+  end do
+end subroutine
+subroutine release()
+  integer :: k
+  do k = 1, size(held)
+    if (allocated(held(k)%bytes)) deallocate(held(k)%bytes)
+  end do
+end subroutine
 end program
 """
 
+# A call with the check: an **Entry**'s stand-in runs the iterations backwards,
+# so that on repeated indices its values are not the native ones.
+# The call reports where it ran and the ``n`` of the answer that is kept.
+CHECKED_CALL = """\
+fort_resident = .true.
+{code}
+if (fort_resident) then
+  ran = 'entry'
+  do i = n, 1, -1
+    {statement}
+  end do
+else
+  ran = 'host'
+  do i = 1, n
+    {statement}
+  end do
+endif"""
 
-# A nest that also reads ``q`` through its own tuples gets a mask of numbers
-# in place of the logical one.
-@pytest.mark.parametrize("read_too", [False, True], ids=["logical", "numbered"])
-def test_a_mask_that_cannot_be_had_leaves_the_call_on_the_host(
-    tmp_path, read_too
-):
+CHECKED_REPORT = "print '(a,1x,i0)', trim(ran), fort_checked(3)"
+
+NATIVE_CALL = """\
+do i = 1, n
+  {statement}
+end do"""
+
+# The nest's statement, by the mask that its check gets.
+# A nest that also reads ``q`` through index values gets a mask of numbers.
+STATEMENTS = {
+    "logical": "q(cx(i), cy(i), cz(i)) = i",
+    "numbered": "q(cx(i), cy(i), cz(i)) = 2 * q(cx(i), cy(i), cz(i)) + i",
+}
+
+
+class _Masked(NamedTuple):
+    """A program of ``MASKED`` with the check, and its native twin."""
+
+    checked: Path
+    native: Path
+
+
+@pytest.fixture(scope="module", params=list(STATEMENTS))
+def masked(request, tmp_path_factory) -> _Masked:
     fortran = require_fortran()
+    directory = tmp_path_factory.mktemp(f"masked-{request.param}")
     write = {
         "resource": "m::q",
         "array": "q",
@@ -781,33 +859,91 @@ def test_a_mask_that_cannot_be_had_leaves_the_call_on_the_host(
         "index_resources": [],
         "values": ["n"],
     }
-    checks = [write, *([{**write, "read_only": True}] if read_too else [])]
-    block = _write_distinct_block(checks, {})
-    assert (
-        "integer, allocatable :: fort_seen_1" in block.declarations[2]
-    ) is read_too
-    source = tmp_path / "masked.f90"
-    source.write_text(
-        MASKED.format(
+    numbered = request.param == "numbered"
+    block = _write_distinct_block(
+        [write, *([{**write, "read_only": True}] if numbered else [])], {}
+    )
+    mask = f"{'integer' if numbered else 'logical'}, allocatable :: fort_seen_1"
+    assert any(mask in line for line in block.declarations)
+
+    statement = STATEMENTS[request.param]
+    sources = {
+        "checked": MASKED.format(
             declarations="\n".join(block.declarations),
-            code="\n".join(block.code),
+            call=CHECKED_CALL.format(
+                code="\n".join(block.code), statement=statement
+            ),
+            report=CHECKED_REPORT,
+        ),
+        "native": MASKED.format(
+            declarations="",
+            call=NATIVE_CALL.format(statement=statement),
+            report="",
+        ),
+    }
+    for name, text in sources.items():
+        source = directory / f"{name}.f90"
+        source.write_text(text)
+        subprocess.run(
+            [
+                fortran,
+                "-ffree-line-length-none",
+                str(source),
+                "-o",
+                str(directory / name),
+            ],
+            check=True,
         )
-    )
-    program = tmp_path / "masked"
-    subprocess.run(
-        [fortran, "-ffree-line-length-none", str(source), "-o", str(program)],
-        check=True,
-    )
+    return _Masked(directory / "checked", directory / "native")
 
-    # The two tuples name two elements: checked, and kept.
-    small = subprocess.run(
-        [str(program), "small"], capture_output=True, text=True, check=True
-    )
-    assert small.stdout.split() == ["T", "1"]
 
-    # A mask of 2**50 elements cannot be had: the call runs on the host, and
-    # the next call checks again.
-    huge = subprocess.run(
-        [str(program), "huge"], capture_output=True, text=True, check=True
+def run_masked(
+    program: Path, *arguments: str, limit: int | None = None
+) -> list[str]:
+    """
+    Run a program of ``MASKED`` with ``arguments``, and with at most ``limit``
+    KiB of address space where given, as ``ulimit -v`` sets it.
+
+    Returns the lines that it prints.
+    """
+
+    def set_limit():
+        if limit is not None:
+            resource.setrlimit(resource.RLIMIT_AS, (limit * 1024,) * 2)
+
+    result = subprocess.run(
+        [str(program), *arguments],
+        preexec_fn=set_limit,
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    assert huge.stdout.split() == ["F", "-1"]
+    assert result.returncode == 0, result.stderr
+    return result.stdout.splitlines()
+
+
+# The mask of the 8,388,608 elements of a large q takes 33,554,432 bytes, which
+# a limit of 80 MiB on the address space leaves out.
+# A huge q has 2**50 elements, 4 PiB in a mask, and an overflowing one has
+# 2**90, more bytes than an integer(c_size_t) counts.
+@pytest.mark.parametrize(
+    ("shape", "limit"),
+    [("large", 81920), ("huge", None), ("overflowing", None)],
+)
+def test_call_without_mask_runs_host_loop(masked, shape, limit):
+    calls = run_masked(masked.checked, shape, "distinct", "2", limit=limit)
+    assert calls[:-1] == ["host -1"]
+    assert calls[-1] == run_masked(masked.native, shape, "distinct", "2")[-1]
+
+
+# Where the mask can be had, the answer is kept for the next call: distinct
+# indices run on the device, and repeated ones on the host.
+@pytest.mark.parametrize(
+    ("indices", "ran"), [("distinct", "entry"), ("repeated", "host")]
+)
+def test_call_with_mask_keeps_answer(masked, indices, ran):
+    calls = run_masked(masked.checked, "large", indices, "2", "2")
+    assert calls[:-1] == [f"{ran} 2", f"{ran} 2"]
+    assert (
+        calls[-1] == run_masked(masked.native, "large", indices, "2", "2")[-1]
+    )
