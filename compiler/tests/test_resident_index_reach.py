@@ -321,6 +321,36 @@ def test_nest_whose_check_cannot_test_its_conditions_stays_on_host(
     )
 
 
+# Each point writes its cell, and reads the cell on its left where a scalar
+# that the nest computes says so.
+COMPUTED_READ = """module m
+implicit none
+type point
+  integer :: xi, left
+end type
+type(point), allocatable :: points(:)
+real(8), allocatable :: v(:)
+contains
+subroutine fill()
+  integer :: i, k
+  do i = 1, size(points)
+    k = 0
+    if (points(i)%left > 0) k = 1
+    v(points(i)%xi) = 0
+    if (k > 0) v(points(i)%xi) = v(points(i)%left) + 1
+  end do
+end subroutine
+end module
+"""
+
+
+def test_nest_reading_under_condition_that_it_computes_stays_on_host(tmp_path):
+    prepared = prepare_source(tmp_path, COMPUTED_READ, "m::fill")
+    assert prepared["selection"]["entries"] == 0
+    (rejected,) = prepared["selection"]["rejected"]
+    assert "possible loop-carried conflict" in rejected["reason"]
+
+
 # Nests whose check could test the conditions of a tuple only in iterations
 # that the nest does not test them in.
 UNPLACED = {
