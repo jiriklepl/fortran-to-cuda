@@ -61,6 +61,7 @@ jobs:
       - name: Run the pre-push hook
         run: |
           # Git hands the hook one line per pushed ref: here the checked-out commit.
+          # Without a remote, the hook tests the commit whatever files it changes.
           commit=$(git rev-parse HEAD)
           echo "refs/heads/ci $commit refs/heads/ci 0000000000000000000000000000000000000000" |
             scripts/pre-push

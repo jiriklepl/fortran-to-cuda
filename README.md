@@ -26,9 +26,10 @@ If you wish to skip a hook for the current commit or push (not recommended), use
 git commit --no-verify
 git push --no-verify
 ```
-The pre-push hook tests the files in your working folder, and warns you when they may differ from the commits you push.
-(e.g. when pushing to branch b1 while on branch b2)
-GitHub runs both hooks again for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
+The pre-push hook tests the commit of each ref you push, not your working folder, which you can keep editing while it runs.
+It skips the tests when a push changes no file they check.
+It starts one test worker per CPU, but no more than the available memory holds; `PYTEST_XDIST_AUTO_NUM_WORKERS=4 git push` sets the number instead.
+GitHub runs both hooks again, with every test, for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
 
 To invoke the linter, the formatter and the glossary check manually use
 ```bash
