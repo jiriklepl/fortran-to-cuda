@@ -213,6 +213,10 @@ choice; the common memory runtime remains ABI version 1.
 Protected CPU reads retain their original guards under host optimization. If a
 physical section offset also uses a protected scalar, its native access uses
 conservative whole-resource effects without evaluating that offset early.
+A nest that is independent only for some values of the scalars has its
+condition tested at the entry's start, only where the IF statements around the
+nest hold. Such a nest behind an IF that reads anything but scalar dummy
+arguments unchanged before it is refused, and the reason says so.
 
 Independently generated entries link one common runtime and borrow handles
 registered by their caller. They take read-only scalar parameters and are called
