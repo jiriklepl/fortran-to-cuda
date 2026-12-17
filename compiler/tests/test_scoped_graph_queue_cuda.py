@@ -31,6 +31,14 @@ __global__ void delayed_copy(const double *input,double *output,unsigned long lo
     const auto start=clock64(); while(clock64()-start<cycles) {}
     output[i]=input[i];
 }
+__device__ unsigned long long counted_runs;
+__global__ void count_run() { if(!blockIdx.x && !threadIdx.x) ++counted_runs; }
+unsigned long long runs() {
+    unsigned long long result=0;
+    assert(cudaDeviceSynchronize()==cudaSuccess);
+    assert(cudaMemcpyFromSymbol(&result,counted_runs,sizeof(result))==cudaSuccess);
+    return result;
+}
 fort_scope_graph_queue_stats_v1 queued(Fixture &f) {
     fort_scope_graph_queue_stats_v1 s{}; check(fort_scope_graph_queue_stats_get_v1(f.context,&s)); return s;
 }
@@ -63,6 +71,20 @@ int main(int argc,char **argv) {
             const auto updates=f.graph().parameter_updates;
             assert(updates==(round<3?0u:unsigned(round-2)));
         }
+    } else if(mode=="dispose_queued") {
+        fort_scope_graph_task_v1 counted=f.tasks[0];
+        counted.kernel.function=reinterpret_cast<const void *>(count_run);
+        counted.kernel.arguments=nullptr; counted.kernel.argument_count=0;
+        check(fort_scope_graph_enqueue_v1(f.context,300,&counted,nullptr));
+        check(fort_scope_graph_flush_v1(f.context));
+        assert(runs()==1);
+        // A launch still queued when the context fails never runs.
+        check(fort_scope_graph_enqueue_v1(f.context,300,&counted,nullptr));
+        assert(queued(f).pending_tasks==1);
+        assert(fort_scope_execution_error(f.context,"failed")==FORT_SCOPE_EXECUTION);
+        check(fort_scope_dispose_v1(f.context));
+        assert(runs()==1);
+        return 0;
     } else if(mode=="work_limit" || mode=="work_unlimited" || mode=="work_one") {
         // The queue holds launches back to save host time, but not more device work than a moment's worth.
         if(mode!="work_one") { f.tasks[0].kernel.grid[0]=1u<<11; f.tasks[0].kernel.block[0]=128; }
@@ -235,6 +257,28 @@ int main(int argc,char **argv) {
         assert(cudaEventDestroy(marker)==cudaSuccess); check(fort_scope_gpu_leave(f.context,previous));
         enqueue(f,0); f.observe(f.b);
         for(int i=0;i<8;++i) assert(f.host_b[i]==102+i);
+    } else if(mode=="rollover") {
+        // While the chain waits, 4,200 launches that do nothing each read a list of sections of their own.
+        // The context keeps 4,096 parsed lists and launch plans, so both begin anew: the chain holds its own.
+        chain(f);
+        std::vector<double> host_wide(4200);
+        size_t wide_extent[1]={4200}; int64_t wide_lower[1]={0}; fort_buffer_t wide=0; void *pointer=nullptr;
+        fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,host_wide.data(),wide_extent,wide_lower,1};
+        check(fort_scope_register(f.context,5,1,&layout,1,&wide));
+        check(fort_scope_device_reserve_many_v1(f.context,&wide,1,&pointer));
+        int none=0; void *args[6]={&f.pa,&f.pb,&none,&f.first,&f.last,&f.add};
+        size_t sizes[6]={sizeof(double *),sizeof(double *),sizeof(int),sizeof(int),sizeof(int),sizeof(double)};
+        for(size_t end=1;end<=4200;++end) {
+            size_t lo[1]={0},hi[1]={end}; fort_scope_section section{lo,hi};
+            fort_scope_plan_binding binding{wide,{0,1,&section,0,nullptr,0,nullptr}};
+            auto task=f.tasks[0]; task.kernel.arguments=args; task.bindings=&binding; task.binding_count=1;
+            check(fort_scope_graph_enqueue_v1(f.context,400,&task,sizes));
+        }
+        assert(queued(f).pending_tasks==4202 && !f.stats().launches);
+        f.observe(f.out);
+        for(int i=0;i<8;++i) assert(f.host_out[i]==3*(i+2));
+        assert(queued(f).pending_tasks==4200);
+        check(fort_scope_graph_queue_cancel_v1(f.context));
     } else if(mode=="entry_observe" || mode=="entry_failure") {
         if(mode=="entry_failure") { chain(f); check(f.observe_all()); }
         chain(f); assert(queued(f).pending_tasks==2);
@@ -377,6 +421,8 @@ def cuda_queue_executable(tmp_path_factory):
         "work_limit",
         "work_unlimited",
         "work_one",
+        "dispose_queued",
+        "rollover",
     ],
 )
 def test_deferred_real_cuda_queue(cuda_queue_executable, mode):

@@ -6,6 +6,7 @@
 #include "scoped_graphs.hpp"
 #include "floating_environment.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -236,6 +237,10 @@ void touch_device(Context &c,Buffer &b) noexcept {
 }
 std::mutex registry_mutex;
 std::mutex trace_mutex;
+#ifdef FORT_SCOPE_CPU_TEST
+// The bytes of the reference backend's device copies, of all contexts.
+std::atomic<size_t> reference_bytes{0};
+#endif
 std::unordered_map<fort_scope_t, std::shared_ptr<Context>> contexts;
 uint64_t next_token = 1;
 uint64_t token() {
@@ -489,6 +494,7 @@ void allocate(Context &c, Buffer &b) {
     require(!std::getenv("FORT_SCOPE_TEST_FAIL_ALLOC"), FORT_SCOPE_RESOURCE, "injected device allocation failure");
     b.device = std::malloc(b.bytes);
     require(b.device, FORT_SCOPE_RESOURCE, "device reference allocation failed");
+    reference_bytes += b.bytes;
 #else
     DeviceGuard guard(c);
     if (c.pool) cuda_check(c, cudaMallocFromPoolAsync(&b.device, b.bytes, c.pool, c.stream), true);
@@ -560,6 +566,11 @@ void statistics_trace(const Context &c) noexcept {
             {"dirty_download_bytes",r.dirty_download_bytes}, {"pressure_flushes",r.pressure_flushes}});
 }
 void copy(Context &c, Buffer &b, const Box &box, bool upload) {
+#ifdef FORT_SCOPE_TEST_FAULTS
+    // A copy that cannot be planned, once as many copies as the variable says are made.
+    if (const char *after = std::getenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER"))
+        if (c.stats.uploads + c.stats.downloads >= std::strtoull(after, nullptr, 10)) throw std::bad_alloc();
+#endif
     const fort_physical::CopyPlan plan(b.element_bytes, b.extents, box.lo, box.hi);
     require(plan.valid, FORT_SCOPE_ARGUMENT, "invalid physical transfer layout");
     if (!plan.bytes) return;
@@ -666,14 +677,16 @@ std::shared_ptr<const Effects> parsed_effects(Context &c, const Buffer &b, const
     key.insert(key.end(),b.extents.begin(),b.extents.end());
     if (!access_words(key,b.extents.size(),access)) return std::make_shared<const Effects>(effects(b,access));
     const uint64_t hash = hash_words(key);
-    auto &bucket = c.parsed_accesses[hash];
-    for (const auto &entry : bucket) if (entry.key == key) return entry.effects;
+    const auto found = c.parsed_accesses.find(hash);
+    if (found != c.parsed_accesses.end())
+        for (const auto &entry : found->second) if (entry.key == key) return entry.effects;
+    // A list that the checks reject throws here, before anything of it is kept.
     auto parsed = std::make_shared<const Effects>(effects(b,access));
     if (c.parsed_access_count >= 4096) {
         // Queued commands keep the lists they use alive.
         c.parsed_accesses.clear(); c.parsed_access_count = 0;
-        c.parsed_accesses[hash].push_back({key,parsed});
-    } else bucket.push_back({key,parsed});
+    }
+    c.parsed_accesses[hash].push_back({key,parsed});
     ++c.parsed_access_count;
     return parsed;
 }
@@ -784,9 +797,18 @@ AccessPreparation prepare_access(Buffer &b, const fort_scope_access *access, boo
 void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepared,
                                bool device, void **devices) {
     const size_t count=prepared.size();
-    for (auto &item : prepared)
-        for (const auto &parts : item.copies) copy_region(c, *item.resource, parts, device);
-    seal_uploads(c);
+    const auto downloaded=c.stats.download_bytes;
+    try {
+        for (auto &item : prepared)
+            for (const auto &parts : item.copies) copy_region(c, *item.resource, parts, device);
+        seal_uploads(c);
+    } catch (...) {
+        // The downloads queued so far write into memory that the caller lends, and no completion follows them.
+        // They finish before the failure is reported, so that no later host access overtakes them.
+        // A wait that fails reports an execution failure instead, and the context then replays nothing.
+        if (c.stats.download_bytes!=downloaded) wait(c);
+        throw;
+    }
     if (!device && count) {
         const bool downloads = std::any_of(prepared.begin(),prepared.end(),[](const auto &item) {
             return !item.copies.empty();
@@ -1242,6 +1264,7 @@ void release(Context &c, Buffer &b) {
     if (!b.device) return;
 #ifdef FORT_SCOPE_CPU_TEST
     std::free(b.device);
+    reference_bytes -= b.bytes;
 #else
     DeviceGuard guard(c);
     if (c.pool) { cuda_check(c, cudaFreeAsync(b.device, c.stream)); mark_context_pending(c); }
@@ -1900,6 +1923,98 @@ extern "C" int fort_scope_wait(fort_scope_t h) {
 extern "C" int fort_scope_stats_get(fort_scope_t h, fort_scope_stats *out) {
     return with_failed(h, [&](Context &c) { require(out, FORT_SCOPE_ARGUMENT, "missing stats output"); *out = c.stats; });
 }
+namespace {
+// Take the context out of the registry: its handle is stale from here on.
+std::shared_ptr<Context> take(fort_scope_t handle) {
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    const auto found = contexts.find(handle);
+    require(found != contexts.end(), FORT_SCOPE_STALE, "invalid or stale scope handle");
+    auto c = std::move(found->second);
+    contexts.erase(found);
+    return c;
+}
+// Wait until the device no longer uses the host memory the context borrows.
+// All of that use is on the context's stream.
+// Returns whether its end was seen.
+bool settle(Context &c) noexcept {
+#if defined(FORT_SCOPE_CPU_TEST) || defined(FORT_SCOPE_TEST_FAULTS)
+    if (std::getenv("FORT_SCOPE_TEST_FAIL_WAIT")) return false;
+#endif
+#ifdef FORT_SCOPE_CPU_TEST
+    (void)c;
+    return true;
+#else
+    return cudaStreamSynchronize(c.stream) == cudaSuccess;
+#endif
+}
+// Free what the context keeps, without publishing any value or running any queued work.
+// Each kind of resource goes apart from the others: a failure to free one keeps none of the rest.
+// Returns whether the device's use of the caller's host memory was seen to end.
+bool dispose(Context &c) noexcept {
+    // Work still queued was never submitted, and never runs.
+    c.commands.clear(); c.queued_work = 0; c.queue_stats.pending_tasks = 0;
+#ifdef FORT_SCOPE_CPU_TEST
+    const bool settled = settle(c);
+    for (auto &entry : c.buffers) release(c, *entry.second);
+#else
+    // A context that never used the device keeps nothing on it.
+    bool settled = true;
+    if (c.ready) {
+        int previous = c.device;
+        const bool selected = cudaGetDevice(&previous) == cudaSuccess &&
+                              (previous == c.device || cudaSetDevice(c.device) == cudaSuccess);
+        settled = settle(c);
+        (void)c.graphs.clear(c.graph_stats);
+        for (auto &entry : c.buffers) {
+            auto &b = *entry.second;
+            if (!b.device) continue;
+            (void)cudaFree(b.device);
+            b.device = nullptr; c.stats.allocated_bytes -= b.bytes;
+        }
+        for (const auto event : c.completion_events) if (event) (void)cudaEventDestroy(event);
+        c.completion_events.clear(); c.available_completion_events.clear();
+        fort_scoped::cuda_resources::Resources resources{c.stream, c.pool};
+        (void)fort_scoped::cuda_resources::destroy(resources);
+        c.stream = nullptr; c.pool = nullptr; c.ready = false;
+        if (selected && previous != c.device) (void)cudaSetDevice(previous);
+        // A failure to free is not left for the caller's next CUDA call to report.
+        (void)cudaGetLastError();
+    }
+#endif
+    c.completions.clear(); c.unfenced_upload_buffers.clear();
+    // Unfinished accesses and workspace leases go with the context.
+    c.buffers.clear(); c.identities.clear(); c.workspaces.clear(); c.workspace_bytes = 0;
+    c.closed = true;
+    trace(c, "dispose");
+    statistics_trace(c);
+    return settled;
+}
+}
+extern "C" int fort_scope_dispose_v1(fort_scope_t h) {
+    std::shared_ptr<Context> c;
+    bool settled = false;
+    const auto status = protect([&]() {
+        c = take(h);
+        std::lock_guard<std::mutex> lock(c->mutex);
+        require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
+        settled = dispose(*c);
+    });
+    if (status != FORT_SCOPE_OK || settled) return status;
+    return fort_scope_report_error(FORT_SCOPE_EXECUTION,
+                                   "the device's use of borrowed host memory could not be seen to end");
+}
+#ifdef FORT_SCOPE_CPU_TEST
+// For the tests of the reference backend: the bytes of all contexts' device copies.
+extern "C" size_t fort_scope_test_reference_bytes() { return reference_bytes.load(); }
+// For the tests of the reference backend: the hashes the context keeps parsed lists of sections under,
+// and the lists its bound counts.
+extern "C" int fort_scope_test_parsed_access_lists(fort_scope_t h, size_t *hashes, size_t *lists) {
+    return with_failed(h, [&](Context &c) {
+        require(hashes && lists, FORT_SCOPE_ARGUMENT, "missing output");
+        *hashes = c.parsed_accesses.size(); *lists = c.parsed_access_count;
+    });
+}
+#endif
 extern "C" int fort_scope_unregister(fort_scope_t h, fort_buffer_t handle) {
     return with(h, [&](Context &c) {
         drain_resources(c,&handle,1);

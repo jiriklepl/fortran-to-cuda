@@ -11,7 +11,7 @@ from fparser.common.readfortran import FortranFileReader
 from fparser.two.Fortran2003 import Program
 from fparser.two.utils import FortranSyntaxError
 
-from compiler.frontend.syntax import load_parser, take_fortran_tree
+from compiler.frontend.syntax import run_parser, take_fortran_tree
 from compiler.ir import CompilationError, SourceLocation
 
 # The suffixes of free-form sources, which the parser reads without a file.
@@ -61,9 +61,7 @@ class SourceInputs:
 
             source = StringIO(text)
             source.name = str(path)
-            return load_parser()(
-                FortranFileReader(source, ignore_comments=False)
-            )
+            return run_parser(FortranFileReader(source, ignore_comments=False))
         except FortranSyntaxError as error:
             raise CompilationError(
                 f"invalid Fortran syntax: {error}", SourceLocation(str(path))

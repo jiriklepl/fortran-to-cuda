@@ -172,7 +172,9 @@ lazily and use one non-default stream and private pool where supported. Host
 access waits for conflicting device work and pending DMA that reads a region
 before a host write. Independent CPU work does not force a device wait. All-native and empty accesses initialize no CUDA resources.
 Execution failures poison the context, preventing unsafe replay; a failed
-context still accepts workspace releases and statistics queries, and nothing else.
+context still accepts workspace releases and statistics queries, and
+`fort_scope_dispose_v1`, which frees it without publishing anything, and
+nothing else.
 
 The command queue holds launches back so that several go to the device as one
 CUDA graph, which costs the host less per launch. What is held back is work the
@@ -180,7 +182,10 @@ device is not doing, and after a host read of device values the device has
 nothing else to do. The queue therefore submits itself as soon as its launches
 start 2^18 device threads or more: small launches are still batched, and a
 launch over a whole field goes out at once. `FORT_SCOPE_GRAPH_QUEUE_WORK` sets
-another thread count (0: no limit); the fields do not depend on it.
+another thread count (0: no limit); the fields do not depend on it. A context
+keeps the 1,024 launch sequences it reached last, with their graphs, and builds
+again one that comes back after that; `FORT_SCOPE_GRAPH_CACHE` sets another
+count.
 
 Sections travel directly between a host array and its device copy, as the
 exact rectangles an access names.
@@ -1153,7 +1158,11 @@ its `DEALLOCATE` later among the same statements (in one branch, with nothing
 between them that leaves), it becomes a contiguous pointer and the statements
 ask the domain: while values are kept on the device it hands out
 host and device storage that stays from call to call, one piece per place in
-the source and shape; otherwise the array is allocated as before. The exchange
+the source and shape; otherwise the array is allocated as before. A place
+keeps at most eight pieces that no call has (`FORT_RESIDENT_WORK_SHAPES` sets
+another count): before it gets another, the ones idle longest go, so a place
+whose bounds change from call to call keeps no piece for each. Pieces that calls
+still have stay, however many a recursive procedure asks for. The exchange
 is made only where a pointer behaves like the allocatable did: the array is
 used by its elements, sections and bounds, or passed whole to a procedure that
 takes an ordinary array, the procedure has no RETURN, and no internal

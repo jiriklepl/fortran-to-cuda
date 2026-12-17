@@ -25,11 +25,12 @@ def test_an_array_without_an_element_that_nests_read_under_conditions_gets_a_sta
         for name in ("step", "spread", "add")
     )
 
-    # The dummy argument is there, with or without elements.
+    # The dummy argument is there, with or without elements, counted in 64
+    # bits: a default integer counts 2**32 of them as none.
     # Without, the entry is handed one element of the block's.
     assert (
         """\
-        if (size(t) > 0) then
+        if (size(t, kind=c_int64_t) > 0) then
           fort_low_t = lbound(t)
           fort_handle_t=resident%bind_real64(t,lbound(t),.true., &
           origin='heat::step::t',tolerant=.true.)
@@ -47,7 +48,7 @@ def test_an_array_without_an_element_that_nests_read_under_conditions_gets_a_sta
         assert (
             f"""\
         fort_some_{name} = allocated({name})
-        if (fort_some_{name}) fort_some_{name} = size({name}) > 0
+        if (fort_some_{name}) fort_some_{name} = size({name}, kind=c_int64_t) > 0
         if (fort_some_{name}) then
           fort_low_{name} = lbound({name})
 """

@@ -7,6 +7,7 @@ a simulated CUDA backend.
 from __future__ import annotations
 
 import ctypes as c
+import os
 import shutil
 import subprocess
 
@@ -353,7 +354,7 @@ inline cudaError_t cudaGraphLaunch(cudaGraphExec_t exec,cudaStream_t) {
     pending.push_back(exec->nodes); return 0;
 }
 inline cudaError_t cudaGraphExecDestroy(cudaGraphExec_t exec) {
-    events.push_back("destroy_exec"); delete exec; --live_execs; return 0;
+    events.push_back("destroy_exec"); delete exec; --live_execs; return failure=="destroy_exec"?2:0;
 }
 inline cudaError_t cudaGraphDestroy(cudaGraph_t graph) {
     events.push_back("destroy_graph"); for(auto node:graph->nodes) delete node; delete graph; --live_graphs; return 0;
@@ -377,6 +378,13 @@ int main(int argc,char **argv) {
     Cache cache; fort_scope_graph_stats_v1 stats{}; stats.version=1;
     int first=0,second=1; Arguments a(&add_identity,&first,2), b(&multiply_identity,&first,3);
     fort_scope_kernel_v1 group[2]={a.descriptor,b.descriptor}; bool attempted=false;
+    // Reach a sequence as the runtime does: a first reach runs directly, which this stand-in does not do.
+    const auto reach=[&](uint64_t key) {
+        bool warmup=false; first=0;
+        check(cache.observe(key,group,2,stats,warmup));
+        if(!warmup) check(cache.submit(key,group,2,nullptr,stats,attempted));
+        drain(); assert(first==(warmup?0:6));
+    };
     if(mode=="parameter_cache" || mode=="parameter_cache_failure") {
         using fort_scoped::graphs::ArgumentValues;
         {
@@ -467,6 +475,32 @@ int main(int argc,char **argv) {
         check(cache.submit(8,group,2,nullptr,stats,attempted));
         assert(stats.creations==2 && stats.live_graphs==2);
         drain(); assert(first==24);
+    } else if(mode=="bounded") {
+        // FORT_SCOPE_GRAPH_CACHE=32: 128 cold sequences, each reached twice, with a hot one reached between.
+        const uint64_t hot=1000;
+        reach(hot); reach(hot);
+        for(uint64_t key=1;key<=128;++key) {
+            reach(key);
+            const auto replays=stats.replays;
+            reach(hot); assert(stats.replays==replays+1);
+            reach(key);
+            assert(cache.size()<=32 && stats.live_graphs<=32 && live_execs<=32);
+            assert(stats.destructions==stats.creations-stats.live_graphs);
+        }
+        assert(cache.size()==32 && stats.live_graphs==32 && stats.creations==129);
+    } else if(mode=="default") {
+        // Without FORT_SCOPE_GRAPH_CACHE: 1,025 sequences, each reached twice, leave the 1,024 reached last.
+        for(uint64_t key=1;key<=1025;++key) { reach(key); reach(key); }
+        assert(cache.size()==1024 && stats.live_graphs==1024 && stats.destructions==1);
+    } else if(mode=="eviction_failure") {
+        // FORT_SCOPE_GRAPH_CACHE=1: a failed eviction is reported, and the evicted sequence is gone.
+        reach(1); reach(1);
+        failure="destroy_exec"; bool warmup=false;
+        assert(cache.observe(2,group,2,stats,warmup)!=cudaSuccess && !warmup);
+        failure.clear();
+        assert(!cache.size() && !stats.live_graphs && !live_execs);
+        reach(2); reach(2);
+        assert(cache.size()==1 && stats.live_graphs==1);
     } else {
         if(mode=="update" || mode=="launch") {
             check(cache.submit(7,group,2,nullptr,stats,attempted)); drain(); assert(first==6);
@@ -542,5 +576,30 @@ def simulated_cuda(tmp_path_factory):
 def test_simulated_cuda_graph_cache(simulated_cuda, mode):
     result = subprocess.run(
         [str(simulated_cuda), mode], capture_output=True, text=True, timeout=10
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.native
+@pytest.mark.parametrize(
+    ("mode", "capacity"),
+    [("bounded", "32"), ("default", None), ("eviction_failure", "1")],
+)
+def test_graph_cache_keeps_sequences_reached_last(
+    simulated_cuda, mode, capacity
+):
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if name != "FORT_SCOPE_GRAPH_CACHE"
+    }
+    if capacity is not None:
+        environment["FORT_SCOPE_GRAPH_CACHE"] = capacity
+    result = subprocess.run(
+        [str(simulated_cuda), mode],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=10,
     )
     assert result.returncode == 0, result.stdout + result.stderr

@@ -124,6 +124,7 @@ extern "C" int entry_export(fort_scope_t context, fort_buffer_t handle, fort_sco
         "cancel_access": [TOKEN, TOKEN],
         "unregister": [TOKEN, TOKEN],
         "close": [TOKEN],
+        "dispose_v1": [TOKEN],
         "wait": [TOKEN],
         "stats_get": [TOKEN, c.POINTER(Stats)],
         "access_begin_v1": [
@@ -195,6 +196,81 @@ def test_entry_downloads_all_resources_before_one_host_wait(acquisition):
         [identity * 100 + i for i in range(8)] for identity in range(1, 6)
     ]
     scope.close()
+
+
+@pytest.mark.native
+def test_a_batch_that_fails_waits_for_the_downloads_it_queued(
+    acquisition, monkeypatch
+):
+    scope = Scope(acquisition)
+    arrays = [register(scope, identity) for identity in (1, 2)]
+    for _, handle in arrays:
+        pointer = scope.gpu_begin(handle, make_access(flags=3))
+        pointer[0] += 100
+        scope.gpu_end(handle)
+
+    # The second download cannot be planned after the first was queued.
+    before = scope.stats()
+    monkeypatch.setenv(
+        "FORT_SCOPE_TEST_FAIL_COPY_AFTER",
+        str(before.uploads + before.downloads + 1),
+    )
+    bindings = pack(*[(handle, make_access(flags=1)) for _, handle in arrays])
+    assert begin(scope, bindings) == 4
+    monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER")
+    after = scope.stats()
+    assert after.downloads - before.downloads == 1
+    assert after.waits - before.waits == 1
+    (first, first_handle), (second, second_handle) = arrays
+    assert first[0] == 110
+
+    # An overwrite of the first buffer is granted, and its value stays.
+    scope.cpu_begin(first_handle, make_access(flags=6))
+    first[0] = 7
+    scope.cpu_end(first_handle)
+    handles = (TOKEN * 2)(first_handle.value, second_handle.value)
+    scope.check(acquisition.entry_read(scope.handle, handles, 2))
+    assert [first[0], second[0]] == [7, 120]
+    pointer = scope.gpu_begin(first_handle, make_access(flags=1))
+    assert pointer[0] == 7
+    scope.gpu_end(first_handle)
+    scope.close()
+
+
+@pytest.mark.native
+def test_a_failed_batch_whose_wait_fails_fails_the_context(
+    acquisition, monkeypatch
+):
+    scope = Scope(acquisition)
+    arrays = [register(scope, identity) for identity in (1, 2)]
+    for _, handle in arrays:
+        pointer = scope.gpu_begin(handle, make_access(flags=3))
+        pointer[0] += 100
+        scope.gpu_end(handle)
+
+    # The second download cannot be planned, and the wait for the first fails.
+    before = scope.stats()
+    monkeypatch.setenv(
+        "FORT_SCOPE_TEST_FAIL_COPY_AFTER",
+        str(before.uploads + before.downloads + 1),
+    )
+    monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_WAIT", "1")
+    bindings = pack(*[(handle, make_access(flags=1)) for _, handle in arrays])
+    assert begin(scope, bindings) == 6
+    monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER")
+    monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_WAIT")
+
+    first = arrays[0][1]
+    overwrite = make_access(flags=6)
+    assert (
+        acquisition.fort_scope_host_begin(
+            scope.handle, first, c.byref(overwrite)
+        )
+        == 6
+    )
+    assert begin(scope, bindings) == 6
+    assert acquisition.fort_scope_close(scope.handle) == 6
+    scope.check(acquisition.fort_scope_dispose_v1(scope.handle))
 
 
 @pytest.mark.native

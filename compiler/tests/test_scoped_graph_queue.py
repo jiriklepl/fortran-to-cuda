@@ -6,6 +6,7 @@ Owned deferred tasks keep virtual definitions separate from executed state.
 from __future__ import annotations
 
 import ctypes as c
+from typing import NamedTuple
 
 import pytest
 
@@ -73,6 +74,11 @@ def queue(graphs):
         TOKEN,
         c.POINTER(QueueStats),
     ]
+    graphs.fort_scope_test_parsed_access_lists.argtypes = [
+        TOKEN,
+        c.POINTER(SIZE),
+        c.POINTER(SIZE),
+    ]
     return graphs
 
 
@@ -87,16 +93,40 @@ def read_queue_stats(scope):
     return out
 
 
-def reserve(scope, identity, *, initialized=False):
+class ParsedLists(NamedTuple):
+    """What the context's cache of parsed section lists holds."""
+
+    # The hashes it keeps lists under.
+    hashes: int
+
+    # The lists its bound of 4,096 counts.
+    lists: int
+
+
+def read_parsed_lists(scope):
     """
-    Register an array of the eight values 0 to 7 under the identity
+    Read how many hashes and lists the context's cache of parsed section lists
+    holds.
+    """
+    hashes, lists = SIZE(), SIZE()
+    scope.check(
+        scope.lib.fort_scope_test_parsed_access_lists(
+            scope.handle, c.byref(hashes), c.byref(lists)
+        )
+    )
+    return ParsedLists(hashes.value, lists.value)
+
+
+def reserve(scope, identity, *, initialized=False, size=8):
+    """
+    Register an array of the `size` values 0 to `size` - 1 under the identity
     `identity`, and reserve its device storage.
 
     Return the host values and the handle.
     """
-    values = (c.c_double * 8)(*range(8))
+    values = (c.c_double * size)(*range(size))
     status, handle = scope.register(
-        values, [8], identity=identity, initialized=initialized
+        values, [size], identity=identity, initialized=initialized
     )
     scope.check(status)
     pointer = c.c_void_p()
@@ -428,6 +458,85 @@ def test_invalid_enqueue_preserves_previously_accepted_tasks(queue):
         == 7
     )
 
+    scope.close()
+
+
+@pytest.mark.native
+def test_rejected_section_lists_are_not_kept_parsed(queue):
+    scope = Scope(queue)
+    _, a = reserve(scope, 1, initialized=True, size=1)
+
+    # 10,000 lists, each reading past the end of the one value its own way:
+    # each is rejected as an invalid argument.
+    for upper in range(2, 10002):
+        access = make_access(read=[([0], [upper])])
+        assert enqueue(scope, 1, pack((a, access))) == 1
+    assert read_parsed_lists(scope) == ParsedLists(hashes=0, lists=0)
+
+    scope.close()
+
+
+@pytest.mark.native
+def test_repeated_section_list_is_parsed_once(queue):
+    scope = Scope(queue)
+    _, a = reserve(scope, 1, initialized=True)
+    _, b = reserve(scope, 2, initialized=True)
+
+    # The second launch is new, but its list of sections is the first one's.
+    for key, handle in ((1, a), (2, b)):
+        access = make_access(read=[([0], [4])])
+        scope.check(enqueue(scope, key, pack((handle, access))))
+    assert read_parsed_lists(scope) == ParsedLists(hashes=1, lists=1)
+
+    scope.check(queue.fort_scope_graph_queue_cancel_v1(scope.handle))
+    scope.close()
+
+
+@pytest.mark.native
+def test_queued_tasks_keep_their_section_lists_across_cache_rollover(queue):
+    scope = Scope(queue)
+    _, a = reserve(scope, 1, initialized=True)
+    lower, upper = ([0], [4]), ([4], [8])
+    written = make_access(write=[lower], overwrite=[lower])
+    scope.check(enqueue(scope, 1, pack((a, written))))
+
+    # 4,095 new lists more fill the cache.
+    _, wide = reserve(scope, 2, initialized=True, size=4200)
+
+    def enqueue_read(end):
+        access = make_access(read=[([0], [end])])
+        return enqueue(scope, 2, pack((wide, access)))
+
+    for end in range(1, 4096):
+        scope.check(enqueue_read(end))
+    assert read_parsed_lists(scope) == ParsedLists(hashes=4096, lists=4096)
+
+    # A rejected list leaves the full cache as it is.
+    assert enqueue_read(4201) == 1
+    assert read_parsed_lists(scope) == ParsedLists(hashes=4096, lists=4096)
+
+    # The 4,097th list begins it anew.
+    for end in range(4096, 4201):
+        scope.check(enqueue_read(end))
+    assert read_parsed_lists(scope) == ParsedLists(hashes=105, lists=105)
+    assert read_queue_stats(scope).pending_tasks == 4201
+
+    # The first task still holds what it writes.
+    # Reading the other half leaves it queued.
+    # Reading its half needs it run first, which the reference backend cannot
+    # do.
+    scope.cpu_begin(a, make_access(read=[upper]))
+    scope.cpu_end(a)
+    assert read_queue_stats(scope).pending_tasks == 4201
+    assert (
+        queue.fort_scope_host_begin(
+            scope.handle, a, c.byref(make_access(read=[lower]))
+        )
+        == 4
+    )
+    assert read_queue_stats(scope).pending_tasks == 4201
+
+    scope.check(queue.fort_scope_graph_queue_cancel_v1(scope.handle))
     scope.close()
 
 

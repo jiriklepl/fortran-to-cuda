@@ -140,8 +140,12 @@ int fort_scope_layout_get(fort_scope_t context, fort_buffer_t buffer, fort_scope
  * read mirrors and disjoint host writes execute without waiting on unrelated
  * GPU work. Completion events are shared across each transfer batch.
  * On failure no access is prepared and no numerical write is committed;
- * successful allocation/transfer caches may remain. Device pointer outputs
- * are written only on success and are required for nonempty device batches.
+ * successful allocation/transfer caches may remain.
+ * A failed batch leaves no download in flight: it waits for those it queued,
+ * and where that wait fails it returns FORT_SCOPE_EXECUTION and fails the
+ * context.
+ * Device pointer outputs are written only on success and are required for
+ * nonempty device batches.
  * An empty batch does not initialize CUDA or wait for unrelated device work.
  * Existing end/cancel calls complete each acquired resource. */
 int fort_scope_access_begin_v1(fort_scope_t context, const fort_scope_plan_binding *bindings,
@@ -292,6 +296,9 @@ typedef struct fort_scope_graph_queue_stats_v1 {
  * The queue also submits itself once the launches it holds start 2^18 device
  * threads or more, so that the device does not wait for work of that size;
  * FORT_SCOPE_GRAPH_QUEUE_WORK sets another count, and 0 none.
+ * A context keeps the 1,024 sequences of launches it submitted last, with
+ * their graphs, and builds again one that comes back after that;
+ * FORT_SCOPE_GRAPH_CACHE sets another positive count.
  * Context policies are captured at create: FORT_SCOPE_GRAPH_QUEUE=0 submits
  * each accepted task immediately; FORT_SCOPE_CUDA_GRAPHS=0 uses ordered direct
  * launches. Recoverable prelaunch graph resource failures also use direct
@@ -324,6 +331,20 @@ int fort_scope_wait(fort_scope_t context);
 int fort_scope_stats_get(fort_scope_t context, fort_scope_stats *stats);
 int fort_scope_unregister(fort_scope_t context, fort_buffer_t buffer);
 int fort_scope_close(fort_scope_t context);
+/* Free a context without publishing any value of its device copies.
+ * It takes a context with an execution failure, which close refuses, and also
+ * one without.
+ * Work still queued was never submitted, and never runs.
+ * Unfinished accesses and outstanding workspace leases go with the context.
+ * The device's use of the host memory that the context borrows is waited for
+ * where the device allows it.
+ * The device copies, graphs, events, pool and stream are freed each apart from
+ * the others.
+ * The handle, and with it the leases, are stale afterwards, whatever the
+ * result.
+ * Returns FORT_SCOPE_EXECUTION where the end of that use of host memory could
+ * not be seen: the memory must not be reused then. */
+int fort_scope_dispose_v1(fort_scope_t context);
 
 #ifdef __cplusplus
 }

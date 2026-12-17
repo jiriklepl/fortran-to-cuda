@@ -79,7 +79,7 @@ module fort_scoped_memory
   public :: fort_scope_device_begin, fort_scope_device_end, fort_scope_cancel_access
   public :: fort_scope_gpu_enter, fort_scope_gpu_leave, fort_scope_note_launch, fort_scope_wait
   public :: fort_scope_execution_error
-  public :: fort_scope_stats_get, fort_scope_unregister, fort_scope_close
+  public :: fort_scope_stats_get, fort_scope_unregister, fort_scope_close, fort_scope_dispose_v1
 
   interface
     function fort_scope_error() bind(C) result(message)
@@ -252,6 +252,11 @@ module fort_scoped_memory
     function fort_scope_unregister(context, buffer) bind(C) result(status)
       import c_int, c_int64_t
       integer(c_int64_t), value :: context, buffer
+      integer(c_int) :: status
+    end function
+    function fort_scope_dispose_v1(context) bind(C) result(status)
+      import c_int, c_int64_t
+      integer(c_int64_t), value :: context
       integer(c_int) :: status
     end function
     function fort_scope_close(context) bind(C) result(status)
