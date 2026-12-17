@@ -281,11 +281,13 @@ def _read_declarations(
             open_blocks.append(_MAIN_PROGRAM)
 
         if _Block.HIDING not in open_blocks:
-            scope = tuple(name for name in open_blocks if isinstance(name, str))
+            scope_names = tuple(
+                name for name in open_blocks if isinstance(name, str)
+            )
             if header:
-                declarations[scope].routines.add(header[1])
+                declarations[scope_names].routines.add(header[1])
             else:
-                _read_declaration(statement, declarations[scope])
+                _read_declaration(statement, declarations[scope_names])
 
         if opened is not None:
             open_blocks.append(opened)
