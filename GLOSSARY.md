@@ -101,9 +101,9 @@ can mean one type: `real(8)`, `real*8` and `double precision` all mean a REAL of
 _Avoid_: spelling
 
 **Named constant**:
-A name for a value that never changes, declared with the Fortran `parameter` attribute, such as `label` in
-`character(*), parameter :: label = 'x'`. Assigning to it is an error.
-_Avoid_: parameter, constant (a literal such as `'x'` is one too)
+A name that the Fortran source gives a value that never changes, with the `parameter` attribute or a PARAMETER
+statement, such as `wall` in `integer, parameter :: wall = 1`. A **Constant array** is one too.
+_Avoid_: parameter (also used for a **Dummy argument**), constant (a literal such as `'x'` is one too)
 
 **Scalar**:
 A single value, not an array: a variable such as `integer :: x`, one element of an array, or a computed value such as `x + 1`.
@@ -128,11 +128,6 @@ _Avoid_: sublist
 **Table**:
 An array of derived type whose elements hold **Lists**, such as `points` in `points(i)%ip(j)%coef`, or `faces` in
 `faces(i, j)%points(k)%flux`.
-
-**Named constant**:
-A name that the Fortran source gives a value that never changes, with the `parameter` attribute or a PARAMETER
-statement, such as `wall` in `integer, parameter :: wall = 1`. A **Constant array** is one too.
-_Avoid_: parameter (also used for a **Dummy argument**)
 
 ## Arrays of constant size
 
