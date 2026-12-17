@@ -107,6 +107,9 @@ FIELD_WRITES = {
 ASSOCIATED_FIELDS = {
     "element": "associate (p => points(5))\np%left = 8\nend associate",
     "field": "associate (q => points%left)\nq(5) = 8\nend associate",
+    "section of a field": (
+        "associate (q => points(3:7)%left)\nq(3) = 8\nend associate"
+    ),
     "element of an associate name": (
         "associate (p => points)\nassociate (r => p(5))\nr%left = 8\n"
         "end associate\nend associate"

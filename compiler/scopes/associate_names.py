@@ -108,8 +108,10 @@ def _write_whole(selector: Base) -> Base:
     """
     Write the reference to what holds the part that a selector names.
 
-    ``obj%arr(2:3)`` is part of the array component ``obj%arr``. ``xis(2:6)``
-    is part of the array ``xis``.
+    ``xis(2:6)`` is part of the array ``xis``, and ``obj%arr(2:3)`` of the array
+    component ``obj%arr``. ``points(3:7)%left`` is part of the field
+    ``points%left``, written ``points(1)%left``: one element stands for every
+    element of its array.
     """
     if kind_of(selector) == "Part_Ref":
         return read_designator(selector)
@@ -118,7 +120,18 @@ def _write_whole(selector: Base) -> Base:
     return parse_alone(
         Data_Ref,
         " % ".join(
-            [*(str(part) for part in leading), str(read_designator(last))]
+            [
+                *(
+                    f"{read_designator(part)}"
+                    f"({', '.join('1' for _ in list_subscripts_of(part))})"
+                    if kind_of(part) == "Part_Ref"
+                    else str(part)
+                    for part in leading
+                ),
+                str(read_designator(last))
+                if kind_of(last) == "Part_Ref"
+                else str(last),
+            ]
         ),
     )
 
@@ -145,12 +158,14 @@ def _follow_selectors(
 
     # An element or a section stands for its array, and one of a field or of
     # an array component for that field or component.
-    last = (
-        list_reference_parts(selector)[-1]
-        if kind_of(selector) == "Data_Ref"
-        else selector
+    whole = not any(
+        kind_of(part) == "Part_Ref"
+        for part in (
+            list_reference_parts(selector)
+            if kind_of(selector) == "Data_Ref"
+            else (selector,)
+        )
     )
-    whole = kind_of(last) != "Part_Ref"
     stand_in = selector if whole else _write_whole(selector)
 
     # The selector may begin with an associate name of a construct around this
@@ -175,8 +190,8 @@ def find_stand_in(
 
     ``reference`` is an associate name, or a component reference that begins
     with one. The stand-in names the same data by variables of the routine:
-    the selector of the name takes the name's place, without the subscripts
-    it ends with. In
+    the selector of the name takes the name's place. An element or a section
+    stands for all of its array, and one of a field for the field. In
 
         associate (p => points(5), q => xis(2:6), r => xis)
             p%left = q(4) + r(1)
