@@ -1050,15 +1050,23 @@ contains
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: address, count
     logical, allocatable :: shares(:)
-    integer :: i
-    ! The owner proves the values dead (temporary storage, not a publication): retire waits for queued
-    ! users without downloading the dead result. What is kept of parts of the array goes with it.
+    ! The owner proves the values dead (temporary storage, not a publication).
+    ! What is kept of parts of the array goes with it.
     shares=sharing(self,address,count)
     if (any(shares .and. self%storage%persistent)) error stop 'persistent storage retired through a borrowed view'
-    do i=1,size(shares)
-      if (shares(i)) call resident_require(fort_scope_retire_v1(self%context,self%storage(i)%handle))
+    call retire_registrations(self,shares)
+  end subroutine
+
+  ! The kept storage that retired marks goes, its values dead.
+  ! The runtime waits for its queued users without downloading the dead result.
+  subroutine retire_registrations(self, retired)
+    class(resident_domain), intent(inout) :: self
+    logical, intent(in) :: retired(:)
+    integer :: i
+    do i=1,size(retired)
+      if (retired(i)) call resident_require(fort_scope_retire_v1(self%context,self%storage(i)%handle))
     enddo
-    self%storage=pack(self%storage,.not. shares)
+    self%storage=pack(self%storage,.not. retired)
     call indexed(self)
   end subroutine
 
@@ -1245,9 +1253,7 @@ contains
            .not. self%work_slots%borrowed
       if (count(idle) < self%idle_shapes) return
       oldest=minloc(self%work_slots%returned,1,mask=idle)
-      call resident_require(fort_scope_retire_v1(self%context,self%work_slots(oldest)%handle))
-      self%storage=pack(self%storage,self%storage%handle/=self%work_slots(oldest)%handle)
-      call indexed(self)
+      call retire_registrations(self,self%storage%handle==self%work_slots(oldest)%handle)
       deallocate(self%work_slots(oldest)%words)
       self%work_slots=[self%work_slots(:oldest-1),self%work_slots(oldest+1:)]
     enddo
