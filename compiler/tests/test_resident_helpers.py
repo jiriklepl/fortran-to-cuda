@@ -1391,21 +1391,37 @@ def test_function_named_like_intrinsic_taking_other_arguments_is_inlined(
     assert "= 2 * x" in read_entry_source(result["entries"][0])
 
 
-def test_function_named_like_intrinsic_taking_its_arguments_is_inlined(
-    tmp_path,
-):
-    scale = """pure real(8) function scale(x, n)
+# A function named like the intrinsic SCALE that takes its two arguments.
+SCALE_TWO = """pure real(8) function scale(x, n)
 real(8), intent(in) :: x
 integer, intent(in) :: n
 scale = n * x
 end function
 """
-    text = _write_scaling_module("a(i) = scale(a(i), 2)", "", scale)
+
+
+@pytest.mark.parametrize(
+    ("statement", "after"),
+    [
+        pytest.param("a(i) = scale(a(i), 2)", SCALE_TWO, id="direct"),
+        pytest.param(
+            "call twice(a(i))",
+            SCALE_TWO + TWICE.replace("scale(y)", "scale(y, 2)"),
+            id="through_rewritten_helper",
+        ),
+    ],
+)
+def test_function_named_like_intrinsic_taking_its_arguments_is_inlined(
+    statement, after, tmp_path
+):
+    text = _write_scaling_module(statement, "", after)
     result = _prepare_scaling_module(text, tmp_path)
     assert (
         result["selection"]["entries"],
         result["selection"]["rejected"],
     ) == (1, [])
+
+    # The entry has the function's statement.
     assert "= n * x" in read_entry_source(result["entries"][0])
 
 
