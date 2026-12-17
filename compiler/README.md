@@ -896,11 +896,11 @@ Selection(
 )
 ```
 
-Each procedure of the selection then gets a second version of its body with
-the branches these conditions decide folded away, in loops as well. The procedure tests the
-conditions once at entry, in every call, and runs that version where they hold
-and its original body otherwise: a run in which they do not hold is still
-right, and slower. The nests
+Each procedure of the selection then gets a specialization, a second body with
+the branches these conditions decide folded away, in loops as well. The
+procedure tests the conditions once at entry, in every call, and runs the
+specialization where they hold and its body as written otherwise: a run in
+which they do not hold is still right, and slower. The nests
 that end up next to each other share an entry, and those that write different
 sections of one array, such as the ghost layers of opposite faces, share a
 launch. A procedure that assigns to a variable the conditions name, or passes

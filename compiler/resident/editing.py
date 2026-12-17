@@ -99,8 +99,8 @@ class Prefix:
     LOOP_TRIP = "fort_trip_"
     RETURNED = "fort_left_"
 
-    # What stands between the name of a procedure and the number of a version of
-    # it without optional dummy arguments.
+    # What stands between the name of a routine and the number of a version of
+    # it (see ``helpers._Versioning``).
     VERSION = "_fort_"
 
 

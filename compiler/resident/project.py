@@ -188,7 +188,7 @@ class Assumption:
 
     ``conditions`` are comparisons ``<expression> <relation> <integer
     constant>``, or LOGICAL variables and their negations. Each of the
-    ``procedures`` (exact names) gets a second version of its body with the
+    ``procedures`` (exact names) gets a specialization, a second body with the
     branches they decide folded away, used while they hold, so that loop nests
     the branches kept apart can share an entry and a launch (see
     ``compiler.resident.specialize``). The procedures are selected with the
@@ -741,7 +741,8 @@ def _specialize_procedures(
     sources: _Sources, assumption: Assumption, constants: Mapping[str, int]
 ) -> None:
     """
-    Give the procedures of an assumption their versions for its conditions.
+    Give the procedures of an assumption their specializations for its
+    conditions.
 
     Raises ``ValueError`` for a name that does not name exactly one procedure.
     """
@@ -1073,7 +1074,7 @@ def rewrite_sources(
 
     Returns their records, and the selection with the procedures the passes
     added to it: the versions of selected procedures for calls that leave
-    out optional arguments.
+    out optional arguments or hand elements.
     """
     selected = selection.selected
     constants = collect_integer_parameters(sources.texts.values())
@@ -1146,10 +1147,10 @@ def rewrite_sources(
         sources.update(original, text)
     helpers = [{**record, "source": original} for original, record in found]
 
-    # A call that leaves out optional arguments now calls a version of its
-    # procedure without them.
-    # The version of a selected procedure is selected with it: its nests are
-    # those of the procedure, and become entries too.
+    # A call that leaves out optional arguments, or hands an element, now calls
+    # a version of its routine.
+    # The version of a selected routine is selected with it: its nests are
+    # those of the routine, and become entries too.
     selection = replace(
         selection,
         procedures=(

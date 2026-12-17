@@ -168,6 +168,63 @@ def test_a_name_that_a_scope_holds_as_no_variable_hides_the_hosts():
     assert names.locate("passed").module == "source"
 
 
+# A module that declares a namelist group, an enumerator and a function with
+# an ENTRY statement.
+LISTS = """module lists
+implicit none
+real(8) :: x
+namelist /settings/ x
+enum, bind(c)
+enumerator :: red = 1, green
+end enum
+contains
+real(8) function first(i)
+integer, intent(in) :: i
+real(8) :: second
+first = i
+return
+entry second(i)
+second = 2 * i
+end function
+end module
+"""
+
+LISTED = """module host
+implicit none
+real(8) :: settings(10), red(10), green(10), second(10)
+real(8) :: options(10), blue(10)
+contains
+subroutine uses()
+use lists
+real(8) :: y
+y = second(1) + red + green
+end subroutine
+
+subroutine declares()
+real(8) :: y
+namelist /options/ y
+enum, bind(c)
+enumerator :: blue
+end enum
+y = blue + settings(1)
+end subroutine
+end module
+"""
+
+
+def test_a_group_an_enumerator_and_an_entry_hide_the_hosts_variables():
+    # The names that a USE statement brings.
+    names = _read_names(LISTED, "host::uses", [LISTS])
+    for name in ("settings", "red", "green", "second"):
+        assert names.locate(name) is None
+
+    # The names that the routine declares itself.
+    names = _read_names(LISTED, "host::declares", [LISTS])
+    for name in ("options", "blue"):
+        assert names.locate(name) is None
+    assert names.locate("settings").declaration.bounds == "10"
+
+
 # A module whose object is of a type that it keeps private, and one whose
 # object is of a type that it brings and does not pass on.
 TYPED = """module objects

@@ -20,8 +20,11 @@ from fparser.two.utils import Base
 from compiler.frontend.syntax import (
     find_part,
     kind_of,
+    list_actual_arguments,
     list_children,
     parse_fortran,
+    read_designator,
+    read_keyword_argument,
     require_part,
 )
 from compiler.resident.editing import (
@@ -30,6 +33,7 @@ from compiler.resident.editing import (
     apply_edits,
     find_closing_parenthesis,
     make_margin,
+    rename_in_lines,
     wrap_statement,
 )
 
@@ -924,6 +928,99 @@ class Rewrite:
         return "".join(
             apply_edits(self.lines, self.edits, ties_by_text=ties_by_text)
         )
+
+
+def rename_in_copy(copy: Sequence[str], routine: Base, name: str) -> list[str]:
+    """
+    Write the lines of a copy of a routine with the copy's name ``name``
+    where the routine names itself.
+
+    ``copy`` holds the copy's header, which names the copy already, then its
+    other lines.
+    An END statement that names the routine names the copy, and the result of
+    a function that goes by the function's name goes by the copy's, where a
+    line names it outside its comment and its character constants:
+
+        function f_fort_1(x)
+          real(8), intent(in) :: x
+          real(8) :: f
+          f = 2 * x
+        end function f
+
+    becomes, for the function ``f``,
+
+        function f_fort_1(x)
+          real(8), intent(in) :: x
+          real(8) :: f_fort_1
+          f_fort_1 = 2 * x
+        end function f_fort_1
+    """
+    original = read_routine_name(routine)
+    ending = re.sub(
+        r"(?i)(\bend\s*(?:subroutine|function)\s+)"
+        + re.escape(original)
+        + r"\b",
+        lambda found: found.group(1) + name,
+        copy[-1],
+    )
+    renamed = [*copy[:-1], ending]
+    if kind_of(read_heading(routine)) != "Function_Stmt" or re.search(
+        r"(?i)\bresult\s*\(", copy[0]
+    ):
+        return renamed
+
+    return [renamed[0], *rename_in_lines(renamed[1:], {original: name})]
+
+
+# The nodes that may call a routine: a CALL statement, and the references with
+# arguments that may be function references.
+_CALLING = frozenset(
+    {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"}
+)
+
+
+def read_called_name(node: Base) -> str | None:
+    """
+    Read the name that a node may call a routine by, as written.
+
+    ``Step`` for ``call Step(x)`` and for ``Step(x)``; None for
+    ``call o%step(x)`` and for a node that calls nothing.
+    A reference with arguments may name an array too: ``find_called`` tells.
+    """
+    if kind_of(node) not in _CALLING:
+        return None
+
+    designator = read_designator(node)
+    if kind_of(designator) not in {"Name", "Type_Name"}:
+        return None
+    return str(designator)
+
+
+def map_actual_arguments(
+    call: Base, dummies: Sequence[str]
+) -> dict[str, Base] | None:
+    """
+    Map each dummy argument to the actual argument a call gives it, if any.
+
+    ``dummies`` are those of the routine called, in order.
+    ``{"a": x, "c": z}`` for ``call s(x, c=z)`` and the dummies ``a``, ``b``
+    and ``c``.
+    None for an association that is not plain: an argument without a keyword
+    after one with a keyword, more arguments than dummies, or a keyword that is
+    no dummy.
+    """
+    actuals: dict[str, Base] = {}
+    keywords = False
+    for position, argument in enumerate(list_actual_arguments(call)):
+        keyword = read_keyword_argument(argument)
+        if keyword is not None:
+            keywords = True
+            actuals[keyword.name] = keyword.value
+        elif keywords or position >= len(dummies):
+            return None
+        else:
+            actuals[dummies[position]] = argument
+    return actuals if set(actuals) <= set(dummies) else None
 
 
 def find_called[Known](
