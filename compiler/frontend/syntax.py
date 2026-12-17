@@ -305,18 +305,6 @@ def read_array_specs(statement: Base) -> dict[str, Base | None]:
     return specs
 
 
-def read_result_name(header: Base) -> str:
-    """
-    Read the lower-case name of a function's result from its header.
-
-    ``r`` for ``function f(x) result(r)``; ``f`` for ``function f(x)``.
-    """
-    _prefix, name, _dummies, suffix = header.items
-    if suffix is not None and kind_of(suffix) == "Suffix":
-        name = suffix.items[0]
-    return str(name).lower()
-
-
 def get_routine_name(statement: Base) -> str:
     """
     Get a routine's lower-case name from its ``Subroutine_Stmt`` or

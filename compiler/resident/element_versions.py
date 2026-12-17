@@ -125,6 +125,7 @@ from fparser.two.utils import Base, FortranSyntaxError, walk
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_result_name,
     kind_of,
     list_children,
     parse_fortran_once,
@@ -132,7 +133,6 @@ from compiler.frontend.syntax import (
     read_generic_name,
     read_module_name,
     read_reference_name,
-    read_result_name,
     require_part,
     walk_ancestors,
 )
@@ -828,7 +828,7 @@ def _returns_one_value(callee: Procedure, callee_names: Names) -> bool:
     ):
         return False
 
-    result = read_result_name(header)
+    result = get_result_name(header)
     declared = callee_names.own.get(result)
     return (declared is None or declared.bounds is None) and not any(
         str(name).lower() == result

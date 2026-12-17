@@ -108,6 +108,7 @@ from compiler.frontend.kinds import NUMERIC_TYPES, KindScope
 from compiler.frontend.syntax import (
     find_kind_selector,
     find_part,
+    get_result_name,
     is_declared_pure,
     is_inside,
     kind_of,
@@ -121,7 +122,6 @@ from compiler.frontend.syntax import (
     read_literal_kind,
     read_module_name,
     read_reference_name,
-    read_result_name,
 )
 from compiler.ir import CompilationError, SourceLocation
 from compiler.ir.intrinsics import ARRAY_INQUIRIES
@@ -947,7 +947,7 @@ def _returns_derived(function: Base) -> bool:
     if _DERIVED_TYPE_SPEC.search(str(read_header_prefix(header) or "")):
         return True
 
-    declaration = read_declarations(function).get(read_result_name(header))
+    declaration = read_declarations(function).get(get_result_name(header))
     return declaration is not None and _is_derived(declaration)
 
 

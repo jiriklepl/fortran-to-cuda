@@ -42,10 +42,10 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
+    get_result_name,
     kind_of,
     read_assignment_target,
     read_reference_name,
-    read_result_name,
 )
 from compiler.frontend.uses import is_intrinsic_module
 from compiler.resident.names import (
@@ -243,7 +243,7 @@ class ResultFunctions:
         ):
             return False
 
-        assignable = {read_result_name(header)} | {
+        assignable = {get_result_name(header)} | {
             name
             for name, declaration in declared.items()
             if name not in dummies
