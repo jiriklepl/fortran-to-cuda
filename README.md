@@ -13,7 +13,7 @@ python -m pip install --upgrade "pip>=25.1"
 python -m pip install --group dev
 ```
 Two git hooks check the code.
-The pre-commit hook runs `ruff`, the formatter and linter.
+The pre-commit hook runs `ruff`, the formatter and linter, and a check of `GLOSSARY.md`.
 The pre-push hook runs the tests.
 Activate both
 ```bash
@@ -30,10 +30,11 @@ The pre-push hook tests the files in your working folder, and warns you when the
 (e.g. when pushing to branch b1 while on branch b2)
 GitHub runs both hooks again for every pull request and every push to `main` (`.github/workflows/hooks.yml`).
 
-To invoke the linter and formatter manually use
+To invoke the linter, the formatter and the glossary check manually use
 ```bash
 python -m ruff check .
 python -m ruff format --check .
+python scripts/check_glossary.py GLOSSARY.md
 ```
 
 Run all tests with
@@ -133,5 +134,6 @@ executables on the same case, compare their fields and record the times; see
 ```bash
 python -m pytest compiler/tests -n auto     # also builds and runs CUDA programs where nvcc is installed
 python -m pytest containers/tests
+python -m pytest scripts/tests
 (cd compiler && python -m ruff check .)
 ```
