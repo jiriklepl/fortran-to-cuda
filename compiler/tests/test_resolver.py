@@ -17,18 +17,22 @@ from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import kind_of, parse_fortran, parse_fortran_once
 from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.names import Modules, Names
-from compiler.resident.procedures import list_procedures
+from compiler.resident.procedures import Procedure, list_procedures
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.result_functions import ResultFunctions
 from compiler.tests.resident_application_support import require_fortran
 
-# Modules that give `x` a value of their own: `used` shows it, `kept` keeps it
-# private, and `listed` shows it alone.
-MODULES = """module used
+# A module that gives `x` a value of its own.
+USED_MODULE = """module used
 implicit none
 integer, parameter :: x = 2, y = 3
 end module
+"""
 
+# It, and modules that keep `x` private and that show it alone.
+MODULES = (
+    USED_MODULE
+    + """
 module kept
 implicit none
 integer, parameter :: x = 4
@@ -42,6 +46,7 @@ integer, parameter :: x = 5
 public :: x
 end module
 """
+)
 
 # The module whose routine `s` asks what `x` means.
 HOST = """module host
@@ -71,13 +76,18 @@ class Answers(NamedTuple):
     resource: str | None
 
 
+def _find_routine(text: str, qualified: str) -> Procedure:
+    """Find the routine ``qualified`` of ``text``."""
+    return next(
+        item
+        for item in list_procedures(parse_fortran(text))
+        if item.qualified == qualified
+    )
+
+
 def _ask(tmp_path: Path, host: str, sources: str = MODULES) -> Answers:
     """Ask the three users what `x` means in `host::s` of ``host``."""
-    routine = next(
-        item
-        for item in list_procedures(parse_fortran(host))
-        if item.qualified == "host::s"
-    )
+    routine = _find_routine(host, "host::s")
     located = Names(routine, Modules(host, [sources])).locate("x")
     value = collect_integer_constants([sources, host]).find_values(routine)
 
@@ -169,7 +179,7 @@ def test_preparation_refuses_module_that_two_sources_hold(tmp_path):
     fortran = require_fortran()
     first, second = tmp_path / "first.f90", tmp_path / "second.f90"
     first.write_text(MODULES)
-    second.write_text(MODULES.split("\n\n")[0] + "\n")
+    second.write_text(USED_MODULE)
     project = ResidentProject((first, second), Selection(("used::*",)))
     with pytest.raises(
         ValueError, match=r"module used is held by .*first\.f90.*second\.f90"
@@ -216,11 +226,7 @@ GENERIC_USER = dedent("""\
 
 
 def test_generic_name_is_no_function_that_only_computes_its_result():
-    routine = next(
-        item
-        for item in list_procedures(parse_fortran(GENERIC_USER))
-        if item.qualified == "user::s"
-    )
+    routine = _find_routine(GENERIC_USER, "user::s")
     statement = next(
         node
         for node in walk(routine.node)
@@ -271,6 +277,7 @@ def _read_kind(tmp_path: Path, host: str) -> int | None:
         ("use kinds", 4),
         ("use kinds, only: wp", 4),
         ("use kinds, only: other => wp", 8),
+        ("use kinds, only: other => wp\nreal(other) :: b", 8),
         ("use kinds, only: other => wp\nuse kinds", 8),
         ("use kinds, other => wp\nuse kinds", 8),
         ("use outside", None),
@@ -287,6 +294,8 @@ def test_constant_of_inner_parameter_statement_hides_host_kind(tmp_path):
     host = KIND_HOST.replace("implicit none\n", "").format(
         statements="parameter (wp = 4)"
     )
+    # The frontend may read the constant, or know only that it is the
+    # routine's own.
     assert _read_kind(tmp_path, host) in {4, None}
 
 
@@ -295,11 +304,7 @@ def test_name_that_namelist_lists_means_nothing_known(tmp_path):
     host = HOST.replace("implicit none\n", "").format(
         statements="use used\nnamelist /settings/ x"
     )
-    routine = next(
-        item
-        for item in list_procedures(parse_fortran(host))
-        if item.qualified == "host::s"
-    )
+    routine = _find_routine(host, "host::s")
     names = Names(routine, Modules(host, [MODULES]))
     assert names.find_entity("x") is None
     assert _ask(tmp_path, host) == NOTHING_KNOWN
@@ -317,3 +322,73 @@ def test_constants_keep_no_tree_of_routine_asked_about():
     del tree, routine
     gc.collect()
     assert kept() is None
+
+
+def test_kind_constant_comes_by_its_new_name(tmp_path):
+    host = KIND_HOST.format(statements="use kinds, only: other => wp").replace(
+        "real(wp) :: a", "real(other) :: a"
+    )
+    assert _read_kind(tmp_path, host) == 4
+
+
+# Modules that may bring names that no source shows: through a module that
+# uses one that no source holds, and through an INCLUDE line.
+HIDDEN = dedent("""\
+    module passing
+    use outside
+    end module
+
+    module including
+    include 'names.inc'
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("statements", "unknown"),
+    [
+        ("use outside", True),
+        ("use passing", True),
+        ("use including", True),
+        ("include 'names.inc'", True),
+        ("use outside, only: z", False),
+        ("use iso_fortran_env", False),
+    ],
+)
+def test_names_that_sources_do_not_show_leave_intrinsics_uncertain(
+    tmp_path, statements, unknown
+):
+    paths = [tmp_path / "hidden.f90", tmp_path / "host.f90"]
+    paths[0].write_text(HIDDEN)
+    paths[1].write_text(HOST.format(statements=statements))
+    analysis = SourceEffects(paths)
+    scope = analysis.routines["host::s"].scope
+    assert analysis._has_unknown_exports(scope) == unknown
+
+
+def test_renamed_ieee_routine_leaves_host_routine_to_its_name(tmp_path):
+    path = tmp_path / "host.f90"
+    path.write_text(
+        dedent("""\
+            module host
+            implicit none
+            contains
+            logical function ieee_is_nan(x)
+              real(8), intent(in) :: x
+              ieee_is_nan = .false.
+            end function
+            subroutine s(x, v)
+              use, intrinsic :: ieee_arithmetic, only: isnan => ieee_is_nan
+              use, intrinsic :: ieee_arithmetic
+              real(8), intent(in) :: x
+              logical, intent(out) :: v
+              v = ieee_is_nan(x)
+            end subroutine
+            end module
+            """)
+    )
+    analysis = SourceEffects([path])
+    scope = analysis.routines["host::s"].scope
+    assert analysis._list_candidates(scope, "ieee_is_nan") == [
+        "host::ieee_is_nan"
+    ]

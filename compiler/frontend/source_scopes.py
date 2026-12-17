@@ -2,9 +2,8 @@
 The scopes of the analysed sources: what their names are declared as, and what a
 name means in a scope.
 
-A scope is a module, a procedure, or a BLOCK or ASSOCIATE construct. A name
-means what the scope itself declares, else the one thing that the modules it
-uses export under the name, else what the scope around it calls so.
+A scope is a module, a procedure, or a BLOCK or ASSOCIATE construct.
+Which scope gives a name its meaning is what ``resolver.Resolver`` says.
 """
 
 from __future__ import annotations
@@ -176,7 +175,7 @@ class Scope:
 
     # The USE statements of modules that the sources hold, or that may bring
     # any name (see ``resolver.Resolver.may_bring_any_name``).
-    uses: list[Import] = field(default_factory=lambda: [])
+    imports: list[Import] = field(default_factory=lambda: [])
 
     # The names to which two USE statements of intrinsic modules give
     # different routines.
@@ -345,13 +344,13 @@ def list_use_sources(scope: Scope, name: str) -> tuple[Brought, ...] | None:
     ``resolver.list_brought_from`` lists them.
 
     Returns None where the imports of the name are ambiguous: two statements
-    list it for two names of modules, or for two routines of intrinsic
-    modules.
+    list it for two entities of modules, as ``(module, name)``, or for two
+    routines of intrinsic modules.
     """
     if name in scope.ambiguous_imports:
         return None
 
-    brought = tuple(list_brought_from(scope.uses, name))
+    brought = tuple(list_brought_from(scope.imports, name))
     listed = {
         (item.module, item.original_name) for item in brought if item.listed
     }

@@ -186,15 +186,7 @@ class KindImports:
             return _Found({id(binding)}, False)
 
         names = self.analysis.resolver.find_scope_names(owner.node)
-        if (
-            name in owner.ambiguous_imports
-            or name in owner.procedures
-            or name in owner.generics
-            or name in owner.externals
-            or name in owner.procedure_arguments
-            or name in names.named
-            or name in names.attached
-        ):
+        if name in owner.ambiguous_imports or names.mentions(name):
             return _Found(set(), True)
 
         identities: set[_Identity] = set(
@@ -269,10 +261,10 @@ class KindImports:
 
         names = (
             set(target.bindings)
-            | set(list_listed_names(target.uses))
+            | set(list_listed_names(target.imports))
             | set(self.collect_direct_kinds(target))
         )
-        for used in list_whole_uses(target.uses):
+        for used in list_whole_uses(target.imports):
             names.update(self.collect_exports(used, visited | {module}))
         result = {name for name in names if is_exported(target, name)}
         if len(self._exports) < _KEPT_EXPORTS:
@@ -295,7 +287,7 @@ class KindImports:
         active = active | {id(scope)}
         modules = self.analysis.modules
         imported: list[str] = []
-        for item in scope.uses:
+        for item in scope.imports:
             target = modules.get(item.module)
             if target is None:
                 continue

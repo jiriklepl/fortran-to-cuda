@@ -2687,9 +2687,7 @@ class _Elsewhere[Source: Hashable]:
         names it, or their USE statements bring something else, or what the
         sources do not show.
         """
-        found = self._read_resolver().find_declared(
-            (scope.node, *scope.hosts), name
-        )
+        found = self._read_resolver().find_declared(scope.chain, name)
         if found is None or found.module is None:
             return None
 

@@ -23,7 +23,11 @@ from compiler.frontend.component_bindings import (
 )
 from compiler.frontend.kind_imports import KindImports
 from compiler.frontend.kinds import KindScope
-from compiler.frontend.resolver import Resolver, read_access
+from compiler.frontend.resolver import (
+    Resolver,
+    list_brought_from,
+    read_access,
+)
 from compiler.frontend.source_inputs import SourceInputs
 from compiler.frontend.source_scopes import (
     Binding,
@@ -767,7 +771,7 @@ class SourceEffects:
             spec, scope.parent.kinds if scope.parent else None
         )
         issues: list[str] = []
-        scope.uses = [
+        scope.imports = [
             item
             for item in self.resolver.find_scope_names(scope.node).imports
             if not self.resolver.means_intrinsic_module(item)
@@ -776,7 +780,7 @@ class SourceEffects:
         for node in list_children(spec):
             name = kind_of(node)
             if name == "Use_Stmt":
-                self._register_intrinsic_use(scope, read_use_statement(node))
+                self._register_ieee_use(scope, read_use_statement(node))
             elif name == "Interface_Block":
                 if not _register_interface(scope, node):
                     issues.append("non-module generic interface is unavailable")
@@ -804,17 +808,17 @@ class SourceEffects:
         register_types(scope, spec)
         return issues
 
-    def _register_intrinsic_use(self, scope: Scope, use: UseStatement) -> None:
+    def _register_ieee_use(self, scope: Scope, use: UseStatement) -> None:
         """
         Register the routines that a USE statement of an IEEE module brings
         into a scope.
 
         What the USE statement of any other module brings, the resolver
-        answers (see ``Scope.uses``).
+        answers (see ``Scope.imports``).
         """
-        if use.module not in _IEEE_USED or not (
-            self.resolver.means_intrinsic_module(use)
-        ):
+        if use.module not in _IEEE_USED:
+            return
+        if not self.resolver.means_intrinsic_module(use):
             return
 
         # Standard intrinsic modules do not export mutable user storage which
@@ -977,12 +981,18 @@ class SourceEffects:
         if name in scope.procedures:
             return [scope.procedures[name]]
 
-        if name in IEEE_NAMES and scope.intrinsic_wildcards:
-            return [
-                "::".join(
-                    (_INTRINSIC, sorted(scope.intrinsic_wildcards)[0], name)
-                )
-            ]
+        # A USE statement that renames the name brings it under the new one
+        # alone (Fortran 2018, 14.2.2).
+        wildcards = [
+            brought.module
+            for brought in list_brought_from(
+                self.resolver.find_scope_names(scope.node).imports, name
+            )
+            if not brought.listed
+            and brought.module in scope.intrinsic_wildcards
+        ]
+        if name in IEEE_NAMES and wildcards:
+            return ["::".join((_INTRINSIC, sorted(wildcards)[0], name))]
 
         external = f"{_EXTERNAL}::{name}"
         if name in scope.externals:
@@ -998,7 +1008,7 @@ class SourceEffects:
         # A name that the scope names as nothing above, such as an array that
         # only a DIMENSION statement declares, means no routine that is known.
         names = self.resolver.find_scope_names(scope.node)
-        if name in names.named or name in names.attached:
+        if names.mentions(name):
             return []
 
         sources = list_use_sources(scope, name)
@@ -1063,10 +1073,9 @@ class SourceEffects:
         # A known local argument says nothing about which implementation of
         # SUM/SIZE/etc. was invoked.
         while scope is not None:
-            if any(
-                not item.only and self.resolver.may_bring_any_name(item)
-                for item in scope.uses
-            ):
+            if self.resolver.find_scope_names(
+                scope.node
+            ).includes or self.resolver.may_bring_unknown_names(scope.imports):
                 return True
             scope = scope.parent
         return False

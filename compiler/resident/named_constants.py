@@ -89,10 +89,8 @@ class IntegerConstants:
     def __init__(self, resolver: Resolver):
         self.resolver = resolver
 
-        # The values that each module declares, by its name, and those of the
-        # other scopes asked about last.
-        self._module_values: dict[str, _Values] = {}
-        self._scope_values = NodeCache(_read_values)
+        # The values that the scopes asked about last declare.
+        self._values = NodeCache(_read_values)
 
     def find_values(self, routine: Procedure) -> Mapping[str, int]:
         """
@@ -107,7 +105,7 @@ class IntegerConstants:
         one that a module which no source holds may bring, or one that an
         included file may declare.
         """
-        return _SeenValues(self, (routine.node, *routine.hosts))
+        return _SeenValues(self, routine.chain)
 
     def find_value(self, chain: Sequence[Base], name: str) -> int | None:
         """
@@ -121,16 +119,9 @@ class IntegerConstants:
         found = self.resolver.find_declared(chain, name)
         if found is None:
             return None
-        if found.node is not None:
-            return self._scope_values.read(found.node).get(found.name)
 
-        module = found.module or ""
-        if module not in self._module_values:
-            node = self.resolver.find_module(module)
-            self._module_values[module] = (
-                {} if node is None else _read_values(node)
-            )
-        return self._module_values[module].get(found.name)
+        node = self.resolver.find_declaring_node(found)
+        return self._values.read(node).get(found.name)
 
     def list_seen(self, chain: Sequence[Base]) -> Iterator[str]:
         """

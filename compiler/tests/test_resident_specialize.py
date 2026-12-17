@@ -220,11 +220,11 @@ def test_intrinsic_module_brings_only_its_own_names(statement):
 
 def test_name_of_intrinsic_module_hides_outer_constant():
     # `int32` is a name of `iso_fortran_env`.
-    kinds = write_config(
+    config = write_config(
         "integer, parameter :: int32 = 1", "use iso_fortran_env"
     ).replace("mode == flag", "mode == int32")
     with pytest.raises(ValueError, match="decide no branch of config::step"):
-        fold_step(kinds)
+        fold_step(config)
 
 
 def test_use_statement_with_intrinsic_uses_no_module_that_source_holds():

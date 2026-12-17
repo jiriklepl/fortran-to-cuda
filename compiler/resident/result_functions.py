@@ -34,13 +34,14 @@ shows, nothing is taken for a result (see ``names.Modules.may_redefine``).
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable
 from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.resolver import Declared, Resolution
 from compiler.frontend.syntax import (
+    find_index_of,
     find_part,
     get_result_name,
     kind_of,
@@ -131,6 +132,7 @@ class ResultFunctions:
 
     def __init__(self, scope: Procedure, modules: Modules):
         self.scope, self.modules = scope, modules
+        self.resolver = modules.resolver
         self.names = Names(scope, modules)
         self._checked: dict[tuple[int, frozenset[str]], bool] = {}
         self._found: dict[tuple[int, str], _Held | None] = {}
@@ -311,47 +313,34 @@ class ResultFunctions:
         """
         key = (id(caller.node), name)
         if key not in self._found:
-            chain = (caller.node, *caller.hosts)
             self._found[key] = self._find_held(
-                self.modules.resolver.find_meaning(chain, name),
-                caller.qualified,
-                chain,
+                self.resolver.find_meaning(caller.chain, name), caller
             )
         return self._found[key]
 
-    def _find_held(
-        self, found: Resolution, caller: str, chain: Sequence[Base]
-    ) -> _Held | None:
+    def _find_held(self, found: Resolution, caller: Procedure) -> _Held | None:
         """
-        Find what the scope that the resolver found holds under a name: a
-        function written in it, or something else.
+        Find what the scope that the resolver found holds under a name of
+        ``caller``: a function written in it, or no one function.
 
-        ``chain`` holds the scopes of the routine ``caller``, innermost first.
-        A function written in one of them sees them; one of a module sees its
-        module.
-        A generic name may mean any of its routines: it holds no one function.
+        A function written in one of the scopes of ``caller`` sees them; one of
+        a module sees its module.
+        A generic name may mean any of its routines.
         Returns None where the resolver found no scope.
         """
         if not isinstance(found, Declared):
             return None if found is None else _Held(None)
-        if self.modules.resolver.is_generic(found):
+        if self.resolver.is_generic(found):
             return _Held(None)
 
         if found.node is not None:
-            index = next(
-                index for index, node in enumerate(chain) if node is found.node
-            )
-            scopes = chain[index:]
-            qualified = f"{caller}::{found.name}"
+            scopes = caller.chain[find_index_of(caller.chain, found.node) :]
+            qualified = f"{caller.qualified}::{found.name}"
 
             # Written in the routine itself, or in one written inside it.
             inside = any(item is self.scope.node for item in scopes)
         else:
-            module = self.modules.find_module(found.module or "")
-            if module is None:
-                return _Held(None)
-
-            scopes = (module,)
+            scopes = (self.resolver.find_declaring_node(found),)
             qualified = f"{found.module}::{found.name}"
             inside = False
 

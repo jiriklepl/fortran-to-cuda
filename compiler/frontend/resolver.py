@@ -44,15 +44,18 @@ from compiler.frontend.syntax import (
     list_attributes,
     list_children,
     list_constant_names,
+    list_data_objects,
     list_declared_names,
     list_dummy_argument_names,
     list_entity_names,
-    list_entry_names,
+    list_enumerators,
     list_equivalence_objects,
     list_namelist_groups,
+    list_written_in,
     parse_fortran,
     read_access_spec,
     read_array_specs,
+    read_entry_names,
     read_generic_name,
     read_module_name,
     require_part,
@@ -67,12 +70,9 @@ from compiler.frontend.uses import (
 # The line that opens a module, with the module's name.
 _MODULE_LINE = re.compile(r"(?im)^[ \t]*module[ \t]+(\w+)[ \t]*(?:!.*)?$")
 
-# The most scopes other than modules whose names a resolver keeps.
+# The most nodes whose readings a ``NodeCache`` keeps.
 # A routine and its hosts are asked about many times in a row.
-_KEPT_SCOPES = 64
-
-# The nodes of routines that a scope writes after its CONTAINS.
-_ROUTINES = frozenset({"Function_Subprogram", "Subroutine_Subprogram"})
+_KEPT_NODES = 64
 
 # The statements that give each name of their list an attribute, and nothing
 # else: ``save :: k`` names ``k``.
@@ -90,11 +90,11 @@ _LISTING = frozenset(
 # The statements that may give an entity of an outer scope an attribute in
 # this one (Fortran 2018, 8.5.4 and 8.5.20): a name that only they mention
 # means what the sources do not show.
-_ATTACHING = frozenset({"Asynchronous_Stmt", "Volatile_Stmt"})
+_UNDECIDING = frozenset({"Asynchronous_Stmt", "Volatile_Stmt"})
 
 # The statements that give names an array spec or storage, which
 # ``syntax.read_array_specs`` reads.
-_SHAPING = frozenset(
+SHAPING = frozenset(
     {
         "Allocatable_Stmt",
         "Common_Stmt",
@@ -122,12 +122,12 @@ _ATTRIBUTING = frozenset(
         "Equivalence_Stmt",
         "Parameter_Stmt",
         *_LISTING,
-        *(_SHAPING - {"Dimension_Stmt"}),
+        *(SHAPING - {"Dimension_Stmt"}),
     }
 )
 
 
-def list_held_modules(text: str) -> list[str]:
+def _list_held_modules(text: str) -> list[str]:
     """
     List the lower-case names of the modules that a source opens, in order.
 
@@ -146,7 +146,7 @@ def map_held_modules[Source](
     """
     holding: dict[str, list[Source]] = {}
     for source, text in texts.items():
-        for module in list_held_modules(text):
+        for module in _list_held_modules(text):
             holding.setdefault(module, []).append(source)
     return holding
 
@@ -308,7 +308,7 @@ def read_access(node: Base) -> Access:
     return Access(public=public, named=named)
 
 
-def includes_file(node: Base) -> bool:
+def _includes_file(node: Base) -> bool:
     """
     Tell whether a scope has an INCLUDE line of its own.
 
@@ -337,48 +337,6 @@ def _read_first_name(node: Base) -> str:
     )
 
 
-def _list_data_objects(statement: Base) -> Iterator[str]:
-    """
-    List the lower-case names of the variables that a DATA statement gives
-    values.
-
-    For ``data k /n/, (b(i), i = 1, n) /n*1.0/`` they are ``k`` and ``b``.
-    """
-    objects = [
-        item
-        for data_set in statement.items
-        for item in data_set.data_stmt_object_list.items
-    ]
-    while objects:
-        item = objects.pop()
-        if kind_of(item) == "Data_Implied_Do":
-            objects.extend(item.data_i_do_object_list.items)
-        else:
-            yield _read_first_name(item)
-
-
-def _list_enumerators(definition: Base) -> Iterator[str]:
-    """List the lower-case names of the enumerators of an ENUM definition."""
-    for statement in list_children(definition):
-        if kind_of(statement) != "Enumerator_Def_Stmt":
-            continue
-
-        _keyword, listed = statement.items
-        enumerators = (
-            list_children(listed)
-            if kind_of(listed) == "Enumerator_List"
-            else [listed]
-        )
-
-        # An enumerator with a value is its name, ``=`` and the value.
-        for item in enumerators:
-            yield str(
-                find_part(item, "Name")
-                if kind_of(item) == "Enumerator"
-                else item
-            ).lower()
-
-
 def _list_named_by(statement: Base) -> Iterator[str]:
     """
     List the lower-case names that a statement of a specification part names:
@@ -403,13 +361,13 @@ def _list_named_by(statement: Base) -> Iterator[str]:
         yield from _list_interface_names(statement)
     elif kind == "Parameter_Stmt":
         yield from list_constant_names(statement)
-    elif kind in _LISTING | _ATTACHING:
+    elif kind in _LISTING | _UNDECIDING:
         yield from list_entity_names(statement)
     elif kind == "Data_Stmt":
-        yield from _list_data_objects(statement)
+        yield from map(_read_first_name, list_data_objects(statement))
     elif kind == "Enum_Def":
-        yield from _list_enumerators(statement)
-    elif kind in _SHAPING:
+        yield from list_enumerators(statement)
+    elif kind in SHAPING:
         yield from read_array_specs(statement)
     elif kind == "Equivalence_Stmt":
         yield from map(_read_first_name, list_equivalence_objects(statement))
@@ -433,18 +391,11 @@ def _list_interface_names(block: Base) -> Iterator[str]:
     generic = read_generic_name(block)
     if generic is not None:
         yield generic
+
     for body in block.content:
         header = _find_header(body)
         if header is not None:
             yield get_routine_name(header)
-
-
-def _list_written(node: Base) -> Iterator[Base]:
-    """List the routines that a scope writes after its CONTAINS."""
-    for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part"):
-        for item in list_children(find_part(node, part)):
-            if kind_of(item) in _ROUTINES:
-                yield item
 
 
 def _list_entries(routine: Base) -> Iterator[Base]:
@@ -525,13 +476,20 @@ class ScopeNames(NamedTuple):
     # The names that only VOLATILE and ASYNCHRONOUS statements and the objects
     # of NAMELIST groups mention: they may be those of an outer scope or the
     # scope's own, so what they mean the sources do not show.
-    attached: frozenset[str]
+    undecided: frozenset[str]
 
     imports: list[Import]
     includes: bool
 
+    def mentions(self, name: str) -> bool:
+        """
+        Tell whether the scope mentions ``name`` itself: names it, or leaves
+        its meaning undecided.
+        """
+        return name in self.named or name in self.undecided
 
-def read_scope_names(node: Base) -> ScopeNames:
+
+def _read_scope_names(node: Base) -> ScopeNames:
     """
     Read what a module, a routine, a main program or a BLOCK construct names.
 
@@ -555,18 +513,18 @@ def read_scope_names(node: Base) -> ScopeNames:
     not_variables: set[str] = set()
     generics: set[str] = set()
     attributed: set[str] = set()
-    attached: set[str] = set()
+    undecided: set[str] = set()
     for statement in _list_specification_statements(node):
         kind = kind_of(statement)
         if kind == "Namelist_Stmt":
             for group in list_namelist_groups(statement):
                 not_variables.add(group.name)
-                attached.update(map(_read_first_name, group.objects))
+                undecided.update(map(_read_first_name, group.objects))
             continue
 
         names = set(_list_named_by(statement))
-        if kind in _ATTACHING:
-            attached |= names
+        if kind in _UNDECIDING:
+            undecided |= names
             continue
 
         named |= names
@@ -581,14 +539,16 @@ def read_scope_names(node: Base) -> ScopeNames:
         if generic is not None:
             generics.add(generic)
 
-    for routine in _list_written(node):
+    for routine in list_written_in(node):
         header = _find_header(routine)
         if header is not None:
             not_variables.add(get_routine_name(header))
         for entry in _list_entries(routine):
-            not_variables.add(list_entry_names(entry)[0])
-    for entry in _list_entries(node):
-        named.update(list_entry_names(entry))
+            not_variables.add(read_entry_names(entry).name)
+
+    for entry in map(read_entry_names, _list_entries(node)):
+        named.update((entry.name, *entry.dummy_arguments))
+        named.update([entry.result] if entry.result is not None else [])
 
     named |= not_variables
     return ScopeNames(
@@ -596,9 +556,9 @@ def read_scope_names(node: Base) -> ScopeNames:
         not_variables=frozenset(not_variables),
         generics=frozenset(generics),
         attributed=frozenset(attributed & named),
-        attached=frozenset(attached - named),
+        undecided=frozenset(undecided - named),
         imports=read_imports(node),
-        includes=includes_file(node),
+        includes=_includes_file(node),
     )
 
 
@@ -655,7 +615,7 @@ class UsedModule(Protocol):
 
 
 class _Kept[Value](NamedTuple):
-    """What was read of a node, and a reference to the node that dies with it."""
+    """What was read of a node, and a weak reference to the node."""
 
     node: weakref.ReferenceType[Base]
     value: Value
@@ -668,8 +628,8 @@ class NodeCache[Value]:
     It keeps no node alive: a tree that nothing else holds is freed.
     """
 
-    def __init__(self, read: Callable[[Base], Value], size: int = _KEPT_SCOPES):
-        self._read, self._size = read, size
+    def __init__(self, read: Callable[[Base], Value]):
+        self._read = read
         self._kept: OrderedDict[int, _Kept[Value]] = OrderedDict()
 
     def read(self, node: Base) -> Value:
@@ -682,9 +642,16 @@ class NodeCache[Value]:
 
         value = self._read(node)
         self._kept[key] = _Kept(weakref.ref(node), value)
-        if len(self._kept) > self._size:
+        if len(self._kept) > _KEPT_NODES:
             self._kept.popitem(last=False)
         return value
+
+
+class _Module(NamedTuple):
+    """What a module names, and what it lets the scopes that use it see."""
+
+    names: ScopeNames
+    access: Access
 
 
 class Resolver:
@@ -707,13 +674,14 @@ class Resolver:
 
         # What each module names and lets the scopes that use it see, by its
         # name.
-        self._module_names: dict[str, ScopeNames] = {}
-        self._access: dict[str, Access] = {}
+        self._modules: dict[str, _Module] = {}
 
-        self._scope_names = NodeCache(read_scope_names)
+        self._scope_names = NodeCache(_read_scope_names)
 
-        # What a USE statement of each module brings as each name, once asked.
+        # What a USE statement of each module brings as each name, and whether
+        # it may bring names that the sources do not show, once asked.
         self._offered: dict[tuple[str, str], Resolution] = {}
+        self._unknown: dict[str, bool] = {}
 
     @classmethod
     def read(cls, texts: Iterable[str]) -> Resolver:
@@ -724,11 +692,12 @@ class Resolver:
         holding = map_held_modules({text: text for text in texts})
 
         def find_module_node(module: str) -> Base | None:
-            text = holding[module][0] if module in holding else None
+            if module not in holding:
+                return None
 
             # The whole source: the tree of a text that the passes read is
             # parsed once.
-            for item in parse_fortran(text).content if text is not None else ():
+            for item in parse_fortran(holding[module][0]).content:
                 if (
                     kind_of(item) == "Module"
                     and read_module_name(item) == module
@@ -793,31 +762,23 @@ class Resolver:
         )
 
     def find_scope_names(self, node: Base) -> ScopeNames:
-        """Read what a scope names (see ``read_scope_names``)."""
+        """Read what a scope names (see ``ScopeNames``)."""
         return self._scope_names.read(node)
 
-    def _find_module_names(self, module: str) -> ScopeNames | None:
+    def _read_module(self, module: str) -> _Module | None:
         """
-        Read what ``module`` names; None where no source of the project holds
-        it.
+        Read what ``module`` names and lets the scopes that use it see; None
+        where no source of the project holds it.
         """
-        if module not in self._module_names:
+        if module not in self._modules:
             node = self.find_module(module)
             if node is None:
                 return None
 
-            self._module_names[module] = read_scope_names(node)
-            self._access[module] = read_access(node)
-        return self._module_names[module]
-
-    def _find_access(self, module: str) -> Access:
-        """
-        Read what ``module`` lets the scopes that use it see: nothing where no
-        source holds it.
-        """
-        if self._find_module_names(module) is None:
-            return Access(public=False, named={})
-        return self._access[module]
+            self._modules[module] = _Module(
+                _read_scope_names(node), read_access(node)
+            )
+        return self._modules[module]
 
     def find_meaning(self, chain: Iterable[Base], name: str) -> Resolution:
         """
@@ -856,10 +817,22 @@ class Resolver:
         Returns None where the scope does not name the name: it means what an
         outer scope means by it.
         """
-        names = self.find_scope_names(node)
+        return self._find_named_or_brought(
+            self.find_scope_names(node),
+            name,
+            Declared(module=None, name=name, node=node),
+        )
+
+    def _find_named_or_brought(
+        self, names: ScopeNames, name: str, own: Declared
+    ) -> Resolution:
+        """
+        Find what a scope of ``names`` makes ``name``, as ``find_in_scope``
+        does; ``own`` is the name declared in that scope.
+        """
         if name in names.named:
-            return Declared(None, name, node)
-        if name in names.attached:
+            return own
+        if name in names.undecided:
             return UNKNOWN
 
         found = self.find_brought(names.imports, name)
@@ -871,12 +844,64 @@ class Resolver:
         """
         Tell whether the scope that names a name gives it a generic interface.
         """
-        names = (
-            self.find_scope_names(found.node)
+        if found.node is not None:
+            return found.name in self.find_scope_names(found.node).generics
+
+        module = self._read_module(found.module or "")
+        return module is not None and found.name in module.names.generics
+
+    def find_declaring_node(self, found: Declared) -> Base:
+        """
+        Find the node of the scope that names a name: the scope asked about,
+        or the module.
+        """
+        node = (
+            found.node
             if found.node is not None
-            else self._find_module_names(found.module or "")
+            else self.find_module(found.module or "")
         )
-        return names is not None and found.name in names.generics
+        if node is None:
+            raise ValueError(f"Expected a source to hold {found.module}")
+        return node
+
+    def may_bring_unknown_names(self, imports: Iterable[Import]) -> bool:
+        """
+        Tell whether USE statements without ONLY may bring names that the
+        sources do not show: those of a module that no source holds, of one
+        that includes a file, or of one that passes such names on.
+        """
+        return any(
+            self.may_bring_any_name(statement)
+            or (
+                self._uses_held(statement)
+                and self._offers_unknown_names(statement.module)
+            )
+            for statement in imports
+            if not statement.only
+        )
+
+    def _offers_unknown_names(self, module: str) -> bool:
+        """
+        Tell whether a USE statement of ``module``, one that the sources hold,
+        may bring names that the sources do not show.
+
+        A module that is PRIVATE by default passes on only the names that it
+        lists.
+        """
+        if module not in self._unknown:
+            # A cycle of USE statements, which no valid source has, brings
+            # nothing.
+            self._unknown[module] = False
+
+            read = self._read_module(module)
+            self._unknown[module] = read is not None and (
+                read.names.includes
+                or (
+                    read.access.public
+                    and self.may_bring_unknown_names(read.names.imports)
+                )
+            )
+        return self._unknown[module]
 
     def find_brought(self, imports: Iterable[Import], name: str) -> Resolution:
         """
@@ -936,12 +961,12 @@ class Resolver:
 
     def _read_offered(self, module: str, name: str) -> Resolution:
         """Read what ``_find_offered`` finds, the first time it is asked."""
-        names = self._find_module_names(module)
-        if names is None:
+        read = self._read_module(module)
+        if read is None:
             return None
-        if names.includes:
+        if read.names.includes:
             return UNKNOWN
-        if not self._find_access(module).shows(name):
+        if not read.access.shows(name):
             return None
         return self.find_within(module, name)
 
@@ -955,20 +980,15 @@ class Resolver:
         Returns None where the sources hold no such module, and where it does
         not name the name.
         """
-        names = self._find_module_names(module)
-        if names is None:
+        read = self._read_module(module)
+        if read is None:
             return None
-        if name in names.named:
-            return Declared(module, name)
-        if name in names.attached:
-            return UNKNOWN
 
-        found = self.find_brought(names.imports, name)
-        if found is None and names.includes:
-            return UNKNOWN
-        if found is None and name in self._find_access(module).named:
+        own = Declared(module=module, name=name)
+        found = self._find_named_or_brought(read.names, name, own)
+        if found is None and name in read.access.named:
             # Only a PUBLIC or PRIVATE statement names it.
-            return Declared(module, name)
+            return own
         return found
 
     def list_offered(self, module: str) -> frozenset[str]:
@@ -983,19 +1003,18 @@ class Resolver:
         return self._list_offered(module, ())
 
     def _list_offered(self, module: str, seen: Sequence[str]) -> frozenset[str]:
-        names = self._find_module_names(module)
-        if names is None or module in seen:
+        read = self._read_module(module)
+        if read is None or module in seen:
             return frozenset()
 
-        access = self._find_access(module)
         offered = {
-            *names.named,
-            *access.named,
-            *list_listed_names(names.imports),
+            *read.names.named,
+            *read.access.named,
+            *list_listed_names(read.names.imports),
             *(
                 name
-                for used in list_whole_uses(names.imports)
+                for used in list_whole_uses(read.names.imports)
                 for name in self._list_offered(used, (*seen, module))
             ),
         }
-        return frozenset(name for name in offered if access.shows(name))
+        return frozenset(name for name in offered if read.access.shows(name))

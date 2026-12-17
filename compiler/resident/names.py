@@ -21,6 +21,7 @@ from typing import NamedTuple
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.resolver import (
+    SHAPING,
     UNKNOWN,
     Declared,
     Import,
@@ -28,6 +29,7 @@ from compiler.frontend.resolver import (
     Resolution,
     Resolver,
     ScopeNames,
+    list_listed_names,
 )
 from compiler.frontend.syntax import (
     find_part,
@@ -101,19 +103,7 @@ ELEMENTAL = frozenset(
 )
 
 # Statements that give a name a shape or storage outside its type declaration.
-ELSEWHERE = frozenset(
-    {
-        "Dimension_Stmt",
-        "Allocatable_Stmt",
-        "Pointer_Stmt",
-        "Target_Stmt",
-        "Common_Stmt",
-        "Equivalence_Stmt",
-    }
-)
-
-# The statements of ``ELSEWHERE`` that may give a name an array spec.
-_SHAPING = ELSEWHERE - {"Equivalence_Stmt"}
+ELSEWHERE = SHAPING | {"Equivalence_Stmt"}
 
 # A generic interface that may give an intrinsic operator, or assignment, a
 # routine of its own.
@@ -332,7 +322,7 @@ def _read_elsewhere(node: Base) -> dict[str, dict[str, Base | None]]:
     found: dict[str, dict[str, Base | None]] = {}
     for statement in list_children(find_part(node, "Specification_Part")):
         kind = kind_of(statement)
-        if kind in _SHAPING:
+        if kind in SHAPING:
             given = read_array_specs(statement)
         elif kind in ELSEWHERE:
             given = dict.fromkeys(
@@ -396,7 +386,7 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     declared = read_declarations(node)
     elsewhere = _read_elsewhere(node)
     return _Scope(
-        {
+        variables={
             **dict.fromkeys(names.named),
             **declared,
             **{
@@ -405,10 +395,10 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
             },
             **dict.fromkeys(names.not_variables),
         },
-        names.imports,
-        read_derived_types(node),
-        read_module_name(node) if kind_of(node) == "Module" else None,
-        frozenset(
+        imports=names.imports,
+        types=read_derived_types(node),
+        module=read_module_name(node) if kind_of(node) == "Module" else None,
+        arrays=frozenset(
             {
                 name
                 for name, declaration in declared.items()
@@ -420,8 +410,10 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
                 if any(spec is not None for spec in given.values())
             }
         ),
-        {name: declaration.dtype for name, declaration in declared.items()},
-        names.attributed,
+        type_specs={
+            name: declaration.dtype for name, declaration in declared.items()
+        },
+        attributed=names.attributed,
     )
 
 
@@ -466,14 +458,7 @@ class Modules:
         Read what the scope declares and brings where the resolver found a
         name declared.
         """
-        node = (
-            found.node
-            if found.node is not None
-            else self.find_module(found.module or "")
-        )
-        if node is None:
-            raise ValueError(f"Expected a source to hold {found.module}")
-        return self.read_scope(node)
+        return self.read_scope(self.resolver.find_declaring_node(found))
 
     def may_redefine(self, routine: Procedure) -> bool:
         """
@@ -566,9 +551,11 @@ class Modules:
         Returns None where they bring nothing that the sources show.
         """
         found = self.resolver.find_brought(imports, name)
-        if not isinstance(found, Declared) or found.module is None:
-            return None
-        return Entity(found.module, found.name)
+        return (
+            Entity(found.module, found.name)
+            if isinstance(found, Declared)
+            else None
+        )
 
     def read_meaning[Offered: (Declaration, DerivedType)](
         self,
@@ -620,7 +607,7 @@ class Modules:
         Returns None where the sources do not say.
         """
         found = self.resolver.find_within(module, name)
-        if not isinstance(found, Declared) or found.module is None:
+        if not isinstance(found, Declared):
             return None
         if (
             found.module == module
@@ -667,31 +654,16 @@ class Names:
     What the scopes of one routine declare, and what reaches them from
     modules.
 
-    A name is looked up from the routine outwards: the routine, then the
-    routine or module that contains it, and so on.
-    The first of these scopes that declares the name, or brings it by a USE
-    statement, decides what it means, and the scopes outside it are not read.
-    In::
-
-        module grid
-          real :: dx(10)
-        contains
-          subroutine step()
-            use sizes, only: dx
-            dx = 1
-          end subroutine
-        end module
-
-    ``dx`` in ``step`` is the variable of ``sizes``, not the array of ``grid``.
+    A name means what ``resolver.Resolver.find_meaning`` says in the routine.
     """
 
     dummies: set[str]
 
     def __init__(self, scope: Procedure, modules: Modules):
-        self.modules = modules
+        self.modules, self.resolver = modules, modules.resolver
 
         # Innermost first: the routine, then its hosts.
-        self.chain = (scope.node, *scope.hosts)
+        self.chain = scope.chain
         self.scopes = [modules.read_scope(node) for node in self.chain]
 
         self.own = read_declarations(scope.node)
@@ -779,8 +751,7 @@ class Names:
                 *(
                     local
                     for scope in self.scopes
-                    for item in scope.imports
-                    for local in item.names
+                    for local in list_listed_names(scope.imports)
                 ),
             ]
         )
@@ -798,10 +769,7 @@ class Names:
         """
         Find what the routine means by ``name`` in ``table``.
 
-        The innermost scope that names the name decides (see
-        ``resolver.Resolver.find_meaning``): a routine or a type that a USE
-        statement brings hides a variable of the host as much as a variable
-        does, and a name that its module keeps private hides nothing.
+        The name means what ``resolver.Resolver.find_meaning`` says.
         ``table`` gives the variables or the derived types of a scope.
         Returns None if unknown.
         """
@@ -814,34 +782,26 @@ class Names:
         """
         Find what the innermost scope that names ``name`` makes it.
 
-        The scope is the routine, a host, or a module that their USE statements
-        bring it from (see ``resolver.Resolver.find_meaning``).
-        A USE statement that lists the name decides even where the sources do
-        not show what the name is there: then it is no known array.
-        So does one of a module that no source holds, for every name it may
-        bring, and an INCLUDE line: a function of that module hides an array of
-        an outer scope.
+        The scope is the one that ``resolver.Resolver.find_meaning`` finds.
+        Where the sources do not show what the name means, it is no known
+        array.
         Returns None where no scope names the name.
         """
-        return self._read_named(
-            self.modules.resolver.find_meaning(self.chain, name)
-        )
+        return self._read_named(self.resolver.find_meaning(self.chain, name))
 
     def _find_declared(self, name: str) -> Declared | None:
         """
         Find where the routine's ``name`` is declared (see
         ``resolver.Resolver.find_declared``).
         """
-        return self.modules.resolver.find_declared(self.chain, name)
+        return self.resolver.find_declared(self.chain, name)
 
     def find_named_in(self, block: Base, name: str) -> Named | None:
         """
         Find what a BLOCK construct makes ``name``, as ``find_named`` finds it
         in a scope of the routine; None where the construct does not name it.
         """
-        return self._read_named(
-            self.modules.resolver.find_in_scope(block, name)
-        )
+        return self._read_named(self.resolver.find_in_scope(block, name))
 
     def _read_named(self, found: Resolution) -> Named | None:
         """
