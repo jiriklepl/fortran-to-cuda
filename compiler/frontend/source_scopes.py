@@ -9,7 +9,7 @@ uses export under the name, else what the scope around it calls so.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -18,6 +18,14 @@ from typing import NamedTuple, NotRequired, TypedDict
 from fparser.two.utils import Base
 
 from compiler.frontend.kinds import KindScope, KindValue
+from compiler.frontend.resolver import (
+    Access,
+    Brought,
+    Declared,
+    Import,
+    Resolver,
+    list_brought_from,
+)
 from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError, SourceLocation
 
@@ -166,26 +174,22 @@ class Scope:
     # procedure.
     hidden: set[str] = field(default_factory=lambda: set())
 
-    # The names that the USE statements list, each with its module and its name
-    # there: ``use flow, only: s => scale`` gives ``{"s": ("flow", "scale")}``.
-    imports: dict[str, tuple[str, str]] = field(default_factory=lambda: {})
+    # The USE statements of modules that the sources hold, or that may bring
+    # any name (see ``resolver.Resolver.may_bring_any_name``).
+    uses: list[Import] = field(default_factory=lambda: [])
 
-    # The modules that are used without ONLY.
-    wildcards: list[str] = field(default_factory=lambda: [])
-
-    # By such a module, the names that it does not bring as they are, because
-    # every USE of it without ONLY renames them.
-    wildcard_exclusions: dict[str, set[str]] = field(default_factory=lambda: {})
-
-    # The names to which two USE statements give different meanings.
+    # The names to which two USE statements of intrinsic modules give
+    # different procedures.
     ambiguous_imports: set[str] = field(default_factory=lambda: set())
 
     generics: dict[str, list[tuple[str, str]]] = field(
         default_factory=lambda: {}
     )
     issues: list[str] = field(default_factory=lambda: [])
-    default_public: bool = True
-    access: dict[str, bool] = field(default_factory=lambda: {})
+
+    # What a module lets the scopes that use it see.
+    access: Access = field(default_factory=lambda: Access(True, {}))
+
     externals: set[str] = field(default_factory=lambda: set())
     procedure_arguments: set[str] = field(default_factory=lambda: set())
 
@@ -330,74 +334,54 @@ def is_exported(scope: Scope, name: str) -> bool:
     Tell whether a module makes one of its names accessible to the scopes that
     use it.
     """
-    name = name.lower()
-    if name in scope.access:
-        return scope.access[name]
-
-    binding = scope.bindings.get(name)
-    if binding and "private" in binding.attributes:
-        return False
-    if binding and "public" in binding.attributes:
-        return True
-    return scope.default_public
+    return scope.access.shows(name.lower())
 
 
-def list_use_sources(
-    scope: Scope, name: str
-) -> tuple[tuple[str, str], ...] | None:
+def list_use_sources(scope: Scope, name: str) -> tuple[Brought, ...] | None:
     """
-    List where the USE statements of a scope may take a name from.
+    List where the USE statements of a scope may take a name from, as
+    ``resolver.list_brought_from`` lists them.
 
-    Each place is a module and the name there, such as ``("flow", "scale")``.
-    The one that a USE statement lists for the name comes first, then every
-    module used without ONLY that does not exclude the name: a USE without
-    ONLY that renames a name does not bring it as it is. Returns None where
-    the imports of the name are ambiguous.
-
-    Repeated unrestricted imports intersect exclusions: another USE can
-    make the original name visible again. Explicit ONLY imports remain
-    available independently of those exclusions.
+    Returns None where the imports of the name are ambiguous: two statements
+    list it for two names of modules, or for two procedures of intrinsic
+    modules.
     """
     if name in scope.ambiguous_imports:
         return None
 
-    choices = [scope.imports[name]] if name in scope.imports else []
-    choices += [
-        (module, name)
-        for module in scope.wildcards
-        if name not in scope.wildcard_exclusions.get(module, ())
-    ]
-    return tuple(dict.fromkeys(choices))
+    brought = tuple(list_brought_from(scope.uses, name))
+    listed = {
+        (item.module, item.original_name) for item in brought if item.listed
+    }
+    return None if len(listed) > 1 else brought
 
 
-class Resolver[Found]:
+class Lookup[Found]:
     """
     Finds what a name means in a scope, for one kind of thing that names mean.
 
-    ``local`` gives what a scope itself declares under a name. Where it has
-    nothing and ``closed`` tells that the scope gives the name another
-    meaning, the name means nothing of this kind. Else it means what the
-    modules that the scope uses export under it, if that is one thing by
-    ``identity``, and with no such module what the scope around means by it.
+    The resolver decides which scope gives the name its meaning (see
+    ``resolver.Resolver.find_in_scope``); ``local`` gives what a scope declares
+    under a name.
+    A name that a scope declares nothing of this kind under, and that the
+    scope names, or that ``closed`` tells it gives another meaning, means
+    nothing of this kind.
+    Where neither the scope nor its USE statements name it, the name means
+    what the scope around means by it.
     ``visit`` is called with the depth of every lookup that is made.
     """
 
     def __init__(
         self,
+        resolver: Resolver,
         modules: Mapping[str, Scope],
         local: Callable[[Scope, str], Found | None],
-        identity: Callable[[Found], Hashable],
         *,
         closed: Callable[[Scope, str], bool] = lambda scope, name: False,
         visit: Callable[[int], None] = lambda depth: None,
     ):
-        self.modules, self.local, self.identity, self.closed, self.visit = (
-            modules,
-            local,
-            identity,
-            closed,
-            visit,
-        )
+        self.resolver, self.modules, self.local = resolver, modules, local
+        self.closed, self.visit = closed, visit
 
         # What the names of modules mean, kept from ``remember`` on.
         # None before that.
@@ -426,9 +410,9 @@ class Resolver[Found]:
         """
         Find what a name, in lower case, means in a scope.
 
-        Returns None where it means nothing or more than one thing. ``active``
-        holds the lookups that this one is part of, each a scope, by identity,
-        and a name.
+        Returns None where it means nothing of this kind, or what the sources
+        do not show. ``active`` holds the lookups that this one is part of,
+        each a scope, by identity, and a name.
         """
         if scope is None:
             return None
@@ -462,42 +446,30 @@ class Resolver[Found]:
         if self.closed(scope, name):
             return None
 
-        sources = list_use_sources(scope, name)
-        if sources is None:
+        found = self.resolver.find_in_scope(scope.node, name)
+        if found is None:
+            return (
+                self.resolve(scope.parent, name, active)
+                if scope.parent
+                else None
+            )
+        if not isinstance(found, Declared) or found.module is None:
             return None
 
-        found: dict[Hashable, Found] = {}
-        for module, remote in sources:
-            owner = self.modules.get(module)
-            if owner is None:
-                # A name of a module that is not among the sources shadows what
-                # the scope around calls so.
-                return None
-
-            if not is_exported(owner, remote):
-                if scope.imports.get(name) == (module, remote):
-                    return None
-                continue
-
-            result = self.resolve(owner, remote, active)
-            if result is not None:
-                found[self.identity(result)] = result
-        if found:
-            return next(iter(found.values())) if len(found) == 1 else None
-        return (
-            self.resolve(scope.parent, name, active) if scope.parent else None
-        )
+        # The scope of a module that the sources hold.
+        return self.resolve(self.modules[found.module], found.name, active)
 
 
-def make_schema_resolver(
+def make_schema_lookup(
+    resolver: Resolver,
     modules: Mapping[str, Scope],
     *,
     visit: Callable[[int], None] = lambda depth: None,
-) -> Resolver[ComponentSchema]:
-    """Make a resolver of the names of derived types."""
-    return Resolver(
+) -> Lookup[ComponentSchema]:
+    """Make a lookup of the names of derived types."""
+    return Lookup(
+        resolver,
         modules,
         lambda scope, name: scope.component_types.get(name),
-        lambda schema: id(schema.node),
         visit=visit,
     )

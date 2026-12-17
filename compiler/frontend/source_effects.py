@@ -22,20 +22,21 @@ from compiler.frontend.component_bindings import (
     resolve_binding,
 )
 from compiler.frontend.kind_imports import KindImports
-from compiler.frontend.kinds import INTRINSIC_KINDS, KindScope
+from compiler.frontend.kinds import KindScope
+from compiler.frontend.resolver import Resolver, read_access
 from compiler.frontend.source_inputs import SourceInputs
 from compiler.frontend.source_scopes import (
     Binding,
     BindingRecord,
     KindSelector,
+    Lookup,
     PartRecord,
-    Resolver,
     Routine,
     Scope,
     evaluate_kinds,
     is_exported,
     list_use_sources,
-    make_schema_resolver,
+    make_schema_lookup,
 )
 from compiler.frontend.syntax import (
     find_kind_selector,
@@ -50,6 +51,7 @@ from compiler.frontend.uses import (
     IEEE_MODULES,
     IEEE_NAMES,
     UseStatement,
+    is_intrinsic_module,
     read_use_statement,
 )
 from compiler.ir import CompilationError, SourceLocation
@@ -435,14 +437,21 @@ class SourceEffects:
         self.functions: set[str] = set()
         self.numerical_helpers: dict[str, Routine] = {}
 
+        # Which scope gives a name its meaning, in the modules of the sources.
+        self.resolver = Resolver(
+            lambda module: (
+                self.modules[module].node if module in self.modules else None
+            )
+        )
+
         # What the names of variables and of derived types mean in the scopes.
-        self.variables: Resolver[Binding] = Resolver(
+        self.variables: Lookup[Binding] = Lookup(
+            self.resolver,
             self.modules,
             lambda scope, name: scope.bindings.get(name),
-            lambda binding: binding.root,
             closed=_names_no_variable,
         )
-        self.derived_types = make_schema_resolver(self.modules)
+        self.derived_types = make_schema_lookup(self.resolver, self.modules)
 
         # The scope of each statement of a BLOCK or ASSOCIATE construct, by the
         # identity of its node.
@@ -759,10 +768,16 @@ class SourceEffects:
             spec, scope.parent.kinds if scope.parent else None
         )
         issues: list[str] = []
+        scope.uses = [
+            item
+            for item in self.resolver.read_table(scope.node).imports
+            if not self._means_intrinsic_module(item.module, item.nature)
+        ]
+        scope.access = read_access(scope.node)
         for node in list_children(spec):
             name = kind_of(node)
             if name == "Use_Stmt":
-                self._register_use(scope, read_use_statement(node))
+                self._register_intrinsic_use(scope, read_use_statement(node))
             elif name == "Interface_Block":
                 if not _register_interface(scope, node):
                     issues.append("non-module generic interface is unavailable")
@@ -777,75 +792,61 @@ class SourceEffects:
                 }
                 scope.externals.update(names)
                 scope.procedure_arguments.update(names.intersection(arguments))
-            elif name == "Access_Stmt":
-                mode, names = node.items
-                public = str(mode).lower() == "public"
-                if names is None:
-                    scope.default_public = public
-                else:
-                    scope.access.update(
-                        (str(item).lower(), public) for item in names.items
-                    )
             elif name == "Type_Declaration_Stmt":
                 self._declare(scope, node, arguments, qualified)
-            elif name not in {"Implicit_Part", "Comment", "Derived_Type_Def"}:
+            elif name not in {
+                "Access_Stmt",
+                "Implicit_Part",
+                "Comment",
+                "Derived_Type_Def",
+            }:
                 issues.append(f"specification effect unavailable: {name}")
 
         register_types(scope, spec)
         return issues
 
-    def _register_use(self, scope: Scope, use: UseStatement) -> None:
+    def _means_intrinsic_module(self, module: str, nature: str) -> bool:
         """
-        Register what a USE statement brings into a scope: procedures of an IEEE
-        module, or names of a module.
+        Tell whether a USE statement of ``module`` means an intrinsic module
+        of the standard, not one that a source holds (see
+        ``uses.is_intrinsic_module``).
         """
-        if (
-            use.module in _IEEE_USED
-            and use.nature != "non_intrinsic"
-            and (use.nature == "intrinsic" or use.module not in self.modules)
+        return self.resolver.find_used(module, nature) is None and (
+            is_intrinsic_module(module, nature)
+        )
+
+    def _register_intrinsic_use(self, scope: Scope, use: UseStatement) -> None:
+        """
+        Register the procedures that a USE statement of an IEEE module brings
+        into a scope.
+
+        What the USE statement of any other module brings, the resolver
+        answers (see ``Scope.uses``).
+        """
+        if use.module not in _IEEE_USED or not self._means_intrinsic_module(
+            use.module, use.nature
         ):
-            # Standard intrinsic modules do not export mutable user storage
-            # which could shadow a host capture.
-            # Their calls still require explicit numerical/effect support below.
-            for item in use.items:
-                identity = "::".join((_INTRINSIC, use.module, item.remote))
-                previous = scope.intrinsic_procedures.get(item.local)
-                if (
-                    previous is not None
-                    and previous != identity
-                    and (
-                        _find_ieee_export(previous) is None
-                        or _find_ieee_export(previous)
-                        != _find_ieee_export(identity)
-                    )
-                ):
-                    scope.ambiguous_imports.add(item.local)
-                scope.intrinsic_procedures[item.local] = identity
-            if not use.only:
-                scope.intrinsic_wildcards.add(use.module)
             return
 
-        if use.module in INTRINSIC_KINDS and use.nature != "non_intrinsic":
-            return
-
-        renamed = {item.remote for item in use.items if item.renamed}
+        # Standard intrinsic modules do not export mutable user storage which
+        # could shadow a host capture.
+        # Their calls still require explicit numerical/effect support below.
         for item in use.items:
-            previous = scope.imports.get(item.local)
-            if previous is not None and previous != (use.module, item.remote):
-                # Do not arbitrarily choose between explicit local names.
-                # A later canonical-export merge can admit aliases that are
-                # proven to name the same entity.
-                scope.ambiguous_imports.add(item.local)
-            scope.imports[item.local] = use.module, item.remote
-
-        if not use.only:
-            if use.module in scope.wildcard_exclusions:
-                scope.wildcard_exclusions[use.module].intersection_update(
-                    renamed
+            identity = "::".join((_INTRINSIC, use.module, item.remote))
+            previous = scope.intrinsic_procedures.get(item.local)
+            if (
+                previous is not None
+                and previous != identity
+                and (
+                    _find_ieee_export(previous) is None
+                    or _find_ieee_export(previous)
+                    != _find_ieee_export(identity)
                 )
-            else:
-                scope.wildcards.append(use.module)
-                scope.wildcard_exclusions[use.module] = renamed
+            ):
+                scope.ambiguous_imports.add(item.local)
+            scope.intrinsic_procedures[item.local] = identity
+        if not use.only:
+            scope.intrinsic_wildcards.add(use.module)
 
     def _declare(
         self,
@@ -1010,19 +1011,20 @@ class SourceEffects:
             return []
 
         found: list[str] = []
-        for module, remote in sources:
+        for brought in sources:
+            module, remote = brought.module, brought.original_name
             if module not in self.modules:
-                if module in scope.wildcards:
+                if any(
+                    not item.only and item.module == module
+                    for item in scope.uses
+                ):
                     return []
 
                 found.append(module + "::" + remote)
                 continue
 
             if not is_exported(self.modules[module], remote):
-                if name in scope.imports and scope.imports[name] == (
-                    module,
-                    remote,
-                ):
+                if brought.listed:
                     return []
                 continue
 
@@ -1065,7 +1067,11 @@ class SourceEffects:
         # A known local argument says nothing about which implementation of
         # SUM/SIZE/etc. was invoked.
         while scope is not None:
-            if any(module not in self.modules for module in scope.wildcards):
+            if any(
+                not item.only
+                and self.resolver.may_bring_any_name(item.module, item.nature)
+                for item in scope.uses
+            ):
                 return True
             scope = scope.parent
         return False

@@ -309,7 +309,7 @@ end module
     )
     se = SourceEffects([p])
     mod = se.modules["m2"]
-    assert "m1" not in mod.wildcards
+    assert se.variables.resolve(mod, "g") is None
     assert "ieee_exceptions" not in mod.intrinsic_wildcards
 
 

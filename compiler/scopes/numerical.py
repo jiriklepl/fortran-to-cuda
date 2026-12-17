@@ -121,9 +121,18 @@ def resolve_resource_binding(
     # The modules that the scopes use whole, and those that these use whole in
     # turn.
     modules = compute_closure(
-        [module for scope in scopes for module in scope.wildcards],
+        [
+            item.module
+            for scope in scopes
+            for item in scope.uses
+            if not item.only
+        ],
         lambda module: (
-            analysis.modules[module].wildcards
+            [
+                item.module
+                for item in analysis.modules[module].uses
+                if not item.only
+            ]
             if module in analysis.modules
             else ()
         ),
@@ -138,7 +147,7 @@ def resolve_resource_binding(
         ),
     ):
         candidates.update(scope.bindings)
-        candidates.update(scope.imports)
+        candidates.update(local for item in scope.uses for local in item.names)
 
     for name in sorted(candidates):
         binding = analysis._find_binding(routine.scope, name)

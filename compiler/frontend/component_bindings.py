@@ -169,8 +169,6 @@ def register_types(scope: Scope, spec: Base | None) -> None:
         attributes, name, parameters = header.items
         name = str(name).lower()
         flags = tuple(str(item).lower() for item in list_children(attributes))
-        if "public" in flags or "private" in flags:
-            scope.access.setdefault(name, "public" in flags)
 
         reason = (
             "parameterized derived types require a complete field-layout proof"
