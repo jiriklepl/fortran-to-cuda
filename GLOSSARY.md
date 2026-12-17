@@ -53,7 +53,7 @@ _Avoid_: heading, declaration (in Fortran, it gives a variable its type)
 **Dummy argument**:
 A name in the **Header** of a **Routine** that stands for what the caller passes, such as `arr` in
 `subroutine scale(arr, val, n)`.
-_Avoid_: parameter (in Fortran, a **Constant**), formal argument
+_Avoid_: parameter (in Fortran, a **Named constant**), formal argument
 
 **Actual argument**:
 What a call passes for a **Dummy argument**, such as `a` in `call scale(a, half, n)`.
@@ -87,10 +87,10 @@ A type as the Fortran source writes it, such as `integer`, `real(kind=8)` or `do
 can mean one type: `real(8)`, `real*8` and `double precision` all mean a REAL of kind 8.
 _Avoid_: spelling
 
-**Constant**:
+**Named constant**:
 A name for a value that never changes, declared with the Fortran `parameter` attribute, such as `label` in
 `character(*), parameter :: label = 'x'`. Assigning to it is an error.
-_Avoid_: parameter, named constant
+_Avoid_: parameter, constant (a literal such as `'x'` is one too)
 
 **Scalar**:
 A single value, not an array: a variable such as `integer :: x`, one element of an array, or a computed value such as `x + 1`.
@@ -109,8 +109,8 @@ copies into a new one. The compiler keeps it as one scalar variable per element,
 _Avoid_: local array, fixed array
 
 **Constant array**:
-A **Constant** that is a one-dimensional array of constant bounds, declared in an **Entry** or a **Helper**, such as
-`real(8), parameter :: c(2) = (/ 0.5d0, 2.0d0 /)`. Its elements never change.
+A **Named constant** that is a one-dimensional array of constant bounds, declared in an **Entry** or a **Helper**,
+such as `real(8), parameter :: c(2) = (/ 0.5d0, 2.0d0 /)`. Its elements never change.
 _Avoid_: PARAMETER array, PARAMETER vector, parameter
 
 **Fixed vector**:

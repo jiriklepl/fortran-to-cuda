@@ -41,7 +41,7 @@ class FunctionSuffix(NamedTuple):
 BIND_ALONE = (
     FunctionSuffix("bind(c)", "f"),
     FunctionSuffix("bind(c, name='x')", "f"),
-    # Sources going past parsing declare `label` as a **Constant**.
+    # Sources going past parsing declare `label` as a **Named constant**.
     FunctionSuffix("bind(c, name=label)", "f"),
 )
 
