@@ -736,6 +736,45 @@ def test_square_through_real_scalar_keeps_rounding(
         plan_at(function, level)
 
 
+def lower_read_through_k(tmp_path, declarations, conversions):
+    """
+    Lower a nest whose iterations each set `a(i)` from `a(k)`, where the
+    statements `conversions` give `k` a value of the argument `n`.
+    """
+    return lower_step(
+        tmp_path,
+        f"integer, intent(in) :: n, m\ninteger :: i, k\n{declarations}",
+        f"do i = 1, m\n{conversions}\na(i) = a(k) + 1\nend do",
+        "a, n, m",
+    )
+
+
+@pytest.mark.parametrize(
+    ("declarations", "by_assignment", "by_intrinsics"),
+    [
+        ("real(4) :: r", "r = n\nk = r", "r = real(n, 4)\nk = int(r)"),
+        (
+            "real(4) :: r\nreal(8) :: d",
+            "d = n\nr = d\nk = r",
+            "d = real(n, 8)\nr = real(d, 4)\nk = int(r)",
+        ),
+    ],
+    ids=["REAL(4)", "REAL(8) then REAL(4)"],
+)
+def test_condition_reads_value_as_assignments_convert_it(
+    tmp_path, declarations, by_assignment, by_intrinsics
+):
+    # `k` is `n` rounded to REAL(4), which a condition on `n` itself misses.
+    (assigned,) = build_execution_plan(
+        lower_read_through_k(tmp_path, declarations, by_assignment)
+    ).regions
+    (converted,) = build_execution_plan(
+        lower_read_through_k(tmp_path, declarations, by_intrinsics)
+    ).regions
+    assert converted.assumptions
+    assert assigned.assumptions == converted.assumptions
+
+
 def test_readonly_indirect_gather_can_be_parallel(tmp_path):
     plan = plan_entry(
         tmp_path,
