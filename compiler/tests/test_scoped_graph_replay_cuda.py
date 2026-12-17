@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -288,6 +289,15 @@ int main(int argc,char **argv) {
 """
 
 
+def _read_evidence(stderr: str) -> list[dict[str, Any]]:
+    """Read the evidence records that a run traced to its error output."""
+    return [
+        json.loads(line.removeprefix("FORT_SCOPED evidence "))
+        for line in stderr.splitlines()
+        if line.startswith("FORT_SCOPED evidence ")
+    ]
+
+
 @pytest.fixture(scope="module")
 def cuda_graph_executable(tmp_path_factory):
     prepared = os.environ.get("FORT_TEST_GRAPH_PREBUILT")
@@ -370,11 +380,7 @@ def test_real_cuda_graph_execution(cuda_graph_executable, mode):
         pytest.skip("CUDA device unavailable")
 
     assert result.returncode == 0, result.stdout + result.stderr
-    records = [
-        json.loads(line.removeprefix("FORT_SCOPED evidence "))
-        for line in result.stderr.splitlines()
-        if line.startswith("FORT_SCOPED evidence ")
-    ]
+    records = _read_evidence(result.stderr)
     graphs = [
         record for record in records if record["event"] == "graph_statistics"
     ]
@@ -427,11 +433,7 @@ def test_context_keeps_graphs_of_sequences_reached_last(
         pytest.skip("CUDA device unavailable")
 
     assert result.returncode == 0, result.stdout + result.stderr
-    records = [
-        json.loads(line.removeprefix("FORT_SCOPED evidence "))
-        for line in result.stderr.splitlines()
-        if line.startswith("FORT_SCOPED evidence ")
-    ]
+    records = _read_evidence(result.stderr)
     (graphs,) = [
         record for record in records if record["event"] == "graph_statistics"
     ]
