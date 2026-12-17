@@ -173,10 +173,10 @@ def list_indirect_writes(
     Nor does it get any where:
 
     - the nests, or what they call, may write what the check of a tuple that
-      they write it through reads: an index array, or an array or a field that
-      the condition or a DO statement of the check reads. The check runs before
-      the nests, so it would certify the index values from before them (see
-      ``_may_change``);
+      they write or read it through reads: an index array, or an array or a
+      field that the condition or a DO statement of the check reads. The check
+      runs before the nests, so it would certify the index values from before
+      them (see ``_may_change``);
     - a nest reads it through index values without writing it;
     - the nest's OpenMP directive promised its iterations independent: the
       promise decides, whether or not the proof takes it;
@@ -213,9 +213,9 @@ def list_indirect_writes(
     # The arrays whose bounds the checks ask for, by the array checked.
     inquired: dict[str, set[str]] = {}
 
-    # The arrays and fields that the check of the tuples that the nests write an
-    # array through reads, by the array.
-    read_by_writes: dict[str, set[str]] = {}
+    # The arrays and fields that the check of the tuples of an array reads, by
+    # the array.
+    read_by_checks: dict[str, set[str]] = {}
 
     # The arrays and fields that the entry binds.
     bound = {record["resource"] for record in region["resources"]}
@@ -434,10 +434,9 @@ def list_indirect_writes(
                 beside = _collect_index_resources(
                     analysis, routine, (*enclosing, *conditions)
                 )
-                if not read_only:
-                    read_by_writes.setdefault(root, set()).update(
-                        {*indexed, *beside}
-                    )
+                read_by_checks.setdefault(root, set()).update(
+                    {*indexed, *beside}
+                )
 
                 loops_text = [
                     write_text_of(statement) for statement in enclosing
@@ -483,7 +482,7 @@ def list_indirect_writes(
             for root in roots
         }
 
-    refused |= _find_changed_checks(read_by_writes, region)
+    refused |= _find_changed_checks(read_by_checks, region)
 
     # Where the check of an array fails the rules, the array loses its
     # requirements, and so do the arrays that its nest also reads. That takes
