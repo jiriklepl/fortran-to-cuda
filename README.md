@@ -13,7 +13,7 @@ python -m pip install --upgrade "pip>=25.1"
 python -m pip install --group dev
 ```
 Two git hooks check the code.
-The pre-commit hook runs `ruff`, the formatter and linter, and a check of `GLOSSARY.md`.
+The pre-commit hook runs `ruff` (the formatter and linter) and a check of `GLOSSARY.md`.
 The pre-push hook runs the tests.
 Activate both
 ```bash
