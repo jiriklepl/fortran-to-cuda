@@ -312,3 +312,70 @@ def test_site_with_no_more_shapes_than_limit_reuses_its_slots(
     churning = outcome(executable, FORT_RESIDENT_WORK_SHAPES="7")
     assert churning.returncode == 0, churning.stderr
     assert churning.stdout.split() == [str(3 * 8)]
+
+
+# A recursive routine five calls deep borrows at one site at each depth, the
+# last two of the same shape, and the deepest call then borrows and returns
+# four shapes more, one after another. Each call checks that its storage kept
+# its values and its registration. The program prints whether all did, and the
+# bytes lent storage keeps after the calls and after one more shape.
+RECURSIVE = """\
+module recursion
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  type(resident_domain) :: owner
+  logical :: intact = .true.
+contains
+  recursive subroutine descend(depth)
+    integer, intent(in) :: depth
+    real(c_float), pointer, contiguous :: values(:,:,:), other(:,:,:)
+    integer(c_int64_t) :: handle
+    integer :: k
+    call owner%work(81_c_int64_t, [1, 1, 1], [min(depth, 4), 8, 8], values)
+    values = depth
+    handle = owner%bind_real32(values, lbound(values), .true., persistent=.true.)
+    if (depth < 5) then
+      call descend(depth + 1)
+    else
+      do k = 1, 4
+        call owner%work(81_c_int64_t, [1, 1, 1], [10 + k, 8, 8], other)
+        other = -1
+        call owner%work_done(other)
+      enddo
+    endif
+    if (.not. owner%kept([handle]) .or. any(values /= depth)) intact = .false.
+    call owner%work_done(values)
+  end subroutine
+end module
+
+program recursive
+  use recursion
+  implicit none
+  real(c_float), pointer, contiguous :: values(:,:,:)
+  call owner%begin_epoch(0_c_int, 268435456_c_size_t)
+  call descend(1)
+  print '(l1)', intact
+  print '(i0)', owner%lent_bytes()
+  call owner%work(81_c_int64_t, [1, 1, 1], [20, 8, 8], values)
+  call owner%work_done(values)
+  print '(i0)', owner%lent_bytes()
+  call owner%close()
+end program
+"""
+
+# The bytes of a slot of the recursive site whose first extent is n.
+PLANE = 8 * 8 * 4
+
+
+def test_simultaneous_loans_beyond_limit_are_served_and_kept_while_borrowed(
+    reference_domain, tmp_path
+):
+    intact, after, _ = run(
+        reference_domain, tmp_path, RECURSIVE, FORT_RESIDENT_WORK_SHAPES="2"
+    )
+    assert intact == "T"
+
+    # The five slots of the calls, and the last two of the deepest call's own.
+    assert int(after) == (1 + 2 + 3 + 4 + 4 + 13 + 14) * PLANE
