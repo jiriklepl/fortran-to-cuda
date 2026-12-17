@@ -209,10 +209,10 @@ def test_site_keeps_eight_idle_slots_of_lent_storage(
     assert int(two[0]) == 2 * first + 2 * second + third
 
 
-# The example of #50: one site, 64 loans of a 64 x 64 x 64 REAL32 array, each
-# returned before the next, the first bounds shifted by one each time. It
-# prints the bytes lent storage keeps after the epoch, then for each loan what
-# the runtime says of its handle and whether the domain keeps it.
+# The example of #50: one site borrows a 64 x 64 x 64 REAL32 slot 64 times,
+# each returned before the next, the first bounds shifted by one each time.
+# It prints the bytes lent storage keeps after the epoch, then for each slot
+# what the runtime says of its handle and whether the domain keeps it.
 SHIFTING = """\
 program shifting
   use iso_c_binding
@@ -280,7 +280,7 @@ def test_invalid_count_of_idle_shapes_stops_with_message(
 
 
 # A site called with eight shapes in turn, four rounds: it prints how many
-# loans after the first round got another slot than the first round's.
+# calls after the first round got another slot than the first round's.
 CYCLING = """\
 program cycling
   use iso_c_binding
@@ -316,7 +316,7 @@ def test_site_with_no_more_shapes_than_limit_reuses_its_slots(
     assert reused.returncode == 0, reused.stderr
     assert reused.stdout.split() == ["0"]
 
-    # With one shape more than it keeps, each loan of the later rounds finds
+    # With one shape more than it keeps, each call of the later rounds finds
     # its shape retired, and gets a new slot.
     churning = run_executable(executable, FORT_RESIDENT_WORK_SHAPES="7")
     assert churning.returncode == 0, churning.stderr
@@ -325,9 +325,10 @@ def test_site_with_no_more_shapes_than_limit_reuses_its_slots(
 
 # A recursive routine five calls deep borrows at one site at each depth, the
 # last two of the same shape, and the deepest call then borrows and returns
-# four shapes more, one after another. Each call checks that its storage kept
-# its values and its registration. The program prints whether all did, and the
-# bytes lent storage keeps after the calls and after one more shape.
+# four shapes more, one after another.
+# Each call checks that its storage kept its values and its registration.
+# The program prints whether all did, and the bytes lent storage keeps after
+# the calls and after one more shape.
 RECURSIVE = """\
 module recursion
   use iso_c_binding
@@ -402,10 +403,11 @@ def test_new_shape_after_recursion_retires_slot_idle_longest(
     assert int(next_shape) == (1 + 20) * PLANE
 
 
-# The example of #50 with a device copy of each loan, written whole on the
-# device. The program prints the bytes of device copies the context counts
-# after the epoch, the bytes the reference backend holds then, and the bytes it
-# holds after close.
+# The example of #50 with a device copy of each slot, written whole on the
+# device.
+# The program prints the bytes of device copies the context counts after the
+# epoch, the bytes the reference backend holds then, and the bytes it holds
+# after close.
 DEVICE_COPIES = """\
 program device_copies
   use iso_c_binding
@@ -509,7 +511,7 @@ end program
 def test_array_without_element_holds_nothing(reference_domain, tmp_path):
     # A tolerant binding keeps none of it, host statements that ask for it get
     # no handle, and its release retires nothing.
-    # Storage without an element is no loan, and its return frees it.
+    # Storage without an element takes no slot, and its return frees it.
     assert run(reference_domain, tmp_path, EMPTY) == ["T", "0", "T", "0"]
 
 
