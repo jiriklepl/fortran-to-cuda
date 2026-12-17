@@ -1,0 +1,232 @@
+"""
+A host statement that may change data that entries keep on the device
+announces it in its **Host access**: the device's copy, and the kept answer of
+an **Index check**, see the change.
+"""
+
+import pytest
+
+from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.resident_application_support import require_fortran
+
+# ``read_f`` is an entry that reads the element field ``points%left``.
+# ``add_a`` writes through the index values ``xis``: its call checks that they
+# differ, and keeps the answer.
+WALLS = """module walls
+implicit none
+type point
+  integer :: xi, left
+end type
+type box
+  integer :: held = 0
+end type
+type(point), allocatable :: points(:)
+integer, allocatable :: xis(:)
+real(8), allocatable :: va(:), w(:)
+interface assignment(=)
+  module procedure take
+end interface
+contains
+subroutine read_f()
+  integer :: i
+  do i = 1, size(points)
+    w(i) = dble(points(i)%left)
+  end do
+end subroutine
+subroutine add_a()
+  integer :: i
+  do i = 1, size(xis)
+    va(xis(i)) = va(xis(i)) + 1.0d0
+  end do
+end subroutine
+subroutine set_field()
+  points(5)%left = 8
+end subroutine
+integer function bump_field()
+  points(5)%left = 8
+  bump_field = 1
+end function
+subroutine set_dummy(a)
+  integer, intent(inout) :: a(:)
+  a(5) = 8
+end subroutine
+subroutine set_xis()
+  xis(5) = xis(4)
+end subroutine
+subroutine take(to, from)
+  type(box), intent(out) :: to
+  integer, intent(in) :: from
+  to%held = from
+  xis(5) = xis(4)
+end subroutine
+end module
+"""
+
+# A host statement between two calls of an entry.
+# Natively ``w(5)`` is 8.0 after a statement that sets ``points(5)%left``.
+# After one that sets ``xis(5)`` to ``xis(4)``, points 4 and 5 both add to
+# ``va(8)``: ``va(8), va(10)`` are 3.0 and 1.0.
+HOST_WRITES = """program host_writes
+use walls
+implicit none
+integer :: k, n
+{declarations}
+n = 1000
+allocate(points(n), xis(n), va(2 * n + 8), w(n))
+xis = [(2 * k, k = 1, n)]
+points = [(point(2 * k, 2 * k + 1), k = 1, n)]
+va = 0
+w = 0
+!$fort enter
+call {entry}()
+{statement}
+call {entry}()
+!$fort leave
+print '(a, 2f8.1)', 'w(4), w(5): ', w(4), w(5)
+print '(a, 2f8.1)', 'va(8), va(10): ', va(8), va(10)
+!$fort close
+end program
+"""
+
+ENTRIES = ("walls::read_f", "walls::add_a")
+
+# Host statements that set the field ``points(5)%left`` in a routine they call.
+REACHING = {
+    "call": "call set_field()",
+    "function reference": "k = bump_field()",
+}
+
+# A function of another module reads an element field that an entry changes,
+# under a USE of its own, in a host loop of a selected routine: the PRINT keeps
+# the loop on the host.
+GASES = """module gases
+implicit none
+type gas
+  integer :: id
+  real(8) :: eps
+end type
+type(gas), allocatable :: species(:)
+end module
+
+module mix
+implicit none
+contains
+function theta(s) result(r)
+  use gases
+  real(8), intent(in) :: s
+  real(8) :: r
+  integer :: n
+  r = 0
+  do n = 1, size(species)
+    r = r + species(n)%eps * s
+  end do
+end function
+end module
+
+module forces
+implicit none
+real(8), allocatable :: w(:), scalar(:)
+contains
+subroutine bump()
+  use gases
+  integer :: n
+  do n = 1, size(species)
+    species(n)%eps = species(n)%eps + 1
+  end do
+end subroutine
+subroutine buoyancy()
+  use mix, only: theta
+  integer :: i
+  do i = 1, size(w)
+    w(i) = w(i) + theta(scalar(i))
+    if (w(i) < 0) print *, 'negative'
+  end do
+end subroutine
+end module
+"""
+
+# Natively each ``w(i)`` is 2 + 3 + 4.
+BUOYANT = """program buoyant
+use gases
+use forces
+implicit none
+integer :: n
+allocate(species(3), w(4), scalar(4))
+do n = 1, 3
+  species(n)%id = n
+  species(n)%eps = n
+end do
+w = 0
+scalar = 1
+!$fort enter
+call bump()
+call buoyancy()
+!$fort leave
+print '(4f6.2)', w
+!$fort close
+end program
+"""
+
+BUOYANT_ENTRIES = ("forces::bump", "forces::buoyancy")
+
+
+def write_host_writes(statement, entry="read_f", declarations=""):
+    """Write the program with ``statement`` between two calls of ``entry``."""
+    return HOST_WRITES.format(
+        declarations=declarations, entry=entry, statement=statement
+    )
+
+
+def prepare_program(tmp_path, module_text, program_text, routines):
+    """
+    Prepare a module and a program with ``routines`` selected.
+
+    Returns the program as the preparation writes it.
+    """
+    module, program = tmp_path / "module.f90", tmp_path / "program.f90"
+    module.write_text(module_text)
+    program.write_text(program_text)
+    prepare(
+        ResidentProject((module, program), Selection(routines)),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    return (tmp_path / "prepared/sources/program.f90").read_text()
+
+
+def find_access(text, statement, entry="read_f"):
+    """
+    Find what the preparation writes between the first call of ``entry`` and
+    ``statement``.
+    """
+    start = text.index(f"\ncall {entry}()\n")
+    return text[start : text.index(f"\n{statement}\n", start)]
+
+
+@pytest.mark.parametrize("statement", REACHING.values(), ids=list(REACHING))
+def test_statement_reaching_routine_that_sets_field_takes_its_elements(
+    tmp_path, statement
+):
+    text = prepare_program(
+        tmp_path, WALLS, write_host_writes(statement), ENTRIES
+    )
+
+    # The domain forgets its copy of the field.
+    assert "call resident%host_objects(.true., c_loc(points)" in find_access(
+        text, statement
+    )
+
+
+def test_host_loop_reaching_function_that_reads_field_observes_it(tmp_path):
+    prepare_program(tmp_path, GASES, BUOYANT, BUOYANT_ENTRIES)
+    text = (tmp_path / "prepared/sources/module.f90").read_text()
+    buoyancy = text[text.index("subroutine buoyancy") :]
+
+    # The field comes back before the loop, under the name the USE of the block
+    # gives its array.
+    before = buoyancy[: buoyancy.index("do i = 1, size(w)")]
+    assert "use gases, only: fort_gases_species => species\n" in before
+    assert (
+        "call resident%observe_field(c_loc(fort_gases_species(lbound(fort_gases_species, 1))%eps)"
+        in before
+    )

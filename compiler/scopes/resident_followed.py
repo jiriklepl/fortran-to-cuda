@@ -773,18 +773,15 @@ def build_host_procedure_records(
             if own:
                 continue
 
-            # A variable of a module, or an array component of one object of a
-            # module, is everyone's; any other is the host procedure's.
-            variable = (
-                root.split("%", 1)[0]
-                if "element_field" not in binding.attributes
-                else root
-            )
+            # A variable of a module is everyone's, and so is an array
+            # component of one object of a module, or an element field of an
+            # array of a module.
+            # Any other is the host procedure's.
+            variable = root.split("%", 1)[0]
             host = (
                 None
                 if variable.count("::") == 1
                 and variable.split("::", 1)[0] in analysis.modules
-                and "%" not in variable
                 else name.rsplit("::", 1)[0]
             )
             outside[root] = {
