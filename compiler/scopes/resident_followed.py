@@ -756,7 +756,7 @@ def build_host_procedure_records(
                 facts, routine, tuple(list_children(routine.execution))
             )
         except CompilationError:
-            uses = ArrayUses({}, {OPAQUE}, set(), set(), set(), set())
+            uses = ArrayUses({}, {OPAQUE}, set(), set(), set(), set(), {})
         calls = uses.calls
 
         outside: dict[str, OutsideArray] = {}

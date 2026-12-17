@@ -103,6 +103,22 @@ FIELD_WRITES = {
     "assignment": "points%left = merge(8, points%left, points%left == 11)",
 }
 
+# Host statements that set ``points(5)%left`` through an associate name.
+ASSOCIATED_FIELDS = {
+    "element": "associate (p => points(5))\np%left = 8\nend associate",
+    "field": "associate (q => points%left)\nq(5) = 8\nend associate",
+    "element of an associate name": (
+        "associate (p => points)\nassociate (r => p(5))\nr%left = 8\n"
+        "end associate\nend associate"
+    ),
+}
+
+# Host statements that set ``xis(5)`` to ``xis(4)`` through an associate name.
+ASSOCIATED_INDICES = {
+    "array": "associate (q => xis)\nq(5) = q(4)\nend associate",
+    "section": "associate (q => xis(2:6))\nq(4) = q(3)\nend associate",
+}
+
 # A function of another module reads an element field that an entry changes,
 # under a USE of its own, in a host loop of a selected routine: the PRINT keeps
 # the loop on the host.
@@ -234,6 +250,73 @@ def test_statement_setting_whole_field_takes_its_elements(tmp_path, statement):
     assert "call resident%host_objects(.true., c_loc(points)" in find_access(
         text, statement
     )
+
+
+@pytest.mark.parametrize(
+    "statement", ASSOCIATED_FIELDS.values(), ids=list(ASSOCIATED_FIELDS)
+)
+def test_statement_setting_field_through_associate_name_takes_its_elements(
+    tmp_path, statement
+):
+    text = prepare_program(
+        tmp_path, WALLS, write_host_writes(statement), ENTRIES
+    )
+
+    # The access stands in the construct, and names the array as the selector
+    # does.
+    assignment = statement.splitlines()[-2]
+    inside = find_access(text, assignment).rsplit("\nassociate ", 1)[1]
+    assert "fort_host1 = allocated(points)" in inside
+    assert "call resident%host_objects(.true., c_loc(points)" in inside
+
+
+def test_statement_through_associate_name_of_array_asks_for_array(tmp_path):
+    statement = ASSOCIATED_INDICES["array"]
+    text = prepare_program(
+        tmp_path, WALLS, write_host_writes(statement, "add_a"), ENTRIES
+    )
+    inside = find_access(text, "q(5) = q(4)", "add_a").rsplit(
+        "\nassociate ", 1
+    )[1]
+
+    # An associate name is not allocatable: the array it stands for is asked
+    # whether it is there.
+    assert "fort_host1 = allocated(xis)" in inside
+    assert (
+        "if (fort_host1) call resident%host_takes([ &\n          resident%held(q)])"
+        in inside
+    )
+
+
+def test_statement_through_associate_name_of_section_takes_array(tmp_path):
+    statement = ASSOCIATED_INDICES["section"]
+    text = prepare_program(
+        tmp_path, WALLS, write_host_writes(statement, "add_a"), ENTRIES
+    )
+    inside = find_access(text, "q(4) = q(3)", "add_a").rsplit(
+        "\nassociate ", 1
+    )[1]
+    assert "fort_host1 = allocated(xis)" in inside
+    assert (
+        "if (fort_host1) call resident%host_takes([ &\n          resident%held(xis)])"
+        in inside
+    )
+
+
+def test_statement_through_associate_name_of_hidden_array_publishes(tmp_path):
+    # Inside the construct ``xis`` names another array: the access cannot name
+    # the array that ``q`` is a section of.
+    statement = (
+        "associate (q => xis(2:6), xis => va)\nq(4) = q(3)\nend associate"
+    )
+    text = prepare_program(
+        tmp_path, WALLS, write_host_writes(statement, "add_a"), ENTRIES
+    )
+    inside = find_access(text, "q(4) = q(3)", "add_a").rsplit(
+        "\nassociate ", 1
+    )[1]
+    assert "call resident%publish()" in inside
+    assert "xis" not in inside.split("\n", 1)[1]
 
 
 def test_host_loop_reaching_function_that_reads_field_observes_it(tmp_path):

@@ -5,7 +5,10 @@ two calls of an entry: the values are the native program's.
 
 import pytest
 
+from compiler.tests.test_resident_components import ASSOCIATING
 from compiler.tests.test_resident_host_writes import (
+    ASSOCIATED_FIELDS,
+    ASSOCIATED_INDICES,
     BUOYANT,
     BUOYANT_ENTRIES,
     ENTRIES,
@@ -40,6 +43,63 @@ def test_whole_field_set_by_host_statement_reaches_entry(tmp_path, statement):
         tmp_path, WALLS, write_host_writes(statement), *ENTRIES
     )
     assert "w(4), w(5):      9.0     8.0" in native.output
+    assert device.output == native.output
+
+
+@pytest.mark.parametrize(
+    "statement", ASSOCIATED_FIELDS.values(), ids=list(ASSOCIATED_FIELDS)
+)
+def test_field_set_through_associate_name_reaches_entry(tmp_path, statement):
+    device, native = build_and_run(
+        tmp_path, WALLS, write_host_writes(statement), *ENTRIES
+    )
+    assert "w(4), w(5):      9.0     8.0" in native.output
+    assert device.output == native.output
+
+
+@pytest.mark.parametrize(
+    "statement", ASSOCIATED_INDICES.values(), ids=list(ASSOCIATED_INDICES)
+)
+def test_index_array_set_through_associate_name_reaches_check(
+    tmp_path, statement
+):
+    device, native = build_and_run(
+        tmp_path, WALLS, write_host_writes(statement, "add_a"), *ENTRIES
+    )
+    assert "va(8), va(10):      3.0     1.0" in native.output
+    assert device.output == native.output
+
+    # As for the call that sets the array: the second check finds that points
+    # 4 and 5 add to one cell.
+    assert len(list_launches(device.trace)) == 1, "\n".join(device.trace[-40:])
+
+
+# Allocatable arrays, which an associate name of each stands for.
+ALLOCATED_ASSOCIATING = """program associating
+use m
+implicit none
+integer :: i
+allocate(a(10), b(10))
+a = [(real(i), i = 1, 10)]
+b = [(real(10 * i), i = 1, 10)]
+!$fort enter
+call s(10)
+call s(10)
+!$fort leave
+print '(10f8.1)', a
+print '(10f8.1)', b
+!$fort close
+end program
+"""
+
+
+def test_associate_names_of_allocatable_arrays_keep_native_values(tmp_path):
+    module = ASSOCIATING.replace(
+        "real :: a(10), b(10)", "real, allocatable :: a(:), b(:)"
+    )
+    device, native = build_and_run(
+        tmp_path, module, ALLOCATED_ASSOCIATING, "m::s"
+    )
     assert device.output == native.output
 
 
