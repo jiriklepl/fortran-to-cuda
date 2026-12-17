@@ -108,31 +108,38 @@ def find_first_dummy(analysis: SourceEffects, name: str) -> Binding | None:
     )
 
 
+def _read_type_spec(binding: Binding) -> str:
+    """Read the **Type spec** of a variable as one spelling: ``type(box)``."""
+    return binding.dtype.replace(" ", "").lower()
+
+
 def _takes_type(facts: ExportFacts, dummy: Binding, variable: Binding) -> bool:
     """
-    Tell whether a dummy argument takes a variable of the variable's type, of
-    any rank.
+    Tell whether a dummy argument takes ``variable``, of any rank.
 
     A ``class(box)`` dummy takes a ``box`` and every type that extends it, and
     a ``class(*)`` dummy takes any.
     """
-    taking, given = (
-        binding.dtype.replace(" ", "").lower() for binding in (dummy, variable)
+    dummy_spec, variable_spec = (
+        _read_type_spec(dummy),
+        _read_type_spec(variable),
     )
-    taken, found = DERIVED_TYPE.fullmatch(taking), DERIVED_TYPE.fullmatch(given)
-    if taking == "class(*)":
+    if dummy_spec == "class(*)":
         return True
-    if taken is None or found is None:
-        return taking == given and (
+
+    dummy_type = DERIVED_TYPE.fullmatch(dummy_spec)
+    variable_type = DERIVED_TYPE.fullmatch(variable_spec)
+    if dummy_type is None or variable_type is None:
+        return dummy_spec == variable_spec and (
             None in (dummy.kind, variable.kind) or dummy.kind == variable.kind
         )
 
-    if taking.startswith("type("):
-        return taken[1] == found[1]
+    if dummy_spec.startswith("type("):
+        return dummy_type[1] == variable_type[1]
 
     parents = facts.bound_procedures["parents"]
-    return taken[1] in compute_closure(
-        [found[1]], lambda owner: parents.get(owner, ())
+    return dummy_type[1] in compute_closure(
+        [variable_type[1]], lambda owner: parents.get(owner, ())
     )
 
 
@@ -153,7 +160,7 @@ def list_assigning_routines(
     analysis = facts.analysis
     candidates = list(analysis._list_candidates(routine.scope, "assignment(=)"))
     declared = (
-        DERIVED_TYPE.fullmatch(target.dtype.replace(" ", "").lower())
+        DERIVED_TYPE.fullmatch(_read_type_spec(target))
         if target is not None
         else None
     )
@@ -161,6 +168,7 @@ def list_assigning_routines(
         bound = find_bound_targets(facts, declared[1], "assignment(=)")
         if bound is None:
             return None
+
         candidates += sorted(name for name, _object_first in bound)
 
     return [
@@ -177,10 +185,10 @@ def may_be_ours(facts: ExportFacts, routine: Routine, name: str) -> bool:
     Tell whether a call that did not resolve may still reach a procedure of
     the sources.
 
-    A dummy procedure may be any of them, and so may a pointer at a routine.
-    Another name is one of them only if the sources define a procedure of that
-    name; else it is an intrinsic or a library's, which sees no array it is
-    not handed.
+    A routine given as a dummy argument may be any of them, and so may a
+    pointer at a routine. Another name is one of them only if the sources
+    define a routine of that name; else it is an intrinsic or a library's,
+    which sees no array it is not handed.
     """
     return (
         name in routine.scope.procedure_arguments

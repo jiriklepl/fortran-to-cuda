@@ -104,7 +104,7 @@ def _replace_leading_name(reference: Base, stand_in: Base) -> Base:
     )
 
 
-def _write_whole(selector: Base) -> Base:
+def _write_holder(selector: Base) -> Base:
     """
     Write the reference to what holds the part that a selector names.
 
@@ -170,7 +170,7 @@ def _follow_selectors(
             else (selector,)
         )
     )
-    stand_in = selector if whole else _write_whole(selector)
+    stand_in = selector if whole else _write_holder(selector)
 
     # The selector may begin with an associate name of a construct around this
     # one.
