@@ -151,7 +151,11 @@ def _follow_selectors(
         if kind_of(name) == "Name"
         else None
     )
-    if kind_of(selector) not in {"Name", "Part_Ref", "Data_Ref"}:
+    if selector is None or kind_of(selector) not in {
+        "Name",
+        "Part_Ref",
+        "Data_Ref",
+    }:
         # No associate name, or an expression, which stands for its value: no
         # variable.
         return None
