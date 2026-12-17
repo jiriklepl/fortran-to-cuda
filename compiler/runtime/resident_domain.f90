@@ -39,12 +39,12 @@ module fort_resident_domain
     logical :: persistent=.false.
   end type
 
-  ! Compiler-owned temporaries. The domain owns their backing allocation until
-  ! it retires the slot (see retire_idle_slots) or closes; a source invocation
-  ! borrows a slot, not its storage lifetime. Replica
-  ! validity and queued users remain exclusively in the scoped runtime. The
-  ! storage is allocated in words, which suit the elements of every type the
-  ! domain lends; the procedures of each type give a view of it.
+  ! A slot of lent storage: one allocation of one shape that a site keeps.
+  ! The domain owns the allocation until it retires the slot (see retire_idle_slots) or closes.
+  ! A call borrows the slot, not its storage lifetime.
+  ! Replica validity and queued users remain exclusively in the scoped runtime.
+  ! The storage is allocated in words, which suit the elements of every type the domain lends;
+  ! the routines of each type give a view of it.
   type :: work_slot
     integer(c_int64_t) :: site=0,handle=0
     integer(c_int) :: element_type=0
@@ -1073,18 +1073,16 @@ contains
     call indexed(self)
   end subroutine
 
-  ! A temporary array of a procedure, in place of its ALLOCATE: storage that
-  ! stays from one call to the next while values are kept on the device, so
-  ! that a call neither allocates on the device nor waits for the queue when
-  ! it is through, and an ordinary allocation otherwise. site names the place
-  ! in the source; each shape asked for there has storage of its own, of
-  ! which it keeps a few when calls stop asking for them (see
-  ! retire_idle_slots).
+  ! A temporary array of a routine, in place of its ALLOCATE: lent storage while values are kept on the device,
+  ! so that a call neither allocates on the device nor waits for the queue when it is through,
+  ! and an ordinary allocation otherwise.
+  ! The argument site tells the sites apart.
+  ! Each shape asked for at a site has a slot of its own, of which the site keeps a few idle (see retire_idle_slots).
   !
-  ! In place of the DEALLOCATE of such an array stands work_done: lent storage
-  ! goes back to the domain with its values dead, anything else is deallocated.
+  ! In place of the DEALLOCATE of such an array stands work_done: lent storage goes back to the domain with its
+  ! values dead, anything else is deallocated.
   !
-  ! There is one pair of procedures for each type the domain lends: REAL of both kinds, and INTEGER, such as
+  ! There is one pair of routines for each type the domain lends: REAL of both kinds, and INTEGER, such as
   ! the ones and zeros a LOGICAL work array is kept as.
   subroutine work_real32_3(self,site,lower,upper,values)
     class(resident_domain), intent(inout) :: self
@@ -1194,7 +1192,7 @@ contains
     do i=1,size(self%work_slots)
       if (self%work_slots(i)%site/=site.or.self%work_slots(i)%element_type/=element_type) cycle
       if (any(self%work_slots(i)%lower/=lower).or.any(self%work_slots(i)%upper/=upper)) cycle
-      ! Another call that is still under way, of a recursive procedure, has this one.
+      ! Another call that is still under way, of a recursive routine, has this one.
       if (self%work_slots(i)%borrowed) cycle
       ! An earlier invocation may still read this allocation on the device. Its
       ! values are dead; they stay until this invocation's writes replace them
@@ -1236,7 +1234,7 @@ contains
   ! A site keeps at most idle_shape_limit slots that no call has: the ones idle longest go.
   ! A site whose bounds change from call to call would otherwise keep a slot for each.
   ! One that comes back to a few shapes keeps them all, and waits for nothing.
-  ! Slots that calls still have stay, so the calls of a recursive procedure get as many as they ask for.
+  ! Slots that calls still have stay, so the calls of a recursive routine get as many as they ask for.
   ! The runtime waits for the queued users of a retired slot before its storage is freed.
   subroutine retire_idle_slots(self, site, element_type)
     class(resident_domain), intent(inout) :: self
