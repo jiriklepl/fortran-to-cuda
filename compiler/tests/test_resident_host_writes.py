@@ -12,9 +12,9 @@ import pytest
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_fortran
 
-# ``read_f`` is an entry that reads the element field ``points%left``.
-# ``add_a`` writes through the index values ``xis``: its call checks that they
-# differ, and keeps the answer.
+# ``read_f`` is an entry that reads the **Element field** ``points%left``.
+# ``add_a`` writes ``va`` through the **Index array** ``xis``: its call makes an
+# **Index check** and keeps the answer.
 WALLS = """module walls
 implicit none
 type point
@@ -65,9 +65,9 @@ end subroutine
 end module
 """
 
-# A host statement between two calls of an entry.
-# Natively ``w(5)`` is 8.0 after a statement that sets ``points(5)%left``.
-# After one that sets ``xis(5)`` to ``xis(4)``, points 4 and 5 both add to
+# Host statements between two calls of an entry.
+# Natively ``w(5)`` is 8.0 after statements that set ``points(5)%left`` to 8.
+# After ones that set ``xis(5)`` to ``xis(4)``, points 4 and 5 both add to
 # ``va(8)``: ``va(8), va(10)`` are 3.0 and 1.0.
 HOST_WRITES = """program host_writes
 use walls
@@ -93,59 +93,134 @@ end program
 
 ENTRIES = ("walls::read_f", "walls::add_a")
 
-# Host statements that set the field ``points(5)%left`` in a routine they call.
+
+class HostStatement(NamedTuple):
+    """
+    Host statements between two calls of an entry, the one of them that
+    changes bound data, and what the program needs for them.
+    """
+
+    # The statements, one to a line.
+    statements: str
+
+    # The statement that changes bound data.
+    change: str
+
+    entry: str = "read_f"
+    declarations: str = ""
+    module: str = WALLS
+
+
+def write_single(statement: str, entry: str = "read_f") -> HostStatement:
+    """Write a ``HostStatement`` of one statement."""
+    return HostStatement(statement, statement, entry)
+
+
+# Host statements that set ``points(5)%left`` in a routine they call.
 REACHING = {
-    "call": "call set_field()",
-    "function reference": "k = bump_field()",
+    "call": write_single("call set_field()"),
+    "function reference": write_single("k = bump_field()"),
 }
 
 # Host statements that set ``points(5)%left`` through the whole field.
 FIELD_WRITES = {
-    "actual argument": "call set_dummy(points%left)",
-    "where": "where (points%left == 11) points%left = 8",
-    "assignment": "points%left = merge(8, points%left, points%left == 11)",
+    "actual argument": write_single("call set_dummy(points%left)"),
+    "where": write_single("where (points%left == 11) points%left = 8"),
+    "assignment": write_single(
+        "points%left = merge(8, points%left, points%left == 11)"
+    ),
 }
 
 # Host statements that set ``points(5)%left`` through an associate name.
 ASSOCIATED_FIELDS = {
-    "element": "associate (p => points(5))\np%left = 8\nend associate",
-    "field": "associate (q => points%left)\nq(5) = 8\nend associate",
-    "section of a field": (
-        "associate (q => points(3:7)%left)\nq(3) = 8\nend associate"
+    "element": HostStatement(
+        dedent("""\
+            associate (p => points(5))
+            p%left = 8
+            end associate"""),
+        "p%left = 8",
     ),
-    "element of an associate name": (
-        "associate (p => points)\nassociate (r => p(5))\nr%left = 8\n"
-        "end associate\nend associate"
+    "field": HostStatement(
+        dedent("""\
+            associate (q => points%left)
+            q(5) = 8
+            end associate"""),
+        "q(5) = 8",
+    ),
+    "section of a field": HostStatement(
+        dedent("""\
+            associate (q => points(3:7)%left)
+            q(3) = 8
+            end associate"""),
+        "q(3) = 8",
+    ),
+    "element of an associate name": HostStatement(
+        dedent("""\
+            associate (p => points)
+            associate (r => p(5))
+            r%left = 8
+            end associate
+            end associate"""),
+        "r%left = 8",
     ),
 }
 
 # Host statements that set ``xis(5)`` to ``xis(4)`` through an associate name.
 ASSOCIATED_INDICES = {
-    "array": "associate (q => xis)\nq(5) = q(4)\nend associate",
-    "section": "associate (q => xis(2:6))\nq(4) = q(3)\nend associate",
+    "array": HostStatement(
+        dedent("""\
+            associate (q => xis)
+            q(5) = q(4)
+            end associate"""),
+        "q(5) = q(4)",
+        "add_a",
+    ),
+    "section": HostStatement(
+        dedent("""\
+            associate (q => xis(2:6))
+            q(4) = q(3)
+            end associate"""),
+        "q(4) = q(3)",
+        "add_a",
+    ),
 }
 
+# An associate name that a variable has too: in the construct ``xis`` names
+# ``va``.
+NAMESAKE = HostStatement(
+    dedent("""\
+        associate (xis => va)
+        xis(1) = 3
+        end associate"""),
+    "xis(1) = 3",
+    "add_a",
+)
 
-class HostStatement(NamedTuple):
-    """
-    A host statement, the entry it stands between two calls of, and the
-    declarations that the program needs for it.
-    """
-
-    statement: str
-    entry: str = "read_f"
-    declarations: str = ""
-
+# Inside the construct ``xis`` names ``va``, not the array that ``q`` is a
+# section of.
+HIDING = HostStatement(
+    dedent("""\
+        associate (q => xis(2:6), xis => va)
+        q(4) = q(3)
+        end associate"""),
+    "q(4) = q(3)",
+    "add_a",
+)
 
 # Host statements that run ``set_xis`` or ``take``, which set ``xis(5)`` to
-# ``xis(4)``, through a procedure pointer or a defined assignment.
+# ``xis(4)``, through a pointer at a routine or a defined assignment.
 UNNAMED_CALLS = {
-    "procedure pointer": HostStatement(
-        "pp => set_xis\ncall pp()",
+    "pointer at a routine": HostStatement(
+        dedent("""\
+            pp => set_xis
+            call pp()"""),
+        "call pp()",
         "add_a",
         "procedure(set_xis), pointer :: pp => null()",
     ),
-    "defined assignment": HostStatement("b = 3", "add_a", "type(box) :: b"),
+    "defined assignment": HostStatement(
+        "b = 3", "b = 3", "add_a", "type(box) :: b"
+    ),
 }
 
 # ``bigbox`` extends ``box``, which ``take`` takes as ``class(box)``.
@@ -182,9 +257,11 @@ ASSIGNING = (
 
 # Defined assignments that the routines of ``ASSIGNING`` run.
 ASSIGNMENTS = {
-    "bound to the type": HostStatement("tb = 3", "add_a", "type(tbox) :: tb"),
+    "bound to the type": HostStatement(
+        "tb = 3", "tb = 3", "add_a", "type(tbox) :: tb", ASSIGNING
+    ),
     "of an extending type": HostStatement(
-        "bb = 3", "add_a", "type(bigbox) :: bb"
+        "bb = 3", "bb = 3", "add_a", "type(bigbox) :: bb", ASSIGNING
     ),
 }
 
@@ -200,14 +277,45 @@ TARGETS = WALLS.replace(
 # 8, through a scalar pointer.
 SCALAR_POINTERS = {
     "element of an index array": HostStatement(
-        "ip => xis(5)\nip = xis(4)", "add_a", "integer, pointer :: ip"
+        dedent("""\
+            ip => xis(5)
+            ip = xis(4)"""),
+        "ip = xis(4)",
+        "add_a",
+        "integer, pointer :: ip",
+        TARGETS,
     ),
     "element of an array of points": HostStatement(
-        "pt => points(5)\npt%left = 8", "read_f", "type(point), pointer :: pt"
+        dedent("""\
+            pt => points(5)
+            pt%left = 8"""),
+        "pt%left = 8",
+        "read_f",
+        "type(point), pointer :: pt",
+        TARGETS,
     ),
     "value of a field": HostStatement(
-        "ip => points(5)%left\nip = 8", "read_f", "integer, pointer :: ip"
+        dedent("""\
+            ip => points(5)%left
+            ip = 8"""),
+        "ip = 8",
+        "read_f",
+        "integer, pointer :: ip",
+        TARGETS,
     ),
+}
+
+# Every host statement above, which sets ``points(5)%left`` or ``xis(5)``.
+CHANGES = {
+    f"{group}: {name}": host
+    for group, hosts in {
+        "reaching": REACHING,
+        "field": FIELD_WRITES,
+        "associate": {**ASSOCIATED_FIELDS, **ASSOCIATED_INDICES},
+        "unnamed": {**UNNAMED_CALLS, **ASSIGNMENTS},
+        "scalar pointer": SCALAR_POINTERS,
+    }.items()
+    for name, host in hosts.items()
 }
 
 # A function of another module reads an element field that an entry changes,
@@ -336,8 +444,9 @@ SHIFTING_ENTRIES = ("walls::shift", "walls::fill")
 
 
 # ``shift`` is an entry that writes the field ``left`` of the points it is
-# handed. ``fill`` stays on the host, for a read of ``v`` that the write of
-# another iteration may meet: it reads the field by the name of the array.
+# handed.
+# ``fill`` stays on the host, for a read of ``v`` that the write of another
+# iteration may meet: it reads the field by the name of the array.
 HANDED = """module walls
 implicit none
 type point
@@ -384,17 +493,16 @@ print '(a, i0)', 'sum: ', nint(sum(v), 8)
 end program
 """
 
+HANDED_ENTRIES = ("walls::shift", "walls::fill")
 
-def write_host_writes(statement, entry="read_f", declarations=""):
-    """Write the program with ``statement`` between two calls of ``entry``."""
+
+def write_host_writes(host: HostStatement) -> str:
+    """Write the program with the statements of ``host``."""
     return HOST_WRITES.format(
-        declarations=declarations, entry=entry, statement=statement
+        declarations=host.declarations,
+        entry=host.entry,
+        statement=host.statements,
     )
-
-
-def write_host_statement(host: HostStatement) -> str:
-    """Write the program around a ``HostStatement``."""
-    return write_host_writes(host.statement, host.entry, host.declarations)
 
 
 def prepare_program(tmp_path, module_text, program_text, routines):
@@ -414,175 +522,116 @@ def prepare_program(tmp_path, module_text, program_text, routines):
     return (tmp_path / "prepared/sources/program.f90").read_text()
 
 
-def find_access(text, statement, entry="read_f"):
+def prepare_host_writes(tmp_path, host: HostStatement) -> str:
     """
-    Find what the preparation writes between the first call of ``entry`` and
-    ``statement``.
+    Prepare the program of ``host``, and find what the preparation writes
+    right before the statement that changes bound data.
+
+    That is all between it and the line before it.
     """
-    start = text.index(f"\ncall {entry}()\n")
-    return text[start : text.index(f"\n{statement}\n", start)]
-
-
-@pytest.mark.parametrize("statement", REACHING.values(), ids=list(REACHING))
-def test_statement_reaching_routine_that_sets_field_takes_its_elements(
-    tmp_path, statement
-):
     text = prepare_program(
-        tmp_path, WALLS, write_host_writes(statement), ENTRIES
+        tmp_path, host.module, write_host_writes(host), ENTRIES
     )
+    lines = host.statements.splitlines()
+    place = lines.index(host.change)
+    before = lines[place - 1] if place else f"call {host.entry}()"
+    start = text.index(f"\n{before}\n", text.index(f"\ncall {host.entry}()\n"))
+    return text[start : text.index(f"\n{host.change}\n", start)]
+
+
+@pytest.mark.parametrize(
+    "host",
+    [*REACHING.values(), *FIELD_WRITES.values()],
+    ids=[*REACHING, *FIELD_WRITES],
+)
+def test_change_of_field_takes_its_elements(tmp_path, host):
+    access = prepare_host_writes(tmp_path, host)
 
     # The domain forgets its copy of the field.
-    assert "call resident%host_objects(.true., c_loc(points)" in find_access(
-        text, statement
-    )
+    assert "call resident%host_objects(.true., c_loc(points)" in access
 
 
 @pytest.mark.parametrize(
-    "statement", FIELD_WRITES.values(), ids=list(FIELD_WRITES)
+    "host", ASSOCIATED_FIELDS.values(), ids=list(ASSOCIATED_FIELDS)
 )
-def test_statement_setting_whole_field_takes_its_elements(tmp_path, statement):
-    text = prepare_program(
-        tmp_path, WALLS, write_host_writes(statement), ENTRIES
-    )
-    assert "call resident%host_objects(.true., c_loc(points)" in find_access(
-        text, statement
-    )
-
-
-@pytest.mark.parametrize(
-    "statement", ASSOCIATED_FIELDS.values(), ids=list(ASSOCIATED_FIELDS)
-)
-def test_statement_setting_field_through_associate_name_takes_its_elements(
-    tmp_path, statement
+def test_change_through_associate_name_of_field_takes_its_elements(
+    tmp_path, host
 ):
-    text = prepare_program(
-        tmp_path, WALLS, write_host_writes(statement), ENTRIES
-    )
+    access = prepare_host_writes(tmp_path, host)
 
     # The access stands in the construct, and names the array as the selector
     # does.
-    assignment = statement.splitlines()[-2]
-    inside = find_access(text, assignment).rsplit("\nassociate ", 1)[1]
-    assert "fort_host1 = allocated(points)" in inside
-    assert "call resident%host_objects(.true., c_loc(points)" in inside
+    assert "fort_host1 = allocated(points)" in access
+    assert "call resident%host_objects(.true., c_loc(points)" in access
 
 
-def test_statement_through_associate_name_of_array_asks_for_array(tmp_path):
-    statement = ASSOCIATED_INDICES["array"]
-    text = prepare_program(
-        tmp_path, WALLS, write_host_writes(statement, "add_a"), ENTRIES
-    )
-    inside = find_access(text, "q(5) = q(4)", "add_a").rsplit(
-        "\nassociate ", 1
-    )[1]
+def test_associate_name_of_array_asks_whether_array_exists(tmp_path):
+    access = prepare_host_writes(tmp_path, ASSOCIATED_INDICES["array"])
 
-    # An associate name is not allocatable: the array it stands for is asked
-    # whether it is there.
-    assert "fort_host1 = allocated(xis)" in inside
+    # An associate name is not allocatable: whether the array that it stands
+    # for is there is asked.
+    assert "fort_host1 = allocated(xis)" in access
     assert (
         "if (fort_host1) call resident%host_takes([ &\n          resident%held(q)])"
-        in inside
+        in access
     )
 
 
-def test_statement_through_associate_name_of_section_takes_array(tmp_path):
-    statement = ASSOCIATED_INDICES["section"]
-    text = prepare_program(
-        tmp_path, WALLS, write_host_writes(statement, "add_a"), ENTRIES
-    )
-    inside = find_access(text, "q(4) = q(3)", "add_a").rsplit(
-        "\nassociate ", 1
-    )[1]
-    assert "fort_host1 = allocated(xis)" in inside
+def test_associate_name_of_section_takes_array(tmp_path):
+    access = prepare_host_writes(tmp_path, ASSOCIATED_INDICES["section"])
+    assert "fort_host1 = allocated(xis)" in access
     assert (
         "if (fort_host1) call resident%host_takes([ &\n          resident%held(xis)])"
-        in inside
+        in access
     )
 
 
-def test_associate_name_of_variable_name_stands_for_its_selector(tmp_path):
-    # In the construct ``xis`` names ``va``.
-    statement = "associate (xis => va)\nxis(1) = 3\nend associate"
-    text = prepare_program(
-        tmp_path, WALLS, write_host_writes(statement, "add_a"), ENTRIES
-    )
-    inside = find_access(text, "xis(1) = 3", "add_a").rsplit("\nassociate ", 1)[
-        1
-    ]
-    assert "fort_host1 = allocated(va)" in inside
-    assert "allocated(xis)" not in inside
+def test_associate_name_stands_for_selector_over_namesake(tmp_path):
+    access = prepare_host_writes(tmp_path, NAMESAKE)
+    assert "fort_host1 = allocated(va)" in access
+    assert "allocated(xis)" not in access
 
 
-def test_statement_through_associate_name_of_hidden_array_publishes(tmp_path):
-    # Inside the construct ``xis`` names another array: the access cannot name
-    # the array that ``q`` is a section of.
-    statement = (
-        "associate (q => xis(2:6), xis => va)\nq(4) = q(3)\nend associate"
-    )
-    text = prepare_program(
-        tmp_path, WALLS, write_host_writes(statement, "add_a"), ENTRIES
-    )
-    inside = find_access(text, "q(4) = q(3)", "add_a").rsplit(
-        "\nassociate ", 1
-    )[1]
-    assert "call resident%publish()" in inside
-    assert "xis" not in inside.split("\n", 1)[1]
+def test_associate_name_of_hidden_array_publishes(tmp_path):
+    access = prepare_host_writes(tmp_path, HIDING)
+    assert "call resident%publish()" in access
+    assert "xis" not in access.split("\n", 2)[2]
 
 
-def test_call_through_procedure_pointer_publishes(tmp_path):
-    text = prepare_program(
-        tmp_path,
-        WALLS,
-        write_host_statement(UNNAMED_CALLS["procedure pointer"]),
-        ENTRIES,
+def test_call_through_pointer_at_routine_publishes(tmp_path):
+    access = prepare_host_writes(
+        tmp_path, UNNAMED_CALLS["pointer at a routine"]
     )
 
     # The routine cannot be told: every value comes back, and the domain lets
     # go of its copies.
-    assert "call resident%publish()" in find_access(text, "call pp()", "add_a")
-
-
-def test_defined_assignment_takes_what_its_routine_sets(tmp_path):
-    statement = UNNAMED_CALLS["defined assignment"].statement
-    text = prepare_program(
-        tmp_path,
-        WALLS,
-        write_host_statement(UNNAMED_CALLS["defined assignment"]),
-        ENTRIES,
-    )
-    assert (
-        "if (fort_host1) call resident%host_takes([ &\n          resident%held(xis)])"
-        in find_access(text, statement, "add_a")
-    )
+    assert "call resident%publish()" in access
 
 
 @pytest.mark.parametrize(
-    "assignment", ASSIGNMENTS.values(), ids=list(ASSIGNMENTS)
+    "host",
+    [UNNAMED_CALLS["defined assignment"], *ASSIGNMENTS.values()],
+    ids=["interface", *ASSIGNMENTS],
 )
-def test_defined_assignment_of_derived_type_takes_what_it_sets(
-    tmp_path, assignment
-):
-    text = prepare_program(
-        tmp_path, ASSIGNING, write_host_statement(assignment), ENTRIES
-    )
+def test_defined_assignment_takes_what_its_routine_sets(tmp_path, host):
     assert (
         "if (fort_host1) call resident%host_takes([ &\n          resident%held(xis)])"
-        in find_access(text, assignment.statement, "add_a")
+        in prepare_host_writes(tmp_path, host)
     )
+
+
+def test_assignment_of_other_type_runs_no_routine(tmp_path):
+    # ``take`` assigns an integer to a box, not to a cell of ``va``.
+    access = prepare_host_writes(tmp_path, write_single("va(1) = 3", "add_a"))
+    assert "xis" not in access.split("call add_a()", 1)[1]
 
 
 @pytest.mark.parametrize(
-    "pointed", SCALAR_POINTERS.values(), ids=list(SCALAR_POINTERS)
+    "host", SCALAR_POINTERS.values(), ids=list(SCALAR_POINTERS)
 )
-def test_write_through_scalar_pointer_takes_what_it_points_at(
-    tmp_path, pointed
-):
-    text = prepare_program(
-        tmp_path, TARGETS, write_host_statement(pointed), ENTRIES
-    )
-    association, write = pointed.statement.splitlines()
-    pointer = pointed.declarations.split("::")[1].strip()
-    access = find_access(text, write, pointed.entry).rsplit(association, 1)[1]
+def test_change_through_scalar_pointer_takes_what_it_points_at(tmp_path, host):
+    access = prepare_host_writes(tmp_path, host)
+    pointer = host.declarations.split("::")[1].strip()
 
     # Whether the domain keeps what the pointer points at is asked where the
     # statement writes through it.
@@ -593,19 +642,7 @@ def test_write_through_scalar_pointer_takes_what_it_points_at(
     ) in access
 
 
-def test_assignment_of_other_type_calls_no_routine(tmp_path):
-    # ``take`` assigns an integer to a box, not to a cell of ``va``.
-    statement = "va(1) = 3"
-    text = prepare_program(
-        tmp_path, WALLS, write_host_writes(statement, "add_a"), ENTRIES
-    )
-    assert (
-        "xis"
-        not in find_access(text, statement, "add_a").split("call add_a()", 1)[1]
-    )
-
-
-def test_host_loop_writing_through_pointer_takes_its_target(tmp_path):
+def test_host_loop_writing_through_pointer_takes_target(tmp_path):
     prepare_program(tmp_path, POINTED, SHIFTING, SHIFTING_ENTRIES)
     text = (tmp_path / "prepared/sources/module.f90").read_text()
     shift = text[text.index("subroutine shift") : text.index("subroutine fill")]
@@ -620,7 +657,7 @@ def test_host_loop_writing_through_pointer_takes_its_target(tmp_path):
 
 
 def test_host_loop_reading_field_of_handed_array_observes_it(tmp_path):
-    prepare_program(tmp_path, HANDED, HANDING, SHIFTING_ENTRIES)
+    prepare_program(tmp_path, HANDED, HANDING, HANDED_ENTRIES)
     text = (tmp_path / "prepared/sources/module.f90").read_text()
     fill = text[text.index("subroutine fill") :]
 
