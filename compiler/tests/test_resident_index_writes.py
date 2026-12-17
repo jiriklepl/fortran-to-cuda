@@ -22,6 +22,7 @@ end type
 type(point), allocatable :: points(:)
 real(8), allocatable :: v(:)
 integer, allocatable :: sel(:)
+integer :: counts(2)
 contains
 pure subroutine reset(k)
   integer, intent(inout) :: k
@@ -214,6 +215,18 @@ KEPT = {
   end do
 """),
         ["points(i) % xi"],
+    ),
+    # The entry is passed the element as a value, and binds no part of
+    # ``counts``.
+    "an element in a loop bound": Kept(
+        write_step("""\
+  do i = 1, size(points)
+    do j = 1, counts(1)
+      v(points(i)%xi + j) = v(points(i)%xi + j) + 1.0d0
+    end do
+  end do
+"""),
+        ["points(i) % xi + j"],
     ),
 }
 

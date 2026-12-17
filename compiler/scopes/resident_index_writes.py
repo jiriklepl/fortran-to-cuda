@@ -690,19 +690,35 @@ def _find_changed_checks(
 
     ``read`` has the arrays and fields that the check of each array reads, by
     the array, and ``region`` is the record of the entry.
+
+    An array that the entry does not bind, such as ``counts`` where the entry
+    is passed ``counts(1)`` as a value, the nests do not name: they may write
+    it only through a part of it that the entry binds, or through a name that
+    a pointer may be associated with.
     """
+    records = region["resources"]
+    bound = {record["resource"] for record in records}
     written = [
-        _read_storage(resource, region["resources"])
+        _read_storage(resource, records)
         for resource in region["written_resources"]
     ]
+
+    def may_be_written(resource: str) -> bool:
+        """Tell whether the nests may write the array or field ``resource``."""
+        storage = _read_storage(resource, records)
+        if resource in bound:
+            return any(_may_change(item, storage) for item in written)
+
+        return any(
+            _share_resource(item, storage)
+            or (item.pointed and not item.unaliased)
+            for item in written
+        )
+
     return {
         root
         for root, resources in read.items()
-        if any(
-            _may_change(storage, _read_storage(resource, region["resources"]))
-            for resource in resources
-            for storage in written
-        )
+        if any(map(may_be_written, resources))
     }
 
 
