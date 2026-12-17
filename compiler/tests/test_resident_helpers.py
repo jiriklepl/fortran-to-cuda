@@ -1314,6 +1314,75 @@ def test_an_elemental_function_that_a_nest_calls_with_scalars_is_inlined(
     ) == (1, [])
 
 
+# A function named like the intrinsic SCALE, which takes two arguments where
+# this one takes one.
+SCALE = """pure real(8) function scale(x)
+real(8), intent(in) :: x
+scale = 2 * x
+end function
+"""
+
+# A nest that calls `scale`, written after the routine of the nest.
+SCALING = f"""module scaling
+implicit none
+contains
+subroutine step(a)
+real(8), intent(inout) :: a(:)
+integer :: i
+do i = 1, size(a)
+  a(i) = scale(a(i))
+end do
+end subroutine
+{SCALE}end module
+"""
+
+# The routine that the nest calls instead, which returns early, so that the
+# helpers pass writes it anew and parses it without the module.
+RETURNING = """subroutine twice(y)
+real(8), intent(inout) :: y
+if (y < 0) return
+y = scale(y)
+end subroutine
+"""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(SCALING, id="after"),
+        pytest.param(
+            SCALING.replace(SCALE, "").replace(
+                "contains\n", "contains\n" + SCALE
+            ),
+            id="before",
+        ),
+        pytest.param(
+            SCALING.replace("a(i) = scale(a(i))", "call twice(a(i))").replace(
+                SCALE, SCALE + RETURNING
+            ),
+            id="through_rewritten_helper",
+        ),
+    ],
+)
+def test_function_named_like_intrinsic_taking_other_arguments_is_inlined(
+    text, tmp_path
+):
+    source = tmp_path / "scaling.f90"
+    source.write_text(text)
+    result = prepare(
+        ResidentProject((source,), Selection(("scaling::step",))),
+        tmp_path / "prepared",
+        fortran=require_fortran(),
+    )
+    assert (
+        result["selection"]["entries"],
+        result["selection"]["rejected"],
+    ) == (1, [])
+
+    # The entry has the function's statement.
+    assert "= 2 * x" in read_entry_source(result["entries"][0])
+
+
 # A wall law in a module of its own source, and the forces of a list of points
 # in another: the forces call the law under another name and without one of its
 # optional results, and a function of the law's module.
