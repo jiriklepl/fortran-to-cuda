@@ -17,7 +17,7 @@ from pathlib import Path
 from textwrap import dedent, indent
 
 import pytest
-from fparser.two.Fortran2003 import Program
+from fparser.two.Fortran2003 import Expr, Program
 from fparser.two.symbol_table import SYMBOL_TABLES, SymbolTable
 from fparser.two.utils import FortranSyntaxError, walk
 
@@ -26,6 +26,7 @@ from compiler.frontend.source_inputs import SourceInputs
 from compiler.frontend.syntax import (
     kind_of,
     load_parser,
+    parse_alone,
     parse_fortran,
     parse_fortran_once,
     read_reference_name,
@@ -243,6 +244,22 @@ def test_own_function_named_like_intrinsic_is_no_intrinsic(
     # A text that no other path has parsed, so that none keeps its tree.
     module = "scaling" + read.__name__
     assert read(_write_scaling_source(module, place), tmp_path) == ["min"]
+
+
+def test_routine_cut_from_its_module_reads_module_function():
+    # The compiler parses a routine of a source alone, without the module
+    # that defines `scale`.
+    routine = dedent("""\
+        subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        a(1) = scale(min(a(1), 1d0))
+        end subroutine
+        """)
+    assert _list_intrinsics(parse_fortran_once(routine)) == ["min"]
+
+
+def test_piece_alone_reads_module_function():
+    assert _list_intrinsics(parse_alone(Expr, "scale(min(x, 1d0))")) == ["min"]
 
 
 @pytest.mark.parametrize("read", PATHS)

@@ -103,18 +103,20 @@ def run_parser(open_reader: Callable[[], FortranReaderBase]) -> Program:
     Parse the text that ``open_reader``'s readers read with the process's one
     parser, as a fresh process would.
 
-    ``open_reader`` opens a new reader of the text at each call. The text is
-    read twice: once for the routines it defines or declares, and once by the
+    ``open_reader`` opens a new reader of the text at each call: the text is
+    read once for the routines it defines or declares, and once by the
     parser. A reference to such a routine reads as one, also where an
-    intrinsic function has its name and takes other arguments: ``scale(x)``
-    in a module that defines ``scale``.
+    intrinsic function has its name: ``scale(x)`` in a module that defines
+    ``scale``. In a routine at the top level of the text, which may be cut
+    from its module, so does a reference that the intrinsic function of its
+    name cannot take.
 
     The parse leaves fparser's symbol tables as it found them, also where it
     fails. Raises ``FortranSyntaxError`` where the text is no valid Fortran.
     """
     parser = load_parser()
     routines = _find_routines_by_scope(open_reader())
-    with _set_symbol_tables_aside(), _declare_routines(routines):
+    with _set_symbol_tables_aside(), _declare_names(routines):
         return parser(open_reader())
 
 
@@ -200,13 +202,14 @@ def _find_routines_by_scope(
 
 
 @contextmanager
-def _declare_routines(
+def _declare_names(
     routines: Mapping[tuple[str, ...], Collection[str]],
 ) -> Iterator[None]:
     """
-    Declare in each scope that fparser enters while the block runs the
-    routines that ``routines`` gives for it, by the names of the scopes from
-    the outermost.
+    Declare in each scope that fparser enters while the block runs the names
+    it cannot read in the text: the routines that ``routines`` gives for the
+    scope, by the names of the scopes from the outermost, and for a routine at
+    the top level of the text, those of a host that the text leaves out.
 
     fparser reads a reference as one to an intrinsic function where no scope
     it stands in declares the name. Of its own, it declares the names of
@@ -221,11 +224,34 @@ def _declare_routines(
         for routine in routines.get(_read_scope_names(scope), ()):
             scope.add_data_symbol(routine, "routine")
 
+        # The compiler parses a routine of a source alone, without its module.
+        if scope.parent is None and kind_of(node) in _ROUTINE_HEADERS:
+            _use_left_out_host(scope)
+
     SYMBOL_TABLES.enter_scope = enter_declaring
     try:
         yield
     finally:
         del SYMBOL_TABLES.enter_scope
+
+
+# The statements that open a routine.
+_ROUTINE_HEADERS = frozenset({"Function_Stmt", "Subroutine_Stmt"})
+
+# The name of a module that stands for a host that a text leaves out.
+# The ':' keeps it apart from every Fortran name.
+_LEFT_OUT_HOST = "fort:host"
+
+
+def _use_left_out_host(scope: SymbolTable) -> None:
+    """
+    Let a scope use every name of a host that the text leaves out.
+
+    fparser then reads a reference that the intrinsic function of its name
+    cannot take, such as ``scale(x)``, as one to a routine of the host, as it
+    does in a submodule, whose host is in another text.
+    """
+    scope.add_use_symbols(_LEFT_OUT_HOST)
 
 
 def _read_scope_names(scope: SymbolTable | None) -> tuple[str, ...]:
@@ -247,12 +273,17 @@ def parse_alone[Node: Base](
     Parse a piece of Fortran with no unit around it as the node ``syntax``,
     such as an ``Expr`` or a ``Part_Ref``, as a fresh process would.
 
-    ``parse_alone(Expr, "min(n, 2)")`` reads the intrinsic. Raises
-    ``NoMatchError`` where the text is no such node.
+    ``parse_alone(Expr, "min(n, 2)")`` reads the intrinsic, and
+    ``parse_alone(Expr, "scale(x)")`` a reference to a routine: the intrinsic
+    SCALE takes two arguments. Raises ``NoMatchError`` where the text is no
+    such node.
     """
     # The syntax classes exist once a parser has been created.
     load_parser()
     with _set_symbol_tables_aside():
+        # The piece stands in a scope of a host that it leaves out.
+        _use_left_out_host(SYMBOL_TABLES.add(_LEFT_OUT_HOST))
+        SYMBOL_TABLES.enter_scope(_LEFT_OUT_HOST)
         return syntax(source)
 
 
