@@ -1979,9 +1979,13 @@ extern "C" int fort_scope_dispose_v1(fort_scope_t h) {
 #ifdef FORT_SCOPE_CPU_TEST
 // For the tests of the reference backend: the bytes of all contexts' device copies.
 extern "C" size_t fort_scope_test_reference_bytes() { return reference_bytes.load(); }
-// For the tests of the reference backend: how many lists of sections the context keeps parsed, by hash.
-extern "C" int fort_scope_test_parsed_access_lists(fort_scope_t h, size_t *out) {
-    return with_failed(h, [&](Context &c) { require(out, FORT_SCOPE_ARGUMENT, "missing output"); *out = c.parsed_accesses.size(); });
+// For the tests of the reference backend: the hashes the context keeps parsed lists of sections under,
+// and the lists its bound counts.
+extern "C" int fort_scope_test_parsed_access_lists(fort_scope_t h, size_t *hashes, size_t *lists) {
+    return with_failed(h, [&](Context &c) {
+        require(hashes && lists, FORT_SCOPE_ARGUMENT, "missing output");
+        *hashes = c.parsed_accesses.size(); *lists = c.parsed_access_count;
+    });
 }
 #endif
 extern "C" int fort_scope_unregister(fort_scope_t h, fort_buffer_t handle) {
