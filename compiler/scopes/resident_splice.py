@@ -53,8 +53,7 @@ _CHECKED = GENERATED + "checked"
 # check is made.
 _ANSWER = GENERATED + "answer"
 
-# Whether a mask could not be had, and the status of its allocation: the check
-# was not made, and the call runs on the host.
+# Whether a mask could not be had, and the status of its allocation.
 _UNCHECKED = GENERATED + "unchecked"
 _MASK_STATUS = GENERATED + "mask_status"
 
@@ -291,11 +290,8 @@ def _write_distinct_check(
     them name, in any nests, is found too. ``number`` tells the mask of this
     array from the masks of the others.
 
-    The mask has an element for each of the array's, and ``_write_with_mask``
-    guards its allocation.
-
     For the array ``q`` that a nest writes as ``q(cell(i))`` in the loop
-    ``DO i = 1, n``, inside that guard:
+    ``DO i = 1, n``, where the mask can be had:
 
         fort_seen_1 = .false.
         DO i = 1, n
@@ -368,9 +364,9 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     clears ``answer``.
     A read in loops that no write stands in may meet no write at all.
     ``split`` has at least one read.
-    ``_write_with_mask`` guards the allocation of the mask.
 
-    For ``q(cell(i)) = q(left(i))`` in ``DO i = 1, n``, inside that guard:
+    For ``q(cell(i)) = q(left(i))`` in ``DO i = 1, n``, where the mask can be
+    had:
 
         fort_seen_1 = 0
         fort_count = 0
@@ -1012,8 +1008,8 @@ def _write_distinct_block(
         )
         code += ["          " + line for line in lines]
 
-    # A check that was not made is no answer: the call runs on the host, and the
-    # answer kept and the state it was found in stay as they were.
+    # A check that was not made leaves the answer kept and the state it was
+    # found in as they were.
     # A later call in this state makes the check again.
     code.append(f"""\
           if ({_UNCHECKED}) then
