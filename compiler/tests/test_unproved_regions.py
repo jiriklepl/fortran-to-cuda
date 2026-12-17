@@ -138,3 +138,46 @@ def test_internal_failures_are_not_proof_failures(tmp_path, monkeypatch):
     monkeypatch.setattr(planning, "prove_region", fail)
     with pytest.raises(RuntimeError, match="internal proof failure"):
         build_execution_plan(function)
+
+
+# The nest of #65: independent only where `n` keeps the copies apart.
+_GUARDED_HALO_COPY = """\
+{before}
+if ({guard}) then
+do i=1,3
+a(i+n)=a(i)
+enddo
+endif"""
+
+
+@pytest.mark.parametrize(
+    ("before", "guard", "name"),
+    [
+        ("a(1)=2", "a(1)>1", "a"),
+        ("k=n-1", "k>0", "k"),
+    ],
+)
+def test_condition_behind_if_that_reads_what_may_change_is_refused(
+    tmp_path, before, guard, name
+):
+    # The entry tests a region's condition at its start, so only where it can
+    # evaluate the IF around the region there.
+    function = lower(
+        tmp_path,
+        _GUARDED_HALO_COPY.format(before=before, guard=guard),
+        "integer::k",
+    )
+    with pytest.raises(ParallelizationError, match="IF at") as error:
+        build_execution_plan(function)
+    assert f"'{name}'" in error.value.message
+
+
+def test_condition_behind_if_on_dummy_arguments_stays(tmp_path):
+    function = lower(
+        tmp_path,
+        _GUARDED_HALO_COPY.format(before="a(1)=2", guard="run>0"),
+        "integer,intent(in)::run",
+        "a,n,run",
+    )
+    (region,) = build_execution_plan(function).regions
+    assert region.assumptions

@@ -152,7 +152,25 @@ enddo
 end subroutine
 end module
 """,
+    # The nest is independent only where n keeps the copies apart.
+    "guarded_condition": """module source_guarded_condition
+contains
+subroutine guarded_condition(a,run,n)
+real(8),intent(inout)::a(:)
+integer,intent(in)::run,n
+integer::i
+if(run>0) then
+  do i=1,3
+    a(i+n)=a(i)
+  enddo
+endif
+end subroutine
+end module
+""",
 }
+
+# What an entry returns where its conditions do not hold: FORT_SCOPE_DECLINED.
+DECLINED = 9
 
 
 def _run(command, *, directory, env=None):
@@ -795,6 +813,89 @@ assert scope.stats().launches=={int(mode == 1)}
 scope.close()
 assert list(array)==[8]*16
 assert libc.munmap(pointer,4096)==0
+""")
+    _run(
+        [sys.executable, str(script)],
+        directory=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+    )
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("mode", [0, 1])
+@pytest.mark.parametrize(
+    ("run", "n", "status", "values"),
+    [
+        (0, 1, 0, [1, 2, 3, 4, 5, 6, 7, 8]),
+        (1, 1, DECLINED, [1, 2, 3, 4, 5, 6, 7, 8]),
+        (1, 3, 0, [1, 2, 3, 1, 2, 3, 7, 8]),
+    ],
+)
+def test_entry_tests_condition_only_where_if_around_nest_holds(
+    generated, mode, run, n, status, values
+):
+    _, lib, reports, _ = generated
+    if mode:
+        require_gpu(lib)
+
+    scope = Scope(lib)
+    a = (c.c_double * 8)(*range(1, 9))
+    state, handle = scope.register(a, [8])
+    scope.check(state)
+    function = getattr(lib, reports["guarded_condition"]["scoped"]["entry"])
+    assert (
+        function(
+            scope.handle,
+            mode,
+            handle,
+            c.byref(c.c_int(run)),
+            c.byref(c.c_int(n)),
+        )
+        == status
+    )
+    scope.check(lib.fort_scope_wait(scope.handle))
+    assert scope.stats().launches == int(mode == 1 and run > 0 and not status)
+    scope.close()
+    assert list(a) == values
+
+
+@pytest.mark.cuda
+def test_entry_reads_no_scalar_of_condition_behind_if_that_fails(generated):
+    directory, _, reports, _ = generated
+    entry = reports["guarded_condition"]["scoped"]["entry"]
+
+    # As in the test of the protected bound above, n is on a page that cannot
+    # be read, and a child contains any SIGSEGV.
+    script = directory / "unread_condition.py"
+    script.write_text(f"""import ctypes as c
+from compiler.tests.test_scoped_runtime import Scope, TOKEN, Layout
+lib=c.CDLL({str(directory / "generated.so")!r})
+lib.fort_scope_error.restype=c.c_char_p
+lib.fort_scope_create.argtypes=[c.c_int,c.POINTER(TOKEN)]
+lib.fort_scope_register.argtypes=[TOKEN,TOKEN,TOKEN,c.POINTER(Layout),c.c_int,c.POINTER(TOKEN)]
+lib.fort_scope_close.argtypes=[TOKEN]
+lib.fort_scope_stats_get.argtypes=[TOKEN,c.c_void_p]
+lib.fort_scope_wait.argtypes=[TOKEN]
+lib.fort_scope_wait.restype=c.c_int
+function=getattr(lib,{entry!r})
+function.argtypes=[TOKEN,c.c_int,TOKEN,c.POINTER(c.c_int),c.POINTER(c.c_int)]
+libc=c.CDLL(None)
+libc.mmap.restype=c.c_void_p
+libc.mmap.argtypes=[c.c_void_p,c.c_size_t,c.c_int,c.c_int,c.c_int,c.c_long]
+pointer=libc.mmap(None,4096,0,0x22,-1,0)
+assert pointer and pointer!=c.c_void_p(-1).value
+for mode in [0,1]:
+    scope=Scope(lib)
+    array=(c.c_double*8)(*range(1,9))
+    status,buffer=scope.register(array,[8])
+    scope.check(status)
+    run=c.c_int(0)
+    scope.check(function(scope.handle,mode,buffer,c.byref(run),c.cast(pointer,c.POINTER(c.c_int))))
+    scope.check(lib.fort_scope_wait(scope.handle))
+    stats=scope.stats()
+    assert stats.uploads==stats.downloads==stats.allocations==stats.launches==0
+    scope.close()
+    assert list(array)==list(range(1,9))
 """)
     _run(
         [sys.executable, str(script)],
