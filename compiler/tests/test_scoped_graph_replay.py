@@ -488,6 +488,10 @@ int main(int argc,char **argv) {
             assert(stats.destructions==stats.creations-stats.live_graphs);
         }
         assert(cache.size()==32 && stats.live_graphs==32 && stats.creations==129);
+    } else if(mode=="default") {
+        // Without FORT_SCOPE_GRAPH_CACHE: 1,025 sequences, each reached twice, leave the 1,024 reached last.
+        for(uint64_t key=1;key<=1025;++key) { reach(key); reach(key); }
+        assert(cache.size()==1024 && stats.live_graphs==1024 && stats.destructions==1);
     } else {
         if(mode=="update" || mode=="launch") {
             check(cache.submit(7,group,2,nullptr,stats,attempted)); drain(); assert(first==6);
@@ -568,7 +572,9 @@ def test_simulated_cuda_graph_cache(simulated_cuda, mode):
 
 
 @pytest.mark.native
-@pytest.mark.parametrize(("mode", "capacity"), [("bounded", "32")])
+@pytest.mark.parametrize(
+    ("mode", "capacity"), [("bounded", "32"), ("default", None)]
+)
 def test_graph_cache_keeps_sequences_reached_last(
     simulated_cuda, mode, capacity
 ):
