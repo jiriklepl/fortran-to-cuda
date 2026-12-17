@@ -451,6 +451,17 @@ class _ProcedureScan:
             or (self.procedure + "::").startswith(item["host"] + "::")
         }
 
+    def _reaches_unknown(self, calls: Iterable[str]) -> bool:
+        """
+        Tell whether a host routine behind ``calls``, or one it calls, may
+        reach what is not known (``HostRecord.opaque``).
+        """
+        return any(
+            record["opaque"]
+            for name in compute_closure(sorted(calls), self._list_host_calls)
+            if (record := self.setting.host_procedure(name)) is not None
+        )
+
     def _list_host_calls(self, name: str) -> list[str]:
         """List what a host procedure calls; nothing for any other."""
         record = self.setting.host_procedure(name)
@@ -554,7 +565,9 @@ class _ProcedureScan:
             **({"inside": inside} if inside else {}),
             **(
                 {"opaque": True}
-                if OPAQUE in uses.calls or through.assigned
+                if OPAQUE in uses.calls
+                or through.assigned
+                or self._reaches_unknown(uses.calls)
                 else {}
             ),
         }

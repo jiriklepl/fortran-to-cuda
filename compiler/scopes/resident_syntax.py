@@ -321,10 +321,12 @@ def collect_allocation_shapes(node: Base) -> set[int]:
 def collect_pointer_objects(node: Base) -> set[int]:
     """
     Collect the ids of the pointers that the pointer assignments and NULLIFY
-    statements in ``node`` associate anew, and of the names in them.
+    statements in ``node`` associate anew, and of the names that designate
+    them.
 
     No value is read through such a pointer, nor is what it pointed at used:
-    ``p`` in ``p => xis`` and in ``nullify(p)``.
+    ``p`` in ``p => xis`` and in ``nullify(p)``. The subscripts of a part of
+    its designator are read: ``va`` in ``hs(va(2))%a => xis``.
     """
     objects = [
         *(
@@ -337,7 +339,20 @@ def collect_pointer_objects(node: Base) -> set[int]:
             for item in statement.items[1].items
         ),
     ]
-    return {id(part) for item in objects for part in (item, *walk(item))}
+    return {
+        id(node)
+        for item in objects
+        for part in (
+            item.items
+            if kind_of(item) in {"Data_Ref", "Data_Pointer_Object"}
+            else (item,)
+        )
+        for node in (
+            (item, part, part.items[0])
+            if kind_of(part) == "Part_Ref"
+            else (item, part)
+        )
+    }
 
 
 def collect_inquired_arguments(

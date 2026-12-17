@@ -331,6 +331,10 @@ POINTING = TARGETS.replace(
           p => xis
           p(5) = p(4)
         end subroutine
+        subroutine nudge(h)
+          type(holder), intent(inout) :: h
+          h%a(5) = h%a(4)
+        end subroutine
         end module"""),
 )
 
@@ -339,6 +343,15 @@ POINTING = TARGETS.replace(
 UNASKED_POINTERS = {
     "of a called routine": HostStatement(
         "call tweak()", "call tweak()", "add_a", module=POINTING
+    ),
+    "handed to a called routine": HostStatement(
+        dedent("""\
+            hp%a => xis
+            call nudge(hp)"""),
+        "call nudge(hp)",
+        "add_a",
+        "type(holder) :: hp",
+        POINTING,
     ),
     "component": HostStatement(
         dedent("""\
@@ -707,6 +720,18 @@ def test_write_through_pointer_that_cannot_be_asked_publishes(tmp_path, host):
     access = prepare_host_writes(tmp_path, host)
     assert "call resident%publish()" in access
     assert "associated(" not in access
+
+
+def test_subscript_of_associated_pointer_is_read(tmp_path):
+    # ``va`` is what ``add_a`` writes.
+    host = HostStatement(
+        "hs(nint(va(2)))%a => xis",
+        "hs(nint(va(2)))%a => xis",
+        "add_a",
+        "type(holder) :: hs(3)",
+        POINTING,
+    )
+    assert "resident%held(va)" in prepare_host_writes(tmp_path, host)
 
 
 def test_pointer_at_characters_gets_no_access(tmp_path):
