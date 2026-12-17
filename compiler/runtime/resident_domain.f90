@@ -40,7 +40,8 @@ module fort_resident_domain
   end type
 
   ! Compiler-owned temporaries. The domain owns their backing allocation until
-  ! close; a source invocation borrows a slot, not its storage lifetime. Replica
+  ! it retires the slot (see make_room_for_slot) or closes; a source invocation
+  ! borrows a slot, not its storage lifetime. Replica
   ! validity and queued users remain exclusively in the scoped runtime. The
   ! storage is allocated in words, which suit the elements of every type the
   ! domain lends; the procedures of each type give a view of it.
@@ -50,8 +51,8 @@ module fort_resident_domain
     integer :: lower(work_rank)=0,upper(work_rank)=0
     integer(c_int64_t), pointer :: words(:)=>null()
     logical :: borrowed=.false.
-    ! When the slot was last lent, as the domain counts its lendings.
-    integer(c_int64_t) :: lent=0
+    ! When the slot last came back, as the domain counts what comes back.
+    integer(c_int64_t) :: returned=0
   end type
 
   ! One numeric field of the elements of an array of derived type. Its values
@@ -101,8 +102,8 @@ module fort_resident_domain
     ! download can reach anything else through them.
     type(field_mirror), allocatable, private :: avoided(:)
     type(work_slot), allocatable, private :: work_slots(:)
-    ! How many times the domain lent storage, and how many idle slots a site keeps at most (0 until it is read).
-    integer(c_int64_t), private :: lendings=0
+    ! How many times lent storage came back, and how many idle slots a site keeps at most (0 until it is read).
+    integer(c_int64_t), private :: returns=0
     integer, private :: idle_shapes=0
   contains
     procedure :: begin_epoch
@@ -1067,7 +1068,7 @@ contains
   ! it is through, and an ordinary allocation otherwise. site names the place
   ! in the source; each shape asked for there has storage of its own, of
   ! which it keeps a few when calls stop asking for them (see
-  ! make_room_for_shape).
+  ! make_room_for_slot).
   !
   ! In place of the DEALLOCATE of such an array stands work_done: lent storage
   ! goes back to the domain with its values dead, anything else is deallocated.
@@ -1097,7 +1098,7 @@ contains
       if (size(values,kind=c_size_t)>0) slot=lent_slot(self,c_loc(values),shape(values))
     endif
     if (slot>0) then
-      self%work_slots(slot)%borrowed=.false.
+      call take_back(self,slot)
       nullify(values)
     else
       deallocate(values)
@@ -1127,7 +1128,7 @@ contains
       if (size(values,kind=c_size_t)>0) slot=lent_slot(self,c_loc(values),shape(values))
     endif
     if (slot>0) then
-      self%work_slots(slot)%borrowed=.false.
+      call take_back(self,slot)
       nullify(values)
     else
       deallocate(values)
@@ -1157,7 +1158,7 @@ contains
       if (size(values,kind=c_size_t)>0) slot=lent_slot(self,c_loc(values),shape(values))
     endif
     if (slot>0) then
-      self%work_slots(slot)%borrowed=.false.
+      call take_back(self,slot)
       nullify(values)
     else
       deallocate(values)
@@ -1189,8 +1190,6 @@ contains
       ! in queue order, so that reusing a slot does not submit the queue.
       call resident_require(fort_scope_recycle_v1(self%context,self%work_slots(i)%handle))
       self%work_slots(i)%borrowed=.true.
-      self%lendings=self%lendings+1
-      self%work_slots(i)%lent=self%lendings
       storage=c_loc(self%work_slots(i)%words)
       return
     enddo
@@ -1200,29 +1199,39 @@ contains
       if (extents(i) > (huge(bytes)-word_bytes)/bytes) error stop 'workspace size overflows'
       bytes=bytes*extents(i)
     enddo
-    call make_room_for_shape(self,site,element_type)
+    call make_room_for_slot(self,site,element_type)
     slot%site=site; slot%element_type=element_type; slot%lower=lower; slot%upper=upper
     allocate(slot%words((bytes+word_bytes-1)/word_bytes))
     storage=c_loc(slot%words)
     slot%handle=self%register_storage(storage,extents,int(lower,c_int64_t),element_type,element_bytes,.false.,.true.)
     slot%borrowed=.true.
-    self%lendings=self%lendings+1
-    slot%lent=self%lendings
     self%work_slots=[self%work_slots,slot]
   end function
 
-  ! Room for a site to get a slot of another shape: it keeps at most idle_shapes slots that no call has, and
-  ! before it gets another, the one it was lent longest ago goes. A site whose bounds change from call to call
-  ! would otherwise keep a slot for each; one that comes back to a few shapes keeps them all, and waits for
-  ! nothing. The runtime waits for the queued users of a retired slot first. FORT_RESIDENT_WORK_SHAPES sets how
-  ! many, 8 where it is not set.
-  subroutine make_room_for_shape(self, site, element_type)
+  ! The storage of a slot comes back: the slot is idle from now on.
+  subroutine take_back(self, slot)
+    class(resident_domain), intent(inout) :: self
+    integer, intent(in) :: slot
+    self%returns=self%returns+1
+    self%work_slots(slot)%returned=self%returns
+    self%work_slots(slot)%borrowed=.false.
+  end subroutine
+
+  ! Room for a site to get another slot: it keeps fewer than idle_shapes slots that no call has, so that it has
+  ! at most idle_shapes when the new one comes back.
+  ! The ones idle longest go.
+  ! A site whose bounds change from call to call would otherwise keep a slot for each.
+  ! One that comes back to a few shapes keeps them all, and waits for nothing.
+  ! Slots that calls still have stay, so the calls of a recursive procedure get as many as they ask for.
+  ! The runtime waits for the queued users of a retired slot before its storage is freed.
+  ! FORT_RESIDENT_WORK_SHAPES sets how many, 8 where it is not set.
+  subroutine make_room_for_slot(self, site, element_type)
     class(resident_domain), intent(inout) :: self
     integer(c_int64_t), intent(in) :: site
     integer(c_int), intent(in) :: element_type
     logical, allocatable :: idle(:)
     character(len=16) :: text
-    integer :: oldest, i, status
+    integer :: oldest, status
     if (self%idle_shapes == 0) then
       self%idle_shapes=8
       call get_environment_variable('FORT_RESIDENT_WORK_SHAPES', text, status=status)
@@ -1231,23 +1240,17 @@ contains
         if (status /= 0 .or. self%idle_shapes < 1) error stop 'FORT_RESIDENT_WORK_SHAPES must be a positive integer'
       endif
     endif
-    idle=self%work_slots%site==site .and. self%work_slots%element_type==element_type .and. &
-         .not. self%work_slots%borrowed
-    if (count(idle) < self%idle_shapes) return
-    oldest=0
-    do i=1,size(self%work_slots)
-      if (.not. idle(i)) cycle
-      if (oldest == 0) then
-        oldest=i
-      else if (self%work_slots(i)%lent < self%work_slots(oldest)%lent) then
-        oldest=i
-      endif
+    do
+      idle=self%work_slots%site==site .and. self%work_slots%element_type==element_type .and. &
+           .not. self%work_slots%borrowed
+      if (count(idle) < self%idle_shapes) return
+      oldest=minloc(self%work_slots%returned,1,mask=idle)
+      call resident_require(fort_scope_retire_v1(self%context,self%work_slots(oldest)%handle))
+      self%storage=pack(self%storage,self%storage%handle/=self%work_slots(oldest)%handle)
+      call indexed(self)
+      deallocate(self%work_slots(oldest)%words)
+      self%work_slots=[self%work_slots(:oldest-1),self%work_slots(oldest+1:)]
     enddo
-    call resident_require(fort_scope_retire_v1(self%context,self%work_slots(oldest)%handle))
-    self%storage=pack(self%storage,self%storage%handle/=self%work_slots(oldest)%handle)
-    call indexed(self)
-    deallocate(self%work_slots(oldest)%words)
-    self%work_slots=[self%work_slots(:oldest-1),self%work_slots(oldest+1:)]
   end subroutine
 
   ! The bytes of the storage that the domain keeps to lend.

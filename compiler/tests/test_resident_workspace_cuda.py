@@ -41,6 +41,37 @@ extern "C" int enqueue(int64_t context,int64_t work,int64_t output,double value)
     fort_scope_external_report_v1 report{};
     return fort_scope_external_execute_v1(context,&call,worker,&value,&report);
 }
+__global__ void set(double *a, size_t n, double value) {
+    for(size_t i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=gridDim.x*blockDim.x) a[i]=value;
+}
+// Two kernels that the command queue holds back: one sets the work array to value, the other adds it to output.
+extern "C" int enqueue_held(int64_t context,int64_t work,int64_t output,double value) {
+    fort_buffer_t handles[2]={static_cast<fort_buffer_t>(work),static_cast<fort_buffer_t>(output)};
+    void *devices[2]{};
+    if(const int status=fort_scope_device_reserve_many_v1(context,handles,2,devices)) return status;
+    fort_scope_layout layout{};
+    if(const int status=fort_scope_layout_get(context,handles[0],&layout)) return status;
+    size_t n=1;
+    for(uint32_t i=0;i<layout.rank;++i) n*=layout.extents[i];
+    fort_scope_access overwrite{FORT_SCOPE_WRITE_ALL|FORT_SCOPE_OVERWRITE_ALL,0,nullptr,0,nullptr,0,nullptr};
+    fort_scope_access read{FORT_SCOPE_READ_ALL,0,nullptr,0,nullptr,0,nullptr};
+    fort_scope_access update{FORT_SCOPE_READ_ALL|FORT_SCOPE_WRITE_ALL,0,nullptr,0,nullptr,0,nullptr};
+    fort_scope_plan_binding setting[1]={{handles[0],overwrite}};
+    fort_scope_plan_binding adding[2]={{handles[0],read},{handles[1],update}};
+    void *set_arguments[3]={&devices[0],&n,&value};
+    void *add_arguments[3]={&devices[0],&devices[1],&n};
+    const size_t set_sizes[3]={sizeof(void *),sizeof(size_t),sizeof(double)};
+    const size_t add_sizes[3]={sizeof(void *),sizeof(void *),sizeof(size_t)};
+    const fort_scope_graph_task_v1 set_task{{1,0,reinterpret_cast<const void *>(set),{4,1,1},{128,1,1},0,set_arguments,3},setting,1};
+    const fort_scope_graph_task_v1 add_task{{1,0,reinterpret_cast<const void *>(consume),{4,1,1},{128,1,1},0,add_arguments,3},adding,2};
+    if(const int status=fort_scope_graph_enqueue_v1(context,31,&set_task,set_sizes)) return status;
+    return fort_scope_graph_enqueue_v1(context,32,&add_task,add_sizes);
+}
+extern "C" int64_t held(int64_t context) {
+    fort_scope_graph_queue_stats_v1 stats{};
+    if(fort_scope_graph_queue_stats_get_v1(context,&stats)) return -1;
+    return static_cast<int64_t>(stats.pending_tasks);
+}
 """
 
 FORTRAN = r"""
@@ -58,13 +89,22 @@ program test
       integer(c_int64_t),value :: context,work,output
       real(c_double),value :: value
     end function
+    integer(c_int) function enqueue_held(context,work,output,value) bind(C)
+      import c_int,c_int64_t,c_double
+      integer(c_int64_t),value :: context,work,output
+      real(c_double),value :: value
+    end function
+    integer(c_int64_t) function held(context) bind(C)
+      import c_int64_t
+      integer(c_int64_t),value :: context
+    end function
   end interface
   type(resident_domain) :: owner
   type(fort_scope_stats) :: stats
   real(c_double),pointer,contiguous :: work(:,:,:),other(:,:,:)
   real(c_double),target :: output(-2:254,4:16,-7:-5)=0
   type(c_ptr) :: address
-  integer(c_int64_t) :: handle,original,result_handle,other_handle
+  integer(c_int64_t) :: handle,original,result_handle,other_handle,waits,downloads
   integer :: i
   character(20) :: mode
   if (available()==0) stop 77
@@ -89,6 +129,30 @@ program test
   if (trim(mode)=='shape') then
     handle=owner%bind_real64(output(:,:,-7:-6),lbound(output),.true.)
     error stop 'shape change accepted'
+  endif
+  if (trim(mode)=='retire') then
+    ! The site keeps one idle slot (FORT_RESIDENT_WORK_SHAPES=1).
+    call owner%work(19_c_int64_t,lbound(output),ubound(output),work)
+    handle=owner%bind_real64(work,lbound(work),.false.,persistent=.true.)
+    call resident_require(enqueue_held(owner%context,handle,result_handle,3.0_c_double))
+    if (held(owner%context)/=2) error stop 'kernels not held back'
+    call owner%work_done(work)
+    call resident_require(fort_scope_stats_get(owner%context,stats))
+    waits=stats%waits; downloads=stats%downloads
+    ! A shape of as many elements: the site retires the slot that the held kernels use.
+    call owner%work(19_c_int64_t,[1,1,1],[13,257,3],other)
+    if (held(owner%context)/=0) error stop 'slot retired before its kernels were submitted'
+    call resident_require(fort_scope_stats_get(owner%context,stats))
+    if (stats%waits/=waits+1) error stop 'slot retired without waiting for its kernels'
+    if (stats%downloads/=downloads) error stop 'dead values of a retired slot downloaded'
+    if (owner%kept([handle])) error stop 'retired slot still kept'
+    other_handle=owner%bind_real64(other,lbound(other),.false.,persistent=.true.)
+    call resident_require(enqueue_held(owner%context,other_handle,result_handle,4.0_c_double))
+    call owner%work_done(other)
+    call owner%close()
+    if (any(output/=7)) error stop 'kernels of a retired slot lost their values'
+    print '(a)','PASS retired slot'
+    stop
   endif
   do i=1,40
     call owner%work(17_c_int64_t,lbound(output),ubound(output),work)
@@ -142,8 +206,10 @@ end program
 """
 
 
-@pytest.mark.cuda
-def test_domain_owned_workspace(tmp_path):
+@pytest.fixture(scope="module")
+def workspace_program(tmp_path_factory) -> Path:
+    """Build the program of the domain's lent storage; return it."""
+    tmp_path = tmp_path_factory.mktemp("workspace")
     nvcc = shutil.which("nvcc")
     host = shutil.which("g++-14") or shutil.which("g++")
     fc = shutil.which("gfortran-15") or shutil.which("gfortran")
@@ -198,6 +264,12 @@ def test_domain_owned_workspace(tmp_path):
         objects.append(str(obj))
     binary = tmp_path / "run"
     run([nvcc, "-ccbin", host, *objects, "-lgfortran", "-o", str(binary)])
+    return binary
+
+
+@pytest.mark.cuda
+def test_domain_owned_workspace(workspace_program):
+    binary = workspace_program
     env = {**os.environ, "FORT_RUNTIME_TRACE": "1"}
     result = subprocess.run(
         [str(binary)], env=env, text=True, capture_output=True, timeout=30
@@ -262,3 +334,20 @@ def test_domain_owned_workspace(tmp_path):
         assert re.search(r"Requested:.*" + requested, rejected.stderr)
         expected_origin = "test::mask" if mode == "type" else "unknown"
         assert "origin=" + expected_origin in rejected.stderr
+
+
+@pytest.mark.cuda
+def test_slot_retired_under_held_kernels_keeps_their_results(
+    workspace_program,
+):
+    result = subprocess.run(
+        [str(workspace_program), "retire"],
+        env={**os.environ, "FORT_RESIDENT_WORK_SHAPES": "1"},
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    if result.returncode == 77:
+        pytest.skip("CUDA device unavailable")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PASS retired slot" in result.stdout
