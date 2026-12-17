@@ -56,13 +56,8 @@ def reference_domain(tmp_path_factory):
     return fortran, directory
 
 
-def run(
-    reference_domain, directory: Path, program: str, **environment: str
-) -> list[str]:
-    """
-    Compile a program with the domain, run it with these variables in its
-    environment, and return what it prints.
-    """
+def compiled(reference_domain, directory: Path, program: str) -> Path:
+    """Compile a program with the domain; return the executable."""
     fortran, built = reference_domain
     source = directory / "program.f90"
     source.write_text(program)
@@ -90,13 +85,31 @@ def run(
         capture_output=True,
         timeout=300,
     )
-    result = subprocess.run(
+    return executable
+
+
+def outcome(
+    executable: Path, **environment: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the program with these variables in its environment."""
+    return subprocess.run(
         [str(executable)],
         capture_output=True,
         text=True,
         timeout=300,
         env={**os.environ, **environment},
     )
+
+
+def run(
+    reference_domain, directory: Path, program: str, **environment: str
+) -> list[str]:
+    """
+    Compile a program with the domain, run it with these variables in its
+    environment, and return what it prints.
+    """
+    executable = compiled(reference_domain, directory, program)
+    result = outcome(executable, **environment)
     assert result.returncode == 0, result.stderr
     return result.stdout.split()
 
@@ -188,3 +201,267 @@ def test_a_site_keeps_a_few_shapes_of_lent_storage_that_no_call_has(
     # FORT_RESIDENT_WORK_SHAPES sets another count.
     two = run(reference_domain, tmp_path, LENT, FORT_RESIDENT_WORK_SHAPES="2")
     assert int(two[0]) == 2 * mib + 2 * small + third
+
+
+# The example of #50: one site, 64 loans of a 64 x 64 x 64 REAL32 array, each
+# returned before the next, the first bounds shifted by one each time. It
+# prints the bytes lent storage keeps after the epoch, then for each loan what
+# the runtime says of its handle and whether the domain keeps it.
+SHIFTING = """\
+program shifting
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  interface
+    function fort_scope_layout_get(context, buffer, layout) bind(C) result(status)
+      import c_int, c_int64_t, fort_scope_layout
+      integer(c_int64_t), value :: context, buffer
+      type(fort_scope_layout), intent(out) :: layout
+      integer(c_int) :: status
+    end function
+  end interface
+  type(resident_domain) :: owner
+  type(fort_scope_layout) :: layout
+  real(c_float), pointer, contiguous :: values(:,:,:)
+  integer(c_int64_t) :: handles(64)
+  integer :: k
+  call owner%begin_epoch(0_c_int, 268435456_c_size_t)
+  do k = 1, 64
+    call owner%work(77_c_int64_t, [k, 1, 1], [k + 63, 64, 64], values)
+    values = 1
+    handles(k) = owner%bind_real32(values, lbound(values), .true., persistent=.true.)
+    call owner%work_done(values)
+  enddo
+  call owner%end_epoch()
+  print '(i0)', owner%lent_bytes()
+  do k = 1, 64
+    print '(i0,1x,l1)', fort_scope_layout_get(owner%context, handles(k), layout), owner%kept([handles(k)])
+  enddo
+  call owner%close()
+end program
+"""
+
+
+def test_shifting_bounds_keep_eight_slots_and_retire_registrations_of_others(
+    reference_domain, tmp_path
+):
+    printed = run(reference_domain, tmp_path, SHIFTING)
+    assert int(printed[0]) == 8 * 64 * 64 * 64 * 4
+    answers = list(zip(printed[1::2], printed[2::2], strict=True))
+
+    # The runtime holds no registration of the 56 slots lent first (status
+    # STALE), and the domain does not keep them.
+    assert answers[:56] == [("2", "F")] * 56
+    assert answers[56:] == [("0", "T")] * 8
+
+
+@pytest.mark.parametrize("value", ["eight", "0", "-3", ""])
+def test_invalid_count_of_idle_shapes_stops_with_message(
+    reference_domain, tmp_path, value
+):
+    result = outcome(
+        compiled(reference_domain, tmp_path, LENT),
+        FORT_RESIDENT_WORK_SHAPES=value,
+    )
+    assert result.returncode != 0
+    assert (
+        "FORT_RESIDENT_WORK_SHAPES must be a positive integer" in result.stderr
+    )
+
+
+# A site called with eight shapes in turn, four rounds: it prints how many
+# loans after the first round got another slot than the first round's.
+CYCLING = """\
+program cycling
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  type(resident_domain) :: owner
+  real(c_float), pointer, contiguous :: values(:,:,:)
+  integer(c_int64_t) :: first(8), handle
+  integer :: round, k, others
+  others = 0
+  call owner%begin_epoch(0_c_int, 268435456_c_size_t)
+  do round = 1, 4
+    do k = 1, 8
+      call owner%work(80_c_int64_t, [1, 1, 1], [k, 4, 4], values)
+      handle = owner%bind_real32(values, lbound(values), .false., persistent=.true.)
+      if (round == 1) first(k) = handle
+      if (handle /= first(k)) others = others + 1
+      call owner%work_done(values)
+    enddo
+  enddo
+  print '(i0)', others
+  call owner%close()
+end program
+"""
+
+
+def test_site_with_no_more_shapes_than_limit_reuses_its_slots(
+    reference_domain, tmp_path
+):
+    executable = compiled(reference_domain, tmp_path, CYCLING)
+    reused = outcome(executable)
+    assert reused.returncode == 0, reused.stderr
+    assert reused.stdout.split() == ["0"]
+
+    # With one shape more than it keeps, each loan of the later rounds finds
+    # its shape retired, and gets a new slot.
+    churning = outcome(executable, FORT_RESIDENT_WORK_SHAPES="7")
+    assert churning.returncode == 0, churning.stderr
+    assert churning.stdout.split() == [str(3 * 8)]
+
+
+# A recursive routine five calls deep borrows at one site at each depth, the
+# last two of the same shape, and the deepest call then borrows and returns
+# four shapes more, one after another. Each call checks that its storage kept
+# its values and its registration. The program prints whether all did, and the
+# bytes lent storage keeps after the calls and after one more shape.
+RECURSIVE = """\
+module recursion
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  type(resident_domain) :: owner
+  logical :: intact = .true.
+contains
+  recursive subroutine descend(depth)
+    integer, intent(in) :: depth
+    real(c_float), pointer, contiguous :: values(:,:,:), other(:,:,:)
+    integer(c_int64_t) :: handle
+    integer :: k
+    call owner%work(81_c_int64_t, [1, 1, 1], [min(depth, 4), 8, 8], values)
+    values = depth
+    handle = owner%bind_real32(values, lbound(values), .true., persistent=.true.)
+    if (depth < 5) then
+      call descend(depth + 1)
+    else
+      do k = 1, 4
+        call owner%work(81_c_int64_t, [1, 1, 1], [10 + k, 8, 8], other)
+        other = -1
+        call owner%work_done(other)
+      enddo
+    endif
+    if (.not. owner%kept([handle]) .or. any(values /= depth)) intact = .false.
+    call owner%work_done(values)
+  end subroutine
+end module
+
+program recursive
+  use recursion
+  implicit none
+  real(c_float), pointer, contiguous :: values(:,:,:)
+  call owner%begin_epoch(0_c_int, 268435456_c_size_t)
+  call descend(1)
+  print '(l1)', intact
+  print '(i0)', owner%lent_bytes()
+  call owner%work(81_c_int64_t, [1, 1, 1], [20, 8, 8], values)
+  call owner%work_done(values)
+  print '(i0)', owner%lent_bytes()
+  call owner%close()
+end program
+"""
+
+# The bytes of a slot of the recursive site whose first extent is n.
+PLANE = 8 * 8 * 4
+
+
+def test_simultaneous_loans_beyond_limit_are_served_and_kept_while_borrowed(
+    reference_domain, tmp_path
+):
+    intact, after, _ = run(
+        reference_domain, tmp_path, RECURSIVE, FORT_RESIDENT_WORK_SHAPES="2"
+    )
+    assert intact == "T"
+
+    # The five slots of the calls, and the last two of the deepest call's own.
+    assert int(after) == (1 + 2 + 3 + 4 + 4 + 13 + 14) * PLANE
+
+
+def test_site_back_from_recursion_keeps_limit_once_it_needs_another_slot(
+    reference_domain, tmp_path
+):
+    *_, next_shape = run(
+        reference_domain, tmp_path, RECURSIVE, FORT_RESIDENT_WORK_SHAPES="2"
+    )
+
+    # The outermost call returned its slot last: it and the new one stay.
+    assert int(next_shape) == (1 + 20) * PLANE
+
+
+# The example of #50 with a device copy of each loan, written whole on the
+# device. The program prints the bytes of device copies the context counts
+# after the epoch, the bytes the reference backend holds then, and the bytes it
+# holds after close.
+DEVICE_COPIES = """\
+program device_copies
+  use iso_c_binding
+  use fort_scoped_memory
+  use fort_resident_domain
+  implicit none
+  interface
+    function fort_scope_test_reference_bytes() bind(C) result(bytes)
+      import c_size_t
+      integer(c_size_t) :: bytes
+    end function
+  end interface
+  type(resident_domain) :: owner
+  type(fort_scope_access) :: whole
+  type(fort_scope_stats) :: stats
+  type(c_ptr) :: device
+  real(c_float), pointer, contiguous :: values(:,:,:)
+  integer(c_int64_t) :: handle
+  integer :: k
+  whole%flags = ior(FORT_SCOPE_WRITE_ALL, FORT_SCOPE_OVERWRITE_ALL)
+  call owner%begin_epoch(0_c_int, 268435456_c_size_t)
+  do k = 1, 64
+    call owner%work(77_c_int64_t, [k, 1, 1], [k + 63, 64, 64], values)
+    handle = owner%bind_real32(values, lbound(values), .false., persistent=.true.)
+    call resident_require(fort_scope_device_begin(owner%context, handle, whole, device))
+    call resident_require(fort_scope_device_end(owner%context, handle))
+    call owner%work_done(values)
+  enddo
+  call owner%end_epoch()
+  call resident_require(fort_scope_stats_get(owner%context, stats))
+  print '(i0)', stats%allocated_bytes
+  print '(i0)', fort_scope_test_reference_bytes()
+  call owner%close()
+  print '(i0)', fort_scope_test_reference_bytes()
+end program
+"""
+
+
+def test_retirement_and_close_free_device_copies_of_lent_storage(
+    reference_domain, tmp_path
+):
+    counted, held, closed = map(
+        int, run(reference_domain, tmp_path, DEVICE_COPIES)
+    )
+    assert counted == held == 8 * 64 * 64 * 64 * 4
+    assert closed == 0
+
+
+@pytest.mark.parametrize(
+    ("program", "shapes"), [(SHIFTING, "8"), (RECURSIVE, "2")]
+)
+def test_close_leaves_no_lent_storage_allocated(
+    reference_domain, tmp_path, program, shapes
+):
+    valgrind = shutil.which("valgrind")
+    if not valgrind:
+        pytest.skip("valgrind unavailable")
+    executable = compiled(reference_domain, tmp_path, program)
+    result = subprocess.run(
+        [valgrind, "--leak-check=full", "--error-exitcode=99", str(executable)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={**os.environ, "FORT_RESIDENT_WORK_SHAPES": shapes},
+    )
+
+    # No access to storage after it was freed, and nothing left at exit.
+    assert result.returncode == 0, result.stderr
+    assert "in use at exit: 0 bytes in 0 blocks" in result.stderr
