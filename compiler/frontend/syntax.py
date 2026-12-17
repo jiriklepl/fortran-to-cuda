@@ -343,7 +343,7 @@ def list_entity_names(statement: Base) -> list[str]:
 def list_equivalence_objects(statement: Base) -> list[Base]:
     """
     List the objects that an EQUIVALENCE statement makes share storage:
-    ``[u, t(1), v]`` for ``equivalence (u, t(1)), (v, u)``, in order.
+    ``[u, t(1), v, w]`` for ``equivalence (u, t(1)), (v, w)``, in order.
     """
     _keyword, sets = statement.items
     return [
@@ -374,24 +374,79 @@ def list_namelist_groups(statement: Base) -> list[NamelistGroup]:
     ]
 
 
-def list_entry_names(statement: Base) -> list[str]:
+class EntryNames(NamedTuple):
     """
-    List the lower-case names that an ENTRY statement gives: its own, those of
-    its dummy arguments and that of its RESULT clause.
+    The lower-case names that an ENTRY statement gives: ``e``, ``["b"]`` and
+    ``z`` for ``entry e(b) result(z)``.
+    """
 
-    ``["e", "b", "z"]`` for ``entry e(b) result(z)``.
-    """
+    name: str
+    dummy_arguments: list[str]
+
+    # None without a RESULT clause.
+    result: str | None
+
+
+def read_entry_names(statement: Base) -> EntryNames:
+    """Read the names that an ENTRY statement gives (see ``EntryNames``)."""
     name, dummies, suffix = statement.items
-    result = (
-        [str(require_part(suffix, "Name")).lower()]
-        if kind_of(suffix) == "Suffix"
-        else []
-    )
-    return [
+    return EntryNames(
         str(name).lower(),
-        *(str(item).lower() for item in list_children(dummies)),
-        *result,
+        [str(item).lower() for item in list_children(dummies)],
+        str(require_part(suffix, "Name")).lower()
+        if kind_of(suffix) == "Suffix"
+        else None,
+    )
+
+
+def list_enumerators(definition: Base) -> list[str]:
+    """
+    List the lower-case names of the enumerators of an ENUM definition:
+    ``["red", "green"]`` for ``enumerator :: red = 1, green``.
+    """
+    found: list[str] = []
+    for statement in list_children(definition):
+        if kind_of(statement) != "Enumerator_Def_Stmt":
+            continue
+
+        _keyword, listed = statement.items
+        enumerators = (
+            list_children(listed)
+            if kind_of(listed) == "Enumerator_List"
+            else [listed]
+        )
+
+        # An enumerator with a value is its name, ``=`` and the value.
+        found += [
+            str(
+                require_part(item, "Name")
+                if kind_of(item) == "Enumerator"
+                else item
+            ).lower()
+            for item in enumerators
+        ]
+    return found
+
+
+def list_data_objects(statement: Base) -> list[Base]:
+    """
+    List the objects that a DATA statement gives values, those of its implied
+    DO loops too: ``k`` and ``b(i)`` for
+    ``data k /n/, (b(i), i = 1, n) /n*1.0/``.
+    """
+    objects = [
+        item
+        for data_set in list_children(statement)
+        for item in list_children(data_set.data_stmt_object_list)
     ]
+    found: list[Base] = []
+    while objects:
+        item = objects.pop(0)
+        if kind_of(item) == "Data_Implied_Do":
+            objects[:0] = list_children(item.data_i_do_object_list)
+        else:
+            found.append(item)
+    return found
 
 
 def list_dummy_argument_names(statement: Base) -> list[str]:
@@ -401,6 +456,20 @@ def list_dummy_argument_names(statement: Base) -> list[str]:
     ``subroutine scale(Arr, val)``.
     """
     return [str(item).lower() for item in list_children(statement.items[2])]
+
+
+def list_written_in(node: Base) -> Iterator[Base]:
+    """
+    List the functions and subroutines written in a module or a routine,
+    after its CONTAINS.
+    """
+    for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part"):
+        for item in list_children(find_part(node, part)):
+            if kind_of(item) in {
+                "Function_Subprogram",
+                "Subroutine_Subprogram",
+            }:
+                yield item
 
 
 def read_generic_name(block: Base) -> str | None:
