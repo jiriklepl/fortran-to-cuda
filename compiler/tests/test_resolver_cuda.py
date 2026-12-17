@@ -7,6 +7,7 @@ builds and gives the native values.
 import os
 import subprocess
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
@@ -64,7 +65,8 @@ INTERPOLATING = dedent("""\
     use walls
     implicit none
     integer :: i, j
-    allocate(u(6), w(3), points(3), other(3))
+    allocate(u(6), w(3), points(3))
+    allocate(other(3))
     u = [(1d0 * i, i = 1, 6)]
     do i = 1, 3
       points(i)%n = i + 1
@@ -83,10 +85,17 @@ INTERPOLATING = dedent("""\
     """)
 
 
+class _Printed(NamedTuple):
+    """What the prepared build of the program printed, and the native one."""
+
+    values: str
+    native_values: str
+
+
 def _run(tmp_path, walls):
     """
     Prepare, build and run the program with the module ``walls``, beside its
-    native build; returns the values of both.
+    native build.
     """
     nvcc, host, fortran, architecture = require_cuda_toolchain()
     module, program = tmp_path / "walls.f90", tmp_path / "interpolating.f90"
@@ -127,7 +136,7 @@ def _run(tmp_path, walls):
         )
         assert result.returncode == 0, result.stderr[-4000:]
         values.append(result.stdout)
-    return values
+    return _Printed(*values)
 
 
 @pytest.mark.parametrize(
@@ -137,6 +146,6 @@ def _run(tmp_path, walls):
 )
 def test_renamed_array_leaves_host_array_to_its_name(tmp_path, renaming):
     walls = WALLS.replace("use tables, only: far => points", renaming)
-    values, native_values = _run(tmp_path, walls)
-    assert values == native_values
-    assert values.split() == ["1.2500", "5.0000", "12.5000"]
+    printed = _run(tmp_path, walls)
+    assert printed.values == printed.native_values
+    assert printed.values.split() == ["1.2500", "5.0000", "12.5000"]
