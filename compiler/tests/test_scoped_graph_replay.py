@@ -354,7 +354,7 @@ inline cudaError_t cudaGraphLaunch(cudaGraphExec_t exec,cudaStream_t) {
     pending.push_back(exec->nodes); return 0;
 }
 inline cudaError_t cudaGraphExecDestroy(cudaGraphExec_t exec) {
-    events.push_back("destroy_exec"); delete exec; --live_execs; return 0;
+    events.push_back("destroy_exec"); delete exec; --live_execs; return failure=="destroy_exec"?2:0;
 }
 inline cudaError_t cudaGraphDestroy(cudaGraph_t graph) {
     events.push_back("destroy_graph"); for(auto node:graph->nodes) delete node; delete graph; --live_graphs; return 0;
@@ -492,6 +492,15 @@ int main(int argc,char **argv) {
         // Without FORT_SCOPE_GRAPH_CACHE: 1,025 sequences, each reached twice, leave the 1,024 reached last.
         for(uint64_t key=1;key<=1025;++key) { reach(key); reach(key); }
         assert(cache.size()==1024 && stats.live_graphs==1024 && stats.destructions==1);
+    } else if(mode=="eviction_failure") {
+        // FORT_SCOPE_GRAPH_CACHE=1: a failed eviction is reported, and the evicted sequence is gone.
+        reach(1); reach(1);
+        failure="destroy_exec"; bool warmup=false;
+        assert(cache.observe(2,group,2,stats,warmup)!=cudaSuccess && !warmup);
+        failure.clear();
+        assert(!cache.size() && !stats.live_graphs && !live_execs);
+        reach(2); reach(2);
+        assert(cache.size()==1 && stats.live_graphs==1);
     } else {
         if(mode=="update" || mode=="launch") {
             check(cache.submit(7,group,2,nullptr,stats,attempted)); drain(); assert(first==6);
@@ -573,7 +582,8 @@ def test_simulated_cuda_graph_cache(simulated_cuda, mode):
 
 @pytest.mark.native
 @pytest.mark.parametrize(
-    ("mode", "capacity"), [("bounded", "32"), ("default", None)]
+    ("mode", "capacity"),
+    [("bounded", "32"), ("default", None), ("eviction_failure", "1")],
 )
 def test_graph_cache_keeps_sequences_reached_last(
     simulated_cuda, mode, capacity

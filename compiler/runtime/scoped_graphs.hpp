@@ -137,18 +137,20 @@ class Cache {
     std::unordered_map<uint64_t, Entry> entries_;
     uint64_t reaches_ = 0;
     size_t capacity_ = 1024;
-    // Room for one more sequence: the one reached longest ago goes. Its graph may still run: the driver frees
-    // an executable graph that is destroyed in flight once it completes.
-    void make_room(fort_scope_graph_stats_v1 &stats) noexcept {
+    // Room for one more sequence: the one reached longest ago goes, even where destroying its graph fails.
+    // Its graph may still run: the driver frees an executable graph that is destroyed in flight once it completes.
+    cudaError_t make_room(fort_scope_graph_stats_v1 &stats) noexcept {
         while (!entries_.empty() && entries_.size() >= capacity_) {
             auto oldest = entries_.begin();
             for (auto i = entries_.begin(); i != entries_.end(); ++i)
                 if (i->second.used < oldest->second.used) oldest = i;
             const bool had_graph = oldest->second.graph != nullptr;
-            (void)destroy(oldest->second,stats);
+            const auto status = destroy(oldest->second,stats);
             if (had_graph) --stats.live_graphs;
             entries_.erase(oldest);
+            if (status != cudaSuccess) return status;
         }
+        return cudaSuccess;
     }
 public:
     // FORT_SCOPE_GRAPH_CACHE sets another positive count of sequences to keep.
@@ -178,7 +180,8 @@ public:
         for (size_t i=0; i<count; ++i)
             replacement.topology.push_back({kernels[i].function,kernels[i].argument_count});
         if (found == entries_.end()) {
-            make_room(stats);
+            const auto status = make_room(stats);
+            if (status != cudaSuccess) return status;
             entries_.emplace(key,std::move(replacement));
         } else {
             const bool had_graph = found->second.graph != nullptr;
@@ -229,7 +232,8 @@ public:
             const bool had_graph = found != entries_.end() && found->second.graph;
             const bool rebuild = had_graph || (found != entries_.end() && found->second.replaces_graph);
             if (found == entries_.end()) {
-                make_room(stats);
+                status = make_room(stats);
+                if (status != cudaSuccess) { (void)destroy(replacement,stats); return status; }
                 try { found = entries_.emplace(key,std::move(replacement)).first; }
                 catch (...) { (void)destroy(replacement,stats); throw; }
             } else {
