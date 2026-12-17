@@ -58,6 +58,15 @@ _ANSWER = GENERATED + "answer"
 _UNCHECKED = GENERATED + "unchecked"
 _MASK_STATUS = GENERATED + "mask_status"
 
+# The bytes of a mask, counted before it is allocated, and the axis they are
+# counted to.
+_MASK_BYTES = GENERATED + "mask_bytes"
+_AXIS = GENERATED + "axis"
+
+# The most bytes that a mask may take: as many as an integer(c_size_t) counts.
+# Below that, the status of its ALLOCATE says whether the host has them.
+_MASK_LIMIT = "huge(0_c_size_t)"
+
 # The names of what a block declares for one dummy argument of the entry or
 # for one checked array, before the argument's name or the array's number.
 # This one is the handle of an array.
@@ -155,30 +164,59 @@ def _require_kind(binding: Mapping[str, Any], what: str) -> _Kind:
     return kind
 
 
-def _write_mask_allocation(seen: str, requirement: Mapping[str, Any]) -> str:
+def _write_mask_allocation(
+    seen: str, requirement: Mapping[str, Any]
+) -> list[str]:
     """
-    Write the ALLOCATE statement of a check's mask, with the bounds of the
-    requirement's array, such as
-    ``allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=fort_mask_status)``.
+    Write the allocation of a check's mask, with the bounds of the
+    requirement's array, where its bytes stay within ``_MASK_LIMIT``.
+
+    The bytes are counted in integer(c_size_t), axis by axis, and the count
+    stops before it would pass the limit, so it cannot overflow.
+    A mask past the limit leaves a status that is not 0, as a failed ALLOCATE
+    does. For ``q(cell(i))``:
+
+        fort_mask_status = 0
+        fort_mask_bytes = storage_size(fort_seen_1, c_size_t) / 8
+        do fort_axis = 1, 1
+          if (fort_mask_bytes > huge(0_c_size_t) / max(1_c_size_t, size(q, fort_axis, c_size_t))) then
+            fort_mask_status = 1
+            exit
+          endif
+          fort_mask_bytes = fort_mask_bytes * size(q, fort_axis, c_size_t)
+        end do
+        if (fort_mask_status == 0) allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=fort_mask_status)
     """
-    array = requirement["array"]
+    array, rank = requirement["array"], len(requirement["indices"])
     bounds = ",".join(
         f"lbound({array},{axis}):ubound({array},{axis})"
-        for axis in range(1, len(requirement["indices"]) + 1)
+        for axis in range(1, rank + 1)
     )
-    return f"allocate({seen}({bounds}), stat={_MASK_STATUS})"
+    extent = f"size({array}, {_AXIS}, c_size_t)"
+    allocation = dedent(f"""\
+        {_MASK_STATUS} = 0
+        {_MASK_BYTES} = storage_size({seen}, c_size_t) / 8
+        do {_AXIS} = 1, {rank}
+          if ({_MASK_BYTES} > {_MASK_LIMIT} / max(1_c_size_t, {extent})) then
+            {_MASK_STATUS} = 1
+            exit
+          endif
+          {_MASK_BYTES} = {_MASK_BYTES} * {extent}
+        end do
+        if ({_MASK_STATUS} == 0) allocate({seen}({bounds}), stat={_MASK_STATUS})""")
+    return allocation.split("\n")
 
 
 def _write_with_mask(
     seen: str, requirement: Mapping[str, Any], lines: Sequence[str]
 ) -> list[str]:
     """
-    Write a check's ``lines`` for where its mask can be allocated.
+    Write a check's ``lines`` for where its mask can be had.
 
     Where it cannot, the ``unchecked`` flag says so instead, and the call runs
     the original statements on the host:
 
-        allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=fort_mask_status)
+        <the mask's allocation>
         if (fort_mask_status /= 0) then
           fort_unchecked = .true.
         else
@@ -186,7 +224,7 @@ def _write_with_mask(
         endif
     """
     return [
-        _write_mask_allocation(seen, requirement),
+        *_write_mask_allocation(seen, requirement),
         f"if ({_MASK_STATUS} /= 0) then",
         f"  {_UNCHECKED} = .true.",
         "else",
@@ -936,7 +974,8 @@ def _write_distinct_block(
             for number, split in numbered.items()
         ),
         f"      logical :: {_ANSWER}, {_UNCHECKED}",
-        f"      integer :: {_MASK_STATUS}",
+        f"      integer :: {_MASK_STATUS}, {_AXIS}",
+        f"      integer(c_size_t) :: {_MASK_BYTES}",
     ]
     since = (
         "resident%changed([" + ", ".join(indices) + "])"
