@@ -226,6 +226,24 @@ def test_stray_backtick_hides_no_mistake(tmp_path):
     )
 
 
+def test_inline_code_wrapping_to_next_line_is_code(tmp_path):
+    glossary = write_glossary(
+        tmp_path,
+        """\
+        # Words
+
+        **Nest**:
+        A loop such as `do i = 1,
+        n` in a **Bogus** with `x`.
+        """,
+    )
+
+    result = run_check(glossary)
+
+    assert result.returncode == 1
+    assert result.stdout == f"{glossary}:5: **Bogus** names no entry\n"
+
+
 def test_line_starting_with_hash_is_no_section(tmp_path):
     glossary = write_glossary(
         tmp_path,
