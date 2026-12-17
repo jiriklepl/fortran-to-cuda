@@ -108,3 +108,34 @@ def test_reference_to_plural_of_term_passes(tmp_path):
     result = run_check(glossary)
 
     assert result.returncode == 0, result.stdout
+
+
+def test_avoided_term_without_parenthesis_fails(tmp_path):
+    glossary = write_glossary(
+        tmp_path,
+        """\
+        # Words
+
+        **Version**:
+        A copy of a routine beside it.
+
+        **Pruned copy**:
+        A **Version** without some arguments.
+        _Avoid_: routine version, version
+
+        **Specialization**:
+        A second body of a routine.
+        _Avoid_: variant (a build, such as `sp`), version (a **Version** is a
+        copy beside the routine), Versions
+        """,
+    )
+
+    result = run_check(glossary)
+
+    assert result.returncode == 1
+    assert result.stdout == (
+        f'{glossary}:8: _Avoid_ word "version" is the term **Version**,'
+        " with no parenthesis that says how they differ\n"
+        f'{glossary}:13: _Avoid_ word "Versions" is the term **Version**,'
+        " with no parenthesis that says how they differ\n"
+    )

@@ -25,6 +25,19 @@ HEADING = re.compile(
 # Bold text, such as `**Entry**`, which may continue on the next line.
 BOLD = re.compile(r"\*\*(?P<text>.+?)\*\*", re.DOTALL)
 
+# The words a definition tells to avoid, such as `_Avoid_: procedure, kernel`,
+# which may continue on the following lines up to an empty line.
+AVOID = re.compile(
+    r"^_Avoid_:(?P<words>.*?)(?=\n[ \t]*\n|\Z)", re.MULTILINE | re.DOTALL
+)
+
+# A word to avoid and the parenthesis after it, if any, such as
+# `version (a **Version** is a copy beside the routine)`.
+# The parenthesis may hold parentheses of its own, one level deep.
+AVOIDED = re.compile(
+    r"(?P<word>[^,()\s][^,()]*)(?P<parenthesis>\((?:[^()]|\([^()]*\))*\))?"
+)
+
 
 class Entry(NamedTuple):
     """A term of the glossary and its definition."""
@@ -118,6 +131,27 @@ def find_unknown_references(
                 yield Mistake(line, f"**{name}** names no entry")
 
 
+def find_avoided_terms(text: str, entries: list[Entry]) -> Iterator[Mistake]:
+    """
+    Find the words to avoid that are terms, without a parenthesis after them.
+
+    The parenthesis says how the word differs from the term, such as
+    `_Avoid_: version (a **Version** is a copy beside the routine)`.
+    """
+    names = collect_names(entries)
+    for entry in entries:
+        for avoid in AVOID.finditer(text, entry.start, entry.end):
+            for avoided in AVOIDED.finditer(text, *avoid.span("words")):
+                word = " ".join(avoided["word"].split())
+                term = names.get(word.lower())
+                if term is not None and avoided["parenthesis"] is None:
+                    yield Mistake(
+                        count_line(text, avoided.start()),
+                        f'_Avoid_ word "{word}" is the term **{term}**,'
+                        " with no parenthesis that says how they differ",
+                    )
+
+
 def find_mistakes(text: str) -> list[Mistake]:
     """Find the mistakes in the glossary `text`, ordered by line."""
     entries = read_entries(text)
@@ -125,6 +159,7 @@ def find_mistakes(text: str) -> list[Mistake]:
         [
             *find_repeated_terms(entries),
             *find_unknown_references(text, entries),
+            *find_avoided_terms(text, entries),
         ]
     )
 
