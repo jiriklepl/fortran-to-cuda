@@ -30,7 +30,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_part,
     kind_of,
-    parse_expression_alone,
+    parse_alone,
     parse_fortran,
     read_item_span,
 )
@@ -163,7 +163,7 @@ class Conditions(Decider):
         self.truths: dict[str, bool] = {}
 
         for text in conditions:
-            node = parse_expression_alone(text)
+            node = parse_alone(Fortran2003.Expr, text)
 
             # A LOGICAL variable, or its negation, is a value of its own.
             negated = (

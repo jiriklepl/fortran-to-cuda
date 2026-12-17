@@ -55,7 +55,12 @@ from typing import NamedTuple, NotRequired
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.syntax import kind_of, list_children, walk_ancestors
+from compiler.frontend.syntax import (
+    kind_of,
+    list_children,
+    parse_alone,
+    walk_ancestors,
+)
 from compiler.resident.editing import (
     INDENT,
     Edit,
@@ -1669,7 +1674,9 @@ def _write_section_statement(
 
     # The sections of the assignment, where it assigns one.
     assignment = (
-        Fortran2003.Assignment_Stmt(text) if written.lines else statement
+        parse_alone(Fortran2003.Assignment_Stmt, text)
+        if written.lines
+        else statement
     )
     target = assignment.items[0]
     sections: list[Base] = []

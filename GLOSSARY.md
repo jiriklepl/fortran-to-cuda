@@ -219,3 +219,21 @@ _Avoid_: distinct check, injectivity check
 **Host access**:
 What the generated Fortran announces to the resident runtime before a host statement that reads or changes data that
 **Entries** keep on the GPU, so that the host and device copies stay in step.
+
+## Lent storage
+
+**Lent storage**:
+Host and device storage that the resident domain keeps from one call of a **Selected routine** to the next, for a
+temporary array that the routine allocates and deallocates in each call.
+The array is given it in place of an allocation of its own while values are kept on the device.
+_Avoid_: loan
+
+**Site**:
+A statement of the generated code that borrows **Lent storage**, where a **Selected routine** allocated a temporary
+array. Each site keeps **Slots** of its own.
+_Avoid_: place
+
+**Slot**:
+One allocation of **Lent storage**, of one shape, that a **Site** keeps. A call borrows it until the array's
+DEALLOCATE; a slot that no call has is idle.
+_Avoid_: piece, loan

@@ -53,8 +53,7 @@ _CHECKED = GENERATED + "checked"
 # check is made.
 _ANSWER = GENERATED + "answer"
 
-# Whether a mask could not be had, and the status of its allocation: the check
-# was not made, and the call runs on the host.
+# Whether a mask could not be had, and the status of its allocation.
 _UNCHECKED = GENERATED + "unchecked"
 _MASK_STATUS = GENERATED + "mask_status"
 
@@ -164,6 +163,35 @@ def _require_kind(binding: Mapping[str, Any], what: str) -> _Kind:
     return kind
 
 
+def write_has_elements(array: str) -> str:
+    """
+    Write the test that an array has an element, such as
+    ``size(a,kind=c_size_t) > 0``.
+
+    The elements are counted in a wide kind: a default INTEGER counts 2**31 of
+    them as fewer than none, and 2**32 as none.
+    """
+    return f"size({array},kind=c_size_t) > 0"
+
+
+def write_observe_field(domain: str, objects: str, member: str) -> str:
+    """
+    Write the statement that has ``domain`` bring the field ``member`` of the
+    elements of ``objects`` up to date on the host, where ``objects`` has an
+    element (see ``write_has_elements``).
+
+    It passes the address of the field of the first element and the count of
+    elements: ``c_loc(p(lbound(p, 1))%x)`` and ``size(p,kind=c_size_t)`` for
+    the field ``x`` of ``p``.
+    """
+    first = f"c_loc({objects}(lbound({objects}, 1))%{member})"
+    count = f"size({objects},kind=c_size_t)"
+    return (
+        f"if ({write_has_elements(objects)}) "
+        f"call {domain}%observe_field({first}, {count})"
+    )
+
+
 def _write_mask_allocation(
     seen: str, requirement: Mapping[str, Any]
 ) -> list[str]:
@@ -174,18 +202,19 @@ def _write_mask_allocation(
     The bytes are counted in integer(c_size_t), axis by axis, and the count
     stops before it would pass the limit, so it cannot overflow.
     A mask past the limit leaves a status that is not 0, as a failed ALLOCATE
-    does. For ``q(cell(i))``:
+    does. For ``q(cell(i))``, with ``s``, ``b`` and ``k`` short for
+    ``fort_mask_status``, ``fort_mask_bytes`` and ``fort_axis``:
 
-        fort_mask_status = 0
-        fort_mask_bytes = storage_size(fort_seen_1, c_size_t) / 8
-        do fort_axis = 1, 1
-          if (fort_mask_bytes > huge(0_c_size_t) / max(1_c_size_t, size(q, fort_axis, c_size_t))) then
-            fort_mask_status = 1
+        s = 0
+        b = storage_size(fort_seen_1, c_size_t) / 8
+        do k = 1, 1
+          if (b > huge(0_c_size_t) / max(1_c_size_t, size(q, k, c_size_t))) then
+            s = 1
             exit
           endif
-          fort_mask_bytes = fort_mask_bytes * size(q, fort_axis, c_size_t)
+          b = b * size(q, k, c_size_t)
         end do
-        if (fort_mask_status == 0) allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=fort_mask_status)
+        if (s == 0) allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=s)
     """
     array, rank = requirement["array"], len(requirement["indices"])
     bounds = ",".join(
@@ -291,11 +320,8 @@ def _write_distinct_check(
     them name, in any nests, is found too. ``number`` tells the mask of this
     array from the masks of the others.
 
-    The mask has an element for each of the array's, and ``_write_with_mask``
-    guards its allocation.
-
     For the array ``q`` that a nest writes as ``q(cell(i))`` in the loop
-    ``DO i = 1, n``, inside that guard:
+    ``DO i = 1, n``, where the mask can be had:
 
         fort_seen_1 = .false.
         DO i = 1, n
@@ -368,9 +394,9 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     clears ``answer``.
     A read in loops that no write stands in may meet no write at all.
     ``split`` has at least one read.
-    ``_write_with_mask`` guards the allocation of the mask.
 
-    For ``q(cell(i)) = q(left(i))`` in ``DO i = 1, n``, inside that guard:
+    For ``q(cell(i)) = q(left(i))`` in ``DO i = 1, n``, where the mask can be
+    had:
 
         fort_seen_1 = 0
         fort_count = 0
@@ -783,13 +809,13 @@ class _Bound:
                 self.declared_stand_ins.append(f"      logical :: {some}")
                 there = f"""\
         {some} = allocated({name})
-        if ({some}) {some} = size({name}, kind=c_int64_t) > 0
+        if ({some}) {some} = {write_has_elements(name)}
         if ({some}) then"""
             else:
                 there = (
                     f"        if (allocated({name})) then"
                     if unallocated
-                    else f"        if (size({name}, kind=c_int64_t) > 0) then"
+                    else f"        if ({write_has_elements(name)}) then"
                 )
             self.registration += [
                 there,
@@ -859,12 +885,10 @@ def _write_residency_conditions(
     structures = region.get("structures", ())
 
     # An empty array of derived type has no element whose fields could be bound.
-    # Its elements are counted in a wide kind: a default INTEGER counts 2**31
-    # of them as fewer than none, and 2**32 as none.
     code = [
         f"      {_RESIDENT} = {active}"
         + "".join(
-            f" .and. size({item['name']},kind=c_size_t) > 0"
+            f" .and. {write_has_elements(item['name'])}"
             for item in structures
             if not item.get("exists")
         )
@@ -876,7 +900,7 @@ def _write_residency_conditions(
         if item.get("exists"):
             code += [
                 f"      if ({_RESIDENT}) {_RESIDENT} = {item['exists']}({item['name']})",
-                f"      if ({_RESIDENT}) {_RESIDENT} = size({item['name']},kind=c_size_t) > 0",
+                f"      if ({_RESIDENT}) {_RESIDENT} = {write_has_elements(item['name'])}",
             ]
         if item.get("apart"):
             code.append(
@@ -1012,8 +1036,8 @@ def _write_distinct_block(
         )
         code += ["          " + line for line in lines]
 
-    # A check that was not made is no answer: the call runs on the host, and the
-    # answer kept and the state it was found in stay as they were.
+    # A check that was not made leaves the answer kept and the state it was
+    # found in as they were.
     # A later call in this state makes the check again.
     code.append(f"""\
           if ({_UNCHECKED}) then
@@ -1419,7 +1443,7 @@ def _write_objects_taken(
         dedent(f"""\
             if ({condition}) then
               if (is_contiguous({objects})) then
-                if (size({objects},kind=c_size_t) > 0) call resident%host_objects({flag}, c_loc({objects}), &
+                if ({write_has_elements(objects)}) call resident%host_objects({flag}, c_loc({objects}), &
                   int(size({objects},kind=c_size_t)*(storage_size({objects})/{_BYTE}),c_size_t))
               else
                 call resident%host_objects({flag})
@@ -1760,7 +1784,7 @@ def _write_field_observed(
     return indent(
         dedent(f"""\
             if ({condition}) then
-              if (size({objects},kind=c_size_t) > 0) call resident%observe_field(c_loc({objects}(lbound({objects}, 1))%{member}), size({objects},kind=c_size_t))
+              {write_observe_field("resident", objects, member)}
             end if"""),
         margin,
     ).split("\n")

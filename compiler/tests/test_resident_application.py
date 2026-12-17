@@ -171,7 +171,7 @@ def test_directives_in_the_source_place_the_epoch_and_the_host_reads(box):
     # One field of the source list is brought back through the domain's copy of
     # it.
     field = diagnostics.index(
-        "if (size(points,kind=c_size_t) > 0) call resident%observe_field(c_loc(points(lbound(points,1))%seen), size(points,kind=c_size_t))"
+        "if (size(points,kind=c_size_t) > 0) call resident%observe_field(c_loc(points(lbound(points, 1))%seen), size(points,kind=c_size_t))"
     )
     assert (
         observe

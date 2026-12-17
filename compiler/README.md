@@ -967,6 +967,11 @@ when it ends. The count the application starts with is left alone, because it
 can decide results (a parallel random initialization does). An epoch during
 which the host still does its parallel work is begun with `keep_team=.true.`.
 
+With `FORT_RESIDENT_WORK_SHAPES=<n>` in the environment each site of lent
+storage keeps at most `n` idle slots, in place of eight (see the temporary
+arrays below). A value that is not a positive integer stops the run when the
+domain is created.
+
 `prepare` also gives the host statements of the selected procedures their
 access to arrays on the device. A statement there that stays host code and
 names an array some entry binds would read values that are newer on the
@@ -1149,26 +1154,26 @@ the calls, each with its test (`tested`) or why it has none (`untested`);
 those that manage temporaries or end the stay are findings of the audit,
 which hold only `unless` the test holds.
 
-A selected procedure's temporary arrays get storage that the domain lends. An
-array that the procedure allocates and deallocates in each call would cost a
+A selected routine's temporary arrays get lent storage from the domain. An
+array that the routine allocates and deallocates in each call would cost a
 device allocation per call and, at its `DEALLOCATE`, a wait for everything
 queued that still uses it. Where the array is a local REAL or default INTEGER
 array of rank three that entries keep on the device, and each `ALLOCATE` has
 its `DEALLOCATE` later among the same statements (in one branch, with nothing
 between them that leaves), it becomes a contiguous pointer and the statements
-ask the domain: while values are kept on the device it hands out
-host and device storage that stays from call to call, one piece per place in
-the source and shape; otherwise the array is allocated as before. A place
-keeps at most eight pieces that no call has (`FORT_RESIDENT_WORK_SHAPES` sets
-another count): before it gets another, the ones idle longest go, so a place
-whose bounds change from call to call keeps no piece for each. Pieces that calls
-still have stay, however many a recursive procedure asks for. The exchange
-is made only where a pointer behaves like the allocatable did: the array is
-used by its elements, sections and bounds, or passed whole to a procedure that
-takes an ordinary array, the procedure has no RETURN, and no internal
-procedure names the array. Host code that takes such an array from the device
-asks whether the pointer is associated, where it would ask of another
-whether it is allocated. `prepared["temporaries"]` lists the arrays.
+ask the domain: while values are kept on the device it hands out host and
+device storage that stays from call to call, one slot per site (such an
+`ALLOCATE`) and shape; otherwise the array is allocated as before. A site
+keeps at most eight idle slots, which no call has: when one more comes back,
+the one idle longest goes, so a site whose bounds change from call to call
+keeps no slot for each. Slots that calls still have stay, however many a
+recursive routine asks for. The exchange is made only where a pointer behaves
+like the allocatable did: the array is used by its elements, sections and
+bounds, or passed whole to a routine that takes an ordinary array, the routine
+has no RETURN, and no internal routine names the array. Host code that takes
+such an array from the device asks whether the pointer is associated, where it
+would ask of another whether it is allocated. `prepared["temporaries"]` lists
+the arrays.
 
 `compiler/tests/apps/box` is a complete small application built this way. Its
 resident run writes the same bytes as its native run

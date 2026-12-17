@@ -19,6 +19,7 @@ from compiler.tests.test_scoped_runtime import (
     Layout,
     Scope,
     Stats,
+    Status,
     make_access,
 )
 
@@ -199,9 +200,7 @@ def test_entry_downloads_all_resources_before_one_host_wait(acquisition):
 
 
 @pytest.mark.native
-def test_a_batch_that_fails_waits_for_the_downloads_it_queued(
-    acquisition, monkeypatch
-):
+def test_failed_batch_waits_for_downloads_it_queued(acquisition, monkeypatch):
     scope = Scope(acquisition)
     arrays = [register(scope, identity) for identity in (1, 2)]
     for _, handle in arrays:
@@ -216,7 +215,7 @@ def test_a_batch_that_fails_waits_for_the_downloads_it_queued(
         str(before.uploads + before.downloads + 1),
     )
     bindings = pack(*[(handle, make_access(flags=1)) for _, handle in arrays])
-    assert begin(scope, bindings) == 4
+    assert begin(scope, bindings) == Status.RESOURCE
     monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER")
     after = scope.stats()
     assert after.downloads - before.downloads == 1
@@ -238,9 +237,7 @@ def test_a_batch_that_fails_waits_for_the_downloads_it_queued(
 
 
 @pytest.mark.native
-def test_a_failed_batch_whose_wait_fails_fails_the_context(
-    acquisition, monkeypatch
-):
+def test_failed_batch_whose_wait_fails_fails_context(acquisition, monkeypatch):
     scope = Scope(acquisition)
     arrays = [register(scope, identity) for identity in (1, 2)]
     for _, handle in arrays:
@@ -256,7 +253,7 @@ def test_a_failed_batch_whose_wait_fails_fails_the_context(
     )
     monkeypatch.setenv("FORT_SCOPE_TEST_FAIL_WAIT", "1")
     bindings = pack(*[(handle, make_access(flags=1)) for _, handle in arrays])
-    assert begin(scope, bindings) == 6
+    assert begin(scope, bindings) == Status.EXECUTION
     monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER")
     monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_WAIT")
 
@@ -266,11 +263,40 @@ def test_a_failed_batch_whose_wait_fails_fails_the_context(
         acquisition.fort_scope_host_begin(
             scope.handle, first, c.byref(overwrite)
         )
-        == 6
+        == Status.EXECUTION
     )
-    assert begin(scope, bindings) == 6
-    assert acquisition.fort_scope_close(scope.handle) == 6
+    assert begin(scope, bindings) == Status.EXECUTION
+    assert acquisition.fort_scope_close(scope.handle) == Status.EXECUTION
     scope.check(acquisition.fort_scope_dispose_v1(scope.handle))
+
+
+@pytest.mark.native
+def test_failed_batch_waits_for_part_of_download_it_queued(
+    acquisition, monkeypatch
+):
+    scope = Scope(acquisition)
+    values = (c.c_double * 16)(*range(16))
+    status, handle = scope.register(values, [2, 2, 2, 2])
+    scope.check(status)
+    pointer = scope.gpu_begin(handle, make_access(flags=3))
+    pointer[0] += 100
+    scope.gpu_end(handle)
+    scope.check(acquisition.fort_scope_wait(scope.handle))
+
+    # The section comes down in two copies, and the second cannot be made.
+    before = scope.stats()
+    monkeypatch.setenv(
+        "FORT_SCOPE_TEST_FAIL_COPY_AFTER",
+        str(before.uploads + before.downloads + 1),
+    )
+    section = make_access(read=[([0, 0, 0, 0], [1, 2, 2, 2])])
+    assert begin(scope, pack((handle, section))) == Status.RESOURCE
+    monkeypatch.delenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER")
+    after = scope.stats()
+    assert after.downloads - before.downloads == 1
+    assert after.waits - before.waits == 1
+    assert values[0] == 100
+    scope.close()
 
 
 @pytest.mark.native

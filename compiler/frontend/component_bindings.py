@@ -31,6 +31,7 @@ from compiler.frontend.source_scopes import (
 from compiler.frontend.syntax import (
     kind_of,
     list_children,
+    parse_alone,
     read_intrinsic_type_spec,
 )
 from compiler.ir import CompilationError, SourceLocation
@@ -813,8 +814,9 @@ def _read_element_field(
             field_binding.shape_nodes[0].items[1]
         )
         selected = (
-            Fortran2003.Subscript_Triplet(
-                f"{field_binding.lower_bounds[0]}:{upper}"
+            parse_alone(
+                Fortran2003.Subscript_Triplet,
+                f"{field_binding.lower_bounds[0]}:{upper}",
             ),
         )
     return ComponentAccess(
