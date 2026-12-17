@@ -31,7 +31,8 @@ from typing import NamedTuple
 HEADING = re.compile(r"^(?:\*\*(?P<term>[^*\n]+)\*\*:|#.*)", re.MULTILINE)
 
 # Inline code, such as `x**2`, which may hold `**` or parentheses.
-CODE = re.compile(r"`[^`]*`")
+# It ends on its line, so that a stray backtick hides no later line.
+CODE = re.compile(r"`[^`\n]*`")
 
 # Bold text, such as `**Entry**`, which may continue on the next line.
 BOLD = re.compile(r"\*\*(?P<text>.+?)\*\*", re.DOTALL)
