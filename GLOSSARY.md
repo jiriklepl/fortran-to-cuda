@@ -220,6 +220,13 @@ _Avoid_: distinct check, injectivity check
 What the generated Fortran announces to the resident runtime before a host statement that reads or changes data that
 **Entries** keep on the GPU, so that the host and device copies stay in step.
 
+**Write version**:
+A number that the resident runtime keeps for each array it holds, and moves whenever it accepts a write to the array: a
+**Host access** that may change it, an **Entry** that writes it, queued or run at once, or a write through the runtime's
+device access. It moves when the write is accepted, before it runs. The **Index check** keeps its answer while the write
+versions of the arrays it reads stay.
+_Avoid_: stamp (the domain's count of host accesses and publications)
+
 ## Lent storage
 
 **Lent storage**:
