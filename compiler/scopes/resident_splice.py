@@ -92,6 +92,9 @@ _COUNT = GENERATED + "count"
 # array's number.
 _STARTS = GENERATED + "starts_"
 
+# Whether the iteration of a check reaches a tuple on one of its ways.
+_REACHED = GENERATED + "reached"
+
 # The names of a block around host statements.
 # This one says whether the domain is asked.
 _HOST = GENERATED + "host"
@@ -251,31 +254,66 @@ def _write_tuple_check(
     the tuple names an element of the array and the ``branches`` after it.
 
     ``counting`` stands first in the innermost loop. Only the iterations that
-    reach the tuple, as its ``where`` says, are checked. For ``q(cell(i))`` in
-    ``DO i = 1, n``:
+    reach the tuple are checked: each condition of its ``guards`` is tested in
+    its own loop, inside the one before, and where the nest reaches the tuple
+    on several ``ways``, ``reached`` says whether those of one held. For
+    ``q(cell(j))`` in ``DO i = 1, n`` and ``DO j = 1, m`` under ``i <= k``:
 
         DO i = 1, n
-        if (any([cell(i)] < lbound(q)) .or. any([cell(i)] > ubound(q))) then
+        if (i <= k) then
+        DO j = 1, m
+        if (any([cell(j)] < lbound(q)) .or. any([cell(j)] > ubound(q))) then
           fort_answer = .false.
         <branches>
         endif
         END DO
+        endif
+        END DO
     """
-    array, where = requirement["array"], requirement.get("where")
+    loops, ways = requirement["loops"], requirement.get("ways", [])
+    guards = requirement.get("guards", [[] for _ in loops])
     tuple_text = "[" + ", ".join(requirement["indices"]) + "]"
     test = dedent(f"""\
-        if (any({tuple_text} < lbound({array})) .or. any({tuple_text} > ubound({array}))) then
+        if (any({tuple_text} < lbound({requirement["array"]})) .or. any({tuple_text} > ubound({requirement["array"]}))) then
           {_ANSWER} = .false.""").split("\n")
-    return [
-        *requirement["loops"],
-        *counting,
-        *([f"if ({where}) then"] if where else []),
-        *test,
-        *branches,
-        "endif",
-        *(["endif"] if where else []),
-        *["END DO"] * len(requirement["loops"]),
-    ]
+
+    lines: list[str] = []
+    for level, loop in enumerate(loops):
+        lines.append(loop)
+        if level == len(loops) - 1:
+            lines += counting
+        lines += [f"if ({condition}) then" for condition in guards[level]]
+
+    if ways:
+        lines.append(f"{_REACHED} = .false.")
+        for way in ways:
+            lines += [f"if ({condition}) then" for condition in way]
+            lines.append(f"{_REACHED} = .true.")
+            lines += ["endif"] * len(way)
+        lines.append(f"if ({_REACHED}) then")
+
+    lines += [*test, *branches, "endif"]
+    if ways:
+        lines.append("endif")
+
+    for level in reversed(range(len(loops))):
+        lines += ["endif"] * len(guards[level])
+        lines.append("END DO")
+    return lines
+
+
+def _read_frame(requirement: Mapping[str, Any]) -> tuple[str, ...]:
+    """
+    Read what decides which iterations of the innermost loop of a tuple's check
+    run: its loops, with the conditions of its ``guards`` between them.
+    """
+    loops = requirement["loops"]
+    guards = requirement.get("guards", [[] for _ in loops])
+    return tuple(
+        line
+        for level, loop in enumerate(loops)
+        for line in (loop, *(guards[level] if level < len(loops) - 1 else ()))
+    )
 
 
 def _write_distinct_check(
@@ -329,8 +367,9 @@ def _write_distinct_check(
 class _SplitRequirements(NamedTuple):
     """The requirements of one array, split into those of writes and reads."""
 
-    # Those of the tuples that write the array, by the loops around them, in
-    # the order of the requirements.
+    # Those of the tuples that write the array, by the loops around them and
+    # the conditions between those (see ``_read_frame``), in the order of the
+    # requirements.
     writes: dict[tuple[str, ...], list[Mapping[str, Any]]]
 
     # Those of the tuples that only read it.
@@ -348,7 +387,7 @@ def _split_requirements(
         if requirement.get("read_only"):
             split.reads.append(requirement)
         else:
-            split.writes.setdefault(tuple(requirement["loops"]), []).append(
+            split.writes.setdefault(_read_frame(requirement), []).append(
                 requirement
             )
     return split
@@ -366,6 +405,8 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     A read of the element that its own iteration writes keeps to the order of
     the iteration's statements; a read of one that another iteration writes
     clears ``answer``.
+    Loops with other conditions between them (see ``_read_frame``) run other
+    iterations, which are counted apart.
     A read in loops that no write stands in may meet no write at all.
     ``split`` has at least one read.
     ``_write_with_mask`` guards the allocation of the mask.
@@ -402,8 +443,8 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
     lines = [f"{seen} = 0", f"{_COUNT} = 0"]
 
     places: dict[tuple[str, ...], int] = {}
-    for place, (loops, writes) in enumerate(split.writes.items(), 1):
-        places[loops] = place
+    for place, (frame, writes) in enumerate(split.writes.items(), 1):
+        places[frame] = place
         lines.append(f"{starts}({place}) = {_COUNT}")
         for requirement in writes:
             element = _write_mask_element(seen, requirement)
@@ -420,7 +461,7 @@ def _write_numbered_check(split: _SplitRequirements, number: int) -> list[str]:
 
     for requirement in split.reads:
         element = _write_mask_element(seen, requirement)
-        place = places.get(tuple(requirement["loops"]))
+        place = places.get(_read_frame(requirement))
         by_another_iteration = ""
         if place is not None:
             lines.append(f"{_COUNT} = {starts}({place})")
@@ -971,6 +1012,11 @@ def _write_distinct_block(
             for number, group in enumerate(checked_arrays.values(), 1)
         ),
         *([f"      integer :: {_COUNT}"] if numbered else []),
+        *(
+            [f"      logical :: {_REACHED}"]
+            if any(check.get("ways") for check in checks)
+            else []
+        ),
         *(
             f"      integer :: {_STARTS}{number}({len(split.writes)})"
             for number, split in numbered.items()

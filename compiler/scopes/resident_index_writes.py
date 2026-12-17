@@ -91,19 +91,33 @@ class _IndexedTuple(NamedTuple):
 
 class _Reach(NamedTuple):
     """
-    The condition on the element's fields under which a nest reaches
-    references.
+    The conditions under which a nest reaches the references with one subscript
+    tuple, as the check of the tuple tests them.
     """
 
-    # In source text, and None where the nest reaches a reference whatever the
-    # fields are.
-    where: str | None
+    # By the loop of the check that they stand in (see
+    # ``IndexRequirement.guards``).
+    guards: list[list[str]]
 
-    # The resources of the fields that the conditions compare.
-    fields: set[str]
+    # Those of each way to the references past ``guards``, where there are
+    # several (see ``IndexRequirement.ways``).
+    ways: list[list[str]]
 
-    # The conditions that ``where`` is written from.
+    # The conditions that the text is written from: what the check evaluates.
     conditions: list[Base]
+
+
+class _Guard(NamedTuple):
+    """A condition that a nest tests on its way to a reference."""
+
+    # The loop of the check that it stands in, counted from 0 for the nest's
+    # own.
+    level: int
+
+    # As the check tests it.
+    text: str
+
+    condition: Base
 
 
 def list_indirect_writes(
@@ -147,7 +161,8 @@ def list_indirect_writes(
       ``_list_passed_elements`` and ``_is_keyed_by_bounds``);
     - reads a name that a BLOCK or ASSOCIATE construct declares;
     - reads a scalar that the nests set, other than a forwarded scalar in a
-      subscript (see ``_find_forwarded_scalars``);
+      subscript or in a condition after its assignment (see
+      ``_find_forwarded_scalars``);
     - reads a scalar variable while the nests stand in a loop: the loop may
       set it, and the check would run again at each of its iterations.
 
@@ -164,17 +179,18 @@ def list_indirect_writes(
       ``_may_change``);
     - a nest reads it through index values without writing it;
     - the nest's OpenMP directive promised its iterations independent: the
-      promise decides, whether or not the proof takes it.
+      promise decides, whether or not the proof takes it;
+    - its check cannot test a tuple under the conditions under which the nest
+      reaches it (see ``_find_reach``).
 
     ``refuse_stale_read_checks`` refuses more of them across the preparation.
 
-    Where every reference to the array stands under conditions on the fields
-    of the element that the loop is at, as in a loop over points of which
-    each changes the array of its own ``component``, the requirement says so
-    (``where``): only the iterations that reach a reference have to address
-    different elements, and the caller checks those.
-    The requirement of a read has the conditions of its own references: in the
-    iterations that do not reach it, its index values may name no element.
+    Only the iterations that reach a tuple have to address different elements,
+    and only in those may the check read its subscripts: in the others, its
+    index values may name no element. So each requirement has the conditions
+    of the IF statements and constructs around the references with its tuple
+    (``guards`` and ``ways``), as in a loop over points of which each changes
+    the array of its own ``component``.
     """
     found: dict[str, list[IndexRequirement]] = {}
     refused: set[str] = set()
@@ -312,23 +328,20 @@ def list_indirect_writes(
                 refused.add(root)
                 continue
 
-            reach = _write_where_condition(
-                analysis, routine, item["references"], loop
-            )
             for text, references, indexed in by_tuple:
                 read_only = text not in item["written"]
-                tuple_reach = (
-                    _write_where_condition(analysis, routine, references, loop)
-                    if read_only
-                    else reach
+                reach = _find_reach(
+                    analysis, routine, references, loop, forwarded
                 )
+                if reach is None:
+                    refused.add(root)
+                    continue
 
                 reference = references[0]
                 enclosing = [
                     read_do_statement(node)
-                    for node in chain((reference,), walk_ancestors(reference))
-                    if kind_of(node) == DO_CONSTRUCT and _is_inside(node, loop)
-                ][::-1]
+                    for node in _list_enclosing_loops(reference, loop)
+                ]
                 subscripts = list_subscripts_of(reference)
                 read = (
                     *enclosing,
@@ -346,22 +359,44 @@ def list_indirect_writes(
                 scalars = _list_integer_scalars(
                     analysis, routine, read, enclosing
                 )
-                conditions = tuple_reach.conditions
-                condition_scalars = _list_integer_scalars(
-                    analysis, routine, conditions, enclosing
-                )
+
+                # The conditions, with the values of the forwarded scalars that
+                # the check writes out in them, and the integer scalars that
+                # they read otherwise.
+                conditions: list[Base] = []
+                condition_scalars: set[str] = set()
+                for condition in reach.conditions:
+                    before = _list_forwarded_before(
+                        analysis, routine, forwarded, condition
+                    )
+                    evaluated_condition = (
+                        condition,
+                        *(
+                            assignment.items[2]
+                            for assignment in before.values()
+                        ),
+                    )
+                    conditions += evaluated_condition
+                    condition_scalars.update(
+                        name
+                        for name in _list_integer_scalars(
+                            analysis, routine, evaluated_condition, enclosing
+                        )
+                        if name.lower() not in before
+                    )
 
                 # The nest may set the scalars only by the assignment of a
                 # forwarded scalar, which the check writes out in the
-                # subscripts but not in the DO statements and the conditions.
+                # subscripts and in the conditions after it, but not in the DO
+                # statements.
                 as_written = _list_integer_scalars(
-                    analysis, routine, (*enclosing, *conditions), enclosing
+                    analysis, routine, enclosing, enclosing
                 )
                 set_scalars = {
                     name.lower() for name in (*scalars, *condition_scalars)
                 } & set_otherwise
                 set_as_written = {
-                    name.lower() for name in as_written
+                    name.lower() for name in (*as_written, *condition_scalars)
                 } & computed
                 if set_scalars or set_as_written:
                     stale.add(root)
@@ -409,9 +444,7 @@ def list_indirect_writes(
                         _substitute_forwarded(part, forwarded)
                         for part in subscripts
                     ],
-                    "index_resources": sorted(
-                        {*indexed, *tuple_reach.fields, *beside}
-                    ),
+                    "index_resources": sorted({*indexed, *beside}),
                     "values": sorted(
                         {
                             *(
@@ -423,11 +456,8 @@ def list_indirect_writes(
                             *(passed or ()),
                         }
                     ),
-                    **(
-                        {"where": tuple_reach.where}
-                        if tuple_reach.where
-                        else {}
-                    ),
+                    **({"guards": reach.guards} if any(reach.guards) else {}),
+                    **({"ways": reach.ways} if reach.ways else {}),
                     **({"read_only": True} if read_only else {}),
                 }
                 if requirement not in found.setdefault(root, []):
@@ -736,7 +766,8 @@ def _list_reach_conditions(
     reference: Base, loop: Base
 ) -> list[tuple[Base, bool]]:
     """
-    List the conditions that decide whether a nest reaches a reference.
+    List the conditions that decide whether a nest reaches a reference, in the
+    order in which the nest tests them.
 
     They are those of the IF statements and constructs of the nest around the
     reference, each with whether it has to hold or not to. For ``a(i)`` in
@@ -749,12 +780,13 @@ def _list_reach_conditions(
 
     it is ``mask(i)`` with False.
     """
-    found: list[tuple[Base, bool]] = []
+    # The conditions of each IF around the reference, from the innermost out.
+    found: list[list[tuple[Base, bool]]] = []
     below = reference
     for above in walk_ancestors(reference):
         kind = kind_of(above)
         if kind == "If_Stmt" and below is not above.items[0]:
-            found.append((above.items[0], True))
+            found.append([(above.items[0], True)])
         elif kind == "If_Construct":
             headers = [
                 item
@@ -768,110 +800,218 @@ def _list_reach_conditions(
             # A reference in a condition is reached where the conditions before
             # it did not hold.
             own = None if below is headers[-1] else headers[-1]
-            found += [(header.items[0], False) for header in headers[:-1]]
-            if own is not None and kind_of(own) != "Else_Stmt":
-                found.append((own.items[0], True))
+            found.append(
+                [
+                    *((header.items[0], False) for header in headers[:-1]),
+                    *(
+                        [(own.items[0], True)]
+                        if own is not None and kind_of(own) != "Else_Stmt"
+                        else []
+                    ),
+                ]
+            )
 
         if above is loop:
             break
 
         below = above
-    return found
+    return [item for conditions in reversed(found) for item in conditions]
 
 
-def _find_element_fields(
-    analysis: SourceEffects,
-    routine: Routine,
-    condition: Base,
-    variables: Collection[str],
-) -> set[str] | None:
-    """
-    Find the fields that a condition on the loops' elements compares.
-
-    The condition reads nothing but literal constants and fields of the
-    elements at the loop variables, as ``points(i) % component == 2`` does
-    for the variable ``i``. The subscripts of a field itself may read
-    anything, as ``chosen`` in ``points(i) % flags(chosen) == 1``. Returns the
-    resources of the fields, and None for any other condition.
-    """
-    fields: set[str] = set()
-    inside: set[int] = set()
-    for reference in walk(condition):
-        if kind_of(reference) != "Data_Ref":
-            continue
-
-        element = reference.items[0]
-        known = collect_structure_fields(analysis, routine.scope, reference)
-        if (
-            not known
-            or kind_of(element) != "Part_Ref"
-            or any(
-                kind_of(part) != "Name" or str(part).lower() not in variables
-                for part in list_children(element.items[1])
-            )
-        ):
-            return None
-
-        fields.update(known)
-        inside.update(id(node) for node in walk(reference))
-
-    for node in walk(condition):
-        if id(node) not in inside and (
-            kind_of(node) == "Name"
-            or "Function" in kind_of(node)
-            or kind_of(node) in {"Part_Ref", "Structure_Constructor"}
-        ):
-            return None
-    return fields or None
-
-
-def _write_where_condition(
+def _find_reach(
     analysis: SourceEffects,
     routine: Routine,
     references: Sequence[Base],
     loop: Base,
-) -> _Reach:
+    forwarded: Mapping[str, Base],
+) -> _Reach | None:
     """
-    Write the condition on the element's fields under which the nest reaches any
-    of the references.
+    Find the conditions under which a nest reaches any of the references with
+    one subscript tuple, for the check of the tuple in the loops around the
+    first of them.
 
-    For references that all stand in ``if (points(i) % component == 2) ...``,
-    the condition is ``((points(i) % component == 2))``. It is None, with no
-    fields, where one of the references is reached whatever the fields are.
+    For ``a(idx(j))`` in
 
-    A condition that reads anything else is left out, which leaves more
-    iterations to be checked than reach the reference.
+        do i = 1, n
+            if (i <= m) then
+                do j = 1, k
+                    if (b(j) > 0) a(idx(j)) = a(idx(j)) + 1
+
+    they are ``i <= m`` in the loop over ``i`` and ``b(j) > 0`` in the one over
+    ``j``. ``forwarded`` are the scalars that the nest sets once from values it
+    does not change (see ``_find_forwarded_scalars``): the check writes out
+    their values (see ``_write_condition``).
+
+    Each reference is a way to the tuple. A way whose conditions include all of
+    another's reaches it in no other iteration, and one without conditions
+    in all of them. The conditions that every way starts with are the guards,
+    each in its own loop; the rest of each way the check tests in the innermost
+    loop.
+
+    Returns None where the check cannot test the conditions as the nest does:
+    where one stands in a loop that the first reference does not stand in, or
+    reads the variable of a loop inside its own; or where the ways part before
+    a loop whose DO statement reads index values, which the check would then
+    read in iterations that the nest does not.
     """
-    # The check runs the loops around each subscript tuple: the nest's own loop
-    # is around all of them.
-    variables = {str(read_do_statement(loop).items[1].items[1][0]).lower()}
-    alternatives: list[str] = []
-    fields: set[str] = set()
-    conditions: list[Base] = []
+    loops = _list_enclosing_loops(references[0], loop)
+    statements = [write_text_of(read_do_statement(node)) for node in loops]
+
+    # The ways, each as the conditions with their loops that tell it apart.
+    ways: list[list[_Guard]] = []
     for reference in references:
-        terms: list[str] = []
-        for condition, holds in _list_reach_conditions(reference, loop):
-            read = _find_element_fields(analysis, routine, condition, variables)
-            if read is not None:
-                fields |= read
-                conditions.append(condition)
-                terms.append(
-                    f"({write_text_of(condition)})"
-                    if holds
-                    else f".not. ({write_text_of(condition)})"
+        around = [
+            write_text_of(read_do_statement(node))
+            for node in _list_enclosing_loops(reference, loop)
+        ]
+        shared = next(
+            (
+                number
+                for number, (one, other) in enumerate(
+                    zip(around, statements, strict=False)
                 )
+                if one != other
+            ),
+            min(len(around), len(statements)),
+        )
 
-        if not terms:
-            return _Reach(where=None, fields=set(), conditions=[])
+        way: list[_Guard] = []
+        for condition, holds in _list_reach_conditions(reference, loop):
+            level = len(_list_enclosing_loops(condition, loop)) - 1
+            inner = _list_loop_variables(
+                read_do_statement(node) for node in loops[level + 1 :]
+            )
+            if level >= shared or any(
+                str(name).lower() in inner for name in walk(condition, Name)
+            ):
+                return None
 
-        text = " .and. ".join(terms)
-        if text not in alternatives:
-            alternatives.append(text)
+            text = _write_condition(analysis, routine, forwarded, condition)
+            way.append(
+                _Guard(level, text if holds else f".not. ({text})", condition)
+            )
+
+        if not way:
+            return _Reach([[] for _ in loops], [], [])
+        ways.append(way)
+
+    def list_tested(way: Sequence[_Guard]) -> frozenset[tuple[int, str]]:
+        """List what a way tests, whatever the order."""
+        return frozenset((guard.level, guard.text) for guard in way)
+
+    kept = [
+        way
+        for number, way in enumerate(ways)
+        if not any(
+            list_tested(other) < list_tested(way)
+            or (
+                list_tested(other) == list_tested(way) and other_number < number
+            )
+            for other_number, other in enumerate(ways)
+        )
+    ]
+
+    # The conditions that every way starts with.
+    shared_guards = kept[0][
+        : next(
+            (
+                number
+                for number, guard in enumerate(kept[0])
+                if any(
+                    len(way) <= number
+                    or (way[number].level, way[number].text)
+                    != (guard.level, guard.text)
+                    for way in kept
+                )
+            ),
+            len(kept[0]),
+        )
+    ]
+    guards: list[list[str]] = [[] for _ in loops]
+    for guard in shared_guards:
+        guards[guard.level].append(guard.text)
+
+    rest = [way[len(shared_guards) :] for way in kept if len(kept) > 1]
+    if rest:
+        # The check runs the loops inside the first part of the ways under the
+        # guards alone.
+        first = min(guard.level for way in rest for guard in way)
+        if _collect_index_resources(
+            analysis,
+            routine,
+            [read_do_statement(node) for node in loops[first + 1 :]],
+        ):
+            return None
+
     return _Reach(
-        where=" .or. ".join(f"({text})" for text in alternatives),
-        fields=fields,
-        conditions=conditions,
+        guards,
+        [[guard.text for guard in way] for way in rest],
+        [
+            *(guard.condition for guard in shared_guards),
+            *(guard.condition for way in rest for guard in way),
+        ],
     )
+
+
+def _list_enclosing_loops(node: Base, loop: Base) -> list[Base]:
+    """
+    List the DO constructs of the nest ``loop`` around a node, from the nest's
+    own in.
+    """
+    return [
+        item
+        for item in chain((node,), walk_ancestors(node))
+        if kind_of(item) == DO_CONSTRUCT and _is_inside(item, loop)
+    ][::-1]
+
+
+def _write_condition(
+    analysis: SourceEffects,
+    routine: Routine,
+    forwarded: Mapping[str, Base],
+    condition: Base,
+) -> str:
+    """
+    Write a condition of a nest as the check tests it: with the value of each
+    forwarded integer scalar that the nest set before it (see
+    ``_list_forwarded_before``).
+    """
+    return _substitute_forwarded(
+        condition,
+        _list_forwarded_before(analysis, routine, forwarded, condition),
+    )
+
+
+def _list_forwarded_before(
+    analysis: SourceEffects,
+    routine: Routine,
+    forwarded: Mapping[str, Base],
+    condition: Base,
+) -> dict[str, Base]:
+    """
+    List the forwarded integer scalars that a condition reads after the nest
+    set them, each with its assignment: the check writes out their values.
+
+    For ``if (diag(k) > 0)`` after ``k = cells(l)`` it is ``k``, and the check
+    tests ``diag(int(cells(l), kind(k))) > 0``.
+    """
+    others = collect_other_names(condition)
+    names = {
+        str(name).lower()
+        for name in walk(condition, Name)
+        if id(name) not in others
+    }
+    found: dict[str, Base] = {}
+    for name, assignment in forwarded.items():
+        binding = analysis._find_binding(routine.scope, name)
+        if (
+            name in names
+            and binding is not None
+            and binding.dtype == "integer"
+            and _is_after(assignment, condition)
+        ):
+            found[name] = assignment
+    return found
 
 
 def _collect_index_resources(

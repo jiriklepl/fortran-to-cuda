@@ -336,7 +336,7 @@ def test_a_read_is_checked_in_the_iterations_that_reach_it(tmp_path):
     # A point that reads no cell may name none.
     prepare_source(tmp_path, GUARDED, "walls::fill")
     (read,) = list_read_requirements(tmp_path)
-    assert read["where"] == "((points(i) % left > 0))"
+    assert read["guards"] == [["points(i) % left > 0"]]
 
 
 # Each point writes its cell and reads another, through a value that the nest
