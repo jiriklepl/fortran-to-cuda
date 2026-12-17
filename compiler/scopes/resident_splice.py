@@ -173,18 +173,19 @@ def _write_mask_allocation(
     The bytes are counted in integer(c_size_t), axis by axis, and the count
     stops before it would pass the limit, so it cannot overflow.
     A mask past the limit leaves a status that is not 0, as a failed ALLOCATE
-    does. For ``q(cell(i))``:
+    does. For ``q(cell(i))``, with ``s``, ``b`` and ``k`` short for
+    ``fort_mask_status``, ``fort_mask_bytes`` and ``fort_axis``:
 
-        fort_mask_status = 0
-        fort_mask_bytes = storage_size(fort_seen_1, c_size_t) / 8
-        do fort_axis = 1, 1
-          if (fort_mask_bytes > huge(0_c_size_t) / max(1_c_size_t, size(q, fort_axis, c_size_t))) then
-            fort_mask_status = 1
+        s = 0
+        b = storage_size(fort_seen_1, c_size_t) / 8
+        do k = 1, 1
+          if (b > huge(0_c_size_t) / max(1_c_size_t, size(q, k, c_size_t))) then
+            s = 1
             exit
           endif
-          fort_mask_bytes = fort_mask_bytes * size(q, fort_axis, c_size_t)
+          b = b * size(q, k, c_size_t)
         end do
-        if (fort_mask_status == 0) allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=fort_mask_status)
+        if (s == 0) allocate(fort_seen_1(lbound(q,1):ubound(q,1)), stat=s)
     """
     array, rank = requirement["array"], len(requirement["indices"])
     bounds = ",".join(
